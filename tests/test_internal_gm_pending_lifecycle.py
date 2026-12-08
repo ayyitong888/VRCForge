@@ -1,22 +1,24 @@
+from backend.unity import observation
 import json
 from pathlib import Path
 
 from contextlib import nullcontext
 from types import SimpleNamespace
 
-from agent_approval_transactions import AgentApprovalTransactionService
-from agent_gateway import AgentGateway
+from backend.common import values as backend_values
+from backend.approval.transactions import AgentApprovalTransactionService
+from backend.host.gateway import AgentGateway
 from approved_unity_execution import current_approved_unity_execution
 
 
 def test_actual_registered_internal_gm_entry_waits_for_verified_connection(tmp_path, monkeypatch):
-    import dashboard_server
+    from backend.host import composition
 
     name = "vrcforge_gesture_manager_enter_play_mode"
-    registered = dashboard_server.AGENT_GATEWAY._write_handlers[name]
+    registered = composition.AGENT_GATEWAY._write_handlers[name]
     assert registered.requires_approved_execution_context is True
-    assert registered.handler is dashboard_server.gesture_manager_enter_play_mode_sync
-    assert registered.verification_finalize_handler is dashboard_server.gesture_manager_enter_play_mode_finalize
+    assert registered.handler is observation.gesture_manager_enter_play_mode_sync
+    assert registered.verification_finalize_handler is observation.gesture_manager_enter_play_mode_finalize
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     service = gateway.approval_transactions
     service._ports.state.write_handlers[name] = registered
@@ -29,7 +31,7 @@ def test_actual_registered_internal_gm_entry_waits_for_verified_connection(tmp_p
         claim = plan.claim(tool, arguments, tmp_path)
         claim.complete()
         calls.append(tool)
-        return dashboard_server.McpResult(exit_code=0, stdout="", stderr="", payload={"data": raw})
+        return backend_values.McpResult(exit_code=0, stdout="", stderr="", payload={"data": raw})
 
     def status(_arguments):
         assert current_approved_unity_execution() is None
@@ -39,10 +41,10 @@ def test_actual_registered_internal_gm_entry_waits_for_verified_connection(tmp_p
 
     monkeypatch.setattr(AgentApprovalTransactionService, "_create_pre_write_checkpoint",
                         lambda *_args: {"ok": True, "id": "fixture-checkpoint", "projectRoot": str(tmp_path)})
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
-    monkeypatch.setattr(dashboard_server, "bound_editor_readback", lambda _arguments: nullcontext({"verified": True}))
-    monkeypatch.setattr(dashboard_server, "gesture_manager_status_sync", status)
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(observation, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(observation, "bound_editor_readback", lambda _arguments: nullcontext({"verified": True}))
+    monkeypatch.setattr(observation, "gesture_manager_status_sync", status)
     request = service.create_apply_request({"target_tool": name,
                                             "arguments": {"projectRoot": str(tmp_path), "avatarPath": "Avatar"}})
     service.approve(request["approval"]["id"])

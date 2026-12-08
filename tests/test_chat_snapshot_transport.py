@@ -1,4 +1,8 @@
 """Lossless bounded transport for an existing whole chat snapshot."""
+from backend.sessions import project_index as chat_project_index
+from backend.sessions import transcripts
+from backend.transport.http import chats as chat_routes
+
 import hashlib
 import json
 
@@ -105,23 +109,23 @@ def test_saved_ack_digest_matches_get_digest_and_changes_after_durable_edit(tmp_
     import dashboard_server as server
     from dashboard_api_models import ChatTranscriptsRequest
 
-    monkeypatch.setattr(server, 'chat_transcripts_path', lambda: tmp_path / 'chats.json')
-    monkeypatch.setattr(server, 'chat_project_index_path', lambda: tmp_path / 'projects.json')
+    monkeypatch.setattr(chat_project_index, 'chat_transcripts_path', lambda: tmp_path / 'chats.json')
+    monkeypatch.setattr(chat_project_index, 'chat_project_index_path', lambda: tmp_path / 'projects.json')
     chat = {'id': 'chat-1', 'items': [{'id': 'item-1', 'type': 'user', 'text': 'field api_key'}]}
 
-    first, _, _ = server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
-    fetched = server.read_chat_transcripts(Request({'type': 'http', 'query_string': b''}))
+    first, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
+    fetched = chat_routes.read_chat_transcripts(Request({'type': 'http', 'query_string': b''}))
     assert first['chatDigests'] == fetched['chatDigests']
     assert first['chatMetadataShapes'] == fetched['chatMetadataShapes']
     assert 'items' not in fetched['chatMetadataShapes']['chat-1']
     assert all(value is True or isinstance(value, dict) for value in fetched['chatMetadataShapes']['chat-1'].values())
-    paged = server.read_chat_transcripts(
+    paged = chat_routes.read_chat_transcripts(
         Request({'type': 'http', 'query_string': b'snapshotPage=1'})
     )
     assert json.loads(paged['text'])['chatDigests'] == fetched['chatDigests']
 
     changed = {**chat, 'items': [{**chat['items'][0], 'text': 'changed field api_key'}]}
-    second, _, _ = server.write_chat_transcripts_storage(
+    second, _, _ = transcripts.write_chat_transcripts_storage(
         ChatTranscriptsRequest(chats=[changed], sourceRevisions=first['sourceRevisions'])
     )
     assert second['chatDigests']['chat-1'] != first['chatDigests']['chat-1']
@@ -131,8 +135,8 @@ def test_pause_and_output_status_survive_saved_and_single_chat_snapshots(tmp_pat
     import dashboard_server as server
     from dashboard_api_models import ChatTranscriptsRequest
 
-    monkeypatch.setattr(server, 'chat_transcripts_path', lambda: tmp_path / 'chats.json')
-    monkeypatch.setattr(server, 'chat_project_index_path', lambda: tmp_path / 'projects.json')
+    monkeypatch.setattr(chat_project_index, 'chat_transcripts_path', lambda: tmp_path / 'chats.json')
+    monkeypatch.setattr(chat_project_index, 'chat_project_index_path', lambda: tmp_path / 'projects.json')
     pause = {'reason': 'model_turn_budget_exhausted', 'limit': 3, 'canResume': True}
     truncation = {'reason': 'output_limit_exhausted', 'extensions': 3}
     plans = [
@@ -145,10 +149,10 @@ def test_pause_and_output_status_survive_saved_and_single_chat_snapshots(tmp_pat
         {'id': f'turn-{index}', 'type': 'agent', 'response': {'plan': plan}}
         for index, plan in enumerate(plans)
     ]}
-    server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
+    transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
 
     for query in (b'snapshotPage=1', b'snapshotPage=1&chatId=status-chat&chatProjectPath=&full=1'):
-        page = server.read_chat_transcripts(Request({'type': 'http', 'query_string': query}))
+        page = chat_routes.read_chat_transcripts(Request({'type': 'http', 'query_string': query}))
         snapshot = json.loads(page['text'])
         assert [item['response']['plan'] for item in snapshot['chats'][0]['items']] == plans
 
@@ -159,22 +163,22 @@ def test_read_route_continuation_uses_cached_page_zero_without_reloading_store(t
     from dashboard_api_models import ChatTranscriptsRequest
 
     transport.clear_snapshot_cache()
-    monkeypatch.setattr(server, 'chat_transcripts_path', lambda: tmp_path / 'chats.json')
-    monkeypatch.setattr(server, 'chat_project_index_path', lambda: tmp_path / 'projects.json')
+    monkeypatch.setattr(chat_project_index, 'chat_transcripts_path', lambda: tmp_path / 'chats.json')
+    monkeypatch.setattr(chat_project_index, 'chat_project_index_path', lambda: tmp_path / 'projects.json')
     chat = {'id': 'large-route', 'items': [{'id': 'item-1', 'type': 'user', 'text': 'z' * 4500000}]}
-    server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
-    first = server.read_chat_transcripts(Request({'type': 'http', 'query_string': b'snapshotPage=1&textOffset=0'}))
+    transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
+    first = chat_routes.read_chat_transcripts(Request({'type': 'http', 'query_string': b'snapshotPage=1&textOffset=0'}))
     assert first['hasMore'] is True
 
     def fail_reload(*_args, **_kwargs):
         raise AssertionError('continuation must not reload the full chat store')
 
-    monkeypatch.setattr(server, 'load_chat_transcript_file', fail_reload)
+    monkeypatch.setattr(transcripts, 'load_chat_transcript_file', fail_reload)
     query = (
         f'snapshotPage=1&textOffset={first["nextOffset"]}'
         f'&snapshotDigest={first["snapshotDigest"]}'
     ).encode()
-    second = server.read_chat_transcripts(Request({'type': 'http', 'query_string': query}))
+    second = chat_routes.read_chat_transcripts(Request({'type': 'http', 'query_string': query}))
     assert second['textOffset'] == first['nextOffset']
     assert second['snapshotDigest'] == first['snapshotDigest']
     transport.clear_snapshot_cache()
@@ -185,8 +189,8 @@ def test_chat_delta_write_materializes_raw_app_and_project_records(tmp_path, mon
     from chat_snapshot_transport import chat_content_digest
     from dashboard_api_models import ChatTranscriptsRequest
 
-    monkeypatch.setattr(server, 'chat_transcripts_path', lambda: tmp_path / 'chats.json')
-    monkeypatch.setattr(server, 'chat_project_index_path', lambda: tmp_path / 'projects.json')
+    monkeypatch.setattr(chat_project_index, 'chat_transcripts_path', lambda: tmp_path / 'chats.json')
+    monkeypatch.setattr(chat_project_index, 'chat_project_index_path', lambda: tmp_path / 'projects.json')
     project = tmp_path / 'project'
     (project / '.vrcforge').mkdir(parents=True)
     project_chat_path = project / '.vrcforge' / 'chat-transcripts.json'
@@ -210,10 +214,10 @@ def test_chat_delta_write_materializes_raw_app_and_project_records(tmp_path, mon
         'title': 'project api_key',
         'items': [{'id': 'compact-1', 'type': 'compact', 'text': 'api_key; fixture-key is not a credential'}],
     }
-    first, _, _ = server.write_chat_transcripts_storage(
+    first, _, _ = transcripts.write_chat_transcripts_storage(
         ChatTranscriptsRequest(chats=[app_chat, project_chat])
     )
-    fetched = server.read_chat_transcripts(Request({'type': 'http', 'query_string': b''}))
+    fetched = chat_routes.read_chat_transcripts(Request({'type': 'http', 'query_string': b''}))
     assert first['chatDigests'] == fetched['chatDigests']
     assert set(fetched['chatMetadataShapes']) == {'delta-app', 'delta-project'}
     assert 'items' not in fetched['chatMetadataShapes']['delta-app']
@@ -232,7 +236,7 @@ def test_chat_delta_write_materializes_raw_app_and_project_records(tmp_path, mon
         {'id': app_chat['id'], 'title': '[redacted]', 'items': []},
         {'id': project_chat['id'], 'projectPath': normalized_project, 'title': '[redacted]', 'items': []},
     ]
-    second = server.write_chat_transcripts_storage(ChatTranscriptsRequest(
+    second = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(
         chats=projection,
         chatPatches={
             app_chat['id']: patch_for(app_chat, 'updated app'),
@@ -240,7 +244,7 @@ def test_chat_delta_write_materializes_raw_app_and_project_records(tmp_path, mon
         },
         sourceRevisions=first['sourceRevisions'],
     ))[0]
-    after = server.read_chat_transcripts(Request({'type': 'http', 'query_string': b''}))
+    after = chat_routes.read_chat_transcripts(Request({'type': 'http', 'query_string': b''}))
     assert second['chatDigests'] == after['chatDigests']
     assert second['chatMetadataShapes'] == after['chatMetadataShapes']
     saved = {chat['id']: chat for chat in after['chats']}
@@ -255,7 +259,7 @@ def test_chat_delta_write_materializes_raw_app_and_project_records(tmp_path, mon
     stale = patch_for(app_chat, 'stale')
     stale['baseDigest'] = first['chatDigests']['delta-app']
     with pytest.raises(HTTPException) as conflict:
-        server.write_chat_transcripts_storage(ChatTranscriptsRequest(
+        transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(
             chats=[projection[0], saved['delta-project']],
             chatPatches={'delta-app': stale, 'delta-project': patch_for(project_chat, 'same')},
             sourceRevisions=second['sourceRevisions'],
@@ -276,7 +280,7 @@ def test_paged_snapshot_marks_only_normalized_compaction_recoveries():
         'summaryDigest': '',
         'summarySource': 'fallback',
     }
-    from context_compaction import _canonical_digest
+    from backend.sessions.history_format import _canonical_digest
     recovery['sourceDigest'] = _canonical_digest(recovery['sourceEntries'])
     recovery['summaryDigest'] = hashlib.sha256(recovery['summary'].encode()).hexdigest()
     snapshot = {
@@ -305,7 +309,7 @@ def test_paged_snapshot_marks_only_normalized_compaction_recoveries():
 
 
 def test_secret_bearing_recovery_with_self_consistent_raw_digest_is_not_trusted():
-    from context_compaction import _canonical_digest
+    from backend.sessions.history_format import _canonical_digest
     from chat_snapshot_transport import snapshot_response
     entries = [{'role': 'user', 'text': 'api_key=not-a-real-credential'}]
     recovery = {
@@ -320,8 +324,8 @@ def test_secret_bearing_recovery_with_self_consistent_raw_digest_is_not_trusted(
     projected = json.loads(snapshot_response(snapshot, {'snapshotPage': '1'})['text'])
     assert projected['_validatedCompactionRecoveryPaths'] == ['/chats/0/items/0/compactionRecovery/0']
     assert projected['chats'] == snapshot['chats']
-    from dashboard_server import redact_support_payload
-    exported = redact_support_payload(projected)
+    from backend.host.composition import DIAGNOSTICS
+    exported = DIAGNOSTICS.archive.redact_support_payload(projected)
     assert 'not-a-real-credential' not in json.dumps(exported)
     assert 'safe summary' in json.dumps(exported)
 

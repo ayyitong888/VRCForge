@@ -9,9 +9,14 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-import dashboard_server
+from backend.workspace import projects as workspace_projects
+import backend.unity.import_jobs as import_jobs
+from backend.tools import contracts as tool_contracts
+from sub_agent_roles import SubAgentRole
+from backend.transport.http import subagents as subagent_routes
+from backend.host import composition
 from sub_agent_collaboration_service import SubAgentCollaborationService
-from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
+from sub_agent_tasks import SubAgentTaskRegistry
 
 
 def write_tar_member(archive: tarfile.TarFile, name: str, data: bytes) -> None:
@@ -48,10 +53,10 @@ def test_golden_path_preflight_app_endpoints_and_gateway_registration(tmp_path: 
     make_project(project)
     package = tmp_path / "Dress.unitypackage"
     make_unitypackage(package)
-    original_index_dir = dashboard_server.PROJECT_MEMORY_INDEX_DIR
-    dashboard_server.PROJECT_MEMORY_INDEX_DIR = tmp_path / "indexes"
+    original_index_dir = workspace_projects.PROJECT_MEMORY_INDEX_DIR
+    workspace_projects.PROJECT_MEMORY_INDEX_DIR = tmp_path / "indexes"
     try:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             index_response = client.post("/api/app/project-index/scan", json={"projectPath": str(project)})
             null_index_response = client.post(
                 "/api/app/project-index/scan",
@@ -63,7 +68,7 @@ def test_golden_path_preflight_app_endpoints_and_gateway_registration(tmp_path: 
                 json={"packagePath": str(package), "projectPath": str(project)},
             )
     finally:
-        dashboard_server.PROJECT_MEMORY_INDEX_DIR = original_index_dir
+        workspace_projects.PROJECT_MEMORY_INDEX_DIR = original_index_dir
 
     assert index_response.status_code == 200
     index_payload = index_response.json()
@@ -93,7 +98,7 @@ def test_golden_path_preflight_app_endpoints_and_gateway_registration(tmp_path: 
     assert plan_payload["plan"]["writeTarget"] == "vrcforge_import_outfit_package"
     assert "SECRET_ASSET_BYTES" not in str(plan_payload)
 
-    manifest = dashboard_server.AGENT_GATEWAY.build_manifest()
+    manifest = composition.AGENT_GATEWAY.build_manifest()
     tool_names = {tool["name"] for tool in manifest["tools"]}
     write_targets = {target["name"] for target in manifest["writeTargets"]}
     assert "vrcforge_scan_project_index" in tool_names
@@ -118,10 +123,10 @@ def test_outfit_import_handler_resolves_unity_project_root(tmp_path: Path, monke
         seen["unityPackagePath"] = str(params.get("unityPackagePath") or "")
         return {"ok": True, "importedAssetCount": 1}
 
-    monkeypatch.setattr(dashboard_server, "import_unitypackage_sync", fake_import)
+    monkeypatch.setattr(import_jobs, "import_unitypackage_sync", fake_import)
 
     with pytest.raises(RuntimeError, match="Direct outfit import is disabled"):
-        dashboard_server.import_outfit_package_sync({"packagePath": str(package), "projectPath": str(project)})
+        import_jobs.import_outfit_package_sync({"packagePath": str(package), "projectPath": str(project)})
     assert seen == {}
 
 
@@ -137,9 +142,9 @@ def _legacy_outfit_import_handler_extracts_zip_queue_in_order(tmp_path: Path, mo
         seen.append((unity_package_path.name, unity_package_path.read_text(encoding="utf-8")))
         return {"ok": True, "importedAssetCount": 1}
 
-    monkeypatch.setattr(dashboard_server, "import_unitypackage_sync", fake_import)
+    monkeypatch.setattr(import_jobs, "import_unitypackage_sync", fake_import)
 
-    payload = dashboard_server.import_outfit_package_sync({"packagePath": str(package), "projectPath": str(project), "baseAvatarName": "Milltina"})
+    payload = import_jobs.import_outfit_package_sync({"packagePath": str(package), "projectPath": str(project), "baseAvatarName": "Milltina"})
 
     assert payload["ok"] is True
     assert payload["kind"] == "unitypackage_import_sequence"
@@ -154,8 +159,8 @@ def test_outfit_zip_queue_blocks_high_ratio_nested_unitypackage(tmp_path: Path) 
     with zipfile.ZipFile(package, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("Dress.unitypackage", b"\0" * (2 * 1024 * 1024))
 
-    with pytest.raises(dashboard_server.AgentGatewayError, match="compression ratio"):
-        dashboard_server._extract_unitypackage_from_zip(package, "Dress.unitypackage", temp_root)
+    with pytest.raises(tool_contracts.AgentGatewayError, match="compression ratio"):
+        import_jobs._extract_unitypackage_from_zip(package, "Dress.unitypackage", temp_root)
 
 
 def test_outfit_zip_helper_has_no_fixed_nested_package_byte_cap(
@@ -168,18 +173,18 @@ def test_outfit_zip_helper_has_no_fixed_nested_package_byte_cap(
     with zipfile.ZipFile(package, mode="w") as archive:
         archive.writestr("Dress.unitypackage", contents)
     monkeypatch.setattr(
-        dashboard_server,
+        import_jobs,
         "OUTFIT_IMPORT_MAX_NESTED_UNITYPACKAGE_BYTES",
         1,
         raising=False,
     )
     monkeypatch.setattr(
-        dashboard_server.shutil,
+        import_jobs.shutil,
         "disk_usage",
         lambda _path: SimpleNamespace(free=1024 * 1024),
     )
 
-    extracted = dashboard_server._extract_unitypackage_from_zip(
+    extracted = import_jobs._extract_unitypackage_from_zip(
         package, "Dress.unitypackage", temp_root
     )
 
@@ -197,13 +202,13 @@ def test_outfit_zip_helper_refuses_materialization_when_temp_space_is_low(
     with zipfile.ZipFile(package, mode="w") as archive:
         archive.writestr("Dress.unitypackage", b"package")
     monkeypatch.setattr(
-        dashboard_server.shutil,
+        import_jobs.shutil,
         "disk_usage",
         lambda _path: SimpleNamespace(free=0),
     )
 
-    with pytest.raises(dashboard_server.AgentGatewayError, match="Insufficient free space") as error:
-        dashboard_server._extract_unitypackage_from_zip(
+    with pytest.raises(tool_contracts.AgentGatewayError, match="Insufficient free space") as error:
+        import_jobs._extract_unitypackage_from_zip(
             package, "Dress.unitypackage", temp_root
         )
 
@@ -213,7 +218,6 @@ def test_outfit_zip_helper_refuses_materialization_when_temp_space_is_low(
 
 @pytest.mark.parametrize("target", ["Assets/../ProjectSettings", "/Assets/../ProjectSettings", "D:/Outside", "/Outside", "//Assets/External", "Assets"])
 def test_loose_outfit_target_folder_cannot_escape_assets(tmp_path: Path, target: str) -> None:
-    from dashboard_api_models import OutfitImportPlanRequest
     from prepared_loose_outfit_import import prepare_loose_outfit_import
 
     project = tmp_path / "milltina"
@@ -222,9 +226,12 @@ def test_loose_outfit_target_folder_cannot_escape_assets(tmp_path: Path, target:
     loose.mkdir()
     (loose / "Dress.prefab").write_text("fixture", encoding="utf-8")
 
-    preview = dashboard_server.app_outfit_import_plan(OutfitImportPlanRequest(
-        packagePath=str(loose), projectPath=str(project), targetFolder=target,
-    ))
+    with TestClient(composition.app) as client:
+        response = client.post("/api/app/outfit-imports/plan", json={
+            "packagePath": str(loose), "projectPath": str(project), "targetFolder": target,
+        })
+    assert response.status_code == 200
+    preview = response.json()
     assert preview["ok"] is False
     assert preview["plan"]["readyToApply"] is False
     assert preview["plan"]["expectedAssetPaths"] == []
@@ -234,7 +241,6 @@ def test_loose_outfit_target_folder_cannot_escape_assets(tmp_path: Path, target:
 
 
 def test_loose_outfit_accepts_legacy_assets_prefix_in_preview_and_prepare(tmp_path: Path) -> None:
-    from dashboard_api_models import OutfitImportPlanRequest
     from prepared_loose_outfit_import import prepare_loose_outfit_import
 
     project = tmp_path / "UnityProject"
@@ -244,9 +250,12 @@ def test_loose_outfit_accepts_legacy_assets_prefix_in_preview_and_prepare(tmp_pa
     (loose / "Dress.prefab").write_text("fixture", encoding="utf-8")
     target = "/Assets/External"
 
-    preview = dashboard_server.app_outfit_import_plan(OutfitImportPlanRequest(
-        packagePath=str(loose), projectPath=str(project), targetFolder=target,
-    ))
+    with TestClient(composition.app) as client:
+        response = client.post("/api/app/outfit-imports/plan", json={
+            "packagePath": str(loose), "projectPath": str(project), "targetFolder": target,
+        })
+    assert response.status_code == 200
+    preview = response.json()
     assert preview["ok"] is True
     assert preview["plan"]["readyToApply"] is True
     assert preview["plan"]["targetFolder"] == "Assets/External"
@@ -275,9 +284,9 @@ def _legacy_outfit_import_handler_skips_installed_shader_support_package(tmp_pat
         seen.append(unity_package_path.read_text(encoding="utf-8"))
         return {"ok": True, "importedAssetCount": 1}
 
-    monkeypatch.setattr(dashboard_server, "import_unitypackage_sync", fake_import)
+    monkeypatch.setattr(import_jobs, "import_unitypackage_sync", fake_import)
 
-    payload = dashboard_server.import_outfit_package_sync({"packagePath": str(package), "projectPath": str(project), "baseAvatarName": "Milltina"})
+    payload = import_jobs.import_outfit_package_sync({"packagePath": str(package), "projectPath": str(project), "baseAvatarName": "Milltina"})
 
     assert payload["ok"] is True
     assert [item["role"] for item in payload["unityImports"]] == ["support", "target"]
@@ -290,23 +299,24 @@ def _legacy_outfit_import_handler_skips_installed_shader_support_package(tmp_pat
 def test_sub_agent_endpoint_runs_project_index_worker(tmp_path: Path, monkeypatch) -> None:
     project = tmp_path / "UnityProject"
     make_project(project)
-    monkeypatch.setattr(dashboard_server, "PROJECT_MEMORY_INDEX_DIR", tmp_path / "indexes")
+    monkeypatch.setattr(workspace_projects, "PROJECT_MEMORY_INDEX_DIR", tmp_path / "indexes")
     registry = SubAgentTaskRegistry(
         tmp_path / "sub-agents",
         roles=[SubAgentRole("project_index_review", "Project", "Read local project index.")],
         handlers={
-            "project_index_review": dashboard_server.build_sub_agent_role_handlers(
-                dashboard_server.AGENT_GATEWAY.runtime_skills
+            "project_index_review": composition.build_sub_agent_role_handlers(
+                composition.AGENT_GATEWAY.runtime_skills
             )["project_index_review"]
         },
     )
     monkeypatch.setattr(
-        dashboard_server,
+        composition,
         "SUB_AGENT_COLLABORATION",
         SubAgentCollaborationService.from_registry_for_testing(registry),
     )
+    monkeypatch.setattr(subagent_routes, "queries", composition.SUB_AGENT_COLLABORATION)
 
-    with TestClient(dashboard_server.app) as client:
+    with TestClient(composition.app) as client:
         created = client.post(
             "/api/app/sub-agents",
             json={
@@ -339,18 +349,19 @@ def test_sub_agent_endpoint_runs_selected_context_worker(tmp_path: Path, monkeyp
         tmp_path / "sub-agents",
         roles=[SubAgentRole("selected_context_review", "Selection", "Review selected text.")],
         handlers={
-            "selected_context_review": dashboard_server.build_sub_agent_role_handlers(
-                dashboard_server.AGENT_GATEWAY.runtime_skills
+            "selected_context_review": composition.build_sub_agent_role_handlers(
+                composition.AGENT_GATEWAY.runtime_skills
             )["selected_context_review"]
         },
     )
     monkeypatch.setattr(
-        dashboard_server,
+        composition,
         "SUB_AGENT_COLLABORATION",
         SubAgentCollaborationService.from_registry_for_testing(registry),
     )
+    monkeypatch.setattr(subagent_routes, "queries", composition.SUB_AGENT_COLLABORATION)
 
-    with TestClient(dashboard_server.app) as client:
+    with TestClient(composition.app) as client:
         created = client.post(
             "/api/app/sub-agents",
             json={
@@ -377,7 +388,7 @@ def test_sub_agent_endpoint_runs_selected_context_worker(tmp_path: Path, monkeyp
 
 
 def test_tool_registry_v1_exposes_read_tools_and_supervised_writes() -> None:
-    registry = dashboard_server.AGENT_GATEWAY.build_tool_registry()
+    registry = composition.AGENT_GATEWAY.registry_projection.build_tool_registry()
     assert registry["ok"] is True
     assert registry["schema"] == "vrcforge.tool_registry.v1"
     by_name = {tool["name"]: tool for tool in registry["tools"]}

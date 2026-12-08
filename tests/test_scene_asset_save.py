@@ -1,11 +1,16 @@
 from __future__ import annotations
+from backend.unity import write_contract
+from backend.unity import approved_writes, checkpoint_footprint
+
+from backend.unity import asset_previews
 
 import json
 from pathlib import Path
 
 import pytest
 
-import dashboard_server
+from backend.common import values as backend_values
+from backend.host import composition
 from scene_asset_save import (
     APPROVAL_SCHEMA,
     OPERATION,
@@ -114,10 +119,10 @@ def test_scene_save_uses_approved_dirty_assets_without_audit(tmp_path, monkeypat
     ]
     facts = {**preview_payload(tmp_path), "dirtyAssets": rows}
     payload["remainingDirtyAssets"] = rows[-2:]
-    monkeypatch.setattr(dashboard_server, "_invoke_authoritative_unity_preview", lambda *args: facts)
+    monkeypatch.setattr(asset_previews, "_invoke_authoritative_unity_preview", lambda *args: facts)
     wrapper = build_wrapper_arguments({"projectPath": str(tmp_path), "scenePath": facts["scenePath"],
                                        "saveProjectAssets": save_all, "targetAssetGuids": [rows[1]["guid"], rows[-1]["guid"]]})
-    bound, card = dashboard_server.prepare_unity_mcp_write_request(wrapper, None)
+    bound, card = approved_writes.prepare_unity_mcp_write_request(wrapper, None)
     selected = rows[:3] if save_all else rows[1:2]
     assert card["assetsToSave"] == selected
     assert card["assetsLeftUnsaved"] == [row for row in rows if row not in selected]
@@ -125,17 +130,17 @@ def test_scene_save_uses_approved_dirty_assets_without_audit(tmp_path, monkeypat
     guids = [row["guid"] for row in selected]
     assert bound["arguments"]["targetAssetGuids"] == guids
     facts["dirtyAssets"] = []
-    assert dashboard_server.prepare_authoritative_unity_checkpoint_sync(tmp_path, bound)["ok"]
+    assert checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(tmp_path, bound)["ok"]
     assert bound["arguments"]["targetAssetGuids"] == guids
-    replay = dashboard_server.McpResult(exit_code=0, stdout="", stderr="", payload={"data": payload})
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *args, **kwargs: replay)
+    replay = backend_values.McpResult(exit_code=0, stdout="", stderr="", payload={"data": payload})
+    monkeypatch.setattr(approved_writes, "invoke_unity_mcp", lambda *args, **kwargs: replay)
     plan = create_approved_unity_execution_plan(
         {"lane": "approved_write", "projectRoot": str(tmp_path), "sessionId": "this-session",
          "targetTool": "vrcforge_save_new_scene", "approvalId": "current", "checkpointId": "current"},
         [(TOOL_NAME, prepared["arguments"])],
     )
     with bind_approved_unity_execution(plan):
-        result = dashboard_server.unity_mcp_write_sync(prepared)
+        result = approved_writes.unity_mcp_write_sync(prepared)
     assets = result["remainingDirtyAssets"]
     assert assets == result["readback"]["remainingDirtyAssets"]
     assert assets == result["result"]["payload"]["data"]["remainingDirtyAssets"]
@@ -181,10 +186,10 @@ def test_gateway_retains_partial_scene_save_and_failed_asset(tmp_path, monkeypat
         data.update(changed=False, mutationStarted=True, requestMayHaveCommitted=True, commitState="unknown",
                     sceneSaved=False, sceneVerified=True, skippedProtectedAssets=[protected_asset],
                     unattemptedAssets=[unattempted])
-    response = dashboard_server.McpResult(exit_code=1, stdout="", stderr="", payload={"isError": True,
+    response = backend_values.McpResult(exit_code=1, stdout="", stderr="", payload={"isError": True,
         "structuredContent": {"success": False, "code": "asset_save_unverified", "data": data}})
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *args, **kwargs: response)
-    result = dashboard_server.unity_mcp_write_sync(prepared)
+    monkeypatch.setattr(approved_writes, "invoke_unity_mcp", lambda *args, **kwargs: response)
+    result = approved_writes.unity_mcp_write_sync(prepared)
     assert result["assetSaveErrors"] == [failed_asset]
     assert result["skippedProtectedAssets"] == [protected_asset]
     assert result["unattemptedAssets"] == ([] if legacy else [unattempted])
@@ -206,10 +211,10 @@ def test_gateway_projects_scene_readback_failure_after_a_known_write(tmp_path, m
            "what": "保存场景后未能完成验证。", "why": "场景已写入，保存后的场景读回失败。",
            "next": {"action": "follow_instruction", "instruction": "读取当前打开场景的路径和层级。"},
            "scenePath": prepared["arguments"]["scenePath"], "remainingDirtyAssets": [], "savedAssets": []}
-    response = dashboard_server.McpResult(exit_code=1, stdout="", stderr="", payload={"isError": True,
+    response = backend_values.McpResult(exit_code=1, stdout="", stderr="", payload={"isError": True,
         "structuredContent": {"success": False, "code": "scene_readback_failed", "data": raw}})
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *args, **kwargs: response)
-    result = dashboard_server.unity_mcp_write_sync(prepared)
+    monkeypatch.setattr(approved_writes, "invoke_unity_mcp", lambda *args, **kwargs: response)
+    result = approved_writes.unity_mcp_write_sync(prepared)
     assert result["writeOccurred"] is True and result["readbackVerified"] is False
     assert result["sceneVerified"] is False
     for receipt in (result, normalize_agent_tool_result(result, write=True, fallback_summary="save"),
@@ -235,7 +240,7 @@ def test_authoritative_preview_failure_reports_exact_contract_reason(tmp_path: P
 
 
 def test_checkpoint_keeps_approved_scene_handle_and_reports_target_change(tmp_path: Path, monkeypatch) -> None:
-    from agent_approval_transactions import _checkpoint_failure_result
+    from backend.approval.transactions import _checkpoint_failure_result
     from external_tool_result_contract import build_external_tool_error
 
     (tmp_path / "Assets").mkdir()
@@ -252,11 +257,11 @@ def test_checkpoint_keeps_approved_scene_handle_and_reports_target_change(tmp_pa
         calls.append((tool, dict(arguments)))
         return next(replies)
 
-    monkeypatch.setattr(dashboard_server, "_invoke_authoritative_unity_preview", replay_core)
-    prepared, _ = dashboard_server.prepare_save_new_scene_request(
+    monkeypatch.setattr(asset_previews, "_invoke_authoritative_unity_preview", replay_core)
+    prepared, _ = approved_writes.prepare_save_new_scene_request(
         {"projectPath": str(tmp_path), "scenePath": "Assets/AvatarAssembly.unity"}, None
     )
-    result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
     assert len(calls) == 1 and calls[0][0] == TOOL_NAME
     assert "previewSceneHandle" not in calls[0][1]
     assert prepared["arguments"]["previewSceneHandle"] == 7
@@ -299,17 +304,17 @@ def test_apply_receipt_requires_exact_committed_readback(tmp_path: Path) -> None
 
 
 def test_external_facade_is_medium_risk_checkpointed_and_uses_one_core_write() -> None:
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_save_new_scene"]
+    handler = composition.AGENT_GATEWAY._write_handlers["vrcforge_save_new_scene"]
     assert handler.risk_level == "medium"
-    assert handler.request_preparer is dashboard_server.prepare_save_new_scene_request
-    assert handler.checkpoint_prepare_handler is dashboard_server.prepare_authoritative_unity_checkpoint_sync
+    assert handler.request_preparer is approved_writes.prepare_save_new_scene_request
+    assert handler.checkpoint_prepare_handler is checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync
     assert handler.requires_approved_execution_context is True
-    assert handler.approved_execution_plan_builder is dashboard_server.build_unity_mcp_write_execution_plan
+    assert handler.approved_execution_plan_builder is approved_writes.build_unity_mcp_write_execution_plan
     assert "when-to-use:" in handler.description
     assert "when-NOT-to-use:" in handler.description
     assert "Negative example:" in handler.description
-    assert "vrcforge_save_new_scene" in dashboard_server.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
-    assert TOOL_NAME in dashboard_server.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
+    assert "vrcforge_save_new_scene" in write_contract.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
+    assert TOOL_NAME in write_contract.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
 
 
 def test_unity_source_saves_existing_unsaved_scene_without_replacing_it() -> None:

@@ -1,4 +1,7 @@
 from __future__ import annotations
+from backend.unity import backup
+
+from backend.unity import import_jobs
 
 from unittest.mock import patch
 from types import SimpleNamespace
@@ -73,14 +76,14 @@ def _core_restore_payload() -> dict:
 def test_create_safe_backup_projects_core_hash_readback_as_standard_receipt() -> None:
     payload = _core_backup_payload()
     with (
-        patch("dashboard_server.load_dashboard_settings", return_value=object()),
+        patch("backend.unity.backup.load_dashboard_settings", return_value=object()),
         patch(
-            "dashboard_server.invoke_unity_mcp",
+            "backend.unity.backup.invoke_unity_mcp",
             return_value=SimpleNamespace(payload={"data": payload}),
         ),
-        patch("dashboard_server.emit_log"),
+        patch("backend.unity.backup.DASHBOARD_LOGS.emit_log"),
     ):
-        result = dashboard_server.create_safe_backup_sync(
+        result = backup.create_safe_backup_sync(
             {"projectPath": "D:/project", "assetPaths": ["Assets/Test.anim"]}
         )
 
@@ -104,7 +107,7 @@ def test_create_safe_backup_projects_core_hash_readback_as_standard_receipt() ->
 def test_create_safe_backup_does_not_claim_verification_for_mismatched_readback() -> None:
     payload = _core_backup_payload()
     payload["files"][0]["after_sha256"] = "different"
-    dashboard_server._project_safe_backup_verification(payload)
+    import_jobs._project_safe_backup_verification(payload)
     assert "verified" not in payload
     assert "readback" not in payload
     assert "verification" not in payload
@@ -114,14 +117,14 @@ def test_restore_safe_backup_projects_every_file_hash_readback() -> None:
     payload = _core_restore_payload()
 
     with (
-        patch("dashboard_server.load_dashboard_settings", return_value=object()),
+        patch("backend.unity.backup.load_dashboard_settings", return_value=object()),
         patch(
-            "dashboard_server.invoke_unity_mcp",
+            "backend.unity.backup.invoke_unity_mcp",
             return_value=SimpleNamespace(payload={"data": payload}),
         ),
-        patch("dashboard_server.emit_log"),
+        patch("backend.unity.backup.DASHBOARD_LOGS.emit_log"),
     ):
-        result = dashboard_server.restore_safe_backup_sync(
+        result = backup.restore_safe_backup_sync(
             {"projectPath": "D:/project", "backupId": "vrcforge_backup_test"}
         )
 
@@ -145,11 +148,11 @@ def test_restore_safe_backup_projects_every_file_hash_readback() -> None:
 def test_restore_safe_backup_does_not_claim_verification_for_bad_or_partial_receipt() -> None:
     bad_hash = _core_restore_payload()
     bad_hash["planned"][0]["after_sha256"] = "wrong"
-    dashboard_server._project_safe_backup_restore_verification(bad_hash)
+    import_jobs._project_safe_backup_restore_verification(bad_hash)
     assert "verified" not in bad_hash
 
     partial = _core_restore_payload()
     partial["restored"][1]["status"] = "failed"
     partial["restored"][1]["error"] = "write failed"
-    dashboard_server._project_safe_backup_restore_verification(partial)
+    import_jobs._project_safe_backup_restore_verification(partial)
     assert "verified" not in partial

@@ -3,11 +3,12 @@
 The exception text/code and stale envelope shape are reduced from a real
 read-only scan receipt. No Core, provider or model is called by these tests.
 """
+from backend.context import assembly as context_assembly
+from backend.context import observations
 import pytest
 
 from agent_tool_result_contract import normalize_agent_tool_result
 from external_tool_result_contract import build_external_tool_error
-from runtime_planner_service import RuntimePlannerService
 from vrchat_blendshape_agent import UnityMcpError
 
 
@@ -34,7 +35,7 @@ def project_boundary(exc, kind="read", mutation=False, committed=False):
     )
     result = {"ok": False, "status": "failed", "error": MESSAGE, "errorDetails": error}
     outcome = normalize_agent_tool_result(result, fallback_summary="Read animation bindings.", write=kind != "read")
-    observation = RuntimePlannerService._llm_loop_step_observation(None, {
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, None, {
         "tool": "vrcforge_scan_animation_bindings", "status": "failed", "result": result, "outcome": outcome,
     })
     return error, outcome, observation

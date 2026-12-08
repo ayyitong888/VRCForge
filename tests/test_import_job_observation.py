@@ -68,7 +68,7 @@ def test_poll_observation_failure_explains_existing_submission_and_exact_next_re
     assert result["what"] and result["why"] and result["next"] == {"action": "call_tool", **result["nextAction"]}
     assert result["safeToRetry"] is False
     from agent_tool_result_contract import normalize_agent_tool_result
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     internal = normalize_agent_tool_result(result, fallback_summary="Import observation failed", write=True)
     external = AgentGateway._external_mcp_write_result(AgentGateway.__new__(AgentGateway),
         "vrcforge_import_outfit_package", {"ok":False,"result":result})["outcome"]

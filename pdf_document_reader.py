@@ -9,8 +9,8 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, Callable
 
-PDF_MAGIC = b"%PDF-"
-PDF_MAX_BYTES = 10 * 1024 * 1024
+from backend.common.media import PDF_MAGIC, PDF_MAX_BYTES, make_image_content
+
 PDF_READ_PROPERTIES = {
     "startPage": {"type": "integer", "minimum": 1, "description": "First physical PDF page (1-based)."},
     "maxPages": {"type": "integer", "minimum": 1, "maximum": 20, "description": "Maximum PDF pages in this read, default 4."},
@@ -186,8 +186,6 @@ def _read_text_window(
 
 
 def _render_page(page: Any) -> dict[str, Any]:
-    from local_image_reader import make_image_content
-
     width, height = page.get_size()
     if min(width, height) <= 0:
         raise ValueError("Invalid PDF page size.")

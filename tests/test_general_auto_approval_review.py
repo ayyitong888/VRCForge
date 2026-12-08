@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-import dashboard_server
-from provider_configuration_service import ProviderApiConfig
+from backend.host import composition
+from backend.approval.policy import write_handler_allows_future_category
+from backend.providers.configuration_service import ProviderApiConfig
+from backend.providers.turn_model import PreparedModel
 from types import SimpleNamespace
 
 
@@ -14,14 +16,14 @@ def test_dashboard_auto_review_uses_bound_provider_and_tool_free_request(monkeyp
         api_type="auto",
     )
     observed: dict[str, object] = {}
-    monkeypatch.setattr(dashboard_server._RUNTIME_PLANNER_TURN, "current_config", lambda: active)
+    monkeypatch.setattr(composition._RUNTIME_PLANNER_TURN, "current_config", lambda: active)
 
-    def review(prompt):
+    def review(_model, prompt):
         observed["prompt"] = prompt
         return SimpleNamespace(text='{"decision":"allow_auto"}')
 
-    monkeypatch.setattr(dashboard_server._RUNTIME_PLANNER_MODEL, "review", review)
-    decision = dashboard_server._review_auto_approval(
+    monkeypatch.setattr(PreparedModel, "review", review)
+    decision = composition.AGENT_GATEWAY.approval_transactions.auto_approval_reviewer(
         {
             "targetTool": "vrcforge_write_file",
             "riskLevel": "medium",
@@ -46,19 +48,19 @@ def test_dashboard_auto_review_fails_closed_when_reviewer_errors(monkeypatch) ->
         model="google/gemini-2.5-flash",
         api_type="auto",
     )
-    monkeypatch.setattr(dashboard_server._RUNTIME_PLANNER_TURN, "current_config", lambda: active)
+    monkeypatch.setattr(composition._RUNTIME_PLANNER_TURN, "current_config", lambda: active)
 
-    def fail_review(_prompt):
+    def fail_review(_model, _prompt):
         raise RuntimeError("reviewer unavailable")
 
-    monkeypatch.setattr(dashboard_server._RUNTIME_PLANNER_MODEL, "review", fail_review)
-    assert dashboard_server._review_auto_approval(
+    monkeypatch.setattr(PreparedModel, "review", fail_review)
+    assert composition.AGENT_GATEWAY.approval_transactions.auto_approval_reviewer(
         {"targetTool": "vrcforge_write_file", "arguments": {}}
     ) == "unavailable"
 
 
 def test_general_manual_approvals_offer_once_reject_and_remembered_category() -> None:
-    handlers = dashboard_server.AGENT_GATEWAY.approval_transactions._ports.state.write_handlers
+    handlers = composition.AGENT_GATEWAY.approval_transactions._ports.state.write_handlers
     for target in (
         "vrcforge_edit_file",
         "vrcforge_write_file",
@@ -69,7 +71,7 @@ def test_general_manual_approvals_offer_once_reject_and_remembered_category() ->
         handler = handlers[target]
         assert handler.allow_future_category is True
         assert handler.approval_category.startswith("general-file-")
-        assert dashboard_server.AGENT_GATEWAY._write_handler_allows_future_category(
+        assert write_handler_allows_future_category(
             handler,
             {"targetTool": target, "riskLevel": "medium"},
         ) is True

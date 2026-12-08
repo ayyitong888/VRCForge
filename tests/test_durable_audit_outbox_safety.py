@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-import agent_memory_store
+from backend.common import atomic_io
 import durable_audit_outbox as audit_module
 from durable_audit_outbox import DurableMetadataAudit
 
@@ -213,7 +213,7 @@ def test_reparse_attribute_is_rejected_without_changing_file(
     row = audit.prepare({"event": "safe", "count": 1})
     original = _encoded(row) if target_kind == "outbox" else b""
     target.write_bytes(original)
-    original_lstat = agent_memory_store.os.lstat
+    original_lstat = atomic_io.os.lstat
 
     def reparse_lstat(path: os.PathLike[str] | str, *args: Any, **kwargs: Any) -> Any:
         metadata = original_lstat(path, *args, **kwargs)
@@ -226,7 +226,7 @@ def test_reparse_attribute_is_rejected_without_changing_file(
             )
         return metadata
 
-    monkeypatch.setattr(agent_memory_store.os, "lstat", reparse_lstat)
+    monkeypatch.setattr(atomic_io.os, "lstat", reparse_lstat)
     if target_kind == "audit":
         assert audit.append_prepared(row) is False
     else:
@@ -242,7 +242,7 @@ def test_open_handle_path_identity_mismatch_is_rejected(
     audit = _audit(tmp_path)
     audit_path = tmp_path / "audit.jsonl"
     audit_path.write_bytes(_encoded(audit.prepare({"event": "safe", "count": 1})))
-    original_lstat = agent_memory_store.os.lstat
+    original_lstat = atomic_io.os.lstat
     target_calls = 0
 
     def swapped_lstat(path: os.PathLike[str] | str, *args: Any, **kwargs: Any) -> Any:
@@ -260,7 +260,7 @@ def test_open_handle_path_identity_mismatch_is_rejected(
             st_ino=int(getattr(metadata, "st_ino", 1) or 1) + 1,
         )
 
-    monkeypatch.setattr(agent_memory_store.os, "lstat", swapped_lstat)
+    monkeypatch.setattr(atomic_io.os, "lstat", swapped_lstat)
     with pytest.raises(OSError, match="changed while it was being opened"):
         audit._read(audit_path, label="Durable audit ledger")
     assert target_calls == 3

@@ -3,8 +3,8 @@ from __future__ import annotations
 import jsonschema
 import pytest
 
-from agent_gateway import AgentGateway
-from runtime_planner_service import bounded_planner_tool_schema
+from backend.host.gateway import AgentGateway
+from backend.tools.schemas import bounded_planner_tool_schema
 from sub_agent_delegate import build_sub_agent_roles
 
 
@@ -20,7 +20,7 @@ def test_delegate_subagent_registry_schema_discovers_and_validates_catalog_roles
 
     entry = next(
         tool
-        for tool in gateway.build_tool_registry()["tools"]
+        for tool in gateway.registry_projection.build_tool_registry()["tools"]
         if tool["name"] == "vrcforge_delegate_subagent"
     )
     schema = entry["inputsSchema"]
@@ -78,6 +78,6 @@ def test_delegate_registration_exposes_declared_capabilities(tmp_path):
         capabilities=("delegate",),
     )
 
-    entry = next(tool for tool in gateway.build_tool_registry()["tools"]
+    entry = next(tool for tool in gateway.registry_projection.build_tool_registry()["tools"]
                  if tool["name"] == "vrcforge_delegate_subagent")
     assert entry["capabilities"] == ["delegate"]

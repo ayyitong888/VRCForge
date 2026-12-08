@@ -1,14 +1,15 @@
 from __future__ import annotations
+from backend.context import assembly as context_assembly
+from backend.context import observations
+from backend.context import prompt as legacy_prompt
 
 import json
 
 import pytest
 
-from runtime_planner_service import (
-    PlannerCatalogSnapshot,
-    RuntimePlannerService,
-    sanitize_planner_observation_text,
-)
+from backend.tools.contracts import PlannerCatalogSnapshot
+from backend.agent.planner import RuntimePlannerService
+from backend.context.observations import sanitize_planner_observation_text
 
 
 class _Catalog:
@@ -31,7 +32,7 @@ def _evidence(observation: str) -> dict:
 
 
 def test_disk_log_page_keeps_file_and_paging_facts_for_next_plan() -> None:
-    observation = _service()._llm_loop_step_observation(
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, _service().projection,
         {
             "tool": "vrcforge_read_recent_logs",
             "status": "completed",
@@ -57,7 +58,7 @@ def test_disk_log_page_keeps_file_and_paging_facts_for_next_plan() -> None:
 
 
 def test_disk_log_page_preserves_all_entries_before_shared_paging_and_keeps_next_read() -> None:
-    observation = _service()._llm_loop_step_observation(
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, _service().projection,
         {
             "tool": "vrcforge_read_recent_logs",
             "status": "completed",
@@ -85,7 +86,7 @@ def test_disk_log_page_preserves_all_entries_before_shared_paging_and_keeps_next
 
 
 def test_disk_log_listing_preserves_retained_basenames_and_does_not_guess_a_file() -> None:
-    observation = _service()._llm_loop_step_observation(
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, _service().projection,
         {
             "tool": "vrcforge_read_recent_logs",
             "status": "completed",
@@ -109,7 +110,7 @@ def test_disk_log_listing_preserves_retained_basenames_and_does_not_guess_a_file
 
 
 def test_log_evidence_redacts_tokens_and_absolute_paths() -> None:
-    observation = _service()._llm_loop_step_observation(
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, _service().projection,
         {
             "tool": "vrcforge_read_recent_logs",
             "status": "completed",
@@ -133,8 +134,8 @@ def test_log_evidence_redacts_tokens_and_absolute_paths() -> None:
     assert evidence["source"] == "disk"
     assert evidence["logs"]
     assert "safe-startup-marker" in json.dumps(evidence, ensure_ascii=False)
-    from dashboard_server import redact_support_payload
-    exported = json.dumps(redact_support_payload(evidence))
+    from backend.host.composition import DIAGNOSTICS
+    exported = json.dumps(DIAGNOSTICS.archive.redact_support_payload(evidence))
     assert "safe-startup-marker" in exported
     assert "secret-token" not in exported
     assert "\\".join(("C:", "Users", "ExampleUser")) not in exported
@@ -142,7 +143,7 @@ def test_log_evidence_redacts_tokens_and_absolute_paths() -> None:
 
 
 def test_other_tools_do_not_receive_log_read_evidence_escape_hatch() -> None:
-    observation = _service()._llm_loop_step_observation(
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, _service().projection,
         {
             "tool": "vrcforge_health",
             "status": "completed",
@@ -158,7 +159,7 @@ def test_other_tools_do_not_receive_log_read_evidence_escape_hatch() -> None:
 
 
 def test_failed_disk_log_read_requires_explicit_filename_before_retry() -> None:
-    observation = _service()._llm_loop_step_observation(
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, _service().projection,
         {
             "tool": "vrcforge_read_recent_logs",
             "status": "failed",
@@ -178,7 +179,7 @@ def test_failed_disk_log_read_requires_explicit_filename_before_retry() -> None:
 
 
 def test_prompt_carries_log_read_evidence_to_the_next_model_request() -> None:
-    prompt = _service()._build_llm_plan_prompt(
+    prompt = legacy_prompt.build_llm_plan_prompt(_service().projection,
         "diagnose startup",
         [],
         [
@@ -212,7 +213,7 @@ def test_bearer_value_is_removed_without_leaking_the_suffix() -> None:
     sanitized = sanitize_planner_observation_text(
         "Authorization=Bearer secret-token; safe-startup-marker"
     )
-    from dashboard_server import _redact_dashboard_text
+    from backend.common.redaction import _redact_dashboard_text
     sanitized = _redact_dashboard_text(sanitized)
     assert "secret-token" not in sanitized
     assert _redact_dashboard_text("safe-startup-marker") == "safe-startup-marker"

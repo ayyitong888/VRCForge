@@ -1,9 +1,11 @@
 """Native request guidance matches the existing serial multi-call admission contract."""
+from backend.context import native as native_context
 
 import pytest
 import json
 
-from runtime_planner_service import PlannerCatalogSnapshot, RuntimePlannerService
+from backend.tools.contracts import PlannerCatalogSnapshot
+from backend.agent.planner import RuntimePlannerService
 
 
 class Catalog:
@@ -16,7 +18,7 @@ class Catalog:
 ])
 def test_native_instruction_allows_independent_calls_with_serial_write_and_control_boundaries(layer, plan_mode):
     planner = RuntimePlannerService(catalog=Catalog(), desktop=None)
-    request, _ = planner._build_native_plan_request(
+    request, _ = native_context.build_native_plan_request(planner.projection,
         [], observe={"planMode": plan_mode}, exposure_layer=layer,
         project_context_active=True, project_path="C:/fixture",
         internal_tool_blocks=["core"], global_instructions="", project_instructions="",

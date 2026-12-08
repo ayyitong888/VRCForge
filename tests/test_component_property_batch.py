@@ -1,9 +1,12 @@
 """Generic component property batch schema, identity, and forwarding contract."""
+
 from copy import deepcopy
 
+from backend.unity import editor as unity_editor
 import jsonschema
 import pytest
 
+from backend.common import values as backend_values
 from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 from unity_write_input_schemas import EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS
 
@@ -139,20 +142,20 @@ def test_handler_forwards_one_core_call_only_after_all_identity_checks(monkeypat
     import dashboard_server as dashboard
     checks, calls = [], []
     monkeypatch.setattr(batch, "validate_execution_target", lambda t, **kw: checks.append("row") or deepcopy(t))
-    monkeypatch.setattr(dashboard, "load_dashboard_settings", lambda _: object())
+    monkeypatch.setattr(unity_editor, "load_dashboard_settings", lambda _: object())
     def invoke(settings, name, args):
         assert checks == ["row", "row", "row"]
         calls.append((name, args))
         return {"successCount": 3, "failureCount": 1, "allSucceeded": False}
-    monkeypatch.setattr(dashboard, "invoke_unity_mcp", invoke)
-    monkeypatch.setattr(dashboard, "extract_tool_result_payload", lambda value: value)
-    result = dashboard.read_component_property_sync(request())
+    monkeypatch.setattr(unity_editor, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
+    result = unity_editor.read_component_property_sync(request())
     assert result["allSucceeded"] is False and result["failureCount"] == 1
     assert len(calls) == 1 and calls[0][0] == "vrc_get_property"
     bad = request()
     bad["queries"][1]["executionTarget"]["scene"]["guid"] = "other"
     with pytest.raises(ValueError):
-        dashboard.read_component_property_sync(bad)
+        unity_editor.read_component_property_sync(bad)
     assert len(calls) == 1
 
 

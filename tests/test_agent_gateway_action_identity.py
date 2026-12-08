@@ -5,13 +5,13 @@ import textwrap
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.agent.loop import run_turn_body
 from agent_task_loop import AgentTaskLoop, canonical_action_id, desktop_preflight_rejected
 
 
 @pytest.mark.parametrize("entrypoint,explicit", [(False, False), (True, False), (False, True)])
 def test_skill_registration_retains_planned_identity(entrypoint, explicit):
-    tree = ast.parse(textwrap.dedent(inspect.getsource(AgentGateway._runtime_message_impl_body)))
+    tree = ast.parse(textwrap.dedent(inspect.getsource(run_turn_body)))
     registrations = [
         (node, statement.value) for node in ast.walk(tree)
         if isinstance(node, ast.If)

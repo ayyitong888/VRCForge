@@ -1,8 +1,10 @@
+from backend.unity import approved_writes, asset_previews, checkpoint_footprint
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from backend.common import values as backend_values
 from execution_target import (
     ExecutionTargetError,
     canonical_namespace,
@@ -11,7 +13,7 @@ from execution_target import (
 from tests.execution_target_fixtures import project_identity
 from mcp_tool_descriptor import identity_scope
 from mcp_tool_descriptor import standardize_tool_descriptor
-import dashboard_server
+from backend.host import composition
 from stage1_atomic_writes import SCENE_TRANSITION_TOOL
 
 
@@ -96,8 +98,8 @@ def test_registered_set_active_then_save_replays_stateful_core_without_dropping_
         "dirtyAssetPaths": ["Assets/Other.unity", "Assets/Dirty.unity"],
     }
 
-    def result(payload: dict) -> dashboard_server.McpResult:
-        return dashboard_server.McpResult(0, "", "", payload)
+    def result(payload: dict) -> backend_values.McpResult:
+        return backend_values.McpResult(0, "", "", payload)
 
     def fake_invoke(_settings, tool_name, arguments, **_kwargs):
         if tool_name in {SCENE_TRANSITION_TOOL, "vrc_scene_save"} and arguments.get("preview") is True:
@@ -141,19 +143,20 @@ def test_registered_set_active_then_save_replays_stateful_core_without_dropping_
                                          "dirtyAssets": [{"guid": "other-guid", "path": "Assets/Other.unity"}]}})
         raise AssertionError(f"unexpected Core call: {tool_name}")
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", fake_invoke)
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace(
-        unity_mcp_timeout_seconds=30, unity_mcp_retries=0,
-    ))
-    transition_handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_scene_transition"]
+    for owner in (asset_previews, approved_writes, checkpoint_footprint):
+        monkeypatch.setattr(owner, "invoke_unity_mcp", fake_invoke)
+        monkeypatch.setattr(owner, "load_dashboard_settings", lambda _request: SimpleNamespace(
+            unity_mcp_timeout_seconds=30, unity_mcp_retries=0,
+        ))
+    transition_handler = composition.AGENT_GATEWAY._write_handlers["vrcforge_scene_transition"]
     guidance = transition_handler.description
     assert "dirty loaded scene" in guidance and "set_active" in guidance and "vrcforge_scene_save" in guidance
-    save_handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_scene_save"]
+    save_handler = composition.AGENT_GATEWAY._write_handlers["vrcforge_scene_save"]
     transition, _ = transition_handler.request_preparer(
         {"projectPath": str(tmp_path), "arguments": {"action": "set_active", "scenePath": "Assets/Dirty.unity"}},
         None,
     )
-    checkpoint = dashboard_server.prepare_authoritative_unity_checkpoint_sync(
+    checkpoint = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         tmp_path, {**transition, "_checkpointTargetTool": "vrcforge_scene_transition"}
     )
     assert checkpoint["ok"] is True

@@ -1,3 +1,5 @@
+from backend.sessions import handoff as session_handoff_storage
+
 import copy
 import json
 import os
@@ -67,19 +69,24 @@ def test_original_capture_receipt_projects_and_authorizes_without_model_markdown
     assert all(_matching_chat_response(wrong, response['sessionId'], response['clientTurnId'], uri) is None for uri in uris)
 
 def test_file_route_requires_app_auth_and_exact_stored_tool_result(tmp_path, monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
     from fastapi.testclient import TestClient
     project = tmp_path / 'project'
     project.mkdir()
     report = project / 'report.txt'
     report.write_text('inspection result', encoding='utf-8')
+    artifact_root = tmp_path / 'artifacts'
+    artifact_root.mkdir()
+    artifact = artifact_root / 'generated-report.txt'
+    artifact.write_text('generated inspection result', encoding='utf-8')
     chat = {'id': 'chat', 'sessionId': 'session', 'projectPath': str(project), 'items': [{'type': 'agent', 'response': {
-        'sessionId': 'session', 'clientTurnId': 'turn', 'steps': [{'result': {'filePath': str(report)}}], 'plan': {'reply': 'Report ready.'},
+        'sessionId': 'session', 'clientTurnId': 'turn', 'steps': [{'result': {'filePath': str(path)}} for path in (report, artifact)],
+        'plan': {'reply': 'Report ready.'},
     }}]}
-    monkeypatch.setattr(server, 'APP_AUTH_REQUIRED', True)
-    monkeypatch.setattr(server, 'APP_SESSION_TOKEN', 'fixture-file-token')
-    monkeypatch.setattr(server, 'ARTIFACTS_DIR', tmp_path / 'artifacts')
-    monkeypatch.setattr(server, '_load_handoff_chat', lambda chat_id, scope: chat if chat_id == 'chat' and scope == str(project) else None)
+    monkeypatch.setattr(server.APP_AUTH, 'required', True)
+    monkeypatch.setattr(server.APP_AUTH, 'session_token', 'fixture-file-token')
+    monkeypatch.setattr(server, 'ARTIFACTS_DIR', artifact_root)
+    monkeypatch.setattr(session_handoff_storage, '_load_handoff_chat', lambda chat_id, scope: chat if chat_id == 'chat' and scope == str(project) else None)
     body = {'path': str(report), 'chatId': 'chat', 'projectPath': str(project), 'sessionId': 'session', 'clientTurnId': 'turn'}
     with TestClient(server.app, client=('127.0.0.1', 1234)) as client:
         assert client.post('/api/app/agent/resource-file', json=body).status_code == 401
@@ -87,4 +94,7 @@ def test_file_route_requires_app_auth_and_exact_stored_tool_result(tmp_path, mon
         response = client.post('/api/app/agent/resource-file', json=body, headers=headers)
         assert response.status_code == 200
         assert Path(response.json()['path']) == report.resolve()
+        response = client.post('/api/app/agent/resource-file', json={**body, 'path': str(artifact)}, headers=headers)
+        assert response.status_code == 200, response.text
+        assert Path(response.json()['path']) == artifact.resolve()
         assert client.post('/api/app/agent/resource-file', json={**body, 'clientTurnId': 'other'}, headers=headers).status_code == 404

@@ -9,10 +9,14 @@ from PIL import Image
 import pypdfium2
 import pytest
 
-import dashboard_server as dashboard
+from backend.tools import contracts as tool_contracts
+from backend.sessions import attachments as chat_attachments
+from backend.host import composition as dashboard
 from chat_attachment_vault import ChatAttachmentVault, bind_attachment_inspection_chat
 from native_tool_images import collect_tool_images
-from runtime_planner_service import EXPOSURE_LAYER_PLANNING, planner_read_output_evidence
+from backend.tools.contracts import EXPOSURE_LAYER_PLANNING
+from backend.context.observations import planner_read_output_evidence
+from tests.app_turn_fixture import bind_app_turns
 from tests.test_native_runtime_gateway import call, finish as finish_native_turn, setup_gateway
 
 
@@ -134,8 +138,8 @@ def test_http_pdf_returns_pages(mixed_pdf, content_type):
 
 def test_chat_pdf_uses_existing_vault_attachment_reference(tmp_path, monkeypatch, mixed_pdf):
     vault = ChatAttachmentVault(tmp_path / "vault")
-    monkeypatch.setattr(dashboard, "chat_attachment_vault_store", lambda: vault)
-    monkeypatch.setattr(dashboard, "_chat_attachment_upload_path", lambda upload_id: tmp_path / upload_id)
+    monkeypatch.setattr(chat_attachments, "chat_attachment_vault_store", lambda: vault)
+    monkeypatch.setattr(chat_attachments, "_chat_attachment_upload_path", lambda upload_id: tmp_path / upload_id)
     with TestClient(dashboard.app) as client:
         begin = client.post("/api/app/chat-attachments/uploads", json={
             "name": "manual.pdf", "chatId": "pdf-chat", "declaredType": "application/pdf", "size": len(mixed_pdf),
@@ -158,7 +162,7 @@ def test_chat_pdf_uses_existing_vault_attachment_reference(tmp_path, monkeypatch
     assert result["pages"][1]["imageUri"] == result["content"][0]["uri"]
     assert f"/{attachment['payloadHash']}/page/2" in result["content"][0]["uri"]
     with bind_attachment_inspection_chat(("pdf-chat",)):
-        with pytest.raises(dashboard.AgentGatewayError, match="not found"):
+        with pytest.raises(tool_contracts.AgentGatewayError, match="not found"):
             handler({"payloadHash": "f" * 64})
 
     name = "vrcforge_inspect_chat_attachment"
@@ -169,7 +173,7 @@ def test_chat_pdf_uses_existing_vault_attachment_reference(tmp_path, monkeypatch
     ])
     gateway.register_tool(name, "When to use: inspect a chat attachment. When NOT to use: read other files.",
                           "plan/preview", handler, write=False)
-    monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
+    bind_app_turns(monkeypatch, dashboard, gateway)
     with TestClient(dashboard.app) as client:
         response = client.post("/api/app/agent/message", json={
             "message": "Read the uploaded PDF.", "chatId": "pdf-chat", "clientTurnId": "read-owned-pdf",
@@ -233,7 +237,7 @@ def test_pdf_long_page_continues_with_original_physical_page(tmp_path, mixed_pdf
 
 @pytest.mark.parametrize("project_context_active", [False, True])
 def test_pdf_options_are_available_in_both_planner_catalogs(project_context_active):
-    catalog = dashboard._RuntimePlannerCatalog().read(EXPOSURE_LAYER_PLANNING,
+    catalog = dashboard.create_runtime_planner_catalog().read(EXPOSURE_LAYER_PLANNING,
                                                        project_context_active=project_context_active)
     exposed_tools = {tool.runtime_name: tool for tool in catalog.visible_tools}
     for name in ("vrcforge_read_text_file", "vrcforge_web_fetch", "vrcforge_inspect_chat_attachment"):
@@ -266,5 +270,5 @@ def test_pdf_source_size_independent_of_page_budget(tmp_path, mixed_pdf):
 
 
 def test_planner_file_read_contract_includes_cursor():
-    from runtime_planner_service import planner_tool_input_contract
+    from backend.tools.schemas import planner_tool_input_contract
     assert {"textOffset?:integer", "pageChars?:integer"} <= set(planner_tool_input_contract("vrcforge_read_text_file"))

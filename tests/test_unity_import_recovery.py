@@ -1,4 +1,5 @@
 """Exact host receipts resolve import uncertainty without claiming workflow success."""
+
 from types import SimpleNamespace
 import copy
 import hashlib
@@ -8,29 +9,33 @@ import tarfile
 from pathlib import Path
 
 import pytest
+from backend.host import composition as server
 
+from backend.application import recoveries
+from backend.common import values as backend_values
 from approved_unity_execution import build_approved_unity_execution_plan
+import backend.unity.import_jobs as import_jobs
+import backend.unity.job_status as job_status
 
 
 def test_status_query_reconciles_the_exact_host_import_receipt(monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
 
     calls = []
     status = {"ok": True, "pending": False, "status": "completed", "jobId": "a" * 32}
     service = SimpleNamespace(reconcile_unitypackage_import_recovery=lambda args, result: calls.append((args, result)) or [{"id": "recovery"}])
-    monkeypatch.setattr(server, "AGENT_GATEWAY", SimpleNamespace(approval_transactions=service))
-    monkeypatch.setattr(server, "load_dashboard_settings", lambda value: value)
-    monkeypatch.setattr(server, "build_agent_connection_request", lambda value: value)
-    monkeypatch.setattr(server, "invoke_unity_mcp", lambda *args, **kw: status)
-    monkeypatch.setattr(server, "extract_tool_result_payload", lambda value: value)
+    monkeypatch.setattr(job_status, "load_dashboard_settings", lambda value: value)
+    monkeypatch.setattr(job_status, "build_agent_connection_request", lambda value: value)
+    monkeypatch.setattr(job_status, "invoke_unity_mcp", lambda *args, **kw: status)
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
     request = {"projectPath": "project", "jobId": "a" * 32}
-    result = server.get_unitypackage_import_status_sync(request)
+    result = recoveries.get_unitypackage_import_status_sync(request, approvals=service)
     assert calls == [(request, status)]
     assert result["reconciledRecoveries"] == [{"id": "recovery"}]
 
 
 def test_submitted_import_status_reads_same_job_after_core_reloads(monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
 
     job_id = "ab" * 16
     lookups = []
@@ -41,20 +46,19 @@ def test_submitted_import_status_reads_same_job_after_core_reloads(monkeypatch):
             raise server.UnityMcpError("Core connection closed", cause_code="unity_core_connection_failed", retryable=True)
         return {"status": "completed", "jobId": job_id, "pending": False}
 
-    monkeypatch.setattr(server, "AGENT_GATEWAY", SimpleNamespace(approval_transactions=SimpleNamespace(
-        reconcile_unitypackage_import_recovery=lambda *_: [])))
-    monkeypatch.setattr(server, "load_dashboard_settings", lambda value: value)
-    monkeypatch.setattr(server, "build_agent_connection_request", lambda value: value)
-    monkeypatch.setattr(server, "extract_tool_result_payload", lambda value: value)
-    monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
-    monkeypatch.setattr(server.time, "sleep", lambda _: None)
-    result = server.get_unitypackage_import_status_sync({"projectPath": "project", "jobId": job_id})
+    service = SimpleNamespace(reconcile_unitypackage_import_recovery=lambda *_: [])
+    monkeypatch.setattr(job_status, "load_dashboard_settings", lambda value: value)
+    monkeypatch.setattr(job_status, "build_agent_connection_request", lambda value: value)
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
+    monkeypatch.setattr(job_status, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(import_jobs.time, "sleep", lambda _: None)
+    result = recoveries.get_unitypackage_import_status_sync({"projectPath": "project", "jobId": job_id}, approvals=service)
     assert result == {"ok": True, "status": "completed", "jobId": job_id, "pending": False}
     assert lookups == [("vrc_import_unitypackage", {"jobId": job_id})] * 2
 
 
 def test_outfit_refresh_reconnects_before_dispatch_and_returns_current_console(monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
 
     calls = []
     attempts = {
@@ -70,17 +74,17 @@ def test_outfit_refresh_reconnects_before_dispatch_and_returns_current_console(m
             raise result
         return result
 
-    monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
-    monkeypatch.setattr(server, "extract_tool_result_payload", lambda value: value)
+    monkeypatch.setattr(import_jobs, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
     monkeypatch.setattr(server.time, "sleep", lambda _: None)
-    result = server._refresh_assets_after_outfit_import(SimpleNamespace(unity_project_path="project"), {})
+    result = import_jobs._refresh_assets_after_outfit_import(SimpleNamespace(unity_project_path="project"), {})
     assert result["ok"] is True
     assert result["after"]["compile"] == {"isCompiling": False, "captureComplete": True, "errorCount": 0}
     assert calls == ["vrc_refresh_asset_database", "vrc_refresh_asset_database", "vrc_get_compile_errors", "vrc_get_compile_errors"]
 
 
 def test_outfit_refresh_does_not_resubmit_when_transport_lost_write_response(monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
 
     calls = []
 
@@ -89,9 +93,9 @@ def test_outfit_refresh_does_not_resubmit_when_transport_lost_write_response(mon
         raise server.UnityMcpError("Core connection closed", cause_code="unity_core_connection_failed",
                                    retryable=True, tool_routing_started=True)
 
-    monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(import_jobs, "invoke_unity_mcp", invoke)
     with pytest.raises(server.UnityMcpError, match="connection closed"):
-        server._refresh_assets_after_outfit_import(SimpleNamespace(unity_project_path="project"), {})
+        import_jobs._refresh_assets_after_outfit_import(SimpleNamespace(unity_project_path="project"), {})
     assert len(calls) == 1
 
 
@@ -180,7 +184,7 @@ def test_incomplete_or_conflicting_evidence_keeps_recovery_blocked(receipt, fail
 
 @pytest.mark.parametrize("gate", ["success", "project_locked", "in_flight", "project_mismatch", "content_drift"])
 def test_production_recovery_finish_keeps_original_approval_failed_and_enforces_gates(receipt, gate):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     verify(receipt)  # Populate only the minimal host audit and runtime receipt.
     gateway = AgentGateway(receipt.root / "config.json", receipt.root)
@@ -215,7 +219,7 @@ def test_production_recovery_finish_keeps_original_approval_failed_and_enforces_
 
 
 def test_future_polling_failure_persists_job_witness_in_recovery(tmp_path):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from tests.test_agent_gateway_apply_lifecycle import approved_write, create_project
 
     project = create_project(tmp_path)
@@ -234,8 +238,9 @@ def test_future_polling_failure_persists_job_witness_in_recovery(tmp_path):
 
 
 def test_recheck_partial_import_uses_the_same_job_with_rotated_approval_audit(receipt, monkeypatch):
-    import dashboard_server as server
-    from agent_gateway import AgentGateway, AgentGatewayError
+    from backend.host import composition as server
+    from backend.host.gateway import AgentGateway
+    from backend.tools.contracts import AgentGatewayError
     from prepared_file_imports import capture_regular_file
     from prepared_unity_execution import install_prepared_calls
     from unity_import_recovery import import_operation_journal_path, make_import_operation_journal
@@ -294,11 +299,27 @@ def test_recheck_partial_import_uses_the_same_job_with_rotated_approval_audit(re
     monkeypatch.setattr(server, "load_dashboard_settings", lambda args: args)
     monkeypatch.setattr(server, "build_agent_connection_request", lambda args: args)
     monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
-    monkeypatch.setattr(server, "extract_tool_result_payload", lambda payload: payload)
+    monkeypatch.setattr(job_status, "load_dashboard_settings", lambda args: args)
+    monkeypatch.setattr(job_status, "build_agent_connection_request", lambda args: args)
+    monkeypatch.setattr(job_status, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda payload: payload)
     ledger.write_text("\n".join(map(json.dumps, runtime_events[:-1])), encoding="utf-8")
-    assert server.app_recheck_interrupted_apply_recovery(recovery["id"])["settled"] is False
+    from fastapi.testclient import TestClient
+    from backend.approval.recovery import RecoveryReadback
+
+    bindings = server.RECHECK_INTERRUPTED_APPLY_RECOVERY.keywords
+    monkeypatch.setitem(bindings, "approval_transactions", gateway.approval_transactions)
+    readback = RecoveryReadback(gateway.audit, server.UNITY_STATUS, server.load_dashboard_settings)
+    monkeypatch.setitem(bindings, "probe_import", readback.probe_interrupted_import_readback)
+    client = TestClient(server.app)
+    def recheck():
+        response = client.post(f"/api/app/recoveries/{recovery['id']}/recheck")
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    assert recheck()["settled"] is False
     ledger.write_text("\n".join(map(json.dumps, runtime_events)), encoding="utf-8")
-    resolved = server.app_recheck_interrupted_apply_recovery(recovery["id"])
+    resolved = recheck()
     assert resolved["settled"] is True
     assert resolved["recovery"]["resolution"] == "verified_partial_import"
     assert resolved["recovery"]["createdAt"] == recovery["createdAt"]
@@ -310,9 +331,9 @@ def test_recheck_partial_import_uses_the_same_job_with_rotated_approval_audit(re
 
 
 def test_import_job_not_found_and_reminder_dismiss_preserve_history_without_alerting(receipt, monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
     from fastapi.testclient import TestClient
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from prepared_file_imports import capture_regular_file
     from prepared_unity_execution import install_prepared_calls
     from unity_import_recovery import import_operation_journal_path, make_import_operation_journal
@@ -371,12 +392,16 @@ def test_import_job_not_found_and_reminder_dismiss_preserve_history_without_aler
         core_calls.append((name, kwargs))
         return {"ok": False, "pending": False, "status": "unavailable", "jobId": job, "reason": "unitypackage_import_job_not_found"}
 
+    live_recovery = server.AGENT_GATEWAY.checkpoint_recovery
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(server, "load_dashboard_settings", lambda args: args)
     monkeypatch.setattr(server, "build_agent_connection_request", lambda args: args)
     monkeypatch.setattr(server, "invoke_unity_mcp", missing_job)
-    monkeypatch.setattr(server, "extract_tool_result_payload", lambda payload: payload)
-    service.recovery_readback_probe = server._probe_interrupted_apply_recovery_readback
+    monkeypatch.setattr(job_status, "load_dashboard_settings", lambda args: args)
+    monkeypatch.setattr(job_status, "build_agent_connection_request", lambda args: args)
+    monkeypatch.setattr(job_status, "invoke_unity_mcp", missing_job)
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda payload: payload)
+    service.recovery_readback_probe = server.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback
     reconciled = service.reconcile_unsettled_apply_recoveries(project_root=str(receipt.project))
     assert len(reconciled) == 1
     assert reconciled[0]["importJobUnavailable"] is True
@@ -405,7 +430,8 @@ def test_import_job_not_found_and_reminder_dismiss_preserve_history_without_aler
     assert by_id["rec-job-gone"]["jobQueryAvailable"] is False
 
     # Direct dismiss updates only reminder state without approval or destroying status/evidence.
-    monkeypatch.setattr(server, "APP_SESSION_TOKEN", "test-token")
+    monkeypatch.setattr(live_recovery, "_ports", owner._ports)
+    monkeypatch.setattr(server.APP_AUTH, "session_token", "test-token")
     client = TestClient(server.app, client=("127.0.0.1", 50000))
     resp = client.post(
         "/api/app/recoveries/rec-active-notice/resolve",
@@ -435,7 +461,7 @@ def test_import_job_not_found_and_reminder_dismiss_preserve_history_without_aler
 
 
 def test_partial_import_readback_failure_sets_agent_facts_without_attention_banner(tmp_path):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from approved_unity_execution import current_approved_unity_execution
     from prepared_file_imports import capture_regular_file
     from prepared_unity_execution import build_prepared_execution_plan, install_prepared_calls

@@ -1,5 +1,7 @@
 from __future__ import annotations
+from backend.unity import checkpoint_footprint, checkpoint_io
 
+from backend.unity import editor as unity_editor
 import pytest
 
 
@@ -15,7 +17,7 @@ def checkpoint_server(tmp_path, monkeypatch):
         prepared.append((checkpoint_files, {}))
         return {"ok": True, "assetBaseline": []}
 
-    monkeypatch.setattr(server, "prepare_unity_checkpoint_sync", prepare)
+    monkeypatch.setattr(checkpoint_io, "prepare_unity_checkpoint_sync", prepare)
     return server, root, prepared
 
 
@@ -36,10 +38,10 @@ def test_runtime_sealed_blendshape_call_uses_exact_scene_checkpoint(checkpoint_s
                 "component": {"globalObjectId": "renderer-component-id",
                               "type": "UnityEngine.SkinnedMeshRenderer",
                               "exactHierarchyPath": renderer_path}}
-    monkeypatch.setattr(server, "list_execution_targets_sync", lambda _query: {
+    monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda _query: {
         "ok": True, "targets": [renderer], "totalCandidateCount": 1,
         "candidateSetHash": "renderer-set", "complete": True, "hasMore": False})
-    monkeypatch.setattr(server, "read_component_property_sync", lambda _query: {
+    monkeypatch.setattr(unity_editor, "read_component_property_sync", lambda _query: {
         "ok": True, "checkpointScope": {
             "schema": "vrcforge.component_property_checkpoint.v1", "ownerKind": "scene",
             "scenePath": scene["assetPath"], "sceneGuid": scene["guid"], "sceneDigest": scene["digest"],
@@ -51,7 +53,7 @@ def test_runtime_sealed_blendshape_call_uses_exact_scene_checkpoint(checkpoint_s
         [("vrc_apply_blendshapes", {"saveAssets": True, "avatarPath": "Avatar",
           "adjustments": [{"rendererPath": renderer_path, "blendshapeName": "Smile", "value": 0.2}]})],
         {"source": "runtime-derived-face-plan"})
-    result = server.prepare_authoritative_unity_checkpoint_sync(
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         root, {**args, "_checkpointTargetTool": "vrcforge_run_face_tuning"})
     assert result["ok"] is True, result
     assert result["archiveAssetPaths"] == [scene["assetPath"]]
@@ -66,7 +68,7 @@ def test_mixed_runtime_plan_containing_blendshape_fails_closed(checkpoint_server
         {"projectPath": str(root), "avatar": "Avatar"},
         [("vrc_apply_blendshapes", {"saveAssets": True, "avatarPath": "Avatar",
           "adjustments": [{"rendererPath": "Avatar/Face"}]}), ("vrc_other_write", {})], {})
-    result = server.prepare_authoritative_unity_checkpoint_sync(
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         root, {**args, "_checkpointTargetTool": "vrcforge_run_face_tuning"})
     assert result["ok"] is False and result["blocking"] is True
     assert prepared == []

@@ -17,13 +17,13 @@ from model_provider_adapters import (
     provider_model_descriptor,
     validate_provider_api_key,
 )
-from provider_configuration_service import (
+from backend.providers.configuration_service import (
     ProviderApiConfig,
     ProviderConfigurationPersistencePorts,
     ProviderConfigurationPolicyPorts,
     ProviderConfigurationService,
 )
-from provider_model_catalog_service import (
+from backend.providers.model_catalog_service import (
     ProviderModelCatalogPolicyPorts,
     ProviderModelCatalogSdkPorts,
     ProviderModelCatalogService,
@@ -527,17 +527,17 @@ def test_provider_api_type_rejects_deepseek_auto_model() -> None:
 def test_vision_save_rejects_missing_provider_or_placeholder_model(tmp_path, monkeypatch, body, reason):
     from fastapi.testclient import TestClient
 
-    import dashboard_server
-    from provider_configuration_service import ProviderVisionConfig
+    from backend.host import composition
+    from backend.providers.configuration_service import ProviderVisionConfig
+    from tests.provider_http_app import provider_http_app
 
     owner = _config_owner(tmp_path / "config.json")
     prior = ProviderVisionConfig(provider="openai", api_key="fixture-key", model="gpt-4.1-mini", enabled=True)
     owner.save_vision_config(prior)
     original = owner.config_path.read_bytes()
-    monkeypatch.setattr(dashboard_server, "PROVIDER_CONFIGURATION", owner)
-    monkeypatch.setattr(dashboard_server, "emit_log_async", _ignore_emission)
-    monkeypatch.setattr(dashboard_server.EVENT_BUS, "broadcast", _ignore_emission)
-    response = TestClient(dashboard_server.app).post("/api/config/vision", json=body)
+    monkeypatch.setattr(composition.DASHBOARD_LOGS, "emit_log_async", _ignore_emission)
+    monkeypatch.setattr(composition.EVENT_BUS, "broadcast", _ignore_emission)
+    response = TestClient(provider_http_app(owner, _catalog())).post("/api/config/vision", json=body)
     assert response.status_code == 400
     assert reason in response.json()["detail"]["message"]
     assert owner.current_vision_config() == prior
@@ -547,14 +547,14 @@ def test_vision_save_rejects_missing_provider_or_placeholder_model(tmp_path, mon
 def test_vision_save_keeps_an_unset_model_and_preserves_draft_settings(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
-    import dashboard_server
+    from backend.host import composition
+    from tests.provider_http_app import provider_http_app
 
     path = tmp_path / "config.json"
     owner = _config_owner(path)
-    monkeypatch.setattr(dashboard_server, "PROVIDER_CONFIGURATION", owner)
-    monkeypatch.setattr(dashboard_server, "emit_log_async", _ignore_emission)
-    monkeypatch.setattr(dashboard_server.EVENT_BUS, "broadcast", _ignore_emission)
-    client = TestClient(dashboard_server.app)
+    monkeypatch.setattr(composition.DASHBOARD_LOGS, "emit_log_async", _ignore_emission)
+    monkeypatch.setattr(composition.EVENT_BUS, "broadcast", _ignore_emission)
+    client = TestClient(provider_http_app(owner, _catalog()))
     saved = client.post("/api/config/vision", json={
         "provider": "deepseek", "api_key": "fixture-vision-key",
         "base_url": "http://127.0.0.1:9/vision", "enabled": False,
@@ -572,7 +572,7 @@ def test_vision_save_keeps_an_unset_model_and_preserves_draft_settings(tmp_path,
     document = json.loads(path.read_text(encoding="utf-8"))
     document["vision"].update(model="deepseek-auto", enabled=True)
     path.write_text(json.dumps(document), encoding="utf-8")
-    monkeypatch.setattr(dashboard_server, "PROVIDER_CONFIGURATION", _config_owner(path))
+    client = TestClient(provider_http_app(_config_owner(path), _catalog()))
     assert client.post("/api/config", json={"provider": "openai", "model": "gpt-4.1-mini"}).status_code == 200
     assert _config_owner(path).current_vision_config() == draft
     assert "deepseek-auto" not in path.read_text(encoding="utf-8")

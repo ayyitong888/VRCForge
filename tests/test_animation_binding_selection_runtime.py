@@ -99,7 +99,7 @@ def test_exact_selection_pages_and_preserves_all_keys(compiled_selection):
  assert all(len(x['keys'])==7 and x['keys'][3]['value']==3 and x['keys'][3]['inTangent']==2 for x in rows)
 
 def test_total_budget_and_key_continuation_are_complete(compiled_selection):
- from dashboard_server import _sanitize_animation_binding_continuations
+ from backend.unity.inspection import _sanitize_animation_binding_continuations
  from agent_tool_result_contract import normalize_agent_tool_result
  from agent_task_loop import _bounded_outcome
  args={'bindingView':'details','bindingSelectors':[{'path':'bra','propertyName':'m_IsActive'}],'maxTotalKeys':3}
@@ -151,16 +151,16 @@ def test_real_unity_api_compile(tmp_path):
 
 
 def test_public_schema_and_gateway_preserve_selection_fields(monkeypatch):
- import dashboard_server as dashboard
+ from backend.unity import inspection
  from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
  import jsonschema
  args={'clipPaths':['Assets/Test.anim'],'bindingView':'details','bindingSelectors':[{'path':'bra','propertyName':'m_IsActive','componentType':'GameObject'}],'bindingOffset':2,'bindingLimit':4,'clipOffset':0,'keyOffset':3,'maxTotalKeys':64}
  jsonschema.validate(args,UNITY_READ_TOOL_INPUT_SCHEMAS['vrcforge_scan_animation_bindings'])
  seen=[]
- monkeypatch.setattr(dashboard,'run_unity_artifact_scan_sync',lambda *a, **kwargs:seen.append(a) or {'ok':True})
- dashboard.scan_animation_bindings_sync(args)
+ monkeypatch.setattr(inspection,'run_unity_artifact_scan_sync',lambda *a, **kwargs:seen.append(a) or {'ok':True})
+ inspection.scan_animation_bindings_sync(args)
  for name,value in args.items():assert seen[0][3][name]==value
- dashboard.scan_animation_bindings_sync({'clipPaths':['Assets/Test.anim']})
+ inspection.scan_animation_bindings_sync({'clipPaths':['Assets/Test.anim']})
  assert set(seen[1][3])=={'controllerPath','clipPaths','includeAllProjectClips','maxClips','includeBindingDetails','maxKeysPerBinding','refreshAssets'}
  assert seen[1][3]['includeBindingDetails'] is False
  for invalid in ({'bindingSelectors':[{}]},{'bindingSelectors':[{'path':'bra','wildcard':True}]},{'bindingSelectors':[{'path':'bra'}]*33},{'maxTotalKeys':4097},{'bindingLimit':257}):
@@ -168,7 +168,7 @@ def test_public_schema_and_gateway_preserve_selection_fields(monkeypatch):
 
 
 def test_public_animation_continuations_validate_without_internal_handler_fields(monkeypatch):
-    import dashboard_server as dashboard
+    from backend.unity import inspection
     from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
     import jsonschema
 
@@ -187,11 +187,11 @@ def test_public_animation_continuations_validate_without_internal_handler_fields
     def fake_scan(*args, **kwargs):
         return kwargs['payload_transform'](payload)
 
-    monkeypatch.setattr(dashboard, 'run_unity_artifact_scan_sync', fake_scan)
+    monkeypatch.setattr(inspection, 'run_unity_artifact_scan_sync', fake_scan)
     selectors = [{"path": "Actor", "propertyName": "m_IsActive"}]
     paths = [f"Assets/Test{index}.anim" for index in range(25)]
     payload['bindings'][0]['nextKeyRequest'].pop('clipPaths')
-    result = dashboard.scan_animation_bindings_sync({'clipPaths': paths, 'bindingSelectors': selectors})
+    result = inspection.scan_animation_bindings_sync({'clipPaths': paths, 'bindingSelectors': selectors})
     schema = UNITY_READ_TOOL_INPUT_SCHEMAS['vrcforge_scan_animation_bindings']
     jsonschema.validate(result['paging']['nextRequest'], schema)
     jsonschema.validate(result['bindings'][0]['nextKeyRequest'], schema)

@@ -29,7 +29,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Iterator
 
-from pdf_document_reader import PDF_MAGIC, PDF_MAX_BYTES
+from backend.common.media import PDF_MAGIC, PDF_MAX_BYTES
 
 VAULT_SCHEMA = "vrcforge.chat_attachment_vault.v1"
 INSPECTION_SCHEMA = "vrcforge.chat_attachment_inspection.v1"

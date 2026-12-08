@@ -16,7 +16,7 @@ def test_native_budget_pause_resumes_same_session_without_replaying_tool(tmp_pat
         [first_call, finish],
     )
 
-    first = gateway.runtime_message({
+    first = gateway.turns.run_turn({
         "message": "Read this file",
         "sessionId": "native-budget-session",
         "clientTurnId": "native-budget-turn-1",
@@ -44,7 +44,7 @@ def test_native_budget_pause_resumes_same_session_without_replaying_tool(tmp_pat
     assert len(model.requests) == 1
     assert len(invoked) == 1
 
-    second = gateway.runtime_message({
+    second = gateway.turns.run_turn({
         "message": "Continue",
         "sessionId": "native-budget-session",
         "clientTurnId": "native-budget-turn-2",
@@ -77,14 +77,14 @@ def test_resume_preserves_sent_history_prefix_tools_and_runtime_state(tmp_path):
         finish,
     ])
     common = {"sessionId": "prefix-resume", "projectRoot": str(tmp_path)}
-    stopped = gateway.runtime_message({**common, "message": "Inspect two files",
+    stopped = gateway.turns.run_turn({**common, "message": "Inspect two files",
         "clientTurnId": "prefix-before", "maxAgenticTurns": 2})
     assert stopped["plan"]["nextStep"] == "paused"
     assert len(model.requests) == len(invoked) == 2
     previous = model.requests[-1]
 
     # Ordinary user continuation needs no explicit round-count setting.
-    resumed = gateway.runtime_message({**common, "message": "Continue",
+    resumed = gateway.turns.run_turn({**common, "message": "Continue",
         "clientTurnId": "prefix-after"})
     current = model.requests[-1]
     assert resumed["plan"]["nextStep"] == "done"

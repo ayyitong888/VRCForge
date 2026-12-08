@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.context.observations import RuntimePlannerDesktopObservation
 
 import hashlib
 import json
@@ -8,9 +9,15 @@ from pathlib import Path
 
 import pytest
 
-import dashboard_server
+from backend.workspace import projects as workspace_projects
+from backend.tools import contracts as tool_contracts
+from tests.app_turn_fixture import bind_tool_blocks
+from backend.host import composition
+from backend.unity import core_install
+from backend.workspace import processes as workspace_processes
 import vrcforge_runtime_paths as runtime_paths
-from agent_gateway import AgentGateway, EXTERNAL_MCP_WRITE_TOOL_BLOCKS
+from backend.host.gateway import AgentGateway
+from external_mcp_tool_blocks import EXTERNAL_MCP_WRITE_TOOL_BLOCKS
 
 
 def _write_verified_payload(root: Path, *, integrity_valid: bool = True) -> Path:
@@ -72,7 +79,7 @@ def _write_project(root: Path) -> Path:
 
 
 def test_native_avatar_task_can_bootstrap_core_without_a_unity_connection(monkeypatch, tmp_path):
-    from runtime_planner_service import RuntimePlannerService
+    from backend.agent.planner import RuntimePlannerService
     from tests.test_native_permission_modes import _set_mode
     from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, finish
 
@@ -87,14 +94,15 @@ def test_native_avatar_task_can_bootstrap_core_without_a_unity_connection(monkey
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     model = NativeModel([])
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    dashboard_server.register_agent_gateway_tools()
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    composition.register_agent_gateway_tools()
     gateway.bind_runtime_planner(RuntimePlannerService(
-        catalog=dashboard_server._RuntimePlannerCatalog(),
-        desktop=dashboard_server._RuntimePlannerDesktopObservation(),
+        catalog=composition.create_runtime_planner_catalog(),
+        desktop=RuntimePlannerDesktopObservation(composition.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=model,
         turn=NativeTurn(),
     ))
+    bind_tool_blocks(monkeypatch, composition, gateway)
     _set_mode(gateway, "roslyn_full_auto")
     project_path = project.as_posix()
     args = {"projectPath": project_path}
@@ -116,7 +124,7 @@ def test_native_avatar_task_can_bootstrap_core_without_a_unity_connection(monkey
         return call("install", install_name, args)
 
     model.replies = iter([load, call("diagnose", status_name, args), install, finish])
-    result = gateway.runtime_message({
+    result = gateway.turns.run_turn({
         "message": "帮我看看头像", "sessionId": "fresh-project", "clientTurnId": "avatar-work",
         "projectRoot": project_path, "maxAgenticTurns": 8,
     })
@@ -136,7 +144,7 @@ def test_verified_unity_core_install_retains_previous_tree(monkeypatch: pytest.M
     project = _write_project(tmp_path / "project")
     monkeypatch.setattr(runtime_paths, "ROOT_DIR", payload)
     monkeypatch.setattr(
-        dashboard_server,
+        workspace_projects,
         "resolve_target_project",
         lambda value: str(Path(value).resolve()),
     )
@@ -149,7 +157,7 @@ def test_verified_unity_core_install_retains_previous_tree(monkeypatch: pytest.M
     monkeypatch.setattr(unity_editor_refresh, "resolve_unity_project_process_id", refresh_after_copy)
     monkeypatch.setattr(unity_editor_refresh, "_request_assets_refresh", lambda pid: pid == 47)
 
-    result = dashboard_server.install_verified_unity_core_sync(
+    result = core_install.install_verified_unity_core_sync(
         {"projectPath": str(project)}
     )
 
@@ -188,12 +196,12 @@ def test_verified_unity_core_install_preserves_generated_and_unmanaged_project_a
     user_extension.write_text("keep me", encoding="utf-8")
     monkeypatch.setattr(runtime_paths, "ROOT_DIR", payload)
     monkeypatch.setattr(
-        dashboard_server,
+        workspace_projects,
         "resolve_target_project",
         lambda value: str(Path(value).resolve()),
     )
 
-    result = dashboard_server.install_verified_unity_core_sync({"projectPath": str(project)})
+    result = core_install.install_verified_unity_core_sync({"projectPath": str(project)})
 
     assert result["ok"] is True
     assert (generated / "FinalAvatar_BaseFX.controller").read_text(encoding="utf-8") == "user generated FX"
@@ -215,12 +223,12 @@ def test_backend_payload_hash_drift_does_not_block_core_install(
     project = _write_project(tmp_path / "project")
     monkeypatch.setattr(runtime_paths, "ROOT_DIR", payload)
     monkeypatch.setattr(
-        dashboard_server,
+        workspace_projects,
         "resolve_target_project",
         lambda value: str(Path(value).resolve()),
     )
 
-    result = dashboard_server.install_verified_unity_core_sync({"projectPath": str(project)})
+    result = core_install.install_verified_unity_core_sync({"projectPath": str(project)})
     assert result["ok"] is True
     assert result["sourceIdentity"]["compiledIdentity"]["coreVersion"] == "1.7.10"
     assert (Path(result["backupPath"]) / "old-core.txt").read_text(encoding="utf-8") == "old"
@@ -235,7 +243,7 @@ def test_packaged_generic_project_install_ignores_backend_payload_hash_drift(
     project = _write_project(tmp_path / "project")
     monkeypatch.setattr(runtime_paths, "ROOT_DIR", payload)
 
-    result = dashboard_server.install_vrcforge_into_unity_project(project, require_verified_source=True)
+    result = core_install.install_vrcforge_into_unity_project(project, require_verified_source=True)
     assert result["backups"]["vrcforge"]
     assert (project / "Assets" / "VRCForge" / "new-core.txt").read_text(encoding="utf-8") == "new"
 
@@ -251,7 +259,7 @@ def test_core_identity_does_not_require_executable_integrity_metadata(monkeypatc
     (tmp_path / "VRCForge.exe").unlink()
     (tmp_path / "backend/vrcforge_backend.exe").unlink()
     monkeypatch.setattr(runtime_paths, "ROOT_DIR", tmp_path)
-    identity = dashboard_server._verified_unity_core_source_identity(source)
+    identity = core_install._verified_unity_core_source_identity(source)
     assert identity["compiledIdentity"]["coreVersion"] == "1.7.10"
     assert len(identity["coreTree"]["sha256"]) == 64
 
@@ -263,21 +271,21 @@ def test_missing_core_version_is_rejected_before_project_write(monkeypatch, tmp_
     contract.write_text(contract.read_text().replace('internal const string ProductVersion = "1.7.10";', ""))
     project = _write_project(tmp_path / "project")
     monkeypatch.setattr(runtime_paths, "ROOT_DIR", payload)
-    monkeypatch.setattr(dashboard_server, "resolve_target_project", lambda value: str(Path(value).resolve()))
+    monkeypatch.setattr(workspace_projects, "resolve_target_project", lambda value: str(Path(value).resolve()))
     with pytest.raises(RuntimeError, match="missing ProductVersion"):
-        dashboard_server.install_verified_unity_core_sync({"projectPath": str(project)})
+        core_install.install_verified_unity_core_sync({"projectPath": str(project)})
 
     assert (project / "Assets" / "VRCForge" / "old-core.txt").read_text(encoding="utf-8") == "old"
     assert not (project / ".vrcforge").exists()
 
 
 def test_verified_unity_core_install_is_one_external_project_write() -> None:
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers[  # noqa: SLF001
+    handler = composition.AGENT_GATEWAY._write_handlers[  # noqa: SLF001
         "vrcforge_install_unity_core"
     ]
     assert handler.risk_level == "high"
-    assert handler.handler is dashboard_server.install_verified_unity_core_sync
-    assert handler.request_preparer is dashboard_server.prepare_verified_unity_core_install_request
+    assert handler.handler is core_install.install_verified_unity_core_sync
+    assert handler.request_preparer is core_install.prepare_verified_unity_core_install_request
     assert "vrcforge_install_unity_core" in EXTERNAL_MCP_WRITE_TOOL_BLOCKS["project"]
 
 
@@ -290,11 +298,11 @@ def test_failed_core_install_restores_previous_tree_and_retains_backup(
     project = _write_project(tmp_path / "project")
     monkeypatch.setattr(runtime_paths, "ROOT_DIR", payload)
     monkeypatch.setattr(
-        dashboard_server,
+        workspace_projects,
         "resolve_target_project",
         lambda value: str(Path(value).resolve()),
     )
-    original_copy = dashboard_server._copy_tree_clean_with_meta
+    original_copy = core_install._copy_tree_clean_with_meta
     calls = 0
 
     def fail_first_install_copy(source_path: Path, destination_path: Path) -> None:
@@ -306,8 +314,8 @@ def test_failed_core_install_restores_previous_tree_and_retains_backup(
             raise RuntimeError("simulated install copy failure")
         original_copy(source_path, destination_path)
 
-    monkeypatch.setattr(dashboard_server, "_copy_tree_clean_with_meta", fail_first_install_copy)
-    result = dashboard_server.install_verified_unity_core_sync({"projectPath": str(project)})
+    monkeypatch.setattr(core_install, "_copy_tree_clean_with_meta", fail_first_install_copy)
+    result = core_install.install_verified_unity_core_sync({"projectPath": str(project)})
 
     assert result["ok"] is False
     assert result["commitState"] == "rolled_back"
@@ -327,13 +335,13 @@ def test_manual_core_restore_requires_exact_receipt_and_preserves_safety_copy(
     project = _write_project(tmp_path / "project")
     monkeypatch.setattr(runtime_paths, "ROOT_DIR", payload)
     monkeypatch.setattr(
-        dashboard_server,
+        workspace_projects,
         "resolve_target_project",
         lambda value: str(Path(value).resolve()),
     )
-    install = dashboard_server.install_verified_unity_core_sync({"projectPath": str(project)})
+    install = core_install.install_verified_unity_core_sync({"projectPath": str(project)})
 
-    restored = dashboard_server.restore_unity_core_sync(
+    restored = core_install.restore_unity_core_sync(
         {
             "projectPath": str(project),
             "backupPath": install["backupPath"],
@@ -360,15 +368,15 @@ def test_manual_core_restore_refuses_changed_installed_tree_without_writing(
     project = _write_project(tmp_path / "project")
     monkeypatch.setattr(runtime_paths, "ROOT_DIR", payload)
     monkeypatch.setattr(
-        dashboard_server,
+        workspace_projects,
         "resolve_target_project",
         lambda value: str(Path(value).resolve()),
     )
-    install = dashboard_server.install_verified_unity_core_sync({"projectPath": str(project)})
+    install = core_install.install_verified_unity_core_sync({"projectPath": str(project)})
     (project / "Assets" / "VRCForge" / "later-user-change.txt").write_text("keep", encoding="utf-8")
 
-    with pytest.raises(dashboard_server.AgentGatewayError, match="changed after the receipt"):
-        dashboard_server.restore_unity_core_sync(
+    with pytest.raises(tool_contracts.AgentGatewayError, match="changed after the receipt"):
+        core_install.restore_unity_core_sync(
             {
                 "projectPath": str(project),
                 "backupPath": install["backupPath"],
@@ -390,28 +398,28 @@ def test_failed_manual_core_restore_compensates_from_its_own_safety_copy(
     project = _write_project(tmp_path / "project")
     monkeypatch.setattr(runtime_paths, "ROOT_DIR", payload)
     monkeypatch.setattr(
-        dashboard_server,
+        workspace_projects,
         "resolve_target_project",
         lambda value: str(Path(value).resolve()),
     )
-    install = dashboard_server.install_verified_unity_core_sync({"projectPath": str(project)})
+    install = core_install.install_verified_unity_core_sync({"projectPath": str(project)})
     backup = Path(install["backupPath"]).resolve()
     target = (project / "Assets" / "VRCForge").resolve()
-    original_copy = dashboard_server._copy_tree_clean_with_meta
+    original_copy = core_install._copy_tree_clean_with_meta
     failed = False
 
     def fail_selected_backup_copy(source_path: Path, destination_path: Path) -> None:
         nonlocal failed
         if not failed and source_path.resolve() == backup and destination_path.resolve() == target:
             failed = True
-            dashboard_server._remove_path_with_meta(destination_path)
+            core_install._remove_path_with_meta(destination_path)
             destination_path.mkdir(parents=True)
             (destination_path / "partial.txt").write_text("partial", encoding="utf-8")
             raise RuntimeError("simulated restore copy failure")
         original_copy(source_path, destination_path)
 
-    monkeypatch.setattr(dashboard_server, "_copy_tree_clean_with_meta", fail_selected_backup_copy)
-    result = dashboard_server.restore_unity_core_sync(
+    monkeypatch.setattr(core_install, "_copy_tree_clean_with_meta", fail_selected_backup_copy)
+    result = core_install.restore_unity_core_sync(
         {
             "projectPath": str(project),
             "backupPath": install["backupPath"],
@@ -429,11 +437,11 @@ def test_failed_manual_core_restore_compensates_from_its_own_safety_copy(
 
 
 def test_manual_core_restore_is_one_high_risk_external_project_write() -> None:
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers[  # noqa: SLF001
+    handler = composition.AGENT_GATEWAY._write_handlers[  # noqa: SLF001
         "vrcforge_restore_unity_core"
     ]
     assert handler.risk_level == "high"
-    assert handler.handler is dashboard_server.restore_unity_core_sync
+    assert handler.handler is core_install.restore_unity_core_sync
     assert "vrcforge_restore_unity_core" in EXTERNAL_MCP_WRITE_TOOL_BLOCKS["project"]
 
 
@@ -466,18 +474,18 @@ def test_core_upgrade_status_distinguishes_reload_wait_from_compile_failure(
         "versionSource": "compiled_constant",
     }
     monkeypatch.setattr(
-        dashboard_server,
+        workspace_projects,
         "resolve_target_project",
         lambda value: str(Path(value).resolve()),
     )
-    monkeypatch.setattr(dashboard_server, "_resolve_install_source_assets", lambda: tmp_path / "source")
+    monkeypatch.setattr(core_install, "_resolve_install_source_assets", lambda: tmp_path / "source")
     monkeypatch.setattr(
-        dashboard_server,
+        core_install,
         "_unity_core_compiled_identity",
         lambda _source: expected,
     )
     monkeypatch.setattr(
-        dashboard_server,
+        core_install,
         "probe_unity_mcp_core_diagnostics",
         lambda *_args, **_kwargs: {
             "coreInfo": {
@@ -507,7 +515,7 @@ def test_core_upgrade_status_distinguishes_reload_wait_from_compile_failure(
         },
     )
 
-    result = dashboard_server.core_upgrade_status_sync(
+    result = core_install.core_upgrade_status_sync(
         {
             "projectPath": str(project),
             "installedAt": "2026-08-22T00:00:01+00:00",
@@ -537,18 +545,18 @@ def test_core_upgrade_status_reports_descriptor_missing_without_throwing(
     core_source.parent.mkdir(parents=True)
     core_source.write_text("// fixture", encoding="utf-8")
     monkeypatch.setattr(
-        dashboard_server,
+        workspace_projects,
         "resolve_target_project",
         lambda value: str(Path(value).resolve()),
     )
-    monkeypatch.setattr(dashboard_server, "_resolve_install_source_assets", lambda: tmp_path / "source")
+    monkeypatch.setattr(core_install, "_resolve_install_source_assets", lambda: tmp_path / "source")
     monkeypatch.setattr(
-        dashboard_server,
+        core_install,
         "_unity_core_compiled_identity",
         lambda _source: expected,
     )
     monkeypatch.setattr(
-        dashboard_server,
+        core_install,
         "_latest_vrcforge_core_startup_diagnostic",
         lambda: {
             "schema": "vrcforge.core_startup_diagnostic.v1",
@@ -557,12 +565,12 @@ def test_core_upgrade_status_reports_descriptor_missing_without_throwing(
         },
     )
     monkeypatch.setattr(
-        dashboard_server,
+        core_install,
         "probe_unity_mcp_core_diagnostics",
         lambda *_args, **_kwargs: pytest.fail("descriptor-missing status must not route Core diagnostics"),
     )
 
-    result = dashboard_server.core_upgrade_status_sync({"projectPath": str(project)})
+    result = core_install.core_upgrade_status_sync({"projectPath": str(project)})
 
     assert result["ok"] is True
     assert result["status"] == "core_start_failed"
@@ -579,23 +587,21 @@ def test_core_upgrade_status_reports_descriptor_missing_without_throwing(
     assert result["diagnostics"]["commitState"] == "not_started"
 
     core_source.unlink()
-    result = dashboard_server.core_upgrade_status_sync({"projectPath": str(project)})
+    result = core_install.core_upgrade_status_sync({"projectPath": str(project)})
     assert result["status"] == "core_not_installed"
     assert result["diagnostics"]["startupDiagnostic"] is None
 
 
 def test_core_status_does_not_read_install_tree_hashes(monkeypatch, tmp_path):
-    import dashboard_server
-
-    source = Path(dashboard_server.__file__).resolve().parent / "Assets" / "VRCForge"
-    monkeypatch.setattr(dashboard_server, "resolve_target_project", lambda _: str(tmp_path))
-    monkeypatch.setattr(dashboard_server, "_resolve_install_source_assets", lambda: source)
+    source = runtime_paths.ROOT_DIR / "Assets" / "VRCForge"
+    monkeypatch.setattr(workspace_projects, "resolve_target_project", lambda _: str(tmp_path))
+    monkeypatch.setattr(core_install, "_resolve_install_source_assets", lambda: source)
     monkeypatch.setattr(
-        dashboard_server, "_unity_core_tree_identity",
+        core_install, "_unity_core_tree_identity",
         lambda *_: pytest.fail("read-only Core status must not hash the installation tree"),
     )
 
-    result = dashboard_server.core_upgrade_status_sync({"projectPath": str(tmp_path)})
+    result = core_install.core_upgrade_status_sync({"projectPath": str(tmp_path)})
 
     assert result["status"] == "core_not_installed"
     assert result["expectedCompiledIdentity"]["versionSource"] == "compiled_constant"
@@ -626,9 +632,9 @@ def test_core_upgrade_status_routes_refused_connection(
     descriptor = project / "Library" / "VRCForge" / "mcp-core.json"
     descriptor.parent.mkdir(parents=True)
     descriptor.write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(dashboard_server, "_resolve_install_source_assets", lambda: source)
+    monkeypatch.setattr(core_install, "_resolve_install_source_assets", lambda: source)
     monkeypatch.setattr(
-        dashboard_server,
+        core_install,
         "probe_unity_mcp_core_diagnostics",
         lambda *_args, **_kwargs: {"transportError": "[WinError 10061] Connection refused"},
     )
@@ -638,20 +644,20 @@ def test_core_upgrade_status_routes_refused_connection(
         "unknown": [{"commandLine": "Unity.exe"}],
     }
     monkeypatch.setattr(
-        dashboard_server, "list_running_unity_processes",
+        workspace_processes, "list_running_unity_processes",
         lambda *, require_discovery_evidence: processes[editor_state],
     )
     monkeypatch.setattr(
-        dashboard_server, "install_vrcforge_into_unity_project",
+        core_install, "install_vrcforge_into_unity_project",
         lambda *_args, **_kwargs: pytest.fail("Core status must not write"),
     )
     monkeypatch.setattr(
-        dashboard_server, "launch_unity_subprocess",
+        workspace_processes, "launch_unity_subprocess",
         lambda *_args, **_kwargs: pytest.fail("Core status must not launch an editor"),
     )
 
     installed_at = "2026-11-19T11:55:41.014275+00:00"
-    result = dashboard_server.core_upgrade_status_sync(
+    result = core_install.core_upgrade_status_sync(
         {"projectPath": str(project), "installedAt": installed_at},
     )
 

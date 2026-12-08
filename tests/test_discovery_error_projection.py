@@ -1,7 +1,8 @@
 import json
 
 from internal_tool_blocks import canonical_tool_tree
-from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool, planner_tool_input_schema
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
+from backend.tools.schemas import planner_tool_input_schema
 from tests.test_native_runtime_gateway import call, run, setup_gateway
 from tests.test_runtime_planner_service import FakeCatalog
 
@@ -47,7 +48,7 @@ def test_invalid_native_block_projects_frozen_legal_blocks_without_dispatch(tmp_
         block="files",
         write=False,
     )
-    gateway.runtime_planner._catalog = FakeCatalog(
+    gateway.turns.runtime_planner._catalog = FakeCatalog(
         planning=PlannerCatalogSnapshot(
             visible_tools=(loader, read), routable_tools=(loader, read)
         )

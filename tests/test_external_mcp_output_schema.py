@@ -12,7 +12,7 @@ from agent_mcp_standard import McpStandardRouter, LATEST_PROTOCOL_VERSION
 
 @pytest.fixture(scope="module")
 def catalogue():
-    import dashboard_server as server
+    from backend.host import composition as server
     tools = server.AGENT_GATEWAY.build_external_mcp_tools("execution", tool_blocks=["*"])
     assert len(tools) >= 246
     assert len({tool["name"] for tool in tools}) == len(tools)

@@ -3,8 +3,8 @@ from __future__ import annotations
 import zipfile
 from pathlib import Path
 
-import agent_checkpoint_recovery
-from agent_gateway import AgentGateway
+import backend.approval.recovery
+from backend.host.gateway import AgentGateway
 from external_mcp_tool_blocks import EXTERNAL_MCP_WRITE_TOOL_BLOCKS
 from mcp_tool_descriptor import write_runtime_identity_required
 from unity_tool_schema_projection import canonical_unity_write_tool_input_schema
@@ -26,10 +26,10 @@ def test_manual_checkpoint_archives_and_restores_project_files_including_package
         path.write_bytes(content)
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "approval"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     tool = "vrcforge_create_project_checkpoint"
     gateway.approval_transactions.register_write_handler(
         tool,
@@ -38,7 +38,7 @@ def test_manual_checkpoint_archives_and_restores_project_files_including_package
         gateway.approval_transactions.create_manual_project_checkpoint,
         pre_write_checkpoint_required=False,
     )
-    registry = gateway.build_tool_registry(config)
+    registry = gateway.registry_projection.build_tool_registry(config)
     checkpoint_tool = next(item for item in registry["tools"] if item["name"] == tool)
     rollback_policy = checkpoint_tool["rollbackPolicy"]
     assert checkpoint_tool["requiresApproval"] is True
@@ -50,17 +50,17 @@ def test_manual_checkpoint_archives_and_restores_project_files_including_package
     assert rollback_policy["checkpointScope"] == []
     assert rollback_policy["restoreTool"] == ""
     assert "restoring it is a separate approved write" in rollback_policy["note"]
-    gateway.register_external_mcp_unity_tool(tool, "checkpoint")
+    gateway.external_catalog.register_external_mcp_unity_tool(tool, "checkpoint")
     session = "external:manual-checkpoint"
     gateway._runtime_session_state.set_checkpoint_choice(
         session, {"mode": "skip", "quote": "Skip automatic checkpoints for this session"},
     )
 
     request = {"projectPath": str(project)}
-    with gateway.resource_context(session):
-        proposal = gateway.call_external_mcp_tool(tool, request)
+    with gateway.resources.resource_context(session):
+        proposal = gateway.external_tools.call_external_mcp_tool(tool, request)
         assert proposal["status"] == "awaiting_approval", proposal
-        receipt = gateway.call_external_mcp_tool(tool, {
+        receipt = gateway.external_tools.call_external_mcp_tool(tool, {
             **request,
             "confirmation": review_external_proposal(gateway, proposal),
         })
@@ -124,7 +124,7 @@ def test_manual_checkpoint_archive_failure_removes_partial_archive(tmp_path: Pat
     def fail_archive_write(*_args, **_kwargs):
         raise OSError("fixture archive write failure")
 
-    monkeypatch.setattr(agent_checkpoint_recovery.zipfile.ZipFile, "write", fail_archive_write)
+    monkeypatch.setattr(backend.approval.recovery.zipfile.ZipFile, "write", fail_archive_write)
     result = gateway.approval_transactions.create_manual_project_checkpoint({"projectPath": str(project)})
     assert result["ok"] is False and result["status"] == "failed"
     archive_path = Path(result["archivePath"])

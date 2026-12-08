@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from fastapi.responses import JSONResponse
+from backend.transport.http.system import APP_INTERNAL_SHUTDOWN_PATH
+from fastapi import Request
+from backend.host import server as host_server
 import asyncio
 import hashlib
 import hmac
@@ -17,7 +21,10 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-import dashboard_server
+from dashboard_api_models import SupportBundleRequest, DiagnosticsConfigRequest
+from backend.host import composition
+from dashboard_api_models import AdvancedSettingsRequest
+from backend.workspace import processes as workspace_processes
 from developer_options_guard import DeveloperOptionsChallengeError, DeveloperOptionsGuard
 from diagnostic_logging import (
     DiagnosticLogManager,
@@ -108,9 +115,9 @@ def test_read_recent_logs_handler_explicit_offset_pages_past_the_tail(tmp_path: 
         encoding="utf-8",
     )
 
-    with patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", manager):
-        first = dashboard_server.read_recent_logs_tool({"source": "disk", "file": path.name, "limit": 500, "offset": 0})
-        second = dashboard_server.read_recent_logs_tool({"source": "disk", "file": path.name, "limit": 500, "offset": first["nextOffset"]})
+    with patch.object(composition.DASHBOARD_LOGS, "manager", manager):
+        first = composition.DIAGNOSTIC_SETTINGS.read_recent_logs_tool({"source": "disk", "file": path.name, "limit": 500, "offset": 0})
+        second = composition.DIAGNOSTIC_SETTINGS.read_recent_logs_tool({"source": "disk", "file": path.name, "limit": 500, "offset": first["nextOffset"]})
 
     assert first["offset"] == 0
     assert first["nextOffset"] == 500
@@ -158,13 +165,13 @@ def test_read_recent_logs_handler_keeps_empty_memory_default_and_reads_selected_
         encoding="utf-8",
     )
     with (
-        patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", manager),
-        patch.object(dashboard_server, "recent_log_snapshot", return_value=[]),
-        patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "recent_audit_logs", return_value=[]),
+        patch.object(composition.DASHBOARD_LOGS, "manager", manager),
+        patch.object(composition.DASHBOARD_LOGS, "recent_log_snapshot", return_value=[]),
+        patch.object(type(composition.AGENT_GATEWAY.audit), "recent_audit_logs", return_value=[]),
     ):
-        memory = dashboard_server.read_recent_logs_tool({})
-        disk = dashboard_server.read_recent_logs_tool({"source": "disk", "file": path.name})
-        listing = dashboard_server.read_recent_logs_tool({"source": "disk"})
+        memory = composition.DIAGNOSTIC_SETTINGS.read_recent_logs_tool({})
+        disk = composition.DIAGNOSTIC_SETTINGS.read_recent_logs_tool({"source": "disk", "file": path.name})
+        listing = composition.DIAGNOSTIC_SETTINGS.read_recent_logs_tool({"source": "disk"})
 
     assert memory == {"ok": True, "source": "memory", "logs": [], "agentLogs": [], "truncated": False}
     assert disk["source"] == "disk"
@@ -174,14 +181,14 @@ def test_read_recent_logs_handler_keeps_empty_memory_default_and_reads_selected_
 
 def test_read_recent_logs_handler_marks_memory_truncation_and_rejects_mixed_or_invalid_source() -> None:
     entries = [{"message": "one"}, {"message": "two"}]
-    with patch.object(dashboard_server, "recent_log_snapshot", return_value=entries):
-        result = dashboard_server.read_recent_logs_tool({"limit": 1})
+    with patch.object(composition.DASHBOARD_LOGS, "recent_log_snapshot", return_value=entries):
+        result = composition.DIAGNOSTIC_SETTINGS.read_recent_logs_tool({"limit": 1})
     assert result["logs"] == entries[-1:]
     assert result["truncated"] is True
     with pytest.raises(ValueError):
-        dashboard_server.read_recent_logs_tool({"file": "vrcforge_2026-09-12_01-02-03_1.log"})
+        composition.DIAGNOSTIC_SETTINGS.read_recent_logs_tool({"file": "vrcforge_2026-09-12_01-02-03_1.log"})
     with pytest.raises(ValueError):
-        dashboard_server.read_recent_logs_tool({"source": None})
+        composition.DIAGNOSTIC_SETTINGS.read_recent_logs_tool({"source": None})
 
 
 def test_internal_runtime_shutdown_requires_exact_ipc_proof_and_runs_after_response() -> None:
@@ -191,7 +198,7 @@ def test_internal_runtime_shutdown_requires_exact_ipc_proof_and_runs_after_respo
         token.encode("utf-8"),
         (
             "vrcforge.tauri-ipc-bridge.v1\n"
-            f"POST\n{dashboard_server.APP_INTERNAL_SHUTDOWN_PATH}"
+            f"POST\n{APP_INTERNAL_SHUTDOWN_PATH}"
         ).encode("utf-8"),
         hashlib.sha256,
     ).hexdigest()
@@ -205,25 +212,25 @@ def test_internal_runtime_shutdown_requires_exact_ipc_proof_and_runs_after_respo
         "X-VRCForge-Transport-Proof": proof,
     }
 
-    dashboard_server.register_owned_uvicorn_server(server)
+    host_server.register_owned_uvicorn_server(server)
     try:
         with (
-            patch.object(dashboard_server, "APP_AUTH_REQUIRED", False),
-            patch.object(dashboard_server, "APP_SESSION_TOKEN", token),
-            TestClient(dashboard_server.app) as client,
+            patch.object(composition.APP_AUTH, "required", False),
+            patch.object(composition.APP_AUTH, "session_token", token),
+            TestClient(composition.app) as client,
         ):
             proof_without_bearer = client.post(
-                dashboard_server.APP_INTERNAL_SHUTDOWN_PATH,
+                APP_INTERNAL_SHUTDOWN_PATH,
                 headers={key: value for key, value in ipc_headers.items() if key != "Authorization"},
             )
             assert proof_without_bearer.status_code == 401
             assert server.should_exit is False
 
-            direct = client.post(dashboard_server.APP_INTERNAL_SHUTDOWN_PATH, headers=direct_headers)
+            direct = client.post(APP_INTERNAL_SHUTDOWN_PATH, headers=direct_headers)
             assert direct.status_code == 403
             assert server.should_exit is False
 
-            accepted = client.post(dashboard_server.APP_INTERNAL_SHUTDOWN_PATH, headers=ipc_headers)
+            accepted = client.post(APP_INTERNAL_SHUTDOWN_PATH, headers=ipc_headers)
             assert accepted.status_code == 202
             assert accepted.json() == {
                 "ok": True,
@@ -234,40 +241,40 @@ def test_internal_runtime_shutdown_requires_exact_ipc_proof_and_runs_after_respo
             # assertion therefore proves the response was produced first.
             assert server.should_exit is True
     finally:
-        dashboard_server.clear_owned_uvicorn_server(server)
+        host_server.clear_owned_uvicorn_server(server)
 
 
 def test_owned_uvicorn_server_lifecycle_clears_global_after_return_and_error() -> None:
     config = object()
     returned_server = Mock()
     returned_server.run.side_effect = lambda: (
-        dashboard_server.current_owned_uvicorn_server() is returned_server
+        host_server.current_owned_uvicorn_server() is returned_server
     ) or pytest.fail("owned server was not registered while running")
 
     with (
-        patch.object(dashboard_server.uvicorn, "Config", return_value=config) as config_factory,
-        patch.object(dashboard_server.uvicorn, "Server", return_value=returned_server),
+        patch.object(host_server.uvicorn, "Config", return_value=config) as config_factory,
+        patch.object(host_server.uvicorn, "Server", return_value=returned_server),
     ):
-        dashboard_server.run_owned_uvicorn_server("127.0.0.1", 18757)
+        host_server.run_owned_uvicorn_server(composition.app, "127.0.0.1", 18757)
 
     config_factory.assert_called_once_with(
-        app=dashboard_server.app,
+        app=composition.app,
         host="127.0.0.1",
         port=18757,
         log_level="info",
         access_log=False,
     )
-    assert dashboard_server.current_owned_uvicorn_server() is None
+    assert host_server.current_owned_uvicorn_server() is None
 
     failed_server = Mock()
     failed_server.run.side_effect = RuntimeError("test server failure")
     with (
-        patch.object(dashboard_server.uvicorn, "Config", return_value=config),
-        patch.object(dashboard_server.uvicorn, "Server", return_value=failed_server),
+        patch.object(host_server.uvicorn, "Config", return_value=config),
+        patch.object(host_server.uvicorn, "Server", return_value=failed_server),
         pytest.raises(RuntimeError, match="test server failure"),
     ):
-        dashboard_server.run_owned_uvicorn_server("127.0.0.1", 18758)
-    assert dashboard_server.current_owned_uvicorn_server() is None
+        host_server.run_owned_uvicorn_server(composition.app, "127.0.0.1", 18758)
+    assert host_server.current_owned_uvicorn_server() is None
 
 
 def test_timestamp_filename_exclusive_suffix_and_readable_single_line_utf8() -> None:
@@ -362,16 +369,15 @@ def test_error_threshold_keeps_only_essential_baseline_and_real_errors() -> None
             "computerUseEverEnabled": False,
         }
         with (
-            patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy),
-            patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", manager),
-            patch.object(dashboard_server, "RECENT_LOGS", manager.recent_entries),
-            patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "permission_state", return_value=permission),
-            patch.object(dashboard_server.AGENT_GATEWAY, "advanced_settings_state", return_value=advanced),
-            patch.object(dashboard_server.EVENT_BUS, "broadcast", new=AsyncMock()),
-            patch.object(dashboard_server, "current_diagnostic_identity_context", return_value={}),
+            patch.object(composition, "DIAGNOSTIC_PRIVACY", privacy),
+            patch.object(composition.DASHBOARD_LOGS, "manager", manager),
+            patch.object(type(composition.AGENT_GATEWAY.approval_transactions), "permission_state", return_value=permission),
+            patch.object(composition.AGENT_GATEWAY.settings, "advanced_settings_state", return_value=advanced),
+            patch.object(composition.EVENT_BUS, "broadcast", new=AsyncMock()),
+            patch.object(composition.DASHBOARD_LOGS, "identity_context", return_value={}),
         ):
-            asyncio.run(dashboard_server.emit_safety_posture_snapshot("startup"))
-            asyncio.run(dashboard_server.emit_safety_posture_snapshot("normal_shutdown"))
+            asyncio.run(composition.DIAGNOSTIC_SETTINGS.emit_safety_posture_snapshot("startup"))
+            asyncio.run(composition.DIAGNOSTIC_SETTINGS.emit_safety_posture_snapshot("normal_shutdown"))
 
         snapshots = [
             entry
@@ -493,7 +499,7 @@ def test_local_log_disk_memory_and_history_preserve_original_paths_and_values() 
         disk = parse_log_line(manager.active_path.read_text(encoding="utf-8").strip())
         assert disk["data"] == emitted["data"]
         assert manager.status()["redaction"]["beforeDisk"] is False
-        assert dashboard_server.summarize_debug_payload(payload) == payload
+        assert composition.dashboard_log_operations.summarize_debug_payload(payload) == payload
         assert not (root / "config" / "diagnostic-identities.json").exists()
 
 
@@ -886,25 +892,24 @@ def test_http_interaction_levels_keep_successful_reads_out_of_debug() -> None:
         privacy, manager = make_manager(Path(temp_dir))
         manager.update_config(log_level="debug")
         with (
-            patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy),
-            patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", manager),
-            patch.object(dashboard_server, "RECENT_LOGS", manager.recent_entries),
-            patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync"),
-            patch.object(dashboard_server, "current_diagnostic_identity_context", return_value={}),
+            patch.object(composition, "DIAGNOSTIC_PRIVACY", privacy),
+            patch.object(composition.DASHBOARD_LOGS, "manager", manager),
+            patch.object(composition.EVENT_BUS, "broadcast_from_sync"),
+            patch.object(composition.DASHBOARD_LOGS, "identity_context", return_value={}),
         ):
-            dashboard_server.record_debug_interaction(
+            composition.DASHBOARD_LOGS.record_debug_interaction(
                 {"method": "GET", "path": "/poll", "status": 200, "error": ""}
             )
-            dashboard_server.record_debug_interaction(
+            composition.DASHBOARD_LOGS.record_debug_interaction(
                 {"method": "POST", "path": "/write", "status": 200, "error": ""}
             )
-            dashboard_server.record_debug_interaction(
+            composition.DASHBOARD_LOGS.record_debug_interaction(
                 {"method": "GET", "path": "/failed", "status": 500, "error": ""}
             )
-            dashboard_server.record_debug_interaction(
+            composition.DASHBOARD_LOGS.record_debug_interaction(
                 {"method": "GET", "path": "/error", "status": 200, "error": "runtime failure"}
             )
-            dashboard_server.record_debug_interaction(
+            composition.DASHBOARD_LOGS.record_debug_interaction(
                 {"method": "GET", "path": "/bad-request", "status": 404, "error": "not found"}
             )
             assert [entry["data"]["path"] for entry in manager.tail_entries(10)] == [
@@ -916,29 +921,29 @@ def test_http_interaction_levels_keep_successful_reads_out_of_debug() -> None:
             assert [entry["level"] for entry in manager.tail_entries(10)] == ["debug", "error", "error", "warn"]
 
             manager.update_config(log_level="trace")
-            dashboard_server.record_debug_interaction(
+            composition.DASHBOARD_LOGS.record_debug_interaction(
                 {"method": "HEAD", "path": "/head-poll", "status": 204, "error": ""}
             )
-            dashboard_server.record_debug_interaction(
+            composition.DASHBOARD_LOGS.record_debug_interaction(
                 {"method": "OPTIONS", "path": "/preflight", "status": 200, "error": ""}
             )
             trace_entries = manager.tail_entries(10)
             assert [entry["level"] for entry in trace_entries[-2:]] == ["trace", "trace"]
 
             manager.update_config(log_level="error")
-            dashboard_server.record_debug_interaction(
+            composition.DASHBOARD_LOGS.record_debug_interaction(
                 {"method": "GET", "path": "/filtered-read", "status": 200, "error": ""}
             )
-            dashboard_server.record_debug_interaction(
+            composition.DASHBOARD_LOGS.record_debug_interaction(
                 {"method": "POST", "path": "/filtered-write", "status": 200, "error": ""}
             )
-            dashboard_server.record_debug_interaction(
+            composition.DASHBOARD_LOGS.record_debug_interaction(
                 {"method": "GET", "path": "/filtered-4xx", "status": 401, "error": "unauthorized"}
             )
-            dashboard_server.record_debug_interaction(
+            composition.DASHBOARD_LOGS.record_debug_interaction(
                 {"method": "GET", "path": "/kept-5xx", "status": 503, "error": ""}
             )
-            dashboard_server.record_debug_interaction(
+            composition.DASHBOARD_LOGS.record_debug_interaction(
                 {"method": "POST", "path": "/kept-exception", "status": 200, "error": "uncaught"}
             )
         entries = manager.tail_entries(20)
@@ -973,10 +978,10 @@ def test_tauri_ipc_transport_requires_exact_hmac_proof_and_never_logs_headers() 
             "server": ("127.0.0.1", 8757),
             "root_path": "",
         }
-        return dashboard_server.Request(scope), raw_target
+        return Request(scope), raw_target
 
     async def call_next(_request):
-        return dashboard_server.JSONResponse({"ok": True}, status_code=200)
+        return JSONResponse({"ok": True}, status_code=200)
 
     valid_request, valid_target = make_request("valid")
     valid_message = f"vrcforge.tauri-ipc-bridge.v1\nGET\n{valid_target}".encode("utf-8")
@@ -989,16 +994,19 @@ def test_tauri_ipc_transport_requires_exact_hmac_proof_and_never_logs_headers() 
         privacy, manager = make_manager(Path(temp_dir))
         manager.update_config(log_level="trace")
         with (
-            patch.object(dashboard_server, "APP_SESSION_TOKEN", token),
-            patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy),
-            patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", manager),
-            patch.object(dashboard_server, "RECENT_LOGS", manager.recent_entries),
-            patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync"),
-            patch.object(dashboard_server, "current_diagnostic_identity_context", return_value={}),
+            patch.object(composition.APP_AUTH, "session_token", token),
+            patch.object(composition, "DIAGNOSTIC_PRIVACY", privacy),
+            patch.object(composition.DASHBOARD_LOGS, "manager", manager),
+            patch.object(composition.EVENT_BUS, "broadcast_from_sync"),
+            patch.object(composition.DASHBOARD_LOGS, "identity_context", return_value={}),
         ):
-            asyncio.run(dashboard_server.authorize_local_requests(valid_request, call_next))
-            asyncio.run(dashboard_server.authorize_local_requests(forged_request, call_next))
-            asyncio.run(dashboard_server.authorize_local_requests(direct_request, call_next))
+            authorize = next(
+                entry.kwargs["dispatch"] for entry in composition.app.user_middleware
+                if getattr(entry.kwargs.get("dispatch"), "__name__", "") == "authorize_local_requests"
+            )
+            asyncio.run(authorize(valid_request, call_next))
+            asyncio.run(authorize(forged_request, call_next))
+            asyncio.run(authorize(direct_request, call_next))
 
         interactions = {
             entry["data"]["query"]["case"]: entry
@@ -1067,24 +1075,26 @@ def test_trace_gate_dynamic_levels_and_atomic_disable_downgrade() -> None:
     with TemporaryDirectory() as temp_dir:
         privacy, manager = make_manager(Path(temp_dir))
         with (
-            patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy),
-            patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", manager),
-            patch.object(dashboard_server, "RECENT_LOGS", manager.recent_entries),
-            patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "permission_state", return_value=permission),
-            patch.object(dashboard_server.AGENT_GATEWAY, "advanced_settings_state", side_effect=lambda: dict(advanced)),
-            patch.object(dashboard_server.AGENT_GATEWAY, "update_advanced_settings", side_effect=update_advanced),
-            patch.object(dashboard_server.EVENT_BUS, "broadcast", new=AsyncMock()),
-            patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync"),
-            patch.object(dashboard_server, "current_diagnostic_identity_context", return_value={}),
+            patch.object(composition, "DIAGNOSTIC_PRIVACY", privacy),
+            patch.object(composition.DASHBOARD_LOGS, "manager", manager),
+            patch.object(type(composition.AGENT_GATEWAY.approval_transactions), "permission_state", return_value=permission),
+            patch.object(composition.AGENT_GATEWAY.settings, "advanced_settings_state", side_effect=lambda: dict(advanced)),
+            patch.object(composition.AGENT_GATEWAY.settings, "update_advanced_settings", side_effect=update_advanced),
+            patch.object(composition.EVENT_BUS, "broadcast", new=AsyncMock()),
+            patch.object(composition.EVENT_BUS, "broadcast_from_sync"),
+            patch.object(composition.DASHBOARD_LOGS, "identity_context", return_value={}),
         ):
-            state = dashboard_server.diagnostics_state()
+            state = composition.DIAGNOSTIC_SETTINGS.diagnostics_state()
             assert state["logLevels"] == ["error", "warn", "info", "debug"]
             assert state["traceRequiresDeveloperOptions"] is True
             assert state["safetyPosture"]["diagnostics"]["traceAllowed"] is False
+            update_diagnostics = next(
+                route.endpoint for route in composition.app.routes if route.name == "update_app_diagnostics"
+            )
             with pytest.raises(HTTPException) as blocked:
                 asyncio.run(
-                    dashboard_server.update_app_diagnostics(
-                        dashboard_server.DiagnosticsConfigRequest(logLevel="trace")
+                    update_diagnostics(
+                        DiagnosticsConfigRequest(logLevel="trace")
                     )
                 )
             assert blocked.value.status_code == 409
@@ -1093,21 +1103,21 @@ def test_trace_gate_dynamic_levels_and_atomic_disable_downgrade() -> None:
             advanced["developerOptionsEnabled"] = True
             advanced["developerOptionsEverEnabled"] = True
             enabled = asyncio.run(
-                dashboard_server.update_app_diagnostics(
-                    dashboard_server.DiagnosticsConfigRequest(logLevel="trace")
+                update_diagnostics(
+                    DiagnosticsConfigRequest(logLevel="trace")
                 )
             )
             assert enabled["logLevel"] == "trace"
             assert enabled["logLevels"] == ["error", "warn", "info", "debug", "trace"]
 
             with patch.object(
-                dashboard_server.AGENT_GATEWAY,
+                composition.AGENT_GATEWAY.settings,
                 "update_advanced_settings",
                 side_effect=RuntimeError("persist failed"),
             ):
                 with pytest.raises(RuntimeError):
-                    dashboard_server.update_agentic_app_advanced_settings_guarded(
-                        dashboard_server.AdvancedSettingsRequest(
+                    composition.APP_SETTINGS.update_agentic_app_advanced_settings_guarded(
+                        AdvancedSettingsRequest(
                             developerOptionsEnabled=False,
                             computerUseEnabled=False,
                         )
@@ -1115,15 +1125,15 @@ def test_trace_gate_dynamic_levels_and_atomic_disable_downgrade() -> None:
             assert advanced["developerOptionsEnabled"] is True
             assert manager.log_level == "trace"
 
-            disabled = dashboard_server.update_agentic_app_advanced_settings_guarded(
-                dashboard_server.AdvancedSettingsRequest(
+            disabled = composition.APP_SETTINGS.update_agentic_app_advanced_settings_guarded(
+                AdvancedSettingsRequest(
                     developerOptionsEnabled=False,
                     computerUseEnabled=False,
                 )
             )
             assert disabled["settings"]["developerOptionsEnabled"] is False
             assert manager.log_level == "debug"
-            assert dashboard_server.diagnostics_state()["logLevels"] == ["error", "warn", "info", "debug"]
+            assert composition.DIAGNOSTIC_SETTINGS.diagnostics_state()["logLevels"] == ["error", "warn", "info", "debug"]
 
 
 def test_permission_and_advanced_flag_changes_emit_safe_essential_security_evidence() -> None:
@@ -1174,28 +1184,24 @@ def test_permission_and_advanced_flag_changes_emit_safe_essential_security_evide
         privacy, manager = make_manager(root)
         manager.update_config(log_level="error")
         with (
-            patch.object(dashboard_server, "DEVELOPER_OPTIONS_GUARD", guard),
-            patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy),
-            patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", manager),
-            patch.object(dashboard_server, "RECENT_LOGS", manager.recent_entries),
-            patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "permission_state", side_effect=lambda: dict(permission)),
-            patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "update_permission_state", side_effect=update_permission),
-            patch.object(dashboard_server.AGENT_GATEWAY, "advanced_settings_state", side_effect=lambda: dict(advanced)),
-            patch.object(dashboard_server.AGENT_GATEWAY, "update_advanced_settings", side_effect=update_advanced),
-            patch.object(dashboard_server.EVENT_BUS, "broadcast", new=AsyncMock()),
-            patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync"),
-            patch.object(dashboard_server, "current_diagnostic_identity_context", return_value={}),
+            patch.object(composition.APP_SETTINGS, "guard", guard),
+            patch.object(composition, "DIAGNOSTIC_PRIVACY", privacy),
+            patch.object(composition.DASHBOARD_LOGS, "manager", manager),
+            patch.object(type(composition.AGENT_GATEWAY.approval_transactions), "permission_state", side_effect=lambda: dict(permission)),
+            patch.object(type(composition.AGENT_GATEWAY.approval_transactions), "update_permission_state", side_effect=update_permission),
+            patch.object(composition.AGENT_GATEWAY.settings, "advanced_settings_state", side_effect=lambda: dict(advanced)),
+            patch.object(composition.AGENT_GATEWAY.settings, "update_advanced_settings", side_effect=update_advanced),
+            patch.object(composition.EVENT_BUS, "broadcast", new=AsyncMock()),
+            patch.object(composition.EVENT_BUS, "broadcast_from_sync"),
+            patch.object(composition.DASHBOARD_LOGS, "identity_context", return_value={}),
         ):
             asyncio.run(
-                dashboard_server.update_agentic_app_permission(
-                    dashboard_server.AgentPermissionRequest(
-                        execution_mode="roslyn_full_auto",
-                        acknowledge_roslyn_risk=True,
-                    )
+                composition.APP_SETTINGS.update_agentic_app_permission(
+                    "roslyn_full_auto", acknowledge_roslyn_risk=True,
                 )
             )
-            dashboard_server.update_agentic_app_advanced_settings_guarded(
-                dashboard_server.AdvancedSettingsRequest(
+            composition.APP_SETTINGS.update_agentic_app_advanced_settings_guarded(
+                AdvancedSettingsRequest(
                     developerOptionsEnabled=True,
                     computerUseEnabled=True,
                     developerChallengeId=challenge_id,
@@ -1272,19 +1278,19 @@ def test_support_bundle_forces_redaction_and_excludes_identity_mapping() -> None
         assert secret in manager.tail_entries(2)[1]["data"]["query"]["api_key"]
         support_dir = root / "support"
         with (
-            patch.object(dashboard_server, "emit_log"),
-            patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy),
-            patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", manager),
-            patch.object(dashboard_server, "SUPPORT_BUNDLE_DIR", support_dir),
-            patch.object(dashboard_server, "current_diagnostic_identity_context", return_value={}),
+            patch.object(composition.DASHBOARD_LOGS, "emit_log"),
+            patch.object(composition.DIAGNOSTICS.archive, "privacy", privacy),
+            patch.object(composition.DASHBOARD_LOGS, "manager", manager),
+            patch.object(composition.DIAGNOSTICS.archive, "directory", support_dir),
+            patch.object(composition.DASHBOARD_LOGS, "identity_context", return_value={}),
             patch.object(
-                dashboard_server,
+                composition.WORKSPACE,
                 "build_agentic_app_bootstrap_payload",
                 return_value={"projectPath": project, "api_key": secret, "blueprintId": blueprint},
             ),
-            patch.object(dashboard_server, "read_agentic_app_doctor", return_value={"detail": project}),
+            patch.object(composition.DIAGNOSTICS, "read_agentic_app_doctor", return_value={"detail": project}),
             patch.object(
-                type(dashboard_server.AGENT_GATEWAY.approval_transactions),
+                type(composition.AGENT_GATEWAY.approval_transactions),
                 "permission_state",
                 return_value={
                     "executionMode": "approval",
@@ -1293,7 +1299,7 @@ def test_support_bundle_forces_redaction_and_excludes_identity_mapping() -> None
                 },
             ),
             patch.object(
-                dashboard_server.AGENT_GATEWAY,
+                composition.AGENT_GATEWAY.settings,
                 "advanced_settings_state",
                 return_value={
                     "developerOptionsEnabled": True,
@@ -1302,16 +1308,16 @@ def test_support_bundle_forces_redaction_and_excludes_identity_mapping() -> None
                     "computerUseEverEnabled": True,
                 },
             ),
-            patch.object(type(dashboard_server.AGENT_GATEWAY.checkpoint_recovery), "list_checkpoints", return_value={"items": []}),
-            patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "recent_audit_logs", return_value=[]),
+            patch.object(type(composition.AGENT_GATEWAY.checkpoint_recovery), "list_checkpoints", return_value={"items": []}),
+            patch.object(type(composition.AGENT_GATEWAY.audit), "recent_audit_logs", return_value=[]),
             patch.object(
-                dashboard_server,
-                "SUB_AGENT_COLLABORATION",
+                composition.DIAGNOSTICS,
+                "subagents",
                 SimpleNamespace(recent_events=lambda **_kwargs: [], list_tasks=lambda **_kwargs: {"tasks": []}),
             ),
         ):
-            result = dashboard_server.build_support_bundle(
-                dashboard_server.SupportBundleRequest(includeFullPaths=True, logLimit=20)
+            result = composition.DIAGNOSTICS.build_support_bundle(
+                SupportBundleRequest(includeFullPaths=True, logLimit=20)
             )
 
         assert result["redacted"] is True
@@ -1371,20 +1377,20 @@ def test_support_bundle_failure_cleans_private_temp_without_publishing_partial_z
     with TemporaryDirectory() as temp_dir:
         support_dir = Path(temp_dir) / "support-bundles"
         with (
-            patch.object(dashboard_server, "SUPPORT_BUNDLE_DIR", support_dir),
-            patch.object(dashboard_server, "build_agentic_app_bootstrap_payload", return_value={}),
-            patch.object(dashboard_server, "read_agentic_app_doctor", return_value={}),
-            patch.object(dashboard_server, "diagnostics_state", return_value={}),
-            patch.object(dashboard_server, "safety_posture_state", return_value={}),
-            patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", SimpleNamespace(log_level="info", tail_lines=lambda _limit: [])),
-            patch.object(dashboard_server, "write_support_bundle_member", side_effect=RuntimeError("injected ZIP failure")),
-            patch.object(dashboard_server, "emit_log"),
-            patch.object(type(dashboard_server.AGENT_GATEWAY.checkpoint_recovery), "list_checkpoints", return_value={}),
-            patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "recent_audit_logs", return_value=[]),
-            patch.object(dashboard_server, "SUB_AGENT_COLLABORATION", SimpleNamespace(recent_events=lambda **_kwargs: [], list_tasks=lambda **_kwargs: {})),
+            patch.object(composition.DIAGNOSTICS.archive, "directory", support_dir),
+            patch.object(composition.WORKSPACE, "build_agentic_app_bootstrap_payload", return_value={}),
+            patch.object(composition.DIAGNOSTICS, "read_agentic_app_doctor", return_value={}),
+            patch.object(composition.DIAGNOSTIC_SETTINGS, "diagnostics_state", return_value={}),
+            patch.object(composition.DIAGNOSTIC_SETTINGS, "safety_posture_state", return_value={}),
+            patch.object(composition.DASHBOARD_LOGS, "manager", SimpleNamespace(log_level="info", tail_lines=lambda _limit: [])),
+            patch.object(composition.DIAGNOSTICS.archive, "write_support_bundle_member", side_effect=RuntimeError("injected ZIP failure")),
+            patch.object(composition.DASHBOARD_LOGS, "emit_log"),
+            patch.object(type(composition.AGENT_GATEWAY.checkpoint_recovery), "list_checkpoints", return_value={}),
+            patch.object(type(composition.AGENT_GATEWAY.audit), "recent_audit_logs", return_value=[]),
+            patch.object(composition.DIAGNOSTICS, "subagents", SimpleNamespace(recent_events=lambda **_kwargs: [], list_tasks=lambda **_kwargs: {})),
         ):
             with pytest.raises(RuntimeError, match="injected ZIP failure"):
-                dashboard_server.build_support_bundle(dashboard_server.SupportBundleRequest())
+                composition.DIAGNOSTICS.build_support_bundle(SupportBundleRequest())
         assert not list(support_dir.glob("vrcforge-support-*.zip"))
         assert not list(support_dir.glob(".vrcforge-support-*.tmp"))
 
@@ -1400,11 +1406,10 @@ def test_recent_unity_error_reads_new_text_parser_and_safe_memory() -> None:
             {"projectPath": windows_user_path("ProbeUser", "Project")},
         )
         with (
-            patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy),
-            patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", manager),
-            patch.object(dashboard_server, "RECENT_LOGS", manager.recent_entries),
+            patch.object(composition, "DIAGNOSTIC_PRIVACY", privacy),
+            patch.object(composition.DASHBOARD_LOGS, "manager", manager),
         ):
-            result = dashboard_server.recent_unity_mcp_execution_error()
+            result = workspace_processes.recent_unity_mcp_execution_error(composition.DASHBOARD_LOGS)
         assert result["level"] == "error"
         assert "disconnected while awaiting command_result" in result["message"]
         assert result["detail"]["projectPath"] == windows_user_path("ProbeUser", "Project")
@@ -1426,19 +1431,18 @@ def test_developer_challenge_rest_contract_uses_no_body_delete_and_server_guard(
         manager.update_config(log_level="debug")
         issued_ids: list[str] = []
         with (
-            patch.object(dashboard_server, "DEVELOPER_OPTIONS_GUARD", guard),
-            patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy),
-            patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", manager),
-            patch.object(dashboard_server, "RECENT_LOGS", manager.recent_entries),
-            patch.object(dashboard_server.AGENT_GATEWAY, "advanced_settings_state", side_effect=lambda: dict(state)),
-            patch.object(dashboard_server.AGENT_GATEWAY, "update_advanced_settings", side_effect=update_settings),
+            patch.object(composition.APP_SETTINGS, "guard", guard),
+            patch.object(composition, "DIAGNOSTIC_PRIVACY", privacy),
+            patch.object(composition.DASHBOARD_LOGS, "manager", manager),
+            patch.object(composition.AGENT_GATEWAY.settings, "advanced_settings_state", side_effect=lambda: dict(state)),
+            patch.object(composition.AGENT_GATEWAY.settings, "update_advanced_settings", side_effect=update_settings),
             patch.object(
-                dashboard_server.AGENT_GATEWAY.desktop,
+                composition.AGENT_GATEWAY.desktop,
                 "embedded_worker_enabled",
                 return_value=False,
             ),
         ):
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 created = client.post("/api/app/advanced-settings/developer-challenge")
                 assert created.status_code == 200
                 challenge_id = created.json()["challengeId"]
@@ -1501,7 +1505,7 @@ def test_developer_challenge_rest_contract_uses_no_body_delete_and_server_guard(
 
     routes = {
         (route.path, method)
-        for route in dashboard_server.app.routes
+        for route in composition.app.routes
         for method in getattr(route, "methods", set())
     }
     assert ("/api/app/advanced-settings/developer-challenge", "POST") in routes
@@ -1511,19 +1515,14 @@ def test_developer_challenge_rest_contract_uses_no_body_delete_and_server_guard(
 def test_advanced_settings_route_rejects_missing_challenge_without_mutating_gateway() -> None:
     state = {"developerOptionsEnabled": False, "computerUseEnabled": False}
     with (
-        patch.object(dashboard_server.AGENT_GATEWAY, "advanced_settings_state", return_value=state),
-        patch.object(dashboard_server.AGENT_GATEWAY, "update_advanced_settings") as update,
+        patch.object(composition.AGENT_GATEWAY.settings, "advanced_settings_state", return_value=state),
+        patch.object(composition.AGENT_GATEWAY.settings, "update_advanced_settings") as update,
     ):
-        with pytest.raises(HTTPException) as rejected:
-            asyncio.run(
-                dashboard_server.update_agentic_app_advanced_settings(
-                    dashboard_server.AdvancedSettingsRequest(
-                        developerOptionsEnabled=True,
-                        computerUseEnabled=False,
-                    )
-                )
-            )
-    assert rejected.value.status_code == 409
+        rejected = TestClient(composition.app).post(
+            "/api/app/advanced-settings",
+            json={"developerOptionsEnabled": True, "computerUseEnabled": False},
+        )
+    assert rejected.status_code == 409
     update.assert_not_called()
 
 
@@ -1541,24 +1540,24 @@ def test_advanced_settings_transition_lock_prevents_disable_enable_challenge_byp
         state["computerUseEnabled"] = computer_use_enabled
         return {"ok": True, "settings": dict(state)}
 
-    disable_request = dashboard_server.AdvancedSettingsRequest(
+    disable_request = AdvancedSettingsRequest(
         developerOptionsEnabled=False,
         computerUseEnabled=False,
     )
-    unchallenged_enable = dashboard_server.AdvancedSettingsRequest(
+    unchallenged_enable = AdvancedSettingsRequest(
         developerOptionsEnabled=True,
         computerUseEnabled=False,
     )
 
-    def run(request: dashboard_server.AdvancedSettingsRequest) -> None:
+    def run(request: AdvancedSettingsRequest) -> None:
         try:
-            dashboard_server.update_agentic_app_advanced_settings_guarded(request)
+            composition.APP_SETTINGS.update_agentic_app_advanced_settings_guarded(request)
         except Exception as exc:  # noqa: BLE001 - asserted below.
             failures.append(exc)
 
     with (
-        patch.object(dashboard_server.AGENT_GATEWAY, "advanced_settings_state", side_effect=lambda: dict(state)),
-        patch.object(dashboard_server.AGENT_GATEWAY, "update_advanced_settings", side_effect=update_settings),
+        patch.object(composition.AGENT_GATEWAY.settings, "advanced_settings_state", side_effect=lambda: dict(state)),
+        patch.object(composition.AGENT_GATEWAY.settings, "update_advanced_settings", side_effect=update_settings),
     ):
         disabling = threading.Thread(target=run, args=(disable_request,))
         enabling = threading.Thread(target=run, args=(unchallenged_enable,))
@@ -1574,5 +1573,4 @@ def test_advanced_settings_transition_lock_prevents_disable_enable_challenge_byp
     assert not enabling.is_alive()
     assert state["developerOptionsEnabled"] is False
     assert len(failures) == 1
-    assert isinstance(failures[0], HTTPException)
-    assert failures[0].status_code == 409
+    assert isinstance(failures[0], DeveloperOptionsChallengeError)

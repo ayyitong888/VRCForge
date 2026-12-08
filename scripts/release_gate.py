@@ -439,13 +439,15 @@ def packaging_registration_errors(root: Path, paths: set[str]) -> list[str]:
     staged_trees = tuple(source.replace("\\", "/").rstrip("/") + "/"
                          for source, _, flags in stage_copies if "-Recurse" in flags)
     backend_modules = set(re.findall(r"(?m)^\s*--hidden-import\s+([\w.]+)\s", backend))
+    backend_packages = re.findall(r"(?m)^\s*--collect-submodules\s+([\w.]+)\s", backend)
     manifest = json.loads((packaging / "unitypackage_guid_manifest.json").read_text(encoding="utf-8-sig"))
     guid_by_path = {entry["path"]: entry["guid"] for entry in manifest["entries"]}
     errors = []
     for path in sorted(paths):
         if _is_production_python_module(path) and Path(path).parts[0] not in {"packaging", "setup"}:
             module = path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
-            staged = path in staged_files or path.startswith(staged_trees) or module in backend_modules
+            staged = (path in staged_files or path.startswith(staged_trees) or module in backend_modules
+                      or any(module == pkg or module.startswith(pkg + ".") for pkg in backend_packages))
             if not staged or not (root / path).is_file():
                 errors.append(f"{path}: register the runtime Python file in build_release.ps1 payload staging "
                               "or build_backend.ps1 --hidden-import staging")
@@ -763,9 +765,21 @@ def backend_smoke_step() -> StepResult:
     return StepResult(ok=ok, output=output)
 
 
+def targeted_steps(base_ref: str) -> tuple[Step, ...]:
+    return (
+        ("backend growth ratchet", lambda: command_step([
+            sys.executable, "packaging/check_backend_growth.py", "--check", "--base-ref", base_ref,
+        ])),
+        ("backend architecture guardrails", lambda: command_step([
+            sys.executable, "-m", "pytest", "-q", "tests/test_backend_architecture_guardrails.py",
+        ])),
+        ("added-file release registration and targeted packaging tests", lambda: targeted_packaging_step(base_ref)),
+    )
+
+
 def tier_one_steps(base_ref: str = "HEAD^") -> tuple[Step, ...]:
     return (
-        ("added-file release registration and targeted packaging tests", lambda: targeted_packaging_step(base_ref)),
+        *targeted_steps(base_ref),
         ("complete pytest and known-failure ratchet", full_pytest_step),
         ("six characterization gates", characterization_step),
         ("TypeScript tsc --noEmit", tsc_step),
@@ -807,7 +821,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run VRCForge release readiness gates.")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--tier", type=int, choices=(1, 2))
-    mode.add_argument("--targeted", action="store_true", help="Check added files and run the mandatory packaging regression.")
+    mode.add_argument("--targeted", action="store_true", help="Check backend growth, architecture, and added-file packaging.")
     mode.add_argument("--ratchet", nargs=2, type=Path, metavar=("BASELINE_JSON", "CANDIDATE_JSON"),
                       help="Reject any new failure or lost execution coverage against the last accepted full inventory.")
     parser.add_argument("--base-ref", default="HEAD^", help="Commit immediately preceding the batch, including multi-commit batches.")
@@ -825,7 +839,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     configure_console_encoding()
     args = parse_args(argv)
     if args.targeted:
-        return execute_steps((("added-file release registration and targeted packaging tests", lambda: targeted_packaging_step(args.base_ref)),))
+        return execute_steps(targeted_steps(args.base_ref))
     if args.ratchet:
         return execute_steps((("full-suite failure ratchet", lambda: full_ratchet_step(*args.ratchet)),))
     return execute_steps(tier_one_steps(args.base_ref) if args.tier == 1 else tier_two_steps(args.base_ref))

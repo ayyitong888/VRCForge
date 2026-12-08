@@ -13,6 +13,9 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator, Protocol
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
+from backend.common.media import PDF_MAGIC
+from backend.common.paths import authorized_path, is_link_or_junction, is_sensitive_file
+
 
 MAX_DEPTH = 32
 MAX_COUNT = 2_000
@@ -209,94 +212,7 @@ def _canonical_search_result_url(value: str) -> str:
                 return targets[0]
     return resolved
 
-_SENSITIVE_NAMES = {
-    ".env",
-    ".netrc",
-    ".npmrc",
-    ".pypirc",
-    "agent_gateway.json",
-    "app-session-token",
-    "credentials.json",
-    "id_dsa",
-    "id_ecdsa",
-    "id_ed25519",
-    "id_rsa",
-}
-_SAFE_ENV_SUFFIXES = {".example", ".sample", ".template"}
 _WINDOWS_PATH_START = re.compile(r"(?i)[a-z]:[\\/]")
-
-
-def _is_link_or_junction(path: Path) -> bool:
-    try:
-        if path.is_symlink():
-            return True
-        is_junction = getattr(path, "is_junction", None)
-        return bool(is_junction and is_junction())
-    except OSError:
-        return True
-
-
-def _lexical_absolute(value: str | Path) -> Path:
-    return Path(os.path.abspath(os.path.expanduser(str(value))))
-
-
-def _authorized_path(value: str | Path, allowed_roots: Iterable[str | Path]) -> Path:
-    roots = [item for item in allowed_roots if str(item or "").strip()]
-    if not roots:
-        raise PermissionError("an authorized root is required")
-    raw_value = Path(value)
-    if not raw_value.is_absolute():
-        existing_roots = [
-            _lexical_absolute(item)
-            for item in roots
-            if _lexical_absolute(item).exists()
-        ]
-        if len(existing_roots) != 1:
-            raise PermissionError("relative path requires exactly one authorized root; scope is ambiguous")
-        base = existing_roots[0]
-        # An exact-file grant remains exact, but its filename is relative to
-        # its containing directory. The authorization loop below still rejects
-        # siblings; this does not turn the parent into an authorized root.
-        if base.is_file():
-            base = base.parent
-        candidate_lexical = _lexical_absolute(base / raw_value)
-    else:
-        candidate_lexical = _lexical_absolute(value)
-
-    if any(part.casefold() == ".vrcforge" for part in candidate_lexical.parts):
-        raise PermissionError(".vrcforge internal path is not readable by the General Agent")
-
-    for raw_root in roots:
-        root_lexical = _lexical_absolute(raw_root)
-        if not root_lexical.exists():
-            continue
-        try:
-            relative = candidate_lexical.relative_to(root_lexical)
-        except ValueError:
-            continue
-        if not candidate_lexical.exists():
-            raise FileNotFoundError(
-                f"Path does not exist: {candidate_lexical}. "
-                "Use find_files or list_directory to locate an existing path before retrying."
-            )
-        current = root_lexical
-        if _is_link_or_junction(current):
-            raise PermissionError(f"authorized root is a link or reparse point: {root_lexical}")
-        for part in relative.parts:
-            current = current / part
-            if _is_link_or_junction(current):
-                raise PermissionError(f"path crosses a link or reparse point: {current}")
-        try:
-            resolved_root = root_lexical.resolve(strict=True)
-            resolved_candidate = candidate_lexical.resolve(strict=True)
-            resolved_candidate.relative_to(resolved_root)
-        except (OSError, RuntimeError, ValueError):
-            raise PermissionError(f"path escapes its authorized root: {candidate_lexical}")
-        return resolved_candidate
-    raise PermissionError(
-        f"path is outside every authorized root: {candidate_lexical}. "
-        "Use a path within an authorized root, or ask the user to authorize this location."
-    )
 
 
 def host_scope_roots() -> list[str]:
@@ -308,7 +224,7 @@ def host_scope_roots() -> list[str]:
 
 
 def _directory(value: str | Path, allowed_roots: Iterable[str | Path]) -> Path:
-    path = _authorized_path(value, allowed_roots)
+    path = authorized_path(value, allowed_roots)
     if not path.is_dir():
         raise NotADirectoryError(str(path))
     return path
@@ -320,15 +236,6 @@ def _limit(value: int, name: str, maximum: int) -> int:
     if value > maximum:
         raise ValueError(f"{name} exceeds the maximum of {maximum}")
     return value
-
-
-def _sensitive_file(path: Path) -> bool:
-    lowered = path.name.casefold()
-    if lowered in _SENSITIVE_NAMES:
-        return True
-    if lowered.startswith(".env.") and not any(lowered.endswith(suffix) for suffix in _SAFE_ENV_SUFFIXES):
-        return True
-    return False
 
 
 def extract_explicit_local_roots(message: object, *, max_roots: int = 8) -> list[str]:
@@ -357,7 +264,7 @@ def extract_explicit_local_roots(message: object, *, max_roots: int = 8) -> list
                     break
             except (OSError, RuntimeError):
                 continue
-        if selected is None or _is_link_or_junction(selected):
+        if selected is None or is_link_or_junction(selected):
             continue
         key = os.path.normcase(str(selected))
         if key in seen:
@@ -398,7 +305,7 @@ def list_directory(
     def walk(directory: Path, depth: int) -> Iterator[dict[str, Any]]:
         children = sorted(directory.iterdir(), key=lambda item: (item.name.casefold(), item.name))
         for child in children:
-            if _is_link_or_junction(child):
+            if is_link_or_junction(child):
                 kind = "other"
             elif child.name.casefold() == ".vrcforge":
                 continue
@@ -438,13 +345,13 @@ def read_text_file(
     max_bytes = _limit(max_bytes, "max_bytes", MAX_READ_BYTES)
     if max_output_chars is not None:
         max_output_chars = _limit(max_output_chars, "max_output_chars", MAX_OUTPUT_CHARS)
-    file_path = _authorized_path(path, allowed_roots)
+    file_path = authorized_path(path, allowed_roots)
     if not file_path.is_file():
         raise IsADirectoryError(
             f"Expected a text file, but path is a directory: {file_path}. "
             "Use list_directory to choose a file before retrying."
         )
-    if _sensitive_file(file_path):
+    if is_sensitive_file(file_path):
         raise PermissionError(f"sensitive credential file is not readable by the General Agent: {file_path.name}")
     if pdf_read is not None and file_path.suffix.lower() == ".pdf":
         from pdf_document_reader import read_pdf_path
@@ -495,7 +402,7 @@ def _iter_files(root: Path, max_depth: int) -> Iterator[Path]:
     def walk(directory: Path, depth: int) -> Iterator[Path]:
         children = sorted(directory.iterdir(), key=lambda item: (item.name.casefold(), item.name))
         for child in children:
-            if _is_link_or_junction(child):
+            if is_link_or_junction(child):
                 continue
             if child.name.casefold() == ".vrcforge":
                 continue
@@ -545,7 +452,7 @@ def search_text(
     max_file_bytes = _limit(max_file_bytes, "max_file_bytes", MAX_READ_BYTES)
     max_depth = _limit(max_depth, "max_depth", MAX_DEPTH)
     allowed_roots = tuple(allowed_roots)
-    target = _authorized_path(path, allowed_roots)
+    target = authorized_path(path, allowed_roots)
     if target.is_file():
         # A user may authorize only this file. Never expand that grant to its
         # parent directory merely to continue a truncated read.
@@ -637,7 +544,7 @@ def web_fetch(
             raise RuntimeError(f"web_fetch returned HTTP {status}")
         content_type = _content_type(response)
         if content_type.startswith("image/"):
-            from local_image_reader import make_image_content
+            from backend.common.media import make_image_content
 
             raw, truncated = _response_bytes(response, max_bytes)
             image, source_mime, width, height = make_image_content(raw, 1024)
@@ -668,10 +575,10 @@ def web_fetch(
         ):
             raise ValueError(f"web_fetch does not support content type: {content_type}")
         content = getattr(response, "content", b"")
-        is_pdf = content_type == "application/pdf" or (content_type in {"application/octet-stream", ""} and content.startswith(b"%PDF-"))
+        is_pdf = content_type == "application/pdf" or (content_type in {"application/octet-stream", ""} and content.startswith(PDF_MAGIC))
         raw, truncated = (bytes(content), False) if is_pdf else _response_bytes(response, max_bytes)
         if content_type in {"application/pdf", "application/octet-stream", ""}:
-            from pdf_document_reader import PDF_MAGIC, read_pdf_document
+            from pdf_document_reader import read_pdf_document
 
             if content_type == "application/pdf" or raw.startswith(PDF_MAGIC):
                 final_url = str(getattr(response, "url", url))

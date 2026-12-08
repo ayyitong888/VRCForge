@@ -1,9 +1,13 @@
 """Replay actual registered plans through the shared internal/external checkpoint dispatcher."""
+from backend.unity import write_contract
+from backend.unity import checkpoint_footprint, checkpoint_io
+
+from backend.unity import animation
 from copy import deepcopy
 from dataclasses import replace
 
 import pytest
-import dashboard_server as server
+from backend.host import composition as server
 from test_component_property_checkpoint_scope import case as property_case
 
 
@@ -17,7 +21,7 @@ def project(tmp_path, monkeypatch):
     def prepare(project, checkpoint_asset_paths=None, *, checkpoint_files=None):
         calls.append((project,checkpoint_files))
         return {'ok':True,'mode':'read_only'}
-    monkeypatch.setattr(server,'prepare_unity_checkpoint_sync',prepare)
+    monkeypatch.setattr(checkpoint_io,'prepare_unity_checkpoint_sync',prepare)
     return root,calls
 
 
@@ -37,7 +41,7 @@ def test_registered_project_writes_prepare_without_inventing_nested_tool_name(pr
     original=deepcopy(arguments)
     handler=server.AGENT_GATEWAY._write_handlers[tool]
     plan=handler.approved_execution_plan_builder(arguments)
-    assert plan and all(name in server.REQUIRED_VRCFORGE_UNITY_TOOLS for name,_ in plan)
+    assert plan and all(name in write_contract.REQUIRED_VRCFORGE_UNITY_TOOLS for name,_ in plan)
     result=handler.checkpoint_prepare_handler(root,{**arguments,'_checkpointTargetTool':tool})
     assert result['ok'] is True,result
     assert calls==[(root,None)]
@@ -52,8 +56,8 @@ def test_nonpersistent_selection_does_not_request_a_project_checkpoint():
 
 def test_expression_parameter_checkpoint_uses_authoritative_preview_asset(project,monkeypatch):
     root,calls=project
-    monkeypatch.setattr(server,'manage_expression_parameters_sync',lambda args,preview=False:{'ok':True,'preview':preview,'plan':{'action':'update','assetPath':'Assets/Params.asset'}})
-    result=server.prepare_authoritative_unity_checkpoint_sync(root,{'projectPath':str(root),'_checkpointTargetTool':'vrcforge_manage_expression_parameters','avatarPath':'Avatar','action':'update','parameterName':'Wardrobe','defaultValue':1,'archiveFiles':['Assets/Main.unity']})
+    monkeypatch.setattr(animation,'manage_expression_parameters_sync',lambda args,preview=False:{'ok':True,'preview':preview,'plan':{'action':'update','assetPath':'Assets/Params.asset'}})
+    result=checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root,{'projectPath':str(root),'_checkpointTargetTool':'vrcforge_manage_expression_parameters','avatarPath':'Avatar','action':'update','parameterName':'Wardrobe','defaultValue':1,'archiveFiles':['Assets/Main.unity']})
     assert result['ok'] is True,result
     assert calls==[(root,['Assets/Params.asset','Assets/Params.asset.meta'])]
     assert result['assetFootprint']['archiveFiles']==['Assets/Params.asset','Assets/Params.asset.meta']
@@ -61,11 +65,11 @@ def test_expression_parameter_checkpoint_uses_authoritative_preview_asset(projec
 
 def test_unknown_or_invalid_registered_plan_never_prepares(project,monkeypatch):
     root,calls=project
-    result=server.prepare_authoritative_unity_checkpoint_sync(root,{'projectPath':str(root),'_checkpointTargetTool':'vrcforge_unknown_tool'})
+    result=checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root,{'projectPath':str(root),'_checkpointTargetTool':'vrcforge_unknown_tool'})
     assert result['ok'] is False
     handler=server.AGENT_GATEWAY._write_handlers['vrcforge_export_vrm']
     monkeypatch.setitem(server.AGENT_GATEWAY._write_handlers,handler.name,replace(handler,approved_execution_plan_builder=lambda args:[('not_a_core_write',{})]))
-    result=server.prepare_authoritative_unity_checkpoint_sync(root,{'projectPath':str(root),'_checkpointTargetTool':handler.name})
+    result=checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root,{'projectPath':str(root),'_checkpointTargetTool':handler.name})
     assert result['ok'] is False
     assert calls==[]
 
@@ -75,7 +79,7 @@ def test_remap_uses_native_bones_property_owner_without_whole_project(property_c
     target['component']['type']=scope['componentType']='UnityEngine.SkinnedMeshRenderer'
     scope['propertyPath']='bones'
     request={'projectPath':str(root),'executionTarget':target,'gameObjectPath':target['object']['exactHierarchyPath'],'componentIndex':0,'boneIndex':1,'expectedCurrentBonePath':'Avatar/A','targetBonePath':'Avatar/B','expectedMeshName':'Body'}
-    result=server.prepare_authoritative_unity_checkpoint_sync(root,{**request,'_checkpointTargetTool':'vrcforge_remap_skinned_mesh_bone'})
+    result=checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root,{**request,'_checkpointTargetTool':'vrcforge_remap_skinned_mesh_bone'})
     assert result['ok'] is True,result
     assert calls==[(root,['Assets/Main.unity'])]
 

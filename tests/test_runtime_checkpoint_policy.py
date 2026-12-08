@@ -3,12 +3,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from approved_unity_execution import (
     create_approved_unity_execution_plan,
     current_approved_unity_execution,
 )
-from agent_approval_transactions import _requires_pre_write_checkpoint
+from backend.approval.transactions import _requires_pre_write_checkpoint
 
 
 def _project(tmp_path: Path) -> Path:
@@ -20,9 +20,9 @@ def _project(tmp_path: Path) -> Path:
 
 def _service(tmp_path: Path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     return gateway.approval_transactions
 
 

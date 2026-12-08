@@ -8,10 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from agent_gateway import AgentGateway, AgentGatewayConfig, PROJECTED_SKILL_STATE_SCHEMA
-from approval_auto_review import review_auto_approval
+from backend.host.gateway import AgentGateway
+from backend.external.config import AgentGatewayConfig
+from backend.skills.catalog import PROJECTED_SKILL_STATE_SCHEMA
+from backend.approval.review import review_auto_approval
 from external_installed_skill_registry import ExternalInstalledSkillRegistryService
-from runtime_planner_service import PlannerProviderNotConfiguredError
+from backend.providers.errors import PlannerProviderNotConfiguredError
 from skill_packages import (
     ManifestValidationError,
     PackageIntegrityError,
@@ -376,7 +378,7 @@ def test_allowed_modes_execute_signed_write_through_existing_approval_and_checkp
         gateway.approval_transactions.auto_approval_reviewer = lambda approval: review_auto_approval(
             approval, review_request,
         )
-    gateway.save_config(
+    gateway.external_config.save_config(
         AgentGatewayConfig(
             enabled=True,
             execution_mode=execution_mode,

@@ -1,18 +1,21 @@
 """Fresh planning must offer purpose-built reads and factual shell context."""
+from backend.context import native as native_context
+from backend.context import prompt as legacy_prompt
 import json
 from types import SimpleNamespace
 
 import pytest
 
-import dashboard_server as app
+from backend.host import composition as app
 from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX
 from internal_tool_blocks import internal_tool_block_for_name
-from runtime_planner_service import PlannerCatalogSnapshot, RuntimePlannerService
+from backend.tools.contracts import PlannerCatalogSnapshot
+from backend.agent.planner import RuntimePlannerService
 
 
 def prompt(*, observe=None, active=False, catalog=None, blocks=None):
-    service = RuntimePlannerService(catalog=catalog or app._RuntimePlannerCatalog(), desktop=object())
-    return service._build_llm_plan_prompt(
+    service = RuntimePlannerService(catalog=catalog or app.create_runtime_planner_catalog(), desktop=object())
+    return legacy_prompt.build_llm_plan_prompt(service.projection,
         "Read https://example.org/reference and quote its first two rules", [],
         observe=observe, internal_tool_blocks=blocks or ["core"], project_context_active=active,
     )
@@ -46,10 +49,10 @@ def test_web_guidance_only_names_currently_eligible_tools(availability):
         text = prompt(catalog=empty)
         assert "Prefer web_fetch" not in text
         assert "Use web_search" not in text
-    catalog = empty if availability == "unavailable" else app._RuntimePlannerCatalog()
+    catalog = empty if availability == "unavailable" else app.create_runtime_planner_catalog()
     service = RuntimePlannerService(catalog=catalog, desktop=object())
     blocks = ["core", "research/web_research"] if availability == "active" else ["core"]
-    request, _ = service._build_native_plan_request(
+    request, _ = native_context.build_native_plan_request(service.projection,
         [], observe={}, exposure_layer="planning", project_context_active=False, project_path="",
         internal_tool_blocks=blocks, global_instructions="", project_instructions="",
     )
@@ -135,8 +138,8 @@ def test_scope_denial_preserves_refusal_and_allows_an_authorized_alternative(tmp
 
 
 def test_animator_schema_keeps_override_and_avatar_discovery_semantics():
-    service = RuntimePlannerService(catalog=app._RuntimePlannerCatalog(), desktop=object())
-    text = service._build_llm_plan_prompt("Inspect current Avatar FX", [],
+    service = RuntimePlannerService(catalog=app.create_runtime_planner_catalog(), desktop=object())
+    text = legacy_prompt.build_llm_plan_prompt(service.projection, "Inspect current Avatar FX", [],
         internal_tool_blocks=["core", "behavior/animator_clips_bindings"], project_context_active=True)
     line = next(line for line in text.splitlines() if line.startswith("- unity_scan_fx_animator "))
     assert "overrides the avatar FX controller" in line

@@ -5,6 +5,8 @@ per-chat quota LRU with live-reference protection and orphan grace, restart
 rehydration, and read-only attachment inspection.
 """
 
+
+from backend.host.settings import configure_paths
 import hashlib
 import io
 import stat
@@ -22,8 +24,9 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 import chat_attachment_vault
-import dashboard_server
-from runtime_planner_service import planner_safe_tool_result_fields
+from backend.sessions import attachments as chat_attachments
+from backend.host import composition
+from backend.context.observations import planner_safe_tool_result_fields
 from chat_attachment_vault import (
     ChatAttachmentVault,
     ChatAttachmentVaultError,
@@ -434,31 +437,31 @@ class ChatAttachmentEndpointTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         tmp_root = Path(self.tmp.name)
         self.original_agent_paths = (
-            dashboard_server.AGENT_GATEWAY.config_path,
-            dashboard_server.AGENT_GATEWAY.audit_dir,
+            composition.AGENT_GATEWAY.external_config.path,
+            composition.AGENT_GATEWAY.audit_dir,
         )
-        dashboard_server.AGENT_GATEWAY.configure_paths(
+        configure_paths(composition.AGENT_GATEWAY,
             tmp_root / "agent_gateway.json",
             tmp_root / "agent_gateway",
         )
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.developer_options_enabled = True
         config.developer_options_ever_enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        composition.AGENT_GATEWAY.external_config.save_config(config)
         self.vault = ChatAttachmentVault(tmp_root / "chat-attachments")
-        self.vault_patcher = patch("dashboard_server.chat_attachment_vault_store", return_value=self.vault)
+        self.vault_patcher = patch("backend.sessions.attachments.chat_attachment_vault_store", return_value=self.vault)
         self.vault_patcher.start()
         # These route tests do not need the app lifespan; starting it would
         # launch the unrelated Unity status monitor and slow shutdown.
-        self.client = TestClient(dashboard_server.app)
-        with dashboard_server._CHAT_ATTACHMENT_UPLOAD_LOCK:
-            dashboard_server._CHAT_ATTACHMENT_UPLOADS.clear()
+        self.client = TestClient(composition.app)
+        with chat_attachments._CHAT_ATTACHMENT_UPLOAD_LOCK:
+            chat_attachments._CHAT_ATTACHMENT_UPLOADS.clear()
 
     def tearDown(self) -> None:
-        with dashboard_server._CHAT_ATTACHMENT_UPLOAD_LOCK:
-            dashboard_server._CHAT_ATTACHMENT_UPLOADS.clear()
+        with chat_attachments._CHAT_ATTACHMENT_UPLOAD_LOCK:
+            chat_attachments._CHAT_ATTACHMENT_UPLOADS.clear()
         self.vault_patcher.stop()
-        dashboard_server.AGENT_GATEWAY.configure_paths(*self.original_agent_paths)
+        configure_paths(composition.AGENT_GATEWAY, *self.original_agent_paths)
         self.tmp.cleanup()
 
     def _upload(self, client: TestClient, *, name: str, data: bytes, chat_id: str = "chat-1", declared_type: str = "application/octet-stream"):
@@ -531,7 +534,7 @@ class ChatAttachmentEndpointTests(unittest.TestCase):
                 "/api/app/chat-attachments/uploads",
                 json={"name": f"{index}.zip", "chatId": "chat-1", "declaredType": "application/zip", "size": 128},
             )
-            for index in range(dashboard_server.CHAT_ATTACHMENT_UPLOAD_MAX_SESSIONS_PER_CHAT + 1)
+            for index in range(chat_attachments.CHAT_ATTACHMENT_UPLOAD_MAX_SESSIONS_PER_CHAT + 1)
         ]
         self.assertTrue(all(response.status_code == 200 for response in responses[:-1]))
         self.assertEqual(responses[-1].status_code, 429)
@@ -549,15 +552,15 @@ class ChatAttachmentEndpointTests(unittest.TestCase):
     def test_chat_attachment_import_route_is_removed(self) -> None:
         self.assertFalse(any(
             getattr(route, "path", "") == "/api/app/chat-attachments/import"
-            for route in dashboard_server.app.routes
+            for route in composition.app.routes
         ))
 
     def test_archive_inspection_exposes_only_bounded_semantic_fields_to_planner(self) -> None:
         data = make_zip_bytes({"Assets/example.prefab": b"prefab"})
         stored = self.vault.ingest(data=data, name="pack.zip", declared_type="application/zip", chat_id="chat-1")
         with bind_attachment_inspection_chat(("chat-1",)):
-            result = dashboard_server.inspect_chat_attachment_sync({"payloadHash": stored["payloadHash"]})
-            entry = dashboard_server.inspect_chat_attachment_sync({
+            result = chat_attachments.inspect_chat_attachment_sync({"payloadHash": stored["payloadHash"]})
+            entry = chat_attachments.inspect_chat_attachment_sync({
                 "payloadHash": stored["payloadHash"], "entryPath": "Assets/example.prefab",
             })
         self.assertEqual(entry["entry"]["text"], "prefab")
@@ -575,7 +578,7 @@ class ChatAttachmentEndpointTests(unittest.TestCase):
         Image.new("RGB", (8, 12)).save(image, "PNG")
         stored = self.vault.ingest(data=image.getvalue(), name="sample.png", declared_type="image/png", chat_id="chat-1")
         with bind_attachment_inspection_chat(("chat-1",)):
-            result = dashboard_server.inspect_chat_attachment_sync({"payloadHash": stored["payloadHash"]})
+            result = chat_attachments.inspect_chat_attachment_sync({"payloadHash": stored["payloadHash"]})
         self.assertEqual((result["image"]["width"], result["image"]["height"]), (8, 12))
 
     def test_unitypackage_inspection_uses_one_tar_pass_for_listing_and_entry(self) -> None:
@@ -587,7 +590,7 @@ class ChatAttachmentEndpointTests(unittest.TestCase):
         for options in ({"maxEntries": 1}, {"entryPath": "a/pathname"}):
             with self.subTest(options=options), patch.object(tarfile, "open", wraps=tarfile.open) as opened:
                 with bind_attachment_inspection_chat(("chat-1",)):
-                    result = dashboard_server.inspect_chat_attachment_sync({"payloadHash": stored["payloadHash"], **options})
+                    result = chat_attachments.inspect_chat_attachment_sync({"payloadHash": stored["payloadHash"], **options})
                 self.assertEqual(opened.call_count, 1)
                 self.assertEqual(result["archiveGuard"]["entryCount"], 5)
                 if "entryPath" in options:

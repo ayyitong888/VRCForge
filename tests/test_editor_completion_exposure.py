@@ -1,8 +1,11 @@
 """Executable proposed-contract regression. No product edits or Unity calls."""
+from backend.unity import observation
+from backend.unity import editor as unity_editor
 from pathlib import Path
 import sys
 
 import pytest
+from backend.unity import shaders as unity_shaders
 from tests.external_mcp_approval_support import review_external_proposal
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,9 +26,9 @@ def execute(tmp_path):
         verification_finalize_handler=lambda args, baseline, result: dict(final),
         pre_write_checkpoint_required=False,
     )
-    gateway.register_external_mcp_unity_tool(name, "avatar")
-    proposal = gateway.call_external_mcp_tool(name, {})
-    result = gateway.call_external_mcp_tool(name, {
+    gateway.external_catalog.register_external_mcp_unity_tool(name, "avatar")
+    proposal = gateway.external_tools.call_external_mcp_tool(name, {})
+    result = gateway.external_tools.call_external_mcp_tool(name, {
         "confirmation": review_external_proposal(gateway, proposal)
     })
     assert result["status"] == "done"
@@ -45,8 +48,8 @@ def test_verified_editor_finalizer_facts_are_public(tmp_path):
 
 def test_operation_resource_retains_same_finalizer_facts(tmp_path):
     gateway, result, final = execute(tmp_path)
-    gateway.publish_mcp_tool_result_resource("vrcforge_contract_editor_transition", {}, result, source_mode="external_agent")
-    resource = gateway.read_mcp_resource(result["operationResource"])["structuredContent"]
+    gateway.resources.publish_mcp_tool_result_resource("vrcforge_contract_editor_transition", {}, result, source_mode="external_agent")
+    resource = gateway.resources.read_mcp_resource(result["operationResource"])["structuredContent"]
     captured = resource["data"]["result"]
     assert captured.get("completionVerification") == final
 
@@ -77,9 +80,9 @@ def test_real_exit_finalizer_carries_observed_state_and_validated_identity(monke
         calls.append(1)
         return dict(target)
     monkeypatch.setattr(domain, "validate_execution_target", validate)
-    monkeypatch.setattr(ds, "load_dashboard_settings", lambda *args: None)
-    monkeypatch.setattr(ds, "capture_scene_view_status_direct", lambda *args, **kwargs: {"ok": True, "isPlayMode": False})
-    receipt = ds.set_play_mode_finalize(
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda *args: None)
+    monkeypatch.setattr(unity_shaders, "capture_scene_view_status_direct", lambda *args, **kwargs: {"ok": True, "isPlayMode": False})
+    receipt = observation.set_play_mode_finalize(
         {"projectPath": "D:/Fixture", "executionTarget": target, "isPlaying": False}, {},
         {"ok": True, "mutationStarted": True, "transitionScheduled": True, "verificationRequired": True, "committed": False},
     )
@@ -106,9 +109,9 @@ def test_play_mode_finalize_refreshes_project_target_after_editor_instance_chang
     }
     observed = []
 
-    monkeypatch.setattr(ds, "list_execution_targets_sync", lambda params: {"ok": True, "targets": [fresh]})
-    monkeypatch.setattr(ds, "load_dashboard_settings", lambda *args: None)
-    monkeypatch.setattr(ds, "capture_scene_view_status_direct", lambda *args, **kwargs: {"ok": True, "isPlayMode": True})
+    monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda params: {"ok": True, "targets": [fresh]})
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda *args: None)
+    monkeypatch.setattr(unity_shaders, "capture_scene_view_status_direct", lambda *args, **kwargs: {"ok": True, "isPlayMode": True})
 
     from contextlib import contextmanager
 
@@ -117,8 +120,8 @@ def test_play_mode_finalize_refreshes_project_target_after_editor_instance_chang
         observed.append(arguments["executionTarget"])
         yield {"verified": True}
 
-    monkeypatch.setattr(ds, "bound_editor_readback", readback)
-    receipt = ds.set_play_mode_finalize(
+    monkeypatch.setattr(observation, "bound_editor_readback", readback)
+    receipt = observation.set_play_mode_finalize(
         {"projectPath": "D:/Fixture", "executionTarget": original, "isPlaying": True}, {},
         {"ok": True, "mutationStarted": True},
     )
@@ -142,12 +145,12 @@ def test_play_mode_finalize_refreshes_project_scope_target_on_exit(monkeypatch):
     }
     observed = []
 
-    monkeypatch.setattr(ds, "list_execution_targets_sync", lambda params: {
+    monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda params: {
         "ok": True, "targets": [fresh], "candidateCount": 1,
         "totalCandidateCount": 1, "hasMore": False, "complete": True,
     })
-    monkeypatch.setattr(ds, "load_dashboard_settings", lambda *args: None)
-    monkeypatch.setattr(ds, "capture_scene_view_status_direct", lambda *args, **kwargs: {"ok": True, "isPlayMode": False})
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda *args: None)
+    monkeypatch.setattr(unity_shaders, "capture_scene_view_status_direct", lambda *args, **kwargs: {"ok": True, "isPlayMode": False})
 
     from contextlib import contextmanager
 
@@ -156,8 +159,8 @@ def test_play_mode_finalize_refreshes_project_scope_target_on_exit(monkeypatch):
         observed.append(arguments["executionTarget"])
         yield {"verified": True}
 
-    monkeypatch.setattr(ds, "bound_editor_readback", readback)
-    receipt = ds.set_play_mode_finalize(
+    monkeypatch.setattr(observation, "bound_editor_readback", readback)
+    receipt = observation.set_play_mode_finalize(
         {"projectPath": "D:/Fixture", "executionTarget": original, "isPlaying": False}, {},
         {"ok": True, "mutationStarted": True},
     )
@@ -225,7 +228,7 @@ def test_unrelated_finalizer_schema_is_not_given_editor_completion_projection(tm
         verification_finalize_handler=lambda *args: {"schema": "vrcforge.other.v1", "ok": True, "verified": True, "readback": {}, "committed": True},
         pre_write_checkpoint_required=False,
     )
-    gateway.register_external_mcp_unity_tool(name, "avatar")
-    proposal = gateway.call_external_mcp_tool(name, {})
-    result = gateway.call_external_mcp_tool(name, {"confirmation": review_external_proposal(gateway, proposal)})
+    gateway.external_catalog.register_external_mcp_unity_tool(name, "avatar")
+    proposal = gateway.external_tools.call_external_mcp_tool(name, {})
+    result = gateway.external_tools.call_external_mcp_tool(name, {"confirmation": review_external_proposal(gateway, proposal)})
     assert "completionVerification" not in result

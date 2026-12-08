@@ -1,4 +1,8 @@
 """Offline native send-boundary proof; no provider or Unity calls."""
+from backend.compaction import native as native_compaction
+from backend.context import native as native_context
+from backend.context import prompt as legacy_prompt
+from backend.context import selection as tool_selection
 from copy import deepcopy
 import json
 
@@ -6,7 +10,7 @@ import pytest
 
 from agent_runtime_native_turn import NativeRuntimeTurn
 from context_compaction import compact_context
-from runtime_planner_service import runtime_compaction_audit_view
+from backend.compaction.handoff import runtime_compaction_audit_view
 from tests.test_native_context_compaction import fixture, plan
 
 
@@ -83,7 +87,7 @@ def test_actual_native_send_receives_reader_text_not_archive_and_rebinds_next_tu
     assert "compactionRecovery" not in sent
     assert turn.compaction["recovery"] == compactor.result["recovery"]
     assert "recovery" not in runtime_compaction_audit_view(turn.compaction)
-    later = NativeRuntimeTurn(state, planner, "s", "next", "b", "Next question", [], None, None, None,
+    later = NativeRuntimeTurn(state, planner.projection.observe_result, "s", "next", "b", "Next question", [], None, None, None,
                               retain_recovery=lambda value: "Historical data: NEXT_TURN_REF")
     plan(planner, later)
     assert "NEXT_TURN_REF" in model.requests[-1]["messages"][-1]["content"]
@@ -109,7 +113,7 @@ def test_native_recovery_uses_one_bounded_catalog_for_many_archives():
     current = {"role": "system", "content": 'Current runtime state (data): {"projectPath":"current"}'}
     tail = {"role": "user", "content": "Current runtime state (data): {}"}
     request = {"messages": [old, current, tail]}
-    rebound = planner._native_recovery_request(request, turn)
+    rebound = native_compaction.native_recovery_request(request, turn)
     assert rebound["messages"][0] == old and rebound["messages"][2] == tail
     state = json.loads(rebound["messages"][1]["content"].split(": ", 1)[1])
     assert state["compactionRecoveryInformation"] == ["CATALOG_READER_REF"]
@@ -122,7 +126,7 @@ def test_send_persists_state_followed_by_a_runtime_observation(monkeypatch, comp
     from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX, native_runtime_observation, native_runtime_state_content
 
     _, planner, model, turn = fixture(RecoveringCompactor(), prior=compact)
-    build = planner._build_native_plan_request
+    build = native_context.build_native_plan_request
     observation = native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + '{"activeTodo":[]}')
 
     def with_trailing_observation(*args, **kwargs):
@@ -130,7 +134,7 @@ def test_send_persists_state_followed_by_a_runtime_observation(monkeypatch, comp
         request["messages"].append(observation)
         return request, tools
 
-    monkeypatch.setattr(planner, "_build_native_plan_request", with_trailing_observation)
+    monkeypatch.setattr(native_context, "build_native_plan_request", with_trailing_observation)
     assert plan(planner, turn)["nextStep"] == "done"
     assert bool((turn.compaction or {}).get("applied")) == compact
     saved = turn.snapshot()["messages"]
@@ -142,14 +146,14 @@ def test_send_persists_state_followed_by_a_runtime_observation(monkeypatch, comp
 def test_missing_current_state_stops_send_even_with_an_older_state(monkeypatch):
     _, planner, model, turn = fixture(prior=False)
     assert plan(planner, turn)["nextStep"] == "done"
-    build = planner._build_native_plan_request
+    build = native_context.build_native_plan_request
 
     def without_current_state(*args, **kwargs):
         request, tools = build(*args, **kwargs)
         request["messages"].pop()
         return request, tools
 
-    monkeypatch.setattr(planner, "_build_native_plan_request", without_current_state)
+    monkeypatch.setattr(native_context, "build_native_plan_request", without_current_state)
     result = plan(planner, turn)
     assert result["plannerFailure"]["code"] == "native_runtime_state_missing"
     assert len(model.requests) == 1
@@ -163,7 +167,7 @@ def test_recovery_page_is_measured_before_compaction_commits():
     # still require the entire snapshot to survive a rejected recovery page.
     from internal_tool_blocks import canonical_tool_tree
     turn.freeze_tool_block_ids(["core", *(row["id"] for row in canonical_tool_tree()["roots"])])
-    turn.freeze_binding_tool_definition(planner._binding_tool_definition(True))
+    turn.freeze_binding_tool_definition(tool_selection.binding_tool_definition(True))
     before = turn.snapshot()
     turn.retain_recovery = lambda _: "page exceeds context " * 10000
     result = plan(planner, turn)
@@ -185,7 +189,7 @@ def test_stale_cas_does_not_install_new_archive():
 
 def test_legacy_context_recovery_is_quoted_once():
     _, planner, _, _ = fixture(prior=False)
-    prompt = planner._build_llm_plan_prompt("Question", [], observe={
+    prompt = legacy_prompt.build_llm_plan_prompt(planner.projection, "Question", [], observe={
         "compactionRecoveryInformation": ["Historical data: LEGACY_REF", "Historical data: LEGACY_REF"]})
     assert prompt.count("LEGACY_REF") == 1
     assert "historical" in prompt.lower()
@@ -194,10 +198,10 @@ def test_legacy_context_recovery_is_quoted_once():
 def test_legacy_adapter_add_recoveries_does_not_create_or_change_native_session():
     state, planner, _, turn = fixture(prior=False)
     existing = turn.snapshot()
-    legacy = NativeRuntimeTurn(state, planner, "s", "legacy", "", "Legacy question", [], None, None, None)
+    legacy = NativeRuntimeTurn(state, planner.projection.observe_result, "s", "legacy", "", "Legacy question", [], None, None, None)
     legacy.add_recoveries([recovery()])
     assert state.native_conversation("s", binding="b") == existing
-    fresh = NativeRuntimeTurn(state, planner, "legacy-only", "legacy", "", "Legacy question", [], None, None, None)
+    fresh = NativeRuntimeTurn(state, planner.projection.observe_result, "legacy-only", "legacy", "", "Legacy question", [], None, None, None)
     fresh.add_recoveries([recovery()])
     assert state.native_conversation("legacy-only", binding="b") is None
 

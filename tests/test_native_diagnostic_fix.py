@@ -1,4 +1,5 @@
 """Native callbacks share the existing supervised transaction and honest report boundary."""
+from backend.unity import checkpoint_io
 from copy import copy
 from pathlib import Path
 import pytest
@@ -9,13 +10,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_native_fix_plan_checkpoint_and_preview(monkeypatch, tmp_path):
-    import dashboard_server as server
+    from backend.host import composition as server
     handler = server.AGENT_GATEWAY._write_handlers["vrcforge_apply_diagnostic_fix"]
     args = {"projectPath": str(tmp_path), "source": "sdk", "index": 2, "message": " exact original ", "avatarPath": "Avatar"}
     assert handler.requires_approved_execution_context and handler.pre_write_checkpoint_required
     assert handler.approved_execution_plan_builder(args) == [("vrc_apply_diagnostic_fix", diagnostic_fix_request(args))]
     calls = []
-    monkeypatch.setattr(server, "prepare_unity_checkpoint_sync", lambda root: calls.append(root) or {"ok": True})
+    monkeypatch.setattr(checkpoint_io, "prepare_unity_checkpoint_sync", lambda root: calls.append(root) or {"ok": True})
     assert handler.checkpoint_prepare_handler(tmp_path, {**args, "_checkpointTargetTool": handler.name}) == {"ok": True}
     assert calls == [tmp_path]
     assert diagnostic_fix_request(args, preview=True)["message"] == " exact original "
@@ -71,7 +72,7 @@ from test_editor_menu_dispatch_lifecycle import dispatch_case, _execute
 @pytest.mark.parametrize("lane", ["external", "internal"])
 @pytest.mark.parametrize("failed", [False, True])
 def test_native_fix_transaction_preserves_checkpoint_and_unverified_outcome(dispatch_case, lane, failed):
-    import dashboard_server as server
+    from backend.host import composition as server
     gateway, service, args, receipts, calls, checkpoints = dispatch_case
     name = "vrcforge_apply_diagnostic_fix"
     gateway._write_handlers[name] = copy(server.AGENT_GATEWAY._write_handlers[name])

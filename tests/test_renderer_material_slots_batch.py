@@ -1,3 +1,4 @@
+from backend.unity import approved_writes
 from pathlib import Path
 import jsonschema
 import pytest
@@ -130,17 +131,17 @@ def test_batch_and_single_fields_are_mutually_exclusive(field,value):
 
 def test_existing_authoritative_adapter_and_scene_plan_use_one_core_call(tmp_path):
  from authoritative_unity_writes import prepare_authoritative_unity_write, validate_authoritative_unity_write_result
- import dashboard_server
+ from backend.host import composition
  args=request();args["projectPath"]=str(tmp_path);(tmp_path/"Assets").mkdir();args["executionTarget"]["scene"]["absolutePath"]=str(tmp_path/"Assets/Main.unity");calls=[]
  canonical,approval=prepare_authoritative_unity_write(build_wrapper_arguments(args),None,lambda tool,p:(calls.append((tool,p)) or preview()))
  assert len(calls)==1 and calls[0][0]=="vrc_set_renderer_material_slot"
  assert calls[0][1]["assignments"]==args["assignments"]
  assert calls[0][1]["expectedProjectPath"]==str(tmp_path)
- plan=dashboard_server.build_unity_mcp_write_execution_plan(canonical)
+ plan=approved_writes.build_unity_mcp_write_execution_plan(canonical)
  assert len(plan)==1 and plan[0][0]=="vrc_set_renderer_material_slot"
  assert plan[0][1]["assignments"]==args["assignments"] and plan[0][1]["expectedProjectPath"]==str(tmp_path)
  assert validate_authoritative_unity_write_result(canonical,applied())["verified"] is True
- handler=dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_set_renderer_material_slot"]
+ handler=composition.AGENT_GATEWAY._write_handlers["vrcforge_set_renderer_material_slot"]
  assert handler.pre_write_checkpoint_required is True and handler.requires_approved_execution_context is True
 
 

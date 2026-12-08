@@ -6,41 +6,16 @@ from threading import RLock
 from urllib.parse import urlsplit
 from sqlite3 import Error as SQLiteError
 
+from backend.external.resources import resource_identity
 from execution_target import project_root_key, validate_execution_target
 from agent_investigation_context import investigation_focus, todo_investigation
-from knowledge_context import KnowledgeContext
+from backend.context.knowledge import KnowledgeContext
+from backend.context.resources import read_knowledge_topic
 from investigation_sources import attribute_uses
-from mcp_resource_registry import McpResourceError
+from backend.external.resource_contract import McpResourceError
 
 
 TOOL = "vrcforge_get_knowledge_context"
-CONTEXT_PROPERTY = {
-    "type": "string", "minLength": 1,
-    "description": "Optional contextId returned for this task. Omit it when starting a separate topic.",
-}
-
-
-def delivered_ranges(method, response):
-    structured = response.get("structuredContent") or {}
-    if method == "prompts/get":
-        structured = structured.get("context") or {}
-    related = structured.get("relatedContext") or {}
-    if not related.get("contextId"):
-        return {}, []
-    pages = [{key: item[key] for key in ("name", "file", "version", "start", "end", "totalChars") if key in item}
-             for item in related.get("deliveries", ()) if item.get("text")]
-    if method == "prompts/get" and "promptSource" in related:
-        prompt = response["structuredContent"]
-        skill = prompt["skill"]
-        pages.extend({**related["promptSource"], "file": path, "bodyVisible": True}
-                     for path in ["SKILL.md", *(item["path"] for item in skill.get("supportFiles", ()))])
-    elif structured.get("tool") == "vrcforge_read_installed_skill":
-        read = structured.get("result") or {}
-        text = read.get("content") if read.get("file") else read.get("instructions")
-        if read.get("ok") is True and read.get("name") and isinstance(text, str) and text:
-            pages.append({"name": read["name"], "file": read.get("file") or "SKILL.md",
-                          "version": read.get("version"), "start": 0, "end": len(text), "totalChars": len(text)})
-    return related, pages
 
 
 def _bind_identity(binding, observed):
@@ -54,32 +29,22 @@ def _bind_identity(binding, observed):
 
 
 class ExternalKnowledge:
-    def __init__(self, gateway):
-        self.gateway = gateway
+    def __init__(self, resources, project_knowledge, build_external_mcp_tools):
+        self.resources = resources
+        self.project_knowledge = project_knowledge
+        self.build_external_mcp_tools = build_external_mcp_tools
         self.lock = RLock()
 
-    def topic(self, handle, project=""):
-        registry = self.gateway._mcp_resources
-        owner = self.gateway._mcp_resource_context.get()
-        if not owner or not registry:
-            raise McpResourceError("Knowledge context requires the current MCP resource session.")
-        origin = registry.validate_reference(handle, expected_type="knowledge_context", context_id=owner)
-        record = registry.read(origin["canonicalUri"])["structuredContent"]
-        bound = record["data"].get("projectRoot")
-        if project and bound and project_root_key(project) != project_root_key(bound):
-            raise McpResourceError("Knowledge context belongs to a different project.")
-        return record
-
     def _save(self, base, state, previous=None):
-        registry = self.gateway._mcp_resources
+        registry = self.resources.registry
         return registry.publish_knowledge_context(
             urlsplit(base)._replace(query="").geturl(), state, previous=previous,
         )
 
     def delivered(self, owner, related, pages):
         """Record only original ranges that the MCP response body actually carried."""
-        with self.gateway.resource_context(f"external:{owner}"), self.lock:
-            record = self.topic(related["contextId"])
+        with self.resources.resource_context(f"external:{owner}"), self.lock:
+            record = read_knowledge_topic(self.resources, related["contextId"])
             state = record["data"]
             spans = list(state.get("visible", []))
             for page in pages:
@@ -94,8 +59,8 @@ class ExternalKnowledge:
                 self._save(record["canonicalUri"], {**state, "visible": spans, "visibleClues": clues}, previous=record)
 
     def query(self, arguments, *, receipt=None, tool_name="", captured=(), observation_arguments=None, presented=(), entries=None):
-        registry = self.gateway._mcp_resources
-        if not registry or not self.gateway._mcp_resource_context.get():
+        registry = self.resources.registry
+        if not registry or not self.resources.context.get():
             return {}
         supplied = arguments.get("contextId")
         domain_result = (receipt or {}).get("result")
@@ -113,11 +78,11 @@ class ExternalKnowledge:
             project = target_project
         entities = KnowledgeContext.entity_refs(facts, observation_arguments or ({"executionTarget": target} if target else {}))
         with self.lock:
-            record = self.topic(supplied, project) if supplied else {}
+            record = read_knowledge_topic(self.resources, supplied, project) if supplied else {}
             state = record.get("data") or {}
             binding = dict(state.get("identity", {}))
             if target:
-                _bind_identity(binding, self.gateway._mcp_resource_identity(target))
+                _bind_identity(binding, resource_identity(target))
                 if failed or not observed_target:
                     # The request can establish a conflict, but an unverified target cannot bind a topic.
                     binding = dict(state.get("identity", {}))
@@ -130,7 +95,7 @@ class ExternalKnowledge:
             evidence = list(captured)
             for uri in arguments.get("sourceUris", []):
                 expected = {**binding, **({"projectRoot": project} if project else {})}
-                reference = self.gateway._validate_mcp_prompt_resource(uri, "", expected)
+                reference = self.resources.validate_prompt_resource(uri, "", expected)
                 project = project or (reference.get("identity") or {}).get("projectRoot", "")
                 evidence.append(reference)
             for reference in evidence:
@@ -177,7 +142,7 @@ class ExternalKnowledge:
                     self._save(record["canonicalUri"], next_state, previous=record)
                 return {"contextId": supplied}
             selection = arguments.get("selection")
-            service = self.gateway.knowledge_context(project_root=project)
+            service = self.project_knowledge(project)
             focus = investigation_focus(investigation)
             focus_changed = "investigation" in arguments and focus != investigation_focus(state.get("investigation"))
             question = "\n".join(filter(None, (focus.get("currentQuestion"), focus.get("observed"), *focus.get("targetRefs", ()))))
@@ -188,8 +153,6 @@ class ExternalKnowledge:
                           or semantics != state.get("modelSemantics", ""))
             # The normal external catalogue owns both the canonical selector and its load call.
             from external_mcp_stdio_catalog import search_external_tools
-            def search(query):
-                return search_external_tools(query, self.gateway.build_external_mcp_tools("planning", ["*"]), {})
             prompt_source = None
             if entries is None:
                 entries = service.snapshot()
@@ -211,12 +174,15 @@ class ExternalKnowledge:
             visible = [] if "offset" in requested_page else [*state.get("visible", ()), *presented]
             selected_clue = (selection or {}).get("clueId")
             visible_clues = [ref for ref in state.get("visibleClues", ()) if ref["clueId"] != selected_clue]
+            user_intent = "\n".join(filter(None, (intent, semantics, question)))
+            current_entities = entities if focus_changed else topic_entities
+            skill = service.select_skill(user_intent=user_intent, entities=current_entities, selection=selection,
+                                        prior={} if focus_changed else previous, expand=expand, tool_name=tool_name, entries=entries)
+            matches = search_external_tools(skill.tool_query, self.build_external_mcp_tools("planning", ["*"]), {}
+                                            ) if skill.tool_query else {}
             projection = service.resolve(
-                user_intent="\n".join(filter(None, (intent, semantics, question))),
-                entities=entities if focus_changed else topic_entities,
-                selection=selection, prior={} if focus_changed else previous, visible=visible,
-                expand=expand, tool_name=tool_name, search=search, entries=entries, visible_clues=visible_clues,
-                visible_evidence=sources,
+                skill, user_intent=user_intent, entities=current_entities, selection=selection, visible=visible,
+                expand=expand, tool_matches=matches, visible_clues=visible_clues, visible_evidence=sources,
             )
             projection["objects"] = topic_entities
             if receipt is not None and not supplied and not (projection.get("sources") or projection.get("historicalClues")):

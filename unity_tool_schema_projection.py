@@ -4,7 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any, Mapping
 
-import runtime_planner_service as planner_policy
+from backend.tools import schemas as planner_schemas
 from mcp_tool_descriptor import (
     read_runtime_identity_required, write_runtime_identity_required, with_execution_target_scope_guidance,
 )
@@ -118,7 +118,7 @@ def canonical_unity_read_tool_input_schema(tool_name: str) -> dict[str, Any]:
         paired = EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS.get(write_name)
         if isinstance(paired, Mapping):
             return _with_execution_target_schema(paired, required=True, name=write_name)
-    hinted = planner_policy.planner_tool_input_schema(name)
+    hinted = planner_schemas.planner_tool_input_schema(name)
     if hinted:
         return (
             _with_execution_target_schema(hinted, required=True, name=name)
@@ -142,7 +142,7 @@ def canonical_unity_write_tool_input_schema(tool_name: str) -> dict[str, Any]:
     if isinstance(registered, Mapping):
         schema = deepcopy(dict(registered))
     else:
-        hinted = planner_policy.planner_tool_input_schema(name)
+        hinted = planner_schemas.planner_tool_input_schema(name)
         schema = deepcopy(dict(hinted)) if hinted else {
             "type": "object",
             "properties": {},

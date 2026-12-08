@@ -21,7 +21,7 @@ def _source(name):
 @pytest.mark.parametrize("kind,save_project_assets", [("new", True), ("save", False), ("save_as", False), ("save", True), ("save_clean", True), ("save_as", True)])
 def test_explicit_save_preserves_unrelated_assets_unless_requested(tmp_path, kind, save_project_assets):
     from agent_tool_result_contract import normalize_agent_tool_result
-    from dashboard_server import _scene_save_receipt
+    from backend.unity.approved_writes import _scene_save_receipt
 
     source = "Assets/Original.unity"
     destination = "Assets/New.unity" if kind == "new" else "Assets/Copy.unity" if kind == "save_as" else source

@@ -2,7 +2,8 @@ import json
 
 import pytest
 
-from runtime_planner_service import PlannerModelResult, parse_llm_plan_response
+from backend.agent.contracts import PlannerModelResult
+from backend.agent.responses import parse_llm_plan_response
 from test_runtime_planner_service import FakeModel, service
 
 
@@ -44,8 +45,8 @@ def test_diagnostics_redact_secrets_and_bound_preview_and_selected_keys():
     assert result["stage"] == "action_validation"
     assert len(result["preview"]) <= 1200
     assert result["selectedKeys"] == ["action", secret, "reply"]
-    from dashboard_server import redact_support_payload
-    exported = redact_support_payload(result)
+    from backend.host.composition import DIAGNOSTICS
+    exported = DIAGNOSTICS.archive.redact_support_payload(result)
     assert secret not in json.dumps(exported)
     assert exported["selectedKeys"] == ["action", "[REDACTED]", "reply"]
     assert exported["stage"] == result["stage"]
@@ -182,7 +183,7 @@ def test_repeated_empty_response_retains_diagnostics_and_stops_after_one_retry()
 
 
 def test_cancellation_in_correction_uses_original_error_propagation_and_keeps_usage():
-    from dashboard_server import RuntimePlannerProviderCancelledError
+    from backend.providers.errors import RuntimePlannerProviderCancelledError
     model = SequenceModel(response(BAD_JSON), RuntimePlannerProviderCancelledError("cancelled"))
     usage = {}
     with pytest.raises(RuntimePlannerProviderCancelledError):

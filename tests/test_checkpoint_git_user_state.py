@@ -3,7 +3,7 @@ import subprocess
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 
 @pytest.mark.parametrize("state", ["dirty", "partial", "staged", "deleted", "clean", "unborn"])

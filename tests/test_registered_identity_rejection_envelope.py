@@ -10,14 +10,14 @@ from operation_context import ensure_operation_result
 
 @pytest.fixture
 def registered_rejection(monkeypatch, tmp_path):
-    import agent_gateway
-    import dashboard_server as server
+    from backend.external.config import AgentGatewayConfig
+    from backend.host import composition as server
 
     gateway = server.AGENT_GATEWAY
-    config = agent_gateway.AgentGatewayConfig(enabled=True)
-    monkeypatch.setattr(gateway, "ensure_config", lambda: config)
+    config = AgentGatewayConfig(enabled=True)
+    monkeypatch.setattr(gateway.external_config, "ensure_config", lambda: config)
     name = "vrcforge_manage_fx_animator"
-    descriptor = gateway.shared_agent_tool_descriptor(name, write=True)
+    descriptor = gateway.external_catalog.shared_agent_tool_descriptor(name, write=True)
     assert descriptor["_meta"]["permission"].lower() == "write"
     assert gateway._write_handlers[name].requires_approved_execution_context
     monkeypatch.setattr(type(gateway.approval_transactions), "prepare_external_mcp_write",
@@ -29,7 +29,7 @@ def registered_rejection(monkeypatch, tmp_path):
 @pytest.mark.parametrize("modern", [False, True])
 def test_actual_registered_argument_rejection_has_consistent_no_write_envelope(registered_rejection, modern):
     gateway, descriptor, name, arguments = registered_rejection
-    call = lambda n, a: gateway.call_external_mcp_tool(n, a)
+    call = lambda n, a: gateway.external_tools.call_external_mcp_tool(n, a)
     params = {"name": name, "arguments": arguments}
     if modern:
         router = Mcp2026Router(lambda _params: [descriptor], call)
@@ -62,7 +62,7 @@ def test_actual_registered_argument_rejection_has_consistent_no_write_envelope(r
                                     {"commitState": "unknown"}, {"committed": True}])
 def test_nested_rejection_does_not_override_conflicting_outer_write_facts(registered_rejection, outer):
     gateway, _, name, arguments = registered_rejection
-    rejection = gateway.call_external_mcp_tool(name, arguments)
+    rejection = gateway.external_tools.call_external_mcp_tool(name, arguments)
     result = {"ok": False, "errorDetails": deepcopy(rejection["errorDetails"])}
     result.update(outer)
     actual = ensure_operation_result(result, write=True)

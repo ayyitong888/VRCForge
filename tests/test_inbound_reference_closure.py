@@ -1,8 +1,11 @@
+from backend.unity import write_contract
+from backend.unity import inspection
 import re
 from pathlib import Path
 from unittest.mock import patch
 
-import dashboard_server
+from backend.common import values as backend_values
+from backend.host import composition
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,7 +22,7 @@ def _valid_request() -> dict[str, object]:
 
 
 def test_gateway_never_turns_a_core_error_envelope_into_success() -> None:
-    transport = dashboard_server.McpResult(
+    transport = backend_values.McpResult(
         exit_code=1,
         stdout="untrusted transport text",
         stderr="",
@@ -33,10 +36,10 @@ def test_gateway_never_turns_a_core_error_envelope_into_success() -> None:
     )
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=transport) as invoke,
+        patch("backend.unity.inspection.load_dashboard_settings"),
+        patch("backend.unity.inspection.invoke_unity_mcp", return_value=transport) as invoke,
     ):
-        result = dashboard_server.scan_inbound_reference_closure_sync(_valid_request())
+        result = inspection.scan_inbound_reference_closure_sync(_valid_request())
 
     assert invoke.call_args.kwargs["preserve_tool_error"] is True
     assert result == {
@@ -54,7 +57,7 @@ def test_gateway_never_turns_a_core_error_envelope_into_success() -> None:
 
 
 def test_gateway_rejects_code_only_core_error_even_with_zero_exit_code() -> None:
-    transport = dashboard_server.McpResult(
+    transport = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
@@ -65,10 +68,10 @@ def test_gateway_rejects_code_only_core_error_even_with_zero_exit_code() -> None
     )
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=transport),
+        patch("backend.unity.inspection.load_dashboard_settings"),
+        patch("backend.unity.inspection.invoke_unity_mcp", return_value=transport),
     ):
-        result = dashboard_server.scan_inbound_reference_closure_sync(_valid_request())
+        result = inspection.scan_inbound_reference_closure_sync(_valid_request())
 
     assert result["ok"] is False
     assert result["failureLayer"] == "unity_core_read"
@@ -78,7 +81,7 @@ def test_gateway_rejects_code_only_core_error_even_with_zero_exit_code() -> None
 
 
 def test_gateway_maps_transport_exception_to_confirmed_no_write_failure() -> None:
-    failure = dashboard_server.UnityMcpError(
+    failure = composition.UnityMcpError(
         "Unity Core is unavailable.",
         cause_code="unity_core_unavailable",
         retryable=True,
@@ -86,10 +89,10 @@ def test_gateway_maps_transport_exception_to_confirmed_no_write_failure() -> Non
     )
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", side_effect=failure),
+        patch("backend.unity.inspection.load_dashboard_settings"),
+        patch("backend.unity.inspection.invoke_unity_mcp", side_effect=failure),
     ):
-        result = dashboard_server.scan_inbound_reference_closure_sync(_valid_request())
+        result = inspection.scan_inbound_reference_closure_sync(_valid_request())
 
     assert result == {
         "schema": RESULT_SCHEMA,
@@ -106,7 +109,7 @@ def test_gateway_maps_transport_exception_to_confirmed_no_write_failure() -> Non
 
 
 def test_invalid_component_index_returns_structured_gateway_validation_failure() -> None:
-    result = dashboard_server.scan_inbound_reference_closure_sync(
+    result = inspection.scan_inbound_reference_closure_sync(
         {
             "projectPath": "D:/Project",
             "avatarPath": "Avatar",
@@ -135,7 +138,7 @@ def test_invalid_component_index_returns_structured_gateway_validation_failure()
 
 
 def test_invalid_max_results_returns_structured_gateway_validation_failure() -> None:
-    result = dashboard_server.scan_inbound_reference_closure_sync(
+    result = inspection.scan_inbound_reference_closure_sync(
         {
             **_valid_request(),
             "maxResults": "not-an-int",
@@ -152,10 +155,10 @@ def test_invalid_max_results_returns_structured_gateway_validation_failure() -> 
 
 def test_connection_settings_failure_returns_structured_gateway_failure() -> None:
     with patch(
-        "dashboard_server.load_dashboard_settings",
+        "backend.unity.inspection.load_dashboard_settings",
         side_effect=ValueError("The project binding is invalid."),
     ):
-        result = dashboard_server.scan_inbound_reference_closure_sync(_valid_request())
+        result = inspection.scan_inbound_reference_closure_sync(_valid_request())
 
     assert result["schema"] == RESULT_SCHEMA
     assert result["ok"] is False
@@ -166,7 +169,7 @@ def test_connection_settings_failure_returns_structured_gateway_failure() -> Non
 
 
 def test_malformed_core_result_returns_structured_confirmed_no_write_failure() -> None:
-    transport = dashboard_server.McpResult(
+    transport = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
@@ -174,10 +177,10 @@ def test_malformed_core_result_returns_structured_confirmed_no_write_failure() -
     )
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=transport),
+        patch("backend.unity.inspection.load_dashboard_settings"),
+        patch("backend.unity.inspection.invoke_unity_mcp", return_value=transport),
     ):
-        result = dashboard_server.scan_inbound_reference_closure_sync(_valid_request())
+        result = inspection.scan_inbound_reference_closure_sync(_valid_request())
 
     assert result["schema"] == RESULT_SCHEMA
     assert result["ok"] is False
@@ -239,8 +242,8 @@ def test_tool_stays_on_the_read_only_atomic_surface() -> None:
     source = CORE_TOOL.read_text(encoding="utf-8")
 
     assert "Access = VRCForgeCommandAccess.ReadOnly" in source
-    assert '"vrcforge_scan_inbound_reference_closure"' not in dashboard_server.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
-    assert "vrc_scan_inbound_reference_closure" not in dashboard_server.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
+    assert '"vrcforge_scan_inbound_reference_closure"' not in write_contract.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
+    assert "vrc_scan_inbound_reference_closure" not in write_contract.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
 
 
 def test_core_startup_uses_the_registered_read_only_access_for_inbound_reference_scan() -> None:

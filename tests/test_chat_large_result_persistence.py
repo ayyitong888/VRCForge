@@ -1,11 +1,18 @@
 """Large complete tool evidence must survive the actual chat storage boundary."""
+
+
+from dashboard_api_models import ChatTranscriptsRequest
+from fastapi import HTTPException
 import json
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-import dashboard_server as server
+from backend.common import atomic_io
+from backend.sessions import project_index as chat_project_index
+from backend.sessions import transcripts
+from backend.host import composition as server
 import test_dashboard_server as _dashboard_fixture
 
 
@@ -34,15 +41,15 @@ def test_complete_agent_items_over_index_limit_round_trip(storage, project_owned
     project = storage / 'Project'
     project.mkdir()
     chat = large_chat(str(project) if project_owned else '')
-    assert len(json.dumps(chat).encode()) > server.CHAT_TRANSCRIPTS_MAX_BYTES
-    saved, _, _ = server.write_chat_transcripts_storage(server.ChatTranscriptsRequest(chats=[chat]))
+    assert len(json.dumps(chat).encode()) > chat_project_index.CHAT_TRANSCRIPTS_MAX_BYTES
+    saved, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
     assert saved['ok']
-    path = server.project_chat_transcripts_path(str(project)) if project_owned else server.chat_transcripts_path()
-    target = server.chat_store_target(path, scope='project' if project_owned else 'app', project_path=str(project))
-    loaded, source, recovery = server.load_chat_transcript_file(target, scope='project' if project_owned else 'app')
+    path = chat_project_index.project_chat_transcripts_path(str(project)) if project_owned else chat_project_index.chat_transcripts_path()
+    target = transcripts.chat_store_target(path, scope='project' if project_owned else 'app', project_path=str(project))
+    loaded, source, recovery = transcripts.load_chat_transcript_file(target, scope='project' if project_owned else 'app')
     assert recovery is None and source['status'] == 'ok'
     assert loaded == [chat]
-    assert path.stat().st_size < server.CHAT_TRANSCRIPTS_MAX_BYTES
+    assert path.stat().st_size < chat_project_index.CHAT_TRANSCRIPTS_MAX_BYTES
     # Old readers must identify an unsupported document, not quarantine new references.
     assert json.loads(path.read_text(encoding='utf-8'))['version'] == 2
     old_scan = server.scan_session_store(replace(target, known_document_versions=(1,)))
@@ -51,25 +58,25 @@ def test_complete_agent_items_over_index_limit_round_trip(storage, project_owned
 
 def test_archive_transaction_failure_leaves_no_new_payloads(storage):
     chat = large_chat()
-    original_write = server.atomic_write_bytes
-    index = server.chat_project_index_path()
+    original_write = atomic_io.atomic_write_bytes
+    index = chat_project_index.chat_project_index_path()
     def fail_index(path, data):
         if path == index:
             raise OSError('injected index write failure')
         return original_write(path, data)
-    with patch.object(server, 'atomic_write_bytes', side_effect=fail_index):
-        with pytest.raises(server.HTTPException) as error:
-            server.write_chat_transcripts_storage(server.ChatTranscriptsRequest(chats=[chat]))
+    with patch.object(atomic_io, 'atomic_write_bytes', side_effect=fail_index):
+        with pytest.raises(HTTPException) as error:
+            transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
     assert error.value.status_code == 500
-    assert not server.chat_transcripts_path().exists()
+    assert not chat_project_index.chat_transcripts_path().exists()
     assert not list(storage.rglob('*.gz'))
 
 
 def test_storage_oserror_log_is_phase_and_errno_only(storage):
     chat = large_chat()
-    index = server.chat_project_index_path()
+    index = chat_project_index.chat_project_index_path()
     events = []
-    original_write = server.atomic_write_bytes
+    original_write = atomic_io.atomic_write_bytes
 
     def fail_index(path, data):
         if path == index:
@@ -79,10 +86,10 @@ def test_storage_oserror_log_is_phase_and_errno_only(storage):
     def capture(level, scope, message, data=None, **kwargs):
         events.append((level, scope, message, data, kwargs))
 
-    with patch.object(server, "atomic_write_bytes", side_effect=fail_index), \
-         patch.object(server.DIAGNOSTIC_LOGGER, "emit", side_effect=capture):
-        with pytest.raises(server.HTTPException) as error:
-            server.write_chat_transcripts_storage(server.ChatTranscriptsRequest(chats=[chat]))
+    with patch.object(atomic_io, "atomic_write_bytes", side_effect=fail_index), \
+         patch.object(server.DASHBOARD_LOGS.manager, "emit", side_effect=capture):
+        with pytest.raises(HTTPException) as error:
+            transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
 
     assert error.value.status_code == 500
     assert len(events) == 1
@@ -102,12 +109,12 @@ def test_storage_oserror_log_is_phase_and_errno_only(storage):
 
 def test_missing_archive_blocks_read_and_preserves_source(storage):
     from chat_transcript_archive import blob_path, REF_FIELD
-    server.write_chat_transcripts_storage(server.ChatTranscriptsRequest(chats=[large_chat()]))
-    path = server.chat_transcripts_path()
+    transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[large_chat()]))
+    path = chat_project_index.chat_transcripts_path()
     snapshot = path.read_bytes()
     item = json.loads(snapshot)['chats'][0]['items'][0]
     blob_path(path, item[REF_FIELD]['digest']).unlink()
-    loaded, source, recovery = server.load_chat_transcript_file(server.chat_store_target(path, scope='app'), scope='app')
+    loaded, source, recovery = transcripts.load_chat_transcript_file(transcripts.chat_store_target(path, scope='app'), scope='app')
     assert loaded == [] and source['status'] == 'needs_repair'
     assert recovery['reason'] == 'chat_archive_unavailable'
     assert path.read_bytes() == snapshot
@@ -116,7 +123,7 @@ def test_missing_archive_blocks_read_and_preserves_source(storage):
 def test_api_cannot_submit_stored_references(storage):
     from chat_transcript_archive import encode_chats
     packed, _ = encode_chats([large_chat()])
-    with pytest.raises(server.HTTPException) as error:
-        server.write_chat_transcripts_storage(server.ChatTranscriptsRequest(chats=packed))
+    with pytest.raises(HTTPException) as error:
+        transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=packed))
     assert error.value.status_code == 422
-    assert not server.chat_transcripts_path().exists()
+    assert not chat_project_index.chat_transcripts_path().exists()

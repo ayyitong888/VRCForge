@@ -1,11 +1,16 @@
 """Offline native runtime review from a verified write to the linked human verdict."""
+from dashboard_api_models import ManagedVisionAuditMultiRequest
+from backend.unity import backup
+
+from backend.unity import outfits
 import json
 from dataclasses import replace
 
 import pytest
 from PIL import Image
 
-import dashboard_server as dashboard
+from backend.unity import vision_audit
+from backend.host import composition as dashboard
 from tests.test_native_permission_modes import _set_mode, _write_gateway_for_mode
 from tests.test_native_context_compaction import runtime_contexts
 from tests.test_native_runtime_gateway import call, run
@@ -62,9 +67,9 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
     gateway, model, original_writes = _write_gateway_for_mode(tmp_path, replies)
     _set_mode(gateway, "roslyn_full_auto")
     gateway.register_tool("vrcforge_progress_replace", "Update the task TODO.", "plan/preview",
-                          gateway.replace_agent_progress, effect="session")
+                          gateway.progress_writes.replace, effect="session")
     gateway.register_tool(ASK, "Ask the user to review the images.", "plan/preview",
-                          gateway.create_runtime_question, effect="session")
+                          gateway.continuations.create_runtime_question, effect="session")
 
     active = local
     def toggle(_settings, object_path, new_active, save_assets):
@@ -74,14 +79,14 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
         return {"ok": True, "readbackVerified": True, "committed": True, "gameObjectPath": object_path,
                 "sceneSaved": False, "inMemoryReadback": True, "oldActive": before, "newActive": active}
 
-    monkeypatch.setattr(dashboard, "load_dashboard_settings", lambda *_: object())
-    monkeypatch.setattr(dashboard, "toggle_scene_object_direct", toggle)
-    gateway.register_tool(TOGGLE, "Toggle the fixture object.", "write/fixture", dashboard.toggle_scene_object_sync, write=True)
-    gateway.approval_transactions.register_write_handler(TOGGLE, "Toggle visibility.", "medium", dashboard.toggle_scene_object_sync,
+    monkeypatch.setattr(backup, "load_dashboard_settings", lambda *_: object())
+    monkeypatch.setattr(outfits, "toggle_scene_object_direct", toggle)
+    gateway.register_tool(TOGGLE, "Toggle the fixture object.", "write/fixture", backup.toggle_scene_object_sync, write=True)
+    gateway.approval_transactions.register_write_handler(TOGGLE, "Toggle visibility.", "medium", backup.toggle_scene_object_sync,
                                                         pre_write_checkpoint_required=False)
 
     authority = dashboard.ManagedVisualCaptureAuthority(tmp_path)
-    monkeypatch.setattr(dashboard, "MANAGED_VISUAL_CAPTURE_AUTHORITY", authority)
+    monkeypatch.setattr(vision_audit, "MANAGED_VISUAL_CAPTURE_AUTHORITY", authority)
     binding = {"taskId": "preview", "sessionId": scope["sessionId"], "approvalId": "capture", "requestedActionId": "view"}
     def capture(_params):
         frames = []
@@ -103,15 +108,15 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
                 "status": "pass", "targetAssessable": True, "summary": "The outfit is visible in this view.",
                 "issues": [], "annotations": [],
             })}
-        monkeypatch.setattr(dashboard.PROVIDER_VISION, "analyze_prompt", analyze)
+        monkeypatch.setattr(vision_audit.PROVIDER_VISION, "analyze_prompt", analyze)
 
         def audit(params):
-            return dashboard.audit_managed_avatar_multi_screenshot_sync(dashboard.ManagedVisionAuditMultiRequest(
+            return vision_audit.audit_managed_avatar_multi_screenshot_sync(ManagedVisionAuditMultiRequest(
                 captureReceipt=params["captureReceipt"], verificationQuestion=params["verificationQuestion"],
             ), task_binding=binding)
         gateway.register_tool(AUDIT, "Audit a managed capture.", "read/debug", audit, write=False)
         # The test catalog normally projects external visibility, which excludes internal vision.
-        catalog = gateway.runtime_planner._catalog
+        catalog = gateway.turns.runtime_planner._catalog
         read = catalog.read
         def internal_catalog(*args, **kwargs):
             snapshot = read(*args, **kwargs)
@@ -125,7 +130,7 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
         return question
 
     def current_todo():
-        [item] = gateway.list_agent_progress(session_id=scope["sessionId"], project_root=scope["projectRoot"])["items"]
+        [item] = gateway.progress.list(session_id=scope["sessionId"], project_root=scope["projectRoot"])["items"]
         return item
 
     first = run(gateway, tmp_path, **scope, clientTurnId="initial", message=original)

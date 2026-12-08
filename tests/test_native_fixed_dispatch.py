@@ -1,10 +1,13 @@
 """Fixed native transport must not become an authorization bypass."""
+from backend.agent import responses as planner_responses
+from backend.context import native as native_context
 from copy import deepcopy
 import json
 
 import pytest
 
-from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool, RuntimePlannerService
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
+from backend.agent.planner import RuntimePlannerService
 def call(call_id, name, arguments):
     return {"role": "assistant", "tool_calls": [{"id": call_id, "type": "function",
             "function": {"name": name, "arguments": json.dumps(arguments)}}]}
@@ -26,7 +29,7 @@ class Catalog:
 
 
 def build(planner, *, layer="planning", blocks=("core",), plan=False, project=True):
-    return planner._build_native_plan_request([], observe={"planMode": plan}, exposure_layer=layer,
+    return native_context.build_native_plan_request(planner.projection, [], observe={"planMode": plan}, exposure_layer=layer,
         project_context_active=project, project_path="fixture", internal_tool_blocks=blocks,
         global_instructions="", project_instructions="")
 
@@ -51,7 +54,7 @@ def test_successful_load_returns_full_schema_in_native_observation():
     step = {"tool": "vrcforge_load_internal_tool_block", "status": "executed", "outcome": {"status": "ok"},
             "result": {"ok": True, "status": "loaded", "block": "fixture/read", "selectedTools": ["read_one"],
                        "exposureLayer": "planning"}}
-    observed = planner.native_result_observation(step)
+    observed = planner.projection.observe_result(step)
     definitions = observed["loadedToolDefinitions"]
     assert [d["name"] for d in definitions] == ["read_one"]
     assert definitions[0]["parameters"] == dict(Catalog().read("planning").visible_tools[-1].input_schema)
@@ -60,19 +63,19 @@ def test_successful_load_returns_full_schema_in_native_observation():
     assert "current runtime scope" in observed["dispatchPolicy"]
     denied = deepcopy(step)
     denied["result"]["ok"] = False
-    assert "loadedToolDefinitions" not in planner.native_result_observation(denied)
+    assert "loadedToolDefinitions" not in planner.projection.observe_result(denied)
 
 
 def test_dispatch_uses_current_loaded_scope_for_wrapped_and_exact_direct_calls():
     planner = RuntimePlannerService(catalog=Catalog(), desktop=None)
     _, unloaded = build(planner)
     _, loaded = build(planner, blocks=("core", "fixture/read"))
-    payload, rejection = planner._native_action_payload(dispatch("read_one", {"path": "x"}), loaded)
+    payload, rejection = planner_responses.native_action_payload(dispatch("read_one", {"path": "x"}), loaded)
     assert rejection is None
     assert payload["skill_tool"] == "read_one" and payload["skill_params"] == {"path": "x"}
-    assert planner._native_action_payload(dispatch("read_one", {"path": "x"}), unloaded)[1]
-    assert planner._native_action_payload(call("raw", "read_one", {"path": "x"}), unloaded)[1]
-    direct, rejection = planner._native_action_payload(call("raw", "read_one", {"path": "x"}), loaded)
+    assert planner_responses.native_action_payload(dispatch("read_one", {"path": "x"}), unloaded)[1]
+    assert planner_responses.native_action_payload(call("raw", "read_one", {"path": "x"}), unloaded)[1]
+    direct, rejection = planner_responses.native_action_payload(call("raw", "read_one", {"path": "x"}), loaded)
     assert rejection is None
     assert direct == payload
 
@@ -84,7 +87,7 @@ def test_dispatch_rejects_invalid_json_before_routing():
     receipt["tool_calls"][0]["function"]["arguments"] = (
         r'{"tool":"read_one","arguments":{"path":"D:\scratch"}}'
     )
-    payload, rejection = planner._native_action_payload(receipt, tools)
+    payload, rejection = planner_responses.native_action_payload(receipt, tools)
     assert payload is None
     assert rejection["issues"][0]["code"] == "invalid_json"
 
@@ -94,7 +97,7 @@ def test_dispatch_leaves_path_like_arguments_to_the_tool(value):
     planner = RuntimePlannerService(catalog=Catalog(), desktop=None)
     _, tools = build(planner, blocks=("core", "fixture/read"))
     fields = {"path": value, "text": "Keep D:literal as written"}
-    payload, rejection = planner._native_action_payload(dispatch("read_one", fields), tools)
+    payload, rejection = planner_responses.native_action_payload(dispatch("read_one", fields), tools)
     assert rejection is None
     assert payload["skill_params"] == fields
 
@@ -104,7 +107,7 @@ def test_shell_action_preserves_drive_relative_working_directory_and_command():
     _, tools = build(planner, layer="execution")
     shell = {"action": "shell", "shell_command": "Write-Output 'D:relative';\nWrite-Output 'second line'",
              "shell_params": {"cwd": "D:relative"}}
-    payload, rejection = planner._native_action_payload(call("shell", "vrcforge_runtime_action", shell), tools)
+    payload, rejection = planner_responses.native_action_payload(call("shell", "vrcforge_runtime_action", shell), tools)
     assert rejection is None
     assert payload == shell
 
@@ -114,7 +117,7 @@ def test_shell_action_preserves_drive_relative_working_directory_and_command():
 def test_dispatch_preserves_correct_windows_path(path):
     planner = RuntimePlannerService(catalog=Catalog(), desktop=None)
     _, tools = build(planner, blocks=("core", "fixture/read"))
-    payload, rejection = planner._native_action_payload(dispatch("read_one", {"path": path}), tools)
+    payload, rejection = planner_responses.native_action_payload(dispatch("read_one", {"path": path}), tools)
     assert rejection is None
     assert payload["skill_params"]["path"] == path
 
@@ -124,7 +127,7 @@ def test_dispatch_preserves_multiline_text_and_unity_hierarchy_selectors():
     _, tools = build(planner, blocks=("core", "fixture/read"))
     text = 'Line one.\n\n- "quoted" item\n\n' + r'Path: E:\new_avatar. C# literal: @"\n".'
     fields = {"path": r"E:\trial", "text": text, "avatarPath": "E:Avatar/Body"}
-    payload, rejection = planner._native_action_payload(dispatch("read_one", fields), tools)
+    payload, rejection = planner_responses.native_action_payload(dispatch("read_one", fields), tools)
     assert rejection is None
     assert payload["skill_params"] == fields
 
@@ -136,10 +139,10 @@ def test_direct_reader_name_with_dispatch_envelope_is_not_an_alias():
     _, loaded = build(RuntimePlannerService(catalog=Catalog(), desktop=None))
     loaded = [*loaded, reader]
     arguments = {"tool": "read_tool_result", "arguments": {"resultRef": "result_" + "a" * 32}}
-    payload, rejection = RuntimePlannerService._native_action_payload(
+    payload, rejection = planner_responses.native_action_payload(
         call("wrong", "read_tool_result", arguments), loaded)
     assert payload is None and rejection["issues"][0]["code"] == "missing_required"
-    payload, rejection = RuntimePlannerService._native_action_payload(call("right", "call_tool", arguments), loaded)
+    payload, rejection = planner_responses.native_action_payload(call("right", "call_tool", arguments), loaded)
     assert rejection is None and payload["skill_tool"] == "read_tool_result"
 
 
@@ -148,15 +151,15 @@ def test_direct_reader_name_with_dispatch_envelope_is_not_an_alias():
 def test_dispatch_rejects_recursive_unknown_and_invalid_targets(name, args):
     planner = RuntimePlannerService(catalog=Catalog(), desktop=None)
     _, loaded = build(planner, blocks=("core", "fixture/read"))
-    assert planner._native_action_payload(dispatch(name, args), loaded)[1]
+    assert planner_responses.native_action_payload(dispatch(name, args), loaded)[1]
 
 
 def test_dispatch_preserves_write_classification_and_planning_denial():
     planner = RuntimePlannerService(catalog=Catalog(), desktop=None)
     _, read_only = build(planner, blocks=("core", "fixture/read"), plan=True)
     _, execution = build(planner, blocks=("core", "fixture/read"), layer="execution")
-    assert planner._native_action_payload(dispatch("write_one", {}), read_only)[1]
-    payload, rejection = planner._native_action_payload(dispatch("write_one", {}), execution)
+    assert planner_responses.native_action_payload(dispatch("write_one", {}), read_only)[1]
+    payload, rejection = planner_responses.native_action_payload(dispatch("write_one", {}), execution)
     assert rejection is None and payload["action"] == "write" and payload["write_tool"] == "write_one"
 
 
@@ -165,7 +168,7 @@ def test_new_load_in_same_receipt_does_not_authorize_queued_dispatch(tmp_path):
     receipt = call("load", "load_internal_tool_block", {"block": "fixture/read", "tools": ["read_one"]})
     receipt["tool_calls"] += dispatch("read_one", {"path": "x"})["tool_calls"]
     gateway, model, _ = setup_gateway(tmp_path, [receipt, {"role": "assistant", "content": "Stopped"}])
-    gateway.runtime_planner._catalog = Catalog()
+    gateway.turns.runtime_planner._catalog = Catalog()
     invoked = []
     def load(args):
         gateway.runtime_sessions.load_internal_tool_block_selected(args["sessionId"], args["block"], args["tools"])
@@ -206,7 +209,9 @@ def test_create_conversation_runs_only_in_execute_and_plan_can_delegate(tmp_path
     ])
     # Use the gateway's internal visibility rule, as the dashboard planner
     # does. The test adapter normally shares the external MCP visibility rule.
-    gateway._tool_visible = gateway._tool_runtime_visible
+    from functools import partial
+
+    gateway.external_catalog.tool_available = partial(gateway.external_catalog.tool_available, external=False)
     harness = Harness()
     gateway.register_tool(create, "When to use: create a chat. When NOT to use: read a chat.",
                           "plan/preview", harness.service().create_conversation, write=False)

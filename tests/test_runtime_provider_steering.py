@@ -1,11 +1,13 @@
+from tests.runtime_model_fixture import make_runtime_model
+import vrchat_blendshape_agent as model_sdk
 from threading import Event
 from types import SimpleNamespace
 from time import monotonic
 
 import pytest
 
-import dashboard_server as dashboard
-from runtime_planner_service import PlannerModelResult
+from backend.host import composition as dashboard
+from backend.agent.contracts import PlannerModelResult
 from tests.test_native_runtime_gateway import setup_gateway, run, call
 from tests.test_runtime_planner_dashboard_wiring import fixture_config
 from runtime_provider_steering import interrupt_for_steer, ProviderSteeredError
@@ -17,9 +19,8 @@ USAGE = {"exact": True, "inputTokens": 100, "outputTokens": 10, "cacheReadTokens
 @pytest.mark.parametrize("receipt", ["unknown", "failed_usage", "completed"])
 def test_inflight_steer_closes_request_and_replans_without_old_actions(tmp_path, monkeypatch, receipt):
     gateway, _, invoked = setup_gateway(tmp_path, [])
-    model = dashboard._RuntimePlannerModel(SimpleNamespace(current_config=fixture_config))
-    gateway.runtime_planner._model = model
-    monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
+    model = make_runtime_model(SimpleNamespace(current_config=fixture_config), gateway=gateway)
+    gateway.turns.runtime_planner._model = model
     monkeypatch.setattr(dashboard.PROVIDER_TEXT_PROBE, "probe_settings", lambda _: SimpleNamespace())
     requests, observed = [], {}
 
@@ -44,11 +45,11 @@ def test_inflight_steer_closes_request_and_replans_without_old_actions(tmp_path,
         return PlannerModelResult("", usage=USAGE, assistant_message={"role": "assistant", "content": "Changed direction"},
                                   finish_reason="stop")
 
-    monkeypatch.setattr(dashboard, "request_llm_plan_with_metadata", request)
+    monkeypatch.setattr(model_sdk, "request_llm_plan_with_metadata", request)
     try:
         result = run(gateway, tmp_path)
     finally:
-        assert model.shutdown(1)["ok"]
+        assert model.workers.shutdown(1)["ok"]
     assert observed["interrupted"], "steering must signal the in-flight provider, not wait for its reply"
     assert observed["latency"] < 0.5
     assert len(requests) == 2
@@ -79,7 +80,9 @@ def test_steering_does_not_cancel_unrelated_or_excluded_work(tmp_path, excluded)
     elif excluded == "drained":
         state.drain_steer(session_id="s", client_turn_id="c")
     owner = owner_fixture()
-    interrupt_for_steer(owner, state, context, enabled=excluded != "review_or_compaction", join_seconds=0)
+    signals = state.turn_signals(session_id=context["sessionId"], turn_id=context["turnId"],
+                                 client_turn_id=context["clientTurnId"])
+    interrupt_for_steer(owner, signals, enabled=excluded != "review_or_compaction", join_seconds=0)
     assert not owner.cancellation.is_set()
 
 
@@ -90,12 +93,13 @@ def test_unfinished_worker_stays_owned_and_steer_is_not_consumed(tmp_path):
     state.submit_steer(session_id="s", target_client_turn_id="c", input_id="one", message="adjust")
     context = {"sessionId": "s", "turnId": "server", "clientTurnId": "c"}
     owner = owner_fixture()
-    interrupt_for_steer(owner, state, context, enabled=True, join_seconds=0)
+    signals = state.turn_signals(session_id="s", turn_id="server", client_turn_id="c")
+    interrupt_for_steer(owner, signals, enabled=True, join_seconds=0)
     assert owner.cancellation.is_set()
     assert state.steer_pending(session_id="s", client_turn_id="c")
     assert not state.cancel_requested(session_id="s", client_turn_id="c")
     owner.done.set()
     with pytest.raises(ProviderSteeredError) as failure:
-        interrupt_for_steer(owner, state, context, enabled=True, join_seconds=0)
+        interrupt_for_steer(owner, signals, enabled=True, join_seconds=0)
     assert failure.value.provider_usage is None
     assert state.drain_steer(session_id="s", client_turn_id="c") == [{"inputId": "one", "message": "adjust"}]

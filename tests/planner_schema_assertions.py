@@ -1,5 +1,5 @@
 """Shared schema parity assertion for the approved internal execution lane."""
-from runtime_planner_service import bounded_planner_tool_schema
+from backend.tools.schemas import bounded_planner_tool_schema
 
 
 def assert_internal_write_schema(actual, external, *, approved_execution: bool) -> None:

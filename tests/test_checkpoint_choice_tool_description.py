@@ -28,7 +28,7 @@ def test_read_tool_description_does_not_advertise_checkpoint_choice() -> None:
 
 
 def test_native_fix_rechecks_in_existing_scope_and_reserves_quotes_for_opt_out() -> None:
-    from dashboard_server import AGENT_GATEWAY
+    from backend.host.composition import AGENT_GATEWAY
     from unity_editor_extension_tools import diagnostic_fix_request
 
     name = "vrcforge_apply_diagnostic_fix"

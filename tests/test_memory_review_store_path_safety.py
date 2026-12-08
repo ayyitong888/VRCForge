@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-import agent_memory_store
+from backend.common import atomic_io
 from memory_consolidation import MemoryConsolidator, MemoryReviewStore
 from memory_consolidation_sources import admit_memory_source, resolve_memory_scope
 
@@ -106,7 +106,7 @@ def test_primary_reparse_attribute_fails_closed(
 ) -> None:
     store_path = tmp_path / "review.json"
     store_path.write_text("{}", encoding="utf-8")
-    original_lstat = agent_memory_store.os.lstat
+    original_lstat = atomic_io.os.lstat
 
     def reparse_lstat(path: os.PathLike[str] | str, *args: Any, **kwargs: Any) -> Any:
         metadata = original_lstat(path, *args, **kwargs)
@@ -119,7 +119,7 @@ def test_primary_reparse_attribute_fails_closed(
             )
         return metadata
 
-    monkeypatch.setattr(agent_memory_store.os, "lstat", reparse_lstat)
+    monkeypatch.setattr(atomic_io.os, "lstat", reparse_lstat)
     with pytest.raises(OSError, match="link or reparse"):
         MemoryReviewStore(store_path, tmp_path / "audit.jsonl").snapshot()
 
@@ -193,7 +193,7 @@ def test_open_handle_and_path_identity_mismatch_is_rejected(
         json.dumps(MemoryReviewStore._default_state(), sort_keys=True),
         encoding="utf-8",
     )
-    original_lstat = agent_memory_store.os.lstat
+    original_lstat = atomic_io.os.lstat
     target_calls = 0
 
     def swapped_lstat(path: os.PathLike[str] | str, *args: Any, **kwargs: Any) -> Any:
@@ -211,7 +211,7 @@ def test_open_handle_and_path_identity_mismatch_is_rejected(
             st_ino=int(getattr(metadata, "st_ino", 1) or 1) + 1,
         )
 
-    monkeypatch.setattr(agent_memory_store.os, "lstat", swapped_lstat)
+    monkeypatch.setattr(atomic_io.os, "lstat", swapped_lstat)
     store = MemoryReviewStore(store_path, tmp_path / "audit.jsonl")
     with pytest.raises(OSError, match="changed while it was being opened"):
         store._load_path(store_path, absent_ok=False)

@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
+from dashboard_api_models import AgentApprovalScopeRequest
+
 import asyncio
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-import dashboard_server
-from agent_gateway import AgentGateway
+from backend.host import composition
+from backend.host.gateway import AgentGateway
 from approved_unity_execution import current_approved_unity_execution
 
 
@@ -27,9 +31,9 @@ def _create_project(root: Path) -> Path:
 
 def _new_gateway(tmp_path: Path, name: str = "gw") -> AgentGateway:
     gateway = AgentGateway(tmp_path / name / "config.json", tmp_path / name / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     gateway.approval_transactions.checkpoint_prepare_handler = lambda _path: {"ok": True}
     return gateway
 
@@ -89,9 +93,9 @@ def test_internal_and_external_approvals_do_not_expire_after_ten_minutes(
         external_mcp_capability="long_wait_ext_v1",
         pre_write_checkpoint_required=False,
     )
-    gateway.register_external_mcp_unity_tool("vrcforge_long_wait_ext", "integrations/modular-avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_long_wait_ext", "integrations/modular-avatar")
     ext_args = {"projectPath": str(project)}
-    proposal = gateway.call_external_mcp_tool("vrcforge_long_wait_ext", ext_args)
+    proposal = gateway.external_tools.call_external_mcp_tool("vrcforge_long_wait_ext", ext_args)
     confirmation = proposal["confirmation"]
     assert "expiresAt" not in confirmation
     clock[0] += 650.0
@@ -103,7 +107,7 @@ def test_internal_and_external_approvals_do_not_expire_after_ten_minutes(
     )
     assert decided["ok"] is True
     clock[0] += 650.0
-    executed = gateway.call_external_mcp_tool(
+    executed = gateway.external_tools.call_external_mcp_tool(
         "vrcforge_long_wait_ext",
         {**ext_args, "confirmation": confirmation},
     )
@@ -212,27 +216,30 @@ def test_double_approve_and_double_apply_execute_once_and_return_cached_receipt(
         approved_execution_plan_builder=lambda _args: [("vrc_set_property", {"name": "Once"})],
     )
 
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.desktop, "dismiss_unity_desktop_confirmation", lambda _aid: None)
+    decisions = replace(
+        composition.APPROVAL_DECISIONS, transactions=gateway.approval_transactions,
+        goals=gateway.goal, desktop=gateway.desktop, shell=gateway.shell, continuations=gateway.continuations,
+    )
+    monkeypatch.setattr(gateway.desktop, "dismiss_unity_desktop_confirmation", lambda _aid: None)
 
     def fake_resume(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
         nonlocal resume_runs
         resume_runs += 1
         return {"resumed": resume_runs}
 
-    monkeypatch.setattr(gateway, "resume_runtime_task_after_approval", fake_resume)
+    monkeypatch.setattr(gateway.continuations, "resume_runtime_task_after_approval", fake_resume)
 
     req = service.create_apply_request(
         {"target_tool": "vrcforge_single_write", "arguments": {"projectRoot": str(project)}}
     )
     approval_id = req["approval"]["id"]
 
-    scope = dashboard_server.AgentApprovalScopeRequest(
+    scope = AgentApprovalScopeRequest(
         expectedProjectRoot=str(project),
         globalOnly=False,
     )
-    first_route = asyncio.run(dashboard_server.app_agent_approve_and_execute(approval_id, scope))
-    second_route = asyncio.run(dashboard_server.app_agent_approve_and_execute(approval_id, scope))
+    first_route = asyncio.run(decisions.approve(approval_id, scope))
+    second_route = asyncio.run(decisions.approve(approval_id, scope))
     assert handler_runs == 1
     assert resume_runs == 1
     assert first_route["execution"]["status"] == "done"

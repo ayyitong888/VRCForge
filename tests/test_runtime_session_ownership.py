@@ -1,3 +1,4 @@
+from backend.agent import loop as turn_loop
 from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
@@ -6,7 +7,8 @@ from unittest.mock import patch
 import pytest
 from pydantic import ValidationError
 
-from agent_gateway import AgentGateway, AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
+from backend.host.gateway import AgentGateway
 from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts
 from agent_runtime_turn_identity import continuation_client_turn_id
 from dashboard_api_models import AgentRuntimeMessageRequest
@@ -25,7 +27,7 @@ def test_oversized_turn_identity_is_rejected_before_admission(tmp_path, identity
         AgentRuntimeMessageRequest(message="fixture", **identity)
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     with pytest.raises(AgentGatewayError, match="exceeds its length limit") as error:
-        gateway.runtime_message({"message": "fixture", **identity})
+        gateway.turns.run_turn({"message": "fixture", **identity})
     assert error.value.status_code == 400
     assert gateway.runtime_runs.list_runs()["runs"] == []
 
@@ -41,7 +43,7 @@ def test_runtime_stop_cancels_only_desktop_actions_of_the_exact_generation(tmp_p
     desktop = type(gateway.desktop)
     with (patch.object(desktop, "list_active_desktop_actions", return_value={"actions": actions}),
           patch.object(desktop, "request_desktop_action_cancel", return_value={"ok": True}) as cancel):
-        result = gateway.request_runtime_cancel({"sessionId": "requested", "turnId": "active", "clientTurnId": "reused"})
+        result = gateway.turns.cancellation.request_runtime_cancel({"sessionId": "requested", "turnId": "active", "clientTurnId": "reused"})
     assert result["cancelledDesktopActionIds"] == ["right"]
     assert [call.args[0] for call in cancel.call_args_list] == ["right"]
     assert not state.cancel_requested(session_id="unrelated", turn_id="other", client_turn_id="reused")
@@ -56,11 +58,11 @@ def test_unscoped_stop_cannot_attach_to_a_future_session():
 def test_interrupted_visual_feedback_recovers_under_its_dispatched_identity(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     seed = {"sessionId": "fixture", "clientTurnId": "parent", "_questionKind": "visual_checkpoint", "_questionFeedbackRevision": 2}
-    expected = gateway._question_continuation_client_turn_id("question", seed)
-    event = gateway.record_interrupted_runtime_task(task_seed=seed, continuation_source="question_answered",
+    expected = gateway.continuations._question_continuation_client_turn_id("question", seed)
+    event = gateway.continuations.record_interrupted_runtime_task(task_seed=seed, continuation_source="question_answered",
                                                     owned_id="question", summary="fixture")
     assert event["clientTurnId"] == expected == "parent:question:question:feedback:2"
-    assert gateway.get_runtime_session("fixture", client_turn_id=expected)["status"] == "completed"
+    assert gateway.continuations.get_runtime_session("fixture", client_turn_id=expected)["status"] == "completed"
 
 
 def test_long_continuation_id_keeps_unique_suffix():
@@ -90,16 +92,16 @@ def test_failed_turn_restores_stream_identity_on_reused_worker(tmp_path, monkeyp
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     sessions = gateway.runtime_sessions
 
-    def body(params, **kwargs):
+    def body(_engine, params, **kwargs):
         sessions.set_stream_context({"sessionId": "failed", "turnId": "failed-turn", "clientTurnId": "failed-cid"})
         raise OSError("original ledger append failure")
 
-    monkeypatch.setattr(gateway, "_runtime_message_impl_body", body)
+    monkeypatch.setattr(turn_loop, "run_turn_body", body)
 
     def invoke():
         sessions.set_stream_context(prior)
         with pytest.raises(OSError, match="original ledger"):
-            gateway._runtime_message_impl({"message": "fixture"})
+            gateway.turns.execute({"message": "fixture"})
 
     with ThreadPoolExecutor(max_workers=1) as worker:
         worker.submit(invoke).result()
@@ -112,7 +114,7 @@ def test_waiting_turn_stop_never_starts_after_owner_finishes(tmp_path, session_s
     state = gateway.runtime_sessions
     assert state.begin_turn(session_id="s", turn_id="a", client_turn_id="ca")
     with ThreadPoolExecutor(max_workers=1) as worker:
-        future = worker.submit(gateway._admit_runtime_turn, session_id="s", turn_id="b", client_turn_id="cb")
+        future = worker.submit(gateway.turns._admit_runtime_turn, session_id="s", turn_id="b", client_turn_id="cb")
         wait_until(lambda: ("s", "cb") in state._waiting_turns)
         assert state.final_response(session_id="s", client_turn_id="cb")["status"] == "running"
         with gateway._runtime_continuation_condition:
@@ -132,7 +134,7 @@ def test_stop_before_admission_is_consumed_without_starting_provider(tmp_path, s
     state = gateway.runtime_sessions
     state.mark_cancel_requested(session_id="s", **({} if session_stop else {"client_turn_id": "ca"}))
     with pytest.raises(Exception, match="stopped before execution"):
-        gateway.runtime_message({"message": "do not run", "sessionId": "s", "clientTurnId": "ca"})
+        gateway.turns.run_turn({"message": "do not run", "sessionId": "s", "clientTurnId": "ca"})
     assert model.requests == []
     assert not state.session_busy("s")
     assert not state.cancel_requested(session_id="s", client_turn_id="ca")
@@ -147,7 +149,7 @@ def test_desktop_stop_acknowledges_next_turn_without_cancelling_current_owner(tm
         queued = state.queue_turn(session_id="s", turn_id="next", client_turn_id="next-cid")
         assert queued is not None and not queued.is_set()
 
-    result = gateway.request_runtime_cancel(
+    result = gateway.turns.cancellation.request_runtime_cancel(
         {"sessionId": "s", "clientTurnId": "next-cid"}, defer_cleanup=lambda *_args, **_kwargs: None,
     )
 
@@ -164,11 +166,11 @@ def test_waiting_turn_is_fifo_and_other_session_remains_concurrent(tmp_path):
     state = gateway.runtime_sessions
     assert state.begin_turn(session_id="s", turn_id="a", client_turn_id="ca")
     with ThreadPoolExecutor(max_workers=2) as workers:
-        second = workers.submit(gateway._admit_runtime_turn, session_id="s", turn_id="b", client_turn_id="cb")
+        second = workers.submit(gateway.turns._admit_runtime_turn, session_id="s", turn_id="b", client_turn_id="cb")
         wait_until(lambda: ("s", "cb") in state._waiting_turns)
-        third = workers.submit(gateway._admit_runtime_turn, session_id="s", turn_id="c", client_turn_id="cc")
+        third = workers.submit(gateway.turns._admit_runtime_turn, session_id="s", turn_id="c", client_turn_id="cc")
         wait_until(lambda: ("s", "cc") in state._waiting_turns)
-        gateway._admit_runtime_turn(session_id="other", turn_id="z", client_turn_id="cz")
+        gateway.turns._admit_runtime_turn(session_id="other", turn_id="z", client_turn_id="cz")
         assert state.owns_turn(session_id="other", turn_id="z", client_turn_id="cz")
         for turn, cid, future in [("a", "ca", second), ("b", "cb", third)]:
             with gateway._runtime_continuation_condition:
@@ -181,7 +183,8 @@ def test_waiting_turn_is_fifo_and_other_session_remains_concurrent(tmp_path):
 
 @pytest.mark.parametrize("stop_pending", [False, True])
 def test_fast_child_keeps_delivery_pending_until_parent_releases_owner(tmp_path, stop_pending):
-    from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
+    from sub_agent_tasks import SubAgentTaskRegistry
+    from sub_agent_roles import SubAgentRole
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     state = gateway.runtime_sessions
     state.begin_turn(session_id="s", turn_id="a", client_turn_id="ca")
@@ -190,7 +193,7 @@ def test_fast_child_keeps_delivery_pending_until_parent_releases_owner(tmp_path,
         tmp_path / "children", roles=[SubAgentRole("fast", "Fast", "Fixture")],
         handlers={"fast": lambda *_: {"ok": True, "summaryText": "done"}},
         task_finished=lambda event: delivered.append((not state.session_busy("s"), event["status"])),
-        wait_parent_idle=gateway.wait_runtime_session_idle,
+        wait_parent_idle=gateway.continuations.wait_runtime_session_idle,
     )
     created = registry.create_task(role="fast", task="read", display_name="fast", parent_session_id="s", params={
         "_taskSeed": {"sessionId": "s", "turnId": "a", "clientTurnId": "ca"},
@@ -219,15 +222,15 @@ def test_shell_delivery_stays_pending_until_parent_owner_finishes(tmp_path, monk
         "sessionId": "s", "turnId": "a", "clientTurnId": "ca",
     }, terminal_event={"shellSessionId": "shell", "runtimeSessionId": "s", "turnId": "a", "clientTurnId": "ca"})
     delivered = []
-    monkeypatch.setattr(gateway, "resume_runtime_task_after_shell", lambda event: delivered.append(not state.session_busy("s")) or {"ok": True})
-    worker = threading.Thread(target=gateway._dispatch_runtime_shell_continuation, args=("shell",), daemon=True)
+    monkeypatch.setattr(gateway.continuations, "resume_runtime_task_after_shell", lambda event: delivered.append(not state.session_busy("s")) or {"ok": True})
+    worker = threading.Thread(target=gateway.continuations._dispatch_runtime_shell_continuation, args=("shell",), daemon=True)
     worker.start()
     worker.join(0.1)
     try:
         assert gateway.runtime_runs.shell_continuation_states()[0]["shellContinuationState"] == "pending"
         assert not delivered
         if stop_pending:
-            gateway.request_runtime_cancel({"sessionId": "s", "turnId": "a", "clientTurnId": "ca"})
+            gateway.turns.cancellation.request_runtime_cancel({"sessionId": "s", "turnId": "a", "clientTurnId": "ca"})
     finally:
         with gateway._runtime_continuation_condition:
             state.finish_turn(session_id="s", turn_id="a", client_turn_id="ca")
@@ -261,9 +264,9 @@ def test_two_native_gateway_requests_keep_first_tool_receipt_until_owner_release
 
     gateway.register_tool("vrcforge_read_text_file", "When to use: read fixture. When NOT to use: write.", "plan/preview", read, write=False)
     with ThreadPoolExecutor(max_workers=2) as workers:
-        first = workers.submit(gateway.runtime_message, {"message": "read a", "sessionId": "s", "clientTurnId": "ca", "maxAgenticTurns": 4})
+        first = workers.submit(gateway.turns.run_turn, {"message": "read a", "sessionId": "s", "clientTurnId": "ca", "maxAgenticTurns": 4})
         assert started.wait(5)
-        second = workers.submit(gateway.runtime_message, {"message": "read b", "sessionId": "s", "clientTurnId": "cb", "maxAgenticTurns": 4})
+        second = workers.submit(gateway.turns.run_turn, {"message": "read b", "sessionId": "s", "clientTurnId": "cb", "maxAgenticTurns": 4})
         try:
             wait_until(lambda: ("s", "cb") in gateway.runtime_sessions._waiting_turns)
             assert len(model.requests) == 1

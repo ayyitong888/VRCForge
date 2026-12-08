@@ -1,14 +1,15 @@
+from backend.context import native as native_context
 import threading
 
 from agent_native_history_store import NativeHistoryStore
 from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts
 from internal_tool_blocks import canonical_tool_tree
-from runtime_planner_service import planner_tool_input_schema, validate_planner_tool_arguments
+from backend.tools.schemas import planner_tool_input_schema, validate_planner_tool_arguments
 
 
 def test_loader_enum_comes_from_tree_and_root_example_omits_block():
-    import dashboard_server as host
-    request, _ = host.RUNTIME_PLANNER._build_native_plan_request(
+    from backend.host import composition as host
+    request, _ = native_context.build_native_plan_request(host.RUNTIME_PLANNER.projection,
         [{"role": "user", "content": "offline"}], observe={}, exposure_layer="execution",
         project_context_active=True, project_path=None, internal_tool_blocks=(),
         global_instructions="", project_instructions="",
@@ -40,8 +41,8 @@ def test_block_enum_stays_fixed_across_turns_and_native_store_reload(tmp_path):
 
 
 def test_invalid_selector_error_includes_complete_legal_ids_without_loading():
-    import dashboard_server as host
-    result = host.load_internal_tool_block({"sessionId": "invalid-block-report", "block": "unity", "tools": []})
+    from backend.host import composition as host
+    result = host.INTERNAL_TOOL_BLOCKS.load({"sessionId": "invalid-block-report", "block": "unity", "tools": []})
     assert not result["ok"]
     assert result["errorCode"] == "internal_tool_block_selector_invalid"
     assert set(result["legalBlocks"]) == {"core", *(row["id"] for row in canonical_tool_tree()["roots"])}

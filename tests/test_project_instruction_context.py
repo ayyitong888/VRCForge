@@ -18,7 +18,7 @@ def test_loads_only_bounded_root_agents_file(tmp_path) -> None:
 
 
 def test_agents_source_and_prompt_preserve_bom_crlf_and_surrounding_whitespace(tmp_path, monkeypatch):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     original = "\ufeff\r\n  AGENTS 中文 🐾  \r\n\r\n".encode("utf-8")
     (tmp_path / "AGENTS.md").write_bytes(original)
@@ -26,7 +26,7 @@ def test_agents_source_and_prompt_preserve_bom_crlf_and_surrounding_whitespace(t
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     for content, tag, render in (
         (load_project_instructions(tmp_path).content, "project_instructions", project_instruction_prompt_block),
-        (gateway.read_user_constraints().content, "global_user_instructions", global_instruction_prompt_block),
+        (gateway.instructions.read().content, "global_user_instructions", global_instruction_prompt_block),
     ):
         assert content.encode("utf-8") == original
         body = render(content).split(f"<{tag}>\n", 1)[1].rsplit(f"\n</{tag}>", 1)[0]

@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-import dashboard_server
+from backend.common import values as backend_values
+from backend.unity import build
+from backend.host import composition
 from agent_tool_result_contract import normalize_agent_tool_result
 
 
@@ -41,8 +43,8 @@ def test_upload_schema_binds_account_and_pipeline_without_aggregate_digest() -> 
     core = (Path(__file__).resolve().parents[1] / "Assets/VRCForge/Editor/VrchatBuildTestTool.cs").read_text(encoding="utf8")
     assert "The upload thumbnail changed after readiness was inspected." not in core
     assert 'RequireExact(raw, "expectedSdkUserId"' in core and 'RequireExactAllowEmpty(raw, "expectedCurrentPipelineId"' in core
-    assert dashboard_server._avatar_upload_core_request(keys) == keys
-    assert "SDK user" in dashboard_server._with_avatar_upload_readiness_cause(
+    assert build._avatar_upload_core_request(keys) == keys
+    assert "SDK user" in build._with_avatar_upload_readiness_cause(
         readiness_payload(ready=True, blockers=[]))["nextAction"]
 
 
@@ -51,7 +53,7 @@ def test_blocked_readiness_gives_agents_exact_causes_and_recovery() -> None:
         "Unity Play Mode must be stopped before upload.",
         "The VRChat SDK has no authenticated current user.",
     ]
-    raw = dashboard_server._with_avatar_upload_readiness_cause(
+    raw = build._with_avatar_upload_readiness_cause(
         readiness_payload(ready=False, blockers=blockers),
         request={"platforms": ["StandaloneWindows64"]},
     )
@@ -83,7 +85,7 @@ def test_blocked_readiness_gives_agents_exact_causes_and_recovery() -> None:
 
 
 def test_ready_result_keeps_success_facts_without_inventing_failure() -> None:
-    raw = dashboard_server._with_avatar_upload_readiness_cause(
+    raw = build._with_avatar_upload_readiness_cause(
         readiness_payload(ready=True, blockers=[]),
         request={"platforms": ["StandaloneWindows64"]},
     )
@@ -106,7 +108,7 @@ def test_ready_result_keeps_success_facts_without_inventing_failure() -> None:
 
 def test_platform_mismatch_preserves_original_request_and_exact_delta() -> None:
     blocker = "The requested platform must equal Unity's current active build target."
-    raw = dashboard_server._with_avatar_upload_readiness_cause(
+    raw = build._with_avatar_upload_readiness_cause(
         readiness_payload(ready=False, blockers=[blocker]),
         request={"platforms": ["Android"]},
     )
@@ -125,7 +127,7 @@ def test_platform_mismatch_preserves_original_request_and_exact_delta() -> None:
 
 
 def test_builder_can_be_unavailable_without_contradicting_ready_result() -> None:
-    raw = dashboard_server._with_avatar_upload_readiness_cause(
+    raw = build._with_avatar_upload_readiness_cause(
         readiness_payload(ready=True, blockers=[], builder_available=False),
         request={"platforms": ["StandaloneWindows64"]},
     )
@@ -153,16 +155,16 @@ def test_sync_uses_original_request_platforms_instead_of_core_projection(
     core_payload = readiness_payload(ready=False, blockers=[blocker])
     assert core_payload["requestedPlatforms"] == ["StandaloneWindows64"]
 
-    monkeypatch.setattr(dashboard_server, "build_agent_connection_request", lambda params: {})
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda request: object())
+    monkeypatch.setattr(build, "build_agent_connection_request", lambda params: {})
+    monkeypatch.setattr(build, "load_dashboard_settings", lambda request: object())
     monkeypatch.setattr(
-        dashboard_server,
+        build,
         "invoke_unity_mcp",
         lambda settings, tool_name, request: core_payload,
     )
-    monkeypatch.setattr(dashboard_server, "extract_tool_result_payload", lambda payload: payload)
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda payload: payload)
 
-    result = dashboard_server.avatar_upload_readiness_sync(
+    result = composition.AGENT_GATEWAY._tools["vrcforge_avatar_upload_readiness"].handler(
         {"platforms": ["Android"]}
     )
 

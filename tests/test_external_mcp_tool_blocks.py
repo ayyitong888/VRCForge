@@ -3,7 +3,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-import agent_gateway
+from backend.external import gateway_catalog
 import external_mcp_tool_blocks
 
 
@@ -33,7 +33,7 @@ def test_tool_blocks_have_one_definition_and_shared_gateway_exports() -> None:
 
     assert definition_counts == {name: 1 for name in _EXPORTED_DEFINITIONS}
     for name in _EXPORTED_DEFINITIONS:
-        assert getattr(agent_gateway, name) is getattr(external_mcp_tool_blocks, name)
+        assert getattr(gateway_catalog, name) is getattr(external_mcp_tool_blocks, name)
 
 
 def test_tool_block_membership_preserves_domains_and_read_write_layers() -> None:

@@ -7,9 +7,14 @@ from types import SimpleNamespace
 
 import pytest
 
-import dashboard_server
+from backend.common import values as backend_values
+from backend.host import composition
+from backend.unity import animation
+import backend.unity.parameters as parameters
+import backend.unity.outfits as outfits
 from agent_approval_policy import OWNED_ROLLBACK_ARGUMENT
-from agent_gateway import AgentGateway
+from dashboard_api_models import ParameterApplyOptimizationRequest
+from backend.host.gateway import AgentGateway
 from agent_task_loop import TASK_LOOP_SCHEMA
 from approved_unity_execution import current_approved_unity_execution
 from prepared_unity_execution import (
@@ -34,13 +39,13 @@ def _snapshot(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, payload: dict | N
         }],
         "parameterCount": 1,
     }).encode("utf-8"))
-    monkeypatch.setattr(dashboard_server, "PARAMETER_SNAPSHOT_DIR", snapshot_root)
+    monkeypatch.setattr(parameters, "PARAMETER_SNAPSHOT_DIR", snapshot_root)
     return path
 
 
 def _prepared(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[dict, Path]:
     path = _snapshot(monkeypatch, tmp_path)
-    arguments, _ = dashboard_server.prepare_rollback_parameter_optimization_request(
+    arguments, _ = parameters.prepare_rollback_parameter_optimization_request(
         {"snapshot_path": str(path)}, None
     )
     return arguments, path
@@ -66,15 +71,15 @@ def test_rollback_preparer_freezes_exact_call_and_raw_snapshot_evidence(monkeypa
 def test_rollback_executes_only_the_sealed_call(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     arguments, path = _prepared(monkeypatch, tmp_path)
     calls: list[tuple[str, dict]] = []
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(parameters, "load_dashboard_settings", lambda _request: SimpleNamespace())
     monkeypatch.setattr(
-        dashboard_server,
+        parameters,
         "invoke_unity_mcp",
         lambda _settings, tool, call_arguments: calls.append((tool, call_arguments))
-        or dashboard_server.McpResult(0, "", "", {"data": {"restoredCount": 1}}),
+        or backend_values.McpResult(0, "", "", {"data": {"restoredCount": 1}}),
     )
 
-    result = dashboard_server.rollback_parameter_optimization_sync(arguments)
+    result = parameters.rollback_parameter_optimization_sync(arguments)
 
     assert calls == [("vrc_rollback_avatar_parameters", {"avatarPath": "Assets/A.prefab", "parameterNames": [{
         "name": "A",
@@ -94,11 +99,11 @@ def test_rollback_snapshot_drift_or_deletion_blocks_core(monkeypatch: pytest.Mon
         path.write_text('{"avatarPath":"Assets/A.prefab","parameterNames":[]}', encoding="utf-8")
     else:
         path.unlink()
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *_args: (_ for _ in ()).throw(AssertionError("Core must not be called")))
+    monkeypatch.setattr(parameters, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(parameters, "invoke_unity_mcp", lambda *_args: (_ for _ in ()).throw(AssertionError("Core must not be called")))
 
     with pytest.raises(Exception, match="snapshot"):
-        dashboard_server.rollback_parameter_optimization_sync(arguments)
+        parameters.rollback_parameter_optimization_sync(arguments)
 
 
 def test_rollback_preparer_rejects_non_object_parameter_rows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -108,7 +113,7 @@ def test_rollback_preparer_rejects_non_object_parameter_rows(monkeypatch: pytest
         {"avatarPath": "Assets/A.prefab", "parameterNames": ["A"], "parameterCount": 1},
     )
     with pytest.raises(RuntimeError, match="not an object"):
-        dashboard_server.prepare_rollback_parameter_optimization_request(
+        parameters.prepare_rollback_parameter_optimization_request(
             {"snapshot_path": str(path)}, None
         )
 
@@ -116,14 +121,14 @@ def test_rollback_preparer_rejects_non_object_parameter_rows(monkeypatch: pytest
 def test_rollback_preparer_rejects_caller_injected_internal_seal(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     path = _snapshot(monkeypatch, tmp_path)
     with pytest.raises(ValueError, match="reserved"):
-        dashboard_server.prepare_rollback_parameter_optimization_request(
+        parameters.prepare_rollback_parameter_optimization_request(
             {"snapshot_path": str(path), PREPARED_UNITY_EXECUTION_ARGUMENT_KEY: {}}, None
         )
 
 
 def test_rollback_registration_uses_preparer_and_sealed_plan() -> None:
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_rollback_parameters"]  # noqa: SLF001
-    assert handler.request_preparer is dashboard_server.prepare_rollback_parameter_optimization_request
+    handler = composition.AGENT_GATEWAY._write_handlers["vrcforge_rollback_parameters"]  # noqa: SLF001
+    assert handler.request_preparer is parameters.prepare_rollback_parameter_optimization_request
     assert handler.requires_approved_execution_context is True
     assert handler.approved_execution_plan_builder is build_prepared_execution_plan
 
@@ -152,7 +157,7 @@ def test_task_parameter_rollback_checks_the_exact_asset_and_all_live_parameters(
     else:
         # Simulate Unity YAML re-serialization changing file bytes while live parameters & GUID match.
         asset.write_bytes(b"reserialized by unity")
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(parameters, "load_dashboard_settings", lambda _request: SimpleNamespace())
     calls = []
 
     def invoke(_settings, tool, _arguments):
@@ -163,11 +168,11 @@ def test_task_parameter_rollback_checks_the_exact_asset_and_all_live_parameters(
                     "after": [dict(rows[0], saved=False)] if state == "unexpected_readback" else rows,
                     "persistence": {"persisted": True},
                 })
-        return dashboard_server.McpResult(0, "", "", {"data": data})
+        return backend_values.McpResult(0, "", "", {"data": data})
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(parameters, "invoke_unity_mcp", invoke)
 
-    result = dashboard_server.rollback_parameter_optimization_sync(arguments)
+    result = parameters.rollback_parameter_optimization_sync(arguments)
 
     if state == "intervening_edit":
         assert result["errorCode"] == "parameter_rollback_state_changed"
@@ -198,26 +203,27 @@ def test_real_parameter_rollback_requires_manual_grant_before_reusing_its_catego
     original = {"name": "Mood", "valueType": "Int", "defaultValue": 0.0, "saved": True, "networkSynced": True}
     optimized = dict(original, valueType="Bool")
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "approval"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     service = gateway.approval_transactions
     service.checkpoint_prepare_handler = lambda _project, **_kwargs: {"ok": True}
     # A stale app selection must not determine where the owned rollback takes its checkpoint.
     gateway.checkpoint_recovery.checkpoint_project_root_resolver = lambda: str(tmp_path / "OtherProject")
     for name in ("vrcforge_apply_parameter_optimization", "vrcforge_rollback_parameters"):
-        handler = dashboard_server.AGENT_GATEWAY._write_handlers[name]
+        handler = composition.AGENT_GATEWAY._write_handlers[name]
         service.register_write_handler(name, handler.description, handler.risk_level, handler.handler,
                                        request_preparer=handler.request_preparer,
                                        requires_approved_execution_context=handler.requires_approved_execution_context,
                                        approved_execution_plan_builder=handler.approved_execution_plan_builder)
-    monkeypatch.setattr(dashboard_server, "PARAMETER_SNAPSHOT_DIR", tmp_path / "snapshots")
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_project_path=str(project)))
-    monkeypatch.setattr(dashboard_server, "scan_avatar_parameters_direct", lambda *_: {
+    monkeypatch.setattr(parameters, "PARAMETER_SNAPSHOT_DIR", tmp_path / "snapshots")
+    monkeypatch.setattr(parameters, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_project_path=str(project)))
+    monkeypatch.setattr(outfits, "scan_avatar_parameters_direct", lambda *_args, **_kwargs: {
         "avatarPath": avatar, "sourceDescriptorUsage": {"parameterNames": [original]},
     })
-    monkeypatch.setattr(dashboard_server, "manage_expression_parameters_sync", lambda *_args, **_kwargs: {
+
+    monkeypatch.setattr(animation, "manage_expression_parameters_sync", lambda *_args, **_kwargs: {
         "ok": True, "preview": True, "plan": {"avatarPath": avatar, "assetPath": asset_path, "currentCount": 1},
     })
 
@@ -236,9 +242,9 @@ def test_real_parameter_rollback_requires_manual_grant_before_reusing_its_catego
             current_approved_unity_execution().claim(tool, arguments, project).complete()
             asset.write_bytes(b"original parameters")
             payload = {"ok": True, "assetPath": asset_path, "after": [original], "persistence": {"persisted": True}}
-        return dashboard_server.McpResult(0, "", "", {"data": payload})
+        return backend_values.McpResult(0, "", "", {"data": payload})
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(parameters, "invoke_unity_mcp", invoke)
     seed = {"schema": TASK_LOOP_SCHEMA, "taskId": "parameters", "sessionId": "session", "turnId": "turn",
             "objective": "Adjust Mood", "projectRoot": str(project), "exposureLayer": "execution",
             "_interactiveApprovalRules": True}
@@ -262,13 +268,13 @@ def test_real_parameter_rollback_requires_manual_grant_before_reusing_its_catego
     other_task = service.create_apply_request(request, internal_runtime=True, task_context=dict(seed, taskId="other"))
     assert other_task["status"] == "pending"
     config.execution_mode = mode
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     rollback = service.create_apply_request(request, internal_runtime=True, task_context=seed)
     if mode != "approval":
         assert rollback["autoApproved"] is True
         assert rollback["status"] == "done"
         assert asset.read_bytes() == b"original parameters"
-        assert not gateway.ensure_config().project_category_allow_rules
+        assert not gateway.external_config.ensure_config().project_category_allow_rules
         return
     assert rollback["status"] == "pending"
     assert rollback["approval"]["allowFutureEligible"] is True
@@ -308,11 +314,11 @@ def test_task_parameter_rollback_supports_non_bool_target_value_type(monkeypatch
     guid = "3" * 32
     asset.with_suffix(".asset.meta").write_text(f"guid: {guid}\n", encoding="utf-8")
     monkeypatch.setattr(
-        dashboard_server,
+        parameters,
         "load_dashboard_settings",
         lambda _request: SimpleNamespace(unity_project_path=str(tmp_path)),
     )
-    monkeypatch.setattr(dashboard_server, "scan_avatar_parameters_direct", lambda *_: {
+    monkeypatch.setattr(outfits, "scan_avatar_parameters_direct", lambda *_args, **_kwargs: {
         "avatarPath": "Assets/A.prefab", "sourceDescriptorUsage": {"parameterNames": [original]},
     })
 
@@ -325,16 +331,16 @@ def test_task_parameter_rollback_supports_non_bool_target_value_type(monkeypatch
         else:
             assert tool == "vrc_rollback_avatar_parameters"
             data = {"ok": True, "assetPath": asset_path, "after": [original], "persistence": {"persisted": True}}
-        return dashboard_server.McpResult(0, "", "", {"data": data})
+        return backend_values.McpResult(0, "", "", {"data": data})
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
-    applied = dashboard_server.apply_parameter_optimization_sync(dashboard_server.ParameterApplyOptimizationRequest(
+    monkeypatch.setattr(parameters, "invoke_unity_mcp", invoke)
+    applied = parameters.apply_parameter_optimization_sync(ParameterApplyOptimizationRequest(
         avatarPath="Assets/A.prefab",
         suggestions=[{"name": "Scale", "currentType": "Float", "suggestedType": "Int"}],
         dry_run=False,
     ))
     assert applied["parameterRollbackWitness"]["afterRows"] == [optimized]
-    rollback_args, _ = dashboard_server.prepare_rollback_parameter_optimization_request({"snapshot_path": str(path)}, None)
+    rollback_args, _ = parameters.prepare_rollback_parameter_optimization_request({"snapshot_path": str(path)}, None)
     rollback_args[OWNED_ROLLBACK_ARGUMENT] = applied["parameterRollbackWitness"]
-    rolled_back = dashboard_server.rollback_parameter_optimization_sync(rollback_args)
+    rolled_back = parameters.rollback_parameter_optimization_sync(rollback_args)
     assert rolled_back["persistedReadback"] is True

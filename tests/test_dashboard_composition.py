@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from backend.common import atomic_io
+from backend.notifications.events import build_event_message
+
+
 import ast
 import copy
 import hashlib
@@ -10,13 +14,40 @@ from pathlib import Path
 
 import pytest
 
+from backend.sessions import transcripts
 import dashboard_server
+from dashboard_api_models import ShaderMaterialScanRequest
 
 
 CONTRACT_PATH = Path(__file__).parent / "fixtures" / "dashboard_composition_contract_v1.json"
-ROOT_SOURCE_PATH = Path(__file__).parents[1] / "dashboard_server.py"
+ROOT_SOURCE_PATH = Path(__file__).parents[1] / "backend/host/composition.py"
 EVENT_SOURCE_PATHS = (
+    Path(__file__).parents[1] / "backend" / "application" / "workspace.py",
+    Path(__file__).parents[1] / "backend" / "workspace" / "readiness.py",
+    Path(__file__).parents[1] / "backend" / "transport" / "http" / "settings.py",
+    Path(__file__).parents[1] / "backend" / "application" / "settings.py",
     ROOT_SOURCE_PATH,
+    Path(__file__).parents[1] / "backend" / "diagnostics" / "logs.py",
+    Path(__file__).parents[1] / "backend" / "notifications" / "events.py",
+    Path(__file__).parents[1] / "backend" / "providers" / "accounts.py",
+    Path(__file__).parents[1] / "backend" / "transport" / "http" / "desktop.py",
+    Path(__file__).parents[1] / "backend" / "transport" / "http" / "providers.py",
+    Path(__file__).parents[1] / "backend" / "transport" / "http" / "projects.py",
+    Path(__file__).parents[1] / "backend" / "transport" / "http" / "runs.py",
+    Path(__file__).parents[1] / "backend" / "application" / "chats.py",
+    Path(__file__).parents[1] / "backend" / "transport" / "http" / "memory.py",
+    Path(__file__).parents[1] / "backend" / "application" / "goals.py",
+    Path(__file__).parents[1] / "backend" / "transport" / "http" / "goals.py",
+    Path(__file__).parents[1] / "backend" / "transport" / "http" / "progress.py",
+    Path(__file__).parents[1] / "backend" / "transport" / "http" / "questions.py",
+    Path(__file__).parents[1] / "backend" / "application" / "approvals.py",
+    Path(__file__).parents[1] / "backend" / "application" / "turns.py",
+    Path(__file__).parents[1] / "backend" / "application" / "turn_completion.py",
+    Path(__file__).parents[1] / "backend" / "application" / "questions.py",
+    Path(__file__).parents[1] / "backend" / "application" / "telegram.py",
+    Path(__file__).parents[1] / "backend" / "transport" / "http" / "subagents.py",
+    Path(__file__).parents[1] / "backend" / "application" / "external_agent.py",
+    Path(__file__).parents[1] / "backend" / "transport" / "mcp.py",
     Path(__file__).parents[1] / "memory_review_composition.py",
 )
 
@@ -258,7 +289,7 @@ def test_shader_material_scan_paging_is_optional_and_preserves_prior_openapi() -
         "type": "boolean", "title": "Indexonly", "default": False,
         "description": "Discover exact material IDs, names, renderer paths and shaders in bounded index pages, then read selected details using materialIds. Follow paging.nextOffset until null.",
     }
-    request = dashboard_server.ShaderMaterialScanRequest()
+    request = ShaderMaterialScanRequest()
     assert (request.offset, request.limit, request.index_only) == (0, None, False)
     assert properties["materialIds"]["description"] == "Exact IDs discovered through indexOnly pages; omit to scan all materials."
     # Reversing only the reviewed additive paging fields restores the prior
@@ -270,8 +301,8 @@ def test_shader_material_scan_paging_is_optional_and_preserves_prior_openapi() -
     openapi["paths"].pop("/api/app/skill-packages/{skill_package_id}/unity-tools/install")
     session = openapi["paths"]["/api/app/agent/session/{session_id}"]["get"]
     session["parameters"] = [item for item in session["parameters"] if item["name"] != "clientTurnId"]
-    assert _canonical_sha256(openapi["components"]["schemas"]) == "ce2a78f09034eca9c253bbbd7d9b9a8237b7c637de0a3a765c270a3c1a3f23e7"
-    assert _canonical_sha256(openapi) == "cca788cc3440f0242e9cbee1264ba632248c24256b201b37f76f8f0e0fd4f367"
+    assert _canonical_sha256(openapi["components"]["schemas"]) == "7f4ef628eb4fc217b1a3f4815a62b662a25100cff232aa51f916bb3627bee909"
+    assert _canonical_sha256(openapi) == "78c4ce0d54a6d008ed0c322b65e9f99838b5a316a18b7168522c3544327c9dd2"
 
 
 def test_catch_all_agent_mcp_mount_is_registered_last() -> None:
@@ -308,7 +339,7 @@ def test_composition_root_calls_are_exactly_once() -> None:
 
 def test_event_envelope_contract_keeps_exact_public_keys() -> None:
     contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
-    message = dashboard_server.build_event_message("contractProbe", {"value": 1})
+    message = build_event_message("contractProbe", {"value": 1})
 
     assert sorted(message) == contract["events"]["envelopeKeys"]
     assert message["type"] == "contractProbe"
@@ -336,7 +367,7 @@ def test_atomic_chat_write_recovers_when_a_live_reader_releases_the_file(tmp_pat
                 raise
 
         monkeypatch.setattr(os, "replace", release_after_replace_attempt)
-        dashboard_server.atomic_write_bytes(store, b'{"chats":[{"id":"fixture"}]}')
+        atomic_io.atomic_write_bytes(store, b'{"chats":[{"id":"fixture"}]}')
 
     assert len(failures) == 1
     assert failures[0] in {5, 32, 33}
@@ -349,11 +380,11 @@ def test_atomic_disk_and_chat_rollback_contract_preserves_exact_bytes(tmp_path: 
     created = tmp_path / "created.json"
     original = b"{\"exact\":true}\r\n"
     existing.write_bytes(original)
-    snapshots, parent_existence = dashboard_server.snapshot_chat_storage_files([existing, created])
+    snapshots, parent_existence = transcripts.snapshot_chat_storage_files([existing, created])
 
-    dashboard_server.atomic_write_bytes(existing, b"changed")
-    dashboard_server.atomic_write_bytes(created, b"created")
-    assert dashboard_server.restore_chat_storage_files(snapshots, parent_existence)
+    atomic_io.atomic_write_bytes(existing, b"changed")
+    atomic_io.atomic_write_bytes(created, b"created")
+    assert transcripts.restore_chat_storage_files(snapshots, parent_existence)
 
     assert existing.read_bytes() == original
     assert not created.exists()

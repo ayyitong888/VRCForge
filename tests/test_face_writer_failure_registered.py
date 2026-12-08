@@ -1,6 +1,6 @@
 """Registered face writers: Core failure must not create success state."""
 import pytest
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 from test_avatar_tuning_state_service import _prepared_service
 
 

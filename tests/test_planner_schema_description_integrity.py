@@ -1,18 +1,20 @@
 """Model-boundary regression for complete input-schema descriptions."""
 
 from __future__ import annotations
+from backend.context import prompt as legacy_prompt
 
 import json
 
 import pytest
 
-from runtime_planner_service import PlannerCatalogSnapshot, PlannerModelResult, PlannerTool
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
+from backend.agent.contracts import PlannerModelResult
 from tests.native_planner_fixture import NativePlannerFixture
 from tests.test_runtime_planner_service import FakeCatalog, FakeModel, NativeModel, service
 
 
 def test_long_input_contract_reaches_planner_and_decodes_call() -> None:
-    from runtime_planner_service import parse_native_planner_tool_call
+    from backend.agent.responses import parse_native_planner_tool_call
 
     fields = {f"field{i:02d}": i for i in range(32)}
     contract = tuple(name + ":integer" for name in fields)
@@ -20,7 +22,7 @@ def test_long_input_contract_reaches_planner_and_decodes_call() -> None:
     snapshot = PlannerCatalogSnapshot(visible_tools=(tool,), routable_tools=(tool,))
     planner = service(catalog=FakeCatalog(planning=snapshot, execution=snapshot),
                       model=FakeModel(PlannerModelResult('{"action":"reply","reply":"done"}')))
-    prompt = planner._build_llm_plan_prompt("inspect", [], exposure_layer="planning")
+    prompt = legacy_prompt.build_llm_plan_prompt(planner.projection, "inspect", [], exposure_layer="planning")
     schema_text = next(line.split(" schema=", 1)[1] for line in prompt.splitlines() if line.startswith("- long_contract "))
     parameters, _ = json.JSONDecoder().raw_decode(schema_text)
     assert list(parameters["properties"]) == list(fields)
@@ -96,7 +98,7 @@ def test_model_request_preserves_every_schema_description_position(transport: st
             catalog=catalog,
             model=FakeModel(PlannerModelResult('{"action":"reply","reply":"done"}')),
         )
-        prompt = planner._build_llm_plan_prompt("inspect", [], exposure_layer="planning")
+        prompt = legacy_prompt.build_llm_plan_prompt(planner.projection, "inspect", [], exposure_layer="planning")
         schema_text = next(line.split(" schema=", 1)[1] for line in prompt.splitlines() if line.startswith("- description_boundary_tool "))
         parameters, _ = json.JSONDecoder().raw_decode(schema_text)
 

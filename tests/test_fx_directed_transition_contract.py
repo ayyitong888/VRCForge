@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from backend.unity import animation
+
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import jsonschema
-import dashboard_server
+from backend.host import composition
 from unity_execution_plans_scene import build_scene_execution_plan
 
 import unity_read_input_schemas
@@ -81,17 +83,17 @@ def test_optional_ordered_interruption_is_schema_and_read_back_contract() -> Non
 @pytest.mark.parametrize("preview", [True, False])
 def test_directed_source_survives_real_handler_and_approved_plan(monkeypatch, source_field, preview) -> None:
     calls = []
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _: SimpleNamespace())
+    monkeypatch.setattr(animation, "load_dashboard_settings", lambda _: SimpleNamespace())
     def invoke(_settings, tool, arguments, **_context):
         calls.append((tool, arguments))
         return SimpleNamespace(payload={"ok": True})
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(animation, "invoke_unity_mcp", invoke)
     arguments = {
         "action": "ensure_transition", "layerName": "GeneralMotion",
         source_field: "Idle", "destinationStateName": "RaiseArm",
         "hasExitTime": True, "exitTime": 1.0,
     }
-    dashboard_server.manage_fx_animator_sync(arguments, preview=preview)
+    animation.manage_fx_animator_sync(arguments, preview=preview)
     plan = build_scene_execution_plan("vrcforge_manage_fx_animator", arguments)
     assert calls[0][1].get("sourceStateName") == "Idle"
     assert plan[0][1].get("sourceStateName") == "Idle"
@@ -120,6 +122,6 @@ def test_fx_single_and_batch_schema_describes_creation_boundaries():
         jsonschema.validate({key: value for key, value in batch.items() if key != "controllerPath"}, schema)
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate({**batch, "avatarPath": "Milltina"}, schema)
-    assert "single ensure_state creates a missing layer and state" in dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_manage_fx_animator"].description
-    assert "Batch mode requires controllerPath and existing unambiguous layers" in dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_manage_fx_animator"].description
+    assert "single ensure_state creates a missing layer and state" in composition.AGENT_GATEWAY._write_handlers["vrcforge_manage_fx_animator"].description
+    assert "Batch mode requires controllerPath and existing unambiguous layers" in composition.AGENT_GATEWAY._write_handlers["vrcforge_manage_fx_animator"].description
     assert unity_read_input_schemas.UNITY_READ_TOOL_INPUT_SCHEMAS["vrcforge_preview_manage_fx_animator"] is schema

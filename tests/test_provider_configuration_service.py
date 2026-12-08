@@ -9,7 +9,7 @@ from typing import Any, Mapping
 
 import pytest
 
-from provider_configuration_service import (
+from backend.providers.configuration_service import (
     ProviderApiConfig,
     ProviderConfigurationPersistencePorts,
     ProviderConfigurationPolicyPorts,
@@ -240,7 +240,7 @@ def _write_old_document(path: Path, *, api_key: str = "old-api-key") -> bytes:
 
 
 def test_configuration_owner_has_no_dashboard_host_or_implementation_facade() -> None:
-    source = Path("provider_configuration_service.py").read_text(encoding="utf-8")
+    source = Path("backend/providers/configuration_service.py").read_text(encoding="utf-8")
     assert "_host" not in source
     assert "__getattr__" not in source
     assert "_impl_" not in source

@@ -7,7 +7,7 @@ from openai import APIConnectionError, APITimeoutError
 import pytest
 
 from responses_native_protocol import public_assistant_messages
-from runtime_planner_service import PlannerModelResult, RuntimePlannerError
+from backend.agent.contracts import PlannerModelResult, RuntimePlannerError
 from tests.test_runtime_planner_service import FakeModel, service
 
 

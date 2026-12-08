@@ -3,15 +3,19 @@ import hmac
 import json
 import shutil
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
-import dashboard_server as server
+from backend.workspace import connection as workspace_connection
+from backend.workspace import processes as workspace_processes
+from backend.workspace import projects as workspace_projects
+from backend.workspace import selection as workspace_selection
+from backend.unity import core_install
+from backend.host import composition as server
 import project_manager_registration as managers
 from project_lifecycle_service import ProjectLifecycleError, ProjectLifecycleService
-from project_snapshot_selection_service import ProjectSnapshotSelectionService
+from backend.workspace.snapshot_selection_service import ProjectSnapshotSelectionService
 
 
 def _avatar_template(root: Path) -> Path:
@@ -27,13 +31,13 @@ def _avatar_template(root: Path) -> Path:
 @pytest.fixture
 def project_selection(tmp_path, monkeypatch):
     service = ProjectSnapshotSelectionService(
-        server.PROJECT_SNAPSHOT_SELECTION._ports,
+        workspace_selection.PROJECT_SNAPSHOT_SELECTION._ports,
         cache_path=tmp_path / "project-cache.json",
         selection_path=tmp_path / "selected-project.json",
-        selection_schema=server.PROJECT_SNAPSHOT_SELECTION.selection_schema,
+        selection_schema=workspace_selection.PROJECT_SNAPSHOT_SELECTION.selection_schema,
     )
-    monkeypatch.setattr(server, "DASHBOARD_STATE", server.DashboardState(settings_path=server.DASHBOARD_STATE.settings_path))
-    monkeypatch.setattr(server, "PROJECT_SNAPSHOT_SELECTION", service)
+    monkeypatch.setattr(workspace_selection, "DASHBOARD_STATE", workspace_selection.DashboardState(settings_path=workspace_selection.DASHBOARD_STATE.settings_path))
+    monkeypatch.setattr(workspace_selection, "PROJECT_SNAPSHOT_SELECTION", service)
     monkeypatch.setattr(ProjectSnapshotSelectionService, "schedule_project_snapshot_refresh", lambda *_args, **_kwargs: None)
     return service
 
@@ -41,24 +45,24 @@ def project_selection(tmp_path, monkeypatch):
 def test_desktop_creates_once_and_can_retry_manager_registration(tmp_path, monkeypatch, project_selection):
     template = _avatar_template(tmp_path / "templates")
     prefs = tmp_path / "prefs.json"
-    monkeypatch.setattr(server, "PROJECT_LIFECYCLES", ProjectLifecycleService(
+    monkeypatch.setattr(workspace_projects, "PROJECT_LIFECYCLES", ProjectLifecycleService(
         prefs_path=prefs, receipts_dir=tmp_path / "receipts", template_roots=[template.parent],
     ))
-    monkeypatch.setattr(server, "refresh_projects_after_lifecycle", lambda result: result)
-    monkeypatch.setattr(server, "APP_SESSION_TOKEN", "desktop-project-test")
+    monkeypatch.setattr(workspace_projects, "refresh_projects_after_lifecycle", lambda result: result)
+    monkeypatch.setattr(server.APP_AUTH, "session_token", "desktop-project-test")
     registered = []
 
     async def no_log(*args, **kwargs):
         pass
 
-    def register_managers(project: Path):
+    def register_managers(project: Path, _locate_managers):
         assert (project / "ProjectSettings" / "ProjectVersion.txt").is_file()
         assert project.name in prefs.read_text()
         registered.append(project)
         return [{"catalog": "alcom", "status": "registered" if len(registered) == 2 else "manual_required"}]
 
-    monkeypatch.setattr(server, "emit_log_async", no_log)
-    monkeypatch.setattr(server, "register_desktop_project_managers", register_managers)
+    monkeypatch.setattr(server.DASHBOARD_LOGS, "emit_log_async", no_log)
+    monkeypatch.setattr(workspace_projects, "register_desktop_project_managers", register_managers)
     client = TestClient(server.app, client=("127.0.0.1", 50000))
     auth = {"Authorization": "Bearer desktop-project-test"}
 
@@ -101,7 +105,7 @@ def test_desktop_creates_once_and_can_retry_manager_registration(tmp_path, monke
     assert result["registeredInVRCForge"] and result["readbackVerified"]
     assert result["appProjectSelection"] == {"status": "confirmed", "projectPath": project.as_posix()}
     assert project_selection.load_persisted_selected_project_path() == project.as_posix()
-    assert server.DASHBOARD_STATE.selected_project_path == project.as_posix()
+    assert workspace_selection.DASHBOARD_STATE.selected_project_path == project.as_posix()
     saved = json.loads(prefs.read_text(encoding="utf-8"))
     assert saved == {**old_prefs, "customProjects": [old_prefs["customProjects"][0], {"path": str(project), "projectType": "unity"}], "hiddenPaths": [str(other)]}
     marker_path = project / ".vrcforge" / "project-creation.json"
@@ -128,18 +132,18 @@ def test_agent_launch_and_scoped_core_read_select_only_the_verified_editor(
     observed = {"pid": pid, "connected": True}
     synced_states = []
     monkeypatch.setattr(server.EVENT_BUS, "broadcast_from_sync", lambda event, state: synced_states.append((event, state)))
-    monkeypatch.setattr(server, "open_unity_project_sync", lambda args: {
+    monkeypatch.setattr(workspace_processes, "open_unity_project_sync", lambda args: {
         "ok": True, "projectPath": args["projectPath"], "status": "launched", "processId": pid,
     })
-    monkeypatch.setattr(server, "core_upgrade_status_sync", lambda args: {
+    monkeypatch.setattr(core_install, "core_upgrade_status_sync", lambda args: {
         "projectPath": args["projectPath"], "ready": observed["connected"],
         "handshakeVerified": observed["connected"], "runtimeCoreInfo": {"processId": observed["pid"]},
     })
-    monkeypatch.setattr(server, "load_dashboard_settings", lambda request: request)
-    monkeypatch.setattr(server, "UNITY_STATUS", SimpleNamespace(build_unity_status_snapshot=lambda request: {
+    monkeypatch.setattr(workspace_connection, "load_dashboard_settings", lambda request, *, api_config: request)
+    monkeypatch.setattr(type(server.UNITY_STATUS), "build_unity_status_snapshot", lambda self, request: {
         "projectPath": request.project_path or target, "connected": observed["connected"],
         "selectedInstanceMatched": observed["connected"], "activeInstance": {"processId": observed["pid"]},
-    }))
+    })
     open_editor = server.AGENT_GATEWAY._write_handlers["vrcforge_open_unity_project"].handler
     read_scoped = server.AGENT_GATEWAY._tools[read_tool].handler
 
@@ -153,19 +157,19 @@ def test_agent_launch_and_scoped_core_read_select_only_the_verified_editor(
     observed.update(connected=True, pid=pid + 1)
     assert "appProjectSelection" not in read_scoped({"projectPath": target})
     assert project_selection.load_persisted_selected_project_path() == ""
-    assert server.DASHBOARD_STATE.selected_project_path == ""
+    assert workspace_selection.DASHBOARD_STATE.selected_project_path == ""
 
     observed["pid"] = pid
     assert read_scoped({"projectPath": target})["appProjectSelection"] == {"status": "confirmed", "projectPath": target}
     assert project_selection.load_persisted_selected_project_path() == target
-    assert server.DASHBOARD_STATE.selected_project_path == target
+    assert workspace_selection.DASHBOARD_STATE.selected_project_path == target
     assert [(event, state["selectedProjectPath"]) for event, state in synced_states] == [("state", target)]
 
     open_editor({"projectPath": target})
-    server.select_project_lifecycle_sync({"projectPath": other})
+    workspace_selection.select_project_lifecycle_sync({"projectPath": other})
     assert "appProjectSelection" not in read_scoped({"projectPath": target})
     assert project_selection.load_persisted_selected_project_path() == other
-    assert server.DASHBOARD_STATE.selected_project_path == other
+    assert workspace_selection.DASHBOARD_STATE.selected_project_path == other
 
     open_editor({"projectPath": target})
     with monkeypatch.context() as denied:
@@ -177,7 +181,7 @@ def test_agent_launch_and_scoped_core_read_select_only_the_verified_editor(
         assert failure.get("ready", failure.get("connected")) is True
         assert failure["appProjectSelection"] == {"status": "failed", "code": "project_selection_sync_failed"}
         assert project_selection.load_persisted_selected_project_path() == other
-        assert server.DASHBOARD_STATE.selected_project_path == other
+        assert workspace_selection.DASHBOARD_STATE.selected_project_path == other
     assert read_scoped({"projectPath": target})["appProjectSelection"]["status"] == "confirmed"
 
 
@@ -196,7 +200,7 @@ def test_desktop_template_options_only_folds_identical_trees(tmp_path):
         template_roots=[duplicate.parent, local.parent, alcom.parent, bundled.parent],
     )
 
-    choices = service.desktop_template_options(server.parse_editor_version)
+    choices = service.desktop_template_options(workspace_projects.parse_editor_version)
     assert [(choice["path"], choice["source"]) for choice in choices] == [
         (str(bundled), "vccBundled"), (str(alcom), "alcom"), (str(local), "local"),
     ]

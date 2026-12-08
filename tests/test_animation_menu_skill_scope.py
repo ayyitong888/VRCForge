@@ -70,9 +70,9 @@ def test_expression_menu_is_scoped_to_user_request_and_has_parameter_readback():
     assert readback["scope"] == "requested_menu_paths_and_associated_parameters_only"
     assert "vrcforge_scan_avatar_controls" in skill["reference"]
     schema = (ROOT / "unity_read_input_schemas.py").read_text(encoding="utf-8")
-    server = (ROOT / "dashboard_server.py").read_text(encoding="utf-8")
+    scene = (ROOT / "backend/unity/scene.py").read_text(encoding="utf-8")
     reader = (ROOT / "asset_text_resources.py").read_text(encoding="utf-8")
     assert '"includeText": {"type": "boolean"' in schema
-    assert 'if params.get("includeText") is True' in server
-    assert 'payload["text"] = publish_asset_text' in server
+    assert 'if params.get("includeText") is True' in scene
+    assert 'payload["text"] = publish_asset_text' in scene
     assert '"sourceComplete": True' in reader

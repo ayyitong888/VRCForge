@@ -32,7 +32,7 @@ def test_rejected_property_proposal_does_not_block_verified_alternative(tmp_path
         gateway.register_tool(tool, "When to use: bind. When NOT to use: inspect.", "write/fixture", handler, write=True)
         gateway.approval_transactions.register_write_handler(tool, "Bind a component.", "medium", handler)
     _set_mode(gateway, "roslyn_full_auto")
-    result = gateway.runtime_message({"message": "Bind the tail.", "sessionId": "tail", "projectRoot": project,
+    result = gateway.turns.run_turn({"message": "Bind the tail.", "sessionId": "tail", "projectRoot": project,
                                       "maxAgenticTurns": 5})
     assert [s["outcome"]["status"] for s in result["steps"]] == ["not_executed", "done"]
     if alternative:

@@ -7,12 +7,17 @@ from pathlib import Path
 
 import pytest
 
+from backend.common import values as backend_values
+from backend.unity import build
 import unity_mcp_tool_contract
+import backend.unity.import_jobs as import_jobs
+import backend.unity.job_status as job_status
 
 
 @pytest.fixture(autouse=True)
 def non_saving_core_capability(monkeypatch):
-    import dashboard_server
+    from backend.host import composition
+    import backend.unity.import_jobs as import_jobs
 
     class Core:
         def __init__(self, *_args, **_kwargs):
@@ -21,7 +26,7 @@ def non_saving_core_capability(monkeypatch):
         def core_info(self):
             return {"assetDatabaseRefreshSavesDirtyAssets": False}
 
-    monkeypatch.setattr(dashboard_server, "UnityMcpCoreClient", Core)
+    monkeypatch.setattr(import_jobs, "UnityMcpCoreClient", Core)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -108,7 +113,7 @@ def test_refresh_keeps_response_release_order_and_completes_from_fresh_readback(
 
 
 def test_dashboard_refresh_starts_then_polls_the_same_job(monkeypatch) -> None:
-    import dashboard_server
+    from backend.host import composition
 
     calls: list[tuple[str, dict[str, object]]] = []
     job_id = "b" * 32
@@ -117,8 +122,8 @@ def test_dashboard_refresh_starts_then_polls_the_same_job(monkeypatch) -> None:
         unity_mcp_timeout_seconds = 30
         unity_project_path = "D:/isolated"
 
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: Settings())
-    monkeypatch.setattr(dashboard_server, "build_agent_connection_request", lambda _params: {})
+    monkeypatch.setattr(import_jobs, "load_dashboard_settings", lambda _request: Settings())
+    monkeypatch.setattr(import_jobs, "build_agent_connection_request", lambda _params: {})
 
     def invoke(_settings, tool_name, arguments, **_kwargs):
         calls.append((tool_name, dict(arguments)))
@@ -158,11 +163,11 @@ def test_dashboard_refresh_starts_then_polls_the_same_job(monkeypatch) -> None:
                 "warnings": [],
                 "source": "console_log",
             }
-        return dashboard_server.McpResult(0, "", "", payload)
+        return backend_values.McpResult(0, "", "", payload)
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(import_jobs, "invoke_unity_mcp", invoke)
 
-    result = dashboard_server.refresh_asset_database_sync(
+    result = import_jobs.refresh_asset_database_sync(
         {"projectPath": "D:/isolated", "resolvePackages": False}
     )
 
@@ -187,7 +192,7 @@ def test_dashboard_refresh_starts_then_polls_the_same_job(monkeypatch) -> None:
 
 @pytest.mark.parametrize("cause_code", ["unity_core_starting", "unity_core_connection_failed"])
 def test_dashboard_refresh_retries_poll_when_core_is_starting(monkeypatch, cause_code) -> None:
-    import dashboard_server
+    from backend.host import composition
 
     calls: list[str] = []
     sleeps: list[float] = []
@@ -197,39 +202,39 @@ def test_dashboard_refresh_retries_poll_when_core_is_starting(monkeypatch, cause
         unity_mcp_timeout_seconds = 30
         unity_project_path = "D:/isolated"
 
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: Settings())
-    monkeypatch.setattr(dashboard_server, "build_agent_connection_request", lambda _params: {})
-    monkeypatch.setattr(dashboard_server.time, "sleep", lambda seconds: sleeps.append(seconds))
+    monkeypatch.setattr(import_jobs, "load_dashboard_settings", lambda _request: Settings())
+    monkeypatch.setattr(import_jobs, "build_agent_connection_request", lambda _params: {})
+    monkeypatch.setattr(composition.time, "sleep", lambda seconds: sleeps.append(seconds))
 
     def invoke(_settings, tool_name, _arguments, **_kwargs):
         calls.append(tool_name)
         if tool_name == "vrc_refresh_asset_database":
-            return dashboard_server.McpResult(0, "", "", {"job_id": job_id, "status": "queued"})
+            return backend_values.McpResult(0, "", "", {"job_id": job_id, "status": "queued"})
         if calls.count("vrc_poll_job") == 1:
             assert _arguments == {"job_id": job_id}
-            raise dashboard_server.UnityMcpError(
+            raise composition.UnityMcpError(
                 "Core descriptor is temporarily absent during domain reload.",
                 cause_code=cause_code,
                 retryable=True,
                 core_tool="vrc_poll_job",
             )
         if tool_name == "vrc_get_compile_errors":
-            return dashboard_server.McpResult(
+            return backend_values.McpResult(
                 0, "", "", {"isCompiling": False, "captureComplete": True, "errorCount": 0, "errors": [], "warnings": [], "source": "console_log"}
             )
         assert tool_name == "vrc_poll_job"
         assert _arguments == {"job_id": job_id}
-        return dashboard_server.McpResult(0, "", "", {"job_id": job_id, "status": "done"})
+        return backend_values.McpResult(0, "", "", {"job_id": job_id, "status": "done"})
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
-    result = dashboard_server.refresh_asset_database_sync(
+    monkeypatch.setattr(import_jobs, "invoke_unity_mcp", invoke)
+    result = import_jobs.refresh_asset_database_sync(
         {"projectPath": "D:/isolated", "resolvePackages": False}
     )
 
     assert result["status"] == "done"
     assert result["ok"] is True
     assert calls == ["vrc_refresh_asset_database", "vrc_poll_job", "vrc_poll_job", "vrc_get_compile_errors"]
-    assert sleeps == [dashboard_server.UNITY_ASYNC_JOB_POLL_SECONDS]
+    assert sleeps == [import_jobs.UNITY_ASYNC_JOB_POLL_SECONDS]
 
 
 @pytest.mark.parametrize("cause_code,error_message", [
@@ -237,7 +242,7 @@ def test_dashboard_refresh_retries_poll_when_core_is_starting(monkeypatch, cause
     ("unity_editor_window_probe_failed", "VRCForge could not inspect the target Unity editor for a blocking Reload dialog. No Core tool was called."),
 ])
 def test_dashboard_refresh_does_not_retry_non_reload_poll_error(monkeypatch, cause_code, error_message) -> None:
-    import dashboard_server
+    from backend.host import composition
 
     calls: list[str] = []
     job_id = "d" * 32
@@ -246,22 +251,22 @@ def test_dashboard_refresh_does_not_retry_non_reload_poll_error(monkeypatch, cau
         unity_mcp_timeout_seconds = 30
         unity_project_path = "D:/isolated"
 
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: Settings())
-    monkeypatch.setattr(dashboard_server, "build_agent_connection_request", lambda _params: {})
+    monkeypatch.setattr(import_jobs, "load_dashboard_settings", lambda _request: Settings())
+    monkeypatch.setattr(import_jobs, "build_agent_connection_request", lambda _params: {})
 
     def invoke(_settings, tool_name, _arguments, **_kwargs):
         calls.append(tool_name)
         if tool_name == "vrc_refresh_asset_database":
-            return dashboard_server.McpResult(0, "", "", {"job_id": job_id, "status": "queued"})
-        raise dashboard_server.UnityMcpError(
+            return backend_values.McpResult(0, "", "", {"job_id": job_id, "status": "queued"})
+        raise composition.UnityMcpError(
             error_message,
             cause_code=cause_code,
             retryable=False,
             core_tool="vrc_poll_job",
         )
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
-    result = dashboard_server.refresh_asset_database_sync(
+    monkeypatch.setattr(import_jobs, "invoke_unity_mcp", invoke)
+    result = import_jobs.refresh_asset_database_sync(
         {"projectPath": "D:/isolated", "resolvePackages": False}
     )
 
@@ -277,7 +282,7 @@ def test_dashboard_refresh_does_not_retry_non_reload_poll_error(monkeypatch, cau
     }
     assert calls == ["vrc_refresh_asset_database", "vrc_poll_job"]
     from agent_tool_result_contract import normalize_agent_tool_result
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     internal = normalize_agent_tool_result(result, fallback_summary="Refresh observation failed", write=True)
     external = AgentGateway._external_mcp_write_result(AgentGateway.__new__(AgentGateway),
         "vrcforge_refresh_asset_database", {"ok": False, "result": result})["outcome"]
@@ -294,13 +299,13 @@ def test_dashboard_refresh_does_not_retry_non_reload_poll_error(monkeypatch, cau
     ("failed", {"code": "refresh_failed", "message": "Asset import failed.", "retryable": False}),
 ])
 def test_unified_poll_preserves_confirmed_terminal_status(monkeypatch, status, error):
-    import dashboard_server
+    from backend.host import composition
 
     job_id = "f" * 32
     payload = {"job_id": job_id, "status": status, "error": error}
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *_a, **_kw:
-        dashboard_server.McpResult(0, "", "", payload))
-    result = dashboard_server.poll_unity_async_job_sync(
+    monkeypatch.setattr(import_jobs, "invoke_unity_mcp", lambda *_a, **_kw:
+        backend_values.McpResult(0, "", "", payload))
+    result = import_jobs.poll_unity_async_job_sync(
         object(), {"job_id": job_id, "status": "queued"}, label="refresh asset database", timeout_seconds=30)
     assert result["status"] == status
     assert result["error"] == error
@@ -309,15 +314,15 @@ def test_unified_poll_preserves_confirmed_terminal_status(monkeypatch, status, e
 
 
 def test_unified_poll_bounded_wait_keeps_running_job_unknown(monkeypatch):
-    import dashboard_server
+    from backend.host import composition
 
     ticks = iter([0.0, 0.0, 1.0])
-    monkeypatch.setattr(dashboard_server.time, "monotonic", lambda: next(ticks))
-    monkeypatch.setattr(dashboard_server.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(import_jobs.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(import_jobs.time, "sleep", lambda _seconds: None)
     job_id = "e" * 32
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *_a, **_kw:
-        dashboard_server.McpResult(0, "", "", {"job_id": job_id, "status": "running"}))
-    result = dashboard_server.poll_unity_async_job_sync(
+    monkeypatch.setattr(import_jobs, "invoke_unity_mcp", lambda *_a, **_kw:
+        backend_values.McpResult(0, "", "", {"job_id": job_id, "status": "running"}))
+    result = import_jobs.poll_unity_async_job_sync(
         object(), {"job_id": job_id, "status": "queued"}, label="refresh asset database", timeout_seconds=0)
     assert result["status"] == "pending"
     assert result["pending"] is True
@@ -331,7 +336,7 @@ def test_unified_poll_bounded_wait_keeps_running_job_unknown(monkeypatch):
 @pytest.mark.parametrize("foreign", [{"job_id": "b" * 32}, {}, {"job_id": "a" * 32, "tool": "vrc_set_property"}])
 def test_refresh_resumes_original_job_after_mismatched_or_unidentified_receipt(monkeypatch, foreign):
     from types import SimpleNamespace
-    import dashboard_server as ds
+    from backend.host import composition as ds
 
     path = "D:/isolated"
     job_id = "a" * 32
@@ -343,17 +348,17 @@ def test_refresh_resumes_original_job_after_mismatched_or_unidentified_receipt(m
          "after": {"compile": {"captureComplete": True, "isCompiling": False, "errorCount": 0}}},
     ])
     settings = SimpleNamespace(unity_project_path=path, unity_mcp_timeout_seconds=30)
-    monkeypatch.setattr(ds, "load_dashboard_settings", lambda _: settings)
+    monkeypatch.setattr(import_jobs, "load_dashboard_settings", lambda _: settings)
 
     def invoke(_settings, name, arguments, **kwargs):
         requested.append((name, arguments))
         if name == "vrc_refresh_asset_database":
-            return ds.McpResult(0, "", "", {"status": "queued", "job_id": job_id})
+            return backend_values.McpResult(0, "", "", {"status": "queued", "job_id": job_id})
         assert name == "vrc_poll_job" and arguments == {"job_id": job_id}
-        return ds.McpResult(0, "", "", next(snapshots))
+        return backend_values.McpResult(0, "", "", next(snapshots))
 
-    monkeypatch.setattr(ds, "invoke_unity_mcp", invoke)
-    pending = ds.refresh_asset_database_sync({"projectPath": path})
+    monkeypatch.setattr(import_jobs, "invoke_unity_mcp", invoke)
+    pending = import_jobs.refresh_asset_database_sync({"projectPath": path})
     assert pending["status"] == "pending" and pending["job_id"] == job_id
     assert pending["error"]["code"] == ("async_job_tool_mismatch" if "tool" in foreign else "async_job_identity_mismatch")
     next_action = pending["nextAction"]
@@ -371,12 +376,13 @@ def test_refresh_resumes_original_job_after_mismatched_or_unidentified_receipt(m
                                   "vrcforge_get_build_test_status", "vrcforge_get_avatar_upload_status"])
 @pytest.mark.parametrize("reply", [{"jobId": "b" * 32}, {}])
 def test_status_queries_reject_foreign_or_missing_identity_before_adopting_terminal_result(monkeypatch, tool, reply):
-    import dashboard_server as ds
+    from backend.host import composition as ds
 
-    monkeypatch.setattr(ds, "load_dashboard_settings", lambda _: object())
     monkeypatch.setattr("execution_target.validate_execution_target", lambda *args, **kwargs: None)
-    monkeypatch.setattr(ds, "invoke_unity_mcp", lambda *args, **kwargs:
-                        ds.McpResult(0, "", "", {"ok": True, "status": "completed", **reply}))
+    for owner in (job_status, build):
+        monkeypatch.setattr(owner, "load_dashboard_settings", lambda _: object())
+        monkeypatch.setattr(owner, "invoke_unity_mcp", lambda *args, **kwargs:
+                            backend_values.McpResult(0, "", "", {"ok": True, "status": "completed", **reply}))
     with pytest.raises(ds.UnityMcpError) as exc:
         ds.AGENT_GATEWAY._tools[tool].handler({"jobId": "a" * 32, "projectPath": "D:/isolated",
                                               "executionTarget": {"scope": "project"}})
@@ -384,23 +390,23 @@ def test_status_queries_reject_foreign_or_missing_identity_before_adopting_termi
 
 
 def test_retryable_poll_connection_failure_still_respects_deadline(monkeypatch):
-    import dashboard_server
+    from backend.host import composition
 
     ticks = iter([0.0, 0.0, 0.0, 2.0])
     sleeps = []
     calls = []
-    monkeypatch.setattr(dashboard_server.time, "monotonic", lambda: next(ticks))
-    monkeypatch.setattr(dashboard_server.time, "sleep", sleeps.append)
+    monkeypatch.setattr(import_jobs.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(import_jobs.time, "sleep", sleeps.append)
     job_id = "c" * 32
 
     def disconnected(_settings, name, arguments, **_kwargs):
         calls.append((name, arguments))
-        raise dashboard_server.UnityMcpError(
+        raise composition.UnityMcpError(
             "Unity MCP Core connection failed during reload.",
             cause_code="unity_core_connection_failed", retryable=True, core_tool=name)
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", disconnected)
-    result = dashboard_server.poll_unity_async_job_sync(
+    monkeypatch.setattr(import_jobs, "invoke_unity_mcp", disconnected)
+    result = import_jobs.poll_unity_async_job_sync(
         object(), {"job_id": job_id, "status": "running"}, label="refresh asset database", timeout_seconds=1)
     assert result["status"] == "pending"
     assert result["error"]["code"] == "unity_core_connection_failed"
@@ -409,7 +415,7 @@ def test_retryable_poll_connection_failure_still_respects_deadline(monkeypatch):
     assert result["commitState"] == "unknown"
     assert result["safeToRetry"] is False
     assert calls == [("vrc_poll_job", {"job_id": job_id})]
-    assert sleeps == [dashboard_server.UNITY_ASYNC_JOB_POLL_SECONDS]
+    assert sleeps == [import_jobs.UNITY_ASYNC_JOB_POLL_SECONDS]
 
 
 @pytest.mark.parametrize(
@@ -424,7 +430,7 @@ def test_retryable_poll_connection_failure_still_respects_deadline(monkeypatch):
 def test_dashboard_refresh_fallback_preserves_incomplete_and_failed_compile_states(
     monkeypatch, compile_payload, expected_status, expected_verification
 ) -> None:
-    import dashboard_server
+    from backend.host import composition
 
     job_id = "e" * 32
     calls: list[str] = []
@@ -433,27 +439,27 @@ def test_dashboard_refresh_fallback_preserves_incomplete_and_failed_compile_stat
         unity_mcp_timeout_seconds = 30
         unity_project_path = "D:/isolated"
 
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: Settings())
-    monkeypatch.setattr(dashboard_server, "build_agent_connection_request", lambda _params: {})
+    monkeypatch.setattr(import_jobs, "load_dashboard_settings", lambda _request: Settings())
+    monkeypatch.setattr(import_jobs, "build_agent_connection_request", lambda _params: {})
 
     def invoke(_settings, tool_name, _arguments, **_kwargs):
         calls.append(tool_name)
         if tool_name == "vrc_refresh_asset_database":
-            return dashboard_server.McpResult(0, "", "", {"job_id": job_id, "status": "queued"})
+            return backend_values.McpResult(0, "", "", {"job_id": job_id, "status": "queued"})
         if tool_name == "vrc_poll_job":
-            return dashboard_server.McpResult(
+            return backend_values.McpResult(
                 0, "", "", {"job_id": job_id, "status": "done", "before": {"observedAtUtc": "2026-10-13T00:59:31Z"},
                             "after": {"compile": {"isCompiling": False, "captureComplete": False, "errorCount": 0}}}
             )
-        return dashboard_server.McpResult(
+        return backend_values.McpResult(
             0,
             "",
             "",
             compile_payload if compile_payload is not None else {},
         )
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
-    result = dashboard_server.refresh_asset_database_sync({"projectPath": "D:/isolated"})
+    monkeypatch.setattr(import_jobs, "invoke_unity_mcp", invoke)
+    result = import_jobs.refresh_asset_database_sync({"projectPath": "D:/isolated"})
 
     assert result["status"] == expected_status
     assert result["verification"]["state"] == expected_verification
@@ -464,7 +470,7 @@ def test_dashboard_refresh_fallback_preserves_incomplete_and_failed_compile_stat
 
 
 def test_dashboard_refresh_does_not_use_transport_complete_as_job_completion(monkeypatch) -> None:
-    import dashboard_server
+    from backend.host import composition
 
     job_id = "f" * 32
     calls: list[str] = []
@@ -473,20 +479,20 @@ def test_dashboard_refresh_does_not_use_transport_complete_as_job_completion(mon
         unity_mcp_timeout_seconds = 30
         unity_project_path = "D:/isolated"
 
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: Settings())
-    monkeypatch.setattr(dashboard_server, "build_agent_connection_request", lambda _params: {})
+    monkeypatch.setattr(import_jobs, "load_dashboard_settings", lambda _request: Settings())
+    monkeypatch.setattr(import_jobs, "build_agent_connection_request", lambda _params: {})
 
     def invoke(_settings, tool_name, _arguments, **_kwargs):
         calls.append(tool_name)
-        return dashboard_server.McpResult(
+        return backend_values.McpResult(
             0,
             "",
             "",
             {"job_id": job_id, "status": "pending", "resultType": "complete"},
         )
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
-    result = dashboard_server.refresh_asset_database_sync({"projectPath": "D:/isolated"})
+    monkeypatch.setattr(import_jobs, "invoke_unity_mcp", invoke)
+    result = import_jobs.refresh_asset_database_sync({"projectPath": "D:/isolated"})
 
     assert result["status"] == "pending"
     assert result["operationStatus"] == "pending"

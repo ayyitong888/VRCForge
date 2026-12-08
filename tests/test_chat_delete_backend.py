@@ -1,5 +1,6 @@
 """Permanent chat deletion must discard the runtime session state."""
 
+
 import asyncio
 import json
 from contextlib import contextmanager
@@ -7,28 +8,33 @@ from contextlib import contextmanager
 import pytest
 from fastapi import HTTPException
 
-import dashboard_server
-from agent_gateway import AgentGateway, AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
+from backend.sessions import transcripts
+from backend.transport.http import chats as chat_routes
+from backend.sessions import project_index as chat_project_index
+from backend.host import composition
+from backend.host.gateway import AgentGateway
 from dashboard_api_models import ChatTranscriptsRequest
+from session_store_integrity import scan_session_store
 
 
 def _delete(chat_id: str) -> dict:
-    return asyncio.run(dashboard_server.app_delete_agent_chat(chat_id))
+    return asyncio.run(chat_routes.app_delete_agent_chat(chat_id))
 
 
 def _isolated_gateway(monkeypatch, tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit", load_mcp_resources=False)
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(dashboard_server, "chat_transcripts_path", lambda: tmp_path / "chat-transcripts.json")
-    monkeypatch.setattr(dashboard_server, "chat_project_index_path", lambda: tmp_path / "chat-projects.json")
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(chat_project_index, "chat_transcripts_path", lambda: tmp_path / "chat-transcripts.json")
+    monkeypatch.setattr(chat_project_index, "chat_project_index_path", lambda: tmp_path / "chat-projects.json")
     return gateway
 
 
 def _store_revisions():
-    app_target = dashboard_server.chat_store_target(dashboard_server.chat_transcripts_path(), scope="app")
+    app_target = transcripts.chat_store_target(chat_project_index.chat_transcripts_path(), scope="app")
     return [
-        {**dashboard_server.scan_session_store(app_target), "scope": "app"},
-        {**dashboard_server.scan_session_store(dashboard_server.chat_project_index_target()), "scope": "app-index"},
+        {**scan_session_store(app_target), "scope": "app"},
+        {**scan_session_store(transcripts.chat_project_index_target()), "scope": "app-index"},
     ]
 
 
@@ -41,13 +47,13 @@ def test_delete_one_of_two_durable_chats_keeps_shared_history(monkeypatch, tmp_p
         {"id": chat_id, "sessionId": session_id, "items": [{"id": f"user-{chat_id}", "type": "user", "text": chat_id}]}
         for chat_id in ("removed", "survivor")
     ]
-    dashboard_server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[removed, survivor]))
-    dashboard_server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[survivor], source_revisions=_store_revisions()))
+    transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[removed, survivor]))
+    transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[survivor], source_revisions=_store_revisions()))
 
     assert _delete(f" {session_id} ") == {"ok": True, "removed": False}
     assert store.load(session_id)["native"]["messages"][0]["content"] == "retained history"
 
-    dashboard_server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[], source_revisions=_store_revisions()))
+    transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[], source_revisions=_store_revisions()))
     assert _delete(session_id) == {"ok": True, "removed": True}
     assert store.load(session_id) is None
 
@@ -57,7 +63,7 @@ def test_delete_rechecks_reference_added_while_runtime_settles(monkeypatch, tmp_
     session_id = "rebound-session"
     store = gateway.runtime_sessions._ports.native_history_store
     store.save(session_id, {"binding": "fixture", "messages": []}, {})
-    real_guard = gateway.runtime_session_idle_guard
+    real_guard = gateway.continuations.runtime_session_idle_guard
     chat = {"id": "rebound", "sessionId": session_id, "items": [{"id": "user-rebound", "type": "user", "text": "rebound"}]}
 
     @contextmanager
@@ -65,9 +71,9 @@ def test_delete_rechecks_reference_added_while_runtime_settles(monkeypatch, tmp_
         with real_guard(guarded_session_id, timeout_seconds):
             yield
         if timeout_seconds == 15.0:
-            dashboard_server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
+            transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
 
-    monkeypatch.setattr(gateway, "runtime_session_idle_guard", guard)
+    monkeypatch.setattr(gateway.continuations, "runtime_session_idle_guard", guard)
     assert _delete(session_id) == {"ok": True, "removed": False}
     assert store.load(session_id) is not None
 
@@ -81,7 +87,7 @@ def test_delete_keeps_indexed_project_reference(monkeypatch, tmp_path):
     project_path.mkdir()
     chat = {"id": "project-owner", "sessionId": session_id, "projectPath": str(project_path),
             "items": [{"id": "user-project", "type": "user", "text": "project history"}]}
-    dashboard_server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
+    transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
     assert _delete(session_id) == {"ok": True, "removed": False}
     assert store.load(session_id) is not None
 
@@ -91,7 +97,7 @@ def test_delete_skips_project_removed_from_mounted_drive(monkeypatch, tmp_path):
     session_id = "unknown-project-owner"
     store = gateway.runtime_sessions._ports.native_history_store
     store.save(session_id, {"binding": "fixture", "messages": []}, {})
-    dashboard_server.chat_project_index_path().write_text(
+    chat_project_index.chat_project_index_path().write_text(
         json.dumps({"version": 1, "projectPaths": [str(tmp_path / "unavailable")]}), encoding="utf-8",
     )
     assert _delete(session_id) == {"ok": True, "removed": True}
@@ -105,10 +111,10 @@ def test_delete_retains_runtime_history_if_project_reference_cannot_be_checked(m
     store = gateway.runtime_sessions._ports.native_history_store
     store.save(session_id, {"binding": "fixture", "messages": []}, {})
     project = tmp_path / "unavailable"
-    dashboard_server.chat_project_index_path().write_text(
+    chat_project_index.chat_project_index_path().write_text(
         json.dumps({"version": 1, "projectPaths": [str(project)]}), encoding="utf-8",
     )
-    monkeypatch.setattr(dashboard_server, "classify_project_path", lambda _: state)
+    monkeypatch.setattr(chat_project_index, "classify_project_path", lambda _: state)
 
     if state == "unsafe":
         with pytest.raises(HTTPException) as error:
@@ -125,7 +131,7 @@ def test_delete_uses_one_validated_index_snapshot_per_lock_epoch(monkeypatch, tm
     session_id = "index-snapshot-owner"
     store = gateway.runtime_sessions._ports.native_history_store
     store.save(session_id, {"binding": "fixture", "messages": []}, {})
-    index_path = dashboard_server.chat_project_index_path()
+    index_path = chat_project_index.chat_project_index_path()
     index_path.write_text(
         json.dumps({"version": 99 if invalid else 1, "projectPaths": []}), encoding="utf-8",
     )
@@ -155,7 +161,7 @@ def test_delete_uses_one_validated_index_snapshot_per_lock_epoch(monkeypatch, tm
 
 
 def test_delete_chat_discards_runtime_session_and_is_idempotent() -> None:
-    sessions = dashboard_server.AGENT_GATEWAY.runtime_sessions
+    sessions = composition.AGENT_GATEWAY.runtime_sessions
     sessions._sessions["chat-sess-test"] = {"id": "chat-sess-test", "turns": []}
     assert sessions.get_session("chat-sess-test") is not None
 
@@ -174,9 +180,9 @@ def test_delete_unknown_chat_is_a_noop_success() -> None:
 
 
 def _patch_delete_ports(monkeypatch, sessions, request_cancel, idle_guard):
-    monkeypatch.setattr(type(dashboard_server.AGENT_GATEWAY), "runtime_sessions", property(lambda _self: sessions))
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "request_runtime_cancel", request_cancel)
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "runtime_session_idle_guard", idle_guard)
+    monkeypatch.setattr(composition.chat_actions, "sessions", lambda: sessions)
+    monkeypatch.setattr(composition.chat_actions, "cancel", request_cancel)
+    monkeypatch.setattr(composition.chat_actions, "idle_guard", idle_guard)
 
 
 def test_delete_cancels_and_waits_under_idle_guard_before_discard(monkeypatch):

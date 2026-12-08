@@ -16,8 +16,8 @@ def seed_graph(gateway, session_id, project_root, *requirements):
         **{node_id: {"kind": kind, "text": text, "userRequirement": True, "evidence": evidence}
            for node_id, kind, text in requirements},
     }}, fold=False)
-    with gateway.runtime_planner.bind_turn({}):
-        binding = gateway.runtime_planner.native_conversation_binding(project_root)
+    with gateway.turns.runtime_planner.turn_scope.bind({}):
+        binding = gateway.turns.runtime_planner.turn_scope.native_conversation_binding(project_root)
     state = gateway.runtime_sessions
     state.begin_native_turn(session_id, binding=binding, turn_id="old", message="Finish the outfit")
     state.append_native_assistant(session_id, binding=binding,
@@ -25,11 +25,16 @@ def seed_graph(gateway, session_id, project_root, *requirements):
     return graph
 
 
-def test_requirement_ids_round_trip_through_app_and_preserve_scope(tmp_path, monkeypatch):
-    import dashboard_server as dashboard
+def test_requirement_ids_round_trip_through_app_and_preserve_scope(tmp_path):
+    from backend.host import composition as dashboard
+    from fastapi import FastAPI
+    from backend.providers.configuration_service import ProviderApiConfig
+    from backend.transport.http.progress import build_progress_router
 
     gateway, _, _ = setup_gateway(tmp_path, [])
-    monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
+    gateway.progress_writes.active_config = lambda: ProviderApiConfig("custom", "", "", "fixture", "responses")
+    app = FastAPI()
+    app.include_router(build_progress_router(gateway.progress, gateway.progress_writes, dashboard.EVENT_BUS))
     project = str(tmp_path / "project")
     other_project = str(tmp_path / "different-project")
     seed_graph(gateway, "owner", project, ("fit", "goal", "Adjust the fit"), ("order", "decision", "Check before mount"))
@@ -37,7 +42,7 @@ def test_requirement_ids_round_trip_through_app_and_preserve_scope(tmp_path, mon
     owner = {"sessionId": "owner", "projectRoot": project}
     other = {"sessionId": "other-owner", "projectRoot": project}
     route = "/api/app/agent/progress"
-    with TestClient(dashboard.app) as client:
+    with TestClient(app) as client:
         legacy = client.post(route, json={**owner, "title": "Old unlinked task"}).json()["progress"]
         assert "requirementIds" not in legacy
         create = client.post(route, json={**owner, "title": "Make the fit adjustment", "requirementIds": ["fit"]})
@@ -85,14 +90,14 @@ def test_reused_todo_title_clears_links_from_an_older_graph(tmp_path, operation)
         "old-task": {"kind": "task", "text": "Adjust the fit", "todoId": "task",
                      "evidence": [{"type": "todo", "id": "task"}]},
     }, "edges": [["old-task", "belongs_to", "fit"]]}, fold=False)
-    initial = gateway.replace_agent_progress({**owner, "items": [{"id": "task", "title": "Adjust the fit"}]})
+    initial = gateway.progress_writes.replace({**owner, "items": [{"id": "task", "title": "Adjust the fit"}]})
     assert "requirementIds" not in initial["items"][0]
     assert handoff_view(project_requirement_tasks(graph, initial["items"]), todo_items=initial["items"])["uncoveredRequirementIds"] == []
     if operation == "update":
-        changed = gateway.update_agent_progress("task", {**owner, "title": "Check the texture"})
+        changed = gateway.progress_writes.update("task", {**owner, "title": "Check the texture"})
         rows = [changed["progress"]]
     else:
-        changed = gateway.replace_agent_progress({**owner, "items": [{"id": "task", "title": "Check the texture"}]})
+        changed = gateway.progress_writes.replace({**owner, "items": [{"id": "task", "title": "Check the texture"}]})
         rows = changed["items"]
     assert changed["readbackVerified"] and rows[0]["requirementIds"] == []
     projected = project_requirement_tasks(graph, rows)
@@ -110,17 +115,17 @@ def test_native_progress_tool_maps_live_todo_before_next_model_request(tmp_path)
         {"role": "assistant", "content": "I added the fit task."},
     ])
     gateway.register_tool(tool, "When to use: add a TODO. When NOT to use: change the project.",
-                          "plan/preview", gateway.create_agent_progress, write=False)
+                          "plan/preview", gateway.progress_writes.create, write=False)
     seed_graph(gateway, "session", project, ("fit", "goal", "Adjust the fit"))
     assert "requirementIds" in UNITY_READ_TOOL_INPUT_SCHEMAS[tool]["properties"]
-    gateway.runtime_message({"message": "Continue", "sessionId": "session", "clientTurnId": "turn",
+    gateway.turns.run_turn({"message": "Continue", "sessionId": "session", "clientTurnId": "turn",
                              "projectRoot": project, "maxAgenticTurns": 2})
     before = next(payload for row in model.requests[0]["messages"] if (payload := model_handoff_payload(row)))
     after = next(payload for row in model.requests[1]["messages"] if (payload := model_handoff_payload(row)))
     assert json.loads(before)["uncoveredRequirementIds"] == ["fit"]
     current = json.loads(after)
     assert current["uncoveredRequirementIds"] == []
-    todo, = gateway.list_agent_progress(session_id="session", project_root=project)["items"]
+    todo, = gateway.progress.list(session_id="session", project_root=project)["items"]
     assert todo["requirementIds"] == ["fit"]
     projected, = (node_id for node_id, node in current["nodes"].items() if node.get("todoId") == todo["progressId"])
     assert [projected, "belongs_to", "fit"] in current["edges"]
@@ -128,15 +133,15 @@ def test_native_progress_tool_maps_live_todo_before_next_model_request(tmp_path)
 
 
 def test_legacy_progress_tool_maps_decision_on_the_next_plan(tmp_path):
-    from runtime_planner_service import PlannerModelResult, PlannerTurnMetadata
+    from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
     from tests.test_runtime_planner_service import FakeTurn
 
     gateway, _, _ = setup_gateway(tmp_path, [])
     graph = seed_graph(gateway, "general", "", ("check-first", "decision", "Check before mounting"))
     tool = "vrcforge_progress_replace"
     gateway.register_tool(tool, "When to use: replace TODOs. When NOT to use: change the project.",
-                          "plan/preview", gateway.replace_agent_progress, write=False)
-    gateway.replace_agent_progress({"sessionId": "general", "projectRoot": str(tmp_path),
+                          "plan/preview", gateway.progress_writes.replace, write=False)
+    gateway.progress_writes.replace({"sessionId": "general", "projectRoot": str(tmp_path),
                                     "items": [{"id": "other-project", "title": "Unrelated project task"}]})
 
     class Model:
@@ -154,9 +159,9 @@ def test_legacy_progress_tool_maps_decision_on_the_next_plan(tmp_path):
             return PlannerModelResult(json.dumps(actions[len(self.prompts) - 1]))
 
     model = Model()
-    gateway.runtime_planner._model = model
-    gateway.runtime_planner._turn = FakeTurn(PlannerTurnMetadata())
-    gateway.runtime_message({
+    gateway.turns.runtime_planner._model = model
+    gateway.turns.runtime_planner.turn_scope.binding = FakeTurn(PlannerTurnMetadata())
+    gateway.turns.run_turn({
         "message": "Continue", "sessionId": "general", "clientTurnId": "turn", "_projectContextActive": False,
         "history": [{"role": "agent", "text": MODEL_HANDOFF_PREFIX + json.dumps(graph)}], "maxAgenticTurns": 2,
     })

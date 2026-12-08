@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+from backend.agent import loop as turn_loop
+from backend.host.settings import configure_paths
 import json
 import threading
 from pathlib import Path
 
 import pytest
 
-from agent_gateway import AgentGateway, AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
+from backend.host.gateway import AgentGateway
 from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts
 from agent_scan_result_policy import SCAN_RESULT_CONTINUATION_POLICY
 
@@ -56,7 +59,7 @@ def test_gateway_owns_one_runtime_session_state_with_the_gateway_lock(tmp_path: 
         turn={"id": "turn"},
     )
     gateway.runtime_sessions.mark_cancel_requested(turn_id="cancelled")
-    gateway.configure_paths(tmp_path / "next-config.json", tmp_path / "next-audit")
+    configure_paths(gateway, tmp_path / "next-config.json", tmp_path / "next-audit")
     assert gateway.runtime_sessions.session_count() == 0
     assert gateway.runtime_sessions.cancel_requested(turn_id="cancelled") is False
 
@@ -214,20 +217,20 @@ def test_gateway_final_response_cache_preserves_normal_response_shape(
     if original_status is not None:
         expected["status"] = original_status
 
-    def body(params: dict[str, object], **_kwargs: object) -> dict[str, object]:
+    def body(_engine, params: dict[str, object], **_kwargs: object) -> dict[str, object]:
         params["_resolvedRuntimeSessionId"] = "sess-normal"
         params["_resolvedRuntimeTurnId"] = "server-normal"
         params["_resolvedRuntimeClientTurnId"] = "client-normal"
         return expected
 
-    monkeypatch.setattr(gateway, "_runtime_message_impl_body", body)
-    result = gateway._runtime_message_impl({})
+    monkeypatch.setattr(turn_loop, "run_turn_body", body)
+    result = gateway.turns.execute({})
     # The turn-status envelope is additive terminal metadata on the funnel.
     assert result["turnStatus"]["schema"] == "vrcforge.runtime_error.v1"
     assert result["turnStatus"]["status"] in {"waiting_user", "failed"}
     funnelled = {key: value for key, value in result.items() if key != "turnStatus"}
     assert funnelled == expected
-    recovered = gateway.get_runtime_session("sess-normal", client_turn_id="client-normal")
+    recovered = gateway.continuations.get_runtime_session("sess-normal", client_turn_id="client-normal")
     assert recovered["status"] == "completed"
     recovered_response = {k: v for k, v in recovered["response"].items() if k != "turnStatus"}
     assert recovered_response == expected
@@ -239,7 +242,7 @@ def test_gateway_early_exception_converges_and_duplicate_owner_cannot_overwrite(
 ) -> None:
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
 
-    def early_failure(params: dict[str, object], **_kwargs: object) -> dict[str, object]:
+    def early_failure(_engine, params: dict[str, object], **_kwargs: object) -> dict[str, object]:
         params["_resolvedRuntimeSessionId"] = "sess-early"
         params["_resolvedRuntimeTurnId"] = "server-early"
         params["_resolvedRuntimeClientTurnId"] = "client-early"
@@ -248,10 +251,10 @@ def test_gateway_early_exception_converges_and_duplicate_owner_cannot_overwrite(
         )
         raise RuntimeError("early failure")
 
-    monkeypatch.setattr(gateway, "_runtime_message_impl_body", early_failure)
+    monkeypatch.setattr(turn_loop, "run_turn_body", early_failure)
     with pytest.raises(RuntimeError, match="early failure"):
-        gateway._runtime_message_impl({})
-    early = gateway.get_runtime_session("sess-early", client_turn_id="client-early")
+        gateway.turns.execute({})
+    early = gateway.continuations.get_runtime_session("sess-early", client_turn_id="client-early")
     assert early["status"] == "failed"
     assert early["response"]["plan"]["nextStep"] == "failed"
 
@@ -263,7 +266,7 @@ def test_gateway_early_exception_converges_and_duplicate_owner_cannot_overwrite(
         session_id="sess-duplicate", turn_id="server-existing", client_turn_id="client-duplicate"
     )
 
-    def duplicate_failure(params: dict[str, object], **_kwargs: object) -> dict[str, object]:
+    def duplicate_failure(_engine, params: dict[str, object], **_kwargs: object) -> dict[str, object]:
         params["_resolvedRuntimeSessionId"] = "sess-duplicate"
         params["_resolvedRuntimeTurnId"] = "server-new"
         params["_resolvedRuntimeClientTurnId"] = "client-duplicate"
@@ -272,9 +275,9 @@ def test_gateway_early_exception_converges_and_duplicate_owner_cannot_overwrite(
         )
         raise RuntimeError("duplicate owner")
 
-    monkeypatch.setattr(gateway, "_runtime_message_impl_body", duplicate_failure)
+    monkeypatch.setattr(turn_loop, "run_turn_body", duplicate_failure)
     with pytest.raises(RuntimeError, match="duplicate owner"):
-        gateway._runtime_message_impl({})
+        gateway.turns.execute({})
     gateway.runtime_sessions.finish_turn(
         session_id="sess-duplicate", turn_id="server-existing", client_turn_id="client-duplicate"
     )
@@ -282,7 +285,7 @@ def test_gateway_early_exception_converges_and_duplicate_owner_cannot_overwrite(
         session_id="sess-duplicate", client_turn_id="client-duplicate",
         status="completed", response={"sentinel": "original"},
     )
-    assert gateway.get_runtime_session("sess-duplicate", client_turn_id="client-duplicate")["response"] == {"sentinel": "original"}
+    assert gateway.continuations.get_runtime_session("sess-duplicate", client_turn_id="client-duplicate")["response"] == {"sentinel": "original"}
 
 
 def test_internal_tool_blocks_are_session_scoped_and_core_cannot_be_unloaded() -> None:
@@ -337,18 +340,18 @@ def test_cancel_markers_preserve_turn_precedence_and_single_consumption() -> Non
 
 def test_provider_request_indices_are_owned_by_bound_turn_not_usage() -> None:
     state, _lock = make_state()
-    assert state.next_provider_request_index() is None
+    assert state.capture_provider_scope().next_index() is None
     identity = {"sessionId": "s", "turnId": "t", "clientTurnId": "c"}
     state.set_stream_context(identity)
-    assert state.next_provider_request_index() == 1
+    assert state.capture_provider_scope().next_index() == 1
     state.set_stream_context(identity)
-    assert state.next_provider_request_index() == 2
+    assert state.capture_provider_scope().next_index() == 2
     state.clear_stream_context()
-    assert state.next_provider_request_index() is None
+    assert state.capture_provider_scope().next_index() is None
     state.set_stream_context(identity)
-    assert state.next_provider_request_index() == 3
+    assert state.capture_provider_scope().next_index() == 3
     state.set_stream_context({**identity, "turnId": "continuation"})
-    assert state.next_provider_request_index() == 1
+    assert state.capture_provider_scope().next_index() == 1
 
 
 def test_stream_context_is_turn_local_between_threads() -> None:

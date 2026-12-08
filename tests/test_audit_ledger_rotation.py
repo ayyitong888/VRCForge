@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from atomic_file_replace import iter_jsonl_generations, rotate_jsonl_if_large
 
 
@@ -32,12 +32,12 @@ def test_append_audit_rotates_and_recent_logs_span_generations() -> None:
         gateway = AgentGateway(Path(temp_dir) / "config.json", Path(temp_dir) / "audit")
         with patch("atomic_file_replace.JSONL_ROTATE_MAX_BYTES", 400):
             for index in range(12):
-                gateway.append_audit({"event": "rotation_probe", "index": index, "padding": "x" * 60})
-        active = gateway.audit_log_path
+                gateway.audit.append({"event": "rotation_probe", "index": index, "padding": "x" * 60})
+        active = gateway.audit.path
         assert active.stat().st_size <= 400 + 512, "append path must rotate oversized ledgers"
         assert active.with_name(f"{active.name}.1").exists(), "rotation must retain history generation"
 
-        recent = gateway.approval_transactions.recent_audit_logs(limit=5)
+        recent = gateway.audit.recent_audit_logs(limit=5)
         assert [entry["index"] for entry in recent] == [7, 8, 9, 10, 11], (
             "tail read must return the newest entries across generations in order"
         )
@@ -45,7 +45,7 @@ def test_append_audit_rotates_and_recent_logs_span_generations() -> None:
 
 def test_native_result_recovery_decodes_only_candidate_audit_rows(tmp_path: Path) -> None:
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    active, rotated, empty = iter_jsonl_generations(gateway.audit_log_path)
+    active, rotated, empty = iter_jsonl_generations(gateway.audit.path)
     active.parent.mkdir(parents=True, exist_ok=True)
     result = {
         "sessionId": "session-日本語",
@@ -66,7 +66,7 @@ def test_native_result_recovery_decodes_only_candidate_audit_rows(tmp_path: Path
     ), encoding="utf-8")
     empty.touch()
 
-    with patch("agent_approval_transactions.json.loads", wraps=json.loads) as decode:
+    with patch("backend.approval.transactions.json.loads", wraps=json.loads) as decode:
         recovered = gateway.approval_transactions.recover_native_results(
             result["sessionId"], {"binding": result["binding"], "turnId": result["turnId"]}, {"pending"},
         )

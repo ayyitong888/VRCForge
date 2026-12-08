@@ -1,4 +1,6 @@
 from __future__ import annotations
+from backend.unity import write_previews
+from backend.unity import approved_writes, checkpoint_footprint
 
 import json
 from copy import deepcopy
@@ -6,10 +8,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+
 from fastapi.testclient import TestClient
 
-import dashboard_server
-from agent_gateway import AgentGateway
+from backend.common import values as backend_values
+from backend.unity import asset_previews
+from backend.host import composition
+from backend.host.gateway import AgentGateway
 from approved_unity_execution import current_approved_unity_execution
 from atomic_reference_rename import (
     APPROVAL_PREVIEW_SCHEMA,
@@ -99,7 +104,7 @@ def test_outfit_naming_wrapper_rejects_an_unregistered_nested_tool() -> None:
     request = workflow["steps"][0]["request"]
     assert set(request["argumentsByOperation"]) == {"game_object", "parameter"}
 
-    result = dashboard_server.unity_mcp_write_sync(
+    result = approved_writes.unity_mcp_write_sync(
         {
             "projectPath": PROJECT_PATH,
             "toolName": "vrc_unregistered_reference_rename",
@@ -448,8 +453,8 @@ def test_authoritative_preview_binds_target_without_digest_preconditions_and_kee
     (parameter_request(), "previewDefinitionAssetGuid", "definitionAssetGuid"),
 ])
 def test_checkpoint_uses_original_rename_target(tmp_path, monkeypatch, request_data, field, key):
-    import dashboard_server
-    from agent_approval_transactions import _checkpoint_failure_result
+    from backend.host import composition
+    from backend.approval.transactions import _checkpoint_failure_result
     from external_tool_result_contract import build_external_tool_error
 
     (tmp_path / "Assets").mkdir()
@@ -463,10 +468,10 @@ def test_checkpoint_uses_original_rename_target(tmp_path, monkeypatch, request_d
         return {"isError": True, "structuredContent": {"code": "target_changed", "success": False,
                 "message": "Target changed", "data": {"status": "not_executed", "reason": "target_changed",
                                                       "mutationStarted": False}}}
-    monkeypatch.setattr(dashboard_server, "_invoke_authoritative_unity_preview", core)
-    prepared, _ = dashboard_server.prepare_atomic_reference_rename_request(
+    monkeypatch.setattr(asset_previews, "_invoke_authoritative_unity_preview", core)
+    prepared, _ = write_previews.prepare_atomic_reference_rename_request(
         {**request_data, "projectPath": str(tmp_path), field: "untrusted"}, None)
-    result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
     assert len(calls) == 1 and field not in calls[0]
     if request_data["operationKind"] == "game_object":
         assert prepared["arguments"]["previewInstances"] == preview["target"]["previewInstances"]
@@ -475,7 +480,7 @@ def test_checkpoint_uses_original_rename_target(tmp_path, monkeypatch, request_d
 
 
 def test_checkpoint_accepts_reopened_scene_and_keeps_original_rename_binding(tmp_path, monkeypatch):
-    import dashboard_server
+    from backend.host import composition
 
     (tmp_path / "Assets").mkdir()
     payload = preview_payload(object_request())
@@ -488,10 +493,10 @@ def test_checkpoint_accepts_reopened_scene_and_keeps_original_rename_binding(tmp
             payload["target"]["previewInstances"] = {**original, "previewSceneHandle": payload["scene"]["handle"],
                                                       "previewTargetId": -999}
         return payload
-    monkeypatch.setattr(dashboard_server, "_invoke_authoritative_unity_preview", core)
-    prepared, _ = dashboard_server.prepare_atomic_reference_rename_request(
+    monkeypatch.setattr(asset_previews, "_invoke_authoritative_unity_preview", core)
+    prepared, _ = write_previews.prepare_atomic_reference_rename_request(
         {**object_request(), "projectPath": str(tmp_path)}, None)
-    result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
     assert result["ok"] is True
     assert prepared["arguments"]["previewInstances"] == original
 
@@ -814,20 +819,30 @@ def test_dashboard_fastapi_preview_request_approval_and_apply_are_one_bound_chai
         tmp_path / "gateway" / "audit",
     )
     gateway.approval_transactions.checkpoint_prepare_handler = lambda _root: {"ok": True}
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    dashboard_server.register_agent_gateway_tools()
-    config = gateway.ensure_config()
+    monkeypatch.setattr(
+        composition.AGENT_GATEWAY.external_config, "ensure_config", gateway.external_config.ensure_config,
+    )
+    requests = composition.EXTERNAL_AGENT_REQUESTS
+    monkeypatch.setattr(requests, "calls", gateway.tool_calls)
+    monkeypatch.setattr(requests, "guard_project_scope", gateway.external_project_scope.bind)
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(composition.APPROVAL_DECISIONS, "transactions", gateway.approval_transactions)
+    monkeypatch.setattr(composition.APPROVAL_DECISIONS, "continuations", gateway.continuations)
+    monkeypatch.setattr(composition.APPROVAL_DECISIONS, "goals", gateway.goal)
+    monkeypatch.setattr(composition.APPROVAL_DECISIONS, "runs", gateway.runtime_runs)
+    composition.register_agent_gateway_tools()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "approval"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     headers = {"Authorization": f"Bearer {config.token}"}
-    preview_result = dashboard_server.McpResult(
+    preview_result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
         payload={"data": preview},
     )
-    apply_result = dashboard_server.McpResult(
+    apply_result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
@@ -843,13 +858,15 @@ def test_dashboard_fastapi_preview_request_approval_and_apply_are_one_bound_chai
         return apply_result
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch(
-            "dashboard_server.invoke_unity_mcp",
+        patch.object(approved_writes, "load_dashboard_settings") as settings,
+        patch.object(asset_previews, "load_dashboard_settings", new=settings),
+        patch.object(
+            approved_writes, "invoke_unity_mcp",
             side_effect=invoke_with_bound_execution,
         ) as invoke,
+        patch.object(asset_previews, "invoke_unity_mcp", new=invoke),
     ):
-        client = TestClient(dashboard_server.app)
+        client = TestClient(composition.app)
         try:
             preview_response = client.post(
                 "/api/agent/tool/vrcforge_preview_atomic_reference_rename",
@@ -909,7 +926,7 @@ def test_dashboard_fastapi_preview_request_approval_and_apply_are_one_bound_chai
 def test_dashboard_write_handler_rejects_a_forged_atomic_apply_receipt() -> None:
     approved_wrapper, payload = approved_apply_payload(parameter_request())
     payload["readback"]["references"][0]["after"] = "TamperedParam"
-    forged_result = dashboard_server.McpResult(
+    forged_result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
@@ -917,10 +934,10 @@ def test_dashboard_write_handler_rejects_a_forged_atomic_apply_receipt() -> None
     )
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=forged_result),
+        patch("backend.unity.approved_writes.load_dashboard_settings"),
+        patch("backend.unity.approved_writes.invoke_unity_mcp", return_value=forged_result),
     ):
-        result = dashboard_server.unity_mcp_write_sync(approved_wrapper)
+        result = approved_writes.unity_mcp_write_sync(approved_wrapper)
 
     assert result == {
         "ok": False,

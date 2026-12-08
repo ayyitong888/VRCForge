@@ -76,7 +76,7 @@ def test_state_changes_and_user_turns_each_emit_their_current_permissions():
 
 def test_compaction_preserves_sent_prefix_when_the_runtime_state_changes():
     state, planner, model, current = fixture(Compactor())
-    from runtime_planner_service import PlannerTurnMetadata
+    from backend.agent.contracts import PlannerTurnMetadata
     from tests.test_native_context_guard import _Turn
     result = plan(planner, current)
     assert result["nextStep"] == "done"
@@ -93,8 +93,8 @@ def test_compaction_preserves_sent_prefix_when_the_runtime_state_changes():
         "tool_calls": [{"id": "after-compact", "type": "function", "function": {"name": "read", "arguments": "{}"}}]})
     state.settle_native_call("s", binding="b", call_id="after-compact", content='{"status":"ok"}')
     state.append_native_user("s", binding="b", message="Keep the newer instruction.")
-    planner._turn = _Turn(PlannerTurnMetadata(verified_context_limit=500_000))
-    with planner.bind_turn({}):
+    planner.turn_scope.binding = _Turn(PlannerTurnMetadata(verified_context_limit=500_000))
+    with planner.turn_scope.bind({}):
         planner.plan_agent_turn("Continue checking", {}, {"runtime": {"executionMode": "auto"}}, native_turn=current)
     changed = wire(model.requests[-1])
     assert changed[:len(first_after)] == first_after
@@ -144,7 +144,7 @@ def test_sixth_model_response_drains_all_tool_calls_before_budget_pause(tmp_path
     replies = [call(f"read-{i}", "vrcforge_read_text_file", {"path": f"{i}.txt"}) for i in range(6)]
     replies[-1]["tool_calls"].extend(call("read-last-queued", "vrcforge_read_text_file", {"path": "last.txt"})["tool_calls"])
     gateway, model, invoked = setup_gateway(tmp_path, replies)
-    result = gateway.runtime_message({"message": "Inspect the files", "sessionId": "six-request-window",
+    result = gateway.turns.run_turn({"message": "Inspect the files", "sessionId": "six-request-window",
         "clientTurnId": "six-request-turn", "projectRoot": str(tmp_path), "maxAgenticTurns": 6})
     assert result["plan"]["nextStep"] == "paused"
     assert result["plan"]["reason"] == "model_turn_budget_exhausted"
@@ -158,7 +158,7 @@ def test_sixth_model_response_drains_all_tool_calls_before_budget_pause(tmp_path
 
 def test_tool_load_and_todo_update_preserve_every_provider_prefix_item(tmp_path):
     from chatgpt_integration.adapter import _namespace_tools
-    from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool
+    from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
     from tests.test_native_fixed_dispatch import Catalog
     from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
 
@@ -176,8 +176,8 @@ def test_tool_load_and_todo_update_preserve_every_provider_prefix_item(tmp_path)
         call("read-second", "read_one", {"path": "second.txt"}),
         finish,
     ])
-    gateway.runtime_planner._catalog = ProgressCatalog()
-    gateway.replace_agent_progress({"sessionId": "native-session", "projectRoot": str(tmp_path),
+    gateway.turns.runtime_planner._catalog = ProgressCatalog()
+    gateway.progress_writes.replace({"sessionId": "native-session", "projectRoot": str(tmp_path),
                                     "items": [{"id": "inspect-fixture", "title": "Inspect fixture"}]})
 
     def load_reader(arguments):
@@ -191,7 +191,7 @@ def test_tool_load_and_todo_update_preserve_every_provider_prefix_item(tmp_path)
     gateway.register_tool("read_one", "Read fixture.", "read/debug",
                           lambda args: paths.append(args["path"]) or {"text": "fixture"}, write=False)
     gateway.register_tool("vrcforge_progress_update", "Update owned progress.", "plan/preview",
-                          lambda args: gateway.update_agent_progress(args["id"], args), effect="session")
+                          lambda args: gateway.progress_writes.update(args["id"], args), effect="session")
 
     assert run(gateway, tmp_path)["plan"]["nextStep"] == "done"
     assert paths == ["first.txt", "second.txt"] and len(model.requests) == 5
@@ -254,7 +254,7 @@ def test_original_failed_wire_history_through_real_owner_and_next_dispatch():
         "binding": "raw-binding", "turnId": "raw-turn", "messages": messages,
         "activeTurnStart": next(i for i, item in enumerate(messages) if item["role"] == "user"),
     })
-    turn = NativeRuntimeTurn(state, planner, "raw", "raw-next", "raw-binding", "Continue checking", [], None, None, None)
+    turn = NativeRuntimeTurn(state, planner.projection.observe_result, "raw", "raw-next", "raw-binding", "Continue checking", [], None, None, None)
     plan(planner, turn)
     first = wire(model.requests[-1])
     plan(planner, turn)

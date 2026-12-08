@@ -33,10 +33,14 @@ def test_source_task_loop_shell_failure_plan_has_explicit_field():
 def test_real_subprocess_timeout_producer_response_is_saved_and_not_replayed(tmp_path, monkeypatch):
     import agent_shell_service
     import dashboard_server as server
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from agent_task_loop import AgentTaskLoop
+    from backend.sessions import project_index as chat_project_index, transcripts
+    from backend.transport.http import chats as chat_routes
     from dashboard_api_models import ChatTranscriptsRequest
-    from runtime_planner_service import PlannerCatalogSnapshot, PlannerTurnMetadata, RuntimePlannerService
+    from backend.tools.contracts import PlannerCatalogSnapshot
+    from backend.agent.contracts import PlannerTurnMetadata
+    from backend.agent.planner import RuntimePlannerService
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     planner = RuntimePlannerService(
@@ -98,22 +102,22 @@ def test_real_subprocess_timeout_producer_response_is_saved_and_not_replayed(tmp
         claimed = gateway.runtime_runs.claim_shell_continuation(terminal["shellSessionId"])
         assert claimed is not None
         resumed_event = {**claimed["terminalEvent"], "taskSeed": claimed["taskSeed"]}
-        response = gateway.resume_runtime_task_after_shell(resumed_event)
+        response = gateway.continuations.resume_runtime_task_after_shell(resumed_event)
         assert response["plan"]["nextStep"] == "tool_failed"
         assert response["plan"]["shellNeeded"] is False
         assert response["plan"]["task"]["actions"][-1]["status"] == "failed"
         assert gateway.runtime_runs.deliver_shell_continuation(terminal["shellSessionId"]) is True
         assert gateway.runtime_runs.claim_shell_continuation(terminal["shellSessionId"]) is None
 
-        monkeypatch.setattr(server, "chat_transcripts_path", lambda: tmp_path / "chats.json")
-        monkeypatch.setattr(server, "chat_project_index_path", lambda: tmp_path / "projects.json")
+        monkeypatch.setattr(chat_project_index, "chat_transcripts_path", lambda: tmp_path / "chats.json")
+        monkeypatch.setattr(chat_project_index, "chat_project_index_path", lambda: tmp_path / "projects.json")
         chat = {
             "id": "fixture-shell-timeout-chat",
             "sessionId": "fixture-session",
             "items": [{"id": "agent-1", "type": "agent", "response": response}],
         }
-        saved, _, _ = server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
-        loaded = server.read_chat_transcripts(Request({"type": "http", "query_string": b""}))
+        saved, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
+        loaded = chat_routes.read_chat_transcripts(Request({"type": "http", "query_string": b""}))
         assert saved["ok"] is True
         assert loaded["chats"] == [chat]
         assert loaded["chats"][0]["items"][0]["response"]["plan"]["nextStep"] == "tool_failed"

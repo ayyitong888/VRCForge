@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import dashboard_server
-from project_snapshot_selection_service import ProjectSnapshotSelectionPorts, ProjectSnapshotSelectionService
+from backend.workspace.snapshot_selection_service import ProjectSnapshotSelectionPorts, ProjectSnapshotSelectionService
 
 
 ROOT = Path(__file__).parents[1]
@@ -55,8 +55,8 @@ def make_service(tmp_path: Path, *, build_snapshot=None, atomic_write=None, broa
 
 
 def test_snapshot_selection_has_explicit_ports_owner_and_no_root_facades() -> None:
-    service_source = (ROOT / "project_snapshot_selection_service.py").read_text(encoding="utf-8")
-    dashboard_source = (ROOT / "dashboard_server.py").read_text(encoding="utf-8")
+    service_source = (ROOT / "backend/workspace/snapshot_selection_service.py").read_text(encoding="utf-8")
+    dashboard_source = (ROOT / "backend/host/composition.py").read_text(encoding="utf-8")
     service = next(node for node in ast.parse(service_source).body if isinstance(node, ast.ClassDef) and node.name == "ProjectSnapshotSelectionService")
     implementation_names = {node.name for node in service.body if isinstance(node, ast.FunctionDef) and node.name != "__init__" and node.name != "_scan_state"}
     assert implementation_names == METHODS

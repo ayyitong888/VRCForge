@@ -1,4 +1,5 @@
-from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
+from sub_agent_roles import SubAgentRole
+from sub_agent_tasks import SubAgentTaskRegistry
 
 
 def test_manual_retry_keeps_parent_scope_without_replaying_original_callback(tmp_path):

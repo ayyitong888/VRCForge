@@ -2,7 +2,8 @@ from copy import deepcopy
 
 import pytest
 
-from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool, RuntimePlannerService
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
+from backend.agent.planner import RuntimePlannerService
 
 
 class Catalog:
@@ -35,7 +36,7 @@ def test_skill_reads_offer_exact_read_only_leaf_loads_without_mutating_source():
     planner = RuntimePlannerService(catalog=Catalog(), desktop=None)
     step = skill_step()
     before = deepcopy(step)
-    result = planner.native_result_observation(step, project_context_active=True)
+    result = planner.projection.observe_result(step, project_context_active=True)
     assert result["skillReadLoads"] == [
         {"tool": "load_internal_tool_block", "arguments": {"block": "avatar/hierarchy", "tools": ["descriptor", "controls"]}},
         {"tool": "load_internal_tool_block", "arguments": {"block": "behavior/animation", "tools": ["fx"]}},
@@ -54,7 +55,7 @@ def test_no_recipes_outside_successful_visible_skill_read(mode):
         step["result"]["schema"] = "vrcforge.installed_skill_file.v1"
     elif mode == "other":
         step["tool"] = "vrcforge_read_text_file"
-    result = planner.native_result_observation(step, project_context_active=mode != "general")
+    result = planner.projection.observe_result(step, project_context_active=mode != "general")
     assert "skillReadLoads" not in result
 
 
@@ -71,7 +72,7 @@ def test_ambiguous_alias_and_missing_loader_do_not_invent_recipes():
 
 def test_skill_read_does_not_recommend_loading_retained_definitions_again():
     planner = RuntimePlannerService(catalog=Catalog(), desktop=None)
-    result = planner.native_result_observation(
+    result = planner.projection.observe_result(
         skill_step(), project_context_active=True,
         retained_tool_definitions={"descriptor": {}, "controls": {}, "fx": {}},
     )
@@ -80,7 +81,7 @@ def test_skill_read_does_not_recommend_loading_retained_definitions_again():
 
 def test_skill_read_only_recommends_missing_tools_from_a_partly_retained_leaf():
     planner = RuntimePlannerService(catalog=Catalog(), desktop=None)
-    result = planner.native_result_observation(
+    result = planner.projection.observe_result(
         skill_step(), project_context_active=True,
         retained_tool_definitions={"descriptor": {}, "fx": {}},
     )
@@ -108,7 +109,7 @@ def test_real_gateway_emits_advice_once_without_loading_or_rewriting_history(tmp
     ])
     gateway.register_tool("vrcforge_read_installed_skill", "When to use: read Skill. When NOT to use: write.",
                           "read/debug", lambda args: skill_step()["result"], write=False)
-    gateway.runtime_planner._catalog = RuntimeCatalog()
+    gateway.turns.runtime_planner._catalog = RuntimeCatalog()
     run(gateway, tmp_path, _projectContextActive=active, maxAgenticTurns=2)
     assert len(model.requests) == 2
     receipt = next(m for m in model.requests[1]["messages"] if m.get("tool_call_id") == "guide")

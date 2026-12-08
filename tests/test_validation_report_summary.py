@@ -3,8 +3,9 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-import dashboard_server
-import validation_report_summary as summary
+from backend.common import redaction
+from backend.application import diagnostics
+from backend.unity import validation, validation_report_summary as summary
 from sdk_panel_alerts import apply_sdk_panel_coverage, sdk_panel_alert_report
 
 
@@ -12,23 +13,22 @@ def test_summary_has_no_runtime_owner_dependency() -> None:
     tree = ast.parse(Path(summary.__file__).read_text(encoding="utf-8"))
     assert {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)} == {"__future__", "typing"}
     assert {item.name for node in ast.walk(tree) if isinstance(node, ast.Import) for item in node.names} == {"re"}
-    assert dashboard_server.VALIDATION_SECTION_ORDER is summary.VALIDATION_SECTION_ORDER
-    assert dashboard_server._validation_gate is summary._validation_gate
+    assert diagnostics.validation_report_summary is summary
 
 
 def test_findings_redaction_keeps_root_callback_late_bound(monkeypatch) -> None:
     seen = []
-    monkeypatch.setattr(dashboard_server, "redact_sensitive", lambda detail: seen.append(detail) or {"redacted": True})
+    monkeypatch.setattr(redaction, "redact_sensitive", lambda detail: seen.append(detail) or {"redacted": True})
     findings = []
-    dashboard_server._validation_add_finding(findings, "Custom section", "unknown", "Title", "Message", "source", {"private": "value"})
-    dashboard_server._validation_add_finding(findings, "Unity compile", "Error", "Failure", "Compile failed", "compile")
+    validation._validation_add_finding(findings, "Custom section", "unknown", "Title", "Message", "source", {"private": "value"})
+    validation._validation_add_finding(findings, "Unity compile", "Error", "Failure", "Compile failed", "compile")
     assert seen == [{"private": "value"}]
     assert findings[0]["severity"] == "Info"
     assert findings[0]["id"] == "source.1"
     assert findings[0]["detail"] == {"redacted": True}
     assert "preview, approval, checkpoint, apply, validation, and restore" in findings[0]["fixPolicy"]
     assert "detail" not in findings[1]
-    sections = dashboard_server._validation_section_summaries(findings, include_all=False)
+    sections = summary._validation_section_summaries(findings, include_all=False)
     assert [section["name"] for section in sections] == ["Unity compile", "Custom section"]
     assert sections[0]["status"] == "error"
     assert sections[1]["id"] == "custom_section"
@@ -39,14 +39,14 @@ def test_findings_redaction_keeps_root_callback_late_bound(monkeypatch) -> None:
 
 def test_source_summary_is_bounded_before_redaction(monkeypatch) -> None:
     seen = []
-    monkeypatch.setattr(dashboard_server, "redact_sensitive", lambda value: seen.append(value) or value)
-    value = dashboard_server._validation_source_summary({
+    monkeypatch.setattr(redaction, "redact_sensitive", lambda value: seen.append(value) or value)
+    value = validation._validation_source_summary({
         "ok": False, "error": "failed", "discard": "hidden", "summary": {str(i): i for i in range(20)},
     })
     assert set(value) == {"ok", "error", "summary"}
     assert len(value["summary"]) == 12
     assert seen == [value]
-    assert dashboard_server._validation_source_summary([]) == {"type": "list"}
+    assert validation._validation_source_summary([]) == {"type": "list"}
     assert len(seen) == 1
 
 

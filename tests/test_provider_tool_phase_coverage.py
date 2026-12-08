@@ -1,3 +1,4 @@
+from backend.context import native as native_context
 import pytest
 
 from provider_request_ledger import classify_request_phases
@@ -18,12 +19,12 @@ def _require_mapping(names):
 @pytest.mark.parametrize("layer", ["planning", "execution"])
 @pytest.mark.parametrize("project", [False, True])
 def test_every_exposed_tool_and_native_wrapper_has_a_fixed_phase(layer, project):
-    import dashboard_server as host
+    from backend.host import composition as host
 
-    catalog = host._RuntimePlannerCatalog().read(layer, project_context_active=project)
+    catalog = host.create_runtime_planner_catalog().read(layer, project_context_active=project)
     names = {name for tool in (*catalog.visible_tools, *catalog.routable_tools)
              for name in (tool.name, tool.runtime_name) if name}
-    request, _ = host.RUNTIME_PLANNER._build_native_plan_request(
+    request, _ = native_context.build_native_plan_request(host.RUNTIME_PLANNER.projection,
         [{"role": "user", "content": "offline catalog coverage"}],
         observe={}, exposure_layer=layer, project_context_active=project,
         project_path=None, internal_tool_blocks=(), global_instructions="", project_instructions="",

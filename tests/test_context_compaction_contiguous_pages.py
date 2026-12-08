@@ -3,7 +3,8 @@ from concurrent.futures import CancelledError
 
 import pytest
 
-from context_compaction import compact_context, redact_context_text, normalize_compaction_recovery, _estimate_entry_tokens
+from context_compaction import compact_context, redact_context_text, _estimate_entry_tokens
+from backend.sessions.history_format import normalize_compaction_recovery
 
 
 REAL_CONTEXT_LIMIT = 6_000

@@ -5,11 +5,11 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, SecretStr, field_validator, model_validator
 
+from sub_agent_roles import DEFAULT_SUB_AGENT_ROLE
 from agent_runtime_turn_identity import MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, MAX_RUNTIME_SESSION_ID_LENGTH
 from chat_attachment_limits import MAX_MESSAGE_ATTACHMENT_ITEMS, validate_message_attachment_counts
 from chat_attachment_vault import ARCHIVE_MAX_BYTES
 from dashboard_foundation import runtime_settings_path
-from sub_agent_tasks import DEFAULT_SUB_AGENT_ROLE
 from unity_shared_input_schemas import ShaderMaterialCategory
 
 

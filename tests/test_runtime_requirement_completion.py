@@ -1,7 +1,7 @@
 import json
 
 from context_compaction import MODEL_HANDOFF_PREFIX
-from runtime_planner_service import PlannerModelResult, PlannerTurnMetadata
+from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
 from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
 from tests.test_runtime_planner_service import FakeTurn
 from tests.test_todo_requirement_links import seed_graph
@@ -44,13 +44,13 @@ def test_native_scope_checks_current_linked_todo_before_certifying(tmp_path):
         call("verify", "vrcforge_read_text_file", {"path": "verification.txt"}), finish,
     ])
     gateway.register_tool(tool, "When to use: add a TODO. When NOT to use: edit Unity.",
-                          "plan/preview", gateway.create_agent_progress, write=False)
+                          "plan/preview", gateway.progress_writes.create, write=False)
     seed_graph(gateway, "native-session", str(tmp_path), ("fit", "goal", QUOTE))
 
     result = run(gateway, tmp_path)
 
     assert len(model.requests) == 3
-    progress, = gateway.list_agent_progress(session_id="native-session", project_root=str(tmp_path))["items"]
+    progress, = gateway.progress.list(session_id="native-session", project_root=str(tmp_path))["items"]
     assert progress["requirementIds"] == ["fit"]
     assert result["plan"]["nextStep"] == "done"
 
@@ -79,8 +79,8 @@ def test_legacy_completion_claim_uses_the_current_handoff_graph(tmp_path):
                 "action": "reply", "reply": "WHOLE_TASK_DONE", "completion_claim": {"satisfied": True},
             }))
 
-    gateway.runtime_planner._model = LegacyModel()
-    gateway.runtime_planner._turn = FakeTurn(PlannerTurnMetadata())
+    gateway.turns.runtime_planner._model = LegacyModel()
+    gateway.turns.runtime_planner.turn_scope.binding = FakeTurn(PlannerTurnMetadata())
     result = run(gateway, tmp_path, projectRoot="", _projectContextActive=False, history=[
         {"role": "agent", "text": MODEL_HANDOFF_PREFIX + json.dumps(graph)},
     ])

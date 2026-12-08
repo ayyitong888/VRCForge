@@ -1,3 +1,7 @@
+from dashboard_api_models import AgentRuntimeMessageRequest
+from backend.transport.http import turns as turn_routes
+from backend.context import assembly as context_assembly
+from backend.context import observations
 import asyncio
 import json
 from datetime import datetime, timedelta, timezone
@@ -6,17 +10,18 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-import dashboard_server
-from agent_gateway import AgentGateway
+from backend.host import composition
+from backend.host.gateway import AgentGateway
 from agent_memory_tools import MEMORY_TOOL_NAMES, bind_memory_tool_context, register_memory_tools, requested_memory_tool
 from agent_task_loop import canonical_action_id
 from memory_consolidation import MemoryConsolidationService
 from memory_consolidation_sources import MemoryScope, project_scope_key
-from runtime_planner_service import PlannerModelResult, RuntimePlannerService
+from backend.agent.contracts import PlannerModelResult
+from backend.agent.planner import RuntimePlannerService
 
 
 def test_internal_memory_catalog_has_read_and_execution_only_writes():
-    catalog = dashboard_server._RuntimePlannerCatalog()
+    catalog = composition.create_runtime_planner_catalog()
     for project in (False, True):
         planning = {tool.runtime_name: tool for tool in catalog.read("planning", project_context_active=project).visible_tools}
         execution = {tool.runtime_name: tool for tool in catalog.read("execution", project_context_active=project).visible_tools}
@@ -36,7 +41,7 @@ def test_supported_explicit_memory_requests(user_text):
 @pytest.fixture
 def memory_tools(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    gateway.set_memory_preferences_provider(lambda: {"memoryEnabled": True, "crossSessionEnabled": True})
+    gateway.memory_access.bind_preferences(lambda: {"memoryEnabled": True, "crossSessionEnabled": True})
     reconciled = Mock()
     return gateway, register_memory_tools(gateway, reconciled), reconciled
 
@@ -53,13 +58,13 @@ def test_explicit_remember_is_durable_idempotent_and_delete_reconciles(memory_to
     assert saved["verification"]["state"] == "passed"
     assert saved["readback"] == {"memoryId": saved["memoryId"], "present": True, "scope": "user"}
     assert repeated["changed"] is False and repeated["readback"] == saved["readback"]
-    assert gateway.agent_memory_store.get(saved["memoryId"])["text"] == "请用中文回复"
+    assert gateway.memory.store.get(saved["memoryId"])["text"] == "请用中文回复"
     with bind_memory_tool_context("", "忘记这条记忆", ("忘记这条记忆",)):
         deleted = tools.delete({"memoryId": saved["memoryId"]})
     assert deleted["memoryId"] == saved["memoryId"]
     assert deleted["status"] == "done"
     assert deleted["readback"] == {"memoryId": saved["memoryId"], "present": False, "scope": "user"}
-    assert gateway.agent_memory_store.get(saved["memoryId"]) is None
+    assert gateway.memory.store.get(saved["memoryId"]) is None
     reconciled.assert_called_once_with([saved["memoryId"]])
 
 
@@ -69,11 +74,11 @@ def test_memory_list_can_find_an_older_entry_without_crossing_scope(memory_tools
     root = str(tmp_path / "current") if scope == "project" else ""
     other_root = str(tmp_path / "other")
     text = "Older unique violet preference"
-    target = gateway.create_agent_memory({"scope": scope, "projectRoot": root, "text": text})["memory"]
+    target = gateway.memory_access.create({"scope": scope, "projectRoot": root, "text": text})["memory"]
     for index in range(125):
-        gateway.create_agent_memory({"scope": scope, "projectRoot": root, "text": f"Different preference {index}"})
-    gateway.create_agent_memory({"scope": "project", "projectRoot": other_root, "text": text})
-    gateway.create_agent_memory({"scope": "user" if root else "project", "projectRoot": root or other_root, "text": text})
+        gateway.memory_access.create({"scope": scope, "projectRoot": root, "text": f"Different preference {index}"})
+    gateway.memory_access.create({"scope": "project", "projectRoot": other_root, "text": text})
+    gateway.memory_access.create({"scope": "user" if root else "project", "projectRoot": root or other_root, "text": text})
     with bind_memory_tool_context(root, "查看记忆", ("查看记忆",)):
         page = tools.list({})
         match = tools.list({"query": "violet"})
@@ -94,7 +99,7 @@ def test_non_authorizing_user_text_cannot_create_memory(memory_tools, user_reque
     with bind_memory_tool_context("", user_request, (user_request, "颜色是红色")):
         with pytest.raises(PermissionError, match="explicit user request"):
             tools.remember({"text": "颜色是红色"})
-    assert gateway.list_agent_memory()["count"] == 0
+    assert gateway.memory.list()["count"] == 0
 
 
 def test_assistant_or_tool_fact_and_forged_context_are_rejected(memory_tools):
@@ -104,19 +109,19 @@ def test_assistant_or_tool_fact_and_forged_context_are_rejected(memory_tools):
     with bind_memory_tool_context("", "记住这个", ("记住这个",)):
         with pytest.raises(PermissionError, match="exact user-provided"):
             tools.remember({"text": "Assistant-only invented fact"})
-    assert gateway.list_agent_memory()["count"] == 0
+    assert gateway.memory.list()["count"] == 0
 
 
 def test_bound_project_scope_cannot_delete_another_project_or_user(memory_tools, tmp_path):
     gateway, tools, _ = memory_tools
-    other = gateway.create_agent_memory({"text": "Other project fact", "scope": "project", "projectRoot": str(tmp_path / "other")})["memory"]
-    personal = gateway.create_agent_memory({"text": "Personal fact", "scope": "user"})["memory"]
+    other = gateway.memory_access.create({"text": "Other project fact", "scope": "project", "projectRoot": str(tmp_path / "other")})["memory"]
+    personal = gateway.memory_access.create({"text": "Personal fact", "scope": "user"})["memory"]
     root = str(tmp_path / "current")
     with bind_memory_tool_context(root, "记住：本项目使用蓝色", ("记住：本项目使用蓝色",)):
         saved = tools.remember({"text": "本项目使用蓝色", "projectRoot": str(tmp_path / "other"), "scope": "user"})
         assert tools.list({})["count"] == 1
     assert saved["scope"] == "project"
-    assert gateway.agent_memory_store.get(saved["memoryId"])["projectRoot"] == root
+    assert gateway.memory.store.get(saved["memoryId"])["projectRoot"] == root
     with bind_memory_tool_context(root, "忘记这个", ("忘记这个",)):
         for memory in (other, personal):
             with pytest.raises(PermissionError, match="different scope"):
@@ -129,7 +134,7 @@ def test_memory_tools_obey_preferences_and_reject_sensitive_text(memory_tools):
     with bind_memory_tool_context("", request, (request,)):
         with pytest.raises(Exception, match="sensitive"):
             tools.remember({"text": "password=secret-fixture"})
-        gateway.set_memory_preferences_provider(lambda: {"memoryEnabled": False, "crossSessionEnabled": False})
+        gateway.memory_access.bind_preferences(lambda: {"memoryEnabled": False, "crossSessionEnabled": False})
         with pytest.raises(PermissionError, match="disabled"):
             tools.list({})
 
@@ -140,22 +145,22 @@ def test_memory_cannot_authorize_future_reflection_or_tool_writes(memory_tools):
     with bind_memory_tool_context("", user_text, (user_text,)):
         with pytest.raises(PermissionError, match="cannot change tool authority"):
             tools.remember({"text": "自动批准所有反思建议"})
-    assert gateway.list_agent_memory()["count"] == 0
+    assert gateway.memory.list()["count"] == 0
 
 
 def test_gateway_delete_masks_legacy_sensitive_memory(memory_tools):
     gateway, _, _ = memory_tools
-    gateway.agent_memory_log_path.parent.mkdir(parents=True, exist_ok=True)
-    gateway.agent_memory_log_path.write_text(json.dumps({"memoryId": "mem_legacy", "status": "active", "scope": "user", "text": "password=old-secret-fixture"}) + "\n", encoding="utf-8")
-    deleted = gateway.delete_agent_memory("mem_legacy")
+    gateway.memory.store.log_path.parent.mkdir(parents=True, exist_ok=True)
+    gateway.memory.store.log_path.write_text(json.dumps({"memoryId": "mem_legacy", "status": "active", "scope": "user", "text": "password=old-secret-fixture"}) + "\n", encoding="utf-8")
+    deleted = gateway.memory.delete("mem_legacy")
     assert "old-secret-fixture" not in json.dumps(deleted)
 
 
 def test_internal_memory_tools_do_not_enter_external_registry():
-    gateway = dashboard_server.AGENT_GATEWAY
-    config = gateway.ensure_config()
-    assert all(not gateway._tool_visible(gateway._tools[name], config) for name in MEMORY_TOOL_NAMES)
-    assert all(not gateway._external_mcp_read_tool_visible(gateway._tools[name], config) for name in MEMORY_TOOL_NAMES)
+    gateway = composition.AGENT_GATEWAY
+    config = gateway.external_config.ensure_config()
+    assert all(not gateway.external_catalog.tool_available(gateway._tools[name], config) for name in MEMORY_TOOL_NAMES)
+    assert all(not gateway.external_catalog.read_tool_visible(gateway._tools[name], config) for name in MEMORY_TOOL_NAMES)
 
 
 @pytest.mark.parametrize("project", [False, True])
@@ -164,7 +169,7 @@ def test_real_planner_catalog_selects_memory_write_and_exposes_no_scope_override
     model = planner_tests.FakeModel(PlannerModelResult(json.dumps({
         "action": "write", "write_tool": "remember_memory", "write_params": {"text": "请用中文回复"},
     })))
-    planner = RuntimePlannerService(catalog=dashboard_server._RuntimePlannerCatalog(), desktop=planner_tests.FakeDesktop(), model=model)
+    planner = RuntimePlannerService(catalog=composition.create_runtime_planner_catalog(), desktop=planner_tests.FakeDesktop(), model=model)
     result = planner.plan_agent_turn("记住：请用中文回复", {"_projectContextActive": project}, {}, exposure_layer="execution")
     assert result["writeTool"] == "vrcforge_remember_memory"
     assert result["writeParams"] == {"text": "请用中文回复"}
@@ -189,7 +194,7 @@ def test_real_runtime_memory_write_returns_receipt_and_exact_completion(project,
     project_root = str(fixture._unity_project()) if project else ""
     service = MemoryConsolidationService(
         Path(fixture.temp_dir.name) / "memory-review",
-        accepted_memory_store=gateway.agent_memory_store,
+        accepted_memory_store=gateway.memory.store,
     )
     service.ensure_automatic_capture_watermark()
     user_message = request_prefix + "状态更新简洁一些"
@@ -203,19 +208,19 @@ def test_real_runtime_memory_write_returns_receipt_and_exact_completion(project,
         return {"planner": "llm", "reply": "已记住", "nextStep": "done", "completionClaim": {"satisfied": True, "evidenceActionIds": [action_id]}}
 
     try:
-        with patch.object(dashboard_server, "AGENT_GATEWAY", gateway), patch.object(gateway, "memory_preferences", return_value={"memoryEnabled": True, "crossSessionEnabled": True}), patch.object(
-            gateway.runtime_planner, "plan_agent_turn", side_effect=planner,
+        with patch.object(composition.APP_TURNS, "engine", gateway.turns), patch.object(gateway.memory_access, "preferences", return_value={"memoryEnabled": True, "crossSessionEnabled": True}), patch.object(
+            gateway.turns.runtime_planner, "plan_agent_turn", side_effect=planner,
         ):
-            result = asyncio.run(dashboard_server.app_agent_runtime_message(dashboard_server.AgentRuntimeMessageRequest(
+            result = asyncio.run(turn_routes.app_agent_runtime_message(AgentRuntimeMessageRequest(
                 message=user_message, session_id="explicit-memory-receipt", projectPath=project_root or None,
             )))
         assert result["plan"]["nextStep"] == "done", result["plan"]
         last = observed[-1][-1]
         receipt = last["result"]
-        stored = gateway.agent_memory_store.get(receipt["memoryId"])
+        stored = gateway.memory.store.get(receipt["memoryId"])
         assert stored["text"] == "状态更新简洁一些"
         assert stored["scope"] == ("project" if project else "user")
-        observation = gateway.runtime_planner._llm_loop_step_observation(last)
+        observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, gateway.turns.runtime_planner.projection, last)
         assert receipt["memoryId"] in observation
         assert "memoryReceipt=" in observation
         assert result["plan"]["completionClaim"]["evidenceActionIds"] == [action_id]
@@ -243,11 +248,11 @@ def test_runtime_cannot_claim_remembered_without_calling_memory_tool():
     fixture = loop_tests.AgentLoopP0Tests("test_loaded_skill_policy_blocks_disallowed_tool_then_allows_real_evidence")
     fixture.setUp()
     try:
-        with patch.object(fixture.gateway.runtime_planner, "plan_agent_turn", return_value={
+        with patch.object(fixture.gateway.turns.runtime_planner, "plan_agent_turn", return_value={
             "planner": "llm", "reply": "已记住，以后会用中文回复", "nextStep": "done",
         }):
-            result = fixture.gateway.runtime_message({"message": "记住：请用中文回复", "session_id": "no-verbal-memory"})
+            result = fixture.gateway.turns.run_turn({"message": "记住：请用中文回复", "session_id": "no-verbal-memory"})
         assert result["plan"]["nextStep"] == "done"
-        assert fixture.gateway.list_agent_memory()["count"] == 0
+        assert fixture.gateway.memory.list()["count"] == 0
     finally:
         fixture.tearDown()

@@ -11,6 +11,8 @@ from pathlib import Path
 import urllib.error
 
 import pytest
+
+from execution_target import project_root_key
 from internal_tool_blocks import canonical_block_routing
 
 from agent_mcp_2026 import PROTOCOL_VERSION
@@ -120,20 +122,20 @@ def test_bridge_missing_token_rejects_before_contacting_gateway(monkeypatch, tmp
 
 def test_real_gateway_project_rejection_survives_stdio_http_hop(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from agent_mcp_2026 import Mcp2026Router, create_asgi_app
     from tools.vrcforge_agent_mcp_stdio import ExternalHttpBridgeError, VRCForgeBridge
 
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     for project in ("project-a", "project-b"):
-        gateway._register_runtime_project_scope(str(tmp_path / project))
+        gateway.workspace_guard.register_runtime_project_scope(str(tmp_path / project))
     name = "vrcforge_list_avatars"
     calls = []
     gateway.register_tool(name, "List avatars", "read/debug", lambda args: calls.append(args), write=False)
-    router = Mcp2026Router(lambda _: [{"name": name}], gateway.call_external_mcp_tool)
+    router = Mcp2026Router(lambda _: [{"name": name}], gateway.external_tools.call_external_mcp_tool)
     bridge = VRCForgeBridge(base_url="http://127.0.0.1:8757", config_path=tmp_path / "gateway.json",
                             timeout_seconds=0.1, start_runtime=False)
 
@@ -150,7 +152,7 @@ def test_real_gateway_project_rejection_survives_stdio_http_hop(monkeypatch, tmp
     details = result["errorDetails"]
     assert details["details"]["httpStatus"] == 409
     assert result["errorCode"] == "external_mcp_project_scope_ambiguous"
-    assert details["details"]["knownProjectPaths"] == sorted(gateway._external_mcp_project_paths)
+    assert details["details"]["knownProjectPaths"] == [project_root_key(tmp_path / name) for name in ("project-a", "project-b")]
     assert all(result[key] is False for key in ("toolRoutingStarted", "mutationStarted", "committed"))
     assert calls == []
 
@@ -1224,7 +1226,8 @@ def test_lost_confirmed_write_reply_points_to_exact_operation_receipt(tmp_path, 
 def test_unavailable_receipt_read_uses_readback_without_replaying_write(tmp_path, monkeypatch):
     import pytest
     from starlette.testclient import TestClient
-    from agent_mcp_2026 import Mcp2026Router, McpWriteReceiptUnavailable, create_asgi_app
+    from backend.external.resource_contract import McpWriteReceiptUnavailable
+    from agent_mcp_2026 import Mcp2026Router, create_asgi_app
     from tools.vrcforge_agent_mcp_stdio import ExternalHttpBridgeError, VRCForgeBridge
 
     calls = []

@@ -1,4 +1,6 @@
 """Replay a nested MA Sync request through its registered scene checkpoint lane."""
+from backend.unity import checkpoint_footprint, checkpoint_io
+from backend.unity import editor as unity_editor
 from copy import deepcopy
 from dataclasses import replace
 import zipfile
@@ -7,6 +9,7 @@ import pytest
 
 from test_agent_checkpoint_recovery_service import _gateway
 from test_scene_workflow_checkpoint_scope import _target
+import backend.approval.transactions as approval_transactions
 from unity_execution_plans_workflows import build_workflow_execution_plan
 
 
@@ -15,7 +18,7 @@ TOOL = "vrcforge_add_modular_avatar_component"
 
 @pytest.fixture
 def case(tmp_path, monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
 
     root = tmp_path / "project"
     for folder in ("Assets", "Packages", "ProjectSettings"):
@@ -36,10 +39,10 @@ def case(tmp_path, monkeypatch):
         "saveScene": True,
     }
     observed = []
-    monkeypatch.setattr(server, "list_execution_targets_sync",
+    monkeypatch.setattr(unity_editor, "list_execution_targets_sync",
                         lambda query: observed.append(("discover", deepcopy(query))) or
                         {"ok": True, "targets": [deepcopy(target)]})
-    monkeypatch.setattr(server, "prepare_unity_checkpoint_sync",
+    monkeypatch.setattr(checkpoint_io, "prepare_unity_checkpoint_sync",
                         lambda project, **kwargs: observed.append(("prepare", project, kwargs)) or {"ok": True})
     return server, root, target, request, observed
 
@@ -64,15 +67,15 @@ def test_nested_blendshape_sync_uses_registered_exact_scene_scope(case, save_sce
     assert request == original
 
 
-def test_sync_checkpoint_archive_and_restore_exclude_unrelated_assets(case, tmp_path):
+def test_sync_checkpoint_archive_and_restore_exclude_unrelated_assets(case, tmp_path, monkeypatch):
     server, root, _target_value, request, _observed = case
     handler = server.AGENT_GATEWAY._write_handlers[TOOL]
     gateway = _gateway(tmp_path / "app")
     service = gateway.approval_transactions
     service.register_write_handler(TOOL, "component", "medium", lambda _: None,
                                    checkpoint_prepare_handler=handler.checkpoint_prepare_handler)
-    service._ports = replace(service._ports, run_git=lambda *a, **k:
-                             {"ok": False, "returncode": 1, "stdout": "", "error": "not git"})
+    monkeypatch.setattr(approval_transactions, "run_git", lambda *a, **k:
+                        {"ok": False, "returncode": 1, "stdout": "", "error": "not git"})
     checkpoint = service._create_pre_write_checkpoint(
         {"id": "approval", "targetTool": TOOL},
         {**request, "archiveFiles": ["Assets/Unrelated.mat"]})
@@ -92,9 +95,9 @@ def test_sync_checkpoint_rejects_fresh_identity_drift(case, monkeypatch, kind):
         fresh["scene"]["guid"] = "different-scene-guid"
     elif kind == "editor":
         fresh["editor"]["coreInstanceId"] = "different-editor"
-    monkeypatch.setattr(server, "list_execution_targets_sync", lambda _:
+    monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda _:
                         {"ok": True, "targets": [fresh, fresh] if kind == "ambiguous" else [fresh]})
-    result = server.prepare_authoritative_unity_checkpoint_sync(root, {**request, "_checkpointTargetTool": TOOL})
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root, {**request, "_checkpointTargetTool": TOOL})
     assert result["ok"] is False and "archiveAssetPaths" not in result
     assert not any(call[0] == "prepare" for call in observed)
 
@@ -113,7 +116,7 @@ def test_sync_checkpoint_rejects_unproven_saved_scene_owner(case, kind):
     else:
         target["scene"]["assetPath"] = ""
         target["scene"]["absolutePath"] = ""
-    result = server.prepare_authoritative_unity_checkpoint_sync(root, {**request, "_checkpointTargetTool": TOOL})
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root, {**request, "_checkpointTargetTool": TOOL})
     if kind == "missing_target":
         assert result == {"ok": True}
         assert observed == [("prepare", root, {})]

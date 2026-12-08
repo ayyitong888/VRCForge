@@ -3,12 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 
-from context_compaction import (
-    COMPACTION_RECOVERY_SCHEMA,
-    compact_context,
-    normalize_compaction_recovery,
-    redact_context_text,
-)
+from context_compaction import COMPACTION_RECOVERY_SCHEMA, compact_context, redact_context_text
+from backend.sessions.history_format import normalize_compaction_recovery
 
 
 def _recovery(text: str, summary: str) -> dict[str, object]:

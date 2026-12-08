@@ -1,7 +1,9 @@
 from unittest.mock import patch
 import pytest
-import dashboard_server as ds
-from agent_gateway import AgentGateway
+from backend.common import values as backend_values
+import dashboard_server  # Compose the registered Unity write capabilities.
+from backend.unity import approved_writes
+from backend.host.gateway import AgentGateway
 from test_agent_gateway_apply_lifecycle import create_project, approved_write
 from tests.external_mcp_approval_support import review_external_proposal
 
@@ -15,10 +17,10 @@ def payload():
 
 
 def wrapped(raw):
-    transport=ds.McpResult(exit_code=1,stdout="untrusted",stderr="",payload={"isError":True,
+    transport=backend_values.McpResult(exit_code=1,stdout="untrusted",stderr="",payload={"isError":True,
         "structuredContent":{"success":False,"message":"copy failed","data":raw}})
-    with patch.object(ds,"load_dashboard_settings"),patch.object(ds,"invoke_unity_mcp",return_value=transport):
-        return ds.unity_mcp_write_sync({"toolName":"vrc_duplicate_project_asset","arguments":{},"projectPath":"D:/Project",
+    with patch.object(approved_writes,"load_dashboard_settings"),patch.object(approved_writes,"invoke_unity_mcp",return_value=transport):
+        return approved_writes.unity_mcp_write_sync({"toolName":"vrc_duplicate_project_asset","arguments":{},"projectPath":"D:/Project",
                                      "_vrcforge_approved_execution":{"lane":"approved_write"}})
 
 
@@ -64,9 +66,9 @@ def test_external_call_cleanup_state_uses_proven_rollback(tmp_path,proven):
     name="vrcforge_test_strict_atomic_rollback"
     gateway.approval_transactions.register_write_handler(name,"Atomic rollback contract","high",lambda _:wrapped(raw),
         pre_write_checkpoint_required=False)
-    gateway.register_external_mcp_unity_tool(name,"avatar")
-    proposal=gateway.call_external_mcp_tool(name,{})
-    result=gateway.call_external_mcp_tool(name,{"confirmation":review_external_proposal(gateway, proposal)})
+    gateway.external_catalog.register_external_mcp_unity_tool(name,"avatar")
+    proposal=gateway.external_tools.call_external_mcp_tool(name,{})
+    result=gateway.external_tools.call_external_mcp_tool(name,{"confirmation":review_external_proposal(gateway, proposal)})
     assert result["status"] == ("rolled_back" if proven else "partial")
     assert result["cleanupState"]==("complete" if proven else "unknown")
     assert result["writeFailure"]["status"] == result["status"]

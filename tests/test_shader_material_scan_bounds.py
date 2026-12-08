@@ -3,7 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+from backend.unity import shaders as unity_shaders
+from backend.common import values as backend_values
 import dashboard_server
+import backend.unity.results as unity_results
 
 
 def test_direct_material_scan_can_bound_response_to_exact_ids(monkeypatch, tmp_path) -> None:
@@ -11,7 +14,7 @@ def test_direct_material_scan_can_bound_response_to_exact_ids(monkeypatch, tmp_p
     settings = SimpleNamespace(unity_mcp_timeout_seconds=30)
 
     monkeypatch.setattr(
-        dashboard_server,
+        unity_results,
         "build_dashboard_artifact_path",
         lambda *_args: tmp_path / "inventory.json",
     )
@@ -20,15 +23,15 @@ def test_direct_material_scan_can_bound_response_to_exact_ids(monkeypatch, tmp_p
         seen.update({"tool": tool_name, "arguments": arguments})
         return {"ok": True, "payload": {"materials": []}}
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(unity_shaders, "invoke_unity_mcp", invoke)
     monkeypatch.setattr(
-        dashboard_server,
+        backend_values,
         "extract_tool_result_payload",
         lambda result: result["payload"],
     )
-    monkeypatch.setattr(dashboard_server, "write_dashboard_json_artifact", lambda *_args: None)
+    monkeypatch.setattr(unity_results, "write_dashboard_json_artifact", lambda *_args: None)
 
-    result = dashboard_server.scan_shader_materials_direct(
+    result = unity_shaders.scan_shader_materials_direct(
         settings,
         "Scene/Avatar",
         material_ids=["mat_skin"],

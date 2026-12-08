@@ -2,9 +2,10 @@
 from dataclasses import replace
 from unittest.mock import Mock
 import pytest
-import dashboard_server as d
-import agent_checkpoint_recovery as domain
-from agent_gateway import AgentGateway, AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
+from backend.host import composition as d
+import backend.approval.recovery as domain
+from backend.host.gateway import AgentGateway
 
 TOOLS=['vrcforge_resolve_interrupted_apply_recovery','vrcforge_preview_interrupted_apply_recovery','vrcforge_export_interrupted_apply_incident_bundle']
 
@@ -12,7 +13,8 @@ TOOLS=['vrcforge_resolve_interrupted_apply_recovery','vrcforge_preview_interrupt
 def ports(tmp_path,monkeypatch):
  gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
  svc = gateway.checkpoint_recovery
- monkeypatch.setattr(d.AGENT_GATEWAY, "_checkpoint_recovery_owner", svc)
+ monkeypatch.setattr(d, "AGENT_GATEWAY", gateway)
+ d.register_agent_gateway_tools()
  records = [
      {"id": "A", "checkpointId": "CA", "status": "applying", "updatedAt": "2026-01-02"},
      {"id": "B", "checkpointId": "CB", "status": "applying", "updatedAt": "2026-01-01"},

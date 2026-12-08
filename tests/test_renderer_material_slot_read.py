@@ -1,10 +1,12 @@
 from unittest.mock import Mock
 
-import dashboard_server as server
+from backend.unity import editor as unity_editor, scene as unity_scene, shaders as unity_shaders
+import dashboard_server  # Bind the Unity services used by the scan.
+from dashboard_api_models import ShaderMaterialScanRequest
 
 
 def test_exact_renderer_material_slots_include_nulls_and_reuse_shader_read(monkeypatch):
-    monkeypatch.setattr(server, "get_gameobject_sync", lambda params: {
+    monkeypatch.setattr(unity_scene, "get_gameobject_sync", lambda params: {
         "ok": True,
         "gameObjectPath": params["gameObjectPath"],
         "componentIdentities": [{"type": "UnityEngine.SkinnedMeshRenderer", "componentIndex": 0}],
@@ -15,10 +17,10 @@ def test_exact_renderer_material_slots_include_nulls_and_reuse_shader_read(monke
         "valueItemCount": 2,
     })
     shader = Mock(return_value={"shaderName": "Hidden/lilToonOutline"})
-    monkeypatch.setattr(server, "read_component_property_sync", read)
-    monkeypatch.setattr(server, "inspect_material_properties_sync", shader)
+    monkeypatch.setattr(unity_editor, "read_component_property_sync", read)
+    monkeypatch.setattr(unity_editor, "inspect_material_properties_sync", shader)
 
-    result = server.scan_shader_materials_sync(server.ShaderMaterialScanRequest(
+    result = unity_shaders.scan_shader_materials_sync(ShaderMaterialScanRequest(
         projectPath="project", avatarPath="Avatar", rendererPaths=["Avatar/Face", "Avatar/Body"]))
     assert result["ok"]
     assert result["nullSlotCount"] == 2

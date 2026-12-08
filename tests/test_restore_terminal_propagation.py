@@ -61,7 +61,7 @@ def _approve_restore_failure(gateway, initial):
     )
     assert applied["result"]["turnControl"] == {"stopCurrentTurn": True, "automaticRetry": False}
     assert applied["result"]["restoredFiles"] == ["Assets/RecoveryProbe.txt"]
-    return gateway.resume_runtime_task_after_approval(approval, applied)
+    return gateway.continuations.resume_runtime_task_after_approval(approval, applied)
 
 
 def test_single_restore_failure_reports_separate_status_and_stops(tmp_path):

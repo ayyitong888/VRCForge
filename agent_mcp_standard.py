@@ -12,12 +12,11 @@ import json
 import sys
 from typing import Any, Awaitable, Callable, Mapping, Sequence, TextIO
 
+from backend.external.resource_contract import McpWriteReceiptUnavailable, WRITE_RECEIPT_READBACK_GUIDANCE
 from agent_mcp_2026 import (
     PROTOCOL_VERSION as VRCFORGE_2026_PROTOCOL_VERSION,
     TOOL_EXECUTION_GUIDANCE,
     Mcp2026Router,
-    McpWriteReceiptUnavailable,
-    WRITE_RECEIPT_READBACK_GUIDANCE,
     _dispatch_stdio_2026_request,
     _normalise_tool,
     _receipt_encoding_error_context,

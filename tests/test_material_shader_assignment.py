@@ -1,4 +1,7 @@
 from __future__ import annotations
+from backend.unity import write_contract
+from backend.unity import write_previews
+from backend.unity import approved_writes
 
 from copy import deepcopy
 from pathlib import Path
@@ -6,8 +9,10 @@ from unittest.mock import patch
 
 import pytest
 
-import dashboard_server
-from agent_gateway import AgentGateway, AgentGatewayError
+from backend.common import values as backend_values
+from backend.tools.contracts import AgentGatewayError
+from backend.host import composition
+from backend.host.gateway import AgentGateway
 from material_shader_assignment import (
     APPROVAL_PREVIEW_SCHEMA,
     MaterialShaderAssignmentError,
@@ -445,9 +450,9 @@ def test_gateway_replaces_caller_preview_with_live_verified_receipt(tmp_path: Pa
         "Unity write",
         "high",
         lambda params: {"ok": True, "params": params},
-        request_preparer=dashboard_server.prepare_unity_mcp_write_request,
+        request_preparer=approved_writes.prepare_unity_mcp_write_request,
     )
-    result = dashboard_server.McpResult(
+    result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
@@ -455,8 +460,8 @@ def test_gateway_replaces_caller_preview_with_live_verified_receipt(tmp_path: Pa
     )
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=result) as invoke,
+        patch("backend.unity.asset_previews.load_dashboard_settings"),
+        patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=result) as invoke,
     ):
         requested = gateway.approval_transactions.create_apply_request(
             {
@@ -488,13 +493,13 @@ def test_gateway_preview_failure_creates_no_approval(tmp_path: Path) -> None:
         "Unity write",
         "high",
         lambda params: {"ok": True, "params": params},
-        request_preparer=dashboard_server.prepare_unity_mcp_write_request,
+        request_preparer=approved_writes.prepare_unity_mcp_write_request,
     )
-    result = dashboard_server.McpResult(exit_code=1, stdout="sensitive", stderr="sensitive", payload=None)
+    result = backend_values.McpResult(exit_code=1, stdout="sensitive", stderr="sensitive", payload=None)
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=result),
+        patch("backend.unity.asset_previews.load_dashboard_settings"),
+        patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=result),
         pytest.raises(AgentGatewayError, match="could not be verified"),
     ):
         gateway.approval_transactions.create_apply_request(
@@ -512,7 +517,7 @@ def test_gateway_requires_an_existing_absolute_unity_project(tmp_path: Path) -> 
     wrapper = wrapper_arguments(str(tmp_path / "missing"))
 
     with pytest.raises(AgentGatewayError, match="accessible Unity project"):
-        dashboard_server.prepare_unity_mcp_write_request(wrapper, None)
+        approved_writes.prepare_unity_mcp_write_request(wrapper, None)
 
 
 def test_bridge_failure_does_not_expose_raw_preview_details(tmp_path: Path) -> None:
@@ -521,14 +526,14 @@ def test_bridge_failure_does_not_expose_raw_preview_details(tmp_path: Path) -> N
     wrapper = wrapper_arguments(str(project))
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
+        patch("backend.unity.asset_previews.load_dashboard_settings"),
         patch(
-            "dashboard_server.invoke_unity_mcp",
+            "backend.unity.asset_previews.invoke_unity_mcp",
             side_effect=RuntimeError("credential at C:/private/project"),
         ),
         pytest.raises(AgentGatewayError) as captured,
     ):
-        dashboard_server.prepare_unity_mcp_write_request(wrapper, None)
+        approved_writes.prepare_unity_mcp_write_request(wrapper, None)
 
     assert str(captured.value) == "Material shader preview could not be verified against the current project."
     assert "private" not in str(captured.value)
@@ -538,7 +543,7 @@ def test_non_material_unity_write_keeps_existing_request_semantics() -> None:
     arguments = {"toolName": "vrc_apply_blendshapes", "arguments": {"preview": False}}
     preview = {"summary": "existing preview"}
 
-    prepared_arguments, prepared_preview = dashboard_server.prepare_unity_mcp_write_request(
+    prepared_arguments, prepared_preview = approved_writes.prepare_unity_mcp_write_request(
         deepcopy(arguments),
         deepcopy(preview),
     )
@@ -549,7 +554,7 @@ def test_non_material_unity_write_keeps_existing_request_semantics() -> None:
 
 def test_registered_plan_tool_returns_the_same_authoritative_preview() -> None:
     project = Path.cwd()
-    result = dashboard_server.McpResult(
+    result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
@@ -557,10 +562,10 @@ def test_registered_plan_tool_returns_the_same_authoritative_preview() -> None:
     )
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=result) as invoke,
+        patch("backend.unity.asset_previews.load_dashboard_settings"),
+        patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=result) as invoke,
     ):
-        preview = dashboard_server.preview_material_shader_assignment_sync(
+        preview = write_previews.preview_material_shader_assignment_sync(
             {
                 "projectPath": str(project),
                 "rendererPath": "Body",
@@ -573,8 +578,8 @@ def test_registered_plan_tool_returns_the_same_authoritative_preview() -> None:
     assert preview["preview"]["schema"] == APPROVAL_PREVIEW_SCHEMA
     assert invoke.call_args.args[1] == "vrc_set_material_shader"
     assert invoke.call_args.args[2]["preview"] is True
-    assert "vrc_set_material_shader" in dashboard_server.REQUIRED_VRCFORGE_UNITY_TOOLS
-    assert "vrcforge_preview_material_shader_assignment" in dashboard_server.AGENT_GATEWAY._tools
+    assert "vrc_set_material_shader" in write_contract.REQUIRED_VRCFORGE_UNITY_TOOLS
+    assert "vrcforge_preview_material_shader_assignment" in composition.AGENT_GATEWAY._tools
 
 def test_shader_approval_accepts_impact_facts_without_a_commitment():
     payload = preview_payload()

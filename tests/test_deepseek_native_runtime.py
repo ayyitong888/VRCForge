@@ -11,7 +11,7 @@ import pytest
 from agent_native_history_store import NativeHistoryStore
 from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts
 from chatgpt_integration.adapter import build_responses_input
-from provider_configuration_service import ProviderApiConfig
+from backend.providers.configuration_service import ProviderApiConfig
 from vrchat_blendshape_agent import (
     LlmPlanResponse,
     Settings,

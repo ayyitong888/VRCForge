@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+from backend.transport.ws import DashboardEventBus
+
 import asyncio
 import json
 import threading
 
-import dashboard_server as host
+from backend.sessions import handoff as session_handoff_storage
+from backend.sessions import project_index as chat_project_index
+from backend.host import composition as host
+from tests.cross_session_fixture import bind_cross_session
 from tests.test_native_runtime_gateway import setup_gateway
 
 
@@ -41,20 +46,20 @@ def test_background_relay_dispatch_overlaps_independent_chats_and_serializes_eac
 
     gateway, model, _ = setup_gateway(tmp_path, [model_step] * 3)
     monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(host, "RUNTIME_QUEUE_PORT", gateway)
-    monkeypatch.setattr(host, "EVENT_BUS", host.DashboardEventBus())
-    monkeypatch.setattr(host, "_CROSS_SESSION_CONVERSATION_SERVICE", None)
-    monkeypatch.setattr(host, "chat_transcripts_path", lambda: tmp_path / "app-chats.json")
-    monkeypatch.setattr(host, "chat_project_index_path", lambda: tmp_path / "chat-projects.json")
-    monkeypatch.setattr(host, "CHAT_REQUESTED_PROJECT_PATHS", {})
+    monkeypatch.setattr(host, "RUNTIME_QUEUE_PORT", gateway.turns.steering)
+    monkeypatch.setattr(host, "EVENT_BUS", DashboardEventBus(host.DASHBOARD_LOGS.write_socket_warning))
+    bind_cross_session(monkeypatch, host, gateway)
+    monkeypatch.setattr(chat_project_index, "chat_transcripts_path", lambda: tmp_path / "app-chats.json")
+    monkeypatch.setattr(chat_project_index, "chat_project_index_path", lambda: tmp_path / "chat-projects.json")
+    monkeypatch.setattr(chat_project_index, "CHAT_REQUESTED_PROJECT_PATHS", {})
 
     for chat in ("requester", "glossary", "import-test"):
-        host._create_handoff_chat({
+        session_handoff_storage._create_handoff_chat({
             "id": chat, "sessionId": f"{chat}-session", "title": chat,
             "revision": 1, "projectPath": "", "projectType": "general", "items": [],
         }, "")
 
-    service = host.cross_session_conversation_runtime()
+    service = host.CROSS_SESSION.service()
 
     def request(action):
         return {"_trustedConversationContext": {
@@ -100,5 +105,5 @@ def test_background_relay_dispatch_overlaps_independent_chats_and_serializes_eac
 
     asyncio.run(exercise())
     assert len(model.requests) == 3
-    assert [item["status"] for item in gateway.list_runtime_followups(session_id="glossary")] == ["acked", "acked"]
-    assert [item["status"] for item in gateway.list_runtime_followups(session_id="import-test")] == ["acked"]
+    assert [item["status"] for item in gateway.turns.steering.list_runtime_followups(session_id="glossary")] == ["acked", "acked"]
+    assert [item["status"] for item in gateway.turns.steering.list_runtime_followups(session_id="import-test")] == ["acked"]

@@ -15,7 +15,7 @@ from typing import Any, BinaryIO
 
 from fastapi import HTTPException
 
-from context_compaction import normalize_compaction_recovery
+from backend.sessions.history_format import normalize_compaction_recovery
 
 
 PAGE_CHARACTERS = 4 * 1024 * 1024

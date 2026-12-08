@@ -61,9 +61,9 @@ def test_open_project_external_approval_confirms_os_action_without_asset_recover
     tool = "vrcforge_contract_process_launch"
     gateway.approval_transactions.register_write_handler(
         tool, "Launch process", "medium", lambda args: opened(), pre_write_checkpoint_required=False)
-    gateway.register_external_mcp_unity_tool(tool, "avatar")
-    proposal = gateway.call_external_mcp_tool(tool, {})
-    executed = gateway.call_external_mcp_tool(tool, {"confirmation": review_external_proposal(gateway, proposal)})
+    gateway.external_catalog.register_external_mcp_unity_tool(tool, "avatar")
+    proposal = gateway.external_tools.call_external_mcp_tool(tool, {})
+    executed = gateway.external_tools.call_external_mcp_tool(tool, {"confirmation": review_external_proposal(gateway, proposal)})
     public = public_tool_receipt(executed, write=True, tool=tool)
     assert executed["status"] == public["outcome"]["status"] == "done"
     assert public["outcome"]["readback"]["processId"] == 91

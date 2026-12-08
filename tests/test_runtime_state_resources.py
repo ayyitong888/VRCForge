@@ -1,3 +1,4 @@
+from backend.unity import observation
 import copy
 import json
 import os
@@ -137,7 +138,7 @@ def test_historical_resource_does_not_replace_or_promote_pending(tmp_path):
 def test_actual_gateway_finalizer_default_is_compact_and_complete(tmp_path,monkeypatch):
     import hashlib
     from PIL import Image
-    import dashboard_server as ds
+    from backend.host import composition as ds
     from test_mcp_write_transaction_contract import _gateway
     source=live_shape()["result"]
     completed=copy.deepcopy(source["completionVerification"])
@@ -150,15 +151,15 @@ def test_actual_gateway_finalizer_default_is_compact_and_complete(tmp_path,monke
           "value":completed["requestedValue"],"durationSeconds":completed["durationSeconds"],"frameCount":completed["requestedFrameCount"],
           "width":completed["width"],"height":completed["height"],"outputDirectory":str(output)}
     gateway=_gateway(tmp_path/"gateway")
-    monkeypatch.setattr(ds,"AGENT_GATEWAY",gateway)
-    monkeypatch.setattr(ds,"runtime_observation_status_raw",lambda _:completed)
+    monkeypatch.setattr(observation, "resource_registry", gateway.resources.registry)
+    monkeypatch.setattr(observation,"runtime_observation_status_raw",lambda _:completed)
     initial=copy.deepcopy(source);initial.pop("completionVerification")
     name="vrcforge_contract_runtime_observation"
     gateway.approval_transactions.register_write_handler(name,"Observation","high",lambda _:copy.deepcopy(initial),
-        verification_finalize_handler=ds.runtime_observation_finalize,pre_write_checkpoint_required=False)
-    gateway.register_external_mcp_unity_tool(name,"avatar")
-    proposal=gateway.call_external_mcp_tool(name,args)
-    result=gateway.call_external_mcp_tool(name,{**args,"confirmation":review_external_proposal(gateway, proposal)})
+        verification_finalize_handler=observation.runtime_observation_finalize,pre_write_checkpoint_required=False)
+    gateway.external_catalog.register_external_mcp_unity_tool(name,"avatar")
+    proposal=gateway.external_tools.call_external_mcp_tool(name,args)
+    result=gateway.external_tools.call_external_mcp_tool(name,{**args,"confirmation":review_external_proposal(gateway, proposal)})
     assert result["ok"] is True,result
     assert len(json.dumps(result,ensure_ascii=False).encode())<35000
     evidence=result["result"]["completionVerification"]
@@ -166,16 +167,16 @@ def test_actual_gateway_finalizer_default_is_compact_and_complete(tmp_path,monke
     for actual,expected in zip(evidence["frames"],completed["frames"]):
         states=[];uri=actual["statesResourceUri"]
         while uri:
-            data=json.loads(gateway.read_mcp_resource(uri)["contents"][0]["text"])["data"]
+            data=json.loads(gateway.resources.read_mcp_resource(uri)["contents"][0]["text"])["data"]
             states+=data["states"];uri=data["nextUri"]
         assert states==expected["states"]
-    gateway.publish_mcp_tool_result_resource(name,args,result,source_mode="external_agent")
-    stored=gateway.read_mcp_resource(result["operationResource"])["structuredContent"]["data"]["result"]
+    gateway.resources.publish_mcp_tool_result_resource(name,args,result,source_mode="external_agent")
+    stored=gateway.resources.read_mcp_resource(result["operationResource"])["structuredContent"]["data"]["result"]
     assert stored["result"]["completionVerification"]==evidence
 
 
 def test_public_mode_schema_and_prepare_do_not_forward_projection_to_core(tmp_path):
-    import dashboard_server as ds
+    from backend.host import composition as ds
     import runtime_observation as domain
     from test_runtime_observation import args
     prepared=domain.prepare_request(args(),tmp_path)
@@ -255,7 +256,7 @@ def test_resource_layer_selection_is_rejected_instead_of_silently_ignored(tmp_pa
 
 
 def test_public_mcp_read_projection_exposes_selector_error_without_mutation(tmp_path):
-    from agent_gateway import create_agent_mcp_app
+    from external_mcp_approval import create_agent_mcp_app
     from runtime_state_resources import StateSelectionError
     from test_agent_gateway_integrity import _external_gateway, _external_mcp_call
     gateway = _external_gateway(tmp_path / "gateway")
@@ -266,10 +267,10 @@ def test_public_mcp_read_projection_exposes_selector_error_without_mutation(tmp_
 
     name = "vrcforge_runtime_observation_selector_fixture"
     gateway.register_tool(name, "Selector error fixture.", "unity", reject, write=False)
-    gateway.register_external_mcp_unity_tool(name, "diagnostics")
+    gateway.external_catalog.register_external_mcp_unity_tool(name, "diagnostics")
     response = _external_mcp_call(create_agent_mcp_app(gateway), "tools/call",
                                   {"name": name, "arguments": {}},
-                                  bearer=gateway.ensure_config().token, result_mode="full")
+                                  bearer=gateway.external_config.ensure_config().token, result_mode="full")
     result = response["result"]["structuredContent"]
     assert result["status"] == "failed"
     assert result["errorDetails"]["errorCode"] == "state_selection_ambiguous"
@@ -281,7 +282,7 @@ def test_public_mcp_read_projection_exposes_selector_error_without_mutation(tmp_
 
 @pytest.mark.parametrize("frames", [pytest.param("__missing__"), None, []])
 def test_runtime_status_preserves_core_unavailable_error_before_state_selection(monkeypatch, frames):
-    import dashboard_server as ds
+    from backend.host import composition as ds
 
     core_error = {
         "ok": False,
@@ -295,9 +296,9 @@ def test_runtime_status_preserves_core_unavailable_error_before_state_selection(
     raw_error = dict(core_error)
     if frames != "__missing__":
         raw_error["frames"] = frames
-    monkeypatch.setattr(ds, "runtime_observation_status_raw", lambda _args: dict(raw_error))
+    monkeypatch.setattr(observation, "runtime_observation_status_raw", lambda _args: dict(raw_error))
 
-    result = ds.runtime_observation_status_sync({
+    result = observation.runtime_observation_status_sync({
         "jobId": "98e79e18d2434ef7b5bfc6afa2ffa6fc",
         "avatarPath": "VRCForge_Composition_Workspace/FinalAvatar",
         "stateDetail": "inline",
@@ -308,13 +309,13 @@ def test_runtime_status_preserves_core_unavailable_error_before_state_selection(
 
 
 def test_validation_precedes_projection_and_publication(tmp_path,monkeypatch):
-    import dashboard_server as ds
+    from backend.host import composition as ds
     from test_mcp_write_transaction_contract import _gateway
     gateway=_gateway(tmp_path/"gateway")
-    monkeypatch.setattr(ds,"AGENT_GATEWAY",gateway)
+    monkeypatch.setattr(observation, "resource_registry", gateway.resources.registry)
     invalid=receipt();invalid.update(status="completed",verified=True,requestedFrameCount=2)
     invalid["frames"]=[]
-    monkeypatch.setattr(ds,"runtime_observation_status_raw",lambda _:invalid)
+    monkeypatch.setattr(observation,"runtime_observation_status_raw",lambda _:invalid)
     with pytest.raises(ValueError,match="frame evidence"):
-        ds.runtime_observation_finalize({"jobId":invalid["jobId"],"avatarPath":invalid["avatarPath"],"durationSeconds":.5,"frameCount":2},{},{"ok":True})
-    assert gateway._mcp_resources.list()["resources"]==[]
+        observation.runtime_observation_finalize({"jobId":invalid["jobId"],"avatarPath":invalid["avatarPath"],"durationSeconds":.5,"frameCount":2},{},{"ok":True})
+    assert gateway.resources.registry.list()["resources"]==[]

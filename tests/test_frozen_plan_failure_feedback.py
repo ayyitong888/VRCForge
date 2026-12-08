@@ -3,10 +3,11 @@ import json
 
 import pytest
 
-from agent_gateway import AgentGateway, AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
+from backend.host.gateway import AgentGateway
 from approved_unity_execution import build_approved_unity_execution_plan
 from external_tool_result_contract import build_external_tool_error
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from unity_editor_extension_tools import editor_menu_request
 
 
@@ -40,8 +41,8 @@ def test_original_zcode_menu_argument_failure_leads_receipt(tmp_path, arguments,
     assert external["mutationStarted"] is False and external["committed"] is False
     internal = gateway.approval_transactions._execute_write_request(
         "vrcforge_execute_unity_editor_menu", arguments, "fixture-native")
-    planner = RuntimePlannerService.__new__(RuntimePlannerService)
-    visible = planner.native_result_observation({"kind": "write", **internal})
+    planner = RuntimePlannerService(catalog=None, desktop=None)
+    visible = planner.projection.observe_result({"kind": "write", **internal})
     assert reason in json.dumps(visible)
     assert gateway._approvals == {}
 

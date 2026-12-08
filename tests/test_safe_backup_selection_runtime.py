@@ -84,7 +84,7 @@ static void Main(string[] args){
     (tmp_path / "Probe.runtimeconfig.json").write_text(json.dumps({"runtimeOptions": {
         "tfm": "net8.0", "framework": {"name": "Microsoft.NETCore.App", "version": "8.0.0"}
     }}), encoding="utf-8")
-    from dashboard_server import build_safe_backup_restore_request
+    from backend.unity.backup import build_safe_backup_restore_request
     requests = []
     for confirm in (False, True):
         for paths in ([" "], [""], [None], ["Assets/file.asset", " "]):
@@ -97,7 +97,7 @@ static void Main(string[] args){
     request_file.write_text(json.dumps(requests), encoding="utf-8")
     replay = subprocess.run([str(base / "dotnet.exe"), str(dll), str(tmp_path), str(request_file)], capture_output=True, text=True, timeout=30)
     assert replay.returncode == 0, replay.stdout + replay.stderr
-    from dashboard_server import extract_tool_result_payload
+    from backend.common.values import extract_tool_result_payload
     from agent_tool_result_contract import normalize_agent_tool_result
     failures = {}
     counts = {"missing": 0, "blank": 0, "snapshot": 0}
@@ -131,7 +131,7 @@ static void Main(string[] args){
             assert outcome["nextAction"] == payload["nextAction"]
     assert counts == {"missing": 4, "blank": 8, "snapshot": 8}
 
-    from agent_gateway import create_agent_mcp_app
+    from external_mcp_approval import create_agent_mcp_app
     from tests.test_native_runtime_gateway import setup_gateway, call, run
     from tests.test_internal_external_tool_result_parity import TOOL_NAME, _mcp_2026_tool_call
 
@@ -150,11 +150,11 @@ static void Main(string[] args){
         assert result["plan"]["reply"] == "Correct the backup request before retrying."
         action, = result["plan"]["task"]["actions"]
         assert action["status"] == "failed" and action["tool"] == "vrcforge_preview_restore_backup"
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     gateway.register_tool(TOOL_NAME, "Inspect the real restore selection error.", "read/debug", lambda args: failures[args["case"]], write=False)
-    gateway.register_external_mcp_unity_tool(TOOL_NAME, "diagnostics")
+    gateway.external_catalog.register_external_mcp_unity_tool(TOOL_NAME, "diagnostics")
     app = create_agent_mcp_app(gateway)
     for case, payload in failures.items():
         external = _mcp_2026_tool_call(app, token=config.token, arguments={"case": case})

@@ -6,7 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
+from sub_agent_roles import SubAgentRole
+from sub_agent_tasks import SubAgentTaskRegistry
 
 
 def _wait_for_status(registry: SubAgentTaskRegistry, task_id: str, statuses: set[str]) -> dict:

@@ -1,6 +1,6 @@
 import pytest
-import dashboard_server
-from runtime_planner_service import planner_read_output_evidence
+from backend.host import composition
+from backend.context.observations import planner_read_output_evidence
 from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 
 
@@ -12,7 +12,7 @@ def test_source_continuation_survives_runtime_adapter_and_model_projection(tmp_p
         target.write_text("match\n", encoding="utf-8")
         expected.append(str(target))
     tool = "vrcforge_" + name
-    handler = dashboard_server.AGENT_GATEWAY._tools[tool].handler
+    handler = composition.AGENT_GATEWAY._tools[tool].handler
     args = {"path": str(tmp_path), "maxCount": 2}
     if name == "search_text":
         args["query"] = "match"
@@ -39,7 +39,7 @@ def test_source_continuation_survives_runtime_adapter_and_model_projection(tmp_p
 def test_search_adapter_respects_documented_file_limit(tmp_path):
     path = tmp_path / "long.txt"
     path.write_text("x" * 150000 + "\nTAIL", encoding="utf-8")
-    result = dashboard_server.AGENT_GATEWAY._tools["vrcforge_search_text"].handler({
+    result = composition.AGENT_GATEWAY._tools["vrcforge_search_text"].handler({
         "path": str(path), "query": "TAIL", "maxFileBytes": 200000,
         "_generalAllowedRoots": [str(path)],
     })

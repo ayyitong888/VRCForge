@@ -1,3 +1,6 @@
+from backend.sessions import project_index as chat_project_index
+from backend.sessions import transcripts
+
 from contextlib import contextmanager
 import asyncio
 import json
@@ -10,7 +13,7 @@ from chat_title_service import (
     build_chat_title_prompt,
     parse_chat_title,
 )
-from provider_configuration_service import ProviderApiConfig
+from backend.providers.configuration_service import ProviderApiConfig
 
 
 def _config() -> ProviderApiConfig:
@@ -82,8 +85,8 @@ def test_title_source_survives_production_storage_and_snapshot_transport(tmp_pat
     from chat_snapshot_transport import snapshot_page
     from dashboard_api_models import ChatTranscriptsRequest
 
-    monkeypatch.setattr(server, "chat_transcripts_path", lambda: tmp_path / "chats.json")
-    monkeypatch.setattr(server, "chat_project_index_path", lambda: tmp_path / "projects.json")
+    monkeypatch.setattr(chat_project_index, "chat_transcripts_path", lambda: tmp_path / "chats.json")
+    monkeypatch.setattr(chat_project_index, "chat_project_index_path", lambda: tmp_path / "projects.json")
     chats = [
         {"id": "auto-chat", "title": "First request", "titleSource": "auto", "items": [
             {"id": "auto-user", "type": "user", "text": "first"},
@@ -92,7 +95,7 @@ def test_title_source_survives_production_storage_and_snapshot_transport(tmp_pat
             {"id": "manual-user", "type": "user", "text": "first"},
         ]},
     ]
-    result, _, _ = server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=chats))
+    result, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=chats))
     assert result["ok"] is True
     saved = json.loads((tmp_path / "chats.json").read_text(encoding="utf-8"))["chats"]
     assert [chat["titleSource"] for chat in saved] == ["auto", "manual"]
@@ -110,9 +113,9 @@ def test_title_source_integrity_rejects_unknown_values():
     assert not is_valid_chat_record(chat)
 
 
-def test_chat_title_route_signals_worker_when_request_is_cancelled(monkeypatch):
+def test_chat_title_route_signals_worker_when_request_is_cancelled():
     async def scenario():
-        import dashboard_server as server
+        from backend.transport.http.titles import build_title_router
         from dashboard_api_models import ChatTitleRequest
 
         called = Event()
@@ -125,8 +128,8 @@ def test_chat_title_route_signals_worker_when_request_is_cancelled(monkeypatch):
                 worker_cancelled.set()
                 return type("Result", (), {"ok": False, "title": "", "reason": "cancelled"})()
 
-        monkeypatch.setattr(server, "CHAT_TITLE_SERVICE", BlockingTitleService())
-        task = asyncio.create_task(server.app_chat_title(ChatTitleRequest(message="hello")))
+        route, = build_title_router(BlockingTitleService()).routes
+        task = asyncio.create_task(route.endpoint(ChatTitleRequest(message="hello")))
         assert await asyncio.to_thread(called.wait, 1)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):

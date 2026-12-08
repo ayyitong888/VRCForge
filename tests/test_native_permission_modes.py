@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from backend.application.approvals import public_approval_http_payload
+from backend.unity import approved_writes
+
 import json
 import threading
 from dataclasses import replace
@@ -7,11 +10,14 @@ from pathlib import Path
 
 import pytest
 
-import dashboard_server
-from agent_gateway import AgentGateway, AgentGatewayError
+from backend.common import values as backend_values
+from backend.tools.contracts import AgentGatewayError
+from tests.app_turn_fixture import bind_tool_blocks
+from backend.host import composition
+from backend.host.gateway import AgentGateway
 from agent_question_service import AgentQuestionServiceError
 from package_install_workflow_service import PackageInstallWorkflowService
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from tests.test_native_runtime_continuations import _run, _write_gateway
 from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, finish, run
 from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop
@@ -38,25 +44,26 @@ def test_native_vpm_install_uses_local_permission_with_external_gateway_disabled
         }),
         call("request-install", model_tool_name, arguments), finish,
     ])
-    original = dashboard_server.AGENT_GATEWAY._tools[tool_name]
-    loader = dashboard_server.AGENT_GATEWAY._tools["vrcforge_load_internal_tool_block"]
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+    original = composition.AGENT_GATEWAY._tools[tool_name]
+    loader = composition.AGENT_GATEWAY._tools["vrcforge_load_internal_tool_block"]
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
     gateway.bind_runtime_planner(RuntimePlannerService(
-        catalog=dashboard_server._RuntimePlannerCatalog(),
+        catalog=composition.create_runtime_planner_catalog(),
         desktop=_TestRuntimePlannerDesktop(gateway),
         model=model,
         turn=NativeTurn(),
     ))
-    config = gateway.ensure_config()
+    bind_tool_blocks(monkeypatch, composition, gateway)
+    config = gateway.external_config.ensure_config()
     config.enabled = False
     config.execution_mode = mode
     config.roslyn_risk_acknowledged = mode == "roslyn_full_auto"
-    gateway.save_config(config)
-    legacy_config = json.loads(gateway.config_path.read_text(encoding="utf-8"))
+    gateway.external_config.save_config(config)
+    legacy_config = json.loads(gateway.external_config.path.read_text(encoding="utf-8"))
     legacy_config["allow_write_requests"] = False
-    gateway.config_path.write_text(json.dumps(legacy_config), encoding="utf-8")
+    gateway.external_config.path.write_text(json.dumps(legacy_config), encoding="utf-8")
     workflow = PackageInstallWorkflowService(replace(
-        dashboard_server.PACKAGE_INSTALL_WORKFLOWS._ports,
+        composition.PACKAGE_INSTALL_WORKFLOWS._ports,
         create_apply_request=gateway.approval_transactions.create_apply_request,
     ))
     monkeypatch.setattr(workflow, "plan_install", lambda _params: {
@@ -83,7 +90,7 @@ def test_native_vpm_install_uses_local_permission_with_external_gateway_disabled
         gateway.approval_transactions.auto_approval_reviewer = allow_review
 
     with pytest.raises(AgentGatewayError, match="Agent Gateway is disabled"):
-        gateway.call_external_mcp_tool(tool_name, arguments, agent_name="internal-runtime")
+        gateway.external_tools.call_external_mcp_tool(tool_name, arguments, agent_name="internal-runtime")
     assert not installed
     response = run(gateway, tmp_path, projectRoot=str(project), message=f"Install {package_id}.")
     attempts = [step for step in response["steps"] if step["tool"] == tool_name]
@@ -100,11 +107,11 @@ def test_native_vpm_install_uses_local_permission_with_external_gateway_disabled
 
 
 def _set_mode(gateway: AgentGateway, mode: str) -> None:
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = mode
     config.roslyn_risk_acknowledged = mode == "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
 
 def _question_gateway(tmp_path: Path, replies: list[object]) -> tuple[AgentGateway, NativeModel]:
@@ -113,7 +120,7 @@ def _question_gateway(tmp_path: Path, replies: list[object]) -> tuple[AgentGatew
         "vrcforge_ask_user",
         "When to use: ask one bounded user question. When NOT to use: otherwise.",
         "plan/preview",
-        gateway.create_runtime_question,
+        gateway.continuations.create_runtime_question,
         effect="session",
     )
     return gateway, model
@@ -162,7 +169,7 @@ def _write_gateway_for_mode(
 
 
 def _question_run(gateway: AgentGateway, tmp_path: Path, *, client_turn_id: str) -> dict:
-    return gateway.runtime_message({
+    return gateway.turns.run_turn({
         "message": "ask before continuing",
         "sessionId": "permission-mode-question",
         "clientTurnId": client_turn_id,
@@ -182,7 +189,7 @@ def test_native_question_answer_continuation_uses_same_owner_in_all_permission_m
         {"role": "assistant", "content": "continued"},
     ])
     _set_mode(gateway, mode)
-    gateway._runtime_turn_completed = lambda payload: (completed.append(payload), completed_event.set())
+    gateway.turns._runtime_turn_completed = lambda payload: (completed.append(payload), completed_event.set())
 
     first = _question_run(gateway, tmp_path, client_turn_id=f"question-{mode}")
     assert first["plan"]["nextStep"] == "needs_user_action"
@@ -197,7 +204,7 @@ def test_native_question_answer_continuation_uses_same_owner_in_all_permission_m
 
     assert answered["question"]["runtimeContinuationStatus"] in {"queued", "claimed", "delivered"}
     assert completed_event.wait(5)
-    assert gateway.shutdown_runtime_continuations(5)["ok"]
+    assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
     assert completed and completed[0]["continuationSource"] == "question_answered"
     assert len(model.requests) >= 2
 
@@ -228,7 +235,7 @@ def test_native_runtime_write_uses_real_approval_owner_for_each_permission_mode(
         gateway.approval_transactions.approve(approval_id)
         applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
         assert applied["status"] == "done"
-        resumed = gateway.resume_runtime_task_after_approval(approval, applied)
+        resumed = gateway.continuations.resume_runtime_task_after_approval(approval, applied)
         assert resumed["plan"]["nextStep"] == "done"
     else:
         assert initial["write"]["status"] == "done"
@@ -266,7 +273,7 @@ def test_native_approved_prewrite_failure_resumes_planner_without_replaying_writ
     assert applied["writeFailure"]["checkpointRecoveryRequired"] is False
     assert applied["next"]["action"] == "call_tool"
     assert applied["next"]["tool"] != "fixture_write"
-    resumed = gateway.resume_runtime_task_after_approval(approval, applied)
+    resumed = gateway.continuations.resume_runtime_task_after_approval(approval, applied)
 
     assert len(model.requests) == 3
     assert invoked == [{"projectRoot": str(tmp_path / "UnityProject"), "value": "retry"}]
@@ -292,15 +299,15 @@ def test_native_texture_prewrite_rejection_reaches_model_and_app_without_retry(t
             "commitState": "not_started", "commitStateKnown": True, "retryable": False,
             "checkpointRecoveryRequired": False, "temporaryCleanupRequired": False,
         }}}
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _: None)
+    monkeypatch.setattr(approved_writes, "load_dashboard_settings", lambda _: None)
     core_calls = []
 
     def invoke(_settings, name, arguments, *, preserve_tool_error):
         assert preserve_tool_error
         core_calls.append((name, arguments))
-        return dashboard_server.McpResult(exit_code=1, stdout="", stderr="", payload=core_reply)
+        return backend_values.McpResult(exit_code=1, stdout="", stderr="", payload=core_reply)
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(approved_writes, "invoke_unity_mcp", invoke)
     decision = "文件在预览后有变更，我先停在这里。"
 
     def decide(request):
@@ -318,7 +325,7 @@ def test_native_texture_prewrite_rejection_reaches_model_and_app_without_retry(t
     ])
     _set_mode(gateway, mode)
     gateway.approval_transactions._ports.state.write_handlers["fixture_write"].handler = (
-        lambda _: dashboard_server.unity_mcp_write_sync({"toolName": "vrc_set_texture_import_settings",
+        lambda _: approved_writes.unity_mcp_write_sync({"toolName": "vrc_set_texture_import_settings",
             "projectPath": project, "arguments": {"textureAssetPath": "Assets/Cloth.png"}})
     )
     first = _run(gateway, tmp_path, clientTurnId="texture-file-modified")
@@ -326,7 +333,7 @@ def test_native_texture_prewrite_rejection_reaches_model_and_app_without_retry(t
         approval_id = first["approval_id"]
         gateway.approval_transactions.approve(approval_id)
         applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-        resumed = gateway.resume_runtime_task_after_approval(applied["approval"], applied)
+        resumed = gateway.continuations.resume_runtime_task_after_approval(applied["approval"], applied)
     else:
         resumed = first
         applied = first["write"]
@@ -340,7 +347,7 @@ def test_native_texture_prewrite_rejection_reaches_model_and_app_without_retry(t
     assert len(core_calls) == 1
     assert resumed["plan"]["reply"] == decision
     assert gateway.questions.list(session_id=first["sessionId"])["questions"] == []
-    projected = dashboard_server.public_approval_http_payload({"ok": True, "execution": applied, "continuation": resumed})
+    projected = public_approval_http_payload({"ok": True, "execution": applied, "continuation": resumed})
     assert projected["execution"]["error"] == message
     assert projected["continuation"]["plan"]["reply"] == decision
 
@@ -421,7 +428,7 @@ def test_native_question_stop_is_exact_and_blocks_only_that_continuation(
         session_id="permission-mode-question", include_answered=True,
     )["questions"][0]
 
-    cancelled = gateway.request_runtime_cancel({
+    cancelled = gateway.turns.cancellation.request_runtime_cancel({
         "sessionId": "permission-mode-question",
         "clientTurnId": client_turn_id,
     })

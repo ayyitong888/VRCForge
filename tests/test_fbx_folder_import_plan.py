@@ -1,10 +1,13 @@
 """A single prepared FBX must reach the existing sealed loose-import lane."""
+from backend.unity import checkpoint_io
+
 import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from backend.common import values as backend_values
 from outfit_import_planner import build_outfit_import_plan
 from test_outfit_import_planner import make_project
 
@@ -61,7 +64,7 @@ def test_single_fbx_file_still_requires_folder_context(tmp_path):
 
 
 def test_loose_folder_preview_lists_all_files_and_routes_code_to_full_checkpoint(tmp_path, monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
     from prepared_unity_execution import prepared_evidence
 
     project, source = fixture(tmp_path, ("README", "Extra.cs", "Plugin.dll", "Extra.cs.meta"))
@@ -84,7 +87,7 @@ def test_loose_folder_preview_lists_all_files_and_routes_code_to_full_checkpoint
         calls.append((root, checkpoint_files))
         return {"ok": True}
 
-    monkeypatch.setattr(server, "prepare_unity_checkpoint_sync", prepare)
+    monkeypatch.setattr(checkpoint_io, "prepare_unity_checkpoint_sync", prepare)
     checkpoint = handler.checkpoint_prepare_handler(project, {**prepared, "_checkpointTargetTool": handler.name})
     assert checkpoint["ok"] and checkpoint["checkpointScope"] == "full_project", checkpoint
     assert checkpoint["codeBearingPaths"] == [f"{TARGET}/Extra.cs", f"{TARGET}/Plugin.dll"]
@@ -106,8 +109,8 @@ def test_truncated_model_folder_cannot_become_a_single_model_selection(tmp_path)
 
 
 def test_registered_fbx_preparer_reaches_exact_approval_checkpoint_files(tmp_path, monkeypatch):
-    import dashboard_server as server
-    from agent_gateway import AgentGateway
+    from backend.host import composition as server
+    from backend.host.gateway import AgentGateway
     from prepared_unity_execution import build_prepared_execution_plan, prepared_evidence
 
     project, source = fixture(tmp_path)
@@ -132,7 +135,7 @@ def test_registered_fbx_preparer_reaches_exact_approval_checkpoint_files(tmp_pat
         seen.append(checkpoint_files)
         return {"ok": True, "mutationStarted": False, "saved": False}
 
-    monkeypatch.setattr(server, "prepare_unity_checkpoint_sync", inspect)
+    monkeypatch.setattr(checkpoint_io, "prepare_unity_checkpoint_sync", inspect)
     gateway = AgentGateway(tmp_path / "app/config.json", tmp_path / "app/audit")
     service = gateway.approval_transactions
     service.register_write_handler(
@@ -167,7 +170,7 @@ def test_registered_fbx_preparer_reaches_exact_approval_checkpoint_files(tmp_pat
 
 @pytest.mark.parametrize("case", ["empty", "valid", "mesh_on_second_page"])
 def test_prepared_fbx_import_requires_unity_renderer_mesh_readback(tmp_path, monkeypatch, case):
-    import dashboard_server as server
+    from backend.host import composition as server
 
     project, source = fixture(tmp_path)
     path = f"{TARGET}/{MODEL}"
@@ -182,10 +185,10 @@ def test_prepared_fbx_import_requires_unity_renderer_mesh_readback(tmp_path, mon
     def invoke(_settings, tool, arguments, **_kwargs):
         calls.append((tool, dict(arguments)))
         if tool == "vrc_refresh_asset_database":
-            return server.McpResult(0, "", "", {"structuredContent": receipt["job"]})
+            return backend_values.McpResult(0, "", "", {"structuredContent": receipt["job"]})
         if tool == "vrc_get_compile_errors":
             assert arguments["includeConsoleFallback"] is True
-            return server.McpResult(0, "", "", {"structuredContent": receipt["console"]})
+            return backend_values.McpResult(0, "", "", {"structuredContent": receipt["console"]})
         assert tool == "vrc_get_asset_info"
         assert arguments["assetPath"] == path and arguments["includeRendererMaterials"] is True
         offset = arguments["rendererOffset"]
@@ -193,11 +196,14 @@ def test_prepared_fbx_import_requires_unity_renderer_mesh_readback(tmp_path, mon
         rows = ([{"mesh": None}] if has_more else [] if case == "empty" else [{
             "relativePath": "Model", "mesh": {"assetPath": path, "localFileId": "4300000"},
         }])
-        return server.McpResult(0, "", "", {"assetPath": path, "rendererMaterialListing": {
+        return backend_values.McpResult(0, "", "", {"assetPath": path, "rendererMaterialListing": {
             "offset": offset, "truncated": has_more, "nextOffset": 1 if has_more else None,
             "renderers": rows,
         }})
 
+    from backend.unity import import_jobs
+
+    monkeypatch.setattr(import_jobs, "invoke_unity_mcp", invoke)
     monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
     result = server.PREPARED_OUTFIT_IMPORT_APPROVED_WRITE.execute(prepared)
     assert [tool for tool, _ in calls[:2]] == ["vrc_refresh_asset_database", "vrc_get_compile_errors"]

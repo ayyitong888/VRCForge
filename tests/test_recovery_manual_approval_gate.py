@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import asyncio
 from pathlib import Path
 
 import pytest
 
-import agent_checkpoint_recovery
-import dashboard_server
+import backend.approval.recovery
+from backend.host import composition
 from agent_approval_policy import OWNED_ROLLBACK_ARGUMENT
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_task_loop import TASK_LOOP_SCHEMA
 from dashboard_api_models import AgentApprovalScopeRequest
 from tests.test_recovery_safety_scope import scoped_incident
@@ -16,11 +18,11 @@ from tests.test_recovery_safety_scope import scoped_incident
 
 def _full_auto_gateway(tmp_path: Path) -> AgentGateway:
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "roslyn_full_auto"
     config.roslyn_risk_acknowledged = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     return gateway
 
 
@@ -35,7 +37,7 @@ def test_full_permission_does_not_grant_an_unowned_checkpoint_restore(
         "zeroEffectAutoLaunchBlocked": True,
     }
     monkeypatch.setattr(
-        agent_checkpoint_recovery.AgentCheckpointRecoveryService,
+        backend.approval.recovery.AgentCheckpointRecoveryService,
         "_active_apply_recoveries",
         lambda _service: [recovery],
     )
@@ -74,10 +76,10 @@ def test_full_permission_does_not_grant_an_unowned_checkpoint_restore(
 @pytest.mark.parametrize("changed_scope", [None, "taskId", "projectRoot", "planMode", "checkpoint", "explicit", "invalid_footprint"])
 def test_checkpoint_restore_reuses_only_the_approved_incident_scope(tmp_path, monkeypatch, changed_scope):
     gateway, project, controller, checkpoint, _ = scoped_incident(tmp_path)
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "approval"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     service = gateway.approval_transactions
     seed = {
         "schema": TASK_LOOP_SCHEMA, "taskId": "exact-task", "sessionId": "session", "turnId": "turn",
@@ -117,10 +119,13 @@ def test_checkpoint_restore_reuses_only_the_approved_incident_scope(tmp_path, mo
     assert calls == []
     assert controller.read_text(encoding="utf-8") == "partially saved controller"
     if changed_scope is None:
-        monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+        decisions = replace(
+            composition.APPROVAL_DECISIONS, transactions=gateway.approval_transactions,
+            goals=gateway.goal, desktop=gateway.desktop, shell=gateway.shell, continuations=gateway.continuations,
+        )
         approval_id = result["approval"]["id"]
         approval_scope = AgentApprovalScopeRequest(expectedProjectRoot=str(project), globalOnly=False)
-        receipt = asyncio.run(dashboard_server.app_agent_approve_and_execute(approval_id, approval_scope))
+        receipt = asyncio.run(decisions.approve(approval_id, approval_scope))
         assert receipt["ok"] is True and receipt["execution"]["status"] == "rolled_back"
         assert len(calls) == 1
         assert calls[0][OWNED_ROLLBACK_ARGUMENT] == {"approvalId": "approved-exact-write", "recoveryId": incident["id"]}

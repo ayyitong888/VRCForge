@@ -1,0 +1,104 @@
+"""Doctor, diagnostics and local support HTTP endpoints."""
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from fastapi import APIRouter, HTTPException
+
+from backend.application.diagnostics import Diagnostics, TraceLoggingRequiresDeveloperOptions
+from backend.transport.errors import http_error_detail
+from dashboard_api_models import DiagnosticsConfigRequest, DoctorFixRequest, SupportBundleRequest, SupportFeedbackPreviewRequest, UnityMcpRepairRequest
+from doctor_service import DoctorServiceError
+
+
+def build_router(diagnostics: Diagnostics) -> APIRouter:
+    router = APIRouter()
+
+    @router.get("/api/app/doctor")
+    def read_agentic_app_doctor(projectPath: str | None = None) -> dict[str, Any]:
+        return diagnostics.read_agentic_app_doctor(projectPath)
+
+    @router.post("/api/app/doctor/unity-mcp/repair")
+    async def repair_agentic_app_unity_mcp(request: UnityMcpRepairRequest) -> dict[str, Any]:
+        return await diagnostics.repair_agentic_app_unity_mcp(request)
+
+    @router.post("/api/app/doctor/fix/{check_id}")
+    async def fix_agentic_app_doctor_check(check_id: str, request: DoctorFixRequest) -> dict[str, Any]:
+        await diagnostics.logs.emit_log_async(
+            "info",
+            "doctor",
+            "Doctor repair requested.",
+            {"checkId": check_id, "mode": request.mode},
+        )
+        try:
+            result = await asyncio.to_thread(
+                diagnostics._run_doctor_fix_sync,
+                check_id,
+                request.mode,
+                project_path=request.project_path,
+            )
+        except DoctorServiceError as exc:
+            await diagnostics.logs.emit_log_async(
+                "warn" if exc.status_code < 500 else "error",
+                "doctor",
+                "Doctor repair was not applied.",
+                {"checkId": check_id, "mode": request.mode, "statusCode": exc.status_code},
+            )
+            raise HTTPException(status_code=exc.status_code, detail=http_error_detail(exc)) from exc
+        result_status = str(result.get("status") or "failed")
+        audit_level = (
+            "success"
+            if result_status in {"healthy", "repaired"}
+            else "error"
+            if result_status in {"failed", "error"}
+            else "warn"
+        )
+        await diagnostics.logs.emit_log_async(
+            audit_level,
+            "doctor",
+            "Doctor repair finished." if audit_level == "success" else "Doctor repair requires follow-up.",
+            {
+                "checkId": check_id,
+                "mode": request.mode,
+                "status": result.get("status"),
+                "changed": bool(result.get("changed")),
+            },
+        )
+        return result
+
+    @router.get("/api/app/diagnostics")
+    def read_app_diagnostics() -> dict[str, Any]:
+        return diagnostics.settings.diagnostics_state()
+
+    @router.post("/api/app/diagnostics")
+    async def update_app_diagnostics(request: DiagnosticsConfigRequest) -> dict[str, Any]:
+        try:
+            payload = await asyncio.to_thread(diagnostics.settings.update_app_diagnostics_guarded, request)
+        except TraceLoggingRequiresDeveloperOptions as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Unsupported diagnostic log level.") from exc
+        await diagnostics.logs.emit_log_async(
+            "success",
+            "diagnostics",
+            "Diagnostics settings updated.",
+            {"debugLogging": payload["debugLogging"], "logLevel": payload["logLevel"]},
+        )
+        return payload
+
+    @router.post("/api/app/support-bundle")
+    def create_app_support_bundle(request: SupportBundleRequest) -> dict[str, Any]:
+        return diagnostics.build_support_bundle(request)
+
+    @router.post("/api/app/support-feedback/preview")
+    def preview_app_support_feedback(request: SupportFeedbackPreviewRequest) -> dict[str, Any]:
+        """Build a redacted local draft; this route performs no external submission."""
+        return diagnostics.archive.preview_feedback(request.model_dump(by_alias=True))
+
+    @router.get("/api/app/support-feedback/bundle-preview")
+    def preview_app_support_bundle() -> dict[str, Any]:
+        """Return bounded, redacted excerpts from the newest local support bundle."""
+        return diagnostics.archive.preview_bundle()
+
+    return router

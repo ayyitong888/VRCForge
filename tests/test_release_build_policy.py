@@ -74,6 +74,10 @@ def test_release_payload_keeps_external_stdio_protocol_dependencies_and_smokes_i
     source = _build_script()
 
     assert (
+        r'Copy-Item -LiteralPath .\backend\tools\argument_validation.py -Destination '
+        r'(Join-Path $payloadRoot "backend\tools\argument_validation.py") -Force'
+    ) in source
+    assert (
         'Copy-Item -LiteralPath .\\agent_mcp_2026.py -Destination '
         '(Join-Path $payloadRoot "agent_mcp_2026.py") -Force'
     ) in source
@@ -139,11 +143,13 @@ def test_external_stdio_import_closure_survives_packaging(tmp_path: Path) -> Non
     shutil.copyfile(REPO_ROOT / "tools" / bridge.name, bridge)
     shutil.copyfile(REPO_ROOT / "VERSION", payload / "VERSION")
     for source, destination in re.findall(
-        r'Copy-Item -LiteralPath \.\\([a-z_0-9]+\.py) -Destination '
-        r'\(Join-Path \$payloadRoot "([a-z_0-9]+\.py)"\)',
+        r'Copy-Item -LiteralPath \.\\([\w\\]+\.py) -Destination '
+        r'\(Join-Path \$payloadRoot "([\w\\]+\.py)"\)',
         _build_script(),
     ):
-        shutil.copyfile(REPO_ROOT / source, payload / destination)
+        target = payload / destination.replace("\\", "/")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO_ROOT / source.replace("\\", "/"), target)
     environment = {key: value for key, value in os.environ.items() if key.upper() != "PYTHONPATH"}
     # Isolated mode and a clean environment ensure source-root imports cannot mask
     # a missing file in the staged package.
@@ -179,19 +185,35 @@ def test_external_stdio_import_closure_survives_packaging(tmp_path: Path) -> Non
     initialize_env["LOCALAPPDATA"] = str(tmp_path / "local-app-data")
     initialize_env["APPDATA"] = str(tmp_path / "app-data")
     initialize_env["USERPROFILE"] = str(tmp_path / "user-profile")
-    initialized = subprocess.run(
+    initialized_notification = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+    browse = {
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "vrcforge_list_tool_blocks", "arguments": {}},
+    }
+    invalid_query = {**browse, "id": 3, "params": {**browse["params"], "arguments": {"query": ""}}}
+    requests = initialize_request + "".join(
+        json.dumps(message) + "\n" for message in (initialized_notification, browse, invalid_query)
+    )
+    session = subprocess.run(
         [
             sys.executable, "-I", str(bridge),
             "--base-url", "http://127.0.0.1:1",
             "--config", str(payload / "missing-config.json"),
             "--protocol-profile", "mcp-1x", "--exposure-layer", "planning",
         ],
-        cwd=payload, env=initialize_env, input=initialize_request,
+        cwd=payload, env=initialize_env, input=requests,
         capture_output=True, text=True, timeout=30,
     )
-    assert initialized.returncode == 0, initialized.stderr
-    response = json.loads(initialized.stdout.splitlines()[0])
-    assert response["result"]["serverInfo"]["version"] == (payload / "VERSION").read_text(encoding="utf-8").strip()
+    assert session.returncode == 0, session.stderr
+    messages = [json.loads(line) for line in session.stdout.splitlines()]
+    responses = {msg["id"]: msg for msg in messages if "id" in msg}
+    assert responses[1]["result"]["serverInfo"]["version"] == (payload / "VERSION").read_text(encoding="utf-8").strip()
+    assert "result" in responses[2], json.dumps(responses[2])
+    result = responses[2]["result"]
+    assert result["isError"] is False, result
+    assert result["structuredContent"]["tree"]["name"] == "capabilities"
+    assert responses[3]["result"]["isError"] is True
+    assert responses[3]["result"]["structuredContent"]["issues"][0]["path"] == "query"
 
 
 def test_desktop_project_selection_is_confirmed_before_unity_readiness() -> None:
@@ -605,16 +627,13 @@ def test_release_packaged_backend_smoke_reuses_resolved_python() -> None:
     )
 
 
-def test_backend_packaging_collects_checkpoint_recovery_service() -> None:
+def test_backend_packaging_collects_and_verifies_approval_services() -> None:
     source = (REPO_ROOT / "packaging" / "build_backend.ps1").read_text(encoding="utf-8")
 
-    assert "--hidden-import agent_checkpoint_recovery" in source
-
-
-def test_backend_packaging_collects_approval_transaction_service() -> None:
-    source = (REPO_ROOT / "packaging" / "build_backend.ps1").read_text(encoding="utf-8")
-
-    assert "--hidden-import agent_approval_transactions" in source
+    assert "--collect-submodules backend" in source
+    required = source.split("$requiredRuntimeModules = @(", 1)[1].split(")", 1)[0]
+    assert "'backend.approval.recovery'" in required
+    assert "'backend.approval.transactions'" in required
 
 
 def test_backend_packaging_collects_skill_registry_service() -> None:

@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from agent_gateway import redact_sensitive
+from backend.common.redaction import redact_sensitive
 from agent_tool_result_reader import (
     bind_tool_result_context,
     page_item_request_arguments,
@@ -10,7 +10,7 @@ from agent_tool_result_reader import (
     retain_model_information,
     result_continuation,
 )
-from runtime_planner_service import sanitize_planner_observation_text as sanitize
+from backend.context.observations import sanitize_planner_observation_text as sanitize
 
 
 def _step(result, *, tool="vrcforge_scan_wardrobe"):

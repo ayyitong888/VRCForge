@@ -1,8 +1,12 @@
 from __future__ import annotations
+from backend.context import assembly as context_assembly
+from backend.context import observations
+from backend.unity import approved_writes
 
 from contextlib import nullcontext
 
 import pytest
+from backend.common import values as backend_values
 from tool_failure_guidance import IncompleteToolReceiptWarning
 
 from agent_tool_result_contract import (
@@ -11,10 +15,7 @@ from agent_tool_result_contract import (
 )
 from agent_task_loop import _bounded_outcome
 from external_tool_result_contract import build_external_tool_error
-from runtime_planner_service import (
-    RUNTIME_PLANNER_CAUSAL_OBSERVATION_MAX_CHARS,
-    RuntimePlannerService,
-)
+from backend.context.observations import RUNTIME_PLANNER_CAUSAL_OBSERVATION_MAX_CHARS
 
 
 @pytest.mark.parametrize("failure", [False, True])
@@ -28,12 +29,12 @@ def test_unity_write_journal_warning_survives_app_and_external_receipts(monkeypa
     if failure:
         result.update(success=False, code="test_write_failed", error="test write did not run",
                       data={"mutationStarted": False, "commitState": "not_started"})
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda *_: None)
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *_args, **_kwargs: dashboard_server.McpResult(
+    monkeypatch.setattr(approved_writes, "load_dashboard_settings", lambda *_: None)
+    monkeypatch.setattr(approved_writes, "invoke_unity_mcp", lambda *_args, **_kwargs: backend_values.McpResult(
         exit_code=int(failure), stdout="", stderr="",
         payload={"structuredContent": result, "isError": failure},
     ))
-    receipt = dashboard_server.unity_mcp_write_sync(args)
+    receipt = approved_writes.unity_mcp_write_sync(args)
     assert receipt["ok"] is not failure, receipt
     status = "not_executed" if failure else "pending"
     for surface in ("internal", "external"):
@@ -663,7 +664,7 @@ def test_unknown_commit_facts_are_shared_and_forbid_blind_retry() -> None:
     assert internal["safeToRetry"] is False
     assert "Read back the exact target state" in internal["nextAction"]
     assert internal["recovery"]["required"] is True
-    observation = RuntimePlannerService._llm_loop_step_observation(
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information,
         None,
         {
             "tool": "vrcforge_fixture_write",
@@ -758,7 +759,7 @@ def test_internal_planner_observation_keeps_domain_cause_and_commit_facts() -> N
         write=False,
     )
     bounded = _bounded_outcome(outcome)
-    observation = RuntimePlannerService._llm_loop_step_observation(
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information,
         None,
         {
             "tool": "vrcforge_avatar_upload_readiness",
@@ -801,7 +802,7 @@ def test_internal_planner_observation_keeps_domain_cause_and_commit_facts() -> N
     assert '"commitStateKnown":' not in observation
     # Credential values pass through to the model face (a454051); the export
     # boundary scrubs them.
-    from dashboard_server import _redact_dashboard_text
+    from backend.common.redaction import _redact_dashboard_text
     for sentinel in (
         "planner-password-sentinel",
         "planner-control-token-sentinel",

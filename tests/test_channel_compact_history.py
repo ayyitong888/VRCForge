@@ -1,10 +1,20 @@
+from fastapi import HTTPException
+from tests.app_turn_fixture import bind_app_turns
+from backend.transport.http import turns as turn_routes
+from backend.sessions import history as session_history
+from backend.sessions import project_index as chat_project_index
+from backend.sessions import transcripts
+from backend.transport.http import chats as chat_routes
+
 import asyncio
 import copy
 import json
 
 import pytest
 
+from backend.common import atomic_io
 from channel_runtime_adapter import ChannelRuntimeAdapter
+import chat_transcript_archive as archive
 
 
 def compacted_items():
@@ -139,7 +149,7 @@ def test_actual_adapter_submit_projects_compact_history_without_rewriting_store(
 def test_compact_marker_ids_survive_actual_chat_store_write_and_load():
     from pathlib import Path
 
-    import dashboard_server as server
+    from backend.host import composition as server
     import test_dashboard_server as dashboard_fixture
     from dashboard_api_models import ChatTranscriptsRequest
     from session_store_integrity import is_valid_chat_record
@@ -157,12 +167,12 @@ def test_compact_marker_ids_survive_actual_chat_store_write_and_load():
                 item['response']['plan'].update(summary='original answer', planner='llm', shellNeeded=False)
         chat = {'id': 'compact-store-fixture', 'items': items}
         assert is_valid_chat_record(chat)
-        path = server.chat_transcripts_path()
+        path = chat_project_index.chat_transcripts_path()
         assert path.resolve().is_relative_to(Path(fixture.tuning_store_dir.name).resolve())
-        result, _, _ = server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
+        result, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
         assert result['ok'] is True
-        loaded, source, recovery = server.load_chat_transcript_file(
-            server.chat_store_target(path, scope='app'), scope='app'
+        loaded, source, recovery = transcripts.load_chat_transcript_file(
+            transcripts.chat_store_target(path, scope='app'), scope='app'
         )
         assert source['status'] == 'ok' and recovery is None
         expected = {**chat, 'compactionRecoveryRefs': [
@@ -179,7 +189,7 @@ def test_cold_recovery_ref_survives_same_agent_item_rewrite_and_reload():
     import copy
     from pathlib import Path
 
-    import dashboard_server as server
+    from backend.host import composition as server
     import test_dashboard_server as dashboard_fixture
     from dashboard_api_models import ChatTranscriptsRequest
 
@@ -204,11 +214,11 @@ def test_cold_recovery_ref_survives_same_agent_item_rewrite_and_reload():
             'sourceEntries': [{'role': 'user', 'text': source_text}],
         }]}
         chat = {'id': 'cold-recovery-rewrite', 'items': items}
-        result, _, _ = server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
+        result, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
         assert result['ok'] is True
-        path = server.chat_transcripts_path()
-        loaded, _, recovery = server.load_chat_transcript_file(
-            server.chat_store_target(path, scope='app'), scope='app'
+        path = chat_project_index.chat_transcripts_path()
+        loaded, _, recovery = transcripts.load_chat_transcript_file(
+            transcripts.chat_store_target(path, scope='app'), scope='app'
         )
         assert recovery is None
         first = loaded[0]
@@ -216,7 +226,7 @@ def test_cold_recovery_ref_survives_same_agent_item_rewrite_and_reload():
         assert first['compactionRecoveryRefs'][1]['itemId'] == 'compact-1'
         assert first['compactionRecoveryRefs'][1]['itemType'] == 'compact'
         assert first['items'][1]['compactionRecovery'][0]['sourceEntries'][0]['text'] == source_text
-        recovered = server._read_chat_compaction_recovery(
+        recovered = transcripts._read_chat_compaction_recovery(
             first['id'], '', first['compactionRecoveryRefs']
         )
         assert len(recovered) == 1
@@ -226,19 +236,19 @@ def test_cold_recovery_ref_survives_same_agent_item_rewrite_and_reload():
         fork['id'] = 'cold-recovery-fork'
         for item in fork['items']:
             item.pop('compactionRecovery', None)
-        forked = server._restore_cold_recovery_items(fork, Path(server.chat_transcripts_path()))
+        forked = session_history._restore_cold_recovery_items(fork, Path(chat_project_index.chat_transcripts_path()))
         assert all('compactionRecovery' not in item for item in forked['items'])
 
         rewritten = copy.deepcopy(first)
         rewritten['items'][1].pop('compactionRecovery')
         rewritten['items'][2].pop('compactionRecovery')
         rewritten['items'][1]['response']['plan']['reply'] = 'rewritten answer'
-        result, _, _ = server.write_chat_transcripts_storage(
+        result, _, _ = transcripts.write_chat_transcripts_storage(
             ChatTranscriptsRequest(chats=[rewritten], sourceRevisions=result['sourceRevisions'])
         )
         assert result['ok'] is True
-        [roundtrip], _, recovery = server.load_chat_transcript_file(
-            server.chat_store_target(path, scope='app'), scope='app'
+        [roundtrip], _, recovery = transcripts.load_chat_transcript_file(
+            transcripts.chat_store_target(path, scope='app'), scope='app'
         )
         assert recovery is None
         assert roundtrip['items'][1]['response']['plan']['reply'] == 'rewritten answer'
@@ -250,12 +260,12 @@ def test_cold_recovery_ref_survives_same_agent_item_rewrite_and_reload():
 
 @pytest.fixture
 def legacy_chat(tmp_path, monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
     from test_native_history_storage import recovery_record
 
     path = tmp_path / "chats.json"
-    monkeypatch.setattr(server, "chat_transcripts_path", lambda: path)
-    monkeypatch.setattr(server, "chat_project_index_path", lambda: tmp_path / "projects.json")
+    monkeypatch.setattr(chat_project_index, "chat_transcripts_path", lambda: path)
+    monkeypatch.setattr(chat_project_index, "chat_project_index_path", lambda: tmp_path / "projects.json")
     rows = [recovery_record("same"), {**recovery_record("same"), "summarySource": "provider"}]
     def write(with_recovery=True):
         items = [{"id": "u", "type": "user", "text": "First request"}]
@@ -265,12 +275,12 @@ def legacy_chat(tmp_path, monkeypatch):
             if id_ == "src":
                 item["compactionRecovery"] = [*rows, rows[0]]
             items.append(item)
-        packed, blobs = server.encode_archived_chats([{"id": "chat", "sessionId": "s", "items": items}])
+        packed, blobs = archive.encode_chats([{"id": "chat", "sessionId": "s", "items": items}])
         for digest, blob in blobs.items():
-            server.atomic_write_bytes(server.chat_archive_blob_path(path, digest), blob["data"])
-        server.atomic_write_json(path, {"version": 2, "chats": packed})
-        return {item["id"]: item[server.CHAT_ARCHIVE_REF_FIELD] for item in packed[0]["items"]
-                if server.CHAT_ARCHIVE_REF_FIELD in item}
+            atomic_io.atomic_write_bytes(archive.blob_path(path, digest), blob["data"])
+        atomic_io.atomic_write_json(path, {"version": 2, "chats": packed})
+        return {item["id"]: item[archive.REF_FIELD] for item in packed[0]["items"]
+                if archive.REF_FIELD in item}
     return server, path, rows, write
 
 
@@ -278,48 +288,48 @@ def test_incomplete_legacy_discovery_keeps_original_archive_across_load_send_and
     from agent_native_history_store import project_native_binding
     from dashboard_api_models import AgentRuntimeMessageRequest, SingleChatTranscriptRequest
     from test_native_runtime_gateway import finish, setup_gateway
-    import chat_transcript_archive as archive
     from unittest.mock import patch
 
     server, path, rows, write = legacy_chat
     refs = write()
-    server.chat_archive_blob_path(path, refs["ordinary"]["digest"]).unlink()
-    loaded = server.read_single_chat("chat", "", before=None, full=True)
+    archive.blob_path(path, refs["ordinary"]["digest"]).unlink()
+    loaded = transcripts.read_single_chat("chat", "", before=None, full=True)
     chat = loaded["chats"][0]
     assert chat["compactionRecoveryRefsIncomplete"] and [r["itemId"] for r in chat["compactionRecoveryRefs"]] == ["src"]
     assert chat["items"][1]["code"] == "chat_archive_unavailable"
     from starlette.requests import Request
-    legacy_view = server.read_chat_transcripts(Request({"type": "http", "query_string": b""}))
+    legacy_view = chat_routes.read_chat_transcripts(Request({"type": "http", "query_string": b""}))
     assert not legacy_view["writeBlocked"] and legacy_view["chats"][0]["items"][1] == chat["items"][1]
 
     gateway, model, _ = setup_gateway(tmp_path, [finish, finish])
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
+    bind_app_turns(monkeypatch, server, gateway)
     request = AgentRuntimeMessageRequest(message="continue", chatId="chat", session_id="s", clientTurnId="first")
     with patch.object(archive, "_read_blob", wraps=archive._read_blob) as reads:
-        asyncio.run(server.app_agent_runtime_message(request))
+        asyncio.run(turn_routes.app_agent_runtime_message(request))
         assert [args.args[1]["itemId"] for args in reads.call_args_list] == ["src"]
         reads.reset_mock()
-        asyncio.run(server.app_agent_runtime_message(request.model_copy(update={"client_turn_id": "next"})))
+        asyncio.run(turn_routes.app_agent_runtime_message(request.model_copy(update={"client_turn_id": "next"})))
         assert reads.call_count == 0
     assert len(model.requests) == 2
     assert [row["summarySource"] for row in gateway.runtime_sessions.native_recovery_index(
         "s", binding=project_native_binding(""))] == ["fallback", "provider"]
 
     new = {"id": "after", "type": "user", "text": "next"}
-    receipt, _, _ = server.write_single_chat_storage(SingleChatTranscriptRequest(
+    receipt, _, _ = transcripts.write_single_chat_storage(SingleChatTranscriptRequest(
         chatId="chat", sourceRevisions=[loaded["sourceRevision"]], chatPatch={
             "baseDigest": loaded["chatDigests"]["chat"], "metadataPatch": [], "itemOrder": ["u", "ordinary", "src", "after"],
             "itemPatches": {}, "newItems": {"after": new}}))
     assert receipt["ok"]
     persisted = json.loads(path.read_text())["chats"][0]
-    assert persisted["items"][1][server.CHAT_ARCHIVE_REF_FIELD] == refs["ordinary"]
+    assert persisted["items"][1][archive.REF_FIELD] == refs["ordinary"]
     assert persisted["items"][-1] == new and persisted["compactionRecoveryRefsIncomplete"]
 
 
 @pytest.mark.parametrize("changed_chat", ["chat", "other"])
 def test_discovery_index_cas_conflict_returns_original_snapshot(legacy_chat, monkeypatch, changed_chat):
-    import dashboard_server as server
-    from chat_snapshot_transport import chat_metadata_shapes
+    from backend.host import composition as server
+    from chat_snapshot_transport import chat_digests, chat_metadata_shapes
     from dashboard_api_models import SingleChatTranscriptRequest
     from session_store_integrity import scan_session_store
 
@@ -328,13 +338,12 @@ def test_discovery_index_cas_conflict_returns_original_snapshot(legacy_chat, mon
     document = json.loads(path.read_bytes())
     other = {"id": "other", "items": [{"id": "other-user", "type": "user", "text": "before"}]}
     document["chats"].append(other)
-    server.atomic_write_json(path, document)
-    original_revision = scan_session_store(server.chat_store_target(path, scope="app"))
+    atomic_io.atomic_write_json(path, document)
+    original_revision = scan_session_store(transcripts.chat_store_target(path, scope="app"))
     original_source_revision = {"storeId": original_revision["storeId"], "scope": "app",
                                 "exists": original_revision["exists"], "digest": original_revision["digest"],
                                 "status": original_revision["status"]}
 
-    real_scan = server.scan_session_store
     scans = 0
 
     def scan_with_external_update(target, **kwargs):
@@ -344,17 +353,17 @@ def test_discovery_index_cas_conflict_returns_original_snapshot(legacy_chat, mon
             changed = json.loads(path.read_bytes())
             row = next(chat for chat in changed["chats"] if chat["id"] == changed_chat)
             row["items"].append({"id": "external-update", "type": "user", "text": "new disk state"})
-            server.atomic_write_json(path, changed)
-        return real_scan(target, **kwargs)
+            atomic_io.atomic_write_json(path, changed)
+        return scan_session_store(target, **kwargs)
 
-    monkeypatch.setattr(server, "scan_session_store", scan_with_external_update)
-    loaded = server.read_single_chat("chat", "", before=None, full=True)
+    monkeypatch.setattr(transcripts, "scan_session_store", scan_with_external_update)
+    loaded = transcripts.read_single_chat("chat", "", before=None, full=True)
     page = loaded["chats"][0]
     assert page["items"][-1]["id"] == "src"
     assert any(item.get("compactionRecovery") for item in page["items"])
     assert "compactionRecoveryRefs" not in page
     assert loaded["sourceRevision"] == original_source_revision
-    assert loaded["chatDigests"] == server.chat_digests([page])
+    assert loaded["chatDigests"] == chat_digests([page])
     assert loaded["chatMetadataShapes"] == chat_metadata_shapes([page])
     persisted = json.loads(path.read_bytes())
     changed = next(chat for chat in persisted["chats"] if chat["id"] == changed_chat)
@@ -362,8 +371,8 @@ def test_discovery_index_cas_conflict_returns_original_snapshot(legacy_chat, mon
     if changed_chat == "chat":
         assert len(changed["items"]) == len(document["chats"][0]["items"]) + 1
 
-    with pytest.raises(server.HTTPException) as stale_write:
-        server.write_single_chat_storage(SingleChatTranscriptRequest(
+    with pytest.raises(HTTPException) as stale_write:
+        transcripts.write_single_chat_storage(SingleChatTranscriptRequest(
             chatId="chat", sourceRevisions=[loaded["sourceRevision"]], chatPatch={
                 "baseDigest": loaded["chatDigests"]["chat"],
                 "metadataPatch": [],
@@ -376,13 +385,13 @@ def test_discovery_index_cas_conflict_returns_original_snapshot(legacy_chat, mon
 
 
 def test_discovery_index_without_source_conflict_persists_index_and_revision(legacy_chat):
-    import dashboard_server as server
+    from backend.host import composition as server
     from session_store_integrity import scan_session_store
 
     server, path, _, write = legacy_chat
     write()
-    loaded = server.read_single_chat("chat", "", before=None, full=True)
-    disk_source = scan_session_store(server.chat_store_target(path, scope="app"))
+    loaded = transcripts.read_single_chat("chat", "", before=None, full=True)
+    disk_source = scan_session_store(transcripts.chat_store_target(path, scope="app"))
     assert loaded["chats"][0]["compactionRecoveryRefs"]
     assert not loaded["chats"][0].get("compactionRecoveryRefsIncomplete")
     assert loaded["sourceRevision"]["digest"] == disk_source["digest"]
@@ -391,22 +400,22 @@ def test_discovery_index_without_source_conflict_persists_index_and_revision(leg
 
 @pytest.mark.parametrize("failure", ["different_conflict", "other_http", "non_http"])
 def test_discovery_index_only_ignores_the_source_snapshot_conflict(legacy_chat, monkeypatch, failure):
-    import dashboard_server as server
+    from backend.host import composition as server
 
     server, path, _, write = legacy_chat
     write()
     document = json.loads(path.read_bytes())
     record = document["chats"][0]
     update = {**record, "compactionRecoveryRefs": [{"itemId": "src", "chatId": "chat"}]}
-    target = server.chat_store_target(path, scope="app")
+    target = transcripts.chat_store_target(path, scope="app")
     source = {"storeId": target.store_id, "scope": "app", "exists": True, "digest": "old", "status": "ok"}
 
     if failure == "different_conflict":
-        error = server.HTTPException(status_code=409, detail={"code": "chat_store_recovery_required"})
-        expected = server.HTTPException
+        error = HTTPException(status_code=409, detail={"code": "chat_store_recovery_required"})
+        expected = HTTPException
     elif failure == "other_http":
-        error = server.HTTPException(status_code=500, detail={"code": "chat_store_snapshot_changed"})
-        expected = server.HTTPException
+        error = HTTPException(status_code=500, detail={"code": "chat_store_snapshot_changed"})
+        expected = HTTPException
     else:
         error = ValueError("unexpected source validation failure")
         expected = ValueError
@@ -414,9 +423,9 @@ def test_discovery_index_only_ignores_the_source_snapshot_conflict(legacy_chat, 
     def raise_validation_error(*args, **kwargs):
         raise error
 
-    monkeypatch.setattr(server, "_assert_chat_source_revision", raise_validation_error)
+    monkeypatch.setattr(transcripts, "_assert_chat_source_revision", raise_validation_error)
     with pytest.raises(expected) as propagated:
-        server._save_discovered_chat_refs(document, record, update, target, source)
+        transcripts._save_discovered_chat_refs(document, record, update, target, source)
     assert propagated.value is error
 
 
@@ -426,15 +435,15 @@ def test_required_archive_failure_uses_matching_body_and_identifies_unresolved_r
     # A previous release had the message locator but no recovery identity projection.
     old = json.loads(path.read_bytes())
     old["chats"][0]["compactionRecoveryRefs"] = [refs["src"]]
-    server.atomic_write_json(path, old)
-    loaded = server.read_single_chat("chat", "", before=None, full=True)
+    atomic_io.atomic_write_json(path, old)
+    loaded = transcripts.read_single_chat("chat", "", before=None, full=True)
     assert [r["itemId"] for r in loaded["chats"][0]["compactionRecoveryRefs"]] == ["src"]
     before = path.read_bytes()
     assert not json.loads(before)["chats"][0].get("compactionRecoveryRefsIncomplete")
-    server.chat_archive_blob_path(path, refs["src"]["digest"]).unlink()
-    assert server._read_chat_compaction_recovery("chat", "", carried=rows) == rows
-    with pytest.raises(server.HTTPException) as blocked:
-        server._read_chat_compaction_recovery("chat", "", carried=[rows[0]])
+    archive.blob_path(path, refs["src"]["digest"]).unlink()
+    assert transcripts._read_chat_compaction_recovery("chat", "", carried=rows) == rows
+    with pytest.raises(HTTPException) as blocked:
+        transcripts._read_chat_compaction_recovery("chat", "", carried=[rows[0]])
     assert blocked.value.status_code == 409
     assert blocked.value.detail["chatId"] == "chat" and blocked.value.detail["itemId"] == "src"
     assert blocked.value.detail["ref"] == refs["src"]["digest"]
@@ -445,51 +454,51 @@ def test_legacy_unknown_is_distinct_from_confirmed_empty(legacy_chat):
     server, path, _, write = legacy_chat
     refs = write(False)
     original = path.read_bytes()
-    blob = server.chat_archive_blob_path(path, refs["ordinary"]["digest"])
+    blob = archive.blob_path(path, refs["ordinary"]["digest"])
     body = blob.read_bytes()
     blob.unlink()
-    assert server._read_chat_compaction_recovery("chat", "") == []
-    assert server.read_single_chat("chat", "", before=None, full=True)["chats"][0]["items"][1]["type"] == "error"
+    assert transcripts._read_chat_compaction_recovery("chat", "") == []
+    assert transcripts.read_single_chat("chat", "", before=None, full=True)["chats"][0]["items"][1]["type"] == "error"
     assert path.read_bytes() == original
     blob.write_bytes(body)
-    loaded = server.read_single_chat("chat", "", before=None, full=True)
+    loaded = transcripts.read_single_chat("chat", "", before=None, full=True)
     assert loaded["chats"][0]["compactionRecoveryRefs"] == []
     assert json.loads(path.read_text())["chats"][0]["compactionRecoveryRefs"] == []
     blob.unlink()
-    assert server._read_chat_compaction_recovery("chat", "") == []
+    assert transcripts._read_chat_compaction_recovery("chat", "") == []
 
 def test_exact_old_ref_after_same_item_rewrite_and_incomplete_recovery_body(legacy_chat):
     server, path, rows, write = legacy_chat
     refs = write()
-    loaded = server.read_single_chat("chat", "", before=None, full=True)["chats"][0]
+    loaded = transcripts.read_single_chat("chat", "", before=None, full=True)["chats"][0]
     original_index = loaded["compactionRecoveryRefs"][0]
     changed = loaded["items"][-1]
     changed.pop("compactionRecovery")
-    [packed], blobs = server.encode_archived_chats([loaded])
+    [packed], blobs = archive.encode_chats([loaded])
     for digest, blob in blobs.items():
-        server.atomic_write_bytes(server.chat_archive_blob_path(path, digest), blob["data"])
-    current = packed["items"][-1][server.CHAT_ARCHIVE_REF_FIELD]
+        atomic_io.atomic_write_bytes(archive.blob_path(path, digest), blob["data"])
+    current = packed["items"][-1][archive.REF_FIELD]
     packed["compactionRecoveryRefs"] = []
-    server.atomic_write_json(path, {"version": 2, "chats": [packed]})
-    assert server._read_chat_compaction_recovery("chat", "", [refs["src"]]) == rows
-    with pytest.raises(server.HTTPException) as missing:
-        server._read_chat_compaction_recovery("chat", "", [current])
+    atomic_io.atomic_write_json(path, {"version": 2, "chats": [packed]})
+    assert transcripts._read_chat_compaction_recovery("chat", "", [refs["src"]]) == rows
+    with pytest.raises(HTTPException) as missing:
+        transcripts._read_chat_compaction_recovery("chat", "", [current])
     assert missing.value.detail["ref"] == current["digest"]
 
     # The file is readable, but one of the identities in the owning index has no body.
     changed["compactionRecovery"] = rows[0]
-    [packed], blobs = server.encode_archived_chats([loaded])
+    [packed], blobs = archive.encode_chats([loaded])
     for digest, blob in blobs.items():
-        server.atomic_write_bytes(server.chat_archive_blob_path(path, digest), blob["data"])
-    current = packed["items"][-1][server.CHAT_ARCHIVE_REF_FIELD]
+        atomic_io.atomic_write_bytes(archive.blob_path(path, digest), blob["data"])
+    current = packed["items"][-1][archive.REF_FIELD]
     packed["compactionRecoveryRefs"] = [{**current, "recoveryKeys": original_index["recoveryKeys"]}]
-    server.atomic_write_json(path, {"version": 2, "chats": [packed]})
-    with pytest.raises(server.HTTPException) as missing:
-        server._read_chat_compaction_recovery("chat", "")
+    atomic_io.atomic_write_json(path, {"version": 2, "chats": [packed]})
+    with pytest.raises(HTTPException) as missing:
+        transcripts._read_chat_compaction_recovery("chat", "")
     assert missing.value.detail["itemId"] == "src"
-    assert server._read_chat_compaction_recovery("chat", "", carried=[rows[1]]) == [rows[1], rows[0]]
+    assert transcripts._read_chat_compaction_recovery("chat", "", carried=[rows[1]]) == [rows[1], rows[0]]
     # An old message blob may already be pruned. Its projected identities
     # can still be supplied by the rewritten item plus a carried body.
-    server.chat_archive_blob_path(path, original_index["digest"]).unlink()
-    recovered = server._read_chat_compaction_recovery("chat", "", [original_index], carried=[rows[1]])
+    archive.blob_path(path, original_index["digest"]).unlink()
+    recovered = transcripts._read_chat_compaction_recovery("chat", "", [original_index], carried=[rows[1]])
     assert recovered == [rows[1], rows[0]]

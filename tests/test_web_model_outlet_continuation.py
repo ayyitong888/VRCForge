@@ -1,7 +1,7 @@
 import json
 
 from general_agent_tools import web_search
-from runtime_planner_service import planner_read_output_evidence
+from backend.context.observations import planner_read_output_evidence
 
 
 class _Response:
@@ -66,7 +66,7 @@ def test_model_outlet_cursor_reads_the_current_search_page():
 
 
 def test_model_outlet_sanitizes_query_and_rejects_untrusted_cursor_fields():
-    from dashboard_server import _redact_dashboard_text
+    from backend.common.redaction import _redact_dashboard_text
     result = {
         "query": "api_key=SECRET_QUERY",
         "results": [], "offset": 0, "nextOffset": None, "totalCount": 0,

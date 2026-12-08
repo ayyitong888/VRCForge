@@ -1,4 +1,6 @@
 """Compile production path selectors with exact-name scene doubles, not a Unity acceptance substitute."""
+
+from backend.unity import inspection
 from pathlib import Path
 from unittest.mock import patch
 
@@ -6,6 +8,9 @@ import pytest
 
 from test_constraint_conversion_scope_runtime import run
 from test_wardrobe_avatar_identity_runtime import _extract
+
+from backend.common import values as backend_values
+import backend.unity.results as unity_results
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -74,30 +79,32 @@ return failures==0?0:1;
     run(tmp_path, code)
 
 
-@pytest.mark.parametrize("tool", ["scan_avatar_performance_sync", "scan_thry_avatar_performance_sync"])
+@pytest.mark.parametrize("tool", [
+    pytest.param("vrcforge_scan_avatar_performance", id="scan_avatar_performance_sync"),
+    pytest.param("vrcforge_scan_thry_avatar_performance", id="scan_thry_avatar_performance_sync"),
+])
 def test_performance_gateway_preserves_exact_avatar_path(tmp_path, tool):
-    import dashboard_server as app
+    from backend.host import composition as app
     observed = []
     with (
-        patch.object(app, "load_dashboard_settings"),
-        patch.object(app, "build_dashboard_artifact_path", return_value=tmp_path / "scan.json"),
-        patch.object(app, "write_dashboard_json_artifact"),
-        patch.object(app, "invoke_unity_mcp", side_effect=lambda settings, name, args: observed.append(args) or {}),
-        patch.object(app, "extract_tool_result_payload", return_value={"ok": True}),
+        patch.object(inspection, "load_dashboard_settings"),
+        patch.object(unity_results, "build_dashboard_artifact_path", return_value=tmp_path / "scan.json"),
+        patch.object(unity_results, "write_dashboard_json_artifact"),
+        patch.object(inspection, "invoke_unity_mcp", side_effect=lambda settings, name, args: observed.append(args) or {}),
+        patch.object(backend_values, "extract_tool_result_payload", return_value={"ok": True}),
     ):
-        getattr(app, tool)({"avatarPath": " Avatar "})
+        app.AGENT_GATEWAY._tools[tool].handler({"avatarPath": " Avatar "})
     assert observed[0]["avatarPath"] == " Avatar "
 
 
 def test_inbound_gateway_preserves_target_and_component_paths():
-    import dashboard_server as app
     observed = []
     with (
-        patch.object(app, "load_dashboard_settings"),
-        patch.object(app, "invoke_unity_mcp", side_effect=lambda settings, name, args, **kwargs: observed.append(args) or app.McpResult(exit_code=0, stdout="", stderr="", payload={"structuredContent": {"ok": True}})),
-        patch.object(app, "extract_tool_result_payload", return_value={"ok": True}),
+        patch.object(inspection, "load_dashboard_settings"),
+        patch.object(inspection, "invoke_unity_mcp", side_effect=lambda settings, name, args, **kwargs: observed.append(args) or backend_values.McpResult(exit_code=0, stdout="", stderr="", payload={"structuredContent": {"ok": True}})),
+        patch.object(backend_values, "extract_tool_result_payload", return_value={"ok": True}),
     ):
-        app.scan_inbound_reference_closure_sync({
+        inspection.scan_inbound_reference_closure_sync({
             "avatarPath": " Avatar ", "targetPaths": [" Avatar /Part ", "   "],
             "targetComponentSelectors": [{"objectPath": " Avatar /Part ", "componentType": "UnityEngine.Transform"}],
         })

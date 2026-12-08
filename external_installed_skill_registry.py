@@ -2,13 +2,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from agent_gateway import (
-    AgentGatewayError,
-    SKILL_ID_RE,
-    ensure_dict,
-    ensure_list,
-    ensure_string_list,
-)
+from backend.common.values import ensure_dict, ensure_list, ensure_string_list
+from backend.tools.contracts import AgentGatewayError
+from backend.skills.catalog import SKILL_ID_RE
 from agent_skill_registry import AgentSkillRegistryService
 from skill_packages import SkillPackageError, SkillPackageService
 

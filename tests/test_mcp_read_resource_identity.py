@@ -3,17 +3,16 @@ from types import SimpleNamespace
 
 import pytest
 
-import agent_gateway
-from agent_gateway import AgentGateway
-from mcp_resource_registry import McpResourceError
+from backend.host.gateway import AgentGateway
+from backend.external.resource_contract import McpResourceError
 from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 
 
 def _gateway(tmp_path, monkeypatch, handler, tool_name="vrcforge_scan_materials"):
     gateway = AgentGateway(tmp_path / "config/gateway.json", tmp_path / "audit")
     gateway.register_tool(tool_name, "Inspect Unity data", "unity", handler, write=False)
-    monkeypatch.setattr(gateway, "ensure_config", lambda: SimpleNamespace(enabled=True))
-    monkeypatch.setattr(gateway, "_external_mcp_read_tool_visible", lambda *args: True)
+    monkeypatch.setattr(gateway.external_config, "ensure_config", lambda: SimpleNamespace(enabled=True))
+    monkeypatch.setattr(gateway.external_catalog, "read_tool_visible", lambda *args: True)
     return gateway
 
 
@@ -38,9 +37,9 @@ def test_optional_bound_read_publishes_verified_identity(tmp_path, monkeypatch):
         tool_name="vrcforge_scan_animation_bindings",
     )
     arguments = {"projectPath": str(tmp_path), "executionTarget": target}
-    result = gateway.call_external_mcp_tool("vrcforge_scan_animation_bindings", arguments)
-    gateway.publish_mcp_tool_result_resource("vrcforge_scan_animation_bindings", arguments, result, source_mode="test")
-    receipt = gateway.read_mcp_resource(result["operationResource"])["structuredContent"]
+    result = gateway.external_tools.call_external_mcp_tool("vrcforge_scan_animation_bindings", arguments)
+    gateway.resources.publish_mcp_tool_result_resource("vrcforge_scan_animation_bindings", arguments, result, source_mode="test")
+    receipt = gateway.resources.read_mcp_resource(result["operationResource"])["structuredContent"]
 
     assert handler_arguments[0]["executionTarget"]["project"]["projectId"] == "project-a"
     assert receipt["identity"]["projectId"] == "project-a"
@@ -51,7 +50,7 @@ def test_optional_bound_read_publishes_verified_identity(tmp_path, monkeypatch):
 
 def test_ordinary_unbound_read_keeps_its_existing_behavior(tmp_path, monkeypatch):
     gateway = _gateway(tmp_path, monkeypatch, lambda _: {"ok": True, "materials": []})
-    result = gateway.call_external_mcp_tool("vrcforge_scan_materials", {"projectPath": str(tmp_path)})
+    result = gateway.external_tools.call_external_mcp_tool("vrcforge_scan_materials", {"projectPath": str(tmp_path)})
     assert result["status"] in {"ok", "empty"}
     assert "executionTarget" not in result
 
@@ -59,7 +58,7 @@ def test_ordinary_unbound_read_keeps_its_existing_behavior(tmp_path, monkeypatch
 def test_unbound_read_resource_is_explicitly_unusable_as_current_identity(tmp_path):
     gateway = AgentGateway(tmp_path / "config/gateway.json", tmp_path / "audit")
     result = {"ok": True, "status": "ok", "operationId": "unbound-read", "value": 1}
-    receipt = gateway.publish_mcp_tool_result_resource(
+    receipt = gateway.resources.publish_mcp_tool_result_resource(
         "vrcforge_scan_animation_bindings", {"projectPath": str(tmp_path)}, result,
         source_mode="test",
     )
@@ -67,7 +66,7 @@ def test_unbound_read_resource_is_explicitly_unusable_as_current_identity(tmp_pa
     assert receipt["stale"] is True
     assert receipt["staleReason"] == "execution_target_missing"
     with pytest.raises(McpResourceError, match="stale"):
-        gateway._mcp_resources.validate_reference(receipt["uri"], expected_type="operation_receipt")
+        gateway.resources.registry.validate_reference(receipt["uri"], expected_type="operation_receipt")
 
 
 def test_animation_binding_schema_exposes_exact_optional_execution_target():
@@ -87,12 +86,12 @@ def test_animation_binding_schema_exposes_exact_optional_execution_target():
 )
 def test_unbound_derived_resources_share_unknown_identity_state(tmp_path, tool_name, resource_type):
     gateway = AgentGateway(tmp_path / "config/gateway.json", tmp_path / "audit")
-    with gateway.resource_context("fixture-session"):
+    with gateway.resources.resource_context("fixture-session"):
         result = {"ok": True, "status": "ok", "operationId": f"{resource_type}-unbound"}
-        gateway.publish_mcp_tool_result_resource(tool_name, {}, result, source_mode="test")
+        gateway.resources.publish_mcp_tool_result_resource(tool_name, {}, result, source_mode="test")
 
         listed = gateway.list_mcp_resources()["resources"]
         derived = next(item for item in listed if item["_meta"]["resourceType"] == resource_type)
         assert derived["_meta"]["stale"] is True
         with pytest.raises(McpResourceError, match="stale"):
-            gateway._mcp_resources.validate_reference(derived["uri"], expected_type=resource_type)
+            gateway.resources.registry.validate_reference(derived["uri"], expected_type=resource_type)

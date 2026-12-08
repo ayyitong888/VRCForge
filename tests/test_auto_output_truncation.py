@@ -7,13 +7,13 @@ import json
 from copy import deepcopy
 from pathlib import Path
 
-import dashboard_server
+from backend.host import composition
 import pytest
 
 from agent_output_truncation import OUTPUT_FEEDBACK_PREFIX
 from agent_task_loop import canonical_action_id
 from chatgpt_integration.adapter import build_responses_input
-from provider_configuration_service import ProviderApiConfig
+from backend.providers.configuration_service import ProviderApiConfig
 from telegram_bot_host import TelegramBotHost
 from telegram_bot_store import TelegramBotStore
 from tests.test_agent_configured_provider_loop import _configured_service, _isolated_gateway
@@ -106,15 +106,15 @@ def _run_auto(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outputs: list, *,
 
     with _isolated_gateway(tmp_path) as gateway:
         with monkeypatch.context() as scoped:
-            scoped.setattr(dashboard_server, "PROVIDER_CONFIGURATION", configured)
+            scoped.setattr(composition._RUNTIME_PLANNER_TURN, "configuration", configured)
             if output_limit is not None:
-                scoped.setattr(type(dashboard_server.PROVIDER_MODEL_CATALOG), "resolve_output_limit",
+                scoped.setattr(type(composition.PROVIDER_MODEL_CATALOG), "resolve_output_limit",
                                lambda _self, _config: output_limit)
             if execute is None:
                 scoped.setattr(type(gateway.runtime_skills), "execute", execute_skill)
             else:
                 scoped.setattr(type(gateway.runtime_skills), "execute", execute)
-            result = gateway.runtime_message({
+            result = gateway.turns.run_turn({
                 "message": "Use the configured provider and complete the task.",
                 "provider": "custom", "model": "loop-model", "session_id": "auto-trunc-session",
                 "client_turn_id": "auto-trunc-turn", "maxAgenticTurns": 8,

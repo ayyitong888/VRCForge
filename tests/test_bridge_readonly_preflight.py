@@ -4,19 +4,20 @@ import json
 
 import pytest
 
-from agent_gateway import AgentGateway, AgentGatewayConfig
+from backend.host.gateway import AgentGateway
+from backend.external.config import AgentGatewayConfig
 from tools.vrcforge_agent_mcp_stdio import VRCForgeBridge
 
 
 @pytest.mark.parametrize("has_write_tools", [False, True])
 def test_preflight_reports_write_readiness_from_gateway_catalogue(tmp_path, monkeypatch, has_write_tools):
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
-    gateway.save_config(AgentGatewayConfig(enabled=True, token="fixture-token"))
+    gateway.external_config.save_config(AgentGatewayConfig(enabled=True, token="fixture-token"))
     gateway.register_tool("vrcforge_health", "Read health.", "read/debug", lambda _: {"ok": True}, write=False)
     if has_write_tools:
         gateway.approval_transactions.register_write_handler("vrcforge_register_project", "Register project.", "medium", lambda _: {"ok": True})
     monkeypatch.delenv("VRCFORGE_AGENT_TOKEN", raising=False)
-    bridge = VRCForgeBridge(base_url="http://127.0.0.1:1", config_path=gateway.config_path, start_runtime=False, timeout_seconds=1)
+    bridge = VRCForgeBridge(base_url="http://127.0.0.1:1", config_path=gateway.external_config.path, start_runtime=False, timeout_seconds=1)
 
     def read_catalogue(method, params, **_kwargs):
         assert method == "tools/list"

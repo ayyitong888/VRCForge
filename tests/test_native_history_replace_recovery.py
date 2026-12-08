@@ -1,4 +1,5 @@
 """Local persistence retry must not repeat a model request or an executed tool."""
+from backend.agent import failures as planner_failures
 import json
 from pathlib import Path
 
@@ -6,7 +7,7 @@ import pytest
 
 import agent_native_history_store as history
 from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 
 
 def denied():
@@ -54,7 +55,7 @@ def test_persistent_denial_is_bounded_and_classified_as_local(tmp_path, monkeypa
         history.NativeHistoryStore(tmp_path).save("s", {"binding": "b"}, {})
     from atomic_file_replace import _RETRY_DELAYS_SECONDS
     assert len(attempts) == len(_RETRY_DELAYS_SECONDS) + 1
-    assert RuntimePlannerService._planner_failure_code(caught.value) == "native_history_save_failed"
+    assert planner_failures.planner_failure_code(caught.value) == "native_history_save_failed"
     assert not list(tmp_path.glob(".native-*"))
 
 

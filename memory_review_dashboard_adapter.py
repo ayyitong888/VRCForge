@@ -28,29 +28,6 @@ MEMORY_REVIEW_AUDIT_SCAN_MAX_BYTES = 2 * 1024 * 1024
 MEMORY_REVIEW_AUDIT_SCAN_MAX_ROWS = 500
 
 
-class MemoryReviewSourceCommitLock:
-    """Hold all source writers in one documented order through commit."""
-
-    def __init__(self, *locks: Any) -> None:
-        self._locks = tuple(locks)
-
-    def __enter__(self) -> "MemoryReviewSourceCommitLock":
-        acquired: list[Any] = []
-        try:
-            for lock in self._locks:
-                lock.acquire()
-                acquired.append(lock)
-        except BaseException:
-            for lock in reversed(acquired):
-                lock.release()
-            raise
-        return self
-
-    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
-        for lock in reversed(self._locks):
-            lock.release()
-
-
 @dataclass(frozen=True)
 class MemoryReviewDashboardAdapter:
     """Bind Memory Review domain policy to the existing dashboard stores."""

@@ -1,12 +1,14 @@
+from backend.context import native as native_context
+from backend.context import prompt as legacy_prompt
+from backend.context import selection as tool_selection
 from copy import deepcopy
 import json
 
 import pytest
 
-from runtime_planner_service import (
-    PlannerCatalogSnapshot, PlannerTool, RuntimePlannerService,
-    planner_tool_usage_description,
-)
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
+from backend.agent.planner import RuntimePlannerService
+from backend.context.observations import planner_tool_usage_description
 
 
 def fixture_tools():
@@ -33,7 +35,7 @@ class Catalog:
 
 def build(planner, layer, plan, selections, blocks):
     observe = {"planMode": plan, "internalToolSelections": selections}
-    request, selected = planner._build_native_plan_request(
+    request, selected = native_context.build_native_plan_request(planner.projection,
         [], observe=observe, exposure_layer=layer, project_context_active=False,
         project_path="", internal_tool_blocks=blocks, global_instructions="", project_instructions="",
     )
@@ -72,7 +74,7 @@ def test_native_keeps_core_and_control_prefix_across_load_append_unload(layer, p
         frozen = deepcopy(selections)
         request, observe = build(planner, layer, plan, selections, blocks)
         assert request["tools"] == fixed_tools
-        _, selected = planner._select_plan_tools(Catalog().read(layer), blocks, observe)
+        _, selected = tool_selection.select_plan_tools(Catalog().read(layer), blocks, observe)
         expected_names = [t.name for t in selected]
         state = runtime_state(request)
         assert state["availableToolNames"] == expected_names
@@ -101,9 +103,9 @@ def test_legacy_preserves_catalog_order_and_native_does_not_mutate_catalog():
     planner = RuntimePlannerService(catalog=Catalog(), desktop=None)
     kwargs = dict(observe={}, exposure_layer="execution", project_context_active=False,
                   project_path="", internal_tool_blocks=None, global_instructions="", project_instructions="")
-    before = planner._build_llm_plan_prompt("inspect", [], **kwargs)
-    planner._build_native_plan_request([], **kwargs)
-    after = planner._build_llm_plan_prompt("inspect", [], **kwargs)
+    before = legacy_prompt.build_llm_plan_prompt(planner.projection, "inspect", [], **kwargs)
+    native_context.build_native_plan_request(planner.projection, [], **kwargs)
+    after = legacy_prompt.build_llm_plan_prompt(planner.projection, "inspect", [], **kwargs)
     assert before == after
     positions = [before.index(f"- {tool.name}") for tool in fixture_tools()]
     assert positions == sorted(positions)

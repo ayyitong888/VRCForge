@@ -1,4 +1,7 @@
 """Session choices must reach the real runtime Provider boundary without global writes."""
+from backend.providers.turn_model import RuntimePlannerProviderTurnBinding
+from tests.runtime_model_fixture import make_runtime_model
+import vrchat_blendshape_agent as model_sdk
 import json
 from copy import deepcopy
 from dataclasses import replace
@@ -6,10 +9,10 @@ from vrchat_blendshape_agent import LlmPlanResponse
 
 import pytest
 
-import dashboard_server as host
-from agent_gateway import AgentGateway
-from provider_configuration_service import ProviderApiConfig
-from runtime_planner_service import RuntimePlannerService
+from backend.host import composition as host
+from backend.host.gateway import AgentGateway
+from backend.providers.configuration_service import ProviderApiConfig
+from backend.agent.planner import RuntimePlannerService
 from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop
 from tests.test_provider_configuration_service import _owner
 
@@ -69,13 +72,13 @@ def test_actual_native_runtime_uses_session_provider_and_retains_project_history
         message = {"role": "assistant", "content": f"synthetic-response-{len(records)}"}
         return LlmPlanResponse(text=message["content"], usage={}, reasoning={}, assistant_message=message, finish_reason="stop", model=settings.llm_model)
 
-    monkeypatch.setattr(host, "request_llm_plan_with_metadata", provider_receipt)
+    monkeypatch.setattr(model_sdk, "request_llm_plan_with_metadata", provider_receipt)
 
     def new_gateway():
         gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
         monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
-        binding = host._RuntimePlannerProviderTurnBinding()
-        model = host._RuntimePlannerModel(binding)
+        binding = RuntimePlannerProviderTurnBinding(host.PROVIDER_CONFIGURATION, host.PROVIDER_MODEL_CATALOG)
+        model = make_runtime_model(binding)
         gateway.bind_runtime_planner(RuntimePlannerService(
             catalog=_TestRuntimePlannerCatalog(gateway), desktop=_TestRuntimePlannerDesktop(gateway),
             model=model, turn=binding,
@@ -85,24 +88,24 @@ def test_actual_native_runtime_uses_session_provider_and_retains_project_history
     gateway, model = new_gateway()
     before = owner.config_path.read_bytes()
     common = {"sessionId": "session", "projectRoot": "", "_projectContextActive": False, "maxAgenticTurns": 2}
-    first = gateway.runtime_message({**common, "clientTurnId": "one", "message": "original-provider-message"})
+    first = gateway.turns.run_turn({**common, "clientTurnId": "one", "message": "original-provider-message"})
     assert first["plan"]["nextStep"] == "done", first["plan"].get("plannerFailure")
-    second = gateway.runtime_message({**common, "clientTurnId": "two", "provider": "deepseek", "model": "deepseek-chat",
+    second = gateway.turns.run_turn({**common, "clientTurnId": "two", "provider": "deepseek", "model": "deepseek-chat",
                                       "message": "selected-provider-message", "history": [{"role": "agent", "text": "restored-public-history"}]})
     assert second["plan"]["nextStep"] == "done"
     assert records[0][:4] == ("openai", "model-a", current.api_key, current.base_url)
     assert records[1][:4] == ("deepseek", "deepseek-chat", "saved-deepseek-key", "https://old-deepseek.example/v1")
     assert any("original-provider-message" in message.get("content", "") for message in records[1][4])
-    assert model.shutdown()["ok"]
+    assert model.workers.shutdown()["ok"]
 
     restarted, restarted_model = new_gateway()
-    third = restarted.runtime_message({**common, "clientTurnId": "three", "provider": "deepseek", "model": "deepseek-chat",
+    third = restarted.turns.run_turn({**common, "clientTurnId": "three", "provider": "deepseek", "model": "deepseek-chat",
                                        "message": "after-restart"})
     assert third["plan"]["nextStep"] == "done"
     assert records[2][:4] == records[1][:4]
     assert any("selected-provider-message" in message.get("content", "") for message in records[2][4])
     assert any("original-provider-message" in message.get("content", "") for message in records[2][4])
-    assert restarted_model.shutdown()["ok"]
+    assert restarted_model.workers.shutdown()["ok"]
     assert owner.current_api_config() is current
     assert owner.config_path.read_bytes() == before
 
@@ -117,12 +120,12 @@ def test_waiting_callback_selects_first_provider_request(tmp_path, monkeypatch, 
     monkeypatch.setattr(host, "PROVIDER_CONFIGURATION", owner)
     gateway, _ = _write_gateway(tmp_path, [], [])
     monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
-    binding = host._RuntimePlannerProviderTurnBinding()
-    model = host._RuntimePlannerModel(binding)
-    gateway.runtime_planner._model = model
-    gateway.runtime_planner._turn = binding
+    binding = RuntimePlannerProviderTurnBinding(host.PROVIDER_CONFIGURATION, host.PROVIDER_MODEL_CATALOG)
+    model = make_runtime_model(binding)
+    gateway.turns.runtime_planner._model = model
+    gateway.turns.runtime_planner.turn_scope.binding = binding
     gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.",
-                          "plan/preview", gateway.create_runtime_question, effect="session")
+                          "plan/preview", gateway.continuations.create_runtime_question, effect="session")
     replies = ([call("question", "vrcforge_ask_user", {"question": "Which one?"})] if suspension == "question"
                else [call("phase", "vrcforge_runtime_action", {"action": "enter_execution"}),
                      call("write", "fixture_write", {"value": "x"})])
@@ -135,9 +138,9 @@ def test_waiting_callback_selects_first_provider_request(tmp_path, monkeypatch, 
         return LlmPlanResponse(text=reply.get("content") or "", reasoning={}, assistant_message=reply,
                                finish_reason="tool_calls" if reply.get("tool_calls") else "stop", model=settings.llm_model)
 
-    monkeypatch.setattr(host, "request_llm_plan_with_metadata", record)
+    monkeypatch.setattr(model_sdk, "request_llm_plan_with_metadata", record)
     finished = Event()
-    gateway._runtime_turn_completed = lambda _: finished.set()
+    gateway.turns._runtime_turn_completed = lambda _: finished.set()
     initial_model = "explicit-model" if override else original.model
     first = _run(gateway, tmp_path, provider=original.provider, model=initial_model)
     assert samples[-1][:2] == (original.provider, initial_model)
@@ -153,7 +156,7 @@ def test_waiting_callback_selects_first_provider_request(tmp_path, monkeypatch, 
     else:
         approval = gateway.approval_transactions.reject(first["approval_id"])["approval"]
         # Request a revised plan. A plain rejection may terminate without a model call.
-        gateway.resume_runtime_task_after_approval(approval, {}, revision_requested=True)
+        gateway.continuations.resume_runtime_task_after_approval(approval, {}, revision_requested=True)
     expected = ("deepseek", "deepseek-new") if change_default else (original.provider, initial_model)
     assert [item[:2] for item in samples[old_count:]] == [expected]
     from agent_native_history_store import project_native_binding
@@ -183,4 +186,4 @@ def test_waiting_callback_selects_first_provider_request(tmp_path, monkeypatch, 
     assert json.loads(original_call["function"]["arguments"])["tool"] == (
         "fixture_write" if suspension == "approval" else "vrcforge_ask_user")
     assert json.loads(receipt["content"])["status"] == ("needs_user_action" if suspension == "approval" else "completed")
-    assert model.shutdown()["ok"]
+    assert model.workers.shutdown()["ok"]

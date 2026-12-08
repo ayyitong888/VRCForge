@@ -1,10 +1,14 @@
+from unity_execution_plans_scene import build_ensure_animator_state_request, build_ensure_expression_menu_control_request, build_ensure_expression_parameter_request
+from backend.unity import checkpoint_footprint, checkpoint_io
+from backend.unity import editor as unity_editor
+from backend.unity import animation
 from pathlib import Path
 from copy import deepcopy
 import pytest
 
 @pytest.fixture
 def wardrobe_case(tmp_path, monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
     root = tmp_path / "project"
     (root / "Assets").mkdir(parents=True)
     for name in ("Params.asset", "FX.controller", "Menu.asset", "Nested.asset", "Main.unity"):
@@ -30,11 +34,11 @@ def wardrobe_case(tmp_path, monkeypatch):
                 "action": action, "avatarPath": "Avatar", "checkpointAssetPaths": paths[action],
             }}
         return read
-    monkeypatch.setattr(server, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [target]})
+    monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [target]})
     for action in paths:
-        monkeypatch.setattr(server, action + "_sync", preview(action))
+        monkeypatch.setattr(animation, action + "_sync", preview(action))
     inspected = []
-    monkeypatch.setattr(server, "prepare_unity_checkpoint_sync", lambda root, **kw: inspected.append(kw) or {"ok": True})
+    monkeypatch.setattr(checkpoint_io, "prepare_unity_checkpoint_sync", lambda root, **kw: inspected.append(kw) or {"ok": True})
     arguments = {
         "_checkpointTargetTool": "vrcforge_create_wardrobe", "projectPath": str(root),
         "avatarPath": "Avatar", "parameterName": "Outfit", "executionTarget": target,
@@ -46,7 +50,7 @@ def wardrobe_case(tmp_path, monkeypatch):
 
 def test_create_wardrobe_authoritative_preflight_accepts_complete_core_footprints(wardrobe_case):
     server, root, arguments, target, paths, inspected = wardrobe_case
-    result = server.prepare_authoritative_unity_checkpoint_sync(root, arguments)
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root, arguments)
     assert result.get("ok") is True, result
     footprint = result["assetFootprint"]
     assert "Assets/Nested.asset" in footprint["archiveFiles"]
@@ -68,8 +72,8 @@ def test_checkpoint_uses_approved_wardrobe_paths_after_preview_changes(wardrobe_
                 "action": "ensure_expression_parameter", "avatarPath": "Other" if change == "avatar" else "Avatar",
                 **({"checkpointAssetPaths": ["Assets/Params.asset"]} if change == "avatar" else {}),
             }}
-        monkeypatch.setattr(server, "ensure_expression_parameter_sync", changed)
-    result = server.prepare_authoritative_unity_checkpoint_sync(root, arguments)
+        monkeypatch.setattr(animation, "ensure_expression_parameter_sync", changed)
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root, arguments)
     assert result["ok"] is True and len(inspected) == 1
     assert "Assets/Unexpected.anim" not in inspected[0]["checkpoint_files"]
     assert "Assets/Params.asset" in inspected[0]["checkpoint_files"]
@@ -83,7 +87,7 @@ def test_unproven_or_outside_footprints_are_rejected(wardrobe_case, path):
     paths["ensure_expression_parameter"][:] = [path]
     handler = server.AGENT_GATEWAY._write_handlers["vrcforge_create_wardrobe"]
     sealed, _ = handler.request_preparer(raw, None)
-    result = server.prepare_authoritative_unity_checkpoint_sync(root, sealed)
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root, sealed)
     assert result["ok"] is False and inspected == []
 
 
@@ -91,8 +95,8 @@ def test_unproven_or_outside_footprints_are_rejected(wardrobe_case, path):
 def test_checkpoint_keeps_approved_scope_when_live_identity_changes(wardrobe_case, monkeypatch, section, key, value):
     server, root, arguments, target, paths, inspected = wardrobe_case
     live = deepcopy(target); live[section][key] = value
-    monkeypatch.setattr(server, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [live]})
-    result = server.prepare_authoritative_unity_checkpoint_sync(root, arguments)
+    monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [live]})
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root, arguments)
     assert result["ok"] is True and len(inspected) == 1
     assert "Assets/Unexpected.anim" not in inspected[0]["checkpoint_files"]
     assert "Assets/Params.asset" in inspected[0]["checkpoint_files"]
@@ -104,8 +108,8 @@ def test_wardrobe_checkpoint_ignores_scene_content_snapshot(wardrobe_case, monke
     target["scene"].pop("revision")
     live = deepcopy(target)
     live["scene"].update(digest="current-content", revision="new")
-    monkeypatch.setattr(server, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [live]})
-    result = server.prepare_authoritative_unity_checkpoint_sync(root, arguments)
+    monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [live]})
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root, arguments)
     assert result["ok"] is True, result
     assert len(inspected) == 1
 
@@ -113,26 +117,26 @@ def test_wardrobe_checkpoint_ignores_scene_content_snapshot(wardrobe_case, monke
 def test_unsealed_wardrobe_plan_is_rejected(wardrobe_case):
     server, root, arguments, target, paths, inspected = wardrobe_case
     arguments.pop("_vrcforge_prepared_unity_execution")
-    result = server.prepare_authoritative_unity_checkpoint_sync(root, arguments)
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root, arguments)
     assert result["ok"] is False and inspected == []
 
 
 def test_sealed_expected_paths_reach_exact_primitive_requests(wardrobe_case):
     server, root, arguments, target, paths, inspected = wardrobe_case
     from wardrobe_outfit_workflow_service import build_create_wardrobe_core_calls
-    builders = {"vrc_ensure_expression_parameter": server.build_ensure_expression_parameter_request,
-                "vrc_ensure_animator_state": server.build_ensure_animator_state_request,
-                "vrc_ensure_expression_menu_control": server.build_ensure_expression_menu_control_request}
+    builders = {"vrc_ensure_expression_parameter": build_ensure_expression_parameter_request,
+                "vrc_ensure_animator_state": build_ensure_animator_state_request,
+                "vrc_ensure_expression_menu_control": build_ensure_expression_menu_control_request}
     for tool, request in build_create_wardrobe_core_calls(arguments, False):
         assert builders[tool](request, False) == request
 
 
 def test_checkpoint_archive_covers_existing_graph_and_records_new_outputs(wardrobe_case, tmp_path):
     import zipfile
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     server, root, arguments, target, paths, inspected = wardrobe_case
     (root / "Assets/Unrelated.asset").write_text("unrelated")
-    result = server.prepare_authoritative_unity_checkpoint_sync(root, arguments)
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root, arguments)
     footprint = result["assetFootprint"]
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     record = {"id": "wardrobe-checkpoint", "projectRoot": str(root), "assetFootprint": footprint,
@@ -147,7 +151,6 @@ def test_checkpoint_archive_covers_existing_graph_and_records_new_outputs(wardro
 
 
 def test_add_binding_has_same_prepared_asset_and_scene_guards(wardrobe_case, monkeypatch):
-    from types import SimpleNamespace
     from prepared_unity_execution import build_prepared_execution_plan
     from wardrobe_outfit_workflow_service import build_add_wardrobe_outfit_request
     server, root, arguments, target, paths, inspected = wardrobe_case
@@ -155,15 +158,15 @@ def test_add_binding_has_same_prepared_asset_and_scene_guards(wardrobe_case, mon
     raw.update(_checkpointTargetTool="vrcforge_add_wardrobe_outfit", outfitName="City", objectPaths=["Outfit"], value=1)
     plan = {"action": "add_wardrobe_outfit", "avatarPath": "Avatar", "value": 1,
             "checkpointAssetPaths": ["Assets/FX.controller", "Assets/Menu.asset", "Assets/Nested.asset", "Assets/Main.unity", "Assets/Generated/City.anim"]}
-    monkeypatch.setattr(server, "WARDROBE_OUTFIT_WORKFLOWS", SimpleNamespace(preview_add_wardrobe_outfit=lambda query: {"ok": True, "preview": True, "plan": deepcopy(plan)}))
+    monkeypatch.setattr(server.WARDROBE_OUTFIT_WORKFLOWS, "preview_add_wardrobe_outfit", lambda query: {"ok": True, "preview": True, "plan": deepcopy(plan)})
     handler = server.AGENT_GATEWAY._write_handlers["vrcforge_add_wardrobe_outfit"]
     assert handler.request_preparer is not None
     sealed, _ = handler.request_preparer(raw, None)
     assert build_add_wardrobe_outfit_request(sealed, False) == build_prepared_execution_plan(sealed)[0][1]
-    result = server.prepare_authoritative_unity_checkpoint_sync(root, sealed)
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root, sealed)
     assert result["ok"] is True, result
     assert "Assets/Main.unity" in result["assetFootprint"]["archiveFiles"]
     assert "Assets/Generated/City.anim.meta" in result["assetFootprint"]["archiveAbsentFiles"]
     inspected.clear(); plan["checkpointAssetPaths"].append("Assets/Other.anim")
-    assert server.prepare_authoritative_unity_checkpoint_sync(root, sealed)["ok"] is True
+    assert checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root, sealed)["ok"] is True
     assert len(inspected) == 1 and "Assets/Other.anim" not in inspected[0]["checkpoint_files"]

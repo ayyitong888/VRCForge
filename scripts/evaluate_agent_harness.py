@@ -20,11 +20,8 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from agent_harness import evaluate_agent_harness, load_agent_harness_matrix
 from agent_task_loop import canonical_task_id
-from runtime_planner_service import (
-    PlannerCatalogSnapshot,
-    PlannerTool,
-    RuntimePlannerService,
-)
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
+from backend.agent.planner import RuntimePlannerService
 from smoke_mcp_tool_trigger_matrix import app_backend_provider
 
 

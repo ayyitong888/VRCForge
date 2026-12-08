@@ -5,7 +5,8 @@ from copy import deepcopy
 
 from PIL import Image
 from responses_native_protocol import build_responses_input
-from runtime_planner_service import RuntimePlannerService, PlannerTurnMetadata
+from backend.agent.planner import RuntimePlannerService
+from backend.agent.contracts import PlannerTurnMetadata
 from tests.native_planner_fixture import NativePlannerFixture
 from test_native_context_compaction import Compactor, fixture as compaction_fixture
 from test_native_context_guard import _Catalog, _Desktop, _NativeModel, _Turn
@@ -27,7 +28,7 @@ def test_tool_pixels_reach_native_model_and_responses_without_entering_history()
                                     turn=_Turn(PlannerTurnMetadata(verified_context_limit=100000)))
     native = NativePlannerFixture([{"role": "user", "content": "Describe the tool image."}])
     usage = {}
-    with planner.bind_turn({"provider": "fixture", "model": "native"}):
+    with planner.turn_scope.bind({"provider": "fixture", "model": "native"}):
         planner.plan_agent_turn("Describe the tool image.", {}, {}, loop_state=[step],
                                 context_usage=usage, native_turn=native)
     assert len(model.requests) == 1
@@ -65,7 +66,7 @@ def test_screenshot_keeps_its_wire_position_after_parallel_and_later_tool_receip
         result("capture", "capture-a"), result("parallel-read", "read-a"),
     ])
     usage = {}
-    with planner.bind_turn({"provider": "fixture", "model": "native"}):
+    with planner.turn_scope.bind({"provider": "fixture", "model": "native"}):
         planner.plan_agent_turn(message, {}, {}, loop_state=[screenshot], context_usage=usage, native_turn=native)
         native.admit({"role": "assistant", "content": None, "tool_calls": [call("later-read")]})
         native._queued_calls.clear()
@@ -94,7 +95,7 @@ def test_compacted_screenshot_stays_at_the_first_post_compaction_state():
     })
     state.settle_native_call("s", binding="b", call_id="capture", content='{"observations":[{"actionId":"capture-a"}]}')
     usage = {}
-    with planner.bind_turn({}):
+    with planner.turn_scope.bind({}):
         planner.plan_agent_turn("Continue checking", {}, {}, loop_state=[step], context_usage=usage, native_turn=turn)
         assert turn.compaction["applied"] is True
         state.append_native_user("s", binding="b", message="Now verify the original selection")

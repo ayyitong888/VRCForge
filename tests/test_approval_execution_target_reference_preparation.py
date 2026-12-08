@@ -4,7 +4,7 @@ from copy import deepcopy
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from execution_target import EXECUTION_TARGET_SCHEMA
 from outfit_import_planner import IMPORT_PLAN_SCHEMA
 from outfit_import_receipt import OUTFIT_IMPORT_PLAN_TOOL, OUTFIT_IMPORT_TOOL
@@ -26,10 +26,10 @@ def _target(project_root, scope="avatar"):
 
 
 def _enable_approval_writes(gateway):
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "approval"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
 
 @pytest.fixture
@@ -39,7 +39,7 @@ def import_gateway(tmp_path):
         (project / marker).mkdir(parents=True, exist_ok=True)
     gateway = AgentGateway(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
     _enable_approval_writes(gateway)
-    gateway._mcp_resource_context.set("runtime:outfit-owner")
+    gateway.resources.context.set("runtime:outfit-owner")
     prepared = []
 
     def prepare(arguments, _preview):
@@ -76,7 +76,7 @@ def test_runtime_import_and_external_import_run_without_execution_target_binding
     assert "executionTarget" not in prepared[0]
     assert "executionTarget" not in approval["arguments"]
 
-    proposal = gateway.call_external_mcp_tool(OUTFIT_IMPORT_TOOL, arguments)
+    proposal = gateway.external_tools.call_external_mcp_tool(OUTFIT_IMPORT_TOOL, arguments)
     assert proposal["status"] == "awaiting_approval"
     assert len(prepared) == 2
 

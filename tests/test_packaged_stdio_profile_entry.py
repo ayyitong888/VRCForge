@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.host import cli as host_cli
 import json
 import sys
 from pathlib import Path
@@ -49,11 +50,9 @@ def test_packaged_entry_accepts_generated_profile_args_and_forwards_to_bridge(tm
 
 
 def test_packaged_entry_preserves_config_environment_default(tmp_path, monkeypatch):
-    import dashboard_server
-
     profile = tmp_path / "gateway.json"
     monkeypatch.setenv("VRCFORGE_AGENT_GATEWAY_CONFIG", str(profile))
-    assert dashboard_server.parse_args(["--agent-mcp-stdio"]).config == str(profile)
+    assert host_cli.parse_args(["--agent-mcp-stdio"]).config == str(profile)
 
 
 def test_release_stdio_entry_imports_from_only_packaged_modules(tmp_path):
@@ -63,12 +62,14 @@ def test_release_stdio_entry_imports_from_only_packaged_modules(tmp_path):
 
     repo = Path(__file__).resolve().parents[1]
     build = (repo / "packaging" / "build_release.ps1").read_text(encoding="utf-8")
-    modules = re.findall(r"Copy-Item -LiteralPath \.\\([a-z_0-9]+\.py) -Destination", build)
+    modules = re.findall(r"Copy-Item -LiteralPath \.\\([\w\\]+\.py) -Destination", build)
     assert modules
     payload = tmp_path / "payload"
     (payload / "tools").mkdir(parents=True)
     for name in modules:
-        shutil.copy2(repo / name, payload / name)
+        relative = Path(name.replace("\\", "/"))
+        (payload / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(repo / relative, payload / relative)
     entry = payload / "tools" / "vrcforge_agent_mcp_stdio.py"
     shutil.copy2(repo / "tools" / entry.name, entry)
     result = subprocess.run([sys.executable, "-I", str(entry), "--help"],

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from backend.unity import shaders as unity_shaders
 import dashboard_server
 from shader_adapter_registry import shader_adapter_definition
 
@@ -56,7 +57,7 @@ def _validation_inventory(shader_family: str = "lilToon") -> dict:
 
 
 def test_dashboard_validation_keeps_a_supported_liltoon_dissolve_change() -> None:
-    result = dashboard_server.validate_shader_material_tuning_plan(
+    result = unity_shaders.validate_shader_material_tuning_plan(
         {"changes": [{"material_id": "mat_cloth", "semantic_property": "dissolve_border", "after": -0.25}]},
         _validation_inventory(),
     )
@@ -65,7 +66,7 @@ def test_dashboard_validation_keeps_a_supported_liltoon_dissolve_change() -> Non
 
 
 def test_dashboard_validation_rejects_fractional_dissolve_enum() -> None:
-    result = dashboard_server.validate_shader_material_tuning_plan(
+    result = unity_shaders.validate_shader_material_tuning_plan(
         {"changes": [{"material_id": "mat_cloth", "semantic_property": "dissolve_mode", "after": 1.5}]},
         _validation_inventory(),
     )
@@ -73,7 +74,7 @@ def test_dashboard_validation_rejects_fractional_dissolve_enum() -> None:
 
 
 def test_dashboard_validation_does_not_trust_dissolve_properties_on_non_liltoon() -> None:
-    result = dashboard_server.validate_shader_material_tuning_plan(
+    result = unity_shaders.validate_shader_material_tuning_plan(
         {"changes": [{"material_id": "mat_cloth", "semantic_property": "dissolve_border", "after": 0.5}]},
         _validation_inventory("Poiyomi"),
     )

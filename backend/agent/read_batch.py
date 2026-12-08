@@ -1,0 +1,154 @@
+"""Buffer and settle independent native reads in their original call order."""
+from __future__ import annotations
+
+import contextvars
+from concurrent.futures import ThreadPoolExecutor
+import json
+from dataclasses import dataclass
+from typing import Any, Callable
+from agent_memory_tools import MEMORY_TOOL_NAMES
+from agent_tool_result_reader import TOOL_NAME as RESULT_READER_TOOL, is_scan_tool
+from backend.common.values import ensure_dict, utc_now_iso
+from backend.tools.contracts import AgentGatewayError
+from backend.desktop import shell as desktop_shell
+from internal_tool_blocks import CONVERSATION_TOOL_NAMES
+from agent_task_loop import native_call_action_id
+from agent_tool_result_contract import normalize_agent_tool_result
+from tool_effect import ToolEffect
+from backend.agent.tool_actions import GENERAL_READ_TOOLS
+
+
+@dataclass
+class NativeReadBatch:
+    buffered: dict[str, tuple[str, dict[str, Any], dict[str, Any]]]
+    bind_arguments: Callable[[str, dict[str, Any]], None]
+    run: Callable[[str, dict[str, Any], dict[str, Any]], tuple[dict[str, Any], dict[str, Any]] | None]
+
+
+def prepare_read_batch(
+    *, planner, tool_for_name, has_write_handler, skills, native_turn, task_loop, finished_native_calls,
+    append_timeline_event, bind_action_arguments, tool_call_trace, current_exposure,
+    turn_id, client_turn_id, session_id, project_root, goal_delivery_id, project_context_active,
+    general_allowed_roots, child_read_only, agent_name, restored_absent_paths,
+) -> NativeReadBatch:
+    buffered_reads: dict[str, tuple[str, dict[str, Any], dict[str, Any]]] = {}
+
+    def buffered_read_content(call_id: str) -> str | None:
+        buffered = buffered_reads.pop(call_id, None)
+        if buffered is None:
+            return None
+        tool_name, payload, trace = buffered
+        action_id = native_call_action_id(turn_id, call_id)
+        outcome = ensure_dict(payload.get("outcome"))
+        status = str(outcome.get("status") or payload.get("status") or "completed")
+        append_timeline_event(
+            "tool_result", label=tool_name, tool=tool_name, status=status, action_id=action_id,
+            summary=str(outcome.get("summary") or ""),
+            capture_result=payload.get("result"), call_trace=trace,
+        )
+        finished_native_calls.add(call_id)
+        return json.dumps({"observations": [planner.projection.observe_result({
+            "kind": "skill", "tool": tool_name, "status": status, "result": payload.get("result"),
+            "outcome": outcome, "actionId": action_id,
+        }, project_context_active=project_context_active)]}, ensure_ascii=False)
+
+
+
+    def bind_read_arguments(tool_name: str, arguments: dict[str, Any]) -> None:
+        # Both dispatch lanes must use the same host-bound scope.
+        if tool_name in GENERAL_READ_TOOLS:
+            arguments["_generalAllowedRoots"] = list(general_allowed_roots)
+        if tool_name == "vrcforge_list_internal_tool_blocks":
+            arguments.setdefault("sessionId", session_id)
+            arguments.setdefault("exposureLayer", current_exposure())
+            arguments.setdefault("projectContextActive", project_context_active)
+            if project_root:
+                arguments.setdefault("projectRoot", project_root)
+            if goal_delivery_id:
+                arguments.setdefault("goalDeliveryId", goal_delivery_id)
+        if tool_name in {"vrcforge_skill_manifest", "vrcforge_skill_check"}:
+            arguments.setdefault("exposureLayer", current_exposure())
+
+    def can_overlap_reads(tool_name: str) -> bool:
+        tool = tool_for_name(tool_name)
+        return bool(
+            tool is not None and tool.effective_effect is ToolEffect.READ
+            and tool.category == "read/debug" and not tool.advanced and not tool.requires_user_activation
+            and not tool.polling and not tool.await_observation and not has_write_handler(tool_name)
+            and tool_name not in MEMORY_TOOL_NAMES and tool_name not in CONVERSATION_TOOL_NAMES
+            and tool_name not in {
+                RESULT_READER_TOOL, "vrcforge_inspect_chat_attachment", "vrcforge_tool_registry",
+                "vrcforge_get_goal", "vrcforge_progress_list",
+                "vrcforge_vision_audit", "vrcforge_vision_audit_multi", "vrcforge_shell_process",
+                # These wrappers are visible in General but invoke Unity.
+                "vrcforge_list_user_unity_tools", "vrcforge_capture_status",
+            }
+            and not is_scan_tool(tool_name)
+            and planner.catalog_view.allows(tool_name)
+            and not task_loop.skill_policy_block_reason(tool_name)
+        )
+
+    def run_buffered_read(tool_name: str, arguments: dict[str, Any], trace: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        started_at = utc_now_iso()
+        if native_turn.cancelled():
+            outcome = normalize_agent_tool_result(
+                {"ok": False, "status": "cancelled", "error": "The user stopped the turn before this read started."},
+                fallback_summary="Read cancelled before dispatch.", write=False,
+            )
+            return {"status": "cancelled", "outcome": outcome}, {
+                **trace, "startedAt": started_at, "endedAt": started_at, "dispatchStarted": False,
+            }
+        payload = skills.execute(
+            tool_name, arguments, agent_name,
+            owner_id=desktop_shell.runtime_shell_owner(turn_id, client_turn_id, session_id),
+            restored_absent_paths=restored_absent_paths,
+        )
+        return payload, {**trace, "startedAt": started_at, "endedAt": utc_now_iso(),
+                         "dispatchStarted": payload.get("status") != "blocked"}
+
+    def run_native_read_batch(
+        tool_name: str, step_params: dict[str, Any], trace: dict[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        call_id = native_turn.active_call_id
+        if call_id in buffered_reads:
+            buffered_tool, result, timing = buffered_reads.pop(call_id)
+            if buffered_tool != tool_name:
+                raise ValueError("Buffered native read owner changed.")
+            return result, timing
+        if not call_id or child_read_only or not can_overlap_reads(tool_name):
+            return None
+        siblings = []
+        for sibling_id, sibling_name, arguments in native_turn.parallel_read_prefix():
+            if not can_overlap_reads(sibling_name):
+                break
+            try:
+                bound = bind_action_arguments("skill", sibling_name, arguments)
+            except AgentGatewayError:
+                # The owner validates and records this proposal individually.
+                break
+            validation = planner.validate_tool_arguments(
+                sibling_name, bound, exposure_layer=current_exposure(),
+            )
+            if validation.get("ok") is not True:
+                break
+            bind_read_arguments(sibling_name, bound)
+            siblings.append((sibling_id, sibling_name, bound))
+        if not siblings:
+            return None
+        native_turn.mark_parallel_reads([identity for identity, _, _ in siblings])
+        requests = [(call_id, tool_name, step_params), *siblings]
+        # Each worker gets a separate Context, and only invokes a scoped read.
+        # The owner drains every worker before changing session state or allowing a write.
+        with ThreadPoolExecutor(max_workers=len(requests), thread_name_prefix="vrcforge-read") as pool:
+            futures = [
+                pool.submit(contextvars.copy_context().run, run_buffered_read, name, arguments,
+                            tool_call_trace(name, call_id=identity, ordinal=trace["modelReplyOrdinal"]))
+                for identity, name, arguments in requests
+            ]
+            for (identity, name, _), future in zip(requests[1:], futures[1:]):
+                result, timing = future.result()
+                buffered_reads[identity] = name, result, timing
+            return futures[0].result()
+
+    native_turn.buffered_read_content = buffered_read_content
+    return NativeReadBatch(buffered_reads, bind_read_arguments, run_native_read_batch)

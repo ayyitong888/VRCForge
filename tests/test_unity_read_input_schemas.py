@@ -3,14 +3,14 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-import agent_gateway
+import unity_tool_schema_projection as projection
 import unity_read_input_schemas
 import unity_shared_input_schemas
 
 
 def test_read_schemas_keep_single_owner_and_reviewed_paging_progress_contract() -> None:
     schemas = unity_read_input_schemas.UNITY_READ_TOOL_INPUT_SCHEMAS
-    assert agent_gateway.UNITY_READ_TOOL_INPUT_SCHEMAS is schemas
+    assert projection.UNITY_READ_TOOL_INPUT_SCHEMAS is schemas
     assert schemas["vrcforge_preview_texture_import_settings"] is unity_shared_input_schemas.TEXTURE_IMPORT_SETTINGS_PUBLIC_INPUT_SCHEMA
     assert schemas["vrcforge_preview_manage_fx_animator"] is unity_shared_input_schemas.MANAGE_FX_ANIMATOR_PUBLIC_INPUT_SCHEMA
 

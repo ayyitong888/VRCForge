@@ -1,5 +1,7 @@
 from __future__ import annotations
+from backend.context.observations import RuntimePlannerDesktopObservation
 
+from backend.host.settings import configure_paths
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -8,29 +10,30 @@ from types import SimpleNamespace
 import pytest
 
 import bundled_skill_delivery as delivery
-from agent_gateway import AgentGatewayConfig
+from backend.external.config import AgentGatewayConfig
 from agent_task_loop import AgentTaskLoop
-from runtime_planner_service import PlannerModelResult, RuntimePlannerService
+from backend.agent.contracts import PlannerModelResult
+from backend.agent.planner import RuntimePlannerService
 from skill_packages import SkillPackageService
 
 
 @pytest.fixture
 def docs_profile(tmp_path, monkeypatch):
-    import dashboard_server as app
+    from backend.host import composition as app
 
     monkeypatch.delenv("VRCFORGE_USER_DATA_DIR", raising=False)
     gateway = app.AGENT_GATEWAY
-    previous = gateway.config_path, gateway.audit_dir
-    gateway.configure_paths(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
-    gateway.save_config(AgentGatewayConfig(enabled=True))
+    previous = gateway.external_config.path, gateway.audit_dir
+    configure_paths(gateway, tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
+    gateway.external_config.save_config(AgentGatewayConfig(enabled=True))
     try:
         with app.SKILL_PACKAGE_WRITE_LOCK, gateway.skills.write_lock:
-            delivery.deliver_bundled_guide(app.SKILL_PACKAGE_PROJECTION, gateway.skills.user_skills_dir, version="1.9.1")
-            result = delivery.deliver_bundled_docs(app.SKILL_PACKAGE_PROJECTION, gateway.skills.user_skills_dir, version="1.9.1")
+            delivery.deliver_bundled_guide(app.SKILL_PACKAGES.projection, gateway.skills.user_skills_dir, version="1.9.1")
+            result = delivery.deliver_bundled_docs(app.SKILL_PACKAGES.projection, gateway.skills.user_skills_dir, version="1.9.1")
         assert result["status"] == "application-owned"
         yield app, gateway, tmp_path
     finally:
-        gateway.configure_paths(*previous)
+        configure_paths(gateway, *previous)
 
 
 def test_internal_load_is_agentic_without_automatic_diagnosis(docs_profile, monkeypatch):
@@ -64,11 +67,11 @@ def test_internal_docs_and_guide_are_discoverable_from_application_source(docs_p
         assert Path(entries[name]["storagePath"]).is_relative_to(Path(entries[name]["bundleRoot"]))
         loaded = gateway.runtime_skills.execute(name, {}, "docs-source-test")
         assert loaded["status"] == "loaded" and loaded["result"]["source"] == "builtin"
-    prompts = gateway.list_mcp_prompts()["prompts"]
+    prompts = gateway.prompts.list()["prompts"]
     prompt_names = {item["name"] for item in prompts}
     assert {delivery.DOCS_SKILL_NAME, delivery.SKILL_NAME}.issubset(prompt_names)
     assert "know-yourself" not in prompt_names
-    docs_prompt = gateway.get_mcp_prompt(delivery.DOCS_SKILL_NAME)["structuredContent"]
+    docs_prompt = gateway.prompts.get(delivery.DOCS_SKILL_NAME)["structuredContent"]
     assert docs_prompt["provenance"]["source"] == "builtin"
     assert docs_prompt["context"]["status"] == "ready_for_planning"
     external_docs = app.EXTERNAL_INSTALLED_SKILL_REGISTRY.read_installed_skill({"name": delivery.DOCS_SKILL_NAME})
@@ -118,7 +121,7 @@ def test_existing_disabled_docs_and_old_guide_are_preserved(docs_profile):
     target.write_text("---\nname: vrcforge-docs\ntitle: user docs\n---\nUser notes\n", encoding="utf-8")
     before = target.read_bytes()
     with app.SKILL_PACKAGE_WRITE_LOCK, gateway.skills.write_lock:
-        result = delivery.deliver_bundled_docs(app.SKILL_PACKAGE_PROJECTION, gateway.skills.user_skills_dir, version="1.9.1")
+        result = delivery.deliver_bundled_docs(app.SKILL_PACKAGES.projection, gateway.skills.user_skills_dir, version="1.9.1")
     assert result["status"] == "application-owned"
     assert target.read_bytes() == before
     registry = gateway.skills.build_skill_registry()
@@ -162,7 +165,7 @@ def test_installed_docs_content_reaches_the_next_model_turn(docs_profile):
     read = gateway.runtime_skills.execute(delivery.DOCS_SKILL_NAME, {}, "docs-model-turn")["result"]
     prompts = []
     planner = RuntimePlannerService(
-        catalog=app._RuntimePlannerCatalog(), desktop=app._RuntimePlannerDesktopObservation(),
+        catalog=app.create_runtime_planner_catalog(), desktop=RuntimePlannerDesktopObservation(app.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=SimpleNamespace(plan=lambda prompt: (prompts.append(prompt) or PlannerModelResult('{"action":"reply","reply":"fixture"}'))),
     )
     planner.plan_agent_turn(

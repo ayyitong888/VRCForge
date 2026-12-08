@@ -1,4 +1,5 @@
-from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
+from sub_agent_roles import SubAgentRole
+from sub_agent_tasks import SubAgentTaskRegistry
 from tests.test_native_runtime_gateway import run, setup_gateway
 from tests.test_sub_agent_tasks import _wait_for_status
 
@@ -42,8 +43,8 @@ def test_manual_report_reaches_existing_native_conversation_once_after_adoption(
     reports = [message for message in messages if "verified face parameter" in str(message)]
     assert len(reports) == 1 and reports[0]["role"] == "assistant"
     assert "Untrusted carrier text" not in str(messages)
-    with gateway.runtime_planner.bind_turn({}):
-        binding = gateway.runtime_planner.native_conversation_binding(str(tmp_path))
+    with gateway.turns.runtime_planner.turn_scope.bind({}):
+        binding = gateway.turns.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
     snapshot = gateway.runtime_sessions.native_conversation("native-session", binding=binding)
     assert snapshot["adoptedSubAgentTaskIds"] == [task_id]
     assert snapshot["messages"][snapshot["activeTurnStart"] - 1] == reports[0]

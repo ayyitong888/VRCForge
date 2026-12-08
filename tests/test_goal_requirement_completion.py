@@ -3,7 +3,8 @@ import re
 import pytest
 from fastapi.testclient import TestClient
 
-from agent_goal_service import AgentGoalServiceError
+from backend.transport.http import goals as goal_routes
+from backend.tasks.goals import AgentGoalServiceError
 from agent_handoff_graph import apply_handoff_edits, serialize_handoff_graph
 from context_compaction import MODEL_HANDOFF_PREFIX
 from tests.test_native_runtime_gateway import setup_gateway
@@ -11,7 +12,7 @@ from tests.test_native_runtime_gateway import setup_gateway
 
 @pytest.mark.parametrize("existing", [None, "native-session", ""], ids=["explicit-agent-goal", "desktop-slash-goal", "old-slash-before-first-turn"])
 def test_ordinary_goal_completes_with_real_readback_in_same_turn(tmp_path, existing, monkeypatch):
-    import dashboard_server as dashboard
+    from backend.host import composition as dashboard
     from general_agent_tools import read_text_file
     from tests.test_native_runtime_gateway import call, run
 
@@ -44,6 +45,7 @@ def test_ordinary_goal_completes_with_real_readback_in_same_turn(tmp_path, exist
         gateway.register_tool(name, "When to use: manage the explicit Goal. When NOT to use: write assets.", "plan/preview", handler, write=False)
     if existing is not None:
         monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
+        monkeypatch.setattr(goal_routes, "goals", gateway.goal)
         client = TestClient(dashboard.app)
         try:
             response = client.post("/api/app/agent/goals", json={**scope, "sessionId": existing, "title": objective})
@@ -67,10 +69,11 @@ def test_ordinary_goal_completes_with_real_readback_in_same_turn(tmp_path, exist
 
 
 def test_bound_goal_completion_checks_owned_graph_for_both_entry_points(tmp_path, monkeypatch):
-    import dashboard_server as dashboard
+    from backend.host import composition as dashboard
 
     gateway, _, _ = setup_gateway(tmp_path, [])
     monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(goal_routes, "goals", gateway.goal)
     scope = {"chatId": "chat", "sessionId": "session", "projectRoot": str(tmp_path)}
     acceptance = {"kind": "subjective", "tool": "vrcforge_call_user", "result": {"question": "Meets the requested result?"}}
     goal = gateway.goal.create_agent_goal({**scope, "title": "Change the label", "sourceMessageId": "original",
@@ -83,8 +86,8 @@ def test_bound_goal_completion_checks_owned_graph_for_both_entry_points(tmp_path
         goal_id: {"kind": "goal", "goalSourceId": "original", "text": "Change the label", "evidence": evidence},
         "label": {"kind": "decision", "userRequirement": True, "text": "Change the label", "evidence": evidence},
     }}, fold=False)
-    with gateway.runtime_planner.bind_turn({}):
-        binding = gateway.runtime_planner.native_conversation_binding(scope["projectRoot"])
+    with gateway.turns.runtime_planner.turn_scope.bind({}):
+        binding = gateway.turns.runtime_planner.turn_scope.native_conversation_binding(scope["projectRoot"])
     state = gateway.runtime_sessions
     state.begin_native_turn(scope["sessionId"], binding=binding, turn_id="initial", message="Change the label")
     state.append_native_assistant(scope["sessionId"], binding=binding, message={
@@ -107,8 +110,8 @@ def test_bound_goal_completion_checks_owned_graph_for_both_entry_points(tmp_path
         state.append_native_assistant(scope["sessionId"], binding=binding, message={
             "role": "assistant", "content": MODEL_HANDOFF_PREFIX + serialize_handoff_graph(previous_plan),
         })
-        gateway.replace_agent_progress({**scope, "items": [{"id": "rename-label", "title": "Set the requested label"}]})
-        gateway.replace_agent_progress({**scope, "items": [{"id": "review-list", "title": "Review the names in the list"}]})
+        gateway.progress_writes.replace({**scope, "items": [{"id": "rename-label", "title": "Set the requested label"}]})
+        gateway.progress_writes.replace({**scope, "items": [{"id": "review-list", "title": "Review the names in the list"}]})
         response = client.post(f"/api/app/agent/goals/{goal_id}", json={**scope, "status": "completed"})
         assert response.status_code == 409 and "label" in response.text
         assert gateway.goal.log_path.read_bytes() == ledger

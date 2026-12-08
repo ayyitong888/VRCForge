@@ -11,7 +11,7 @@ from pathlib import Path
 from threading import Event
 from typing import Any, Callable, Mapping, Protocol
 
-from agent_gateway import AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
 from bounded_process import BoundedProcessResult
 from prepared_file_imports import (
     capture_directory,

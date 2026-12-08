@@ -1,3 +1,5 @@
+from backend.agent import responses as planner_responses
+from backend.context import native as native_context
 from contextlib import nullcontext
 from copy import deepcopy
 import json
@@ -5,8 +7,10 @@ from unittest.mock import patch
 
 import pytest
 
-from agent_gateway import AgentGateway, explicit_corrective_tool_failure
-from runtime_planner_service import PlannerModelResult, PlannerTurnMetadata, RuntimePlannerService
+from backend.host.gateway import AgentGateway
+from backend.agent.settlement import explicit_corrective_tool_failure
+from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
+from backend.agent.planner import RuntimePlannerService
 from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop
 
 
@@ -101,7 +105,7 @@ def run(gateway, tmp_path, **params):
     request.setdefault("_humanUserMessageSource", {"source": "app_user_message", **{
         key: request[key] for key in ("message", "sessionId", "clientTurnId", "projectRoot")},
     })
-    return gateway.runtime_message(request)
+    return gateway.turns.run_turn(request)
 
 
 def run_planning_continuation(gateway, tmp_path):
@@ -112,8 +116,8 @@ def run_planning_continuation(gateway, tmp_path):
     context = {"objective": params["message"], "sessionId": "native-session",
                "clientTurnId": "native-turn", "projectRoot": str(tmp_path),
                "exposureLayer": "planning"}
-    with gateway.runtime_planner.bind_turn(params):
-        return gateway._runtime_message_impl(
+    with gateway.turns.runtime_planner.turn_scope.bind(params):
+        return gateway.turns.execute(
             params, task_continuation={"context": context, "completion": {"status": "completed"}},
         )
 
@@ -140,7 +144,7 @@ def test_input_overflow_compacts_and_retries_without_replaying_the_read(tmp_path
         reject if reject_retry else {"role": "assistant", "content": "Checked."},
     ])
     compactor = Compactor()
-    gateway.runtime_planner._compactor = compactor
+    gateway.turns.runtime_planner._compactor = compactor
     assert run(gateway, tmp_path, clientTurnId="overflow-seed")["plan"]["nextStep"] == "done"
 
     result = run(gateway, tmp_path)
@@ -198,7 +202,7 @@ def test_automatic_compaction_stream_settles_before_any_continuation_request(tmp
         ordinary_request,
     ])
     compactor = Compactor(hook=compact)
-    gateway.runtime_planner._compactor = compactor
+    gateway.turns.runtime_planner._compactor = compactor
     assert run(gateway, tmp_path, clientTurnId="overflow-seed")["plan"]["nextStep"] == "done"
 
     def observe(delta):
@@ -207,9 +211,9 @@ def test_automatic_compaction_stream_settles_before_any_continuation_request(tmp
             observed.append((elapsed, event["payload"]["status"]))
             compaction_events.append(delta)
 
-    gateway._runtime_timeline_changed = observe
+    gateway.turns._runtime_timeline_changed = observe
     gateway_phases = []
-    gateway._runtime_status_changed = lambda event: gateway_phases.append(event.get("phase"))
+    gateway.turns._runtime_status_changed = lambda event: gateway_phases.append(event.get("phase"))
     result = run(gateway, tmp_path)
     assert observed == [(0, "started"), (113, outcome)] + ([(113, "ordinary_request")] if outcome == "completed" else [])
     for delta, phase in zip(compaction_events, ["compacting_context", "preparing"], strict=True):
@@ -227,8 +231,8 @@ def test_normal_turn_direct_image_reaches_native_provider_without_vision_runner(
     gateway, model, _ = setup_gateway(tmp_path, [
         call("read-1", "vrcforge_read_text_file", {"path": "a.txt"}), finish,
     ])
-    gateway._vision_profile_enabled = lambda: False
-    gateway.vision_analyze_fn = lambda *_args: (_ for _ in ()).throw(AssertionError("vision runner must not run"))
+    gateway.turns._vision_profile_enabled = lambda: False
+    gateway.turns.vision_analyze_fn = lambda *_args: (_ for _ in ()).throw(AssertionError("vision runner must not run"))
     result = run(gateway, tmp_path, attachments=[{
         "id": "image-1", "name": "probe.png", "type": "image/png", "size": 68,
         "dataUrl": "data:image/png;base64,iVBORw0KGgo=", "payloadKind": "data_url",
@@ -282,11 +286,11 @@ def test_native_desktop_read_receipt_settles_completed_dispatch_and_history(tmp_
         desktop=_TestRuntimePlannerDesktop(gateway), model=model, turn=NativeTurn(),
     )
     gateway.bind_runtime_planner(planner)
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.developer_options_enabled = True
     config.computer_use_enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     scope = {"sessionId": "native-session", "clientTurnId": "native-turn", "projectRoot": str(tmp_path)}
     grant = gateway.desktop.issue_computer_use_turn_grant(scope)
     gateway._runtime_session_state.record_desktop_bootstrap(
@@ -349,11 +353,11 @@ def test_native_desktop_completed_interactive_write_reaches_next_model_as_pendin
         catalog=_TestRuntimePlannerCatalog(gateway),
         desktop=_TestRuntimePlannerDesktop(gateway), model=model, turn=NativeTurn(),
     ))
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.developer_options_enabled = True
     config.computer_use_enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     scope = {"sessionId": "native-session", "clientTurnId": "native-turn", "projectRoot": str(tmp_path)}
     grant = gateway.desktop.issue_computer_use_turn_grant(scope)
     gateway._runtime_session_state.record_desktop_bootstrap(
@@ -490,7 +494,7 @@ def test_native_resumed_approval_suppresses_queued_duplicate_write(tmp_path):
     approval = gateway._approvals[approval_id]
     gateway.approval_transactions.approve(approval_id)
     applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-    result = gateway.resume_runtime_task_after_approval(approval, applied)
+    result = gateway.continuations.resume_runtime_task_after_approval(approval, applied)
 
     assert result["plan"]["nextStep"] == "done"
     assert len(invoked) == 1
@@ -628,7 +632,7 @@ def test_native_provider_public_reply_precedes_tool_without_leaking_action_json(
 
     gateway, model, _ = setup_gateway(tmp_path, [progress_receipt(), finish])
     emitted = []
-    gateway._runtime_timeline_changed = emitted.append
+    gateway.turns._runtime_timeline_changed = emitted.append
 
     result = run(gateway, tmp_path)
 
@@ -1112,9 +1116,9 @@ def test_native_pure_text_with_active_todo_gets_bounded_continuation(tmp_path, u
     ])
     gateway.register_tool(
         "vrcforge_progress_replace", "When to use: update TODO. When NOT to use: perform writes.",
-        "plan/preview", gateway.replace_agent_progress, effect="session",
+        "plan/preview", gateway.progress_writes.replace, effect="session",
     )
-    gateway.replace_agent_progress({
+    gateway.progress_writes.replace({
         "sessionId": "native-session", "projectRoot": str(tmp_path),
         "items": [{"id": "todo", "title": "Finish the read", "status": "in_progress"}],
     })
@@ -1135,7 +1139,7 @@ def test_native_incomplete_reply_cap_stays_explicitly_incomplete(tmp_path):
         for index in range(3)
     ]
     gateway, model, _ = setup_gateway(tmp_path, candidates)
-    gateway.replace_agent_progress({
+    gateway.progress_writes.replace({
         "sessionId": "native-session", "projectRoot": str(tmp_path),
         "items": [{"id": "todo", "title": "Finish the read", "status": "in_progress"}],
     })
@@ -1163,7 +1167,7 @@ def test_natural_final_cannot_override_unfinished_action(blocked):
         loop.record_action(kind="skill", tool="required_operation", arguments={},
                            action_id=required["actionId"], raw_result={"ok": blocked != "failed"},
                            outcome=outcome)
-    payload, rejection = RuntimePlannerService._native_action_payload(
+    payload, rejection = planner_responses.native_action_payload(
         {"role": "assistant", "content": "Finished."}, [])
     assert rejection is None
     # Natural finals fabricate no completion claim.
@@ -1214,8 +1218,8 @@ def test_native_queued_calls_skip_request_projection(tmp_path, with_image):
     batch = call("read-1", "vrcforge_read_text_file", {"path": "a.txt"})
     batch["tool_calls"].extend(call("read-2", "vrcforge_read_text_file", {"path": "b.txt"})["tool_calls"])
     gateway, model, invoked = setup_gateway(tmp_path, [batch, finish])
-    planner = gateway.runtime_planner
-    with patch.object(planner, "_build_native_plan_request", wraps=planner._build_native_plan_request) as builds:
+    planner = gateway.turns.runtime_planner
+    with patch.object(native_context, "build_native_plan_request", wraps=native_context.build_native_plan_request) as builds:
         result = run(gateway, tmp_path, maxAgenticTurns=2, **({"attachments": [{
             "id": "image-1", "name": "probe.png", "type": "image/png", "size": 68,
             "dataUrl": "data:image/png;base64,iVBORw0KGgo=", "payloadKind": "data_url",
@@ -1272,11 +1276,11 @@ def test_native_gateway_completion_rejection_is_returned_to_same_call(tmp_path):
 
 def test_native_observation_passes_data_through_and_export_layer_scrubs(tmp_path):
     """Model face keeps execution data (a454051); the export layer scrubs."""
-    from dashboard_server import _redact_dashboard_text
+    from backend.common.redaction import _redact_dashboard_text
     gateway, _, _ = setup_gateway(tmp_path, [])
     step = {"tool": "fixture", "status": "executed", "actionId": "action-a",
             "outcome": {"status": "ok", "observed": {"apiKey": "SECRET_SENTINEL"}}}
-    observation = json.dumps(gateway.runtime_planner.native_result_observation(step))
+    observation = json.dumps(gateway.turns.runtime_planner.projection.observe_result(step))
     assert "SECRET_SENTINEL" in observation, "model face passes execution data through"
     assert "SECRET_SENTINEL" not in _redact_dashboard_text(observation)
 

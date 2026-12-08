@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from skill_packages import SkillPackageService
 
 
@@ -77,7 +77,7 @@ def _project_signed_skill(gateway: AgentGateway, installed_path: Path) -> Path:
 
 
 def _read_runtime_package_events(gateway: AgentGateway) -> list[dict[str, object]]:
-    events = [json.loads(line) for line in gateway.audit_log_path.read_text(encoding="utf-8").splitlines()]
+    events = [json.loads(line) for line in gateway.audit.path.read_text(encoding="utf-8").splitlines()]
     return [
         event
         for event in events
@@ -336,7 +336,7 @@ def test_runtime_skill_capture_is_one_package_then_user_locked_snapshot(
                 encoding="utf-8",
             )
 
-    def audit_context(_skill: dict[str, object]) -> dict[str, object]:
+    def audit_context(_skill: dict[str, object], **_paths: Path) -> dict[str, object]:
         nonlocal writer
         assert package_lock.active is True
         writer = threading.Thread(target=mutate_after_capture)
@@ -346,8 +346,7 @@ def test_runtime_skill_capture_is_one_package_then_user_locked_snapshot(
         return {"packageId": "captured"}
 
     monkeypatch.setattr(
-        gateway,
-        "_runtime_skill_package_audit_context_locked",
+        "backend.skills.catalog.runtime_skill_package_audit_context",
         audit_context,
     )
 

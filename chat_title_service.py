@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from threading import Event
 from typing import Any, Callable, ContextManager, Mapping
 
-from provider_configuration_service import ProviderApiConfig
+from backend.providers.configuration_service import ProviderApiConfig
 
 
 MAX_TITLE_INPUT_CHARS = 12_000

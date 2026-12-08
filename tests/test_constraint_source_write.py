@@ -1,4 +1,8 @@
 from __future__ import annotations
+from backend.unity import write_previews
+from backend.unity import checkpoint_footprint
+
+from backend.unity import asset_previews
 
 from copy import deepcopy
 from pathlib import Path
@@ -193,7 +197,7 @@ def test_authoritative_preview_rejects_tamper_or_ambiguous_identity(mutator) -> 
 
 
 def test_checkpoint_revalidates_original_constraint_instances_after_scene_reopen(tmp_path, monkeypatch):
-    import dashboard_server
+    from backend.host import composition
 
     (tmp_path / "Assets").mkdir()
     payload = preview_payload()
@@ -209,11 +213,11 @@ def test_checkpoint_revalidates_original_constraint_instances_after_scene_reopen
         else:
             assert "previewInstances" not in args
         return payload
-    monkeypatch.setattr(dashboard_server, "_invoke_authoritative_unity_preview", core)
+    monkeypatch.setattr(asset_previews, "_invoke_authoritative_unity_preview", core)
     requested = {**request_arguments(), "previewInstances": {"previewSceneHandle": 999}}
-    prepared, _ = dashboard_server.prepare_constraint_sources_request(
+    prepared, _ = write_previews.prepare_constraint_sources_request(
         {"arguments": requested, "projectPath": str(tmp_path)}, None)
-    result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
     assert result["ok"] is True, result
     assert prepared["arguments"]["previewInstances"] == original
 

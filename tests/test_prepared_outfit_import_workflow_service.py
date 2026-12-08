@@ -6,8 +6,9 @@ from pathlib import Path
 
 import pytest
 
-import dashboard_server
-from agent_gateway import AgentGateway, AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
+from backend.host import composition
+from backend.host.gateway import AgentGateway
 from prepared_outfit_import_workflow_service import (
     PreparedOutfitImportApprovedWritePorts,
     PreparedOutfitImportApprovedWriteService,
@@ -112,7 +113,7 @@ def test_missing_package_path_preserves_supervised_request_400(
         "Import an outfit package.",
         "high",
         lambda _arguments: {"ok": True},
-        request_preparer=dashboard_server.PREPARED_OUTFIT_IMPORT_PREPARER.prepare,
+        request_preparer=composition.PREPARED_OUTFIT_IMPORT_PREPARER.prepare,
     )
 
     with pytest.raises(AgentGatewayError) as exc_info:
@@ -128,29 +129,29 @@ def test_missing_package_path_preserves_supervised_request_400(
 
 
 def test_dashboard_registry_uses_the_typed_outfit_import_owners() -> None:
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers[
+    handler = composition.AGENT_GATEWAY._write_handlers[
         "vrcforge_import_outfit_package"
     ]
     assert (
         handler.request_preparer
-        == dashboard_server.PREPARED_OUTFIT_IMPORT_PREPARER.prepare
+        == composition.PREPARED_OUTFIT_IMPORT_PREPARER.prepare
     )
     assert (
         handler.handler
-        == dashboard_server.PREPARED_OUTFIT_IMPORT_APPROVED_WRITE.execute
+        == composition.PREPARED_OUTFIT_IMPORT_APPROVED_WRITE.execute
     )
     assert isinstance(
-        dashboard_server.PREPARED_OUTFIT_IMPORT_PREPARER,
+        composition.PREPARED_OUTFIT_IMPORT_PREPARER,
         PreparedOutfitImportPreparer,
     )
     assert isinstance(
-        dashboard_server.PREPARED_OUTFIT_IMPORT_APPROVED_WRITE,
+        composition.PREPARED_OUTFIT_IMPORT_APPROVED_WRITE,
         PreparedOutfitImportApprovedWriteService,
     )
 
 
 def test_legacy_dashboard_import_roots_are_absent() -> None:
-    assert not hasattr(dashboard_server, "prepare_outfit_import_package_request")
-    assert not hasattr(dashboard_server, "import_outfit_package_approved_sync")
-    assert not hasattr(dashboard_server, "_wait_for_unitypackage_import_job")
-    assert not hasattr(dashboard_server, "_prepared_outfit_unitypackage_queue")
+    assert not hasattr(composition, "prepare_outfit_import_package_request")
+    assert not hasattr(composition, "import_outfit_package_approved_sync")
+    assert not hasattr(composition, "_wait_for_unitypackage_import_job")
+    assert not hasattr(composition, "_prepared_outfit_unitypackage_queue")

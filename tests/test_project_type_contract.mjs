@@ -13,7 +13,7 @@ const projectManagement = read("src/hooks/use-project-management.ts");
 const app = read("src/App.tsx");
 const runtimeSidebar = read("src/components/runtime/runtime-sidebar.tsx");
 const projectSections = read("src/components/runtime/project-workbench-sections.tsx");
-const dashboard = read("dashboard_server.py");
+const projects = read("backend/workspace/projects.py");
 
 // Failure-first contract: project identity is explicit and closed to the two
 // supported modes. It must survive persistence, queueing, and runtime dispatch.
@@ -21,15 +21,15 @@ assert.match(chatTypes, /projectType\??\s*:\s*['"]general['"]\s*\|\s*['"]unity['
 assert.match(chatTypes, /queueEnvelope[\s\S]*projectType/);
 assert.match(runtimeApi, /projectType\??\s*:\s*['"]general['"]\s*\|\s*['"]unity['"]/);
 assert.match(runController, /projectType/);
-assert.match(dashboard, /project_type\s*:\s*Literal\[\s*["']general["']\s*,\s*["']unity["']/);
+assert.match(projects, /project_type\s*:\s*Literal\[\s*["']general["']\s*,\s*["']unity["']/);
 
 // General projects bind to any existing absolute directory. Unity projects
 // alone require Unity-root detection/selection; an active Unity process must
 // never silently convert a temporary/general chat into a Unity chat.
 assert.match(projectManagement, /projectType/);
 assert.match(projectManagement, /isAbsoluteLocalPath/);
-assert.match(dashboard, /project_type.*unity[\s\S]{0,500}(is_unity_project_path|Unity project root)/i);
-assert.match(dashboard, /(temporary|general)[\s\S]{0,500}(unity|project_type)/i);
+assert.match(projects, /project_type.*unity[\s\S]{0,500}(is_unity_project_path|Unity project root)/i);
+assert.match(projects, /(temporary|general)[\s\S]{0,500}(unity|project_type)/i);
 assert.match(runController, /(temporary|general)[\s\S]{0,500}(unity|projectType)/i);
 
 // New-project UI must make the choice explicit (exactly two options), rather

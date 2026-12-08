@@ -6,6 +6,7 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
+from backend.common import values as backend_values
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -15,13 +16,16 @@ ROOT = Path(__file__).resolve().parents[1]
     " Avatar / Child ",
 ])
 @pytest.mark.parametrize("filename,name", [
-    ("dashboard_server.py", "build_gameobject_target"),
-    ("dashboard_server.py", "build_component_target"),
-    ("dashboard_server.py", "build_inspect_modular_avatar_component_request"),
+    ("backend/unity/scene.py", "build_gameobject_target"),
+    ("backend/unity/editor.py", "build_component_target"),
+    ("backend/unity/backup.py", "build_inspect_modular_avatar_component_request"),
     ("wardrobe_outfit_workflow_service.py", "build_add_modular_avatar_component_request"),
 ])
 def test_request_builder_preserves_hierarchy_characters(filename, name, path):
     revision = os.environ.get("VRCFORGE_HIERARCHY_GIT_REF")
+    if revision and name in {"build_gameobject_target", "build_component_target", "build_inspect_modular_avatar_component_request"}:
+        if subprocess.run(["git", "cat-file", "-e", f"{revision}:{filename}"], cwd=ROOT, capture_output=True).returncode:
+            filename = "dashboard_server.py"
     source = subprocess.check_output(["git", "show", f"{revision}:{filename}"], cwd=ROOT, text=True, encoding="utf-8") if revision else (ROOT / filename).read_text(encoding="utf-8-sig")
     tree = ast.parse(source)
     function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name)
@@ -79,7 +83,8 @@ def test_remaining_scene_plans_preserve_reported_path(tool, key):
     ("gesture_manager_enter_play_mode_sync", "avatarPath"),
 ])
 def test_select_scene_object_handler_preserves_reported_path(handler, key):
-    source = (ROOT / "dashboard_server.py").read_text(encoding="utf-8-sig")
+    filename = "backend/unity/backup.py" if handler == "toggle_scene_object_sync" else "backend/unity/observation.py"
+    source = (ROOT / filename).read_text(encoding="utf-8-sig")
     function = next(node for node in ast.parse(source).body
                     if isinstance(node, ast.FunctionDef) and node.name == handler)
     calls = []
@@ -87,13 +92,13 @@ def test_select_scene_object_handler_preserves_reported_path(handler, key):
         "Any": object,
         "load_dashboard_settings": lambda value: value,
         "build_agent_connection_request": lambda value: value,
-        "ensure_dict_payload": lambda value, *args: value,
-        "extract_tool_result_payload": lambda value: value.payload,
+        "ensure_dict_payload": backend_values.ensure_dict_payload,
+        "backend_values": backend_values,
         "invoke_unity_mcp": lambda settings, tool, arguments, **kwargs: calls.append(arguments) or SimpleNamespace(exit_code=0, payload={"ok": True}),
-        "toggle_scene_object_direct": lambda settings, path, active, save: calls.append({"objectPath": path}) or {"ok": True},
-        "emit_log": lambda *args: None,
+        "unity_outfits": SimpleNamespace(toggle_scene_object_direct=lambda settings, path, active, save: calls.append({"objectPath": path}) or {"ok": True}),
+        "DASHBOARD_LOGS": SimpleNamespace(emit_log=lambda *args: None),
     }
-    exec(compile(ast.Module(body=[function], type_ignores=[]), "dashboard_server.py", "exec"), namespace)
+    exec(compile(ast.Module(body=[function], type_ignores=[]), filename, "exec"), namespace)
     path = "Avatar/Outfit/Part "
     namespace[handler]({key: path, "active": False, "parameterName": "VelocityX", "value": 1})
     assert calls[0][key] == path

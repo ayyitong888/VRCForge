@@ -98,7 +98,7 @@ def test_nonfinite_values_still_rejected_without_losing_history(tmp_path):
 
 
 def test_breaking_store_preserves_legacy_bytes_without_loading_and_rejects_old_handle(tmp_path, monkeypatch):
-    from mcp_resource_registry import McpResourceError
+    from backend.external.resource_contract import McpResourceError
     path = tmp_path / "registry.json"
     legacy = b"arbitrary historical bytes are not read or migrated"
     path.write_bytes(legacy)
@@ -120,7 +120,7 @@ def test_breaking_store_preserves_legacy_bytes_without_loading_and_rejects_old_h
 
 
 def test_recreated_store_never_reuses_retired_immutable_handles(tmp_path):
-    from mcp_resource_registry import McpResourceError
+    from backend.external.resource_contract import McpResourceError
     registry = McpResourceRegistry(tmp_path)
     old = registry.publish(**entry({"old": True}))
     registry._index_path().rename(tmp_path / "retired.sqlite3")
@@ -132,7 +132,7 @@ def test_recreated_store_never_reuses_retired_immutable_handles(tmp_path):
 
 
 def test_retired_epoch_cannot_alias_latest_without_revision(tmp_path):
-    from mcp_resource_registry import McpResourceError
+    from backend.external.resource_contract import McpResourceError
     registry = McpResourceRegistry(tmp_path)
     item = registry.publish(**entry({"value": 1}))
     with pytest.raises(McpResourceError, match="recapture"):
@@ -141,7 +141,7 @@ def test_retired_epoch_cannot_alias_latest_without_revision(tmp_path):
 
 def test_unknown_database_version_is_preserved(tmp_path):
     import sqlite3
-    from mcp_resource_registry import McpResourceError
+    from backend.external.resource_contract import McpResourceError
     registry = McpResourceRegistry(tmp_path)
     registry.publish(**entry({"value": 1}))
     with sqlite3.connect(registry._index_path()) as connection:

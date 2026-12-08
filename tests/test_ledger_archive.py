@@ -6,7 +6,8 @@ import json
 from pathlib import Path
 import threading
 
-from agent_gateway import AgentGateway
+from sub_agent_roles import SubAgentRole
+from backend.host.gateway import AgentGateway
 from ledger_archive import (
     LEDGER_ARCHIVE_CHECK_INTERVAL_SECONDS,
     LEDGER_ARCHIVE_RETENTION_DAYS,
@@ -14,7 +15,7 @@ from ledger_archive import (
     archive_jsonl_ledger,
     iter_archived_jsonl_paths,
 )
-from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
+from sub_agent_tasks import SubAgentTaskRegistry
 from tests.test_agent_runtime_run_ledger import make_ledger
 
 
@@ -222,13 +223,13 @@ def test_question_ledger_archives_old_answered_questions_and_reads_from_archive(
     old_ts = _iso(now - timedelta(days=60))
     recent_ts = _iso(now - timedelta(days=3))
 
-    old_q = gateway.create_runtime_question({"question": "Old answered?", "sessionId": "s-old", "projectRoot": str(tmp_path)})["question"]
+    old_q = gateway.continuations.create_runtime_question({"question": "Old answered?", "sessionId": "s-old", "projectRoot": str(tmp_path)})["question"]
     gateway.questions.answer(old_q["questionId"], {"sessionId": "s-old", "answer": "yes"})
-    pending_q = gateway.create_runtime_question({"question": "Still pending?", "sessionId": "s-pending", "projectRoot": str(tmp_path)})["question"]
+    pending_q = gateway.continuations.create_runtime_question({"question": "Still pending?", "sessionId": "s-pending", "projectRoot": str(tmp_path)})["question"]
 
     # Rewrite createdAt/updatedAt on disk for old_q and pending_q so both look 60 days old,
     # while adding a recent answered question.
-    recent_q = gateway.create_runtime_question({"question": "Recent answered?", "sessionId": "s-recent", "projectRoot": str(tmp_path)})["question"]
+    recent_q = gateway.continuations.create_runtime_question({"question": "Recent answered?", "sessionId": "s-recent", "projectRoot": str(tmp_path)})["question"]
     gateway.questions.answer(recent_q["questionId"], {"sessionId": "s-recent", "answer": "recent-yes"})
 
     q_log = gateway.questions._persistence.log_path

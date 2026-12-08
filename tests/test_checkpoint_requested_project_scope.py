@@ -1,7 +1,7 @@
 """Actual checkpoint service, persisted record and archive; no Unity fixture."""
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 
 @pytest.mark.parametrize("operation", ["preview", "restore"])
@@ -42,14 +42,14 @@ def test_checkpoint_project_constraint_does_not_require_a_live_editor_binding():
 
 def test_checkpoint_id_remains_unambiguous_after_multiple_project_scopes(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    gateway._register_runtime_project_scope(str(tmp_path / "one"))
-    gateway._register_runtime_project_scope(str(tmp_path / "two"))
+    gateway.workspace_guard.register_runtime_project_scope(str(tmp_path / "one"))
+    gateway.workspace_guard.register_runtime_project_scope(str(tmp_path / "two"))
     for name in ("vrcforge_preview_restore_checkpoint", "vrcforge_restore_checkpoint"):
-        gateway._guard_external_mcp_project_scope(name, {"checkpointId": "retained"})
+        gateway.external_project_scope.bind(name, {"checkpointId": "retained"})
 
 
 def test_recreated_same_path_project_isolates_old_checkpoints_and_rejects_shell_stop(tmp_path):
-    from agent_gateway import utc_now_iso
+    from backend.common.values import utc_now_iso
     from project_lifecycle_service import ProjectLifecycleService
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")

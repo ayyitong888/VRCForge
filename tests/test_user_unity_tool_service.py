@@ -248,7 +248,7 @@ def test_catalog_uses_the_descriptor_snapshot_it_validated(tmp_path, monkeypatch
 
 
 def test_same_version_official_source_change_disables_repair_without_removing_it(tmp_path):
-    from dashboard_server import _unity_core_tree_identity
+    from backend.unity.core_install import _unity_core_tree_identity
 
     core_root = tmp_path / "project/Assets/VRCForge"
     core_root.mkdir(parents=True)

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from dashboard_foundation import read_vrcforge_version
+from backend.host import lifecycle as host_lifecycle
+from backend.host.settings import configure_paths
 import json
 import os
 import re
@@ -11,7 +14,8 @@ from pathlib import Path
 import pytest
 
 import bundled_skill_delivery as delivery
-from agent_gateway import AgentGatewayConfig
+from backend.skills.catalog import runtime_skill_package_audit_context
+from backend.external.config import AgentGatewayConfig
 from external_installed_skill_registry import ExternalInstalledSkillRegistryService
 from skill_packages import SkillPackageError, SkillPackageService
 
@@ -20,22 +24,22 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.fixture
 def app_profile(tmp_path):
-    import dashboard_server as app
+    from backend.host import composition as app
 
     gateway = app.AGENT_GATEWAY
-    previous = gateway.config_path, gateway.audit_dir
-    gateway.configure_paths(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
-    gateway.save_config(AgentGatewayConfig(enabled=True))
+    previous = gateway.external_config.path, gateway.audit_dir
+    configure_paths(gateway, tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
+    gateway.external_config.save_config(AgentGatewayConfig(enabled=True))
     try:
         yield app, gateway, tmp_path
     finally:
-        gateway.configure_paths(*previous)
+        configure_paths(gateway, *previous)
 
 
 def _deliver(app, gateway, version="1.8.1"):
     with app.SKILL_PACKAGE_WRITE_LOCK, gateway.skills.write_lock:
         return delivery.deliver_bundled_guide(
-            app.SKILL_PACKAGE_PROJECTION, gateway.skills.user_skills_dir, version=version,
+            app.SKILL_PACKAGES.projection, gateway.skills.user_skills_dir, version=version,
         )
 
 
@@ -57,7 +61,10 @@ def test_fresh_normal_profile_loads_complete_guide_internally_and_external_promp
     result = gateway.runtime_skills.execute(delivery.SKILL_NAME, {}, "test")
     assert result["status"] == "loaded", result
     assert result["execution"] == "agentic"
-    context = gateway._runtime_skill_package_audit_context_locked(skill)
+    context = runtime_skill_package_audit_context(
+        skill, user_skills_dir=gateway.skills.user_skills_dir,
+        package_store=gateway.instructions.path.parent / "skill-packages",
+    )
     assert context["distribution"] == "bundled"
     assert context["signatureStatus"] == "not_signed"
     assert context["signerFingerprint"] is None
@@ -106,10 +113,10 @@ def test_app_upgrade_uses_new_source_and_preserves_owned_old_projection(app_prof
     app, gateway, root = app_profile
     old_source = delivery.bundled_source_dir()
     manifest = delivery._manifest(old_source, "1.9.1")
-    projection_ports = app.SKILL_PACKAGE_PROJECTION._ports
-    app.SKILL_PACKAGE_PROJECTION._ports = replace(projection_ports, validate_projection_name=lambda _name: None)
-    app.SKILL_PACKAGE_PROJECTION.project_installed(old_source, manifest, enabled=True)
-    app.SKILL_PACKAGE_PROJECTION._ports = projection_ports
+    projection_ports = app.SKILL_PACKAGES.projection._ports
+    app.SKILL_PACKAGES.projection._ports = replace(projection_ports, validate_projection_name=lambda _name: None)
+    app.SKILL_PACKAGES.projection.project_installed(old_source, manifest, enabled=True)
+    app.SKILL_PACKAGES.projection._ports = projection_ports
     old_projection = gateway.skills.user_skills_dir / delivery.SKILL_NAME
     old_bytes = (old_projection / "SKILL.md").read_bytes()
     sentinel = gateway.skills.user_skills_dir / "keep-user-data.txt"
@@ -139,7 +146,7 @@ def test_app_upgrade_uses_new_source_and_preserves_owned_old_projection(app_prof
 def test_signed_trusted_installed_projection_is_verified_before_exemption(app_profile, tmp_path):
     app, gateway, root = app_profile
     source = delivery.bundled_source_dir()
-    version = app.read_vrcforge_version()
+    version = read_vrcforge_version()
     service = SkillPackageService(root / "skill-packages", vrcforge_version=version)
     key_pair = service.generate_signing_keypair()
     package = service.export_release(source, tmp_path / "official.vsk", key_pair.private_key_pem).package_path
@@ -147,10 +154,10 @@ def test_signed_trusted_installed_projection_is_verified_before_exemption(app_pr
     service.install(package, source="focused-test")
     service.set_enabled(delivery.PACKAGE_ID, True)
     manifest = delivery._manifest(source, version)
-    ports = app.SKILL_PACKAGE_PROJECTION._ports
-    app.SKILL_PACKAGE_PROJECTION._ports = replace(ports, validate_projection_name=lambda _name: None)
-    app.SKILL_PACKAGE_PROJECTION.project_installed(source, manifest, enabled=True)
-    app.SKILL_PACKAGE_PROJECTION._ports = ports
+    ports = app.SKILL_PACKAGES.projection._ports
+    app.SKILL_PACKAGES.projection._ports = replace(ports, validate_projection_name=lambda _name: None)
+    app.SKILL_PACKAGES.projection.project_installed(source, manifest, enabled=True)
+    app.SKILL_PACKAGES.projection._ports = ports
 
     projected = gateway.skills.user_skills_dir / delivery.SKILL_NAME / "SKILL.md"
     skill = {
@@ -172,12 +179,12 @@ def test_signed_trusted_installed_projection_is_verified_before_exemption(app_pr
 def test_forged_registry_row_cannot_authorize_legacy_projection(app_profile):
     app, gateway, root = app_profile
     source = delivery.bundled_source_dir()
-    manifest = delivery._manifest(source, app.read_vrcforge_version())
-    ports = app.SKILL_PACKAGE_PROJECTION._ports
-    app.SKILL_PACKAGE_PROJECTION._ports = replace(ports, validate_projection_name=lambda _name: None)
-    app.SKILL_PACKAGE_PROJECTION.project_installed(source, manifest, enabled=True)
-    app.SKILL_PACKAGE_PROJECTION._ports = ports
-    service = SkillPackageService(root / "skill-packages", vrcforge_version=app.read_vrcforge_version())
+    manifest = delivery._manifest(source, read_vrcforge_version())
+    ports = app.SKILL_PACKAGES.projection._ports
+    app.SKILL_PACKAGES.projection._ports = replace(ports, validate_projection_name=lambda _name: None)
+    app.SKILL_PACKAGES.projection.project_installed(source, manifest, enabled=True)
+    app.SKILL_PACKAGES.projection._ports = ports
+    service = SkillPackageService(root / "skill-packages", vrcforge_version=read_vrcforge_version())
     registry = service.load_registry()
     registry["skills"][delivery.PACKAGE_ID] = {
         "id": delivery.PACKAGE_ID, "version": manifest["version"], "enabled": True,
@@ -187,7 +194,7 @@ def test_forged_registry_row_cannot_authorize_legacy_projection(app_profile):
     service.registry_path.write_text(json.dumps(registry), encoding="utf-8")
     projected = gateway.skills.user_skills_dir / delivery.SKILL_NAME / "SKILL.md"
     skill = {
-        **next(item for item in delivery.application_skills(app.read_vrcforge_version()) if item["packageId"] == delivery.PACKAGE_ID),
+        **next(item for item in delivery.application_skills(read_vrcforge_version()) if item["packageId"] == delivery.PACKAGE_ID),
         "storagePath": str(projected),
     }
     assert not delivery.is_exact_legacy_projection(skill, root / "skill-packages")
@@ -197,10 +204,10 @@ def test_modified_old_official_projection_is_preserved_and_reports_rename(app_pr
     app, gateway, _root = app_profile
     source = delivery.bundled_source_dir()
     manifest = delivery._manifest(source, "1.9.1")
-    projection_ports = app.SKILL_PACKAGE_PROJECTION._ports
-    app.SKILL_PACKAGE_PROJECTION._ports = replace(projection_ports, validate_projection_name=lambda _name: None)
-    app.SKILL_PACKAGE_PROJECTION.project_installed(source, manifest, enabled=True)
-    app.SKILL_PACKAGE_PROJECTION._ports = projection_ports
+    projection_ports = app.SKILL_PACKAGES.projection._ports
+    app.SKILL_PACKAGES.projection._ports = replace(projection_ports, validate_projection_name=lambda _name: None)
+    app.SKILL_PACKAGES.projection.project_installed(source, manifest, enabled=True)
+    app.SKILL_PACKAGES.projection._ports = projection_ports
     projected = gateway.skills.user_skills_dir / delivery.SKILL_NAME / "SKILL.md"
     projected.write_text(projected.read_text(encoding="utf-8") + "\nUser change\n", encoding="utf-8")
     modified = projected.read_bytes()
@@ -235,13 +242,13 @@ def test_reviewed_guide_version_import_updates_prior_immutable_version(app_profi
     current_version = old_manifest["version"]
     old_manifest["version"] = "1.0.5"
     old_manifest_path.write_text(json.dumps(old_manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    service = SkillPackageService(gateway.user_constraints_path.parent / "skill-packages", vrcforge_version="1.8.5")
+    service = SkillPackageService(gateway.instructions.path.parent / "skill-packages", vrcforge_version="1.8.5")
     old_archive = service.export_dev(old_source, tmp_path / "old-guide.vsk").package_path
-    old_result = app.SKILL_PACKAGE_CONTROLLER.import_package({"packagePath": str(old_archive), "devMode": True, "projectToUserSkills": False})
+    old_result = app.SKILL_PACKAGES.controller.import_package({"packagePath": str(old_archive), "devMode": True, "projectToUserSkills": False})
     assert old_result["ok"]
 
     current_archive = service.export_dev(delivery.bundled_source_dir(), tmp_path / "current-guide.vsk").package_path
-    current_result = app.SKILL_PACKAGE_CONTROLLER.import_package({"packagePath": str(current_archive), "devMode": True, "projectToUserSkills": False})
+    current_result = app.SKILL_PACKAGES.controller.import_package({"packagePath": str(current_archive), "devMode": True, "projectToUserSkills": False})
     assert current_result["ok"]
     installed = service.load_registry()["skills"][delivery.PACKAGE_ID]
     assert installed["version"] == current_version
@@ -272,9 +279,9 @@ def test_normal_release_collects_full_source_and_startup_delivers_it():
     assert "packaging\\build_backend.ps1" in release
     import inspect
     import dashboard_server
-    assert "asyncio.create_task(_run_deferred_startup_maintenance())" in inspect.getsource(dashboard_server.on_startup)
-    assert "asyncio.to_thread(_deliver_bundled_skills_on_startup)" in inspect.getsource(dashboard_server._run_deferred_startup_maintenance)
-    assert "deliver_bundled_guide(" in inspect.getsource(dashboard_server._deliver_bundled_skills_on_startup)
+    assert "asyncio.create_task(_run_deferred_startup_maintenance())" in inspect.getsource(host_lifecycle.on_startup)
+    assert "asyncio.to_thread(_deliver_bundled_skills_on_startup)" in inspect.getsource(host_lifecycle._run_deferred_startup_maintenance)
+    assert "deliver_bundled_guide(" in inspect.getsource(host_lifecycle._deliver_bundled_skills_on_startup)
 
 
 def test_backend_builder_reads_utf8_bomless_manifest_with_powershell():

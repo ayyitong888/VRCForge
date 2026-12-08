@@ -9,6 +9,7 @@ import threading
 from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import Any, Callable
 from agent_handoff_folding import restore_working_handoff, settled_operation_rows, task_narrative
 from agent_handoff_graph import handoff_view, parse_handoff_graph, project_requirement_tasks
@@ -20,7 +21,8 @@ from agent_native_handoff_blocks import (
     handoff_provider_messages, project_handoff_blocks, handoff_previous_reply, handoff_references,
     refresh_handoff_transactions, user_handoff_references,
 )
-from agent_native_history_store import NativeHistoryStore, merge_native_recoveries, project_native_binding, recovery_identity
+from agent_native_history_store import NativeHistoryStore, project_native_binding
+from backend.sessions.history_format import merge_native_recoveries, recovery_identity
 from agent_output_truncation import CONTINUE_MESSAGE, is_output_continuation_control
 from agent_renderer_correction_history import retained_renderer_corrections
 from agent_runtime_input import RuntimeInputSource, canonical_history_role, classify_history, classify_steer
@@ -542,6 +544,88 @@ class AgentRuntimeSessionStatePorts:
     recover_native_results: Callable[[str, dict[str, Any], set[str]], dict[str, str]] | None = None
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class RuntimeTurnSignals:
+    """Read Stop and steer for one identity under the owning session lock."""
+    session_id: str
+    turn_id: str
+    client_turn_id: str
+    _lock: AbstractContextManager[Any]
+    _targets: Mapping
+    _active_turns: Mapping
+    _mailboxes: Mapping
+
+    def cancelled(self) -> bool:
+        session_id = str(self.session_id or "").strip()
+        turn_id = str(self.turn_id or "").strip()
+        client_turn_id = str(self.client_turn_id or "").strip()
+        if not (session_id or turn_id or client_turn_id):
+            return False
+        with self._lock:
+            return any(self.matches(target, session_id=session_id, turn_id=turn_id,
+                                    client_turn_id=client_turn_id) for target in self._targets)
+
+    def steer_pending(self) -> bool:
+        key = (self.session_id, self.client_turn_id)
+        with self._lock:
+            return key in self._active_turns and bool(self._mailboxes.get(key))
+
+    @staticmethod
+    def matches(
+        target: tuple[str, str, str],
+        *,
+        session_id: str,
+        turn_id: str,
+        client_turn_id: str,
+    ) -> bool:
+        target_session, target_turn, target_client = target
+        provided = sum(bool(item) for item in (session_id, turn_id, client_turn_id))
+        if not provided:
+            return False
+        # A session-only marker intentionally applies to every later turn in
+        # that session, including a full identity supplied when the turn begins.
+        if target_session and not target_turn and not target_client:
+            return bool(session_id and target_session == session_id)
+        # A session-only query must not accidentally match a turn-specific
+        # target; it means "stop the whole session" only when such a marker was
+        # explicitly created.
+        if provided == 1 and session_id:
+            return False
+        shared_identity = any(
+            query and stored and query == stored
+            for query, stored in (
+                (session_id, target_session),
+                (turn_id, target_turn),
+                (client_turn_id, target_client),
+            )
+        )
+        if not shared_identity:
+            return False
+        return (
+            (not session_id or not target_session or target_session == session_id)
+            and (not turn_id or not target_turn or target_turn == turn_id)
+            and (not client_turn_id or not target_client or target_client == client_turn_id)
+        )
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ProviderRequestScope:
+    context: Mapping[str, str]
+    signals: RuntimeTurnSignals
+    _stream_context: threading.local
+
+    def next_index(self) -> int | None:
+        """Allocate each physical ordinal on the turn thread, independently of usage."""
+        identity = tuple(self.context.get(key) or "" for key in ("sessionId", "turnId", "clientTurnId"))
+        if not all(identity):
+            return None
+        if getattr(self._stream_context, "request_identity", None) != identity:
+            self._stream_context.request_identity = identity
+            self._stream_context.request_index = 0
+        self._stream_context.request_index += 1
+        return self._stream_context.request_index
+
+
 class AgentRuntimeSessionState:
     """Own runtime sessions, cancellation markers, steer mailboxes, and stream identity."""
 
@@ -889,9 +973,9 @@ class AgentRuntimeSessionState:
             self._subagent_parent_turns = {
                 key: parent for key, parent in self._subagent_parent_turns.items() if key[0] != session_id
             }
-            self._cancelled_targets = {
-                target: reason for target, reason in self._cancelled_targets.items() if target[0] != session_id
-            }
+            for target in tuple(self._cancelled_targets):
+                if target[0] == session_id:
+                    del self._cancelled_targets[target]
             self._stopped_core_dispatches = {target for target in self._stopped_core_dispatches if target[0] != session_id}
             self._admitted_core_writes = {target for target in self._admitted_core_writes if target[0] != session_id}
             self._final_responses.pop(session_id, None)
@@ -2588,19 +2672,11 @@ class AgentRuntimeSessionState:
             self._steer_seen_ids.pop(key, None)
             # A completed turn must not leave cancellation/steer state behind
             # that could affect a later turn reusing either identifier.
-            self._cancelled_targets = {
-                target: reason
-                for target, reason in self._cancelled_targets.items()
-                if not (
-                    (target[1] or target[2])
-                    and self._cancel_target_matches(
-                        target,
-                        session_id=session_id,
-                        turn_id=turn_id,
-                        client_turn_id=client_turn_id,
-                    )
-                )
-            }
+            for target in tuple(self._cancelled_targets):
+                if (target[1] or target[2]) and RuntimeTurnSignals.matches(
+                    target, session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
+                ):
+                    del self._cancelled_targets[target]
             return undrained
 
     def session_busy(self, session_id: str | None = None) -> bool:
@@ -2802,9 +2878,7 @@ class AgentRuntimeSessionState:
             }
 
     def steer_pending(self, *, session_id: str, client_turn_id: str) -> bool:
-        with self._ports.shared_state_lock:
-            key = (session_id, client_turn_id)
-            return key in self._active_turns and bool(self._steer_mailboxes.get(key))
+        return self.turn_signals(session_id=session_id, turn_id="", client_turn_id=client_turn_id).steer_pending()
 
     def drain_steer(self, *, session_id: str, client_turn_id: str) -> list[dict[str, Any]]:
         if not session_id or not client_turn_id:
@@ -2822,22 +2896,13 @@ class AgentRuntimeSessionState:
         turn_id: str = "",
         client_turn_id: str = "",
     ) -> bool:
-        session_id = str(session_id or "").strip()
-        turn_id = str(turn_id or "").strip()
-        client_turn_id = str(client_turn_id or "").strip()
-        candidates = [item for item in (session_id, turn_id, client_turn_id) if item]
-        if not candidates:
-            return False
-        with self._ports.shared_state_lock:
-            return any(
-                self._cancel_target_matches(
-                    target,
-                    session_id=session_id,
-                    turn_id=turn_id,
-                    client_turn_id=client_turn_id,
-                )
-                for target in self._cancelled_targets
-            )
+        return self.turn_signals(session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id).cancelled()
+
+    def turn_signals(self, *, session_id: str, turn_id: str, client_turn_id: str) -> RuntimeTurnSignals:
+        return RuntimeTurnSignals(
+            session_id, turn_id, client_turn_id,
+            self._ports.shared_state_lock, self._cancelled_targets, self._active_turns, self._steer_mailboxes,
+        )
 
     def consume_cancel_request(
         self,
@@ -2860,7 +2925,7 @@ class AgentRuntimeSessionState:
             matched = [
                 target
                 for target in self._cancelled_targets
-                if self._cancel_target_matches(
+                if RuntimeTurnSignals.matches(
                     target,
                     session_id=session_id,
                     turn_id=turn_id,
@@ -2874,43 +2939,6 @@ class AgentRuntimeSessionState:
                 del self._cancelled_targets[target]
             return reason
 
-    @staticmethod
-    def _cancel_target_matches(
-        target: tuple[str, str, str],
-        *,
-        session_id: str,
-        turn_id: str,
-        client_turn_id: str,
-    ) -> bool:
-        target_session, target_turn, target_client = target
-        provided = sum(bool(item) for item in (session_id, turn_id, client_turn_id))
-        if not provided:
-            return False
-        # A session-only marker intentionally applies to every later turn in
-        # that session, including a full identity supplied when the turn begins.
-        if target_session and not target_turn and not target_client:
-            return bool(session_id and target_session == session_id)
-        # A session-only query must not accidentally match a turn-specific
-        # target; it means "stop the whole session" only when such a marker was
-        # explicitly created.
-        if provided == 1 and session_id:
-            return False
-        shared_identity = any(
-            query and stored and query == stored
-            for query, stored in (
-                (session_id, target_session),
-                (turn_id, target_turn),
-                (client_turn_id, target_client),
-            )
-        )
-        if not shared_identity:
-            return False
-        return (
-            (not session_id or not target_session or target_session == session_id)
-            and (not turn_id or not target_turn or target_turn == turn_id)
-            and (not client_turn_id or not target_client or target_client == client_turn_id)
-        )
-
     def set_stream_context(self, value: dict[str, str]) -> None:
         self._stream_context.value = dict(value)
 
@@ -2920,19 +2948,8 @@ class AgentRuntimeSessionState:
     def stream_context(self) -> dict[str, str]:
         return dict(getattr(self._stream_context, "value", {}) or {})
 
-    def next_provider_request_index(self) -> int | None:
-        """Allocate on the bound runtime owner thread, independently of usage.
-
-        The existing turn owner admits calls serially. Provider worker callbacks
-        receive this value by closure; no cross-turn map or global counter exists.
-        Unbound probes have no turn index. Request UUIDs remain globally unique.
-        """
+    def capture_provider_scope(self) -> ProviderRequestScope:
         context = self.stream_context()
-        identity = tuple(context.get(key) or "" for key in ("sessionId", "turnId", "clientTurnId"))
-        if not all(identity):
-            return None
-        if getattr(self._stream_context, "request_identity", None) != identity:
-            self._stream_context.request_identity = identity
-            self._stream_context.request_index = 0
-        self._stream_context.request_index += 1
-        return self._stream_context.request_index
+        signals = self.turn_signals(session_id=context.get("sessionId", ""), turn_id=context.get("turnId", ""),
+                                    client_turn_id=context.get("clientTurnId", ""))
+        return ProviderRequestScope(MappingProxyType(context), signals, self._stream_context)

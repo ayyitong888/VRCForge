@@ -1,14 +1,17 @@
+from backend.unity import observation
 from pathlib import Path
 import os
 import pytest
+from backend.common import values as backend_values
 import runtime_observation as domain
+import backend.unity.results as unity_results
 from test_runtime_observation import args, complete_receipt
 
 
 def test_registered_preparer_uses_core_managed_spool_not_profile(tmp_path, monkeypatch):
     import dashboard_server as ds
-    monkeypatch.setattr(ds, 'DASHBOARD_ARTIFACTS_DIR', tmp_path / 'profile' / 'dashboard')
-    request, _ = ds.prepare_runtime_observation_request(args(), None)
+    monkeypatch.setattr(unity_results, 'DASHBOARD_ARTIFACTS_DIR', tmp_path / 'profile' / 'dashboard')
+    request, _ = observation.prepare_runtime_observation_request(args(), None)
     expected = Path(os.environ['LOCALAPPDATA']) / 'VRCForge/agentic-app/artifacts/dashboard/latest/runtime-observations' / request['jobId']
     assert Path(request['outputDirectory']) == expected
 
@@ -62,7 +65,7 @@ def test_unsafe_artifact_publication_rejected(tmp_path, case):
 def test_agent_cannot_supply_spool_identity(field):
     import dashboard_server as ds
     with pytest.raises(ValueError, match='App-owned'):
-        ds.prepare_runtime_observation_request({**args(), field: 'agent-owned'}, None)
+        observation.prepare_runtime_observation_request({**args(), field: 'agent-owned'}, None)
 
 def test_status_and_finalizer_validate_original_then_publish_profile_url(tmp_path, monkeypatch):
     from contextlib import nullcontext
@@ -70,19 +73,19 @@ def test_status_and_finalizer_validate_original_then_publish_profile_url(tmp_pat
     request, receipt = verified_receipt(tmp_path)
     request['stateDetail'] = 'inline'
     monkeypatch.setattr(domain, 'core_artifact_root', lambda: tmp_path / 'spool')
-    monkeypatch.setattr(ds, 'DASHBOARD_ARTIFACTS_DIR', tmp_path / 'profile/dashboard')
-    monkeypatch.setattr(ds, 'load_dashboard_settings', lambda _: {})
-    monkeypatch.setattr(ds, 'build_agent_connection_request', lambda _: {})
-    monkeypatch.setattr(ds, 'bound_editor_readback', lambda _: nullcontext())
-    monkeypatch.setattr(ds, 'invoke_unity_mcp', lambda *a, **kw: receipt)
-    monkeypatch.setattr(ds, 'extract_tool_result_payload', lambda value: value)
-    status = ds.runtime_observation_status_raw(request)
+    monkeypatch.setattr(unity_results, 'DASHBOARD_ARTIFACTS_DIR', tmp_path / 'profile/dashboard')
+    monkeypatch.setattr(observation, 'load_dashboard_settings', lambda _: {})
+    monkeypatch.setattr(observation, 'build_agent_connection_request', lambda _: {})
+    monkeypatch.setattr(observation, 'bound_editor_readback', lambda _: nullcontext())
+    monkeypatch.setattr(observation, 'invoke_unity_mcp', lambda *a, **kw: receipt)
+    monkeypatch.setattr(backend_values, 'extract_tool_result_payload', lambda value: value)
+    status = observation.runtime_observation_status_raw(request)
     assert status['ok'] is True
     for frame in status['frames']:
         assert frame['resourceUri'].startswith('vrcforge://runtime-observation/')
         assert frame['imageUrl'].startswith('/artifacts/latest/runtime-observations/')
         assert Path(frame['artifactImagePath']).is_file()
         assert Path(frame['imagePath']).parent == Path(request['outputDirectory'])
-    monkeypatch.setattr(ds, 'runtime_observation_status_raw', lambda _: status)
-    final = ds.runtime_observation_finalize(request, {}, {'status': 'pending', 'ok': True})
+    monkeypatch.setattr(observation, 'runtime_observation_status_raw', lambda _: status)
+    final = observation.runtime_observation_finalize(request, {}, {'status': 'pending', 'ok': True})
     assert final['ok'] is True and final['verified'] is True

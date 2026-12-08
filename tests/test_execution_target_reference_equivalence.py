@@ -11,8 +11,11 @@ from types import SimpleNamespace
 
 import pytest
 
-import dashboard_server
-from agent_gateway import AgentGateway
+from backend.unity import animation, inspection, shaders as unity_shaders
+from backend.host import composition
+import backend.unity.tuning as tuning
+import backend.unity.results as unity_results
+from backend.host.gateway import AgentGateway
 from execution_target import (
     EXECUTION_TARGET_SCHEMA,
     canonical_namespace,
@@ -84,7 +87,7 @@ def _live_target(project_root: Path, *, scope: str) -> dict:
 
 
 def _gateway_with_registered_handlers(tmp_path: Path, monkeypatch) -> AgentGateway:
-    source = dashboard_server.AGENT_GATEWAY
+    source = composition.AGENT_GATEWAY
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
     for name in _REGISTERED_TOOL_NAMES:
         registered = source._tools[name]
@@ -98,25 +101,24 @@ def _gateway_with_registered_handlers(tmp_path: Path, monkeypatch) -> AgentGatew
             requires_user_activation=registered.requires_user_activation,
         )
         assert gateway._tools[name].handler is registered.handler
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(gateway, "ensure_config", lambda: SimpleNamespace())
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(gateway.external_config, "ensure_config", lambda: SimpleNamespace())
     return gateway
 
 
 def _patch_dashboard_io(monkeypatch, tmp_path: Path, unity_calls: list[tuple]) -> None:
-    monkeypatch.setattr(dashboard_server, "build_agent_connection_request", lambda params: params)
+    settings = SimpleNamespace(unity_mcp_timeout_seconds=30)
+    for owner in (animation, inspection):
+        monkeypatch.setattr(owner, "build_agent_connection_request", lambda params: params)
+        monkeypatch.setattr(owner, "load_dashboard_settings", lambda _request: settings)
+    monkeypatch.setattr(unity_shaders, "load_dashboard_settings", lambda _request: settings)
     monkeypatch.setattr(
-        dashboard_server,
-        "load_dashboard_settings",
-        lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30),
-    )
-    monkeypatch.setattr(
-        dashboard_server,
+        unity_results,
         "build_dashboard_artifact_path",
         lambda prefix, _avatar_path, suffix: tmp_path / f"{prefix}.{suffix}",
     )
-    monkeypatch.setattr(dashboard_server, "write_dashboard_json_artifact", lambda *_args: None)
-    monkeypatch.setattr(dashboard_server, "emit_log", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(unity_results, "write_dashboard_json_artifact", lambda *_args: None)
+    monkeypatch.setattr(composition.DASHBOARD_LOGS, "emit_log", lambda *_args, **_kwargs: None)
 
     def invoke(_settings, tool_name, arguments, execution_context=None, **_kwargs):
         unity_calls.append((
@@ -131,7 +133,8 @@ def _patch_dashboard_io(monkeypatch, tmp_path: Path, unity_calls: list[tuple]) -
             },
         })
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    for owner in (animation, inspection):
+        monkeypatch.setattr(owner, "invoke_unity_mcp", invoke)
 
 
 def _call_as_runtime(gateway: AgentGateway, tool_name: str, arguments: dict) -> dict:
@@ -158,7 +161,7 @@ def test_internal_material_index_direct_call_matches_envelope(
     domain_calls: list[tuple] = []
     _patch_dashboard_io(monkeypatch, tmp_path, unity_calls)
     monkeypatch.setattr(
-        dashboard_server,
+        tuning,
         "DASHBOARD_RUNTIME",
         SimpleNamespace(current_avatar_path="Root/Avatar"),
     )
@@ -175,7 +178,7 @@ def test_internal_material_index_direct_call_matches_envelope(
             "summary": {"materialCount": 1},
         }
 
-    monkeypatch.setattr(dashboard_server, "scan_shader_materials_direct", scan_domain)
+    monkeypatch.setattr(unity_shaders, "scan_shader_materials_direct", scan_domain)
     gateway = _gateway_with_registered_handlers(tmp_path, monkeypatch)
     arguments = {
         "projectPath": str(project_root),
@@ -183,7 +186,7 @@ def test_internal_material_index_direct_call_matches_envelope(
         **({"avatarPath": "Root/Avatar"} if explicit_avatar_path else {}),
     }
 
-    with gateway.resource_context(f"runtime:material-{explicit_avatar_path}"):
+    with gateway.resources.resource_context(f"runtime:material-{explicit_avatar_path}"):
         direct_result = _call_as_runtime(gateway, "vrcforge_scan_materials", copy.deepcopy(arguments))
         envelope_result = _call_as_runtime(
             gateway,
@@ -269,7 +272,7 @@ def test_internal_project_asset_direct_call_matches_envelope(
     _patch_dashboard_io(monkeypatch, tmp_path, unity_calls)
     gateway = _gateway_with_registered_handlers(tmp_path, monkeypatch)
 
-    with gateway.resource_context(f"runtime:asset-{tool_name}"):
+    with gateway.resources.resource_context(f"runtime:asset-{tool_name}"):
         direct_result = _call_as_runtime(
             gateway,
             tool_name,
@@ -291,7 +294,7 @@ def test_resource_snapshot_keeps_paths_private(tmp_path: Path, monkeypatch) -> N
     project_root = tmp_path / "unity-project"
     target = _live_target(project_root, scope="avatar")
     gateway = _gateway_with_registered_handlers(tmp_path, monkeypatch)
-    with gateway.resource_context("runtime:resource-avatar"):
+    with gateway.resources.resource_context("runtime:resource-avatar"):
         resource_result = {
             "ok": True,
             "status": "ok",
@@ -299,7 +302,7 @@ def test_resource_snapshot_keeps_paths_private(tmp_path: Path, monkeypatch) -> N
             "executionTarget": copy.deepcopy(target),
             "result": {"materials": []},
         }
-        gateway.publish_mcp_tool_result_resource(
+        gateway.resources.publish_mcp_tool_result_resource(
             "vrcforge_scan_materials",
             {"projectPath": str(project_root)},
             resource_result,
@@ -307,7 +310,7 @@ def test_resource_snapshot_keeps_paths_private(tmp_path: Path, monkeypatch) -> N
         )
         resources = gateway.list_mcp_resources()["resources"]
         snapshot = next(item for item in resources if item["_meta"]["resourceType"] == "unity_snapshot")
-        snapshot_content = gateway.read_mcp_resource(snapshot["uri"])["structuredContent"]
+        snapshot_content = gateway.resources.read_mcp_resource(snapshot["uri"])["structuredContent"]
 
     assert snapshot["uri"].startswith("vrcforge://snapshot/avatar/")
     assert snapshot_content["identity"]["avatarGlobalObjectId"] == "GlobalObjectId_V1-2-avatar"

@@ -2,15 +2,15 @@
 import pytest
 from jsonschema import Draft202012Validator
 
-from agent_gateway import _external_project_input_schema
+from backend.external.gateway_catalog import _external_project_input_schema
 from tests.mcp_schema_assertions import assert_preview_matches_write_inputs
 
 
 @pytest.fixture(scope="module")
 def descriptors():
-    import dashboard_server
+    from backend.host import composition
 
-    gateway = dashboard_server.AGENT_GATEWAY
+    gateway = composition.AGENT_GATEWAY
     catalog = {item["name"]: item for item in gateway.build_external_mcp_tools("execution", tool_blocks=["*"])}
     return gateway, catalog
 
@@ -20,7 +20,7 @@ def test_restore_checkpoint_registered_schema_exposes_real_arguments(descriptors
     name = "vrcforge_restore_checkpoint"
     schema = catalog[name]["inputSchema"]
     assert {"checkpointId", "checkpoint_id", "preview"} <= schema["properties"].keys()
-    assert schema == gateway.shared_agent_tool_descriptor(name, write=True)["inputSchema"]
+    assert schema == gateway.external_catalog.shared_agent_tool_descriptor(name, write=True)["inputSchema"]
     validator = Draft202012Validator(schema)
     for payload in [
         {"checkpointId": "retained-id"},
@@ -40,7 +40,7 @@ def test_prefab_preview_reuses_exact_registered_write_input(descriptors):
     schema = catalog[preview_name]["inputSchema"]
     assert {"projectPath", "sourceScenePath", "sourceObjectPath", "prefabAssetPath"} <= schema["properties"].keys()
     assert_preview_matches_write_inputs(schema, catalog["vrcforge_save_scene_object_as_prefab"]["inputSchema"])
-    internal = gateway.shared_agent_tool_descriptor(preview_name, write=False)["inputSchema"]
+    internal = gateway.external_catalog.shared_agent_tool_descriptor(preview_name, write=False)["inputSchema"]
     assert schema == _external_project_input_schema(preview_name, internal)
 
 

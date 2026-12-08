@@ -1,18 +1,21 @@
+from tests.app_turn_fixture import bind_manual_compaction
+from backend.compaction import native as native_compaction
+from backend.agent.compaction import NativeCompaction
 import json
 import re
 
 import pytest
 from fastapi.testclient import TestClient
 
-import dashboard_server as dashboard
-import runtime_planner_service
-from agent_gateway import AgentGateway
+from backend.host import composition as dashboard
+from backend.host.gateway import AgentGateway
 from agent_handoff_folding import task_narrative
 from agent_handoff_graph import parse_handoff_graph
 from agent_runtime_input import RuntimeInputSource
 from agent_runtime_session_state import model_handoff_payload
 from context_compaction import MODEL_HANDOFF_PREFIX, compact_context
-from runtime_planner_service import PlannerTurnMetadata, RuntimePlannerService
+from backend.agent.contracts import PlannerTurnMetadata
+from backend.agent.planner import RuntimePlannerService
 from tests.test_native_context_guard import _Catalog, _Desktop, _NativeModel, _Turn
 
 
@@ -25,8 +28,8 @@ def test_manual_native_endpoint_keeps_exact_instruction_and_todo_sources(tmp_pat
     project.mkdir()
     global_text = "\ufeff\r\n  Global scope 中文  \r\n"
     project_text = "\ufeff\r\n\tProject scope 🐾\r\n\r\n"
-    assert gateway.user_constraints_path.parent == tmp_path
-    gateway.user_constraints_path.write_bytes(global_text.encode())
+    assert gateway.instructions.path.parent == tmp_path
+    gateway.instructions.path.write_bytes(global_text.encode())
     (project / "AGENTS.md").write_bytes(project_text.encode())
     prompts = []
     requests = []
@@ -56,24 +59,26 @@ def test_manual_native_endpoint_keeps_exact_instruction_and_todo_sources(tmp_pat
                                    handoff_archive_indices=metadata["_handoffArchiveIndices"],
                                    task_inputs=metadata["_handoffTaskInputs"])
 
-    class Planner(RuntimePlannerService):
-        def maybe_compact_native_context(self, request, *args, **kwargs):
-            requests.append(request)
-            return super().maybe_compact_native_context(request, *args, **kwargs)
+    compact = NativeCompaction.compact
 
-    planner = Planner(catalog=_Catalog(), desktop=_Desktop(), model=_NativeModel(), compactor=Compactor(),
+    def capture_request(scope, request, *args, **kwargs):
+        requests.append(request)
+        return compact(scope, request, *args, **kwargs)
+
+    monkeypatch.setattr(NativeCompaction, "compact", capture_request)
+    planner = RuntimePlannerService(catalog=_Catalog(), desktop=_Desktop(), model=_NativeModel(), compactor=Compactor(),
                       turn=_Turn(PlannerTurnMetadata(verified_context_limit=12000, native_binding="fixture",
                                                      provider="openai", model="requested")),
-                      global_instructions=lambda: gateway.read_user_constraints().content)
+                      global_instructions=lambda: gateway.instructions.read().content)
     gateway.bind_runtime_planner(planner)
-    monkeypatch.setattr(dashboard, "RUNTIME_PLANNER", planner)
+    bind_manual_compaction(monkeypatch, dashboard.turn_routes.manual_compaction, gateway)
     monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
     todo = [{"title": "  TODO one 中文\r\n  ", "summary": "Exact source", "status": "in_progress", "order": 1},
             {"title": "TODO two 🐾", "summary": "second", "status": "pending", "order": 2}]
-    monkeypatch.setattr(gateway, "list_agent_progress", lambda **scope: {"items": todo} if scope["session_id"] == "owner" else {"items": []})
+    monkeypatch.setattr(gateway.progress, "list", lambda **scope: {"items": todo} if scope["session_id"] == "owner" else {"items": []})
     state = gateway.runtime_sessions
-    with planner.bind_turn({}):
-        binding = planner.native_conversation_binding(str(project))
+    with planner.turn_scope.bind({}):
+        binding = planner.turn_scope.native_conversation_binding(str(project))
     for index, message in enumerate(("  Exact first request\r\n", "Older material", "Earlier reply", "Recent pair", "Current approval request")):
         state.begin_native_turn("owner", binding=binding, turn_id=f"turn-{index}", message=message,
                                 input_source=first_source if index == 0 else RuntimeInputSource.USER)
@@ -89,7 +94,7 @@ def test_manual_native_endpoint_keeps_exact_instruction_and_todo_sources(tmp_pat
         def measured_at_trigger(summary, blocks, fit_limit, _measure):
             return summary, blocks, fit_limit + 1
 
-        monkeypatch.setattr(runtime_planner_service, "fit_handoff_post_context", measured_at_trigger)
+        monkeypatch.setattr(native_compaction, "fit_handoff_post_context", measured_at_trigger)
 
     client = TestClient(dashboard.app)
     compact_body = {

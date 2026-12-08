@@ -1,8 +1,10 @@
 from __future__ import annotations
+from backend.unity import checkpoint_footprint, checkpoint_io
 
+from backend.unity import editor as unity_editor
 from pathlib import Path
 import dashboard_server as server
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 
 SCENE_PATH = "Assets/Avatars/FullRun.unity"
@@ -46,7 +48,7 @@ def test_descriptor_archive_scope_reaches_core_and_approval_transaction(tmp_path
     project = _unity_project(tmp_path)
     target = _target(project)
     core_prepares = []
-    monkeypatch.setattr(server, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [target]})
+    monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [target]})
 
     def prepare_core(root, checkpoint_asset_paths=None, *, checkpoint_files=None):
         core_prepares.append((root, checkpoint_asset_paths, checkpoint_files))
@@ -54,12 +56,12 @@ def test_descriptor_archive_scope_reaches_core_and_approval_transaction(tmp_path
         assert checkpoint_asset_paths is None
         return {"ok": True, "checkpointId": "synthetic-core-preflight"}
 
-    monkeypatch.setattr(server, "prepare_unity_checkpoint_sync", prepare_core)
+    monkeypatch.setattr(checkpoint_io, "prepare_unity_checkpoint_sync", prepare_core)
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
     gateway.approval_transactions.register_write_handler(
         "vrcforge_write_avatar_descriptor", "Descriptor write", "high",
         lambda _args: {"ok": True},
-        checkpoint_prepare_handler=server.prepare_authoritative_unity_checkpoint_sync,
+        checkpoint_prepare_handler=checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync,
     )
 
     result = gateway.approval_transactions._create_pre_write_checkpoint(
@@ -78,10 +80,10 @@ def test_descriptor_checkpoint_rejects_stale_authoritative_scene_before_core_pre
     project = _unity_project(tmp_path)
     target = _target(project)
     changed = {**target, "scene": {**target["scene"], "assetPath": "Assets/Other.unity"}}
-    monkeypatch.setattr(server, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [changed]})
-    monkeypatch.setattr(server, "prepare_unity_checkpoint_sync", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("stale target must not checkpoint")))
+    monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [changed]})
+    monkeypatch.setattr(checkpoint_io, "prepare_unity_checkpoint_sync", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("stale target must not checkpoint")))
 
-    result = server.prepare_authoritative_unity_checkpoint_sync(
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         project, {**_arguments(project, target), "_checkpointTargetTool": "vrcforge_write_avatar_descriptor"}
     )
 
@@ -96,10 +98,10 @@ def test_descriptor_checkpoint_reuses_scene_owner_after_unrelated_scene_save(tmp
     target['scene'].pop('digest')
     target['scene'].pop('revision')
     changed = {**target, 'scene': {**target['scene'], 'digest': 'new saved contents', 'revision': '2'}}
-    monkeypatch.setattr(server, 'list_execution_targets_sync', lambda query: {'ok': True, 'targets': [changed]})
+    monkeypatch.setattr(unity_editor, 'list_execution_targets_sync', lambda query: {'ok': True, 'targets': [changed]})
     calls = []
-    monkeypatch.setattr(server, 'prepare_unity_checkpoint_sync', lambda root, **kw: calls.append(kw) or {'ok': True})
-    result = server.prepare_authoritative_unity_checkpoint_sync(
+    monkeypatch.setattr(checkpoint_io, 'prepare_unity_checkpoint_sync', lambda root, **kw: calls.append(kw) or {'ok': True})
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         project, {**_arguments(project, target), '_checkpointTargetTool': 'vrcforge_write_avatar_descriptor'}
     )
     assert result['ok'] is True, result

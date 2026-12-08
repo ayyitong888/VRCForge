@@ -1,11 +1,10 @@
 """Regression checks for lazy heavy SDK and HTTP client initialization at startup."""
 from __future__ import annotations
+from backend.agent import failures as planner_failures
 
 import subprocess
 import sys
 from pathlib import Path
-
-import runtime_planner_service as planner
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,12 +45,12 @@ def test_planner_exception_classification_works_when_sdks_are_loaded():
     from openai import APIConnectionError as OpenAIConnectionError, APITimeoutError as OpenAITimeoutError
 
     timeout_req = httpx.Request("GET", "https://example.invalid")
-    assert planner.RuntimePlannerService._planner_failure_code(httpx.ReadTimeout("slow", request=timeout_req)) == "provider_timeout"
-    assert planner.RuntimePlannerService._planner_failure_code(httpx.ConnectError("down", request=timeout_req)) == "provider_connection_failed"
-    assert planner.RuntimePlannerService._planner_failure_code(OpenAITimeoutError(request=timeout_req)) == "provider_timeout"
-    assert planner.RuntimePlannerService._planner_failure_code(OpenAIConnectionError(request=timeout_req)) == "provider_connection_failed"
-    assert planner.RuntimePlannerService._planner_failure_code(AnthropicTimeoutError(request=timeout_req)) == "provider_timeout"
-    assert planner.RuntimePlannerService._planner_failure_code(AnthropicConnectionError(request=timeout_req)) == "provider_connection_failed"
+    assert planner_failures.planner_failure_code(httpx.ReadTimeout("slow", request=timeout_req)) == "provider_timeout"
+    assert planner_failures.planner_failure_code(httpx.ConnectError("down", request=timeout_req)) == "provider_connection_failed"
+    assert planner_failures.planner_failure_code(OpenAITimeoutError(request=timeout_req)) == "provider_timeout"
+    assert planner_failures.planner_failure_code(OpenAIConnectionError(request=timeout_req)) == "provider_connection_failed"
+    assert planner_failures.planner_failure_code(AnthropicTimeoutError(request=timeout_req)) == "provider_timeout"
+    assert planner_failures.planner_failure_code(AnthropicConnectionError(request=timeout_req)) == "provider_connection_failed"
 
     fake_gemini_err = genai_errors.APIError(429, {"error": {"message": "rate limited"}}, None)
-    assert planner.RuntimePlannerService._provider_http_status(fake_gemini_err) == 429
+    assert planner_failures.provider_http_status(fake_gemini_err) == 429

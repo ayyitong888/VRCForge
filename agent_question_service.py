@@ -563,6 +563,9 @@ class AgentQuestionService:
         self._goal_resolution = goal_resolution
         self._runtime_resolution = runtime_resolution
 
+    def bind_runtime_resolution(self, resolution: RuntimeQuestionResolutionPort) -> None:
+        self._runtime_resolution = resolution
+
     @property
     def log_path(self) -> Path:
         return self._persistence.log_path

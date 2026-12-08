@@ -1,3 +1,4 @@
+from backend.unity import animation
 import copy
 import pytest
 import jsonschema
@@ -26,7 +27,7 @@ def test_multi_requires_nonempty_clips():
 def test_real_handler_forwards_multi_clip_once(monkeypatch,preview):
     from types import SimpleNamespace
     calls=[]
-    monkeypatch.setattr(dashboard_server,"load_dashboard_settings",lambda _:SimpleNamespace())
-    monkeypatch.setattr(dashboard_server,"invoke_unity_mcp",lambda settings,tool,args,**kw:calls.append((tool,args)) or SimpleNamespace(payload={"ok":True}))
-    assert dashboard_server.write_animation_curve_sync(request(),preview=preview)["ok"] is True
+    monkeypatch.setattr(animation,"load_dashboard_settings",lambda _:SimpleNamespace())
+    monkeypatch.setattr(animation,"invoke_unity_mcp",lambda settings,tool,args,**kw:calls.append((tool,args)) or SimpleNamespace(payload={"ok":True}))
+    assert animation.write_animation_curve_sync(request(),preview=preview)["ok"] is True
     assert calls==[("vrc_write_animation_curve",{"clips":request()["clips"],"animatorRootPath":"Avatar","preview":preview})]

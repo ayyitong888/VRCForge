@@ -1,10 +1,14 @@
 """Pending job starters finish their transaction, not the background work."""
+
+from backend.unity import build
 from copy import copy
 from types import SimpleNamespace
 
 import pytest
 
-import dashboard_server
+from backend.common import values as backend_values
+from backend.host import composition
+import backend.unity.import_jobs as import_jobs
 from agent_task_loop import AgentTaskLoop
 from agent_tool_result_contract import normalize_agent_tool_result
 from test_editor_menu_dispatch_lifecycle import _execute, dispatch_case
@@ -18,7 +22,7 @@ JOB_ID = "5" * 32
 @pytest.fixture
 def pending_case(dispatch_case):
     gateway, service, menu_args, receipts, calls, checkpoints = dispatch_case
-    gateway._write_handlers[BUILD_TEST] = copy(dashboard_server.AGENT_GATEWAY._write_handlers[BUILD_TEST])
+    gateway._write_handlers[BUILD_TEST] = copy(composition.AGENT_GATEWAY._write_handlers[BUILD_TEST])
     service.register_write_handler(
         GENERIC_JOB, "Start one background task and inspect the same job.", "medium", lambda _: receipts[GENERIC_JOB],
         requires_approved_execution_context=True,
@@ -82,15 +86,17 @@ def test_pending_job_preserves_facts_releases_starter_and_polls_same_job(pending
 
     def invoke(_settings, tool, arguments, **kwargs):
         polled.append((tool, arguments, kwargs))
-        return dashboard_server.McpResult(exit_code=0, stdout="", stderr="", payload={"data": terminal})
+        return backend_values.McpResult(exit_code=0, stdout="", stderr="", payload={"data": terminal})
 
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _: SimpleNamespace())
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(import_jobs, "load_dashboard_settings", lambda _: SimpleNamespace(unity_project_path=args["projectPath"]))
+    monkeypatch.setattr(import_jobs, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(build, "load_dashboard_settings", lambda _: SimpleNamespace(unity_project_path=args["projectPath"]))
+    monkeypatch.setattr(build, "invoke_unity_mcp", invoke)
     if phase == "build_test":
-        assert dashboard_server.get_build_test_status_sync({"projectPath": args["projectPath"], "jobId": result["result"][job_key]}) == terminal
+        assert build.get_build_test_status_sync({"projectPath": args["projectPath"], "jobId": result["result"][job_key]}) == terminal
         assert polled == [("vrc_build_test_avatar", {"jobId": JOB_ID}, {"execution_context": {"lane": "app_build_test_poll"}})]
     else:
-        assert dashboard_server.poll_unity_async_job_sync(SimpleNamespace(), result["result"], label="fixture job", timeout_seconds=1) == terminal
+        assert import_jobs.poll_unity_async_job_sync(SimpleNamespace(), result["result"], label="fixture job", timeout_seconds=1) == terminal
         assert polled == [("vrc_poll_job", {"job_id": JOB_ID}, {"preserve_tool_error": True})]
     assert calls == [name]
 

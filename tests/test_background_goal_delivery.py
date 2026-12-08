@@ -618,7 +618,7 @@ class BackgroundGoalDeliveryCoordinatorTests(unittest.TestCase):
         )
         self.assertFalse(any(call.func.attr == "cancel" for call in shutdown_calls))
 
-        dashboard_tree = ast.parse((repo_root / "dashboard_server.py").read_text(encoding="utf-8"))
+        dashboard_tree = ast.parse((repo_root / "backend/host/lifecycle.py").read_text(encoding="utf-8"))
         on_shutdown = next(
             node
             for node in dashboard_tree.body
@@ -631,8 +631,7 @@ class BackgroundGoalDeliveryCoordinatorTests(unittest.TestCase):
             and isinstance(node.value, ast.Call)
             and isinstance(node.value.func, ast.Attribute)
             and node.value.func.attr == "shutdown"
-            and isinstance(node.value.func.value, ast.Name)
-            and node.value.func.value.id == "BACKGROUND_GOAL_COORDINATOR"
+            and ast.unparse(node.value.func.value) == "runtime.goal_coordinator"
         )
         goal_monitor_cancel = next(
             node

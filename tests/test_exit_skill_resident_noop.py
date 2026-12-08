@@ -1,22 +1,24 @@
+from backend.context import native as native_context
+from backend.context import prompt as legacy_prompt
 from copy import deepcopy
 import json
 import pytest
-import dashboard_server as d
+from backend.host import composition as d
 from agent_task_loop import AgentTaskLoop
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 
 def native(planner, loop, messages=None):
     o={"skillPolicy": loop.planner_projection()["skillPolicy"]}
     c=dict(observe=o, exposure_layer="execution", project_context_active=False, project_path="", internal_tool_blocks=["core"], global_instructions="", project_instructions="")
-    return planner._build_native_plan_request(messages or [], **c)[0]
+    return native_context.build_native_plan_request(planner.projection, messages or [], **c)[0]
 def legacy(planner, loop):
     o={"skillPolicy": loop.planner_projection()["skillPolicy"]}
     c=dict(observe=o, exposure_layer="execution", project_context_active=False, project_path="", internal_tool_blocks=["core"], global_instructions="", project_instructions="")
-    return planner._build_llm_plan_prompt("Continue", [], **c)
+    return legacy_prompt.build_llm_plan_prompt(planner.projection, "Continue", [], **c)
 
 @pytest.mark.parametrize("mode", ["native", "legacy"])
 def test_inactive_exit_is_resident_noop(mode):
-    p=RuntimePlannerService(catalog=d._RuntimePlannerCatalog(), desktop=None); loop=AgentTaskLoop("Continue")
+    p=RuntimePlannerService(catalog=d.create_runtime_planner_catalog(), desktop=None); loop=AgentTaskLoop("Continue")
     before=native(p,loop) if mode=="native" else legacy(p,loop)
     if mode=="native":
         assert [x["function"]["name"] for x in before["tools"]] == [
@@ -38,7 +40,7 @@ def test_active_exit_keeps_exact_name_rule():
     assert loop.exit_skill(name="guide", reason="return")["skillScopeStatus"]=="exited"
 
 def test_skill_changes_append_snapshot_without_rewriting_existing_content():
-    p=RuntimePlannerService(catalog=d._RuntimePlannerCatalog(), desktop=None); empty=AgentTaskLoop("Continue"); active=AgentTaskLoop("Continue")
+    p=RuntimePlannerService(catalog=d.create_runtime_planner_catalog(), desktop=None); empty=AgentTaskLoop("Continue"); active=AgentTaskLoop("Continue")
     active.activate_skill_policy(name="guide", allowed_tools=["read_text_file"], disallowed_tools=[])
     en=native(p,empty, [{"role": "user", "content": "Continue"}])
     history = deepcopy(en["messages"][:-1])
@@ -70,7 +72,7 @@ def test_gateway_exit_noop_is_completed_action(tmp_path):
     gateway, model, _ = setup_gateway(tmp_path, [
         call("exit", "vrcforge_exit_skill", {"name": "ignored", "reason": "continue"}), finish,
     ])
-    result = gateway.runtime_message({"message": "Continue", "sessionId": "native-session",
+    result = gateway.turns.run_turn({"message": "Continue", "sessionId": "native-session",
         "clientTurnId": "native-turn", "projectRoot": str(tmp_path), "maxAgenticTurns": 4})
     exit_steps = [step for step in result["steps"] if step.get("tool") == "vrcforge_exit_skill"]
     assert len(exit_steps) == 1

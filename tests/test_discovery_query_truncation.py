@@ -1,11 +1,10 @@
 """Replay the overlong discovery query without losing read-tool boundaries."""
+from backend.agent import responses as planner_responses
 import pytest
 
-import dashboard_server
-from runtime_planner_service import (
-    PlannerCatalogSnapshot, PlannerTool, RuntimePlannerService,
-    planner_tool_input_schema, validate_planner_tool_arguments,
-)
+from backend.host import composition
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
+from backend.tools.schemas import planner_tool_input_schema, validate_planner_tool_arguments
 from tests.test_native_runtime_gateway import call
 from tool_discovery_search import search_tool_leaves
 
@@ -59,7 +58,7 @@ def test_native_admission_accepts_overlong_query_before_search_normalization():
     assert validate_planner_tool_arguments(schema, args)["ok"]
     loader = PlannerTool("load_internal_tool_block", "Load a tool leaf.", "read",
                          runtime_name="vrcforge_load_internal_tool_block", input_schema=schema, effect="session")
-    action, error = RuntimePlannerService._native_action_payload(
+    action, error = planner_responses.native_action_payload(
         call("actual-overlong-search", "load_internal_tool_block", args), (loader,)
     )
     assert error is None
@@ -74,11 +73,11 @@ def test_host_overlong_search_remains_read_only_and_returns_original_result_meta
         def read(self, *args, **kwargs):
             return snapshot
 
-    monkeypatch.setattr(dashboard_server, "_RuntimePlannerCatalog", Catalog)
+    monkeypatch.setattr(composition.INTERNAL_TOOL_BLOCKS, "catalog", Catalog())
     session = "overlong-discovery-read-only"
-    state = dashboard_server.AGENT_GATEWAY.runtime_sessions
+    state = composition.AGENT_GATEWAY.runtime_sessions
     before = state.internal_tool_selections(session)
-    result = dashboard_server.load_internal_tool_block({
+    result = composition.INTERNAL_TOOL_BLOCKS.load({
         "sessionId": session, "query": QUERY, "tools": [],
         "projectContextActive": True, "exposureLayer": "planning",
     })
@@ -112,6 +111,6 @@ def test_exact_limit_does_not_truncate_valid_keywords():
     {"query": "   ", "tools": []},
 ])
 def test_truncation_does_not_admit_mixed_navigation_or_empty_queries(args):
-    result = dashboard_server.load_internal_tool_block(args)
+    result = composition.INTERNAL_TOOL_BLOCKS.load(args)
     assert result["ok"] is False
     assert result["mutationStarted"] is False

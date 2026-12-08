@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
-import dashboard_server
-from agent_gateway import AgentGateway
+from backend.host import composition
+from backend.host.gateway import AgentGateway
 
 
 class AgentRuntimeQueueRecoveryApiTests(unittest.TestCase):
@@ -16,8 +16,9 @@ class AgentRuntimeQueueRecoveryApiTests(unittest.TestCase):
             gateway.runtime_sessions.begin_turn(
                 session_id="session", turn_id="running-turn", client_turn_id="active-input",
             )
-            original_gateway = dashboard_server.AGENT_GATEWAY
-            dashboard_server.AGENT_GATEWAY = gateway
+            original_gateway = composition.AGENT_GATEWAY
+            composition.AGENT_GATEWAY = gateway
+            self.enterContext(patch.object(composition, "RUNTIME_QUEUE_PORT", gateway.turns.steering))
             try:
                 attachments = [
                     {"id": "selection", "name": "Selected text", "type": "text/plain",
@@ -31,7 +32,7 @@ class AgentRuntimeQueueRecoveryApiTests(unittest.TestCase):
                     *({"id": f"selection-{i}", "name": "Selected text", "payloadKind": "text",
                        "text": f"quote {i}"} for i in range(4)),
                 ]
-                with TestClient(dashboard_server.app) as client:
+                with TestClient(composition.app) as client:
                     response = client.post("/api/app/agent/runs/queue", json={
                         "sessionId": "session", "laneId": "chat", "clientTurnId": "steer-input",
                         "targetClientTurnId": "active-input", "message": "不用创建", "attachments": attachments,
@@ -45,27 +46,27 @@ class AgentRuntimeQueueRecoveryApiTests(unittest.TestCase):
                 self.assertEqual(steer["attachments"][2]["payloadHash"], attachments[2]["payloadHash"])
                 self.assertEqual([attachment["id"] for attachment in steer["attachments"]],
                                  [attachment["id"] for attachment in attachments])
-                self.assertEqual(gateway.list_runtime_followups(session_id="chat"), [])
-                with TestClient(dashboard_server.app) as client:
+                self.assertEqual(gateway.turns.steering.list_runtime_followups(session_id="chat"), [])
+                with TestClient(composition.app) as client:
                     queued = client.post("/api/app/agent/runs/queue", json={
                         "sessionId": "session", "laneId": "chat", "clientTurnId": "queued-input",
                         "message": "later", "attachments": attachments,
                     })
                 self.assertEqual(queued.status_code, 200, queued.text)
                 self.assertTrue(queued.json()["accepted"])
-                [pending] = gateway.list_runtime_followups(session_id="chat")
+                [pending] = gateway.turns.steering.list_runtime_followups(session_id="chat")
                 self.assertEqual([attachment["id"] for attachment in pending["attachments"]],
                                  [attachment["id"] for attachment in attachments])
             finally:
-                dashboard_server.AGENT_GATEWAY = original_gateway
+                composition.AGENT_GATEWAY = original_gateway
 
     def test_message_endpoints_reject_independent_attachment_overflow(self) -> None:
         files = [{"id": f"file-{i}", "name": f"file-{i}.txt"} for i in range(11)]
         quotes = [{"id": f"selection-{i}", "name": "Selected text", "text": "quote"} for i in range(6)]
         with (
-            patch.object(dashboard_server, "_execute_app_agent_runtime_message", new=AsyncMock(return_value={"ok": True})),
-            patch.object(dashboard_server, "RUNTIME_QUEUE_PORT"),
-            TestClient(dashboard_server.app) as client,
+            patch.object(composition.APP_TURNS, "execute", new=AsyncMock(return_value={"ok": True})),
+            patch.object(composition, "RUNTIME_QUEUE_PORT"),
+            TestClient(composition.app) as client,
         ):
             for path, message in (
                 ("/api/app/agent/message", {"message": "demo"}),
@@ -84,10 +85,11 @@ class AgentRuntimeQueueRecoveryApiTests(unittest.TestCase):
     def test_queue_list_without_lane_returns_recoverable_followups(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             gateway = AgentGateway(Path(tmp) / "config.json", Path(tmp) / "audit")
-            original_gateway = dashboard_server.AGENT_GATEWAY
-            dashboard_server.AGENT_GATEWAY = gateway
+            original_gateway = composition.AGENT_GATEWAY
+            composition.AGENT_GATEWAY = gateway
+            self.enterContext(patch.object(composition, "RUNTIME_QUEUE_PORT", gateway.turns.steering))
             try:
-                with TestClient(dashboard_server.app) as client:
+                with TestClient(composition.app) as client:
                     queued = client.post(
                         "/api/app/agent/runs/queue",
                         json={
@@ -114,5 +116,5 @@ class AgentRuntimeQueueRecoveryApiTests(unittest.TestCase):
                 self.assertEqual(items[0]["sessionId"], "chat-lane-recovered")
                 self.assertEqual(items[0]["runtimeSessionId"], "runtime-session-recovered")
             finally:
-                dashboard_server.AGENT_GATEWAY = original_gateway
+                composition.AGENT_GATEWAY = original_gateway
 

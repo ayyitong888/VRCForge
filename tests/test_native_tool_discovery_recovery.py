@@ -1,8 +1,10 @@
+from backend.agent import responses as planner_responses
+from backend.context import selection as tool_selection
 import json
 
 import pytest
 
-from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool, RuntimePlannerService
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
 from tests.test_native_runtime_gateway import budgeted_request_history, call, finish, run, setup_gateway
 from tests.test_runtime_planner_service import FakeCatalog, native_call
 
@@ -33,7 +35,7 @@ def test_rejected_native_call_gets_current_recipe_then_loads_and_runs(tmp_path, 
     gateway.register_tool("vrcforge_load_internal_tool_block", "When to use: load. When NOT to use: writes.", "read/debug", load, effect="session")
     gateway.register_tool("vrcforge_list_internal_tool_blocks", "When to use: discover. When NOT to use: writes.", "read/debug",
                           lambda _args: {"ok": True, "blocks": [{"name": "files", "toolNames": ["read_text_file"]}]}, write=False)
-    gateway._runtime_planner._catalog = FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=tools, routable_tools=tools))
+    gateway.turns._runtime_planner._catalog = FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=tools, routable_tools=tools))
 
     def recover(request):
         assert not invoked and not load_calls
@@ -67,7 +69,7 @@ def test_recovery_does_not_reveal_planning_hidden_or_user_disabled_tools():
     activation = PlannerTool("desktop_action", "Act.", "read", requires_user_activation=True, block="desktop", write=False)
     catalog = PlannerCatalogSnapshot(visible_tools=(directory, loader, activation), routable_tools=(directory, loader, read, hidden, activation))
     for name in ("hidden_write", "desktop_action", "vrc_read_text_file"):
-        payload, rejection = RuntimePlannerService._native_action_payload(native_call(name), [directory, loader], catalog=catalog)
+        payload, rejection = planner_responses.native_action_payload(native_call(name), [directory, loader], catalog=catalog)
         assert payload is None
         recipe = json.loads(rejection["summary"].split("Next call: ", 1)[1])
         assert recipe == {"name": loader.name, "arguments": {"tools": []}}
@@ -75,16 +77,16 @@ def test_recovery_does_not_reveal_planning_hidden_or_user_disabled_tools():
 
 def test_recovery_never_invents_a_missing_loader():
     _, _, read = catalog_tools()
-    payload, rejection = RuntimePlannerService._native_action_payload(native_call(read.name), [], catalog=PlannerCatalogSnapshot(visible_tools=(read,)))
+    payload, rejection = planner_responses.native_action_payload(native_call(read.name), [], catalog=PlannerCatalogSnapshot(visible_tools=(read,)))
     assert payload is None and "Next call:" not in rejection["summary"]
 
 
 def test_custom_list_only_catalog_retains_directory_recovery():
     directory, _, read = catalog_tools()
     catalog = PlannerCatalogSnapshot(visible_tools=(directory, read), routable_tools=(directory, read))
-    _, selected = RuntimePlannerService._select_plan_tools(catalog, ["core"], {})
+    _, selected = tool_selection.select_plan_tools(catalog, ["core"], {})
     assert selected == [directory]
-    payload, rejection = RuntimePlannerService._native_action_payload(native_call("unknown"), selected, catalog=catalog)
+    payload, rejection = planner_responses.native_action_payload(native_call("unknown"), selected, catalog=catalog)
     assert payload is None
     recipe = json.loads(rejection["summary"].split("Next call: ", 1)[1])
     assert recipe == {"name": "call_tool", "arguments": {"tool": directory.name, "arguments": {}}}

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from execution_target import (
     EXECUTION_TARGET_SCHEMA,
     ExecutionTargetError,
@@ -188,10 +188,10 @@ def test_lexical_path_helpers_and_scene_identity_matching(tmp_path: Path):
 
 def test_external_mcp_direct_target_passes_through_to_write_handler(tmp_path, monkeypatch):
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     name = "vrcforge_set_property"
     target = _live_runtime_target(tmp_path)
     gateway._write_handlers[name] = SimpleNamespace(
@@ -199,9 +199,9 @@ def test_external_mcp_direct_target_passes_through_to_write_handler(tmp_path, mo
         effect_declared=True,
         requires_approved_execution_context=False,
     )
-    monkeypatch.setattr(gateway, "_guard_external_mcp_project_scope", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(gateway, "_external_mcp_write_handler_block", lambda *_args: True)
-    monkeypatch.setattr(gateway, "shared_agent_tool_descriptor", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(gateway.external_tools, "guard_project_scope", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(gateway.external_catalog, "write_handler_block", lambda *_args: True)
+    monkeypatch.setattr(gateway.external_catalog, "shared_agent_tool_descriptor", lambda *_args, **_kwargs: {})
     prepared = []
     monkeypatch.setattr(
         type(gateway.approval_transactions),
@@ -213,8 +213,8 @@ def test_external_mcp_direct_target_passes_through_to_write_handler(tmp_path, mo
         "execute_prepared_external_mcp_write",
         lambda *_args, **_kwargs: {"operationId": "fixture-operation"},
     )
-    monkeypatch.setattr(gateway, "_external_mcp_write_result", lambda *_args: {"status": "done", "operationId": "fixture-operation"})
-    result = gateway.call_external_mcp_tool(
+    monkeypatch.setattr(gateway.external_tools, "write_result", lambda *_args: {"status": "done", "operationId": "fixture-operation"})
+    result = gateway.external_tools.call_external_mcp_tool(
         name,
         {
             "projectPath": str(tmp_path),

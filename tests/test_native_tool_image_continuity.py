@@ -10,11 +10,13 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from PIL import Image
 
-import dashboard_server as server
+from backend.unity import scene as unity_scene
+from backend.host import composition as server
 from native_tool_images import collect_tool_images
 from responses_native_protocol import build_responses_input
 from scene_capture_preview import publish_scene_capture_preview
-from runtime_planner_service import PlannerTurnMetadata, RuntimePlannerService
+from backend.agent.contracts import PlannerTurnMetadata
+from backend.agent.planner import RuntimePlannerService
 from tests.native_planner_fixture import NativePlannerFixture
 from test_native_context_guard import _Catalog, _Desktop, _NativeModel, _Turn
 from test_texture_asset_preview import ASSET, preview_env
@@ -24,15 +26,15 @@ from test_texture_asset_preview import ASSET, preview_env
 def image_sources(preview_env, tmp_path):
     project, texture_path, _core, registry, _invoke = preview_env
     context_id = "runtime:native-tool-image-continuity"
-    gateway_context = server.AGENT_GATEWAY._mcp_resource_context.set(context_id)
+    gateway_context = server.AGENT_GATEWAY.resources.context.set(context_id)
     registry_context = registry.context.set(context_id)
     try:
-        texture = server.get_asset_info_sync({
+        texture = unity_scene.get_asset_info_sync({
             "projectPath": str(project),
             "assetPath": ASSET,
             "includePreview": True,
             "previewMaxSize": 32,
-        })["preview"]
+        }, registry=registry)["preview"]
 
         capture_dir = tmp_path / "approved-captures"
         capture_dir.mkdir()
@@ -50,7 +52,7 @@ def image_sources(preview_env, tmp_path):
         yield project, texture_path, registry, texture, scenes
     finally:
         registry.context.reset(registry_context)
-        server.AGENT_GATEWAY._mcp_resource_context.reset(gateway_context)
+        server.AGENT_GATEWAY.resources.context.reset(gateway_context)
 
 
 def _step(tool, result, action_id):
@@ -93,7 +95,7 @@ def test_latest_scene_and_texture_survive_tool_order_and_duplicate_texture_reads
     texture_latest = _texture_step(texture, "texture-latest")
     steps = [scene, texture_old, texture_latest] if scene_first else [texture_old, texture_latest, scene]
 
-    content = collect_tool_images(steps, server._read_native_tool_image_resource, str(project))
+    content = collect_tool_images(steps, server.RUNTIME_PLANNER._tool_image_reader, str(project))
 
     images = _image_parts(content)
     captions = _source_captions(content)
@@ -114,7 +116,7 @@ def test_repeated_scene_source_deduplicates_and_latest_reference_replaces_old(im
         _scene_step(scenes[0], "scene-latest"),
     ]
 
-    content = collect_tool_images(steps, server._read_native_tool_image_resource, str(project))
+    content = collect_tool_images(steps, server.RUNTIME_PLANNER._tool_image_reader, str(project))
 
     captions = _source_captions(content)
     images = _image_parts(content)
@@ -130,7 +132,7 @@ def test_many_texture_repeats_do_not_crowd_out_distinct_scene_images(image_sourc
     steps.extend(_texture_step(texture, f"texture-repeat-{index}") for index in range(8))
     steps.extend(_scene_step(preview, f"scene-extra-{index}") for index, preview in enumerate(scenes[1:]))
 
-    content = collect_tool_images(steps, server._read_native_tool_image_resource, str(project))
+    content = collect_tool_images(steps, server.RUNTIME_PLANNER._tool_image_reader, str(project))
 
     captions = _source_captions(content)
     images = _image_parts(content)
@@ -158,7 +160,7 @@ def test_collection_caps_at_four_distinct_resources(image_sources, tmp_path):
         ))
     steps = [_scene_step(preview, f"scene-{index}") for index, preview in enumerate(previews)]
 
-    content = collect_tool_images(steps, server._read_native_tool_image_resource, str(project))
+    content = collect_tool_images(steps, server.RUNTIME_PLANNER._tool_image_reader, str(project))
 
     captions = _source_captions(content)
     images = _image_parts(content)
@@ -176,15 +178,15 @@ def test_latest_authentication_failure_is_unavailable_and_never_reuses_older_sam
         _texture_step(texture, "texture-invalid-latest"),
     ]
     reads = []
-    gateway_context = server.AGENT_GATEWAY._mcp_resource_context.set("runtime:unauthorized-context")
+    gateway_context = server.AGENT_GATEWAY.resources.context.set("runtime:unauthorized-context")
     try:
         def record_read(preview, project_path):
             reads.append(preview["resourceUri"])
-            return server._read_native_tool_image_resource(preview, project_path)
+            return server.RUNTIME_PLANNER._tool_image_reader(preview, project_path)
 
         content = collect_tool_images(steps, record_read, str(project))
     finally:
-        server.AGENT_GATEWAY._mcp_resource_context.reset(gateway_context)
+        server.AGENT_GATEWAY.resources.context.reset(gateway_context)
 
     assert not _image_parts(content)
     assert len(content) == 1
@@ -196,12 +198,12 @@ def test_latest_authentication_failure_is_unavailable_and_never_reuses_older_sam
 def test_latest_texture_revision_replaces_same_base_resource_and_keeps_scene(image_sources):
     project, texture_path, _registry, original_texture, scenes = image_sources
     Image.new("RGBA", (64, 32), (210, 40, 220, 255)).save(texture_path, format="PNG")
-    latest_texture = server.get_asset_info_sync({
+    latest_texture = unity_scene.get_asset_info_sync({
         "projectPath": str(project),
         "assetPath": ASSET,
         "includePreview": True,
         "previewMaxSize": 32,
-    })["preview"]
+    }, registry=_registry)["preview"]
     old_uri = urlsplit(original_texture["resourceUri"])
     latest_uri = urlsplit(latest_texture["resourceUri"])
     assert (old_uri.scheme, old_uri.netloc, old_uri.path) == (latest_uri.scheme, latest_uri.netloc, latest_uri.path)
@@ -211,7 +213,7 @@ def test_latest_texture_revision_replaces_same_base_resource_and_keeps_scene(ima
 
     def record_read(preview, project_path):
         reads.append(preview["resourceUri"])
-        return server._read_native_tool_image_resource(preview, project_path)
+        return server.RUNTIME_PLANNER._tool_image_reader(preview, project_path)
 
     content = collect_tool_images(
         [
@@ -249,7 +251,7 @@ def test_preview_descriptor_hashes_are_not_required_for_current_resource(image_s
 
     def record_read(preview, project_path):
         reads.append(preview["resourceUri"])
-        return server._read_native_tool_image_resource(preview, project_path)
+        return server.RUNTIME_PLANNER._tool_image_reader(preview, project_path)
 
     content = collect_tool_images(
         [
@@ -277,7 +279,7 @@ def test_native_texture_and_scene_resources_are_read_and_decoded_once(image_sour
     project, _texture_path, registry, texture, scenes = image_sources
     calls = {"validate": 0, "gateway_read": 0, "image_open": 0}
     original_validate = registry.validate_reference
-    original_gateway_read = server.AGENT_GATEWAY.read_mcp_resource
+    original_gateway_read = server.AGENT_GATEWAY.resources.read_mcp_resource
     original_image_open = Image.open
 
     def validate(*args, **kwargs):
@@ -293,11 +295,11 @@ def test_native_texture_and_scene_resources_are_read_and_decoded_once(image_sour
         return original_image_open(*args, **kwargs)
 
     monkeypatch.setattr(registry, "validate_reference", validate)
-    monkeypatch.setattr(server.AGENT_GATEWAY, "read_mcp_resource", gateway_read)
+    monkeypatch.setattr(server.AGENT_GATEWAY.resources, "read_mcp_resource", gateway_read)
     monkeypatch.setattr(Image, "open", image_open)
     content = collect_tool_images(
         [_texture_step(texture, "texture-once"), _scene_step(scenes[0], "scene-once")],
-        server._read_native_tool_image_resource,
+        server.RUNTIME_PLANNER._tool_image_reader,
         str(project),
     )
 
@@ -312,7 +314,7 @@ def test_animated_png_with_valid_resource_hash_is_unavailable(image_sources, kin
     frames = [Image.new("RGBA", (48, 32), color) for color in ((255, 0, 0, 255), (0, 0, 255, 255))]
     frames[0].save(output, format="PNG", save_all=True, append_images=frames[1:], duration=100, loop=0)
     png = output.getvalue()
-    context_id = server.AGENT_GATEWAY._mcp_resource_context.get()
+    context_id = server.AGENT_GATEWAY.resources.context.get()
     if kind == "scene":
         capture_id = str(uuid.uuid4())
         record = registry.publish(
@@ -384,7 +386,7 @@ def test_animated_png_with_valid_resource_hash_is_unavailable(image_sources, kin
         }
         step = _texture_step(preview, "texture-animated")
 
-    content = collect_tool_images([step], server._read_native_tool_image_resource, str(project))
+    content = collect_tool_images([step], server.RUNTIME_PLANNER._tool_image_reader, str(project))
 
     assert not _image_parts(content)
     assert any("image unavailable" in caption.lower() for caption in _source_captions(content))
@@ -402,12 +404,12 @@ def test_real_native_planner_and_responses_input_receive_two_images_without_hist
         desktop=_Desktop(),
         model=model,
         turn=_Turn(PlannerTurnMetadata(verified_context_limit=100_000)),
-        tool_image_reader=server._read_native_tool_image_resource,
+        tool_image_reader=server.RUNTIME_PLANNER._tool_image_reader,
     )
     native = NativePlannerFixture([{"role": "user", "content": "Compare the scene and texture previews."}])
     usage = {}
 
-    with planner.bind_turn({"provider": "fixture", "model": "native"}):
+    with planner.turn_scope.bind({"provider": "fixture", "model": "native"}):
         planner.plan_agent_turn(
             "Compare the scene and texture previews.",
             {"projectPath": str(project)},

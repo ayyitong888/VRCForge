@@ -4,14 +4,17 @@ import hashlib
 import json
 from contextlib import contextmanager
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import pytest
 
-import dashboard_server
-from agent_gateway import (
-    AgentGateway,
-    AgentGatewayError,
+from backend.tools.contracts import AgentGatewayError
+from backend.host import composition
+from backend.host.gateway import AgentGateway
+from backend.skills.catalog import (
+    runtime_skill_package_audit_context,
+    parse_skill_markdown,
     PROJECTED_SKILL_STATE_MAX_BYTES,
     PROJECTED_SKILL_STATE_NAME,
     PROJECTED_SKILL_STATE_SCHEMA,
@@ -30,7 +33,7 @@ from skill_package_governance import (
     SkillPackageGovernanceService,
 )
 from skill_package_controller import SkillPackageController
-from skill_package_projection import (
+from backend.skills.package_projection import (
     SkillPackageProjectionPorts,
     SkillPackageProjectionService,
 )
@@ -47,7 +50,7 @@ def _projection(gateway: AgentGateway) -> SkillPackageProjectionService:
                 message,
                 status_code=409,
             ),
-            parse_skill=dashboard_server.parse_skill_markdown,
+            parse_skill=parse_skill_markdown,
             parse_error_types=(AgentGatewayError,),
             installed_package_candidates=lambda _package_id: (),
             state_name=PROJECTED_SKILL_STATE_NAME,
@@ -63,7 +66,7 @@ def _controller(
 ) -> SkillPackageController:
     return SkillPackageController(
         replace(
-            dashboard_server.SKILL_PACKAGE_CONTROLLER._ports,  # noqa: SLF001 - local typed transaction fixture.
+            composition.SKILL_PACKAGES.controller._ports,  # noqa: SLF001 - local typed transaction fixture.
             make_service=lambda: service,
             project_installed_skill=lambda installed, manifest, enabled: (
                 projection.project_installed(
@@ -86,7 +89,7 @@ def _governance(
 ) -> SkillPackageGovernanceService:
     return SkillPackageGovernanceService(
         replace(
-            dashboard_server.SKILL_PACKAGE_GOVERNANCE._ports,  # noqa: SLF001 - local typed transaction fixture.
+            composition.SKILL_PACKAGES.governance._ports,  # noqa: SLF001 - local typed transaction fixture.
             make_service=lambda: service,
             disable_projected_skills=lambda manifests: (
                 projection.set_enabled_batch(manifests, False)
@@ -99,8 +102,11 @@ def _runtime_snapshot(gateway: AgentGateway, skill_name: str):
     with gateway._skill_package_write_lock:  # noqa: SLF001 - mirror the production package -> user lock order.
         snapshot = gateway.skills.prepare_runtime_skill(
             skill_name,
-            gateway.ensure_config(),
-            gateway._runtime_skill_package_audit_context_locked,  # noqa: SLF001 - exact production capture callback.
+            gateway.external_config.ensure_config(),
+            partial(
+                runtime_skill_package_audit_context, user_skills_dir=gateway.skills.user_skills_dir,
+                package_store=gateway.instructions.path.parent / "skill-packages",
+            ),
         )
     assert snapshot is not None
     return snapshot

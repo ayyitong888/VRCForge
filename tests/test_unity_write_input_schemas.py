@@ -3,14 +3,14 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-import agent_gateway
+import unity_tool_schema_projection as projection
 import unity_read_input_schemas
 import unity_write_input_schemas
 
 
 def test_write_schemas_keep_one_owner_and_reviewed_texture_mask_contract() -> None:
     schemas = unity_write_input_schemas.EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS
-    assert agent_gateway.EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS is schemas
+    assert projection.EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS is schemas
     for name, schema in schemas.items():
         preview = "vrcforge_preview_" + name.removeprefix("vrcforge_")
         read = unity_read_input_schemas.UNITY_READ_TOOL_INPUT_SCHEMAS.get(preview)

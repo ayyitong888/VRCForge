@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+from backend.unity import write_contract
+from backend.workspace import readiness as workspace_readiness
 import ast
 import json
 from pathlib import Path
 from types import SimpleNamespace
 
-import dashboard_server
+from backend.workspace import projects as workspace_projects
+from backend.workspace import selection as workspace_selection
+from backend.host import composition
+from backend.transport.errors import to_http_exception
 import pytest
 import unity_status_service
 from unity_mcp_core_client import UnityMcpCoreError
@@ -45,19 +50,19 @@ def test_missing_bridge_propagates_to_bootstrap_without_claiming_connected(monke
     assert status["connected"] is False
     assert status["readiness"]["ready"] is False
     assert status["readiness"]["blockerCode"] == "unity_core_unavailable"
-    monkeypatch.setattr(dashboard_server.DASHBOARD_STATE, "selected_project_path", str(tmp_path))
-    monkeypatch.setattr(dashboard_server, "CURRENT_UNITY_STATUS", status)
-    monkeypatch.setattr(dashboard_server, "PROVIDER_CONFIGURATION", SimpleNamespace(serialize_app_api_config=lambda: {}))
-    monkeypatch.setattr(dashboard_server, "PROJECT_SNAPSHOT_SELECTION", SimpleNamespace(project_snapshot_payload=lambda **_: {}))
-    monkeypatch.setattr(dashboard_server, "serialize_dashboard_state", lambda: {})
-    monkeypatch.setattr(dashboard_server, "build_external_agent_connection_component", lambda: {"status": "unknown"})
-    components = dashboard_server.build_bootstrap_app_health(agent_health={})["components"]
+    monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", str(tmp_path))
+    monkeypatch.setattr(workspace_readiness, "CURRENT_UNITY_STATUS", status)
+    monkeypatch.setattr(composition.WORKSPACE, "providers", SimpleNamespace(serialize_app_api_config=lambda: {}))
+    monkeypatch.setattr(workspace_selection, "PROJECT_SNAPSHOT_SELECTION", SimpleNamespace(project_snapshot_payload=lambda **_: {}))
+    monkeypatch.setattr(workspace_selection, "serialize_dashboard_state", lambda *_: {})
+    monkeypatch.setattr(composition.WORKSPACE, "build_external_agent_connection_component", lambda: {"status": "unknown"})
+    components = composition.WORKSPACE.build_bootstrap_app_health(agent_health={})["components"]
     assert components["vrcForgeUnityTools"]["message"] == "VRCForge Unity tools are not ready."
     assert components["unityMcpInstance"]["message"] == "Selected Unity project is not connected."
     assert components["unityMcpBridgeReachable"]["status"] == "warning"
 
-    monkeypatch.setattr(dashboard_server.DASHBOARD_STATE, "selected_project_path", str(tmp_path / "other"))
-    pending = dashboard_server.build_bootstrap_app_health(agent_health={})
+    monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", str(tmp_path / "other"))
+    pending = composition.WORKSPACE.build_bootstrap_app_health(agent_health={})
     assert pending["unityStatus"] is None
     assert pending["components"]["vrcForgeUnityTools"]["status"] == "unknown"
 
@@ -103,7 +108,7 @@ def test_dashboard_unity_status_reports_missing_dependencies_for_offline_project
     packages.mkdir()
     (packages / "manifest.json").write_text('{"dependencies": {}}', encoding="utf-8")
 
-    status = dashboard_server.UNITY_STATUS.build_unity_status_snapshot(
+    status = composition.UNITY_STATUS.build_unity_status_snapshot(
         SimpleNamespace(unity_mcp_timeout_seconds=5), tmp_path
     )
 
@@ -129,9 +134,9 @@ def test_scoped_readiness_uses_connected_core_without_source_or_dependency_probe
         pytest.fail("Live Core already established project identity and package availability")
 
     monkeypatch.setattr(unity_status_service, "UnityMcpCoreClient", FakeCoreClient)
-    monkeypatch.setattr(dashboard_server, "vrcforge_mcp_core_installed", unexpected_probe)
-    monkeypatch.setattr(dashboard_server, "build_unity_dependency_preflight", unexpected_probe)
-    components = dashboard_server.build_scoped_unity_readiness(tmp_path)["components"]
+    monkeypatch.setattr(workspace_projects, "vrcforge_mcp_core_installed", unexpected_probe)
+    monkeypatch.setattr(composition, "build_unity_dependency_preflight", unexpected_probe)
+    components = composition.WORKSPACE.build_scoped_unity_readiness(tmp_path)["components"]
 
     assert calls == ["core_info"]
     assert components["vrcForgeUnityTools"]["status"] == "ok"
@@ -167,7 +172,7 @@ def test_core_failure_promotes_dependency_blocker_when_core_files_are_present(mo
 
 def test_bootstrap_surfaces_dependency_blocker_instead_of_bridge_only_message(monkeypatch):
     monkeypatch.setattr(
-        dashboard_server,
+        workspace_readiness,
         "CURRENT_UNITY_STATUS",
         {
             "connected": False,
@@ -185,12 +190,12 @@ def test_bootstrap_surfaces_dependency_blocker_instead_of_bridge_only_message(mo
             "tools": {},
         },
     )
-    monkeypatch.setattr(dashboard_server, "PROVIDER_CONFIGURATION", SimpleNamespace(serialize_app_api_config=lambda: {}))
-    monkeypatch.setattr(dashboard_server, "PROJECT_SNAPSHOT_SELECTION", SimpleNamespace(project_snapshot_payload=lambda **_: {}))
-    monkeypatch.setattr(dashboard_server, "serialize_dashboard_state", lambda: {})
-    monkeypatch.setattr(dashboard_server, "build_external_agent_connection_component", lambda: {"status": "unknown"})
+    monkeypatch.setattr(composition.WORKSPACE, "providers", SimpleNamespace(serialize_app_api_config=lambda: {}))
+    monkeypatch.setattr(workspace_selection, "PROJECT_SNAPSHOT_SELECTION", SimpleNamespace(project_snapshot_payload=lambda **_: {}))
+    monkeypatch.setattr(workspace_selection, "serialize_dashboard_state", lambda *_: {})
+    monkeypatch.setattr(composition.WORKSPACE, "build_external_agent_connection_component", lambda: {"status": "unknown"})
 
-    components = dashboard_server.build_bootstrap_app_health(agent_health={})["components"]
+    components = composition.WORKSPACE.build_bootstrap_app_health(agent_health={})["components"]
 
     assert components["unityMcpBridgeReachable"]["status"] == "error"
     assert "VRChat Avatar SDK" in components["unityMcpBridgeReachable"]["message"]
@@ -201,7 +206,7 @@ def test_dependency_preflight_does_not_call_missing_package_metadata_missing(tmp
     project = tmp_path / "Project"
     (project / "Packages").mkdir(parents=True)
 
-    result = dashboard_server.build_unity_dependency_preflight(project)
+    result = composition.build_unity_dependency_preflight(project)
 
     assert result["status"] == "unknown"
     assert result["ready"] is None
@@ -216,7 +221,7 @@ def test_dependency_preflight_does_not_call_unreadable_manifest_missing(tmp_path
     packages.mkdir(parents=True)
     (packages / "manifest.json").write_text("{broken", encoding="utf-8")
 
-    result = dashboard_server.build_unity_dependency_preflight(project)
+    result = composition.build_unity_dependency_preflight(project)
 
     assert result["status"] == "unknown"
     assert result["missing"] == []
@@ -229,7 +234,7 @@ def test_dependency_preflight_reports_known_missing_packages_and_dashboard_messa
     packages.mkdir(parents=True)
     (packages / "manifest.json").write_text('{"dependencies": {"com.unity.ugui": "1.0.0"}}', encoding="utf-8")
 
-    result = dashboard_server.build_unity_dependency_preflight(project)
+    result = composition.build_unity_dependency_preflight(project)
 
     assert result["status"] == "error"
     assert result["ready"] is False
@@ -248,7 +253,7 @@ def test_dependency_preflight_uses_newtonsoft_blocker_when_sdk_is_present(tmp_pa
         encoding="utf-8",
     )
 
-    result = dashboard_server.build_unity_dependency_preflight(project)
+    result = composition.build_unity_dependency_preflight(project)
 
     assert result["blockerCode"] == "unity_newtonsoft_missing"
     assert result["missing"] == ["newtonsoft"]
@@ -268,7 +273,7 @@ def test_dependency_preflight_requires_base_with_avatar_sdk_before_ready(tmp_pat
     manifest_path = packages / "packages-lock.json"
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
-    before = dashboard_server.build_unity_dependency_preflight(project)
+    before = composition.build_unity_dependency_preflight(project)
     assert before["status"] == "error"
     assert before["ready"] is False
     assert before["blockerCode"] == "unity_vrchat_sdk_missing"
@@ -277,7 +282,7 @@ def test_dependency_preflight_requires_base_with_avatar_sdk_before_ready(tmp_pat
 
     manifest["dependencies"]["com.vrchat.base"] = {"version": "3.7.0"}
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-    after = dashboard_server.build_unity_dependency_preflight(project)
+    after = composition.build_unity_dependency_preflight(project)
     assert after["status"] == "ok"
     assert after["ready"] is True
     assert after["blockerCode"] == ""
@@ -298,7 +303,7 @@ def test_dependency_preflight_requires_avatar_sdk_when_only_base_sdk_is_present(
     manifest_path = packages / "packages-lock.json"
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
-    result = dashboard_server.build_unity_dependency_preflight(project)
+    result = composition.build_unity_dependency_preflight(project)
     assert result["status"] == "error"
     assert result["ready"] is False
     assert result["blockerCode"] == "unity_vrchat_sdk_missing"
@@ -306,7 +311,7 @@ def test_dependency_preflight_requires_avatar_sdk_when_only_base_sdk_is_present(
 
     manifest["dependencies"]["com.vrchat.avatars"] = {"version": "3.7.0"}
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-    recovered = dashboard_server.build_unity_dependency_preflight(project)
+    recovered = composition.build_unity_dependency_preflight(project)
     assert recovered["status"] == "ok"
     assert recovered["ready"] is True
     assert recovered["checks"]["vrchatSdk"]["status"] == "installed"
@@ -331,7 +336,7 @@ def test_core_inventory_is_diagnostic_not_an_agent_callable_catalog(monkeypatch,
     assert result["vrcForgeToolNames"] == names
     assert result["toolNameNamespace"] == "unity_core"
     assert result["agentCallable"] is False
-    observation = dashboard_server.RUNTIME_PLANNER.native_result_observation({
+    observation = composition.RUNTIME_PLANNER.projection.observe_result({
         "tool": "vrcforge_unity_tools", "kind": "skill", "status": "executed", "result": result,
     })
     assert '"toolNameNamespace":"unity_core"' in observation["observation"]
@@ -340,7 +345,7 @@ def test_core_inventory_is_diagnostic_not_an_agent_callable_catalog(monkeypatch,
 
 def test_unity_status_service_has_explicit_read_only_ports_and_no_root_facades() -> None:
     service_source = (ROOT / "unity_status_service.py").read_text(encoding="utf-8")
-    dashboard_source = (ROOT / "dashboard_server.py").read_text(encoding="utf-8")
+    dashboard_source = (ROOT / "backend/host/composition.py").read_text(encoding="utf-8")
     service = next(node for node in ast.parse(service_source).body if isinstance(node, ast.ClassDef) and node.name == "UnityStatusService")
     implementation_names = {node.name for node in service.body if isinstance(node, ast.FunctionDef) and node.name != "__init__"}
     assert implementation_names == METHODS
@@ -684,10 +689,10 @@ def test_gateway_status_and_tools_handlers_forward_the_requested_project(
         return {"projectPath": str(settings.unity_project_path), "tools": {"ok": True}}
 
     monkeypatch.setattr(UnityStatusService, "build_unity_status_snapshot", fake_snapshot)
-    status = dashboard_server.AGENT_GATEWAY._tools["vrcforge_unity_status"].handler(  # noqa: SLF001
+    status = composition.AGENT_GATEWAY._tools["vrcforge_unity_status"].handler(  # noqa: SLF001
         {"projectPath": str(requested)}
     )
-    tools = dashboard_server.AGENT_GATEWAY._tools["vrcforge_unity_tools"].handler(  # noqa: SLF001
+    tools = composition.AGENT_GATEWAY._tools["vrcforge_unity_tools"].handler(  # noqa: SLF001
         {"projectPath": str(requested)}
     )
 
@@ -706,8 +711,8 @@ def test_validation_environment_uses_the_requested_project_for_every_component(
     status = {"projectPath": str(requested), "connected": True}
     observed: dict[str, object] = {}
 
-    monkeypatch.setattr(dashboard_server.DASHBOARD_STATE, "selected_project_path", str(selected))
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: settings)
+    monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", str(selected))
+    monkeypatch.setattr(composition.VALIDATION_DIAGNOSTICS, "load_settings", lambda _request: settings)
 
     def fake_snapshot(_self, observed_settings=None, project_root=None):
         observed["statusSettings"] = observed_settings
@@ -735,9 +740,9 @@ def test_validation_environment_uses_the_requested_project_for_every_component(
         }
 
     monkeypatch.setattr(UnityStatusService, "build_unity_status_snapshot", fake_snapshot)
-    monkeypatch.setattr(dashboard_server, "build_health_components", fake_components)
+    monkeypatch.setattr(composition.WORKSPACE, "build_health_components", fake_components)
 
-    result = dashboard_server.validation_environment_status_sync({"projectPath": str(requested)})
+    result = composition.VALIDATION_DIAGNOSTICS.validation_environment_status_sync({"projectPath": str(requested)})
 
     assert observed == {
         "statusSettings": settings,
@@ -757,20 +762,20 @@ def test_validation_environment_uses_the_requested_project_for_every_component(
 
 
 def test_http_error_mapping_uses_stable_retryability_instead_of_core_error_text() -> None:
-    temporary = dashboard_server.UnityMcpError(
+    temporary = composition.UnityMcpError(
         "Core is starting.",
         cause_code="unity_core_starting",
         retryable=True,
     )
-    terminal = dashboard_server.UnityMcpError(
+    terminal = composition.UnityMcpError(
         "Core package is incomplete.",
         cause_code="unity_core_package_incomplete",
     )
 
-    assert dashboard_server.to_http_exception(temporary).status_code == 503
-    assert dashboard_server.to_http_exception(terminal).status_code == 400
+    assert to_http_exception(temporary).status_code == 503
+    assert to_http_exception(terminal).status_code == 400
 
 
 def test_dashboard_unity_status_service_is_constructed_with_frozen_ports() -> None:
-    assert isinstance(dashboard_server.UNITY_STATUS, UnityStatusService)
-    assert dashboard_server.UNITY_STATUS._ports.required_tools == tuple(dashboard_server.REQUIRED_VRCFORGE_UNITY_TOOLS)
+    assert isinstance(composition.UNITY_STATUS, UnityStatusService)
+    assert composition.UNITY_STATUS._ports.required_tools == tuple(write_contract.REQUIRED_VRCFORGE_UNITY_TOOLS)

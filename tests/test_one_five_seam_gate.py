@@ -83,14 +83,14 @@ def test_1_5_accepts_retired_fixture_without_weakening_public_handler() -> None:
         "remainingHitCount": 0,
         "undeclaredCount": 0,
     }
-    assert "public_route_handler" in (root / "dashboard_server.py").read_text(encoding="utf-8")
+    assert "public_route_handler" in (root / "backend/host/composition.py").read_text(encoding="utf-8")
 
 
 def test_undeclared_impl_facade_fails_even_before_enforcement(tmp_path: Path) -> None:
     gate = load_gate()
     root = tmp_path / "fixture"
     shutil.copytree(FIXTURES / "migration", root)
-    dashboard = root / "dashboard_server.py"
+    dashboard = root / "backend/host/composition.py"
     dashboard.write_text(
         dashboard.read_text(encoding="utf-8")
         + "\n\ndef undeclared_facade(value: str) -> str:\n"
@@ -120,7 +120,7 @@ def test_undeclared_host_proxy_and_one_five_marker_fail_closed() -> None:
         {"source": "legacy_owner.py", "class": "LegacyOwner"}
     ]
     assert report["undeclared"]["oneFiveStopgaps"] == [
-        {"source": "dashboard_server.py", "text": "# STOPGAP(1.5): fixture migration owner."}
+        {"source": "backend/host/composition.py", "text": "# STOPGAP(1.5): fixture migration owner."}
     ]
 
 
@@ -215,7 +215,7 @@ def test_checked_in_manifest_is_exhaustive_and_keeps_exact_history() -> None:
 
 
 def test_dashboard_provider_typed_roots_do_not_reexport_removed_host_seams() -> None:
-    tree = ast.parse((REPO_ROOT / "dashboard_server.py").read_text(encoding="utf-8"))
+    tree = ast.parse((REPO_ROOT / "backend/host/composition.py").read_text(encoding="utf-8"))
     bindings: set[str] = set()
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -270,7 +270,7 @@ def test_dashboard_provider_typed_roots_do_not_reexport_removed_host_seams() -> 
 
 
 def test_sub_agent_collaboration_has_one_stable_typed_owner_construction() -> None:
-    tree = ast.parse((REPO_ROOT / "dashboard_server.py").read_text(encoding="utf-8"))
+    tree = ast.parse((REPO_ROOT / "backend/host/composition.py").read_text(encoding="utf-8"))
     owner_assignments = [
         node
         for node in tree.body
@@ -297,8 +297,8 @@ def test_sub_agent_collaboration_has_one_stable_typed_owner_construction() -> No
 
 
 def test_question_owner_is_constructed_once_inside_gateway_without_dashboard_alias() -> None:
-    gateway_tree = ast.parse((REPO_ROOT / "agent_gateway.py").read_text(encoding="utf-8"))
-    dashboard_tree = ast.parse((REPO_ROOT / "dashboard_server.py").read_text(encoding="utf-8"))
+    gateway_tree = ast.parse((REPO_ROOT / "backend/host/gateway.py").read_text(encoding="utf-8"))
+    dashboard_tree = ast.parse((REPO_ROOT / "backend/host/composition.py").read_text(encoding="utf-8"))
     gateway_class = next(
         node
         for node in gateway_tree.body
@@ -314,15 +314,16 @@ def test_question_owner_is_constructed_once_inside_gateway_without_dashboard_ali
 
     assert len(constructions) == 1
     assert any(
-        isinstance(node, ast.FunctionDef)
-        and node.name == "questions"
+        isinstance(node, ast.Assign)
+        and node.value is constructions[0]
         and any(
-            isinstance(child, ast.Return)
-            and isinstance(child.value, ast.Attribute)
-            and child.value.attr == "_questions"
-            for child in ast.walk(node)
+            isinstance(target, ast.Attribute)
+            and isinstance(target.value, ast.Name)
+            and target.value.id == "self"
+            and target.attr == "questions"
+            for target in node.targets
         )
-        for node in gateway_class.body
+        for node in ast.walk(gateway_class)
     )
     assert "AGENT_QUESTIONS" not in {
         node.id for node in ast.walk(dashboard_tree) if isinstance(node, ast.Name)

@@ -11,8 +11,10 @@ import copy
 import json
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Callable
+from backend.context.native import retained_tool_definitions
+from backend.agent.responses import classify_queued_call
 from agent_native_handoff_blocks import handoff_block_messages
-from agent_native_history_store import recovery_identity
+from backend.sessions.history_format import recovery_identity
 from agent_task_loop import SUB_AGENT_TASK_TOOLS
 from agent_user_path_context import human_indices, human_user_projection
 from agent_runtime_input import RuntimeInputSource, classify_steer
@@ -24,7 +26,7 @@ from agent_scan_result_policy import (
 
 if TYPE_CHECKING:
     from agent_runtime_session_state import AgentRuntimeSessionState
-    from runtime_planner_service import RuntimePlannerService
+    from backend.agent.contracts import NativeObservationPort
 
 
 class NativeRuntimeTurn:
@@ -146,7 +148,7 @@ class NativeRuntimeTurn:
     def __init__(
         self,
         owner: "AgentRuntimeSessionState",
-        planner: "RuntimePlannerService",
+        observe_result: NativeObservationPort,
         session_id: str,
         turn_id: str,
         binding: str,
@@ -171,7 +173,7 @@ class NativeRuntimeTurn:
         question_answer: dict[str, str] | None = None,
     ) -> None:
         self._state = owner
-        self._planner = planner
+        self._observe_result = observe_result
         self._project_context_active = project_context_active
         self._session_id = session_id
         self._question_reference = question_reference
@@ -240,7 +242,7 @@ class NativeRuntimeTurn:
                 if restored["turnId"] != saved_native["turnId"]:
                     raise ValueError("Native continuation belongs to an earlier user turn.")
             pending_ids = state._native_pending(saved_native) & state._native_pending(restored)
-            retained = self._retained_tool_definitions(restored["messages"])
+            retained = retained_tool_definitions(restored["messages"])
 
             def result_content(
                 context: Mapping[str, Any], completion: Mapping[str, Any],
@@ -255,7 +257,7 @@ class NativeRuntimeTurn:
                 return json.dumps({
                     "status": completion.get("status") or "completed",
                     "observations": [
-                        planner.native_result_observation(
+                        observe_result(
                             item, project_context_active=self._project_context_active,
                             retained_tool_definitions=retained,
                         )
@@ -374,38 +376,6 @@ class NativeRuntimeTurn:
     def consumed_steer_input_ids(self) -> list[str]:
         """Exact receipts from successful insertion before a model boundary."""
         return list(self._consumed_steer_input_ids)
-
-    @staticmethod
-    def _retained_tool_definitions(messages) -> dict[str, dict[str, Any]]:
-        from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX
-
-        definitions: dict[str, dict[str, Any]] = {}
-        for message in messages:
-            if not isinstance(message, Mapping):
-                continue
-            content = message.get("content", "")
-            host = (message.get("runtimeObservation") is True and isinstance(content, str)
-                    and content.startswith(NATIVE_RUNTIME_CONTEXT_PREFIX))
-            if not host and message.get("role") != "tool":
-                continue
-            try:
-                payload = json.loads(content[len(NATIVE_RUNTIME_CONTEXT_PREFIX):] if host else content)
-            except (ValueError, TypeError):
-                continue
-            if not isinstance(payload, dict):
-                continue
-            if host and "loadedToolDefinitions" in payload and payload.get("loadedToolDefinitionsMode") != "delta":
-                definitions.clear()
-            for observation in [payload] if host else payload.get("observations", []):
-                if not isinstance(observation, dict):
-                    continue
-                for definition in observation.get("loadedToolDefinitions", []):
-                    if isinstance(definition, dict) and isinstance(definition.get("name"), str):
-                        # The latest retained occurrence is authoritative when a
-                        # same-name definition was refreshed after a permission
-                        # or catalog change.
-                        definitions[definition["name"]] = copy.deepcopy(definition)
-        return definitions
 
     def freeze_tool_block_ids(self, block_ids: list[str]) -> list[str]:
         if not self._binding:
@@ -661,7 +631,7 @@ class NativeRuntimeTurn:
         for call in (*active_calls, *self._queued_calls):
             # A navigation proposal may have changed the current visible
             # scope since admission. Never prefetch a now-unavailable sibling.
-            scope, local_read = self._planner.classify_queued_call(call, current_tools)
+            scope, local_read = classify_queued_call(call, current_tools)
             self._queued_failure_scopes[call["id"]] = scope
             self._local_read_proposals[call["id"]] = local_read
 
@@ -815,11 +785,13 @@ class NativeRuntimeTurn:
                 # An authenticated answer may settle this wait while the tool
                 # returns. Keep its receipt and flush any steer in this turn.
                 settled_externally = True
-            retained_definitions = self._retained_tool_definitions(self.snapshot().get("messages", []))
+            retained_definitions = retained_tool_definitions(self.snapshot().get("messages", []))
             result: dict[str, Any] = {
                 "observations": [
-                    self._planner.native_result_observation(item, project_context_active=self._project_context_active,
-                                                            retained_tool_definitions=retained_definitions)
+                    self._observe_result(
+                        item, project_context_active=self._project_context_active,
+                        retained_tool_definitions=retained_definitions,
+                    )
                     for item in observations
                 ]
             }

@@ -1,4 +1,5 @@
 import pytest
+from backend.agent import retry as agent_retry
 from agent_tool_result_contract import normalize_agent_tool_result
 from agent_task_loop import AgentTaskLoop
 
@@ -52,7 +53,7 @@ def test_pending_approval_still_requires_user():
 @pytest.mark.parametrize("ending", ["completed", "failed", "unavailable", "timeout"])
 def test_harness_reads_same_job_after_early_model_final(tmp_path, monkeypatch, ending):
     import json
-    import agent_gateway
+    import agent_tool_wait
     from agent_tool_wait import await_tool_observation
     from tests.test_native_runtime_gateway import call, setup_gateway
     from tests.test_native_permission_modes import _set_mode
@@ -100,12 +101,12 @@ def test_harness_reads_same_job_after_early_model_final(tmp_path, monkeypatch, e
         clock[0] += seconds
         return True
 
-    monkeypatch.setattr(gateway, "_wait_for_provider_retry", wait)
-    monkeypatch.setattr(agent_gateway, "await_tool_observation",
+    monkeypatch.setattr(agent_retry, "wait_for_provider_retry", wait)
+    monkeypatch.setattr(agent_tool_wait, "await_tool_observation",
                         lambda read, wait, **kwargs: await_tool_observation(
                             read, wait, **{**kwargs, "timeout": 2, "clock": lambda: clock[0]},
                         ))
-    result = gateway.runtime_message({
+    result = gateway.turns.run_turn({
         "message": "Observe once and inspect the result", "sessionId": "auto-observation",
         "clientTurnId": "auto-observation-turn", "projectRoot": str(project), "maxAgenticTurns": 5,
     })
@@ -148,8 +149,8 @@ def test_native_pending_start_without_route_can_use_registered_status_read(tmp_p
     gateway.register_tool(start,'When to use: start observation. When NOT to use: poll.','write',begin,write=True)
     gateway.approval_transactions.register_write_handler(start,'Start observation','medium',begin,pre_write_checkpoint_required=False)
     gateway.register_tool(poll,'When to use: poll observation. When NOT to use: start.','plan/preview',read,polling=True, write=False)
-    monkeypatch.setattr(gateway, "_wait_for_provider_retry", lambda *_args, **_kwargs: True)
-    result=gateway.runtime_message({'message':'Observe once and inspect the result','sessionId':'observation-session','clientTurnId':'observation-turn',
+    monkeypatch.setattr(agent_retry, "wait_for_provider_retry", lambda *_args, **_kwargs: True)
+    result=gateway.turns.run_turn({'message':'Observe once and inspect the result','sessionId':'observation-session','clientTurnId':'observation-turn',
         'projectRoot':str(project),'maxAgenticTurns':5})
     if premature_replies == 2:
         assert calls == ['start'] and len(model.requests) == 3

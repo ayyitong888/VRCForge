@@ -1,5 +1,5 @@
 from agent_tool_result_reader import bind_tool_result_context, read_tool_result
-from runtime_planner_service import sanitize_planner_observation_text as sanitize
+from backend.context.observations import sanitize_planner_observation_text as sanitize
 from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
 
 
@@ -25,7 +25,7 @@ def test_native_scan_is_persisted_slim_and_owned_stale_page_remains_readable(tmp
     body = next(m["content"] for m in model.requests[1]["messages"] if m["role"] == "tool")
     assert "Control599" not in body and "scanSummary" in body
     with bind_tool_result_context(first["sessionId"], first["turnId"], str(tmp_path), [],
-                                  snapshot_lookup=gateway._scan_results.lookup):
+                                  snapshot_lookup=gateway.tool_results.scan_store.lookup):
         page = read_tool_result({"resultRef": ref, "jsonPointer": "/parameters", "offset": 599, "limit": 1}, sanitize=sanitize)
     assert page["items"][0]["value"]["name"] == "Control599"
     old_history = model.requests[1]["messages"][:-1]
@@ -42,7 +42,7 @@ def test_native_scan_is_persisted_slim_and_owned_stale_page_remains_readable(tmp
     assert model.requests[0]["tools"] == model.requests[-1]["tools"]
     assert first["steps"][0]["result"] == payload
     gateway._runtime_session_state.discard_session(first["sessionId"])
-    assert gateway._scan_results.lookup(first["sessionId"], first["turnId"], str(tmp_path), ref) is None
+    assert gateway.tool_results.scan_store.lookup(first["sessionId"], first["turnId"], str(tmp_path), ref) is None
 
 
 def test_capture_failure_preserves_successful_read_without_durable_claim(tmp_path, monkeypatch):
@@ -51,7 +51,7 @@ def test_capture_failure_preserves_successful_read_without_durable_claim(tmp_pat
                           "read/debug", lambda args: {"parameters": [{"name": "Kept"}]}, write=False)
     def unavailable(*args, **kwargs):
         raise OSError("local storage unavailable")
-    monkeypatch.setattr(gateway._scan_results, "capture", unavailable)
+    monkeypatch.setattr(gateway.tool_results.scan_store, "capture", unavailable)
     response = run(gateway, tmp_path)
     step = response["steps"][0]
     assert step["status"] == "executed" and step["result"]["parameters"][0]["name"] == "Kept"

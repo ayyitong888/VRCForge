@@ -1,7 +1,7 @@
 """Repair feedback must retain the complete rule and exact property path."""
 import pytest
 
-from runtime_planner_service import validate_planner_tool_arguments
+from backend.tools.schemas import validate_planner_tool_arguments
 
 
 @pytest.mark.parametrize("kind", ["const", "pattern", "property"])

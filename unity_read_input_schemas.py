@@ -7,7 +7,7 @@ from agent_investigation_context import ATTEMPT_FIELDS, CANDIDATE_FIELDS, INVEST
 from component_property_batch import COMPONENT_PROPERTY_QUERIES_SCHEMA, COMPONENT_PROPERTY_TARGET_SCHEMA
 
 from external_mcp_tool_blocks import EXTERNAL_MCP_TOOL_BLOCKS
-from external_mcp_knowledge import CONTEXT_PROPERTY
+from backend.external.catalog import CONTEXT_PROPERTY
 from path_to_skill_controller import PATH_TO_SKILL_PREVIEW_INPUT_SCHEMA
 from pdf_document_reader import PDF_READ_PROPERTIES
 from unity_asset_move import MOVE_INPUT_SCHEMA

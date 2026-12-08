@@ -10,7 +10,7 @@ import json
 import re
 from pathlib import Path
 
-import dashboard_server
+from backend.host import composition
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,7 +88,7 @@ def test_preflight_accepts_transitive_newtonsoft_from_packages_lock(tmp_path: Pa
         encoding="utf-8",
     )
 
-    result = dashboard_server.build_unity_dependency_preflight(project)
+    result = composition.build_unity_dependency_preflight(project)
 
     assert result["status"] == "ok"
     assert result["ready"] is True

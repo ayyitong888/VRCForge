@@ -193,7 +193,7 @@ def test_consumed_correction_anchors_exact_attempts_and_keeps_expired_result_act
 
 def test_owned_package_receipt_recovers_only_its_exact_selector_after_compaction():
     from agent_tool_result_reader import bind_tool_result_context, read_tool_result
-    from runtime_planner_service import sanitize_planner_observation_text
+    from backend.context.observations import sanitize_planner_observation_text
 
     def call(call_id, tool, **arguments):
         return {"id": call_id, "function": {"name": "call_tool", "arguments": json.dumps({
@@ -245,7 +245,7 @@ def test_exact_package_selection_survives_compaction_recovery_and_restart(tmp_pa
     from agent_native_history_store import NativeHistoryStore
     from agent_tool_result_reader import TOOL_NAME, bind_tool_result_context, read_tool_result
     from context_compaction import MODEL_HANDOFF_PREFIX, compact_context
-    from runtime_planner_service import sanitize_planner_observation_text
+    from backend.context.observations import sanitize_planner_observation_text
     from tests.test_native_context_compaction import fixture
     from tests.test_native_handoff_blocks import _state
 
@@ -284,7 +284,7 @@ def test_exact_package_selection_survives_compaction_recovery_and_restart(tmp_pa
                                   handoff_lookup=lambda _kind, identity: lookup_native_handoff_receipt(reloaded, identity)):
         page = read_tool_result({"executionId": "plan"}, sanitize=sanitize_planner_observation_text)
     _, planner, _, _ = fixture(prior=False)
-    model_observation = planner.native_result_observation({"tool": TOOL_NAME, "status": "completed", "result": page})
+    model_observation = planner.projection.observe_result({"tool": TOOL_NAME, "status": "completed", "result": page})
     model_page = json.loads(model_observation["observation"].split("; retainedResultPage=", 1)[1])
     assert json.loads(model_page["text"])["sourceSelector"] == exact
 

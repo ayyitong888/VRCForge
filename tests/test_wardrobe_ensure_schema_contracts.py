@@ -1,8 +1,9 @@
 """Actual registered wardrobe/ensure schema projections; no Unity writes."""
+from unity_execution_plans_scene import build_ensure_animator_state_request
 import pytest
 from jsonschema import Draft202012Validator
 
-from agent_gateway import _external_project_input_schema
+from backend.external.gateway_catalog import _external_project_input_schema
 from tests.mcp_schema_assertions import assert_preview_matches_write_inputs
 
 FIELDS = {
@@ -17,7 +18,7 @@ FIELDS = {
 
 @pytest.fixture(scope="module")
 def descriptors():
-    import dashboard_server as server
+    from backend.host import composition as server
     gateway = server.AGENT_GATEWAY
     return gateway, {x["name"]: x for x in gateway.build_external_mcp_tools("execution", tool_blocks=["*"])}
 
@@ -28,7 +29,7 @@ def test_registered_fields_and_preview_write_parity(descriptors, suffix, preview
     name = "vrcforge_" + ("preview_" if preview else "") + suffix
     schema = catalog[name]["inputSchema"]
     assert set(FIELDS[suffix].split()) <= schema["properties"].keys()
-    internal = gateway.shared_agent_tool_descriptor(name, write=not preview)["inputSchema"]
+    internal = gateway.external_catalog.shared_agent_tool_descriptor(name, write=not preview)["inputSchema"]
     assert schema == _external_project_input_schema(name, internal)
     if preview:
         assert_preview_matches_write_inputs(schema, catalog["vrcforge_" + suffix]["inputSchema"])
@@ -56,18 +57,18 @@ def test_creation_keeps_default_and_legacy_paths_and_order_are_accepted(descript
 
 
 def test_ensure_aliases_keep_defaults_except_write_defaults(descriptors):
-    import dashboard_server as server
+    from backend.host import composition as server
     _, catalog = descriptors
     identity = {"projectPath": "X:/FixtureProject", "executionTarget": {"schema": "vrcforge.execution_target.v1", "namespace": {}, "scope": {}, "project": {}, "editor": {}}}
     args = {**identity, "projectPath": "X:/FixtureProject", "layer_name": "Wardrobe", "state_name": "Dress", "parameter_name": "Clothes"}
     schema = catalog["vrcforge_preview_ensure_animator_state"]["inputSchema"]
     Draft202012Validator(schema).validate(args)
-    request = server.build_ensure_animator_state_request(args, True)
+    request = build_ensure_animator_state_request(args, True)
     assert request["parameterType"] == schema["properties"]["parameterType"]["default"] == "Int"
     assert request["conditionMode"] == schema["properties"]["conditionMode"]["default"] == "Equals"
     assert "default" not in schema["properties"]["writeDefaults"]
     assert "writeDefaults" not in request
-    assert server.build_ensure_animator_state_request({**args, "write_defaults": "false"}, True)["writeDefaults"] is False
+    assert build_ensure_animator_state_request({**args, "write_defaults": "false"}, True)["writeDefaults"] is False
     assert list(Draft202012Validator(schema).iter_errors(identity))
 
 

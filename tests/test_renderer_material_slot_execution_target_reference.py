@@ -1,9 +1,11 @@
+from backend.unity import write_previews
+from backend.unity import asset_previews
 from copy import deepcopy
 from pathlib import Path
 
 import pytest
 
-import dashboard_server
+from backend.host import composition
 from execution_target import EXECUTION_TARGET_SCHEMA
 from renderer_material_slot_assignment import TOOL_NAME
 
@@ -75,10 +77,10 @@ def test_expanded_target_keeps_existing_preparer_path(monkeypatch, tmp_path):
     request = _request(tmp_path)
     resolved = _resolved_avatar(tmp_path)
     request["executionTarget"] = resolved
-    monkeypatch.setattr(dashboard_server, "_invoke_authoritative_unity_preview", lambda *_args: _preview())
+    monkeypatch.setattr(asset_previews, "_invoke_authoritative_unity_preview", lambda *_args: _preview())
 
-    canonical, approval = dashboard_server.prepare_renderer_material_slot_request(request, None)
-    canonical_direct, approval_direct = dashboard_server.prepare_renderer_material_slot_request(_request(tmp_path), None)
+    canonical, approval = write_previews.prepare_renderer_material_slot_request(request, None)
+    canonical_direct, approval_direct = write_previews.prepare_renderer_material_slot_request(_request(tmp_path), None)
 
     assert canonical["executionTarget"] == resolved
     assert approval["batch"] is True

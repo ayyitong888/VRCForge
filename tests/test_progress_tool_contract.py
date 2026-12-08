@@ -1,27 +1,29 @@
 """Progress contracts reject accidental replacement and preserve explicit clearing."""
+from backend.context import native as native_context
 import json
 import pytest
-from agent_gateway import AgentGateway, AgentGatewayError
-from runtime_planner_service import validate_planner_tool_arguments
+from backend.tools.contracts import AgentGatewayError
+from backend.host.gateway import AgentGateway
+from backend.tools.schemas import validate_planner_tool_arguments
 from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
 
 @pytest.mark.parametrize("bad", [{}, {"steps": [{"title": "new"}]}, {"items": "wrong"}, {"plan": None}])
 def test_missing_or_wrong_replace_array_preserves_existing_progress(tmp_path, bad):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     scope = {"sessionId": "owner", "projectRoot": "fixture"}
-    gateway.replace_agent_progress({**scope, "items": [{"id": "keep", "title": "Keep me"}]})
-    before = gateway.agent_progress_log_path.read_bytes()
+    gateway.progress_writes.replace({**scope, "items": [{"id": "keep", "title": "Keep me"}]})
+    before = gateway.progress.log_path.read_bytes()
     with pytest.raises(AgentGatewayError):
-        gateway.replace_agent_progress({**scope, **bad})
-    assert gateway.agent_progress_log_path.read_bytes() == before
-    assert gateway.list_agent_progress(session_id="owner")["items"][0]["title"] == "Keep me"
+        gateway.progress_writes.replace({**scope, **bad})
+    assert gateway.progress.log_path.read_bytes() == before
+    assert gateway.progress.list(session_id="owner")["items"][0]["title"] == "Keep me"
 
 @pytest.mark.parametrize("alias", ["items", "plan"])
 def test_replace_alias_and_explicit_empty_clear(tmp_path, alias):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    gateway.replace_agent_progress({alias: [{"step": "Inspect", "id": "one"}], "sessionId": "owner"})
-    assert gateway.list_agent_progress(session_id="owner")["count"] == 1
-    assert gateway.replace_agent_progress({alias: [], "sessionId": "owner"})["count"] == 0
+    gateway.progress_writes.replace({alias: [{"step": "Inspect", "id": "one"}], "sessionId": "owner"})
+    assert gateway.progress.list(session_id="owner")["count"] == 1
+    assert gateway.progress_writes.replace({alias: [], "sessionId": "owner"})["count"] == 0
 
 @pytest.mark.parametrize("name,good,bad", [
     ("replace", {"plan": [{"content": "Inspect"}]}, {"steps": []}),
@@ -41,13 +43,13 @@ def test_shared_schema_advertises_and_validates_progress_arguments(name, good, b
 
 def test_replace_keeps_alias_precedence_and_scoped_items(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    gateway.replace_agent_progress({"items": [{"title": "Other"}], "sessionId": "other"})
-    result = gateway.replace_agent_progress({"items": [{"title": "Primary"}], "plan": [{"title": "Alias"}], "sessionId": "owner"})
+    gateway.progress_writes.replace({"items": [{"title": "Other"}], "sessionId": "other"})
+    result = gateway.progress_writes.replace({"items": [{"title": "Primary"}], "plan": [{"title": "Alias"}], "sessionId": "owner"})
     assert result["items"][0]["title"] == "Primary"
-    result = gateway.replace_agent_progress({"items": [], "plan": [{"title": "Alias"}], "sessionId": "owner"})
+    result = gateway.progress_writes.replace({"items": [], "plan": [{"title": "Alias"}], "sessionId": "owner"})
     assert result["items"][0]["title"] == "Alias"
-    gateway.replace_agent_progress({"items": [], "sessionId": "owner"})
-    assert gateway.list_agent_progress(session_id="other")["items"][0]["title"] == "Other"
+    gateway.progress_writes.replace({"items": [], "sessionId": "owner"})
+    assert gateway.progress.list(session_id="other")["items"][0]["title"] == "Other"
 
 
 @pytest.mark.parametrize("count", [49, 50, 51])
@@ -62,16 +64,16 @@ def test_replace_verifies_full_scoped_snapshot_beyond_the_response_page(tmp_path
         {**scope, "projectRoot": project if app_scope else ""},
     ]
     for other_scope in other_scopes:
-        gateway.replace_agent_progress({**other_scope, "items": [{"id": "task-0", "title": "Do not touch", "order": -1}]})
+        gateway.progress_writes.replace({**other_scope, "items": [{"id": "task-0", "title": "Do not touch", "order": -1}]})
     items = [{"id": f"task-{n}", "title": f"Task {n}", "order": n} for n in reversed(range(count))]
-    result = gateway.replace_agent_progress({**scope, "items": items})
+    result = gateway.progress_writes.replace({**scope, "items": items})
     reopened = AgentGateway(config, audit)
-    saved = reopened._scoped_runtime_todos(scope["sessionId"], scope["projectRoot"])
+    saved = reopened.progress.scoped_todos(scope["sessionId"], scope["projectRoot"])
     assert {item["progressId"] for item in saved} == {item["id"] for item in items}
     for other_scope in other_scopes:
-        assert reopened._scoped_runtime_todos(other_scope["sessionId"], other_scope["projectRoot"])[0]["title"] == "Do not touch"
+        assert reopened.progress.scoped_todos(other_scope["sessionId"], other_scope["projectRoot"])[0]["title"] == "Do not touch"
     assert all(item["projectRoot"] == scope["projectRoot"] for item in result["items"])
-    assert result["items"] == reopened.list_agent_progress(
+    assert result["items"] == reopened.progress.list(
         limit=50, session_id=scope["sessionId"], project_root=scope["projectRoot"], exact_scope=True,
     )["items"]
     assert [item["order"] for item in result["items"]] == sorted(item["order"] for item in result["items"])
@@ -83,19 +85,19 @@ def test_replace_verifies_explicit_tombstone_alongside_active_items(tmp_path, co
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     scope = {"sessionId": "owner", "projectRoot": str(tmp_path)}
     tombstone = {"id": "removed", "title": "Removed", "order": count, "status": "deleted"}
-    gateway.replace_agent_progress({**scope, "items": [
+    gateway.progress_writes.replace({**scope, "items": [
         {"id": "omitted", "title": "Omitted"}, {"id": "removed", "title": "Previously active"},
     ]})
     active = [{"id": f"task-{n}", "title": f"Task {n}", "order": n} for n in range(count)]
-    result = gateway.replace_agent_progress({**scope, "items": [*active, tombstone]})
+    result = gateway.progress_writes.replace({**scope, "items": [*active, tombstone]})
 
     assert result.get("readbackVerified") is True
     assert [item["id"] for item in result["items"]] == [item["id"] for item in active[:50]]
-    reopened = AgentGateway(gateway.config_path, tmp_path / "audit")
-    assert {item["id"] for item in reopened._scoped_runtime_todos("owner", str(tmp_path))} == {
+    reopened = AgentGateway(gateway.external_config.path, tmp_path / "audit")
+    assert {item["id"] for item in reopened.progress.scoped_todos("owner", str(tmp_path))} == {
         item["id"] for item in active
     }
-    persisted = next(item for item in reopened._project_agent_progress(include_deleted=True).values()
+    persisted = next(item for item in reopened.progress.project(include_deleted=True).values()
                      if item["id"] == tombstone["id"])
     assert {key: persisted[key] for key in tombstone} == tombstone
 
@@ -103,11 +105,11 @@ def test_replace_verifies_explicit_tombstone_alongside_active_items(tmp_path, co
 @pytest.mark.parametrize("layer", ["planning", "execution"])
 @pytest.mark.parametrize("project", [False, True])
 def test_native_catalog_contains_complete_progress_schemas(layer, project):
-    from dashboard_server import _RuntimePlannerCatalog
-    from runtime_planner_service import RuntimePlannerService
-    catalog = _RuntimePlannerCatalog()
+    from backend.host.composition import create_runtime_planner_catalog
+    from backend.agent.planner import RuntimePlannerService
+    catalog = create_runtime_planner_catalog()
     planner = RuntimePlannerService(catalog=catalog, desktop=None)
-    request, tools = planner._build_native_plan_request([], observe={}, exposure_layer=layer,
+    request, tools = native_context.build_native_plan_request(planner.projection, [], observe={}, exposure_layer=layer,
         project_context_active=project, project_path="", internal_tool_blocks=None,
         global_instructions="", project_instructions="")
     instructions = request["instructions"]
@@ -129,28 +131,28 @@ def test_native_catalog_contains_complete_progress_schemas(layer, project):
 
 def test_update_delete_aliases_preserve_scope(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    created = gateway.create_agent_progress({"content": "Inspect", "sessionId": "owner"})
+    created = gateway.progress_writes.create({"content": "Inspect", "sessionId": "owner"})
     identity = created["progress"]["progressId"]
     with pytest.raises(AgentGatewayError):
-        gateway.update_agent_progress(identity, {"status": "completed", "sessionId": "other"})
-    assert gateway.update_agent_progress(identity, {"status": "completed", "sessionId": "owner"})["progress"]["status"] == "completed"
-    gateway.delete_agent_progress(identity, {"sessionId": "owner"})
-    assert gateway.list_agent_progress(session_id="owner")["count"] == 0
+        gateway.progress_writes.update(identity, {"status": "completed", "sessionId": "other"})
+    assert gateway.progress_writes.update(identity, {"status": "completed", "sessionId": "owner"})["progress"]["status"] == "completed"
+    gateway.progress.delete(identity, {"sessionId": "owner"})
+    assert gateway.progress.list(session_id="owner")["count"] == 0
 
 
 @pytest.mark.parametrize("items", [[{}], ["invalid"], [{"title": " "}]])
 def test_nonempty_replacement_without_valid_items_never_clears(tmp_path, items):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    gateway.replace_agent_progress({"items": [{"title": "Keep"}]})
-    before = gateway.agent_progress_log_path.read_bytes()
+    gateway.progress_writes.replace({"items": [{"title": "Keep"}]})
+    before = gateway.progress.log_path.read_bytes()
     with pytest.raises(AgentGatewayError):
-        gateway.replace_agent_progress({"items": items})
-    assert gateway.agent_progress_log_path.read_bytes() == before
+        gateway.progress_writes.replace({"items": items})
+    assert gateway.progress.log_path.read_bytes() == before
 
 
 def test_mixed_valid_replacement_keeps_existing_filtering(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    result = gateway.replace_agent_progress({"items": [{}, {"title": "Keep"}, "invalid"]})
+    result = gateway.progress_writes.replace({"items": [{}, {"title": "Keep"}, "invalid"]})
     assert [item["title"] for item in result["items"]] == ["Keep"]
 
 
@@ -166,7 +168,7 @@ def test_native_todo_uses_earlier_receipts_and_completes_before_next_model_reque
     snapshots = []
 
     def after_plan(_request):
-        item = gateway.list_agent_progress(session_id="native-session")["items"][0]
+        item = gateway.progress.list(session_id="native-session")["items"][0]
         assert item["status"] == "in_progress"
         return call("scene", read, {"path": "scene.txt"})
 
@@ -187,14 +189,14 @@ def test_native_todo_uses_earlier_receipts_and_completes_before_next_model_reque
     gateway.register_tool(read, "When to use: read. When NOT to use: write.", "plan/preview",
                           lambda p: {"text": p["path"], "truncated": False, "bytes": len(p["path"].encode())}, write=False)
     gateway.register_tool("vrcforge_progress_replace", "When to use: plan. When NOT to use: write assets.",
-                          "plan/preview", gateway.replace_agent_progress, effect="session")
-    gateway._runtime_progress_changed = snapshots.append
+                          "plan/preview", gateway.progress_writes.replace, effect="session")
+    gateway.progress.changed = snapshots.append
 
     run(gateway, tmp_path)
     assert len(model.requests) == 5
     assert [snapshot["items"][0]["status"] for snapshot in snapshots] == ["in_progress", "completed"]
     reopened = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    assert reopened.list_agent_progress(session_id="native-session")["items"][0]["status"] == "completed"
+    assert reopened.progress.list(session_id="native-session")["items"][0]["status"] == "completed"
 
 
 def test_todo_only_counts_committed_verified_writes_and_explicit_visual_pass(tmp_path):
@@ -209,8 +211,8 @@ def test_todo_only_counts_committed_verified_writes_and_explicit_visual_pass(tmp
         {"tool": "vrcforge_ask_user", "result": {"question": "Appearance accepted?", "resolution": "pass"}},
     ]
     item = {"id": "inspect", "title": "Apply and accept the result", "completionChecks": checks}
-    gateway.replace_agent_progress({**scope, "items": [{**item, "status": "in_progress"}]})
-    gateway.replace_agent_progress({**scope, "sessionId": "other", "items": [item]})
+    gateway.progress_writes.replace({**scope, "items": [{**item, "status": "in_progress"}]})
+    gateway.progress_writes.replace({**scope, "sessionId": "other", "items": [item]})
     verified = {"status": "done", "readback": {"observed": True}}
     for receipt in [
         accepted_receipt(tool, "write", "preview", {}, {"target": "face", "preview": True}, verified, status="executed"),
@@ -223,27 +225,27 @@ def test_todo_only_counts_committed_verified_writes_and_explicit_visual_pass(tmp
         assert receipt is None
     face = accepted_receipt(tool, "write", "face", {}, {"target": "face", "committed": True}, verified, status="done")
     assert face is not None
-    gateway._advance_runtime_todos("owner", str(tmp_path), [face])
-    progress = gateway.list_agent_progress(session_id="owner")["items"][0]
+    gateway.progress.advance("owner", str(tmp_path), [face])
+    progress = gateway.progress.list(session_id="owner")["items"][0]
     assert progress["status"] == "in_progress"
     assert progress["completionEvidence"] == {"0": "face"}
 
     approval = {"id": "approval", "taskContext": {**scope, "actionId": "body", "tool": tool}}
-    gateway.resume_runtime_task_after_approval(approval, {"status": "approved", "outcome": verified})
-    assert set(gateway.list_agent_progress(session_id="owner")["items"][0]["completionEvidence"]) == {"0"}
-    gateway.resume_runtime_task_after_approval(approval, {
+    gateway.continuations.resume_runtime_task_after_approval(approval, {"status": "approved", "outcome": verified})
+    assert set(gateway.progress.list(session_id="owner")["items"][0]["completionEvidence"]) == {"0"}
+    gateway.continuations.resume_runtime_task_after_approval(approval, {
         "status": "done", "outcome": verified, "result": {"target": "body", "committed": True},
     })
-    assert set(gateway.list_agent_progress(session_id="owner")["items"][0]["completionEvidence"]) == {"0", "1"}
+    assert set(gateway.progress.list(session_id="owner")["items"][0]["completionEvidence"]) == {"0", "1"}
     for resolution in ("fail", "pass"):
         question = gateway.questions.create({
             **scope, "kind": "visual_checkpoint", "question": "Appearance accepted?",
             "_runtimeTaskSeed": {"requestedTool": "vrcforge_ask_user", "requestedArguments": {}},
         })["question"]
         gateway.questions.answer(question["questionId"], {**scope, "answer": resolution, "resolution": resolution, "settleOnly": True})
-        status = gateway.list_agent_progress(session_id="owner")["items"][0]["status"]
+        status = gateway.progress.list(session_id="owner")["items"][0]["status"]
         assert status == ("completed" if resolution == "pass" else "in_progress")
-    assert gateway.list_agent_progress(session_id="other")["items"][0]["status"] == "pending"
+    assert gateway.progress.list(session_id="other")["items"][0]["status"] == "pending"
 
 
 def test_native_read_todo_finishes_after_all_file_pages(tmp_path):
@@ -258,7 +260,7 @@ def test_native_read_todo_finishes_after_all_file_pages(tmp_path):
 
     def next_page(call_id):
         def action(_request):
-            assert gateway.list_agent_progress(session_id="native-session")["items"][0]["status"] != "completed"
+            assert gateway.progress.list(session_id="native-session")["items"][0]["status"] != "completed"
             return call(call_id, tool, {**arguments, "textOffset": page["nextTextOffset"]})
         return action
 
@@ -275,47 +277,47 @@ def test_native_read_todo_finishes_after_all_file_pages(tmp_path):
 
     gateway.register_tool(tool, "When to use: read. When NOT to use: write.", "read/debug", read, write=False)
     gateway.register_tool("vrcforge_progress_replace", "When to use: plan. When NOT to use: write assets.", "plan/preview",
-                          gateway.replace_agent_progress, effect="session")
+                          gateway.progress_writes.replace, effect="session")
     run(gateway, tmp_path)
-    assert gateway.list_agent_progress(session_id="native-session")["items"][0]["status"] == "completed"
+    assert gateway.progress.list(session_id="native-session")["items"][0]["status"] == "completed"
 
 
 def test_read_todo_collects_only_complete_same_snapshot_pages_across_restart(tmp_path):
     scope = {"sessionId": "owner", "projectRoot": str(tmp_path)}
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    gateway.replace_agent_progress({**scope, "items": [{"id": "read", "title": "Read the source"}]})
-    assert gateway.list_agent_progress(session_id="owner")["items"][0]["status"] == "pending"
-    gateway.update_agent_progress("read", {**scope, "status": "completed"})
+    gateway.progress_writes.replace({**scope, "items": [{"id": "read", "title": "Read the source"}]})
+    assert gateway.progress.list(session_id="owner")["items"][0]["status"] == "pending"
+    gateway.progress_writes.update("read", {**scope, "status": "completed"})
     reopened = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    assert reopened.list_agent_progress(session_id="owner")["items"][0]["status"] == "completed"
+    assert reopened.progress.list(session_id="owner")["items"][0]["status"] == "completed"
 
 
 def test_runtime_progress_replace_rejects_duplicate_ids_without_changing_plan(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     scope = {"sessionId": "progress-owner", "projectRoot": str(tmp_path)}
-    gateway.replace_agent_progress({**scope, "items": [{"id": "keep", "title": "Keep me"}]})
-    before = gateway.agent_progress_log_path.read_bytes()
+    gateway.progress_writes.replace({**scope, "items": [{"id": "keep", "title": "Keep me"}]})
+    before = gateway.progress.log_path.read_bytes()
     with pytest.raises(AgentGatewayError, match="duplicate progressId"):
-        gateway.replace_agent_progress({**scope, "items": [
+        gateway.progress_writes.replace({**scope, "items": [
             {"id": "same", "title": "First"},
             {"progressId": "same", "title": "Second"},
         ]})
-    assert gateway.agent_progress_log_path.read_bytes() == before
-    assert gateway.list_agent_progress(session_id=scope["sessionId"])["items"][0]["title"] == "Keep me"
+    assert gateway.progress.log_path.read_bytes() == before
+    assert gateway.progress.list(session_id=scope["sessionId"])["items"][0]["title"] == "Keep me"
 
 
 def test_unverified_todo_completion_reports_repairable_reason(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     scope = {"sessionId": "progress-owner", "projectRoot": str(tmp_path)}
     item = {"id": "inspect", "title": "Inspect the selected object", "status": "completed"}
-    created = gateway.create_agent_progress({**scope, **item})
-    replaced = gateway.replace_agent_progress({**scope, "items": [item]})
-    updated = gateway.update_agent_progress("inspect", {**scope, "status": "completed"})
+    created = gateway.progress_writes.create({**scope, **item})
+    replaced = gateway.progress_writes.replace({**scope, "items": [item]})
+    updated = gateway.progress_writes.update("inspect", {**scope, "status": "completed"})
     for result in (created, replaced, updated):
         row = result.get("progress") or result["items"][0]
         assert row["status"] == "completed"
         assert "completionPending" not in result
-    assert "completionPending" not in gateway.list_agent_progress(session_id=scope["sessionId"])["items"][0]
+    assert "completionPending" not in gateway.progress.list(session_id=scope["sessionId"])["items"][0]
 
 
 def test_native_todo_retry_can_bind_an_earlier_receipt_without_rerunning_the_tool(tmp_path):
@@ -326,7 +328,7 @@ def test_native_todo_retry_can_bind_an_earlier_receipt_without_rerunning_the_too
     opened = []
 
     def finish_directly(request):
-        saved = gateway.list_agent_progress(session_id="native-session")["items"][0]
+        saved = gateway.progress.list(session_id="native-session")["items"][0]
         assert saved["status"] == "completed"
         return finish(request)
 
@@ -338,7 +340,7 @@ def test_native_todo_retry_can_bind_an_earlier_receipt_without_rerunning_the_too
     gateway.register_tool(read, "When to use: read. When NOT to use: write.", "plan/preview",
                           lambda p: opened.append(p["path"]) or {"text": "source", "truncated": False, "bytes": 6}, write=False)
     gateway.register_tool(replace, "When to use: plan. When NOT to use: write.", "plan/preview",
-                          gateway.replace_agent_progress, write=False)
+                          gateway.progress_writes.replace, write=False)
     assert run(gateway, tmp_path)["plan"]["nextStep"] == "done"
     assert opened == ["README.txt"]
 
@@ -347,7 +349,7 @@ def test_progress_completion_is_owned_by_matching_receipts_across_replacement(tm
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     scope = {"sessionId": "progress-owner", "projectRoot": str(tmp_path)}
     item = {"id": "inspect", "title": "Inspect the selected object"}
-    completed = gateway.replace_agent_progress({**scope, "items": [{**item, "status": "completed"}]})["items"][0]
+    completed = gateway.progress_writes.replace({**scope, "items": [{**item, "status": "completed"}]})["items"][0]
     assert completed["status"] == "completed"
-    saved = gateway.replace_agent_progress({**scope, "items": [{**item, "status": "in_progress"}]})["items"][0]
+    saved = gateway.progress_writes.replace({**scope, "items": [{**item, "status": "in_progress"}]})["items"][0]
     assert saved["status"] == "in_progress"

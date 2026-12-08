@@ -1,13 +1,13 @@
-import dashboard_server
+from backend.host import composition
 from agent_tool_result_reader import bind_tool_result_context, read_tool_result, retain_model_information
-from runtime_planner_service import planner_read_output_evidence, sanitize_planner_observation_text
+from backend.context.observations import planner_read_output_evidence, sanitize_planner_observation_text
 
 
 def test_runtime_file_tail_survives_old_byte_and_character_limits(tmp_path):
     text = "Unicode text 中文\n" * 16000 + "FILE_END_SENTINEL\n"
     target = tmp_path / "evidence.txt"
     target.write_text(text, encoding="utf-8", newline="")
-    result = dashboard_server.AGENT_GATEWAY._tools["vrcforge_read_text_file"].handler(
+    result = composition.AGENT_GATEWAY._tools["vrcforge_read_text_file"].handler(
         {"path": str(target), "maxOutputChars": 32, "_generalAllowedRoots": [str(target)]}
     )
     assert result["text"] == text

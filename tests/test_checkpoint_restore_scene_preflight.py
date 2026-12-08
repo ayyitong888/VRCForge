@@ -1,7 +1,7 @@
 """Historical scene topology must be recoverable before publishing archive files."""
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 
 @pytest.mark.parametrize('mode', ['missing', 'present', 'scoped', 'known_empty',

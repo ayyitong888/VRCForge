@@ -10,7 +10,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
-from agent_runtime_run_ledger import AgentRuntimeRunLedger  # noqa: E402
+from backend.sessions.runs import AgentRuntimeRunLedger  # noqa: E402
 
 
 FIXTURE_PATH = Path(__file__).with_name("question-status-fixture.json")

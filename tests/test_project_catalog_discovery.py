@@ -1,11 +1,17 @@
 from __future__ import annotations
 
+
+from backend.workspace import readiness as workspace_readiness
 import ast
 import json
 import os
 from pathlib import Path
 
-import dashboard_server
+from backend.workspace import projects as workspace_projects
+from backend.workspace import selection as workspace_selection
+from backend.common import values as backend_values
+from backend.host import composition
+from backend.workspace import processes as workspace_processes
 from project_catalog_discovery import ProjectCatalogDiscovery, ProjectCatalogDiscoveryPorts
 
 
@@ -33,9 +39,9 @@ def _service() -> ProjectCatalogDiscovery:
             ),
             list_children=lambda path: tuple(path.iterdir()),
             path_is_dir=lambda path: path.is_dir(),
-            normalize_path_string=dashboard_server.normalize_path_string,
-            is_unity_project_path=dashboard_server.is_unity_project_path,
-            parse_editor_version=dashboard_server.parse_editor_version,
+            normalize_path_string=backend_values.normalize_path_string,
+            is_unity_project_path=workspace_projects.is_unity_project_path,
+            parse_editor_version=workspace_projects.parse_editor_version,
         )
     )
 
@@ -67,13 +73,13 @@ def test_refresh_discovers_nested_project_under_manager_project_folder(tmp_path,
     settings.write_text(json.dumps({"defaultProjectPath": str(library), "userProjects": [str(existing)]}))
     monkeypatch.setenv("LOCALAPPDATA", str(appdata))
     monkeypatch.setenv("APPDATA", str(appdata))
-    monkeypatch.setattr(dashboard_server.DASHBOARD_STATE, "project_roots", [])
-    monkeypatch.setattr(dashboard_server.DASHBOARD_STATE, "selected_project_path", "")
-    monkeypatch.setattr(dashboard_server, "CURRENT_UNITY_STATUS", {"instances": []})
-    monkeypatch.setattr(dashboard_server, "discover_running_unity_projects", lambda: [])
-    monkeypatch.setattr(dashboard_server, "load_project_prefs", lambda: {"customProjects": []})
+    monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "project_roots", [])
+    monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", "")
+    monkeypatch.setattr(workspace_readiness, "CURRENT_UNITY_STATUS", {"instances": []})
+    monkeypatch.setattr(workspace_processes, "discover_running_unity_projects", lambda: [])
+    monkeypatch.setattr(workspace_projects, "load_project_prefs", lambda _path: {"customProjects": []})
 
-    snapshot = dashboard_server.build_project_snapshot_payload()
+    snapshot = composition._workspace_project_snapshot()
     paths = {Path(project["path"]): project for project in snapshot["projects"]}
     assert set(paths) == {existing, nested}
     assert paths[existing]["source"] == "vcc"
@@ -82,7 +88,8 @@ def test_refresh_discovers_nested_project_under_manager_project_folder(tmp_path,
 
 def test_project_catalog_is_typed_read_owner_without_host_proxy() -> None:
     service_source = (ROOT / "project_catalog_discovery.py").read_text(encoding="utf-8")
-    dashboard_source = (ROOT / "dashboard_server.py").read_text(encoding="utf-8")
+    dashboard_source = (ROOT / "backend/host/composition.py").read_text(encoding="utf-8")
+    workspace_source = Path(workspace_projects.__file__).read_text(encoding="utf-8")
     service_tree = ast.parse(service_source)
     dashboard_tree = ast.parse(dashboard_source)
     service = next(
@@ -152,12 +159,12 @@ def test_project_catalog_is_typed_read_owner_without_host_proxy() -> None:
     assert METHODS.isdisjoint(dashboard_bindings)
     assert "_PROJECT_CATALOG_DISCOVERY" not in dashboard_source
     assert "PROJECT_CATALOG_DISCOVERY = ProjectCatalogDiscovery(" in dashboard_source
-    assert "PROJECT_CATALOG_DISCOVERY.discover_vcc_projects()" in dashboard_source
-    assert "PROJECT_CATALOG_DISCOVERY.discover_alcom_projects()" in dashboard_source
-    assert "PROJECT_CATALOG_DISCOVERY.discover_unity_hub_projects()" in dashboard_source
+    assert "PROJECT_CATALOG_DISCOVERY.discover_vcc_projects()" in workspace_source
+    assert "PROJECT_CATALOG_DISCOVERY.discover_alcom_projects()" in workspace_source
+    assert "PROJECT_CATALOG_DISCOVERY.discover_unity_hub_projects()" in workspace_source
     registered_names = {
-        *dashboard_server.AGENT_GATEWAY._tools,
-        *dashboard_server.AGENT_GATEWAY._write_handlers,
+        *composition.AGENT_GATEWAY._tools,
+        *composition.AGENT_GATEWAY._write_handlers,
     }
     assert not {
         "vrcforge_discover_vcc_projects",
@@ -181,7 +188,7 @@ def test_vcc_and_alcom_use_only_known_environment_catalogues(monkeypatch, tmp_pa
     monkeypatch.setenv("APPDATA", str(roaming))
 
     service = _service()
-    expected = dashboard_server.normalize_path_string(str(project))
+    expected = backend_values.normalize_path_string(str(project))
     assert service.discover_vcc_projects() == [expected]
     assert service.discover_alcom_projects() == [expected]
 
@@ -292,7 +299,7 @@ def test_settings_json_and_bounded_text_fallback_preserve_path_rules(tmp_path: P
     )
     service = _service()
     assert service.discover_projects_from_settings_files([valid]) == [
-        dashboard_server.normalize_path_string(str(project))
+        backend_values.normalize_path_string(str(project))
     ]
 
     normalize_only = ProjectCatalogDiscovery(
@@ -467,12 +474,12 @@ def test_unity_hub_merges_json_and_project_root_without_duplicates(
     assert by_name == {
         "JSON title": {
             "name": "JSON title",
-            "path": dashboard_server.normalize_path_string(str(json_project)),
+            "path": backend_values.normalize_path_string(str(json_project)),
             "editorVersion": "2022.3.6f1",
         },
         "Root Project": {
             "name": root_project.name,
-            "path": dashboard_server.normalize_path_string(str(root_project)),
+            "path": backend_values.normalize_path_string(str(root_project)),
             "editorVersion": "2022.3.22f1",
         },
     }
@@ -491,7 +498,7 @@ def test_unity_hub_includes_project_when_project_dir_is_the_project_root(
     projects = _service().discover_unity_hub_projects()
     assert projects == [{
         "name": "OpenedDirectly",
-        "path": dashboard_server.normalize_path_string(str(root_project)),
+        "path": backend_values.normalize_path_string(str(root_project)),
         "editorVersion": "2022.3.22f1",
     }]
 
@@ -511,15 +518,15 @@ def test_unity_hub_scan_reports_malformed_catalogue_as_error(tmp_path: Path, mon
 def test_catalog_owner_does_not_absorb_snapshot_process_or_doctor_domains() -> None:
     dashboard_functions = {
         node.name
-        for node in ast.parse((ROOT / "dashboard_server.py").read_text(encoding="utf-8")).body
+        for node in ast.parse((ROOT / "backend/host/composition.py").read_text(encoding="utf-8")).body
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
-    for name in (
-        "discover_projects",
-        "discover_running_unity_projects",
-        "build_project_snapshot_payload",
-    ):
-        assert name in dashboard_functions
+    assert workspace_projects.discover_projects.__module__ == workspace_projects.__name__
+    assert workspace_projects.build_project_snapshot_payload.__module__ == workspace_projects.__name__
+    assert workspace_processes.discover_running_unity_projects.__module__ == workspace_processes.__name__
+    assert dashboard_functions.isdisjoint({
+        "discover_projects", "discover_running_unity_projects", "build_project_snapshot_payload",
+    })
     assert "schedule_project_snapshot_refresh" not in dashboard_functions
     assert "load_persisted_selected_project_path" not in dashboard_functions
     assert "build_unity_status_snapshot" not in dashboard_functions

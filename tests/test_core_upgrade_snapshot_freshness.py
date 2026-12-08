@@ -3,7 +3,10 @@ import json
 from pathlib import Path
 
 import pytest
-import dashboard_server as ds
+from backend.agent import retry as agent_retry
+from backend.workspace import projects as workspace_projects
+from backend.unity import core_install
+from backend.workspace import processes as workspace_processes
 
 
 @pytest.fixture
@@ -22,13 +25,13 @@ def status(monkeypatch, tmp_path):
                                     "data": {**snapshot, "unityProcessId": 25008, "ok": True}}},
                   "transportError": "", "handshakeError": None,
                   "handshakeVerified": True, "compileReplyReceived": True}
-    monkeypatch.setattr(ds, "resolve_target_project", lambda _: str(project))
-    monkeypatch.setattr(ds, "_resolve_install_source_assets", lambda: tmp_path / "source")
-    monkeypatch.setattr(ds, "_unity_core_compiled_identity", lambda _: expected)
-    monkeypatch.setattr(ds, "probe_unity_mcp_core_diagnostics", lambda *args, **kwargs: diagnostic)
-    monkeypatch.setattr(ds, "_signal_installed_unity_core_refresh", lambda *args: pytest.fail("read status must not refresh"))
+    monkeypatch.setattr(workspace_projects, "resolve_target_project", lambda _: str(project))
+    monkeypatch.setattr(core_install, "_resolve_install_source_assets", lambda: tmp_path / "source")
+    monkeypatch.setattr(core_install, "_unity_core_compiled_identity", lambda _: expected)
+    monkeypatch.setattr(core_install, "probe_unity_mcp_core_diagnostics", lambda *args, **kwargs: diagnostic)
+    monkeypatch.setattr(core_install, "_signal_installed_unity_core_refresh", lambda *args: pytest.fail("read status must not refresh"))
     def call(installed="2026-09-06T09:40:51+09:00", **options):
-        return ds.core_upgrade_status_sync({"projectPath": str(project), "installedAt": installed, **options})
+        return core_install.core_upgrade_status_sync({"projectPath": str(project), "installedAt": installed, **options})
     return diagnostic, call
 
 
@@ -264,7 +267,7 @@ def test_unscoped_old_or_other_project_log_is_only_a_hint_after_install(status, 
     log = tmp_path / "Unity/Editor/Editor.log"
     log.parent.mkdir(parents=True)
     log.write_text("-projectPath\nother-project\n[VRCForge MCP] Core failed to start: old failure\n", encoding="utf-8")
-    monkeypatch.setattr(ds, "_unity_editor_process_state", lambda _: "running")
+    monkeypatch.setattr(workspace_processes, "_unity_editor_process_state", lambda _: "running")
     receipt = call()
     assert receipt["status"] == "waiting_for_domain_reload"
     assert receipt["nextAction"]["tool"] == "unity_core_upgrade_status"
@@ -300,7 +303,7 @@ def test_native_core_read_waits_without_replaying_installer(tmp_path, monkeypatc
     def wait(delay, **_):
         clock[0] += delay
         if ending == "cancel":
-            gateway.request_runtime_cancel({"sessionId": "native-session", "clientTurnId": "native-turn"})
+            gateway.turns.cancellation.request_runtime_cancel({"sessionId": "native-session", "clientTurnId": "native-turn"})
             return False
         return True
 
@@ -308,7 +311,7 @@ def test_native_core_read_waits_without_replaying_installer(tmp_path, monkeypatc
     monkeypatch.setattr(cr, "await_core_upgrade_snapshot",
                         lambda read, wait: bounded_wait(read, wait, timeout=8, clock=lambda: clock[0]))
     gateway.register_tool(name, "Check Core.", "read/debug", read, await_observation=cr.await_core_upgrade_snapshot, write=False)
-    monkeypatch.setattr(gateway, "_wait_for_provider_retry", wait)
+    monkeypatch.setattr(agent_retry, "wait_for_provider_retry", wait)
     result = run(gateway, tmp_path / "project")
     assert len(set(reads)) == 1 and reads[0][1] == args["installedAt"]
     assert [step["tool"] for step in result["steps"]] == [name]

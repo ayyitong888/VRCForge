@@ -25,6 +25,6 @@ def test_invalid_descriptor_is_not_a_startup_failure(tmp_path, content):
 
 
 def test_health_does_not_claim_connection_without_evidence():
-    source = (Path(__file__).parents[1] / "dashboard_server.py").read_text(encoding="utf-8")
+    source = (Path(__file__).parents[1] / "backend/application/workspace.py").read_text(encoding="utf-8")
     assert 'else "Unity MCP is connected, but VRCForge Unity tools are not ready."' not in source
     assert 'else "VRCForge Unity tools are not ready."' in source

@@ -888,16 +888,16 @@ def test_skill_lock_validate_uses_package_integrity_contract(tmp_path: Path) -> 
 def test_skill_init_write_exports_installs_projects_and_loads_as_request_only(
     tmp_path: Path,
 ) -> None:
-    from agent_gateway import (
-        AgentGateway,
-        AgentGatewayError,
+    from backend.host.gateway import AgentGateway
+    from backend.skills.catalog import (
         PROJECTED_SKILL_STATE_MAX_BYTES,
         PROJECTED_SKILL_STATE_NAME,
         PROJECTED_SKILL_STATE_SCHEMA,
         parse_skill_markdown,
     )
+    from backend.tools.contracts import AgentGatewayError
     from skill_packages import SkillPackageService
-    from skill_package_projection import (
+    from backend.skills.package_projection import (
         SkillPackageProjectionPorts,
         SkillPackageProjectionService,
     )
@@ -925,7 +925,7 @@ def test_skill_init_write_exports_installs_projects_and_loads_as_request_only(
         tmp_path / "audit",
     )
     service = SkillPackageService(
-        gateway.user_constraints_path.parent / "skill-packages",
+        gateway.instructions.path.parent / "skill-packages",
         vrcforge_version="1.3.0",
     )
     key_pair = service.generate_signing_keypair()
@@ -1015,7 +1015,7 @@ def test_skill_init_write_exports_installs_projects_and_loads_as_request_only(
     assert target_calls == []
     package_events = [
         event
-        for event in gateway.approval_transactions.recent_audit_logs(limit=20)
+        for event in gateway.audit.recent_audit_logs(limit=20)
         if event.get("event") == "runtime_skill_package_loaded"
     ]
     assert package_events[-1]["packageId"] == "community.example.request-only-writer"

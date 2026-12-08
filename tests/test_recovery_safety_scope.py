@@ -1,7 +1,7 @@
 from pathlib import Path
 import zipfile
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 
 def scoped_incident(tmp_path):

@@ -1,7 +1,9 @@
+from backend.context import prompt as legacy_prompt
 from copy import deepcopy
 import json
 
-from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool, bounded_planner_tool_schema
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
+from backend.tools.schemas import bounded_planner_tool_schema
 from test_runtime_planner_service import FakeCatalog, service
 
 
@@ -28,7 +30,7 @@ def test_identical_complete_schemas_share_once_with_exact_expansion_and_no_regis
                   for name in ("one", "two", "three", "four"))
     before = [deepcopy(dict(tool.input_schema)) for tool in tools]
     planner = service(catalog=FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=tools)))
-    prompt = planner._build_llm_plan_prompt("inspect", [])
+    prompt = legacy_prompt.build_llm_plan_prompt(planner.projection, "inspect", [])
     shared, emitted = prompt_schemas(prompt)
     assert set(emitted) == {tool.name for tool in tools}
     assert len(shared) == 1
@@ -49,14 +51,14 @@ def test_nonidentical_constraints_and_scoped_definitions_are_not_coalesced():
     scoped = {**deepcopy(base), "$defs": {"local": {"const": "unique-scope"}}}
     variants.extend([scoped, deepcopy(scoped)])
     tools = tuple(PlannerTool(f"tool{i}", "inspect", "read", input_schema=schema, write=False) for i, schema in enumerate(variants))
-    prompt = service(catalog=FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=tools)))._build_llm_plan_prompt("inspect", [])
+    prompt = legacy_prompt.build_llm_plan_prompt(service(catalog=FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=tools))).projection, "inspect", [])
     shared, emitted = prompt_schemas(prompt)
     assert not shared
     assert list(emitted.values()) == [bounded_planner_tool_schema(schema) for schema in variants]
 
 
 def test_shared_complete_schema_keeps_shared_provenance_definition_exact():
-    from runtime_planner_service import _shared_planner_schema_defs, _planner_schema_without_shared_defs
+    from planner_schema_sharing import _shared_planner_schema_defs, _planner_schema_without_shared_defs
     provenance_name = "vrcforge.prompt_skill_provenance.v1"
     provenance = {"type": "object", "required": ["skillId"], "properties": {"skillId": {"type": "string"}}}
     schema = {"type": "object", "additionalProperties": False, "required": ["projectPath"],
@@ -73,7 +75,7 @@ def test_shared_complete_schema_keeps_shared_provenance_definition_exact():
 
 
 def test_repeated_property_contracts_share_across_different_tools_losslessly():
-    from runtime_planner_service import _shared_planner_schema_defs, _planner_schema_without_shared_defs
+    from planner_schema_sharing import _shared_planner_schema_defs, _planner_schema_without_shared_defs
 
     identity = {"type": "object", "required": ["schema", "namespace", "scope", "project", "editor"],
                 "additionalProperties": True, "description": "Exact bound execution identity. " * 10}
@@ -96,7 +98,7 @@ def test_repeated_property_contracts_share_across_different_tools_losslessly():
 
 
 def test_property_factoring_preserves_local_reference_scopes_and_small_contracts():
-    from runtime_planner_service import _shared_planner_schema_defs, _planner_schema_without_shared_defs
+    from planner_schema_sharing import _shared_planner_schema_defs, _planner_schema_without_shared_defs
 
     for scope_key in ("$defs", "definitions", "$id", "$anchor", "$dynamicRef", "$dynamicAnchor", "$ref"):
         contract = {"type": "object", "description": "Keep this contract local. " * 20,
@@ -112,11 +114,11 @@ def test_property_factoring_preserves_local_reference_scopes_and_small_contracts
 
 
 def test_registered_catalog_prompt_sharing_round_trips_every_selected_contract():
-    import dashboard_server
-    from runtime_planner_service import _shared_planner_schema_defs, _planner_schema_without_shared_defs
+    from backend.host import composition
+    from planner_schema_sharing import _shared_planner_schema_defs, _planner_schema_without_shared_defs
 
     for layer in ("planning", "execution"):
-        catalog = dashboard_server._RuntimePlannerCatalog().read(layer, project_context_active=True)
+        catalog = composition.create_runtime_planner_catalog().read(layer, project_context_active=True)
         selected = [tool for tool in catalog.visible_tools
                     if not (tool.requires_user_activation and not catalog.computer_use_model_invocable)
                     and tool.runtime_name != "vrcforge_list_internal_tool_blocks"]
@@ -139,7 +141,7 @@ def test_registered_catalog_prompt_sharing_round_trips_every_selected_contract()
                     compact.setdefault("$defs", {})[name] = deepcopy(shared[name])
             assert compact == schema
         assert schemas == originals
-        prompt = service(catalog=FakeCatalog(planning=catalog, execution=catalog))._build_llm_plan_prompt(
+        prompt = legacy_prompt.build_llm_plan_prompt(service(catalog=FakeCatalog(planning=catalog, execution=catalog)).projection,
             "看看衣服的材质和骨骼绑定", [], exposure_layer=layer,
         )
         emitted_defs, emitted = prompt_schemas(prompt)
@@ -152,7 +154,7 @@ def test_registered_catalog_prompt_sharing_round_trips_every_selected_contract()
 
 
 def test_property_sharing_does_not_confuse_json_boolean_with_integer():
-    from runtime_planner_service import _shared_planner_schema_defs, _planner_schema_without_shared_defs
+    from planner_schema_sharing import _shared_planner_schema_defs, _planner_schema_without_shared_defs
 
     contract = {"const": True, "description": "Boolean identity guard. " * 20}
     schemas = [{"type": "object", "properties": {"guard": deepcopy(contract), f"field{i}": {"const": i}}}

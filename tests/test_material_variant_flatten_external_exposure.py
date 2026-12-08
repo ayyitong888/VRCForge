@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from backend.tools.contracts import AgentWriteHandler
 from external_mcp_tool_blocks import EXTERNAL_MCP_WRITE_TOOL_BLOCKS
 from mcp_tool_descriptor import identity_scope, standardize_tool_descriptor
-from agent_gateway import AgentWriteHandler
 from test_agent_gateway_integrity import _external_gateway
 
 
@@ -35,7 +35,7 @@ def test_public_agent_gateway_tools_list_exposes_preview_and_write(tmp_path: Pat
         risk_level="medium",
         handler=lambda _params: {"ok": True},
     )
-    gateway.register_external_mcp_unity_tool("vrcforge_flatten_material_variant", "materials")
+    gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_flatten_material_variant", "materials")
     listed = gateway.build_external_mcp_tools("execution", tool_blocks=["materials"])
     names = {item["name"] for item in listed}
     assert {"vrcforge_preview_material_variant_flatten", "vrcforge_flatten_material_variant"} <= names

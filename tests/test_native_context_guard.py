@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.context import budget as context_budget
 
 from contextlib import contextmanager
 from tests.native_planner_fixture import NativePlannerFixture
@@ -7,12 +8,9 @@ import json
 
 import pytest
 
-from runtime_planner_service import (
-    PlannerCatalogSnapshot,
-    PlannerModelResult,
-    PlannerTurnMetadata,
-    RuntimePlannerService,
-)
+from backend.tools.contracts import PlannerCatalogSnapshot
+from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
+from backend.agent.planner import RuntimePlannerService
 
 
 @dataclass
@@ -65,7 +63,7 @@ def test_native_guard_blocks_serialized_request_before_provider_call() -> None:
     messages = [{"role": "user", "content": "x" * 5000}]
     usage: dict[str, object] = {}
 
-    with planner.bind_turn({"provider": "fixture", "model": "native"}):
+    with planner.turn_scope.bind({"provider": "fixture", "model": "native"}):
         plan = planner.plan_agent_turn(
             "continue",
             {},
@@ -107,7 +105,7 @@ def test_native_guard_records_only_input_from_its_own_provider_receipt(reported_
     planner = RuntimePlannerService(catalog=_Catalog(), desktop=_Desktop(), model=model, turn=_Turn(metadata))
     context_usage = {"lastInputTokens": 400_000, "requestCount": 1}
 
-    with planner.bind_turn({}):
+    with planner.turn_scope.bind({}):
         plan = planner.plan_agent_turn(
             "continue", {}, {}, context_usage=context_usage,
             native_turn=NativePlannerFixture([{"role": "user", "content": "small"}]),
@@ -141,8 +139,8 @@ def test_native_soft_trigger_uses_exact_prior_input_without_relaxing_hard_gate(
     )
     native_turn = NativePlannerFixture(request["messages"])
 
-    with planner.bind_turn({}):
-        prior_guard = planner.native_context_guard(previous_request)
+    with planner.turn_scope.bind({}):
+        prior_guard = context_budget.native_context_guard(planner.turn_scope.metadata, planner.work_context_budget, previous_request)
         assert prior_guard["requestTokens"] == previous_estimate
         usage = {
             "nativeContextGuard": {
@@ -155,7 +153,7 @@ def test_native_soft_trigger_uses_exact_prior_input_without_relaxing_hard_gate(
             "lastPromptEstimatedTokens": previous_estimate,
             "lastUsageExact": True,
         }
-        _, guard = planner.maybe_compact_native_context(request, native_turn, context_usage=usage)
+        _, guard = planner.native_compaction.compact(request, native_turn, context_usage=usage)
 
     assert guard["beforeTokens"] == request_tokens
     assert guard["softProjectedTokens"] == previous_input + request_tokens - previous_estimate
@@ -164,7 +162,7 @@ def test_native_soft_trigger_uses_exact_prior_input_without_relaxing_hard_gate(
 
 
 def test_native_guard_does_not_compact_calibrated_133k_input_just_because_it_has_images():
-    from runtime_planner_service import NATIVE_VISUAL_BLOCK_TOKEN_ESTIMATE
+    from backend.context.attachments import NATIVE_VISUAL_BLOCK_TOKEN_ESTIMATE
 
     metadata = PlannerTurnMetadata(verified_context_limit=272_000, provider="chatgpt",
                                    model="fixture-vision", provider_route="fixture-route")
@@ -178,15 +176,15 @@ def test_native_guard_does_not_compact_calibrated_133k_input_just_because_it_has
               {"role": "user", "content": [image]}]}
     turn = NativePlannerFixture(after["messages"])
     turn.session_id = "fixture-session"
-    with planner.bind_turn({}):
-        previous = planner.native_context_guard(before, session_id=turn.session_id)
+    with planner.turn_scope.bind({}):
+        previous = context_budget.native_context_guard(planner.turn_scope.metadata, planner.work_context_budget, before, session_id=turn.session_id)
         usage = {
             "nativeContextGuard": {**previous, "observedInputTokens": 133_000,
                                    "observedProvider": metadata.provider, "observedModel": metadata.model},
             "lastInputTokens": 133_000, "lastPromptEstimatedTokens": previous["requestTokens"],
             "lastUsageExact": True,
         }
-        outgoing, guard = planner.maybe_compact_native_context(after, turn, context_usage=usage)
+        outgoing, guard = planner.native_compaction.compact(after, turn, context_usage=usage)
     assert outgoing is after and turn.compaction is None
     assert guard["requestTokens"] > guard["triggerTokens"]
     assert guard["beforeTokens"] == (

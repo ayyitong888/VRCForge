@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+from backend.host.settings import configure_paths
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
 import pytest
 
-import dashboard_server
-from agent_gateway import AgentGatewayConfig, render_skill_markdown
+from backend.host import composition
+from backend.external.config import AgentGatewayConfig
+from backend.skills.catalog import render_skill_markdown
 from agent_mcp_2026 import PROTOCOL_VERSION
 from bundled_skill_delivery import SKILL_NAME, bundled_source_dir, deliver_bundled_guide
 from tools import vrcforge_agent_mcp_stdio as stdio
@@ -15,11 +17,11 @@ from tools import vrcforge_agent_mcp_stdio as stdio
 
 @contextmanager
 def isolated_gateway(root: Path) -> Iterator[None]:
-    gateway = dashboard_server.AGENT_GATEWAY
-    original_config = gateway.config_path
+    gateway = composition.AGENT_GATEWAY
+    original_config = gateway.external_config.path
     original_audit = gateway.audit_dir
-    gateway.configure_paths(root / "config" / "agent_gateway.json", root / "audit")
-    gateway.save_config(
+    configure_paths(gateway, root / "config" / "agent_gateway.json", root / "audit")
+    gateway.external_config.save_config(
         AgentGatewayConfig(
             enabled=True,
             require_token=False,
@@ -27,9 +29,9 @@ def isolated_gateway(root: Path) -> Iterator[None]:
         )
     )
     try:
-        with dashboard_server.SKILL_PACKAGE_WRITE_LOCK, gateway.skills.write_lock:
+        with composition.SKILL_PACKAGE_WRITE_LOCK, gateway.skills.write_lock:
             delivered = deliver_bundled_guide(
-                dashboard_server.SKILL_PACKAGE_PROJECTION, gateway.skills.user_skills_dir, version="1.9.1"
+                composition.SKILL_PACKAGES.projection, gateway.skills.user_skills_dir, version="1.9.1"
             )
         assert delivered["status"] == "application-owned"
         skill_dir = root / "skills" / "installed-stdio-skill"
@@ -54,7 +56,7 @@ def isolated_gateway(root: Path) -> Iterator[None]:
         )
         yield
     finally:
-        gateway.configure_paths(original_config, original_audit)
+        configure_paths(gateway, original_config, original_audit)
 
 
 @pytest.mark.parametrize("exposure_layer", ["planning", "execution"])
@@ -63,7 +65,7 @@ def test_installed_skill_stdio_branch_loads_only_when_requested(
     monkeypatch: pytest.MonkeyPatch,
     exposure_layer: str,
 ) -> None:
-    gateway = dashboard_server.AGENT_GATEWAY
+    gateway = composition.AGENT_GATEWAY
 
     class GatewayBridge:
         @staticmethod
@@ -86,7 +88,7 @@ def test_installed_skill_stdio_branch_loads_only_when_requested(
             arguments: dict[str, object],
             **_kwargs: object,
         ) -> dict[str, object]:
-            return gateway.call_external_mcp_tool(name, arguments)
+            return gateway.external_tools.call_external_mcp_tool(name, arguments)
 
     captured: dict[str, object] = {}
     monkeypatch.setattr(stdio, "run_stdio_loop", lambda router: captured.setdefault("router", router))

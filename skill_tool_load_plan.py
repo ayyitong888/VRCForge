@@ -1,7 +1,7 @@
 """Advisory load recipes from an already-read Skill and the visible catalog."""
 from __future__ import annotations
 
-from runtime_planner_service import resolve_catalog_tool
+from backend.tools.contracts import resolve_catalog_tool
 
 
 def skill_read_loads(result, catalog, *, retained_tool_definitions=None):

@@ -10,8 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from agent_approval_transactions import AgentApprovalTransactionService, ApprovalGoalPorts
-from agent_gateway import AgentGateway, AgentGatewayError, explicit_corrective_tool_failure
+from backend.tools.contracts import AgentGatewayError
+from backend.approval.transactions import AgentApprovalTransactionService, ApprovalGoalPorts
+from backend.host.gateway import AgentGateway
+from backend.agent.settlement import explicit_corrective_tool_failure
+from agent_shell_service import ShellApprovalRequest
 
 
 REPO_ROOT = Path(__file__).parents[1]
@@ -19,6 +22,32 @@ REPO_ROOT = Path(__file__).parents[1]
 
 def _gateway(root: Path) -> AgentGateway:
     return AgentGateway(root / "config.json", root / "audit")
+
+
+def test_shell_approval_reads_return_independent_snapshots(tmp_path: Path) -> None:
+    approvals = _gateway(tmp_path).shell._ports.approvals
+    created = approvals.create(ShellApprovalRequest(
+        agent_name="fixture", target_tool="vrcforge_shell_execute",
+        arguments={"command": "echo fixture", "env": {"FIXTURE": "original"}},
+        reason="fixture", preview={}, risk_level="high", user_constraints=None,
+        requires_explicit_approval=True, explicit_approval_reason="fixture", goal_delivery_id="",
+    ))
+    approval_id = created["id"]
+    approvals.update_metadata(approval_id, {"sessionId": "session", "turnId": "turn"})
+    assert "turnId" not in created
+    assert created["arguments"]["environmentNames"] == ["FIXTURE"]
+
+    pending = approvals.find_pending_shell("session", "turn")
+    by_id = approvals.find(approval_id)
+    assert pending is not None and by_id is not None
+    assert pending == by_id
+    pending["arguments"]["env"]["FIXTURE"] = "modified"
+    by_id["status"] = "rejected"
+
+    current = approvals.find_pending_shell("session", "turn")
+    assert current is not None
+    assert current["status"] == "pending"
+    assert current["arguments"]["env"] == {"FIXTURE": "original"}
 
 
 def test_full_permission_history_survives_downgrade_and_restart_without_acknowledgement(tmp_path: Path) -> None:
@@ -42,7 +71,7 @@ def test_full_permission_history_survives_downgrade_and_restart_without_acknowle
     assert readback["fullPermission"] is False
     assert readback["roslynFullAutoEverEnabled"] is True
     assert readback["roslynRiskAcknowledged"] is False
-    assert restarted.advanced_settings_state()["roslynFullAutoEverEnabled"] is True
+    assert restarted.settings.advanced_settings_state()["roslynFullAutoEverEnabled"] is True
 
 
 @pytest.mark.parametrize(("last_mode", "risk_acknowledged"), [("roslyn_full_auto", False), ("approval", True)])
@@ -50,11 +79,11 @@ def test_full_permission_history_uses_positive_evidence_in_legacy_config(
     tmp_path: Path, last_mode: str, risk_acknowledged: bool,
 ) -> None:
     gateway = _gateway(tmp_path)
-    gateway.ensure_config()
-    raw = json.loads(gateway.config_path.read_text(encoding="utf-8"))
+    gateway.external_config.ensure_config()
+    raw = json.loads(gateway.external_config.path.read_text(encoding="utf-8"))
     raw.pop("roslyn_full_auto_ever_enabled", None)
     raw.update(execution_mode=last_mode, roslyn_risk_acknowledged=risk_acknowledged)
-    gateway.config_path.write_text(json.dumps(raw), encoding="utf-8")
+    gateway.external_config.path.write_text(json.dumps(raw), encoding="utf-8")
 
     service = _gateway(tmp_path).approval_transactions
     readback = service.permission_state()
@@ -84,7 +113,7 @@ def test_internal_preparation_failure_reaches_native_observation_with_cause(tmp_
     assert result["result"]["writeFailure"]["mutationStarted"] is False
     assert result["result"]["writeFailure"]["committed"] is False
     assert "Prepared outfit expected asset path is invalid." in json.dumps(result)
-    observation = planner_service().native_result_observation({"kind":"write", **result})
+    observation = planner_service().projection.observe_result({"kind":"write", **result})
     assert observation["outcome"]["status"] == "not_executed"
     assert "Prepared outfit expected asset path is invalid." in json.dumps(observation)
     assert gateway._approvals == {}
@@ -134,12 +163,12 @@ def test_auto_approved_write_blocked_by_recovery_keeps_no_write_facts(tmp_path: 
         lambda arguments: handler_calls.append(arguments) or {"ok": True},
         pre_write_checkpoint_required=False,
     )
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "roslyn_full_auto"
     config.roslyn_risk_acknowledged = True
     config.allow_roslyn_advanced = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
     result = gateway.approval_transactions._execute_write_request(
         "vrcforge_fixture_blocked_write",
@@ -167,11 +196,11 @@ def test_first_visible_write_state_matches_approval_policy(
 ) -> None:
     gateway = _gateway(tmp_path)
     service = gateway.approval_transactions
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = mode
     config.roslyn_risk_acknowledged = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     states_at_creation = []
     handler_calls = []
     ports = service._ports
@@ -305,9 +334,9 @@ def test_direct_approved_freeze_failure_reports_unstarted_write(tmp_path):
 
     gateway = _gateway(tmp_path)
     service = gateway.approval_transactions
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.execution_mode = "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     calls = []
     service.register_write_handler("fixture_write", "Write a fixture.", "low", calls.append)
     blocked = tmp_path / "unavailable-store"
@@ -334,9 +363,9 @@ def test_direct_approved_freeze_failure_reports_unstarted_write(tmp_path):
 def test_auto_reviewer_receives_raw_owner_execution_target_while_public_receipt_stays_projected() -> None:
     with tempfile.TemporaryDirectory() as temp_dir:
         gateway = _gateway(Path(temp_dir))
-        config = gateway.ensure_config()
+        config = gateway.external_config.ensure_config()
         config.execution_mode = "auto"
-        gateway.save_config(config)
+        gateway.external_config.save_config(config)
         reviewed: list[dict[str, object]] = []
         gateway.approval_transactions.auto_approval_reviewer = lambda approval: reviewed.append(approval) or "manual"
         gateway.approval_transactions.register_write_handler(
@@ -362,8 +391,8 @@ def test_auto_reviewer_receives_raw_owner_execution_target_while_public_receipt_
         assert reviewed
         assert reviewed[0]["arguments"]["executionTarget"] == target
         assert requested["approval"]["arguments"]["executionTarget"] == target
-        from dashboard_server import redact_support_payload
-        exported = redact_support_payload(requested)["approval"]["arguments"]["executionTarget"]
+        from backend.host.composition import DIAGNOSTICS
+        exported = DIAGNOSTICS.archive.redact_support_payload(requested)["approval"]["arguments"]["executionTarget"]
         assert exported["actionId"] == target["actionId"]
         assert exported["project"]["root"] != target["project"]["root"]
         assert exported["project"]["root"].startswith("path_")
@@ -467,10 +496,10 @@ def test_external_gesture_manager_pending_receipt_skips_connection_finalizer() -
     with tempfile.TemporaryDirectory() as temp_dir:
         root = Path(temp_dir)
         gateway = _gateway(root)
-        config = gateway.ensure_config()
+        config = gateway.external_config.ensure_config()
         config.enabled = True
         config.execution_mode = "auto"
-        gateway.save_config(config)
+        gateway.external_config.save_config(config)
         finalized = False
 
         def finalize(_arguments, _baseline, _result):
@@ -509,10 +538,10 @@ def test_external_gesture_manager_pending_receipt_skips_connection_finalizer() -
         assert prepared["requiresUserConfirmation"] is True
         from tests.external_mcp_approval_support import review_external_proposal
         name = "vrcforge_gesture_manager_enter_play_mode"
-        gateway.register_external_mcp_unity_tool(name, "avatar")
-        proposal = gateway.call_external_mcp_tool(name, arguments)
+        gateway.external_catalog.register_external_mcp_unity_tool(name, "avatar")
+        proposal = gateway.external_tools.call_external_mcp_tool(name, arguments)
         confirmation = review_external_proposal(gateway, proposal)
-        result = gateway.call_external_mcp_tool(name, {**arguments, "confirmation": confirmation})
+        result = gateway.external_tools.call_external_mcp_tool(name, {**arguments, "confirmation": confirmation})
 
         assert finalized is False
         assert result["status"] == "pending"
@@ -651,7 +680,7 @@ def test_corrupt_or_terminal_pending_snapshot_never_restores_execution_state() -
         ) == []
         audit_events = [
             json.loads(line)
-            for line in reopened.audit_log_path.read_text(encoding="utf-8").splitlines()
+            for line in reopened.audit.path.read_text(encoding="utf-8").splitlines()
         ]
         assert audit_events[-1]["event"] == "pending_approval_snapshot_invalid"
 
@@ -673,9 +702,9 @@ def test_approval_transaction_hooks_remain_late_bound_after_construction() -> No
 
 
 def test_approval_transaction_owner_retires_gateway_facades_and_impl_names() -> None:
-    gateway_class = _class_definition(REPO_ROOT / "agent_gateway.py", "AgentGateway")
+    gateway_class = _class_definition(REPO_ROOT / "backend/host/gateway.py", "AgentGateway")
     service_class = _class_definition(
-        REPO_ROOT / "agent_approval_transactions.py",
+        REPO_ROOT / "backend/approval/transactions.py",
         "AgentApprovalTransactionService",
     )
     gateway_methods = {
@@ -694,7 +723,7 @@ def test_approval_transaction_owner_retires_gateway_facades_and_impl_names() -> 
         "permission_state", "update_permission_state", "_execute_write_request",
         "create_apply_request", "_auto_execute_approval", "_matching_project_category_allow_rule",
         "_scoped_rule_execute_approval", "apply_approved", "list_approvals", "approve",
-        "approve_with_project_category_rule", "reject", "recent_audit_logs", "_call_write_handler",
+        "approve_with_project_category_rule", "reject", "_call_write_handler",
         "_create_pre_write_checkpoint", "_create_pre_write_checkpoint_locked",
         "has_in_flight_project_write", "try_acquire_background_project_read",
         "release_background_project_read", "_apply_recovery_blocks_writes",
@@ -707,6 +736,9 @@ def test_approval_transaction_owner_retires_gateway_facades_and_impl_names() -> 
         "_reconcile_unrecoverable_linked_approval",
     }
 
+    audit_class = _class_definition(REPO_ROOT / "backend/approval/audit.py", "AuditService")
+    assert any(isinstance(node, ast.FunctionDef) and node.name == "recent_audit_logs" for node in audit_class.body)
+    assert "recent_audit_logs" not in owner_methods
     assert owned_methods <= owner_methods.keys()
     assert owned_methods.isdisjoint(gateway_methods)
     assert all(not name.startswith("_impl_") for name in owner_methods)

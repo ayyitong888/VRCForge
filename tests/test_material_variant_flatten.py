@@ -1,9 +1,11 @@
 from __future__ import annotations
+from backend.unity import write_previews
+from backend.unity import approved_writes
 
 import jsonschema
 import pytest
 
-import dashboard_server
+from backend.host import composition
 from authoritative_unity_writes import prepare_authoritative_unity_write, validate_authoritative_unity_write_result, AuthoritativeUnityWriteError
 from material_variant_flatten import TOOL_NAME, build_wrapper_arguments
 from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
@@ -27,8 +29,8 @@ def test_request_preparer_preserves_preview_bound_identity(monkeypatch):
         observed.update(wrapper)
         assert caller_preview == {"previewDigest": "digest"}
         return wrapper, {"previewDigest": "digest", "guid": "a" * 32, "dependencyHash": "hash", "fileDigest": "b" * 64}
-    monkeypatch.setattr(dashboard_server, "prepare_unity_mcp_write_request", mocked_prepare)
-    wrapper, preview = dashboard_server.prepare_material_variant_flatten_request({
+    monkeypatch.setattr(approved_writes, "prepare_unity_mcp_write_request", mocked_prepare)
+    wrapper, preview = write_previews.prepare_material_variant_flatten_request({
         "projectPath": "D:/Project", "assetPath": "Assets/Clothes.mat", "executionTarget": {"scope": "project"},
     }, {"previewDigest": "digest"})
     assert observed["executionTarget"] == {"scope": "project"}
@@ -42,14 +44,14 @@ def test_approved_plan_carries_exact_preview_identity_and_false_preview():
         "executionTarget": {"scope": "project"}, "expectedGuid": "a" * 32,
         "previewParentGuid": "d" * 32,
     })
-    plan = dashboard_server.build_unity_mcp_write_execution_plan(wrapper)
+    plan = approved_writes.build_unity_mcp_write_execution_plan(wrapper)
     assert plan == [(TOOL_NAME, {"assetPath": "Assets/Clothes.mat", "preview": False,
                                   "expectedGuid": "a" * 32, "previewParentGuid": "d" * 32})]
 
 
 def test_flatten_is_explicitly_registered_in_preview_and_approved_write_lanes():
-    assert "vrcforge_preview_material_variant_flatten" in dashboard_server.AGENT_GATEWAY._tools
-    assert "vrcforge_flatten_material_variant" in dashboard_server.AGENT_GATEWAY._write_handlers
+    assert "vrcforge_preview_material_variant_flatten" in composition.AGENT_GATEWAY._tools
+    assert "vrcforge_flatten_material_variant" in composition.AGENT_GATEWAY._write_handlers
 
 
 def test_authoritative_prepare_calls_core_preview_and_binds_asset_receipt(tmp_path):

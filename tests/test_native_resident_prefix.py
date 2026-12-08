@@ -1,7 +1,9 @@
+from backend.context import native as native_context
 import json
 from copy import deepcopy
 
-from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool, RuntimePlannerService
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
+from backend.agent.planner import RuntimePlannerService
 
 
 class Catalog:
@@ -14,7 +16,7 @@ class Catalog:
 
 
 def build(planner, messages=(), *, layer='planning', observe=None, blocks=('core',)):
-    return planner._build_native_plan_request(list(messages), observe=observe or {}, exposure_layer=layer,
+    return native_context.build_native_plan_request(planner.projection, list(messages), observe=observe or {}, exposure_layer=layer,
         project_context_active=True, project_path='C:/fixture', internal_tool_blocks=blocks,
         global_instructions='', project_instructions='')[0]
 
@@ -56,7 +58,7 @@ def test_context_appends_once_without_rewriting_earlier_messages():
 def test_actual_gateway_persists_context_once(tmp_path):
     from tests.test_native_runtime_gateway import setup_gateway, run, call, finish
     gateway, model, _ = setup_gateway(tmp_path, [call('read', 'vrcforge_read_text_file', {'path': 'a.txt'}), finish])
-    memory = gateway.create_agent_memory({"scope": "user", "kind": "fact", "text": "UNIQUE_RUNTIME_CONTEXT"})
+    memory = gateway.memory_access.create({"scope": "user", "kind": "fact", "text": "UNIQUE_RUNTIME_CONTEXT"})
     assert memory["ok"] is True
     run(gateway, tmp_path)
     assert len(model.requests) == 2
@@ -64,7 +66,7 @@ def test_actual_gateway_persists_context_once(tmp_path):
     assert model.requests[1]['messages'][:len(before)] == before
     assert sum('UNIQUE_RUNTIME_CONTEXT' in m.get('content', '') for m in before) == 1
     assert 'UNIQUE_RUNTIME_CONTEXT' not in model.requests[1]['messages'][-1]['content']
-    with gateway.runtime_planner.bind_turn({}):
-        binding = gateway.runtime_planner.native_conversation_binding(str(tmp_path))
+    with gateway.turns.runtime_planner.turn_scope.bind({}):
+        binding = gateway.turns.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
     saved = gateway.runtime_sessions.native_conversation('native-session', binding=binding)
     assert sum('UNIQUE_RUNTIME_CONTEXT' in (m.get('content') or '') for m in saved['messages']) == 1

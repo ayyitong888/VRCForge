@@ -15,7 +15,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from diagnostic_dreaming import diagnostic_mechanism
 from memory_consolidation import MAX_PROVIDER_BATCH, MemoryConsolidationError, MemoryReviewStore, RevisionConflictError
 from memory_consolidation_sources import MAX_SOURCE_TEXT_CHARS, MemoryScope, SourceProjection, redact_memory_text, select_investigation_attempts
-from memory_review_inputs import select_project_chat_evidence
+from backend.reflection.sources import select_project_chat_evidence
 
 REQUEST_SCHEMA = "vrcforge.automatic_memory_request.v1"
 STORE_SCHEMA = "vrcforge.automatic_memory.v1"

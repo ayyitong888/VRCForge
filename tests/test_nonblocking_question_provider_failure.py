@@ -1,10 +1,11 @@
 from __future__ import annotations
+from backend.agent import failures as planner_failures
 
 import unittest
 from unittest.mock import patch
 
 import tests.test_agent_loop_p0 as loop_fixture
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 
 
 class NonblockingQuestionProviderFailureTests(unittest.TestCase):
@@ -27,8 +28,8 @@ class NonblockingQuestionProviderFailureTests(unittest.TestCase):
             "message": str(error),
             "param": None,
         }
-        self.assertEqual(RuntimePlannerService._planner_failure_code(error), "provider_capacity")
-        self.assertTrue(RuntimePlannerService._provider_no_more_retry(error))
+        self.assertEqual(planner_failures.planner_failure_code(error), "provider_capacity")
+        self.assertTrue(planner_failures.provider_no_more_retry(error))
 
     def _run(self, *, blocking: bool) -> dict:
         self._fixture._use_deepseek_plan_config()
@@ -53,15 +54,15 @@ class NonblockingQuestionProviderFailureTests(unittest.TestCase):
             "headers": {"x-retry-metadata": "NO_MORE_RETRY"}, "message": str(error),
             "param": None,
         }
-        failure_plan = self.gateway.runtime_planner._planner_failure_plan(
-            cause_code=RuntimePlannerService._planner_failure_code(error),
+        failure_plan = planner_failures.planner_failure_plan(
+            cause_code=planner_failures.planner_failure_code(error),
             phase="post_tool", planner_label="", provider_error=error,
         )
         plans = iter([question_plan] if blocking else [question_plan, read_plan, failure_plan])
 
         def fake_skill(_owner, tool, params, agent_name=None, owner_id="", *, restored_absent_paths=(), read_scope=None):
             if tool == "vrcforge_ask_user":
-                created = self.gateway.create_runtime_question(params)
+                created = self.gateway.continuations.create_runtime_question(params)
                 return {
                     "ok": True,
                     "tool": tool,
@@ -81,10 +82,10 @@ class NonblockingQuestionProviderFailureTests(unittest.TestCase):
                 },
             }
 
-        with patch.object(self.gateway.runtime_planner, "plan_agent_turn", side_effect=plans), patch.object(
+        with patch.object(self.gateway.turns.runtime_planner, "plan_agent_turn", side_effect=plans), patch.object(
             type(self.gateway.runtime_skills), "execute", autospec=True, side_effect=fake_skill
         ):
-            return self.gateway.runtime_message({
+            return self.gateway.turns.run_turn({
                 "message": "Inspect independently, then continue the requested work.",
                 "provider": "deepseek", "providerLabel": "DeepSeek",
                 "model": "deepseek-chat", "session_id": session_id,

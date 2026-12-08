@@ -3,7 +3,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 import mcp_resource_registry as module
-from mcp_resource_registry import McpResourceError, McpResourceRegistry
+from backend.external.resource_contract import McpResourceError
+from mcp_resource_registry import McpResourceRegistry
 
 
 @pytest.fixture

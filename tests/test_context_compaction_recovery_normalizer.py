@@ -4,7 +4,8 @@ import hashlib
 
 import pytest
 
-from context_compaction import compact_context, normalize_compaction_recovery
+from context_compaction import compact_context
+from backend.sessions.history_format import normalize_compaction_recovery
 
 
 def _recovery(*, entries=None, summary="A complete summary"):

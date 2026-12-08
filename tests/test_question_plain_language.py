@@ -1,12 +1,10 @@
 """The question contract reaches both aliases and both planner transports."""
-import ast
-from pathlib import Path
+from backend.context import prompt as legacy_prompt
 import pytest
 
-import agent_question_service
-from agent_gateway import AgentGateway
+from backend.host.composition import AGENT_GATEWAY
 from agent_output_truncation import OutputTruncation
-from runtime_planner_service import planner_tool_input_schema
+from backend.tools.schemas import planner_tool_input_schema
 from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
 from tests.native_planner_fixture import NativePlannerFixture
 from tests.test_agent_question_service import HANDOFF
@@ -48,7 +46,7 @@ def test_actual_planner_request_guides_all_user_question_text(layer, native):
         )
         prompt = model.requests[0]["instructions"]
     else:
-        prompt = service()._build_llm_plan_prompt("Inspect the outfit", [], exposure_layer=layer)
+        prompt = legacy_prompt.build_llm_plan_prompt(service().projection, "Inspect the outfit", [], exposure_layer=layer)
     assert "Use plain language" in prompt
     assert "Use ask_user for a missing decision only the user can supply" in prompt
     assert "Set blocking=false and continue independent work" in prompt
@@ -63,18 +61,8 @@ def test_actual_planner_request_guides_all_user_question_text(layer, native):
 
 
 @pytest.mark.parametrize("tool", ["vrcforge_ask_user", "vrcforge_call_user"])
-def test_registered_tool_description_carries_guidance_through_real_projection(tmp_path, tool):
-    source = ast.parse((Path(__file__).resolve().parents[1] / "dashboard_server.py").read_text(encoding="utf-8"))
-    registration = next(node for node in ast.walk(source) if isinstance(node, ast.Call)
-                        and isinstance(node.func, ast.Attribute) and node.func.attr == "register_tool"
-                        and node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value == tool)
-    description = eval(compile(ast.Expression(registration.args[1]), "registered-question-description", "eval"), vars(agent_question_service))
-    gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
-    config.enabled = True
-    gateway.save_config(config)
-    gateway.register_tool(tool, description, "plan/preview", lambda params: {}, write=False)
-    descriptor = gateway.shared_agent_tool_descriptor(tool, write=False, config=config)
+def test_registered_tool_description_carries_guidance_through_real_projection(tool):
+    descriptor = AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(tool, write=False)
     assert "everyday language" in descriptor["description"]
     assert descriptor["whenToUse"] and descriptor["whenNotToUse"]
     assert "already known decisions" in descriptor["whenNotToUse"] if tool == "vrcforge_ask_user" else "routine checks" in descriptor["whenNotToUse"]
@@ -89,7 +77,7 @@ def test_registered_tool_description_carries_guidance_through_real_projection(tm
         assert "routine technical checks" in descriptor["description"]
         assert "same unresolved issue" in descriptor["description"]
         assert "independent work" in descriptor["description"]
-        external = next(row for row in gateway.build_external_mcp_tools() if row["name"] == tool)
+        external = next(row for row in AGENT_GATEWAY.build_external_mcp_tools() if row["name"] == tool)
         assert "specific capability or permission gap" in external["description"]
     else:
         assert "missing fact, preference, or decision" in descriptor["whenToUse"]

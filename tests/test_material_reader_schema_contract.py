@@ -1,15 +1,19 @@
 """Exercise registered reader schemas and production forwarding with fake I/O."""
+
 import pytest
+from backend.unity import editor as unity_editor
 from jsonschema import Draft202012Validator
 
-import dashboard_server as server
+from backend.common import values as backend_values
+from backend.host import composition as server
+from dashboard_api_models import ShaderMaterialScanRequest
 
 
 def _public_schema(name):
     tools = {tool["name"]: tool for tool in server.AGENT_GATEWAY.build_external_mcp_tools(
         "execution", tool_blocks=["*"])}
     schema = tools[name]["inputSchema"]
-    internal = server.AGENT_GATEWAY.shared_agent_tool_descriptor(name, write=False)["inputSchema"]
+    internal = server.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(name, write=False)["inputSchema"]
     assert set(schema["required"]) == {*internal.get("required", []), "projectPath"}
     for field, definition in internal["properties"].items():
         if field == "projectPath":
@@ -31,7 +35,7 @@ def test_material_reader_does_not_advertise_ignored_write_options(field, value):
     assert list(Draft202012Validator(schema).iter_errors({"projectPath": "D:/Fixture", field: value}))
     # Neither option exists on the actual reader request model. Do not forward
     # them to Core just to match the old inaccurate public declaration.
-    assert field not in {item.alias or name for name, item in server.ShaderMaterialScanRequest.model_fields.items()}
+    assert field not in {item.alias or name for name, item in ShaderMaterialScanRequest.model_fields.items()}
 
 
 @pytest.mark.parametrize("override,effective", [(-1, 2450), (2470, 2470)])
@@ -47,16 +51,16 @@ def test_material_inspection_preserves_queue_facts_through_shared_handler_and_mc
         "properties": [{"name": f"_Property{i}", "type": "Float", "value": i} for i in range(400)],
     }
     calls = []
-    monkeypatch.setattr(server, "load_dashboard_settings", lambda _request: object())
-    monkeypatch.setattr(server, "extract_tool_result_payload", lambda result: result)
+    monkeypatch.setattr(unity_editor, "load_dashboard_settings", lambda _request: object())
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: result)
     def invoke(_settings, tool, arguments):
         calls.append((tool, arguments))
         return facts
-    monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
-    result = server.inspect_material_properties_sync({"materialAssetPath": "Assets/Fixture.mat", "search": "Stencil"})
+    monkeypatch.setattr(unity_editor, "invoke_unity_mcp", invoke)
+    result = unity_editor.inspect_material_properties_sync({"materialAssetPath": "Assets/Fixture.mat", "search": "Stencil"})
     assert result == facts
     assert calls == [("vrc_inspect_material_properties", {"materialAssetPath": "Assets/Fixture.mat", "search": "Stencil"})]
-    internal = server.AGENT_GATEWAY.shared_agent_tool_descriptor("vrcforge_inspect_material_properties", write=False)
+    internal = server.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor("vrcforge_inspect_material_properties", write=False)
     assert "shader.defaultRenderQueue" in internal["description"]
     assert "renderQueue.materialOverride (-1 follows" in internal["description"]
     _public_schema("vrcforge_inspect_material_properties")

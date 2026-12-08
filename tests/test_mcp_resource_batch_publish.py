@@ -80,21 +80,21 @@ def _gateway_target(tmp_path):
 
 
 def test_gateway_tool_result_target_batch_persists_once_and_preserves_order(tmp_path, monkeypatch):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     calls = []
-    original = gateway._mcp_resources._persist_locked
-    monkeypatch.setattr(gateway._mcp_resources, "_persist_locked", lambda: (calls.append(1), original())[1])
+    original = gateway.resources.registry._persist_locked
+    monkeypatch.setattr(gateway.resources.registry, "_persist_locked", lambda: (calls.append(1), original())[1])
     target = _gateway_target(tmp_path)
     result = {"ok": True, "operationId": "op", "executionTarget": target, "result": {"value": 1}}
-    receipt = gateway.publish_mcp_tool_result_resource("vrc_get_asset_info", {}, result, source_mode="test")
-    resources = gateway._mcp_resources.list(page_size=10)["resources"]
+    receipt = gateway.resources.publish_mcp_tool_result_resource("vrc_get_asset_info", {}, result, source_mode="test")
+    resources = gateway.resources.registry.list(page_size=10)["resources"]
     assert len(calls) == 1
     assert [item["_meta"]["resourceType"] for item in resources] == [
         "session_identity_lock", "unity_snapshot", "operation_receipt"
     ]
     assert all(
-        gateway._mcp_resources.read(item["uri"])["structuredContent"]["data"]["sourceOperationId"] == "op"
+        gateway.resources.registry.read(item["uri"])["structuredContent"]["data"]["sourceOperationId"] == "op"
         for item in resources if item["_meta"]["resourceType"] == "unity_snapshot"
     )
     assert result["operationResource"] == receipt["uri"]
@@ -102,38 +102,38 @@ def test_gateway_tool_result_target_batch_persists_once_and_preserves_order(tmp_
 
 
 def test_gateway_gesture_manager_result_persists_five_resources_once(tmp_path, monkeypatch):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    calls = []; original = gateway._mcp_resources._persist_locked
-    monkeypatch.setattr(gateway._mcp_resources, "_persist_locked", lambda: (calls.append(1), original())[1])
+    calls = []; original = gateway.resources.registry._persist_locked
+    monkeypatch.setattr(gateway.resources.registry, "_persist_locked", lambda: (calls.append(1), original())[1])
     target = _gateway_target(tmp_path)
     result = {"ok": True, "operationId": "gm-op", "executionTarget": target, "result": {"value": 1}}
-    gateway.publish_mcp_tool_result_resource("vrc_gesture_manager_set_parameter", {}, result, source_mode="test")
-    resources = gateway._mcp_resources.list(page_size=10)["resources"]
+    gateway.resources.publish_mcp_tool_result_resource("vrc_gesture_manager_set_parameter", {}, result, source_mode="test")
+    resources = gateway.resources.registry.list(page_size=10)["resources"]
     assert len(calls) == 1 and len(resources) == 5
     assert [item["_meta"]["resourceType"] for item in resources] == [
         "session_identity_lock", "gm_runtime", "control_graph", "unity_snapshot", "operation_receipt"
     ]
     assert all(
-        gateway._mcp_resources.read(item["uri"])["structuredContent"]["data"]["sourceOperationId"] == "gm-op"
+        gateway.resources.registry.read(item["uri"])["structuredContent"]["data"]["sourceOperationId"] == "gm-op"
         for item in resources if item["_meta"]["resourceType"] in {"control_graph", "gm_runtime", "unity_snapshot"}
     )
     assert result["resources"]["operationReceiptUri"].startswith("vrcforge://operation/gm-op/receipt")
 
 
 def test_gateway_batch_failure_keeps_result_and_registry_unchanged(tmp_path, monkeypatch):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    before = (gateway._mcp_resources.generation, gateway._mcp_resources.list(page_size=500))
+    before = (gateway.resources.registry.generation, gateway.resources.registry.list(page_size=500))
     target = _gateway_target(tmp_path)
     result = {"ok": True, "operationId": "failed-op", "executionTarget": target, "result": {"value": 1}}
     def fail_persist():
         raise OSError("persist fault")
-    monkeypatch.setattr(gateway._mcp_resources, "_persist_locked", fail_persist)
+    monkeypatch.setattr(gateway.resources.registry, "_persist_locked", fail_persist)
     with pytest.raises(OSError, match="persist fault"):
-        gateway.publish_mcp_tool_result_resource("vrc_get_asset_info", {}, result, source_mode="test")
+        gateway.resources.publish_mcp_tool_result_resource("vrc_get_asset_info", {}, result, source_mode="test")
     assert "operationResource" not in result and "resources" not in result
-    assert (gateway._mcp_resources.generation, gateway._mcp_resources.list(page_size=500)) == before
+    assert (gateway.resources.registry.generation, gateway.resources.registry.list(page_size=500)) == before
 
 
 def test_real_state_and_png_producers_each_persist_once(tmp_path,monkeypatch):

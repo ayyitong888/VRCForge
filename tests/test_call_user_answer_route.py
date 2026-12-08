@@ -4,9 +4,9 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from dashboard_api_models import AgentQuestionAnswerRequest
-import dashboard_server as server
+from backend.host import composition as server
 from tests.test_agent_question_service import HANDOFF
 
 
@@ -32,13 +32,14 @@ def test_goal_question_skip_settles_occurrence_without_queuing_model(tmp_path):
 def test_question_answer_route_preserves_visual_verdict_and_attachment(tmp_path, monkeypatch):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(server.QUESTION_ANSWERS, "questions", gateway.questions)
     broadcasts = []
 
     async def broadcast(name, payload):
         broadcasts.append((name, payload))
 
-    monkeypatch.setattr(server.EVENT_BUS, "broadcast", broadcast)
-    question = gateway.call_user({
+    monkeypatch.setattr(server.QUESTION_ANSWERS, "broadcast", broadcast)
+    question = gateway.continuations.call_user({
         "question": "Inspect this synthetic test preview", "kind": "visual_checkpoint",
         "sessionId": "fixture-chat", "projectRoot": str(tmp_path), **HANDOFF,
     })["question"]
@@ -51,15 +52,15 @@ def test_question_answer_route_preserves_visual_verdict_and_attachment(tmp_path,
         "answer": "The preview needs another check", "attachments": [attachment],
         "sessionId": "fixture-chat", "projectRoot": str(tmp_path),
     })
-    result = asyncio.run(server.app_answer_agent_question(question["questionId"], request))
+    result = asyncio.run(server.question_routes.app_answer_agent_question(question["questionId"], request))
     assert result["question"]["status"] == "answered"
     assert result["question"]["attachments"][0]["dataUrl"] == attachment["dataUrl"]
     assert broadcasts[-1][0] == "agentQuestions"
-    another_question = gateway.call_user({
+    another_question = gateway.continuations.call_user({
         "question": "Inspect the updated preview", "kind": "visual_checkpoint",
         "sessionId": "fixture-chat", "projectRoot": str(tmp_path), **HANDOFF,
     })["question"]
-    result = asyncio.run(server.app_answer_agent_question(another_question["questionId"],
+    result = asyncio.run(server.question_routes.app_answer_agent_question(another_question["questionId"],
         AgentQuestionAnswerRequest.model_validate({
             "answer": "Synthetic fixture passed", "resolution": "pass",
             "sessionId": "fixture-chat", "projectRoot": str(tmp_path),
@@ -83,12 +84,13 @@ def test_visual_answer_route_sends_each_non_skip_choice_after_origin_returns(tmp
         },
     )
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(server.QUESTION_ANSWERS, "questions", gateway.questions)
 
     async def ignore_broadcast(_name, _payload):
         pass
 
-    monkeypatch.setattr(server.EVENT_BUS, "broadcast", ignore_broadcast)
-    gateway.replace_agent_progress({
+    monkeypatch.setattr(server.QUESTION_ANSWERS, "broadcast", ignore_broadcast)
+    gateway.progress_writes.replace({
         "sessionId": "runtime-session", "projectRoot": str(tmp_path),
         "items": [{"id": "review", "title": "Confirm appearance", "completionChecks": [{
             "tool": "vrcforge_ask_user", "result": {"question": question["question"], "resolution": "pass"},
@@ -100,7 +102,7 @@ def test_visual_answer_route_sends_each_non_skip_choice_after_origin_returns(tmp
         "projectRoot": str(tmp_path),
     })
     try:
-        result = asyncio.run(server.app_answer_agent_question(question["questionId"], request))
+        result = asyncio.run(server.question_routes.app_answer_agent_question(question["questionId"], request))
         assert result["question"]["status"] == "answered"
         assert result["question"]["resolution"] == resolution
         assert result["question"]["selectedOptionId"] == choice
@@ -116,12 +118,12 @@ def test_visual_answer_route_sends_each_non_skip_choice_after_origin_returns(tmp
             assert results[0]["turnId"] != first["turnId"]
             assert text in prompts[1]
         assert gateway.questions.list(session_id="runtime-session")["questions"] == []
-        [todo] = gateway.list_agent_progress(session_id="runtime-session")["items"]
+        [todo] = gateway.progress.list(session_id="runtime-session")["items"]
         assert todo["status"] == ("completed" if choice == "pass" else "pending")
-        repeated = asyncio.run(server.app_answer_agent_question(question["questionId"], request))
+        repeated = asyncio.run(server.question_routes.app_answer_agent_question(question["questionId"], request))
         assert repeated["idempotent"] is True
     finally:
-        assert gateway.shutdown_runtime_continuations(5)["ok"]
+        assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
     if choice == "skip":
         assert len(prompts) == 1
     else:

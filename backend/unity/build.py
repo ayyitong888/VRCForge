@@ -1,0 +1,352 @@
+"""Local build, avatar upload and constraint conversion operations."""
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from backend.common import values as backend_values
+from backend.common.values import ensure_dict_payload
+from backend.unity import job_status as unity_job_status
+from backend.workspace.connection import build_agent_connection_request
+from unity_mcp_core_client import APP_AVATAR_UPLOAD_POLL_LANE
+from vrchat_blendshape_agent import Settings, invoke_unity_mcp
+
+load_dashboard_settings: Callable[[Any], Settings]
+
+
+def build_test_avatar_execution_plan(
+    params: dict[str, Any],
+) -> list[tuple[str, dict[str, Any]]]:
+    request = dict(params or {})
+    return [
+        (
+            "vrc_build_test_avatar",
+            {
+                "projectPath": str(
+                    request.get("projectPath") or request.get("project_path") or ""
+                ).strip(),
+                "avatarPath": str(
+                    request.get("avatarPath") or request.get("avatar_path") or ""
+                ).strip(),
+            },
+        )
+    ]
+
+
+def build_test_avatar_sync(params: dict[str, Any]) -> dict[str, Any]:
+    params = params or {}
+    project_path = str(params.get("projectPath") or params.get("project_path") or "").strip()
+    if not project_path:
+        raise RuntimeError("projectPath is required to start local Build & Test.")
+    avatar_path = str(params.get("avatarPath") or params.get("avatar_path") or "").strip()
+    if not avatar_path:
+        raise RuntimeError("avatarPath is required to start local Build & Test.")
+    settings = load_dashboard_settings(build_agent_connection_request(params))
+    return ensure_dict_payload(
+        backend_values.extract_tool_result_payload(
+            invoke_unity_mcp(
+                settings,
+                "vrc_build_test_avatar",
+                {"projectPath": project_path, "avatarPath": avatar_path},
+            )
+        ),
+        "local Build & Test start",
+    )
+
+
+def get_build_test_status_sync(params: dict[str, Any]) -> dict[str, Any]:
+    params = params or {}
+    job_id = str(params.get("jobId") or params.get("job_id") or "").strip().lower()
+    if len(job_id) != 32 or any(character not in "0123456789abcdef" for character in job_id):
+        raise RuntimeError("jobId must be exactly 32 hexadecimal characters.")
+    settings = load_dashboard_settings(build_agent_connection_request(params))
+    payload = ensure_dict_payload(
+        backend_values.extract_tool_result_payload(
+            invoke_unity_mcp(
+                settings,
+                "vrc_build_test_avatar",
+                {"jobId": job_id},
+                execution_context={"lane": "app_build_test_poll"},
+            )
+        ),
+        "local Build & Test status",
+    )
+    unity_job_status._require_unity_job_identity(payload, job_id, "vrc_build_test_avatar")
+    return payload
+
+
+def avatar_upload_readiness_sync(params: dict[str, Any]) -> dict[str, Any]:
+    request = _avatar_upload_core_request(params)
+    settings = load_dashboard_settings(build_agent_connection_request(params or {}))
+    result = ensure_dict_payload(
+        backend_values.extract_tool_result_payload(
+            invoke_unity_mcp(settings, "vrc_avatar_upload_readiness", request)
+        ),
+        "VRChat avatar upload readiness",
+    )
+    return _with_avatar_upload_readiness_cause(result, request=request)
+
+
+def _with_avatar_upload_readiness_cause(
+    payload: dict[str, Any],
+    *,
+    request: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Expose exact domain readiness facts to both internal and external agents."""
+
+    result = dict(payload or {})
+    ready = result.get("ready") is True
+    blockers = [
+        str(item).strip()
+        for item in result.get("blockingReasons", [])
+        if str(item).strip()
+    ] if isinstance(result.get("blockingReasons"), list) else []
+    sdk_user_id = str(result.get("sdkUserId") or "").strip()
+    platform = str(result.get("platform") or "").strip()
+    request_platforms = (request or {}).get("platforms")
+    requested_platforms = (
+        list(request_platforms)
+        if isinstance(request_platforms, (list, tuple))
+        else []
+    )
+    play_mode_stopped = "Unity Play Mode must be stopped before upload." not in blockers
+    platform_matches = (
+        len(requested_platforms) == 1
+        and isinstance(requested_platforms[0], str)
+        and requested_platforms[0].strip() == platform
+    )
+    sdk_user_authenticated = bool(sdk_user_id)
+
+    result["observed"] = {
+        "ready": ready,
+        "playModeStopped": play_mode_stopped,
+        "sdkUserAuthenticated": sdk_user_authenticated,
+        "sdkUserId": sdk_user_id,
+        "canPublishAvatars": result.get("canPublishAvatars") is True,
+        "activePlatform": platform,
+        "requestedPlatforms": requested_platforms,
+        "platformRequestMatchesActiveTarget": platform_matches,
+        "builderAvailable": result.get("builderAvailable") is True,
+        "builderBuildState": str(result.get("builderBuildState") or ""),
+        "builderUploadState": str(result.get("builderUploadState") or ""),
+    }
+    result["expected"] = {
+        "ready": True,
+        "blockingReasons": [],
+        "playModeStopped": True,
+        "sdkUserAuthenticated": True,
+        "canPublishAvatars": True,
+        "requestedPlatforms": [platform] if platform else [],
+        "platformRequestMatchesActiveTarget": True,
+    }
+    result["delta"] = {
+        "blockingReasonCount": len(blockers),
+        "blockingReasons": blockers,
+        "playModeMustStop": not play_mode_stopped,
+        "sdkUserAuthenticationMissing": not sdk_user_authenticated,
+        "publishPermissionMissing": result.get("canPublishAvatars") is not True,
+        "platformRequestMismatch": not platform_matches,
+        "actualRequestedPlatforms": requested_platforms,
+        "expectedRequestedPlatforms": [platform] if platform else [],
+    }
+    result["recovery"] = {
+        "required": False,
+        "reason": "Readiness inspection is read-only; no build or upload mutation started.",
+    }
+
+    if ready:
+        result["nextAction"] = (
+            "Bind the avatar identity, current pipeline ID, SDK user, and platform "
+            "into the separately approved build-and-upload call."
+        )
+        return result
+
+    next_actions: list[str] = []
+    for blocker in blockers:
+        if blocker == "Unity Play Mode must be stopped before upload.":
+            action = "Stop Unity Play Mode, then rerun upload readiness."
+        elif blocker == "The VRChat SDK has no authenticated current user.":
+            action = "Authenticate the intended avatar owner in the VRChat SDK, then rerun upload readiness."
+        elif blocker == "The requested platform must equal Unity's current active build target.":
+            target = platform or "the reported active Unity build target"
+            action = f"Set platforms to the active Unity build target ({target}), then rerun upload readiness."
+        elif blocker == "The VRChat SDK builder or uploader is not idle.":
+            action = "Wait for the VRChat SDK builder and uploader to become Idle, then rerun readiness."
+        elif blocker == "Unity is compiling or updating the AssetDatabase.":
+            action = "Wait for Unity compilation and AssetDatabase updates to finish, then rerun readiness."
+        else:
+            action = f"Resolve readiness blocker: {blocker}"
+        if action not in next_actions:
+            next_actions.append(action)
+
+    result["failureLayer"] = "vrchat_sdk_upload_readiness"
+    result["failurePhase"] = "inspect"
+    result["failureCause"] = {
+        "code": "avatar_upload_readiness_blocked",
+        "message": (
+            "; ".join(blocker.rstrip(".") for blocker in blockers) + "."
+            if blockers
+            else "Avatar upload readiness returned ready=false."
+        ),
+        "reasons": blockers,
+    }
+    result["rootCause"] = {
+        "code": "avatar_upload_readiness_blocked",
+        "blockingReasons": blockers,
+    }
+    result["causeChain"] = [
+        {
+            "order": index + 1,
+            "cause": blocker,
+            "effect": "Upload readiness remains false; build and upload mutation is not authorized.",
+        }
+        for index, blocker in enumerate(blockers)
+    ]
+    result["nextAction"] = next_actions
+    return result
+
+
+def read_vrchat_sdk_builder_alerts_sync(params: dict[str, Any]) -> dict[str, Any]:
+    source = dict(params or {})
+    avatar_path = str(source.get("avatarPath") or source.get("avatar_path") or "").strip()
+    if not avatar_path:
+        raise RuntimeError("avatarPath is required.")
+    settings = load_dashboard_settings(build_agent_connection_request(source))
+    return ensure_dict_payload(
+        backend_values.extract_tool_result_payload(
+            invoke_unity_mcp(
+                settings,
+                "vrc_read_vrchat_sdk_builder_alerts",
+                {"avatarPath": avatar_path},
+            )
+        ),
+        "VRChat SDK Builder cached alerts",
+    )
+
+
+def build_and_upload_avatar_execution_plan(
+    params: dict[str, Any],
+) -> list[tuple[str, dict[str, Any]]]:
+    return [("vrc_build_and_upload_avatar", _avatar_upload_core_request(params))]
+
+
+def build_and_upload_avatar_sync(params: dict[str, Any]) -> dict[str, Any]:
+    request = _avatar_upload_core_request(params)
+    settings = load_dashboard_settings(build_agent_connection_request(params or {}))
+    return ensure_dict_payload(
+        backend_values.extract_tool_result_payload(
+            invoke_unity_mcp(settings, "vrc_build_and_upload_avatar", request)
+        ),
+        "VRChat avatar upload start",
+    )
+
+
+def get_avatar_upload_status_sync(params: dict[str, Any]) -> dict[str, Any]:
+    job_id = str((params or {}).get("jobId") or (params or {}).get("job_id") or "").strip().lower()
+    if len(job_id) != 32 or any(character not in "0123456789abcdef" for character in job_id):
+        raise RuntimeError("jobId must be exactly 32 lowercase hexadecimal characters.")
+    settings = load_dashboard_settings(build_agent_connection_request(params or {}))
+    payload = ensure_dict_payload(
+        backend_values.extract_tool_result_payload(
+            invoke_unity_mcp(
+                settings,
+                "vrc_build_and_upload_avatar",
+                {"jobId": job_id},
+                execution_context={"lane": APP_AVATAR_UPLOAD_POLL_LANE},
+            )
+        ),
+        "VRChat avatar upload status",
+    )
+    unity_job_status._require_unity_job_identity(payload, job_id, "vrc_build_and_upload_avatar")
+    return payload
+
+
+def _avatar_upload_core_request(params: dict[str, Any]) -> dict[str, Any]:
+    source = dict(params or {})
+    request: dict[str, Any] = {}
+    aliases = {
+        "project_path": "projectPath",
+        "avatar_path": "avatarPath",
+        "upload_mode": "uploadMode",
+        "build_type": "buildType",
+        "expected_avatar_global_object_id": "expectedAvatarGlobalObjectId",
+        "expected_current_pipeline_id": "expectedCurrentPipelineId",
+        "expected_sdk_user_id": "expectedSdkUserId",
+        "expected_platform": "expectedPlatform",
+    }
+    for alias, canonical in aliases.items():
+        if canonical not in source and alias in source:
+            source[canonical] = source[alias]
+    for key in (
+        "projectPath",
+        "avatarPath",
+        "uploadMode",
+        "buildType",
+        "platforms",
+        "metadata",
+        "thumbnail",
+        "expectedAvatarGlobalObjectId",
+        "expectedCurrentPipelineId",
+        "expectedSdkUserId",
+        "expectedPlatform",
+    ):
+        if key in source:
+            request[key] = source[key]
+    return request
+
+
+def preview_unity_constraint_conversion_sync(params: dict[str, Any]) -> dict[str, Any]:
+    request = _constraint_conversion_core_request(params)
+    request["preview"] = True
+    request["saveScene"] = False
+    settings = load_dashboard_settings(build_agent_connection_request(params or {}))
+    return ensure_dict_payload(
+        backend_values.extract_tool_result_payload(
+            invoke_unity_mcp(
+                settings,
+                "vrc_convert_unity_constraint",
+                request,
+                execution_context={"lane": "app_preview"},
+            )
+        ),
+        "Unity constraint conversion preview",
+    )
+
+
+def convert_unity_constraint_execution_plan(
+    params: dict[str, Any],
+) -> list[tuple[str, dict[str, Any]]]:
+    request = _constraint_conversion_core_request(params)
+    request["preview"] = False
+    request["saveScene"] = False
+    return [("vrc_convert_unity_constraint", request)]
+
+
+def convert_unity_constraint_sync(params: dict[str, Any]) -> dict[str, Any]:
+    request = convert_unity_constraint_execution_plan(params)[0][1]
+    settings = load_dashboard_settings(build_agent_connection_request(params or {}))
+    return ensure_dict_payload(
+        backend_values.extract_tool_result_payload(
+            invoke_unity_mcp(settings, "vrc_convert_unity_constraint", request)
+        ),
+        "Unity constraint conversion",
+    )
+
+
+def _constraint_conversion_core_request(params: dict[str, Any]) -> dict[str, Any]:
+    source = dict(params or {})
+    request: dict[str, Any] = {}
+    for key in (
+        "projectPath",
+        "scenePath",
+        "avatarPath",
+        "gameObjectPath",
+        "componentType",
+        "componentIndex",
+        "expectedSceneGuid",
+        "expectedAvatarGlobalObjectId",
+        "expectedComponentGlobalObjectId",
+    ):
+        if key in source:
+            request[key] = source[key]
+    return request

@@ -1,12 +1,13 @@
 """Offline lifecycle/config mutation guards; no provider, app, or Unity process."""
+from backend.providers.turn_model import RuntimePlannerProviderTurnBinding
 from dataclasses import replace
 import json
 from threading import Event, Thread
 
 import pytest
 
-from agent_gateway import AgentGateway
-from provider_configuration_service import ProviderConfigurationBusyError
+from backend.host.gateway import AgentGateway
+from backend.providers.configuration_service import ProviderConfigurationBusyError
 from tests.test_provider_configuration_service import _owner
 
 
@@ -33,12 +34,12 @@ def test_active_turn_rejects_binding_changes_before_disk_write(tmp_path, field, 
 
 
 def test_reasoning_save_keeps_current_production_turn_snapshot(monkeypatch, tmp_path):
-    import dashboard_server
+    from backend.host import composition
     from types import SimpleNamespace
     owner, _ = setup_owner(tmp_path)
-    monkeypatch.setattr(dashboard_server, "PROVIDER_CONFIGURATION", owner)
-    monkeypatch.setattr(dashboard_server, "PROVIDER_MODEL_CATALOG", SimpleNamespace(resolve_context_limit=lambda _: 1024))
-    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
+    monkeypatch.setattr(composition, "PROVIDER_CONFIGURATION", owner)
+    monkeypatch.setattr(composition, "PROVIDER_MODEL_CATALOG", SimpleNamespace(resolve_context_limit=lambda _: 1024))
+    binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
     with binding.bind({}):
         original = binding.current_config()
         with owner.configuration_change(api_config=replace(original, thinking_level="high")):
@@ -163,7 +164,7 @@ def test_approval_wait_allows_new_provider_and_resumes_verified_write_once(tmp_p
     approval = gateway._approvals[approval_id]
     gateway.approval_transactions.approve(approval_id)
     applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-    resumed = gateway.resume_runtime_task_after_approval(approval, applied)
+    resumed = gateway.continuations.resume_runtime_task_after_approval(approval, applied)
     assert resumed["plan"]["nextStep"] == "done"
     assert target.read_text(encoding="utf-8") == "approved"
     assert len(writes) == 1 and len(model.requests) == 2
@@ -174,7 +175,7 @@ def test_approval_wait_allows_new_provider_and_resumes_verified_write_once(tmp_p
 def test_oauth_logout_rejects_before_touching_account(tmp_path):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from chatgpt_integration.routes import build_chatgpt_oauth_router
+    from backend.transport.http.oauth import build_chatgpt_oauth_router
     from tests.test_chatgpt_oauth_routes import FakeAuth
     owner, _ = setup_owner(tmp_path)
     auth = FakeAuth()

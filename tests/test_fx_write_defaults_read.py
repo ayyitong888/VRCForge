@@ -1,7 +1,7 @@
 from copy import deepcopy
 from unittest.mock import Mock
 
-import dashboard_server as server
+from backend.unity import inspection
 from agent_tool_result_reader import scan_result_summary
 
 
@@ -12,9 +12,9 @@ def test_fx_scan_exposes_write_defaults_before_large_result_paging(monkeypatch):
                "summary": {"stateCount": 70}, "layers": [{"name": "FX", "states": states}]}
     original = deepcopy(payload)
     scan = Mock(side_effect=lambda *args, payload_transform=None: payload_transform(payload) if payload_transform else payload)
-    monkeypatch.setattr(server, "run_unity_artifact_scan_sync", scan)
+    monkeypatch.setattr(inspection, "run_unity_artifact_scan_sync", scan)
 
-    result = server.scan_fx_animator_sync({"avatarPath": "Avatar"})
+    result = inspection.scan_fx_animator_sync({"avatarPath": "Avatar"})
     assert result["writeDefaultsStatus"] == "mixed"
     assert result["writeDefaultsOnCount"] == 69
     assert result["writeDefaultsOffCount"] == 1
@@ -33,7 +33,7 @@ def test_fx_summary_reports_incomplete_coverage_without_inventing_a_convention()
         "summary": {"stateCount": 2},
         "layers": [{"name": "FX", "states": [{"name": "Idle", "write_default_values": True}]}],
     }
-    result = server._summarize_fx_write_defaults(payload)
+    result = inspection._summarize_fx_write_defaults(payload)
     assert result["writeDefaultsStatus"] == "incomplete"
     assert result["writeDefaultsOnCount"] == 1
     assert result["writeDefaultsOffCount"] == 0
@@ -45,9 +45,9 @@ def test_write_defaults_only_keeps_controller_and_evidence_without_bulk_rows(mon
         "summary": {"stateCount": 1},
         "layers": [{"name": "FX", "states": [{"name": "Idle", "write_default_values": False}]}],
     }
-    monkeypatch.setattr(server, "run_unity_artifact_scan_sync",
+    monkeypatch.setattr(inspection, "run_unity_artifact_scan_sync",
                         lambda *args, payload_transform: payload_transform(payload))
-    result = server.scan_fx_animator_sync({"writeDefaultsOnly": True})
+    result = inspection.scan_fx_animator_sync({"writeDefaultsOnly": True})
     assert result == {
         "ok": True, "avatar_path": "Avatar", "controller_path": "Assets/FX.controller",
         "writeDefaultsStatus": "all_off", "writeDefaultsOnCount": 0,

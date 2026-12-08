@@ -1,5 +1,8 @@
 from __future__ import annotations
+from backend.context import assembly as context_assembly
 
+from backend.host import lifecycle as host_lifecycle
+from backend.host.settings import configure_paths
 import asyncio
 import json
 import threading
@@ -13,7 +16,11 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-import dashboard_server
+from backend.sessions import transcripts
+from backend.transport.http import chats as chat_routes
+from backend.transport.http.reflection import build_reflection_router
+from backend.host import composition as dashboard_host
+from dashboard_api_models import ChatTranscriptsRequest
 from background_goal_runtime import ProviderPreflightCache, RuntimeLaneBudget
 from memory_consolidation_sources import MemoryScope, admit_memory_source, project_scope_key
 from memory_review_composition import MemoryReviewComposition, MemoryReviewCompositionPorts, build_memory_review_composition
@@ -26,7 +33,6 @@ from memory_review_host import (
     MemoryReviewConfigRequest,
     MemoryReviewSourceInventory,
     MemoryReviewProviderContext,
-    build_memory_review_router,
 )
 from memory_consolidation_sources import resolve_memory_scope
 from memory_review_runtime import MemoryReviewIdleGate, MemoryReviewRuntimeCoordinator
@@ -102,19 +108,20 @@ class DashboardMemoryReviewHarness:
 
 
 def test_production_memory_review_activity_signal_is_constructor_bound() -> None:
-    gateway = dashboard_server.AGENT_GATEWAY
-    gate = dashboard_server.MEMORY_REVIEW.idle_gate
+    gateway = dashboard_host.AGENT_GATEWAY
+    gate = dashboard_host.MEMORY_REVIEW.idle_gate
 
     assert not hasattr(gateway, "background_activity_started_fn")
-    assert gateway._background_activity_started.__self__ is gate  # noqa: SLF001
-    assert gateway._background_activity_started.__func__ is gate.signal_activity.__func__  # noqa: SLF001
-    lane_callback = dashboard_server.RUNTIME_LANE_BUDGET._interactive_acquire_callback  # noqa: SLF001
+    callback, = gateway.signal_background_activity.args
+    assert callback.__self__ is gate
+    assert callback.__func__ is gate.signal_activity.__func__
+    lane_callback = dashboard_host.RUNTIME_LANE_BUDGET._interactive_acquire_callback  # noqa: SLF001
     assert lane_callback.__self__ is gate
     assert lane_callback.__func__ is gate.signal_activity.__func__
 
     revoked: list[str] = []
     assert gate.try_acquire(lambda: "", lambda: revoked.append("runtime")) is not None
-    gateway._signal_background_activity("runtime_message")  # noqa: SLF001
+    gateway.signal_background_activity("runtime_message")
     assert revoked == ["runtime"]
 
     assert gate.try_acquire(lambda: "", lambda: revoked.append("desktop")) is not None
@@ -250,11 +257,11 @@ def test_project_source_inventory_never_treats_truncation_or_damage_as_deletion(
 def test_large_audit_tail_scan_is_bounded_and_does_not_take_gateway_state_lock(
     tmp_path: Path,
 ) -> None:
-    gateway = dashboard_server.AGENT_GATEWAY
-    original_paths = (gateway.config_path, gateway.audit_dir)
-    gateway.configure_paths(tmp_path / "gateway.json", tmp_path / "gateway-audit")
+    gateway = dashboard_host.AGENT_GATEWAY
+    original_paths = (gateway.external_config.path, gateway.audit_dir)
+    configure_paths(gateway, tmp_path / "gateway.json", tmp_path / "gateway-audit")
     gateway.audit_dir.mkdir(parents=True, exist_ok=True)
-    gateway.audit_log_path.write_bytes(
+    gateway.audit.path.write_bytes(
         b'{"oversized":"' + (b"x" * (MEMORY_REVIEW_AUDIT_SCAN_MAX_BYTES + 1024)) + b'"}\n'
     )
     completed = threading.Event()
@@ -266,7 +273,7 @@ def test_large_audit_tail_scan_is_bounded_and_does_not_take_gateway_state_lock(
         chat_transcripts_path=lambda: tmp_path / "chats.json",
         project_chat_transcripts_path=lambda _root: None, chat_store_target=lambda *args, **kwargs: None,
         load_chat_transcript_file=lambda *args, **kwargs: ([], {"status": "missing"}, None),
-        list_tasks=lambda: {"tasks": []}, audit_log_path=lambda: gateway.audit_log_path,
+        list_tasks=lambda: {"tasks": []}, audit_log_path=lambda: gateway.audit.path,
         load_provider_settings=lambda: _settings(), normalize_provider=lambda value: value,
         provider_display_name=lambda value: value, provider_requires_api_key=lambda _value: False,
     )
@@ -282,7 +289,7 @@ def test_large_audit_tail_scan_is_bounded_and_does_not_take_gateway_state_lock(
             assert completed.wait(timeout=0.5)
         worker.join(timeout=1)
     finally:
-        gateway.configure_paths(*original_paths)
+        configure_paths(gateway, *original_paths)
     events, complete, reason = result["value"]
     assert events == []
     assert complete is False
@@ -291,16 +298,16 @@ def test_large_audit_tail_scan_is_bounded_and_does_not_take_gateway_state_lock(
 
 @pytest.fixture
 def memory_review_dashboard(tmp_path: Path):
-    gateway = dashboard_server.AGENT_GATEWAY
-    original_paths = (gateway.config_path, gateway.audit_dir)
+    gateway = dashboard_host.AGENT_GATEWAY
+    original_paths = (gateway.external_config.path, gateway.audit_dir)
     project = tmp_path / "AuthorizedProject"
     other_project = tmp_path / "OtherProject"
     unauthorized_project = tmp_path / "UnauthorizedProject"
     project.mkdir()
     other_project.mkdir()
     unauthorized_project.mkdir()
-    gateway.configure_paths(tmp_path / "gateway.json", tmp_path / "gateway-audit")
-    gateway.ensure_config()
+    configure_paths(gateway, tmp_path / "gateway.json", tmp_path / "gateway-audit")
+    gateway.external_config.ensure_config()
 
     settings = {"value": _settings()}
     sources: list[Any] = []
@@ -349,6 +356,10 @@ def memory_review_dashboard(tmp_path: Path):
     lane_budget = RuntimeLaneBudget()
     idle_gate = MemoryReviewIdleGate()
     class TestAdapter:
+        # Chat ownership lives with the dashboard adapter; the composition
+        # ports only provide the shared state lock and suffix writers.
+        chat_lock = transcripts.CHAT_TRANSCRIPTS_LOCK
+
         def authorized_project_roots(self) -> list[str]:
             return [str(project), str(other_project)]
 
@@ -371,15 +382,15 @@ def memory_review_dashboard(tmp_path: Path):
 
         def load_provider_context(self) -> MemoryReviewProviderContext:
             current = settings["value"]
-            provider_name = dashboard_server.normalize_provider_name(current.llm_provider)
+            provider_name = dashboard_host.normalize_provider_name(current.llm_provider)
             return MemoryReviewProviderContext(
                 settings=current,
                 provider=provider_name,
-                provider_label=dashboard_server.provider_display_name(provider_name),
+                provider_label=dashboard_host.provider_display_name(provider_name),
                 model=current.llm_model,
                 base_url=current.llm_base_url,
                 credential_ready=(
-                    not dashboard_server.provider_requires_api_key(provider_name)
+                    not dashboard_host.provider_requires_api_key(provider_name)
                     or bool(str(current.llm_api_key or "").strip())
                 ),
             )
@@ -388,11 +399,11 @@ def memory_review_dashboard(tmp_path: Path):
             return next((item for item in self.authorized_project_roots() if project_scope_key(item) == scope_key), "")
 
     ports = MemoryReviewCompositionPorts(
-            accepted_memory_store=gateway.agent_memory_store,
+            accepted_memory_store=gateway.memory.store,
             review_root=lambda: gateway.audit_dir / "memory-review",
             shared_state_lock=gateway._lock,
             audit_append_lock=gateway._audit_append_lock,
-            list_memory=lambda limit, project_root: gateway.list_agent_memory(
+            list_memory=lambda limit, project_root: gateway.memory.list(
                 limit=limit,
                 project_root=project_root,
             ),
@@ -407,36 +418,35 @@ def memory_review_dashboard(tmp_path: Path):
             ),
             adapter=TestAdapter(), broadcast=capture_event, emit_warning=lambda _failure: None,
             provider_call=call_provider,
-            chat_lock=dashboard_server.CHAT_TRANSCRIPTS_LOCK,
-            sub_agent_source_commit_lock=dashboard_server.SUB_AGENT_COLLABORATION.source_commit_lock,
+            sub_agent_source_commit_lock=dashboard_host.SUB_AGENT_COLLABORATION.source_commit_lock,
     )
     composition = build_memory_review_composition(ports)
     test_app = FastAPI()
-    test_app.include_router(build_memory_review_router(composition.host))
+    test_app.include_router(build_reflection_router(composition))
 
     @test_app.get("/api/app/agent/memory")
     def read_memory(limit: int = 50, projectRoot: str = "", scope: str = "") -> dict[str, Any]:
-        return gateway.list_agent_memory(limit=limit, project_root=projectRoot, scope=scope)
+        return gateway.memory.list(limit=limit, project_root=projectRoot, scope=scope)
 
     @test_app.post("/api/app/agent/memory")
     async def create_memory(payload: dict[str, Any]) -> dict[str, Any]:
-        created = gateway.create_agent_memory(payload)
-        await capture_event("agentMemory", gateway.list_agent_memory(limit=30, project_root=str(payload.get("projectRoot") or "")))
+        created = gateway.memory_access.create(payload)
+        await capture_event("agentMemory", gateway.memory.list(limit=30, project_root=str(payload.get("projectRoot") or "")))
         return created
 
     @test_app.delete("/api/app/agent/memory/{memory_id}")
     async def delete_memory(memory_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        deleted = gateway.delete_agent_memory(memory_id, {"reason": str((payload or {}).get("reason") or "")})
+        deleted = gateway.memory.delete(memory_id, {"reason": str((payload or {}).get("reason") or "")})
         await asyncio.to_thread(composition.service.reconcile_external_memory_deletions, [memory_id])
-        await capture_event("agentMemory", gateway.list_agent_memory(limit=30))
+        await capture_event("agentMemory", gateway.memory.list(limit=30))
         await composition.notify_review_changed()
         return deleted
 
     @test_app.post("/api/app/agent/memory/clear")
     async def clear_memory(payload: dict[str, Any]) -> dict[str, Any]:
-        cleared = gateway.clear_agent_memory(payload)
+        cleared = gateway.memory.clear(payload)
         await asyncio.to_thread(composition.service.reconcile_external_memory_deletions)
-        await capture_event("agentMemory", gateway.list_agent_memory(limit=30, project_root=str(payload.get("projectRoot") or "")))
+        await capture_event("agentMemory", gateway.memory.list(limit=30, project_root=str(payload.get("projectRoot") or "")))
         await composition.notify_review_changed()
         return cleared
 
@@ -464,7 +474,7 @@ def memory_review_dashboard(tmp_path: Path):
         yield harness
     finally:
         client.close()
-        gateway.configure_paths(*original_paths)
+        configure_paths(gateway, *original_paths)
 
 
 def test_get_is_authoritative_flat_schema_without_candidate_internals(
@@ -1069,8 +1079,8 @@ def test_suggest_accept_is_the_only_path_into_memory_and_runtime_prompt(
     assert "scopeKey" not in candidate
 
     before = env.client.get("/api/app/agent/memory", params={"scope": "user"}).json()
-    before_observe = dashboard_server.AGENT_GATEWAY.runtime_observe()
-    before_prompt = dashboard_server.AGENT_GATEWAY.runtime_planner._message_with_runtime_context(  # noqa: SLF001
+    before_observe = dashboard_host.AGENT_GATEWAY.turns.runtime_observe()
+    before_prompt = context_assembly.message_with_runtime_context(dashboard_host.AGENT_GATEWAY.turns.runtime_planner.projection,   # noqa: SLF001
         "continue",
         before_observe,
     )
@@ -1086,8 +1096,8 @@ def test_suggest_accept_is_the_only_path_into_memory_and_runtime_prompt(
     assert listed["count"] == 1
     assert listed["memories"][0]["source"] == "consolidation_review"
     assert listed["memories"][0]["text"] == candidate["proposedText"]
-    observe = dashboard_server.AGENT_GATEWAY.runtime_observe()
-    prompt = dashboard_server.AGENT_GATEWAY.runtime_planner._message_with_runtime_context(  # noqa: SLF001
+    observe = dashboard_host.AGENT_GATEWAY.turns.runtime_observe()
+    prompt = context_assembly.message_with_runtime_context(dashboard_host.AGENT_GATEWAY.turns.runtime_planner.projection,   # noqa: SLF001
         "continue",
         observe,
     )
@@ -1177,9 +1187,9 @@ def test_reject_and_defer_never_enter_memory(
     )
     assert response.status_code == 200, response.text
     assert env.client.get("/api/app/agent/memory", params={"scope": "user"}).json()["count"] == 0
-    prompt = dashboard_server.AGENT_GATEWAY.runtime_planner._message_with_runtime_context(  # noqa: SLF001
+    prompt = context_assembly.message_with_runtime_context(dashboard_host.AGENT_GATEWAY.turns.runtime_planner.projection,   # noqa: SLF001
         "continue",
-        dashboard_server.AGENT_GATEWAY.runtime_observe(),
+        dashboard_host.AGENT_GATEWAY.turns.runtime_observe(),
     )
     assert candidate["proposedText"] not in prompt
 
@@ -1444,7 +1454,7 @@ def test_unreachable_preflight_and_timeout_never_commit_candidates(
     env.host = env.composition.host
     assert env.host.runtime is unreachable_runtime
     isolated_app = FastAPI()
-    isolated_app.include_router(build_memory_review_router(env.host))
+    isolated_app.include_router(build_reflection_router(env.composition))
     env.client = TestClient(isolated_app)
     configured = env.configure("suggest_only")
     unreachable = env.run(revision=configured["revision"])
@@ -1454,7 +1464,7 @@ def test_unreachable_preflight_and_timeout_never_commit_candidates(
     assert snapshot["candidates"] == []
 
     # Reset the isolated store and exercise the watchdog/late-result boundary.
-    dashboard_server.AGENT_GATEWAY.configure_paths(
+    configure_paths(dashboard_host.AGENT_GATEWAY,
         env.root / "gateway-timeout.json",
         env.root / "gateway-timeout-audit",
     )
@@ -1473,7 +1483,7 @@ def test_unreachable_preflight_and_timeout_never_commit_candidates(
     env.host = env.composition.host
     assert env.host.runtime is timeout_runtime
     isolated_app = FastAPI()
-    isolated_app.include_router(build_memory_review_router(env.host))
+    isolated_app.include_router(build_reflection_router(env.composition))
     env.client = TestClient(isolated_app)
 
     def slow_provider(_settings: Settings, payload: dict[str, Any], **_kwargs: Any) -> dict[str, Any]:
@@ -1582,10 +1592,10 @@ def test_source_commit_critical_section_blocks_every_source_writer_until_commit(
         )
         assert await asyncio.to_thread(commit_entered.wait, 1)
         for name, lock in (
-            ("gateway", dashboard_server.AGENT_GATEWAY._lock),
-            ("chat", dashboard_server.CHAT_TRANSCRIPTS_LOCK),
-            ("task", dashboard_server.SUB_AGENT_COLLABORATION.source_commit_lock()),
-            ("audit", dashboard_server.AGENT_GATEWAY._audit_append_lock),
+            ("gateway", dashboard_host.AGENT_GATEWAY._lock),
+            ("chat", transcripts.CHAT_TRANSCRIPTS_LOCK),
+            ("task", dashboard_host.SUB_AGENT_COLLABORATION.source_commit_lock()),
+            ("audit", dashboard_host.AGENT_GATEWAY._audit_append_lock),
         ):
             writer = threading.Thread(target=source_writer, args=(name, lock), daemon=True)
             writer_threads.append(writer)
@@ -1600,6 +1610,91 @@ def test_source_commit_critical_section_blocks_every_source_writer_until_commit(
         assert acquired == {"gateway", "chat", "task", "audit"}
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("lane", ["provider", "local", "accept"])
+def test_chat_delete_contends_with_each_real_review_commit(memory_review_dashboard, monkeypatch, lane):
+    env = memory_review_dashboard
+    gateway = dashboard_host.AGENT_GATEWAY
+    monkeypatch.setenv("VRCFORGE_USER_DATA_DIR", str(env.root))
+    scope, _ = env.composition.resolve_scope("user", "")
+    chat_lock = transcripts.CHAT_TRANSCRIPTS_LOCK
+    store = gateway.runtime_sessions._ports.native_history_store
+    store.save("discarded", {"binding": "fixture", "messages": []}, {})
+    chat = {"id": "review-source", "items": [
+        {"id": "u", "type": "user", "text": "Please remember that I prefer concise answers."},
+        {"id": "a", "type": "agent", "response": {"plan": {"summary": "Understood.", "planner": "runtime", "shellNeeded": False}}},
+    ]}
+    receipt, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
+    collect = dashboard_host.MEMORY_REVIEW.adapter.collect_sources
+    monkeypatch.setattr(env.host, "_collect_sources", collect)
+    assert len(collect(scope, "").sources) == 1
+
+    def provider(_settings, payload, **_kwargs):
+        assert not chat_lock._is_owned() and not gateway._lock._is_owned()
+        if lane != "local":
+            return _candidate_result(payload)
+        if payload["phase"] == "extract":
+            return {"summary": "User prefers concise answers."}
+        return {"summary": "Concise answers.", "sourceIds": [row["sourceId"] for row in payload["input"]["sources"]]}
+
+    env.provider["call"] = provider
+    state = env.configure("auto_safe" if lane == "local" else "suggest_only")
+    if lane != "provider":
+        seed = env.run(revision=state["revision"])
+        assert seed.status_code == 200, seed.text
+        state = seed.json()
+    if lane == "local":
+        assert env.host._automatic_pipeline.read(scope)["sources"]
+        transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[], sourceRevisions=receipt["sourceRevisions"]))
+
+    fresh = threading.Event()
+    contended = threading.Event()
+    deleted = []
+    # Only the deletion path looks up this lock dynamically. The composition
+    # and source adapter already own the same underlying chat mutex.
+    class DeleteLock:
+        def __enter__(self):
+            if not chat_lock.acquire(blocking=False):
+                contended.set()
+                assert chat_lock.acquire(timeout=3)
+
+        def __exit__(self, *_exc):
+            chat_lock.release()
+
+    def inventory(current_scope, root):
+        result = collect(current_scope, root)
+        if gateway._lock._is_owned():
+            assert chat_lock._is_owned()
+            assert len(result.sources) == (0 if lane == "local" else 1)
+            fresh.set()
+            assert contended.wait(3)
+        return result
+
+    def discard():
+        if fresh.wait(3):
+            deleted.append(asyncio.run(chat_routes.app_delete_agent_chat("discarded")))
+
+    monkeypatch.setattr(env.host, "_collect_sources", inventory)
+    monkeypatch.setattr(transcripts, "CHAT_TRANSCRIPTS_LOCK", DeleteLock())
+    remover = threading.Thread(target=discard, daemon=True)
+    remover.start()
+    if lane == "accept":
+        candidate = state["candidates"][0]
+        response = env.client.post(f"/api/app/agent/memory/review/candidates/{candidate['candidateId']}/accept",
+                                   json={"expectedRevision": state["revision"]})
+    else:
+        response = env.run(revision=state["revision"])
+    remover.join(5)
+    assert not remover.is_alive()
+    assert response.status_code == 200, response.text
+    assert deleted == [{"ok": True, "removed": True}] and store.load("discarded") is None
+    if lane == "provider":
+        assert len(env.host.service.review_store.snapshot()["candidates"]) == 1
+    elif lane == "local":
+        assert len(env.provider_calls) == 2 and env.host._automatic_pipeline.read(scope)["sources"] == []
+    else:
+        assert env.host.service.accepted_store.list_active()[0]["text"] == candidate["proposedText"]
 
 
 def test_cancelled_provider_run_is_immediately_terminal(
@@ -1869,8 +1964,8 @@ def test_project_read_lease_wraps_only_scan_and_commit_not_provider_wait(
     provider_started = threading.Event()
     provider_release = threading.Event()
     events: list[tuple[str, str]] = []
-    acquire = dashboard_server.AGENT_GATEWAY.approval_transactions.try_acquire_background_project_read
-    release = dashboard_server.AGENT_GATEWAY.approval_transactions.release_background_project_read
+    acquire = dashboard_host.AGENT_GATEWAY.approval_transactions.try_acquire_background_project_read
+    release = dashboard_host.AGENT_GATEWAY.approval_transactions.release_background_project_read
 
     def tracked_acquire(token: str) -> bool:
         events.append(("acquire", token))
@@ -1909,14 +2004,14 @@ def test_project_read_lease_wraps_only_scan_and_commit_not_provider_wait(
             )
             assert await asyncio.to_thread(provider_started.wait, 1)
             assert [event for event, _token in events] == ["acquire", "release"]
-            assert dashboard_server.AGENT_GATEWAY._background_project_read_leases == set()
+            assert dashboard_host.AGENT_GATEWAY._background_project_read_leases == set()
             provider_release.set()
             result = await task
             assert result["runStatus"]["state"] == "completed"
             assert [event for event, _token in events] == ["acquire", "release", "acquire", "release"]
             assert events[0][1].startswith("memory-review-scan:")
             assert events[2][1].startswith("memory-review-commit:")
-            assert dashboard_server.AGENT_GATEWAY._background_project_read_leases == set()
+            assert dashboard_host.AGENT_GATEWAY._background_project_read_leases == set()
         finally:
             env.host._idle_gate.release(generation)  # noqa: SLF001
 
@@ -2130,7 +2225,7 @@ def test_background_due_scope_and_blocker_are_backend_authoritative(
     assert calls[0]["lane"] == "background"
     assert isinstance(calls[0]["background_generation"], int)
     assert calls[0]["background_generation"] > 0
-    assert dashboard_server.AGENT_GATEWAY._background_project_read_leases == set()
+    assert dashboard_host.AGENT_GATEWAY._background_project_read_leases == set()
 
 
 def test_background_project_scope_follows_current_active_project_not_saved_scope_key(
@@ -2655,18 +2750,15 @@ def test_background_schedule_is_blocked_while_project_write_is_applying(
     configured = env.configure("bounded_background", scope="user")
     assert configured["mode"] == "bounded_background"
 
-    class OwnedLease:
-        owned = True
-
-    monkeypatch.setattr(dashboard_server, "BACKEND_OWNER_LEASE", OwnedLease())
+    monkeypatch.setattr(type(host_lifecycle.BACKEND_OWNER_LEASE), "owned", property(lambda _lease: True))
     monkeypatch.setattr(
-        type(dashboard_server.AGENT_GATEWAY.approval_transactions),
+        type(dashboard_host.AGENT_GATEWAY.approval_transactions),
         "has_in_flight_project_write",
         lambda _owner: True,
     )
-    assert dashboard_server.memory_review_background_blocker() == "active_project_write"
+    assert dashboard_host.MEMORY_REVIEW_BACKGROUND_BLOCKER() == "active_project_write"
     assert asyncio.run(
-        env.host.schedule_due_background(dashboard_server.memory_review_background_blocker)
+        env.host.schedule_due_background(dashboard_host.MEMORY_REVIEW_BACKGROUND_BLOCKER)
     ) is False
 
 
@@ -2674,19 +2766,19 @@ def test_background_blocker_uses_live_turn_ownership_not_approval_history(
     memory_review_dashboard: DashboardMemoryReviewHarness,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    gateway = dashboard_server.AGENT_GATEWAY
-    monkeypatch.setattr(dashboard_server, "BACKEND_OWNER_LEASE", SimpleNamespace(owned=True))
+    gateway = dashboard_host.AGENT_GATEWAY
+    monkeypatch.setattr(type(host_lifecycle.BACKEND_OWNER_LEASE), "owned", property(lambda _lease: True))
     monkeypatch.setattr(type(gateway.approval_transactions), "list_approvals", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(type(gateway.checkpoint_recovery), "_active_apply_recoveries", lambda _service: [])
     monkeypatch.setattr(type(gateway.runtime_runs), "list_runs", lambda *_args, **_kwargs: {"runs": [{"status": "applying"}]})
 
-    assert dashboard_server.memory_review_background_blocker() == ""
+    assert dashboard_host.MEMORY_REVIEW_BACKGROUND_BLOCKER() == ""
 
     session = gateway.runtime_sessions
     turn = {"session_id": "startup-live", "turn_id": "turn-1", "client_turn_id": "client-1"}
     assert session.begin_turn(**turn)
     try:
-        assert dashboard_server.memory_review_background_blocker() == "interactive_run_active"
+        assert dashboard_host.MEMORY_REVIEW_BACKGROUND_BLOCKER() == "interactive_run_active"
     finally:
         session.finish_turn(**turn)
         session.clear_finalizing_turn(session_id=turn["session_id"], client_turn_id=turn["client_turn_id"])

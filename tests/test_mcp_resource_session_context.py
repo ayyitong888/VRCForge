@@ -1,6 +1,7 @@
 import pytest
 
-from mcp_resource_registry import McpResourceError, McpResourceRegistry, scoped_base_uri
+from backend.external.resource_contract import McpResourceError, scoped_base_uri
+from mcp_resource_registry import McpResourceRegistry
 
 
 def publish(registry, context, *, kind="session_identity_lock", value=1, absent=False):

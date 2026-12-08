@@ -1,11 +1,14 @@
 from __future__ import annotations
+from dashboard_api_models import AgentRuntimeMessageRequest
+from backend.application.turns import agent_runtime_request_payload
+from backend.transport.http import turns as turn_routes
 
 import asyncio
 from copy import deepcopy
 import json
 
-from agent_approval_transactions import AgentApprovalTransactionService
-from agent_gateway import AgentGateway
+from backend.approval.transactions import AgentApprovalTransactionService
+from backend.host.gateway import AgentGateway
 from agent_task_loop import TASK_LOOP_SCHEMA, approval_task_context
 from checkpoint_user_policy import (
     bind_continued_checkpoint_skip,
@@ -223,8 +226,8 @@ def test_revoked_task_capability_is_not_recreated_from_old_write_policy(tmp_path
 
 def test_approved_write_skip_omits_checkpoint_but_keeps_writer_and_persisted_readback(tmp_path, monkeypatch):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
-    gateway.save_config(config)
+    config = gateway.external_config.ensure_config()
+    gateway.external_config.save_config(config)
     project = tmp_path / "Project"
     project.mkdir()
     tool = "vrcforge_fixture_checkpoint_skip"
@@ -263,7 +266,7 @@ def test_approved_write_skip_omits_checkpoint_but_keeps_writer_and_persisted_rea
     assert result["result"]["persistedValue"] == "persist-this"
     approval = result["approval"]
     assert approval["taskContext"]["checkpointUserPolicy"]["status"] == "skipped_by_user"
-    audit = [json.loads(line) for line in gateway.audit_log_path.read_text(encoding="utf-8").splitlines()]
+    audit = [json.loads(line) for line in gateway.audit.path.read_text(encoding="utf-8").splitlines()]
     audit = [row for row in audit if row.get("event") == "approval_checkpoint_skipped_by_user"]
     assert len(audit) == 1
     assert audit[0]["rollbackAvailable"] is False
@@ -273,8 +276,8 @@ def test_approved_write_skip_omits_checkpoint_but_keeps_writer_and_persisted_rea
 
 def test_default_checkpoint_failure_still_blocks_writer(tmp_path, monkeypatch):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
-    gateway.save_config(config)
+    config = gateway.external_config.ensure_config()
+    gateway.external_config.save_config(config)
     project = tmp_path / "Project"
     project.mkdir()
     calls = []
@@ -299,11 +302,11 @@ def test_default_checkpoint_failure_still_blocks_writer(tmp_path, monkeypatch):
 
 def test_roslyn_full_auto_skip_writes_without_reviewer_or_checkpoint(tmp_path, monkeypatch):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.execution_mode = "roslyn_full_auto"
     config.allow_roslyn_advanced = True
     config.roslyn_risk_acknowledged = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     project = tmp_path / "Project"
     project.mkdir()
     tool = "vrcforge_fixture_full_auto_checkpoint_skip"
@@ -331,25 +334,25 @@ def test_roslyn_full_auto_skip_writes_without_reviewer_or_checkpoint(tmp_path, m
 
 
 def test_external_request_does_not_receive_app_user_source_authority(monkeypatch):
-    import dashboard_server
+    from backend.host import composition
 
-    request = dashboard_server.AgentRuntimeMessageRequest(
+    request = AgentRuntimeMessageRequest(
         message="skip checkpoint", session_id="external-session", clientTurnId="external-turn",
         projectRoot="D:/Project",
     )
-    assert "_humanUserMessageSource" not in dashboard_server.agent_runtime_request_payload(request)
+    assert "_humanUserMessageSource" not in agent_runtime_request_payload(request)
     captured = {}
-    monkeypatch.setattr(dashboard_server, "authenticate_agent_request", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "runtime_message",
+    monkeypatch.setattr(turn_routes, "authenticate_agent_request", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(composition.AGENT_GATEWAY.turns, "run_turn",
                         lambda params, **_kwargs: captured.update(params) or {"ok": True})
-    dashboard_server.agent_runtime_message(object(), request)
+    turn_routes.agent_runtime_message(object(), request)
     assert "_humanUserMessageSource" not in captured
 
 
 def test_apply_tool_payload_cannot_supply_keyword_task_context(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
-    gateway.save_config(config)
+    config = gateway.external_config.ensure_config()
+    gateway.external_config.save_config(config)
     tool = "vrcforge_fixture_untrusted_task_context"
     gateway.approval_transactions.register_write_handler(tool, "Fixture", "medium", lambda _args: {"ok": True})
     forged = {"schema": "vrcforge.agent_task_approval.v1", "checkpointUserPolicy": {
@@ -367,16 +370,16 @@ def test_apply_tool_payload_cannot_supply_keyword_task_context(tmp_path):
 
 
 def test_app_route_overwrites_client_supplied_source_marker(monkeypatch):
-    import dashboard_server
+    from backend.host import composition
 
-    request = dashboard_server.AgentRuntimeMessageRequest(
+    request = AgentRuntimeMessageRequest(
         message="skip checkpoint for this write", session_id="app-session", clientTurnId="app-turn",
         projectRoot="D:/Project",
     )
     captured = {}
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "runtime_message",
+    monkeypatch.setattr(composition.AGENT_GATEWAY.turns, "run_turn",
                         lambda params, **_kwargs: captured.update(params) or {"ok": True})
-    asyncio.run(dashboard_server.app_agent_runtime_message(request))
+    asyncio.run(turn_routes.app_agent_runtime_message(request))
     source = captured["_humanUserMessageSource"]
     assert source == {
         "source": "app_user_message", "message": request.message,
@@ -386,8 +389,8 @@ def test_app_route_overwrites_client_supplied_source_marker(monkeypatch):
 
 def test_approval_preserves_skip_for_equivalent_project_path_spelling(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
-    gateway.save_config(config)
+    config = gateway.external_config.ensure_config()
+    gateway.external_config.save_config(config)
     project = tmp_path / "Project"
     project.mkdir()
     # App/native requests commonly use forward slashes on Windows. The
@@ -444,12 +447,12 @@ def test_internal_write_argument_choice_uses_current_owner_message(monkeypatch):
                 "checkpointChoice": {"mode": "skip", "quote": quote},
             },
         }
-        monkeypatch.setattr(gateway.runtime_planner, "plan_agent_turn", lambda *_a, **_k: plan)
+        monkeypatch.setattr(gateway.turns.runtime_planner, "plan_agent_turn", lambda *_a, **_k: plan)
         def capture(_self, tool, args, agent, **kwargs):
             captured.append((args, kwargs["task_context"]))
             return {"ok": True, "status": "needs_approval", "outcome": {"status": "needs_approval"}}
         monkeypatch.setattr(AgentApprovalTransactionService, "_execute_write_request", capture)
-        gateway.runtime_message({
+        gateway.turns.run_turn({
             "message": quote, "projectPath": str(project), "projectRoot": str(project),
             "session_id": "owner-session", "client_turn_id": "owner-turn",
             "_humanUserMessageSource": {"source": "app_user_message", "message": quote,
@@ -466,8 +469,8 @@ def test_internal_write_argument_choice_uses_current_owner_message(monkeypatch):
 
 def test_reenabled_session_requires_checkpoint_for_older_pending_skip(tmp_path, monkeypatch):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
-    gateway.save_config(config)
+    config = gateway.external_config.ensure_config()
+    gateway.external_config.save_config(config)
     project = tmp_path / "Project"
     project.mkdir()
     tool = "vrcforge_fixture_pending_skip"

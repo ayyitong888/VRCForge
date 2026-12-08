@@ -6,7 +6,9 @@ from contextlib import nullcontext
 
 import pytest
 
-from runtime_planner_service import PlannerTurnMetadata
+from tests.subagent_execution_fixture import subagent_execution
+
+from backend.agent.contracts import PlannerTurnMetadata
 from tests.test_native_runtime_gateway import call, runtime_state
 from tests.test_sub_agent_runtime_integration import _child_gateway, _finish
 
@@ -26,7 +28,7 @@ class RoutedTurn:
 
 def _run(gateway, tmp_path, *, task, turn_id, provider="fixture-provider", model="fixture-child-model",
          is_resume=False):
-    return gateway.run_sub_agent_llm(
+    return gateway.continuations.run_sub_agent_llm(
         task=task,
         child_session_id="resumable-child",
         provider=provider,
@@ -49,7 +51,7 @@ def test_same_child_resumes_two_tool_history_and_role_scope_is_applied(tmp_path)
         _finish,
         {"role": "assistant", "content": "The saved reads plus the new question support the answer."},
     ])
-    gateway.runtime_planner._turn = RoutedTurn()
+    gateway.turns.runtime_planner.turn_scope.binding = RoutedTurn()
     gateway.register_tool("vrcforge_read_other_file", "When to use: read. When NOT to use: write.",
                           "plan/preview", lambda params: {"text": "outside role scope"}, write=False)
 
@@ -83,11 +85,11 @@ def test_resume_rejects_changed_project_or_missing_history_before_provider(
     tmp_path, child_session_id, requested_project,
 ):
     gateway, model, _invoked = _child_gateway(tmp_path, [_finish])
-    gateway.runtime_planner._turn = RoutedTurn()
+    gateway.turns.runtime_planner.turn_scope.binding = RoutedTurn()
     if child_session_id == "resumable-child":
         _run(gateway, tmp_path, task="Create history", turn_id="initial-turn")
     with pytest.raises(Exception, match="original child history is unavailable"):
-        gateway.run_sub_agent_llm(
+        gateway.continuations.run_sub_agent_llm(
             task="Resume history", child_session_id=child_session_id,
             provider="fixture-provider", model="fixture-child-model",
             system_prompt="Continue.", max_steps=2, project_path=str(tmp_path / requested_project),
@@ -105,7 +107,7 @@ def test_fresh_gateway_reloads_native_history_and_resumes_same_child(tmp_path):
         call("read-b", "vrcforge_read_text_file", {"path": "b.txt"}),
         _finish,
     ])
-    first_gateway.runtime_planner._turn = RoutedTurn()
+    first_gateway.turns.runtime_planner.turn_scope.binding = RoutedTurn()
     initial = _run(first_gateway, tmp_path, task="Persisted child question", turn_id="initial-turn")
     assert initial["ok"] is True
     assert initial["resumable"] is True
@@ -113,7 +115,7 @@ def test_fresh_gateway_reloads_native_history_and_resumes_same_child(tmp_path):
     reopened_gateway, reopened_model, _invoked = _child_gateway(
         tmp_path, [{"role": "assistant", "content": "Continued after Gateway restart."}],
     )
-    reopened_gateway.runtime_planner._turn = RoutedTurn()
+    reopened_gateway.turns.runtime_planner.turn_scope.binding = RoutedTurn()
     resumed = _run(reopened_gateway, tmp_path, task="Resume after Gateway restart", turn_id="resume-turn",
                    is_resume=True)
     assert resumed["ok"] is True
@@ -134,7 +136,7 @@ def test_small_window_compaction_emits_one_durable_child_timeline_marker(tmp_pat
         {"role": "assistant", "content": "Recent settled inspection."},
         {"role": "assistant", "content": "Another settled inspection."},
     ])
-    gateway.runtime_planner._turn = RoutedTurn()
+    gateway.turns.runtime_planner.turn_scope.binding = RoutedTurn()
     assert _run(gateway, tmp_path, task="Inspect the old evidence", turn_id="first")["ok"]
     assert _run(gateway, tmp_path, task="Inspect the first recent scope", turn_id="recent-1", is_resume=True)["ok"]
     assert _run(gateway, tmp_path, task="Inspect the second recent scope", turn_id="recent-2", is_resume=True)["ok"]
@@ -142,9 +144,9 @@ def test_small_window_compaction_emits_one_durable_child_timeline_marker(tmp_pat
     reopened, model, new_calls = _child_gateway(tmp_path, [
         {"role": "assistant", "content": "Continued with the summary after compaction."},
     ])
-    reopened.runtime_planner._turn = RoutedTurn(8000)
+    reopened.turns.runtime_planner.turn_scope.binding = RoutedTurn(8000)
     compactor = Compactor("Verified historical observation, retained for the child.")
-    reopened.runtime_planner._compactor = compactor
+    reopened.turns.runtime_planner._compactor = compactor
     resumed = _run(reopened, tmp_path, task="Continue from the old evidence", turn_id="second", is_resume=True)
     assert resumed["ok"], resumed.get("error")
     assert len(compactor.calls) == len(model.requests) == 1
@@ -167,10 +169,10 @@ def test_registry_resume_retains_authoritative_child_scope_after_compaction(tmp_
         {"role": "assistant", "content": "The first recent child turn is complete."},
         {"role": "assistant", "content": "The second recent child turn is complete."},
     ])
-    runtime.runtime_planner._turn = RoutedTurn()
+    runtime.turns.runtime_planner.turn_scope.binding = RoutedTurn()
     root = tmp_path / "registry"
     roles = build_sub_agent_roles()
-    registry = SubAgentTaskRegistry(root, roles, build_sub_agent_role_handlers(runtime))
+    registry = SubAgentTaskRegistry(root, roles, build_sub_agent_role_handlers(subagent_execution(runtime)))
     original = "Recover all EX-menu bindings from the delegated avatar scope."
     source = registry.create_task(role="llm_readonly", task=original, display_name="Reviewer",
                                   parent_session_id="parent", project_path=str(tmp_path / "runtime"))["task"]
@@ -182,10 +184,10 @@ def test_registry_resume_retains_authoritative_child_scope_after_compaction(tmp_
     assert len(initial_model.requests) == 3
 
     reopened, model, _ = _child_gateway(tmp_path / "runtime", [{"role": "assistant", "content": "Continued."}])
-    reopened.runtime_planner._turn = RoutedTurn(8000)
+    reopened.turns.runtime_planner.turn_scope.binding = RoutedTurn(8000)
     compactor = Compactor("Prior content compressed without the delegated objective.")
-    reopened.runtime_planner._compactor = compactor
-    restored = SubAgentTaskRegistry(root, roles, build_sub_agent_role_handlers(reopened))
+    reopened.turns.runtime_planner._compactor = compactor
+    restored = SubAgentTaskRegistry(root, roles, build_sub_agent_role_handlers(subagent_execution(reopened)))
     resumed = restored.resume_task(latest["id"], task="Continue using the same scope.")["task"]
     restored._threads[resumed["id"]].join(5)
     assert len(compactor.calls) == len(model.requests) == 1
@@ -219,10 +221,10 @@ def test_registry_resume_keeps_budget_pause_evidence_and_remaining_objective_aft
         {"role": "assistant", "content": " earlier child output" * 7500},
         call("read", "vrcforge_read_text_file", {"path": "a.txt"}),
     ])
-    runtime.runtime_planner._turn = RoutedTurn()
+    runtime.turns.runtime_planner.turn_scope.binding = RoutedTurn()
     root = tmp_path / "registry"
     roles = build_sub_agent_roles()
-    registry = SubAgentTaskRegistry(root, roles, build_sub_agent_role_handlers(runtime))
+    registry = SubAgentTaskRegistry(root, roles, build_sub_agent_role_handlers(subagent_execution(runtime)))
     original = "Inspect the delegated fixture and report the evidence."
     source = registry.create_task(role="llm_readonly", task=original, display_name="Reviewer",
                                   parent_session_id="parent", project_path=str(tmp_path / "runtime"),
@@ -235,10 +237,10 @@ def test_registry_resume_keeps_budget_pause_evidence_and_remaining_objective_aft
     assert registry.get_task(paused["id"])["task"]["status"] == "paused"
 
     reopened, model, _ = _child_gateway(tmp_path / "runtime", [{"role": "assistant", "content": "Findings reported."}])
-    reopened.runtime_planner._turn = RoutedTurn(8000)
+    reopened.turns.runtime_planner.turn_scope.binding = RoutedTurn(8000)
     compactor = Compactor("Prior content compressed without the child handoff details.")
-    reopened.runtime_planner._compactor = compactor
-    restored = SubAgentTaskRegistry(root, roles, build_sub_agent_role_handlers(reopened))
+    reopened.turns.runtime_planner._compactor = compactor
+    restored = SubAgentTaskRegistry(root, roles, build_sub_agent_role_handlers(subagent_execution(reopened)))
     resumed = restored.resume_task(paused["id"], task="Conclude using the evidence already collected.")["task"]
     restored._threads[resumed["id"]].join(5)
     assert restored.get_task(resumed["id"])["task"]["status"] == "completed"

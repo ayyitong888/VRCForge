@@ -4,7 +4,7 @@ import re
 from agent_native_history_store import NativeHistoryStore
 from agent_runtime_session_state import native_model_history
 from context_compaction import MODEL_HANDOFF_PREFIX, compact_context
-from runtime_planner_service import _bind_native_image_blocks
+from backend.context.attachments import _bind_native_image_blocks
 from tests.test_native_context_compaction import fixture
 from tests.test_native_model_handoff import _request
 
@@ -57,8 +57,8 @@ def test_oversized_native_input_preserves_a_fixed_excerpt_and_the_full_file(tmp_
     store = NativeHistoryStore(tmp_path / "history")
     compactor = _NarrativeCompactor(question)
     _, planner, _, turn = fixture(compactor, current=message, limit=16000, store=store)
-    with planner.bind_turn({}):
-        planner.maybe_compact_native_context(_request(planner, turn.snapshot()), turn, force=True)
+    with planner.turn_scope.bind({}):
+        planner.native_compaction.compact(_request(planner, turn.snapshot()), turn, force=True)
     assert turn.compaction["applied"] is True and turn.compaction["pressure"] is False
     assert turn.compaction["afterTokens"] < turn.compaction["triggerTokens"]
     quotes = [quote for prompt in compactor.prompts for quote in _quotes(prompt) if question in quote]
@@ -93,8 +93,8 @@ def test_many_ordinary_quotes_stay_one_per_page_set_then_fit_below_read_only(tmp
     for index, quote in enumerate(ordinary):
         state.append_native_user("s", binding="b", input_id=f"note-{index}", message=quote)
     state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": "已经检查第一轮资产。"})
-    with planner.bind_turn({}):
-        planner.maybe_compact_native_context(_request(planner, turn.snapshot()), turn, force=True)
+    with planner.turn_scope.bind({}):
+        planner.native_compaction.compact(_request(planner, turn.snapshot()), turn, force=True)
 
     assert len(compactor.prompts) >= 2
     quoted = [quote for prompt in compactor.prompts for quote in _quotes(prompt)]

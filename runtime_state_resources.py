@@ -7,6 +7,9 @@ import json
 import re
 from urllib.parse import parse_qs, urlsplit
 
+from backend.external.resource_contract import McpResourceError, RESOURCE_MIME_TYPE, resource_base_uri, scoped_base_uri
+
+
 RESOURCE_TYPE = "runtime_observation_state_page"
 PAGE_LIMIT = 16
 MAX_RESOURCE_BYTES = 32768
@@ -39,11 +42,10 @@ def read_state_page(envelope):
     data = envelope["data"]
     if envelope.get("contentHash") != _hash({"identity": envelope["identity"], "data": data}):
         raise ValueError("Captured state resource content or identity changed.")
-    from mcp_resource_registry import _base_uri, scoped_base_uri
     base = scoped_base_uri(_uri(data["jobId"], data["frameIndex"], data["offset"]), envelope.get("contextId"))
     query = parse_qs(urlsplit(envelope["uri"]).query, keep_blank_values=True)
     stores = query.get("store", [])
-    if (_base_uri(envelope["uri"]) != base or query.get("revision") != ["1"]
+    if (resource_base_uri(envelope["uri"]) != base or query.get("revision") != ["1"]
             or len(stores) != 1 or not re.fullmatch(r"[0-9a-f]{32}", stores[0])
             or envelope["identity"].get("jobId") != data["jobId"]):
         raise ValueError("Captured state resource URI identity differs.")
@@ -52,7 +54,6 @@ def read_state_page(envelope):
     encoded = _encoded(envelope)
     if len(encoded) > MAX_RESOURCE_BYTES:
         raise ValueError("Captured state page exceeds its bounded resource size.")
-    from mcp_resource_registry import RESOURCE_MIME_TYPE
     return {"contents": [{"uri": envelope["uri"], "mimeType": RESOURCE_MIME_TYPE, "text": encoded.decode("utf-8")}]}
 
 
@@ -145,7 +146,6 @@ def project_receipt(registry, receipt, execution_target, *, state_detail="resour
         state_hash = _hash(states)
         first_uri = registry.revision_uri(_uri(job, index, 0), 1)
         # Re-reading a job must not replace its original historical capture.
-        from mcp_resource_registry import McpResourceError
         try:
             existing = json.loads(registry.read(first_uri)["contents"][0]["text"])
         except McpResourceError:

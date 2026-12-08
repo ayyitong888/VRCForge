@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-import dashboard_server
-from agent_gateway import AgentGateway
+from backend.host import composition
+from backend.host.gateway import AgentGateway
 from agent_mcp_2026 import PROTOCOL_VERSION, Mcp2026Router
 from agent_mcp_standard import LATEST_PROTOCOL_VERSION, McpStandardRouter
 from tool_effect import ToolEffect
@@ -29,18 +29,18 @@ def test_all_first_party_registration_sites_declare_an_effect() -> None:
 
 
 def test_all_first_party_runtime_tools_and_projections_share_the_declared_effect() -> None:
-    gateway = dashboard_server.AGENT_GATEWAY
-    config = gateway.ensure_config()
+    gateway = composition.AGENT_GATEWAY
+    config = gateway.external_config.ensure_config()
     assert gateway._tools and gateway._write_handlers
     assert all(tool.effect is not None for tool in gateway._tools.values())
     for tool in gateway._tools.values():
-        descriptor = gateway.shared_agent_tool_descriptor(tool.name, write=False, config=config)
+        descriptor = gateway.external_catalog.shared_agent_tool_descriptor(tool.name, write=False, config=config)
         assert descriptor["effect"] == descriptor["_meta"]["effect"] == tool.effect.value, tool.name
     for handler in gateway._write_handlers.values():
-        descriptor = gateway.shared_agent_tool_descriptor(handler.name, write=True, config=config)
+        descriptor = gateway.external_catalog.shared_agent_tool_descriptor(handler.name, write=True, config=config)
         assert descriptor["effect"] == descriptor["_meta"]["effect"] == "write", handler.name
     for project_context in (True, False):
-        catalog = dashboard_server._RuntimePlannerCatalog().read(
+        catalog = composition.create_runtime_planner_catalog().read(
             "execution", project_context_active=project_context,
         )
         for tool in catalog.routable_tools:
@@ -50,7 +50,7 @@ def test_all_first_party_runtime_tools_and_projections_share_the_declared_effect
 
 
 def test_session_changes_have_a_separate_effect_from_reads_and_approved_writes() -> None:
-    tools = dashboard_server.AGENT_GATEWAY._tools
+    tools = composition.AGENT_GATEWAY._tools
     for name in (
         "vrcforge_progress_replace",
         "vrcforge_progress_create",
@@ -84,13 +84,13 @@ def test_missing_effect_uses_the_existing_write_approval(mode: str, tmp_path: Pa
         "ok": True, "status": "written", "committed": True, "persistedReadback": True,
     })
     tool = gateway._tools[name]
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     assert tool.effect is None
     assert tool.write is True
     assert tool.effective_effect is ToolEffect.WRITE
-    assert not gateway._tool_runtime_visible(tool, config, "planning")
-    assert gateway._tool_runtime_visible(tool, config, "execution")
-    assert not gateway._external_mcp_read_tool_block(tool, config)
+    assert not gateway.external_catalog.tool_available(tool, config, "planning", external=False)
+    assert gateway.external_catalog.tool_available(tool, config, "execution", external=False)
+    assert not gateway.external_catalog.read_tool_block(tool, config)
     assert gateway.runtime_skills.execute(name, {}, "fixture")["status"] == "blocked"
 
     result = run(gateway, project, message="Use the fixture write", maxAgenticTurns=1)
@@ -122,7 +122,7 @@ def test_missing_effect_requires_app_confirmation_for_external_mcp(tmp_path: Pat
     gateway.register_tool(name, "Fixture", "read/debug", lambda args: handled.append(args) or {
         "ok": True, "status": "written", "committed": True, "persistedReadback": True,
     })
-    gateway.register_external_mcp_unity_tool(name, "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(name, "avatar")
     descriptor = next(tool for tool in gateway.build_external_mcp_tools(
         "execution", tool_blocks=["avatar"],
     ) if tool["name"] == name)
@@ -135,20 +135,20 @@ def test_missing_effect_requires_app_confirmation_for_external_mcp(tmp_path: Pat
 
     # An unclassified tool cannot turn its write into a trusted preview.
     args = {"projectPath": str(project), "value": "exact", "preview": True}
-    direct = gateway.call_tool(name, args, agent_name="fixture")
+    direct = gateway.tool_calls.call_tool(name, args, agent_name="fixture")
     assert direct["status"] == "pending"
     assert direct["approval"]["requiresExplicitApproval"] is True
     assert not handled
-    proposal = gateway.call_external_mcp_tool(name, args)
+    proposal = gateway.external_tools.call_external_mcp_tool(name, args)
     assert proposal["status"] == "awaiting_approval"
     assert not handled
-    rejected = gateway.call_external_mcp_tool(
+    rejected = gateway.external_tools.call_external_mcp_tool(
         name, {**args, "confirmation": {**proposal["confirmation"], "decision": "approve"}},
     )
     assert rejected["status"] == "awaiting_approval" and not handled
 
     confirmation = review_external_proposal(gateway, proposal)
-    applied = gateway.call_external_mcp_tool(name, {**args, "confirmation": confirmation})
+    applied = gateway.external_tools.call_external_mcp_tool(name, {**args, "confirmation": confirmation})
     assert applied["status"] == "done"
     assert applied["checkpointId"] == applied["checkpoint"]["id"]
     assert applied["checkpoint"]["status"] in {"created", "ready"}
@@ -195,7 +195,7 @@ def test_external_app_artifact_tools_keep_their_existing_direct_lane(name: str, 
 
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
     _set_mode(gateway, "approval")
-    registered = dashboard_server.AGENT_GATEWAY._tools[name]
+    registered = composition.AGENT_GATEWAY._tools[name]
     calls = []
     gateway.register_tool(name, registered.description, registered.category, lambda args: calls.append(args) or {
         "ok": True, "message": "The App artifact was written.",
@@ -212,7 +212,7 @@ def test_external_app_artifact_tools_keep_their_existing_direct_lane(name: str, 
     )}
 
     arguments = {"projectPath": str(tmp_path)} if block == "project" else {"recoveryId": "fixture"}
-    result = gateway.call_external_mcp_tool(name, arguments)
+    result = gateway.external_tools.call_external_mcp_tool(name, arguments)
     assert result["status"] == "done"
     assert result["result"]["persistedReadback"] is True
     assert calls == [arguments]

@@ -1,12 +1,15 @@
 from __future__ import annotations
+from backend.unity import write_contract
+from backend.unity import approved_writes, checkpoint_footprint, checkpoint_io
 
 import zipfile
 from dataclasses import replace
 from pathlib import Path
 
-import dashboard_server
-from agent_gateway import AgentGateway
-from agent_approval_transactions import _domain_write_receipt
+from backend.host import composition
+from backend.host.gateway import AgentGateway
+from backend.approval.transactions import _domain_write_receipt
+import backend.approval.transactions as approval_transactions
 from agent_tool_result_contract import normalize_agent_tool_result
 from external_mcp_tool_blocks import EXTERNAL_MCP_READ_TOOL_BLOCKS, EXTERNAL_MCP_WRITE_TOOL_BLOCKS
 from unity_execution_plans_scene import build_save_asset_wrapper_arguments
@@ -20,8 +23,8 @@ def test_single_asset_save_has_matching_inner_and_external_tool_surface() -> Non
     assert PREVIOUS_CORE_TOOL_CONTRACT_VERSION == "194"
     assert EXPECTED_TOOL_COUNT == 107
     assert "vrc_save_asset" in EXPECTED_TOOL_NAMES
-    assert "vrc_save_asset" in dashboard_server.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
-    assert "vrcforge_save_asset" in dashboard_server.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
+    assert "vrc_save_asset" in write_contract.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
+    assert "vrcforge_save_asset" in write_contract.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
     assert "vrcforge_preview_save_asset" in EXTERNAL_MCP_READ_TOOL_BLOCKS["project"]
     assert "vrcforge_save_asset" in EXTERNAL_MCP_WRITE_TOOL_BLOCKS["project"]
 
@@ -42,33 +45,33 @@ def test_single_asset_save_has_matching_inner_and_external_tool_surface() -> Non
         "projectPath": "D:/Unity/Avatar",
         "executionTarget": {"schema": "vrcforge.execution_target_ref.v1"},
     }
-    assert dashboard_server.build_unity_mcp_write_execution_plan(wrapper) == [
+    assert approved_writes.build_unity_mcp_write_execution_plan(wrapper) == [
         ("vrc_save_asset", {"assetPath": "Assets/Menu.asset", "preview": False})
     ]
 
-    write_descriptor = dashboard_server.AGENT_GATEWAY.shared_agent_tool_descriptor(
+    write_descriptor = composition.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(
         "vrcforge_save_asset", write=True, exposure_layer="execution",
     )
-    preview_descriptor = dashboard_server.AGENT_GATEWAY.shared_agent_tool_descriptor(
+    preview_descriptor = composition.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(
         "vrcforge_preview_save_asset", write=False, exposure_layer="planning",
     )
     assert write_descriptor["inputSchema"]["required"] == [
         "projectPath", "assetPath",
     ]
-    assert "When NOT to use:" in dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_save_asset"].description
+    assert "When NOT to use:" in composition.AGENT_GATEWAY._write_handlers["vrcforge_save_asset"].description
     assert preview_descriptor["name"] == "vrcforge_preview_save_asset"
 
-    internal = dashboard_server._RuntimePlannerCatalog().read(
+    internal = composition.create_runtime_planner_catalog().read(
         "execution", project_context_active=True,
     )
     internal_names = {tool.runtime_name for tool in internal.routable_tools}
     external_names = {
-        tool["name"] for tool in dashboard_server.AGENT_GATEWAY.build_external_mcp_tools(
+        tool["name"] for tool in composition.AGENT_GATEWAY.build_external_mcp_tools(
             "execution", tool_blocks=["project"],
         )
     }
     external_previews = {
-        tool["name"] for tool in dashboard_server.AGENT_GATEWAY.build_external_mcp_tools(
+        tool["name"] for tool in composition.AGENT_GATEWAY.build_external_mcp_tools(
             "planning", tool_blocks=["project"],
         )
     }
@@ -80,14 +83,14 @@ def test_single_asset_save_has_matching_inner_and_external_tool_surface() -> Non
 
 def test_asset_save_checkpoint_snapshots_only_the_approved_asset_without_core_preflight(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(
-        dashboard_server, "save_asset_sync",
+        approved_writes, "save_asset_sync",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("checkpoint must not repeat Core preview")),
     )
     monkeypatch.setattr(
-        dashboard_server, "prepare_unity_checkpoint_sync",
+        checkpoint_io, "prepare_unity_checkpoint_sync",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("must not make a project-wide checkpoint")),
     )
-    prepared = dashboard_server.prepare_authoritative_unity_checkpoint_sync(
+    prepared = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         tmp_path,
         {
             "_checkpointTargetTool": "vrcforge_save_asset",
@@ -116,9 +119,9 @@ def test_asset_save_checkpoint_snapshots_only_the_approved_asset_without_core_pr
 
 
 def test_registered_asset_save_handler_calls_core_once_and_normalizes_saved_and_noop(monkeypatch) -> None:
-    from vrchat_blendshape_agent import McpResult
+    from backend.common.values import McpResult
 
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_save_asset"]
+    handler = composition.AGENT_GATEWAY._write_handlers["vrcforge_save_asset"]
     samples = (
         ({
             "schema": "vrcforge.asset_save.v1", "ok": True, "preview": False,
@@ -143,7 +146,7 @@ def test_registered_asset_save_handler_calls_core_once_and_normalizes_saved_and_
             calls.append((tool_name, dict(arguments)))
             return McpResult(0, "", "", {"structuredContent": raw})
 
-        monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+        monkeypatch.setattr(approved_writes, "invoke_unity_mcp", invoke)
         prepared_arguments, preview = handler.request_preparer(
             {"projectPath": "D:/Unity/Avatar", "assetPath": "Assets/Menu.asset"}, None,
         )
@@ -167,7 +170,7 @@ def test_registered_asset_save_handler_calls_core_once_and_normalizes_saved_and_
 
 def test_prewrite_checkpoint_archives_only_asset_and_rejects_missing_asset_before_core(monkeypatch, tmp_path) -> None:
     from test_agent_checkpoint_recovery_service import _gateway
-    from vrchat_blendshape_agent import McpResult
+    from backend.common.values import McpResult
 
     project = tmp_path / "project"
     for directory in ("Assets", "Packages", "ProjectSettings"):
@@ -180,7 +183,7 @@ def test_prewrite_checkpoint_archives_only_asset_and_rejects_missing_asset_befor
     ):
         (project / relative).write_text(content, encoding="utf-8")
 
-    registered = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_save_asset"]
+    registered = composition.AGENT_GATEWAY._write_handlers["vrcforge_save_asset"]
     gateway = _gateway(tmp_path / "app")
     service = gateway.approval_transactions
     service.register_write_handler(
@@ -190,9 +193,10 @@ def test_prewrite_checkpoint_archives_only_asset_and_rejects_missing_asset_befor
         approved_execution_plan_builder=registered.approved_execution_plan_builder,
         requires_approved_execution_context=registered.requires_approved_execution_context,
     )
-    service._ports = replace(
-        service._ports,
-        run_git=lambda *_args, **_kwargs: {"ok": False, "returncode": 1, "stdout": "", "error": "no repository"},
+    monkeypatch.setattr(
+        approval_transactions,
+        "run_git",
+        lambda *_args, **_kwargs: {"ok": False, "returncode": 1, "stdout": "", "error": "no repository"},
     )
 
     calls = []
@@ -205,7 +209,7 @@ def test_prewrite_checkpoint_archives_only_asset_and_rejects_missing_asset_befor
             "mutationApplied": True, "committed": True, "commitState": "committed",
             "commitStateKnown": True, "verified": True,
         }})
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(approved_writes, "invoke_unity_mcp", invoke)
 
     prepared, _preview = registered.request_preparer(
         {"projectPath": str(project), "assetPath": "Assets/Menu.asset"}, None,

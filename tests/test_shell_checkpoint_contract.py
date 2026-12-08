@@ -1,5 +1,6 @@
 """Shell checkpoint dispatch must use the installed callback contract."""
-from agent_gateway import AgentGateway
+from backend.unity import checkpoint_io
+from backend.host.gateway import AgentGateway
 
 
 def test_registered_checkpoint_callback_keeps_default_and_exact_scope(tmp_path, monkeypatch):
@@ -11,12 +12,12 @@ def test_registered_checkpoint_callback_keeps_default_and_exact_scope(tmp_path, 
         def core_info(self): return {'checkpointPrepareSavesDirtyAssets': False}
 
     seen = []
-    monkeypatch.setattr(server, 'UnityMcpCoreClient', Core)
-    monkeypatch.setattr(server, 'build_agent_connection_request', lambda _args: {})
-    monkeypatch.setattr(server, 'load_dashboard_settings', lambda _args: SimpleNamespace(unity_mcp_timeout_seconds=30))
-    monkeypatch.setattr(server, 'invoke_unity_mcp', lambda _settings, _tool, args, **_kwargs: seen.append(args) or {'ok': True})
-    monkeypatch.setattr(server, 'normalize_unity_checkpoint_result', lambda value, _root: value)
-    callback = server.prepare_unity_checkpoint_sync
+    monkeypatch.setattr(checkpoint_io, 'UnityMcpCoreClient', Core)
+    monkeypatch.setattr(checkpoint_io, 'build_agent_connection_request', lambda _args: {})
+    monkeypatch.setattr(checkpoint_io, 'load_dashboard_settings', lambda _args: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    monkeypatch.setattr(checkpoint_io, 'invoke_unity_mcp', lambda _settings, _tool, args, **_kwargs: seen.append(args) or {'ok': True})
+    monkeypatch.setattr(checkpoint_io, 'normalize_unity_checkpoint_result', lambda value, _root: value)
+    callback = checkpoint_io.prepare_unity_checkpoint_sync
     assert callback(tmp_path)['ok'] is True
     assert seen[-1] == {'projectPath': str(tmp_path)}
     assert callback(tmp_path, checkpoint_files=['Assets/Owned.mat'])['ok'] is True
@@ -29,7 +30,7 @@ def test_registered_checkpoint_callback_keeps_default_and_exact_scope(tmp_path, 
 def test_native_shell_keeps_current_user_checkpoint_choice(tmp_path, monkeypatch):
     from tests.test_native_runtime_gateway import call, setup_gateway
     from tests.test_runtime_planner_service import FakeCatalog
-    from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool
+    from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
 
     quote = 'Skip the checkpoint for this write'
     message = quote + '. Create the requested copy.'
@@ -43,7 +44,7 @@ def test_native_shell_keeps_current_user_checkpoint_choice(tmp_path, monkeypatch
     tool = PlannerTool('vrcforge_execute_shell', 'Run a command.', 'write', write=True,
                        input_schema={'type': 'object', 'properties': {'command': {'type': 'string'}},
                                      'required': ['command'], 'additionalProperties': False})
-    gateway.runtime_planner._catalog = FakeCatalog(
+    gateway.turns.runtime_planner._catalog = FakeCatalog(
         execution=PlannerCatalogSnapshot(visible_tools=(tool,), routable_tools=(tool,)))
     captured = []
 
@@ -53,7 +54,7 @@ def test_native_shell_keeps_current_user_checkpoint_choice(tmp_path, monkeypatch
                 'session': {'sessionId': 'controlled-shell', 'status': 'running'}}
 
     monkeypatch.setattr(gateway.shell, 'execute', execute)
-    gateway.runtime_message({
+    gateway.turns.run_turn({
         'message': message, 'sessionId': 'shell-skip-session',
         'clientTurnId': 'shell-skip-client', 'projectRoot': str(tmp_path),
         'maxAgenticTurns': 4,
@@ -72,7 +73,8 @@ def test_native_shell_keeps_current_user_checkpoint_choice(tmp_path, monkeypatch
 
 def test_loaded_shell_write_alias_keeps_checkpoint_choice():
     import json
-    from runtime_planner_service import EXPOSURE_LAYER_EXECUTION, PlannerCatalogSnapshot, PlannerTool
+    from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION
+    from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
     from tests.native_planner_fixture import make_native_planner_turn
     from tests.test_runtime_planner_service import FakeCatalog, NativeModel, native_call, service
 

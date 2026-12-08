@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-import dashboard_server
+from backend.host import composition
 from path_to_skill_controller import PathToSkillWriteService
 
 
@@ -13,7 +13,7 @@ def test_export_parent_failure_does_not_leave_published_source(tmp_path):
     blocker = tmp_path / 'not-a-directory'
     blocker.write_bytes(b'keep-existing-file')
     with pytest.raises((OSError, ValueError)):
-        dashboard_server.PATH_TO_SKILL_WRITE.write({
+        composition.SKILL_PACKAGES.path_write.write({
             'summary': {'status': 'passed', 'workflow': 'captured_workflow', 'steps': ['captured.read']},
             'outputPath': str(source), 'writeSource': True,
             'exportVsk': True, 'confirmExport': True,
@@ -29,7 +29,7 @@ def test_export_failure_preserves_source_changed_after_publication(tmp_path, cha
     source = tmp_path / 'source'
     blocker = tmp_path / 'blocker'
     blocker.write_bytes(b'keep')
-    ports = dashboard_server.PATH_TO_SKILL_WRITE._ports
+    ports = composition.SKILL_PACKAGES.path_write._ports
     snapshots = {}
 
     def prepare_parent(path):
@@ -60,7 +60,7 @@ def test_export_failure_preserves_source_changed_after_publication(tmp_path, cha
 @pytest.mark.parametrize('collision', [False, True])
 def test_actual_export_success_and_late_destination_collision(tmp_path, collision):
     source, output = tmp_path / 'source', tmp_path / 'result.vsk'
-    ports = dashboard_server.PATH_TO_SKILL_WRITE._ports
+    ports = composition.SKILL_PACKAGES.path_write._ports
 
     def prepare_parent(path):
         ports.ensure_parent(path)
@@ -81,4 +81,4 @@ def test_actual_export_success_and_late_destination_collision(tmp_path, collisio
     else:
         result = service.write(arguments)
         assert result['ok'] and output.is_file() and source.is_dir()
-        assert dashboard_server.skill_package_service().inspect_package(output).manifest['id'] == result['manifest']['id']
+        assert composition.SKILL_PACKAGES.skill_package_service().inspect_package(output).manifest['id'] == result['manifest']['id']

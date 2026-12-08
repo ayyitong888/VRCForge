@@ -1,12 +1,15 @@
+from backend.application import compaction as compaction_application
+from backend.transport.http import turns as turn_routes
+import vrchat_blendshape_agent as model_sdk
 import json
 from types import SimpleNamespace
 
 import pytest
 
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 from dashboard_api_models import AgentCompactRequest
 from context_compaction import MODEL_HANDOFF_PREFIX
-from runtime_planner_service import PlannerModelResult
+from backend.agent.contracts import PlannerModelResult
 
 
 def _request() -> AgentCompactRequest:
@@ -15,7 +18,7 @@ def _request() -> AgentCompactRequest:
 
 def test_standalone_compact_routes_prior_handoff_as_state_and_keeps_archive(monkeypatch):
     settings = SimpleNamespace(llm_provider="openai", llm_api_key="test", llm_model="model")
-    monkeypatch.setattr(dashboard, "load_dashboard_settings", lambda _request: settings)
+    monkeypatch.setattr(turn_routes.manual_compaction, "settings", lambda: settings)
     prior = {"role": "agent", "text": MODEL_HANDOFF_PREFIX + "Previous handoff"}
     recent = {"role": "user", "text": "New information"}
 
@@ -26,22 +29,23 @@ def test_standalone_compact_routes_prior_handoff_as_state_and_keeps_archive(monk
         assert kwargs["handoff_archive_indices"] == [1]
         return {"ok": True, "summary": "fixture"}
 
-    monkeypatch.setattr(dashboard, "compact_context", compact)
-    assert dashboard.app_agent_compact(AgentCompactRequest(history=[prior, recent]))["ok"] is True
+    monkeypatch.setattr(compaction_application, "compact_context", compact)
+    assert turn_routes.app_agent_compact(AgentCompactRequest(history=[prior, recent]))["ok"] is True
 
 
 def test_standalone_residual_budget_folds_only_completed_detail_and_preserves_graph(monkeypatch):
     from agent_handoff_graph import HANDOFF_GRAPH_SCHEMA, parse_handoff_graph
-    from context_compaction import estimate_compaction_prompt_tokens, normalize_compaction_recovery
+    from context_compaction import estimate_compaction_prompt_tokens
+    from backend.sessions.history_format import normalize_compaction_recovery
 
     settings = SimpleNamespace(llm_provider="openai", llm_api_key="test", llm_model="model")
-    monkeypatch.setattr(dashboard, "load_dashboard_settings", lambda _request: settings)
+    monkeypatch.setattr(turn_routes.manual_compaction, "settings", lambda: settings)
     prompts = []
     def summarize(_settings, prompt):
         prompts.append(prompt)
         return PlannerModelResult("{}")
 
-    monkeypatch.setattr(dashboard, "request_llm_plan_with_metadata", summarize)
+    monkeypatch.setattr(model_sdk, "request_llm_plan_with_metadata", summarize)
     source = {"type": "receipt", "id": "read-verified"}
     facts = "Long closed observation. " * 700
     prior = {"schema": HANDOFF_GRAPH_SCHEMA, "nodes": {
@@ -49,7 +53,7 @@ def test_standalone_residual_budget_folds_only_completed_detail_and_preserves_gr
                  "packagePreflight": {"ready": True, "receiptId": source["id"]}},
         "item": {"kind": "issue", "status": "closed", "text": "Resolved item", "facts": facts, "evidence": [source]},
     }, "edges": [["done", "blocked_by", "item", {"evidence": [source], "reason": "Verified"}]]}
-    result = dashboard.app_agent_compact(AgentCompactRequest(history=[
+    result = turn_routes.app_agent_compact(AgentCompactRequest(history=[
         {"role": "agent", "text": MODEL_HANDOFF_PREFIX + json.dumps(prior)},
         {"role": "user", "text": "Please continue reviewing the export."},
     ], target_tokens=1200, real_context_limit=32_000))
@@ -64,14 +68,14 @@ def test_standalone_residual_budget_folds_only_completed_detail_and_preserves_gr
 
 def test_standalone_compact_preserves_provider_usage_and_uses_metadata_route(monkeypatch):
     settings = SimpleNamespace(llm_provider="openai", llm_api_key="test", llm_model="model")
-    monkeypatch.setattr(dashboard, "load_dashboard_settings", lambda _request: settings)
+    monkeypatch.setattr(turn_routes.manual_compaction, "settings", lambda: settings)
     monkeypatch.setattr(
         dashboard,
         "request_llm_plan",
         lambda *_args, **_kwargs: pytest.fail("standalone compaction must retain provider metadata"),
     )
     monkeypatch.setattr(
-        dashboard,
+        model_sdk,
         "request_llm_plan_with_metadata",
         lambda *_args, **_kwargs: PlannerModelResult(
             "summary", usage={"exact": True, "inputTokens": 120, "outputTokens": 8, "totalTokens": 128}
@@ -82,8 +86,8 @@ def test_standalone_compact_preserves_provider_usage_and_uses_metadata_route(mon
         assert summarizer("page") == "summary"
         return {"ok": True, "summary": "summary", "estimatedInputTokens": 999}
 
-    monkeypatch.setattr(dashboard, "compact_context", compact)
-    result = dashboard.app_agent_compact(_request())
+    monkeypatch.setattr(compaction_application, "compact_context", compact)
+    result = turn_routes.app_agent_compact(_request())
 
     assert result["estimatedInputTokens"] == 999
     usage = result["providerUsage"]
@@ -99,7 +103,7 @@ def test_standalone_compact_preserves_provider_usage_and_uses_metadata_route(mon
 
 def test_standalone_compact_sums_each_attempt_once_and_keeps_missing_usage_unknown(monkeypatch):
     settings = SimpleNamespace(llm_provider="openai", llm_api_key="test", llm_model="model")
-    monkeypatch.setattr(dashboard, "load_dashboard_settings", lambda _request: settings)
+    monkeypatch.setattr(turn_routes.manual_compaction, "settings", lambda: settings)
     responses = iter(
         [
             PlannerModelResult("page one", usage={"exact": True, "inputTokens": 10, "outputTokens": 2}),
@@ -114,7 +118,7 @@ def test_standalone_compact_sums_each_attempt_once_and_keeps_missing_usage_unkno
             raise value
         return value
 
-    monkeypatch.setattr(dashboard, "request_llm_plan_with_metadata", request)
+    monkeypatch.setattr(model_sdk, "request_llm_plan_with_metadata", request)
 
     def compact(_history, *, summarizer, **_kwargs):
         summaries = []
@@ -125,8 +129,8 @@ def test_standalone_compact_sums_each_attempt_once_and_keeps_missing_usage_unkno
                 pass
         return {"ok": True, "summary": "\n".join(summaries), "estimatedInputTokens": 777}
 
-    monkeypatch.setattr(dashboard, "compact_context", compact)
-    result = dashboard.app_agent_compact(_request())
+    monkeypatch.setattr(compaction_application, "compact_context", compact)
+    result = turn_routes.app_agent_compact(_request())
 
     usage = result["providerUsage"]
     assert usage["requestCount"] == 3
@@ -141,21 +145,21 @@ def test_standalone_compact_sums_each_attempt_once_and_keeps_missing_usage_unkno
 
 def test_standalone_compact_missing_provider_usage_does_not_synthesize_zero(monkeypatch):
     settings = SimpleNamespace(llm_provider="openai", llm_api_key="test", llm_model="model")
-    monkeypatch.setattr(dashboard, "load_dashboard_settings", lambda _request: settings)
+    monkeypatch.setattr(turn_routes.manual_compaction, "settings", lambda: settings)
     monkeypatch.setattr(
-        dashboard,
+        model_sdk,
         "request_llm_plan_with_metadata",
         lambda *_args, **_kwargs: PlannerModelResult("summary", usage={}),
     )
     monkeypatch.setattr(
-        dashboard,
+        compaction_application,
         "compact_context",
         lambda _history, *, summarizer, **_kwargs: (
             summarizer("page"), {"ok": True, "summary": "summary", "estimatedInputTokens": 12}
         )[1],
     )
 
-    usage = dashboard.app_agent_compact(_request())["providerUsage"]
+    usage = turn_routes.app_agent_compact(_request())["providerUsage"]
 
     assert usage["exact"] is False
     assert usage["requestCount"] == 1
@@ -167,9 +171,9 @@ def test_standalone_compact_missing_provider_usage_does_not_synthesize_zero(monk
 
 def test_standalone_compact_preserves_explicit_zero_cache_and_provider_total(monkeypatch):
     settings = SimpleNamespace(llm_provider="openai", llm_api_key="test", llm_model="model")
-    monkeypatch.setattr(dashboard, "load_dashboard_settings", lambda _request: settings)
+    monkeypatch.setattr(turn_routes.manual_compaction, "settings", lambda: settings)
     monkeypatch.setattr(
-        dashboard,
+        model_sdk,
         "request_llm_plan_with_metadata",
         lambda *_args, **_kwargs: PlannerModelResult(
             "summary",
@@ -184,14 +188,14 @@ def test_standalone_compact_preserves_explicit_zero_cache_and_provider_total(mon
         ),
     )
     monkeypatch.setattr(
-        dashboard,
+        compaction_application,
         "compact_context",
         lambda _history, *, summarizer, **_kwargs: (
             summarizer("page"), {"ok": True, "summary": "summary", "estimatedInputTokens": 12}
         )[1],
     )
 
-    usage = dashboard.app_agent_compact(_request())["providerUsage"]
+    usage = turn_routes.app_agent_compact(_request())["providerUsage"]
 
     assert usage["inputTokens"] == 0
     assert usage["outputTokens"] == 7

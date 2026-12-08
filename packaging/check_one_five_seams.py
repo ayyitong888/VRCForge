@@ -12,6 +12,8 @@ from typing import Any, Iterable
 SCHEMA = "vrcforge.one_five_seam_gate.v1"
 MANIFEST_SCHEMA = "vrcforge.one_five_owner_facade_manifest.v1"
 DEFAULT_MANIFEST = "packaging/one_five_owner_facade_manifest.json"
+HOST_COMPOSITION = "backend/host/composition.py"
+HOST_GATEWAY = "backend/host/gateway.py"
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -57,6 +59,11 @@ class SourceTrees:
         self.repo_root = repo_root
         self._texts: dict[str, str] = {}
         self._trees: dict[str, ast.Module | None] = {}
+
+    def root_and_host_sources(self) -> Iterable[str]:
+        for pattern in ("*.py", "backend/host/*.py"):
+            for path in self.repo_root.glob(pattern):
+                yield path.relative_to(self.repo_root).as_posix()
 
     def text(self, source: str) -> str:
         if source not in self._texts:
@@ -208,8 +215,7 @@ def _single_return_impl_facades(
 
 def _discover_host_proxies(trees: SourceTrees) -> set[tuple[str, str]]:
     found: set[tuple[str, str]] = set()
-    for path in sorted(trees.repo_root.glob("*.py")):
-        source = path.name
+    for source in trees.root_and_host_sources():
         tree = trees.tree(source)
         if tree is None:
             continue
@@ -232,8 +238,7 @@ def _discover_host_proxies(trees: SourceTrees) -> set[tuple[str, str]]:
 
 def _discover_one_five_stopgaps(trees: SourceTrees) -> set[tuple[str, str]]:
     found: set[tuple[str, str]] = set()
-    for path in sorted(trees.repo_root.glob("*.py")):
-        source = path.name
+    for source in trees.root_and_host_sources():
         lines = trees.text(source).splitlines()
         for index, line in enumerate(lines):
             if "STOPGAP" not in line:
@@ -409,9 +414,9 @@ def inspect_tree(repo_root: Path, manifest: dict[str, Any], version: str) -> dic
             scope = str(facade.get("scope") or "")
             class_name = str(facade.get("class") or "")
             methods = {str(name) for name in facade.get("methods", [])}
-            if source == "dashboard_server.py" and scope == "module":
+            if source == HOST_COMPOSITION and scope == "module":
                 declared_module_facades.update(methods)
-            if source == "agent_gateway.py" and scope == "class" and class_name == "AgentGateway":
+            if source == HOST_GATEWAY and scope == "class" and class_name == "AgentGateway":
                 declared_gateway_facades.update(methods)
             hits = _inspect_facades(trees, facade)
             checks.append({"group": group_id, "kind": "facades", "declaration": facade, "hits": hits})
@@ -434,10 +439,10 @@ def inspect_tree(repo_root: Path, manifest: dict[str, Any], version: str) -> dic
             )
 
     discovered_module_facades = _single_return_impl_facades(
-        trees, source="dashboard_server.py", scope="module"
+        trees, source=HOST_COMPOSITION, scope="module"
     )
     discovered_gateway_facades = _single_return_impl_facades(
-        trees, source="agent_gateway.py", scope="class", class_name="AgentGateway"
+        trees, source=HOST_GATEWAY, scope="class", class_name="AgentGateway"
     )
     discovered_host_proxies = _discover_host_proxies(trees)
     discovered_markers = _discover_one_five_stopgaps(trees)

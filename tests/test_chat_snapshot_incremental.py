@@ -1,9 +1,14 @@
+from backend.sessions import project_index as chat_project_index
+from backend.sessions import transcripts
+from backend.transport.http import chats as chat_routes
+
 import json
 from urllib.parse import urlencode
 from unittest.mock import patch as mock_patch
 import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
+from backend.common import atomic_io
 from chat_snapshot_transport import chat_digests, snapshot_response
 
 
@@ -53,12 +58,12 @@ def test_incremental_paged_projection_validates_paths_after_filtering():
 def test_read_route_incremental_preserves_full_sources_and_deletion_manifest(tmp_path, monkeypatch):
     import dashboard_server as server
     from dashboard_api_models import ChatTranscriptsRequest
-    monkeypatch.setattr(server, 'chat_transcripts_path', lambda: tmp_path / 'chats.json')
-    monkeypatch.setattr(server, 'chat_project_index_path', lambda: tmp_path / 'projects.json')
-    server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=fixture_snapshot()['chats']))
-    first = server.read_chat_transcripts(Request({'type': 'http', 'query_string': b''}))
+    monkeypatch.setattr(chat_project_index, 'chat_transcripts_path', lambda: tmp_path / 'chats.json')
+    monkeypatch.setattr(chat_project_index, 'chat_project_index_path', lambda: tmp_path / 'projects.json')
+    transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=fixture_snapshot()['chats']))
+    first = chat_routes.read_chat_transcripts(Request({'type': 'http', 'query_string': b''}))
     query = urlencode({'knownChatDigests': json.dumps(first['chatDigests'])}).encode()
-    result = server.read_chat_transcripts(Request({'type': 'http', 'query_string': query}))
+    result = chat_routes.read_chat_transcripts(Request({'type': 'http', 'query_string': query}))
     assert result['chats'] == []
     assert result['chatManifest']['ids'] == [c['id'] for c in first['chats']]
     assert result['sources'] == first['sources']
@@ -88,19 +93,19 @@ def test_incremental_continuation_remains_bound_to_original_manifest(monkeypatch
 def test_id_only_save_patch_preserves_raw_record_and_cas(tmp_path, monkeypatch):
     import dashboard_server as server
     from dashboard_api_models import ChatTranscriptsRequest
-    monkeypatch.setattr(server, 'chat_transcripts_path', lambda: tmp_path / 'chats.json')
-    monkeypatch.setattr(server, 'chat_project_index_path', lambda: tmp_path / 'projects.json')
+    monkeypatch.setattr(chat_project_index, 'chat_transcripts_path', lambda: tmp_path / 'chats.json')
+    monkeypatch.setattr(chat_project_index, 'chat_project_index_path', lambda: tmp_path / 'projects.json')
     chat = {'id': 'chat', 'title': 'before', 'privateMetadata': {'preserve': 'value'}, 'items': [{'id': 'item', 'type': 'user', 'text': 'preserve raw history'}]}
-    ack, _, _ = server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
+    ack, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
     patch = {'baseDigest': ack['chatDigests']['chat'], 'metadataPatch': [{'op':'replace','path':'/title','value':'after'}], 'itemOrder':['item'], 'itemPatches':{}, 'newItems':{}}
     request = ChatTranscriptsRequest(chats=[{'id': 'chat'}], sourceRevisions=ack['sourceRevisions'], chatPatches={'chat':patch})
-    server.write_chat_transcripts_storage(request)
-    loaded = server.read_chat_transcripts(Request({'type':'http','query_string':b''}))['chats'][0]
+    transcripts.write_chat_transcripts_storage(request)
+    loaded = chat_routes.read_chat_transcripts(Request({'type':'http','query_string':b''}))['chats'][0]
     assert loaded['title'] == 'after'
     assert loaded['items'] == chat['items']
     assert loaded['privateMetadata'] == chat['privateMetadata']
     with pytest.raises(HTTPException) as stale:
-        server.write_chat_transcripts_storage(request)
+        transcripts.write_chat_transcripts_storage(request)
     assert stale.value.status_code == 409
 
 
@@ -109,13 +114,13 @@ def test_delta_save_reuses_validated_large_archive_without_reinflate_or_recompre
     import dashboard_server as server
     from dashboard_api_models import ChatTranscriptsRequest
 
-    monkeypatch.setattr(server, 'chat_transcripts_path', lambda: tmp_path / 'chats.json')
-    monkeypatch.setattr(server, 'chat_project_index_path', lambda: tmp_path / 'projects.json')
+    monkeypatch.setattr(chat_project_index, 'chat_transcripts_path', lambda: tmp_path / 'chats.json')
+    monkeypatch.setattr(chat_project_index, 'chat_project_index_path', lambda: tmp_path / 'projects.json')
     result = {'ok': True, 'text': 'large durable result ' * 7000}
     steps = [{'tool': 'read_fixture', 'status': 'executed', 'result': result}]
     response = {'ok': True, 'plan': {'reply': 'Done', 'summary': 'Done', 'planner': 'llm', 'shellNeeded': False, 'steps': steps}, 'steps': steps}
     chat = {'id': 'large', 'title': 'before', 'items': [{'id': 'agent', 'type': 'agent', 'response': response}]}
-    first, _, _ = server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
+    first, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
     delta = {
         'baseDigest': first['chatDigests']['large'],
         'metadataPatch': [{'op': 'replace', 'path': '/title', 'value': 'after'}],
@@ -126,7 +131,7 @@ def test_delta_save_reuses_validated_large_archive_without_reinflate_or_recompre
     )
     original_read = archive._read_blob
     original_compress = archive.gzip.compress
-    original_atomic_write_bytes = server.atomic_write_bytes
+    original_atomic_write_bytes = atomic_io.atomic_write_bytes
     reads = []
     compressions = []
     blob_writes = []
@@ -146,8 +151,8 @@ def test_delta_save_reuses_validated_large_archive_without_reinflate_or_recompre
 
     with mock_patch.object(archive, '_read_blob', side_effect=counted_read), \
          mock_patch.object(archive.gzip, 'compress', side_effect=counted_compress), \
-         mock_patch.object(server, 'atomic_write_bytes', side_effect=counted_atomic_write):
-        updated, _, _ = server.write_chat_transcripts_storage(request)
+         mock_patch.object(atomic_io, 'atomic_write_bytes', side_effect=counted_atomic_write):
+        updated, _, _ = transcripts.write_chat_transcripts_storage(request)
 
     assert len(reads) == 1  # Initial source validation only.
     assert compressions == []
@@ -156,13 +161,13 @@ def test_delta_save_reuses_validated_large_archive_without_reinflate_or_recompre
     stored = json.loads((tmp_path / 'chats.json').read_text(encoding='utf-8'))
     assert stored['version'] == 2
     assert stored['chats'][0]['items'][0]['__vrcforge_chat_transcript_archive__']['digest']
-    loaded, _source, recovery = server.load_chat_transcript_file(
-        server.chat_store_target(tmp_path / 'chats.json', scope='app'), scope='app'
+    loaded, _source, recovery = transcripts.load_chat_transcript_file(
+        transcripts.chat_store_target(tmp_path / 'chats.json', scope='app'), scope='app'
     )
     assert recovery is None and loaded[0]['title'] == 'after'
 
     with pytest.raises(HTTPException) as stale:
-        server.write_chat_transcripts_storage(request)
+        transcripts.write_chat_transcripts_storage(request)
     assert stale.value.status_code == 409
 
 
@@ -170,13 +175,13 @@ def test_delta_archive_reuse_write_failure_restores_exact_storage_snapshot(tmp_p
     import dashboard_server as server
     from dashboard_api_models import ChatTranscriptsRequest
 
-    monkeypatch.setattr(server, 'chat_transcripts_path', lambda: tmp_path / 'chats.json')
-    monkeypatch.setattr(server, 'chat_project_index_path', lambda: tmp_path / 'projects.json')
+    monkeypatch.setattr(chat_project_index, 'chat_transcripts_path', lambda: tmp_path / 'chats.json')
+    monkeypatch.setattr(chat_project_index, 'chat_project_index_path', lambda: tmp_path / 'projects.json')
     result = {'ok': True, 'text': 'large durable result ' * 7000}
     steps = [{'tool': 'read_fixture', 'status': 'executed', 'result': result}]
     response = {'ok': True, 'plan': {'reply': 'Done', 'summary': 'Done', 'planner': 'llm', 'shellNeeded': False, 'steps': steps}, 'steps': steps}
     chat = {'id': 'large', 'title': 'before', 'items': [{'id': 'agent', 'type': 'agent', 'response': response}]}
-    first, _, _ = server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
+    first, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
     transcript = tmp_path / 'chats.json'
     original_transcript = transcript.read_bytes()
     archives = {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob('*.gz')}
@@ -186,16 +191,16 @@ def test_delta_archive_reuse_write_failure_restores_exact_storage_snapshot(tmp_p
         'itemOrder': ['agent'], 'itemPatches': {}, 'newItems': {},
     }
     request = ChatTranscriptsRequest(chats=[{'id': 'large'}], sourceRevisions=first['sourceRevisions'], chatPatches={'large': delta})
-    original_write_json = server.atomic_write_json
+    original_write_json = atomic_io.atomic_write_json
 
     def fail_project_index(path, value):
-        if path == server.chat_project_index_path():
+        if path == chat_project_index.chat_project_index_path():
             raise OSError('injected delta index write failure')
         return original_write_json(path, value)
 
-    with mock_patch.object(server, 'atomic_write_json', side_effect=fail_project_index):
+    with mock_patch.object(atomic_io, 'atomic_write_json', side_effect=fail_project_index):
         with pytest.raises(HTTPException) as failure:
-            server.write_chat_transcripts_storage(request)
+            transcripts.write_chat_transcripts_storage(request)
     assert failure.value.status_code == 500
     assert transcript.read_bytes() == original_transcript
     assert {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob('*.gz')} == archives
@@ -207,14 +212,14 @@ def test_stale_delta_membership_changes_are_cas_conflicts_before_coverage_errors
     import dashboard_server as server
     from dashboard_api_models import ChatTranscriptsRequest
 
-    monkeypatch.setattr(server, 'chat_transcripts_path', lambda: tmp_path / 'chats.json')
-    monkeypatch.setattr(server, 'chat_project_index_path', lambda: tmp_path / 'projects.json')
+    monkeypatch.setattr(chat_project_index, 'chat_transcripts_path', lambda: tmp_path / 'chats.json')
+    monkeypatch.setattr(chat_project_index, 'chat_project_index_path', lambda: tmp_path / 'projects.json')
 
     original = [
         {'id': f'chat-{index:02d}', 'items': [{'id': f'user-{index:02d}', 'type': 'user', 'text': 'fixture'}]}
         for index in range(30)
     ]
-    initial, _, _ = server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=original))
+    initial, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=original))
     stale_revisions = initial['sourceRevisions']
     stale_patches = {
         chat['id']: {
@@ -236,7 +241,7 @@ def test_stale_delta_membership_changes_are_cas_conflicts_before_coverage_errors
         # This client includes the same newly-created ID but has no acknowledged digest for it.
         stale_requested = [{'id': chat['id']} for chat in original] + [new_chat]
 
-    server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=changed, sourceRevisions=stale_revisions))
+    transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=changed, sourceRevisions=stale_revisions))
     storage_before_stale_retry = {
         path.relative_to(tmp_path): path.read_bytes()
         for path in tmp_path.rglob('*') if path.is_file()
@@ -247,7 +252,7 @@ def test_stale_delta_membership_changes_are_cas_conflicts_before_coverage_errors
         chatPatches=stale_patches,
     )
     with pytest.raises(HTTPException) as stale:
-        server.write_chat_transcripts_storage(request)
+        transcripts.write_chat_transcripts_storage(request)
     assert stale.value.status_code == 409, concurrent_change
     assert {
         path.relative_to(tmp_path): path.read_bytes()
@@ -259,13 +264,13 @@ def test_fresh_delta_source_with_incomplete_patch_coverage_remains_422_without_w
     import dashboard_server as server
     from dashboard_api_models import ChatTranscriptsRequest
 
-    monkeypatch.setattr(server, 'chat_transcripts_path', lambda: tmp_path / 'chats.json')
-    monkeypatch.setattr(server, 'chat_project_index_path', lambda: tmp_path / 'projects.json')
+    monkeypatch.setattr(chat_project_index, 'chat_transcripts_path', lambda: tmp_path / 'chats.json')
+    monkeypatch.setattr(chat_project_index, 'chat_project_index_path', lambda: tmp_path / 'projects.json')
     chats = [
         {'id': f'chat-{index:02d}', 'items': [{'id': f'user-{index:02d}', 'type': 'user', 'text': 'fixture'}]}
         for index in range(30)
     ]
-    current, _, _ = server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=chats))
+    current, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=chats))
     patches = {
         chat['id']: {
             'baseDigest': current['chatDigests'][chat['id']],
@@ -279,7 +284,7 @@ def test_fresh_delta_source_with_incomplete_patch_coverage_remains_422_without_w
     before = {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
 
     with pytest.raises(HTTPException) as invalid:
-        server.write_chat_transcripts_storage(ChatTranscriptsRequest(
+        transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(
             chats=[{'id': chat['id']} for chat in chats],
             sourceRevisions=current['sourceRevisions'],
             chatPatches=patches,

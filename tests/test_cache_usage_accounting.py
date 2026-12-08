@@ -1,9 +1,9 @@
+from backend.context import budget as context_budget
 from types import SimpleNamespace
 
 import pytest
 
 from agent_task_loop import AgentTaskLoop, approval_task_context, _bounded_provider_usage, merge_provider_usage
-from runtime_planner_service import RuntimePlannerService
 from vrchat_blendshape_agent import extract_llm_token_usage
 
 
@@ -17,7 +17,7 @@ def recorded(*caches):
         usage = {'exact': True, 'inputTokens': 100, 'outputTokens': 10, 'totalTokens': 110}
         if cache is not None:
             usage['cacheReadTokens'] = cache
-        RuntimePlannerService.record_context_usage(None, current, 'fixture', [], usage)
+        context_budget.record_context_usage(current, 'fixture', [], usage)
     return current
 
 
@@ -75,6 +75,6 @@ def test_historic_seed_without_coverage_never_implies_complete():
 
 def test_old_in_memory_context_with_cache_zero_is_not_upgraded_to_complete():
     usage = {'exact': True, 'requestCount': 3, 'inputTokens': 300, 'outputTokens': 30, 'totalTokens': 330, 'cacheReadTokens': 0}
-    RuntimePlannerService.record_context_usage(None, usage, 'fixture', [], extracted({'prompt_tokens':100,'completion_tokens':10,'cached_tokens':20}))
+    context_budget.record_context_usage(usage, 'fixture', [], extracted({'prompt_tokens':100,'completion_tokens':10,'cached_tokens':20}))
     assert usage['cacheUsageComplete'] is False
     assert usage['cacheUsageRequestCount'] == 1

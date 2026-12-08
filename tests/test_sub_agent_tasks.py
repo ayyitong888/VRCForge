@@ -7,13 +7,13 @@ from pathlib import Path
 
 import pytest
 
+from sub_agent_roles import SubAgentRole
 from background_goal_runtime import RuntimeLaneBudget
 from memory_review_runtime import MemoryReviewIdleGate
 from sub_agent_tasks import (
     SUB_AGENT_LOG_SCHEMA,
     SUB_AGENT_MAX_CONCURRENT_HARD_LIMIT,
     SUB_AGENT_RESULT_SCHEMA,
-    SubAgentRole,
     SubAgentTaskRegistry,
 )
 

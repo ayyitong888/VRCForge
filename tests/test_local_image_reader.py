@@ -10,12 +10,11 @@ import pytest
 from PIL import Image
 
 import chat_attachment_vault
-import dashboard_server
+from backend.host import composition
+from backend.common.media import MAX_IMAGE_SOURCE_BYTES, LocalImageReadError
 from local_image_reader import (
     INPUT_SCHEMA,
-    MAX_IMAGE_SOURCE_BYTES,
     TOOL_DESCRIPTION,
-    LocalImageReadError,
     read_local_image,
 )
 from native_tool_images import bind_tool_images, collect_tool_images
@@ -40,7 +39,7 @@ def _as_native_image(result):
 
 
 def _read_via_registered_tool(params, allowed_root):
-    tool = dashboard_server.AGENT_GATEWAY._tools["vrcforge_read_local_image"]
+    tool = composition.AGENT_GATEWAY._tools["vrcforge_read_local_image"]
     assert "when-to-use:" in tool.description
     assert "when-NOT-to-use:" in tool.description
     return tool.handler({**params, "_generalAllowedRoots": [str(allowed_root)]})

@@ -1,3 +1,5 @@
+from tests.app_turn_fixture import bind_app_turns
+from backend.transport.http import turns as turn_routes
 import asyncio
 import json
 import threading
@@ -6,9 +8,17 @@ import pytest
 
 from agent_task_loop import AgentTaskLoop, approval_task_context
 from dashboard_api_models import AgentRuntimeMessageRequest, AgentRuntimeQueueRequest
-from dashboard_server import agent_runtime_request_payload
+from backend.application.turns import agent_runtime_request_payload
 from tests.test_native_permission_modes import MODES, _set_mode, _write_gateway_for_mode
 from tests.test_native_runtime_gateway import call, run, setup_gateway, finish
+
+
+@pytest.fixture
+def queue_routes():
+    from dashboard_server import app
+
+    return {method: route.endpoint for route in app.routes
+            if route.path == "/api/app/agent/runs/queue" for method in route.methods}
 
 
 def runtime_state(request):
@@ -71,7 +81,7 @@ def test_plan_lock_survives_continuation_context():
 def test_gateway_plan_guard_blocks_proposals_even_if_planner_ignores_mode(tmp_path, proposal):
     gateway, model, invoked = _write_gateway_for_mode(tmp_path, [])
     _set_mode(gateway, "roslyn_full_auto")
-    gateway.runtime_planner.plan_agent_turn = lambda *args, **kwargs: proposal
+    gateway.turns.runtime_planner.plan_agent_turn = lambda *args, **kwargs: proposal
     result = run(gateway, tmp_path, planMode=True)
     assert result["plan"]["nextStep"] == "plan_mode_blocked"
     assert result["exposureLayer"] == "planning"
@@ -108,50 +118,54 @@ def test_plan_question_continuation_keeps_readonly_mode(tmp_path):
         {"role": "assistant", "content": "Here is the revised plan."},
     ])
     completed, done = [], threading.Event()
-    gateway._runtime_turn_completed = lambda payload: (completed.append(payload), done.set())
+    gateway.turns._runtime_turn_completed = lambda payload: (completed.append(payload), done.set())
     first = run(gateway, tmp_path, planMode=True)
     assert first["plan"]["nextStep"] == "needs_user_action"
     question = gateway.questions.list(session_id="native-session", project_root=str(tmp_path))["questions"][0]
     gateway.questions.answer(question["questionId"], {"sessionId": "native-session", "projectRoot": str(tmp_path), "answer": "first"})
     assert done.wait(5)
-    assert gateway.shutdown_runtime_continuations(5)["ok"]
+    assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
     assert completed[0]["planMode"] is True
     assert completed[0]["exposureLayer"] == "planning"
 
 
 def test_plan_queue_envelope_survives_reload(tmp_path):
     gateway, _, _ = setup_gateway(tmp_path, [])
-    gateway.enqueue_runtime_followup({"sessionId": "queue", "clientTurnId": "queued-plan", "message": "Plan", "planMode": True})
+    gateway.turns.steering.enqueue_runtime_followup({"sessionId": "queue", "clientTurnId": "queued-plan", "message": "Plan", "planMode": True})
     reloaded, _, _ = setup_gateway(tmp_path, [])
-    assert reloaded.claim_runtime_followups(session_id="queue", owner_id="test", limit=1)[0]["planMode"] is True
+    assert reloaded.turns.steering.claim_runtime_followups(session_id="queue", owner_id="test", limit=1)[0]["planMode"] is True
 
 
 @pytest.mark.parametrize("route", [{"provider": "custom", "model": "worker", "thinkingLevel": "high"}, None])
-def test_queue_admission_reload_and_dispatch_retain_orchestrator_route(tmp_path, monkeypatch, route):
+def test_queue_admission_reload_and_dispatch_retain_orchestrator_route(tmp_path, monkeypatch, route, queue_routes):
     from unittest.mock import Mock
-    import dashboard_server as host
+    from backend.host import composition as host
 
     gateway, _, _ = setup_gateway(tmp_path, [])
     monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
-    result = asyncio.run(host.app_agent_runtime_queue(AgentRuntimeQueueRequest(
+    bind_app_turns(monkeypatch, host, gateway)
+    monkeypatch.setattr(host.RUNTIME_QUEUE_PORT, "_callbacks", gateway.turns.steering)
+    result = asyncio.run(queue_routes["POST"](AgentRuntimeQueueRequest(
         sessionId="session", laneId="chat", targetClientTurnId="finished", clientTurnId="next",
         message="Continue", agentMode="orchestrator", subAgentRoute=route,
     )))
     restarted, _, _ = setup_gateway(tmp_path, [])
     monkeypatch.setattr(host, "AGENT_GATEWAY", restarted)
-    [entry] = host.app_agent_runtime_queue_list(sessionId="chat")["items"]
+    bind_app_turns(monkeypatch, host, restarted)
+    monkeypatch.setattr(host.RUNTIME_QUEUE_PORT, "_callbacks", restarted.turns.steering)
+    [entry] = queue_routes["GET"](sessionId="chat")["items"]
     assert (entry.get("agentMode"), entry.get("subAgentRoute")) == ("orchestrator", route)
-    restarted.runtime_message = Mock(return_value={"ok": True, "sessionId": "session", "plan": {"nextStep": "done"}})
-    asyncio.run(host.app_agent_runtime_message(AgentRuntimeMessageRequest(
+    restarted.turns.run_turn = Mock(return_value={"ok": True, "sessionId": "session", "plan": {"nextStep": "done"}})
+    asyncio.run(turn_routes.app_agent_runtime_message(AgentRuntimeMessageRequest(
         session_id="session", clientTurnId="next", message="Continue", followupLaneId="chat",
         followupQueueId=result["queueId"], agentMode="execute", subAgentRoute={"model": "changed"},
     )))
-    dispatched = restarted.runtime_message.call_args.args[0]
+    dispatched = restarted.turns.run_turn.call_args.args[0]
     assert (dispatched["agentMode"], dispatched.get("subAgentRoute"), dispatched["planMode"]) == ("orchestrator", route, False)
 
 
-def test_queue_steers_only_matching_active_orchestrator_route(tmp_path, monkeypatch):
-    import dashboard_server as host
+def test_queue_steers_only_matching_active_orchestrator_route(tmp_path, monkeypatch, queue_routes):
+    from backend.host import composition as host
 
     entered, release = threading.Event(), threading.Event()
     def provider(_request):
@@ -161,6 +175,8 @@ def test_queue_steers_only_matching_active_orchestrator_route(tmp_path, monkeypa
 
     gateway, _, _ = setup_gateway(tmp_path, [provider])
     monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
+    bind_app_turns(monkeypatch, host, gateway)
+    monkeypatch.setattr(host.RUNTIME_QUEUE_PORT, "_callbacks", gateway.turns.steering)
     with_route = {"provider": "custom", "model": "worker", "thinkingLevel": "high"}
     worker = threading.Thread(target=run, args=(gateway, tmp_path),
                               kwargs={"agentMode": "orchestrator", "subAgentRoute": with_route})
@@ -168,13 +184,13 @@ def test_queue_steers_only_matching_active_orchestrator_route(tmp_path, monkeypa
     try:
         assert entered.wait(5)
         for input_id, route in [("same", with_route), ("changed", {**with_route, "thinkingLevel": "low"}), ("follow-main", None)]:
-            receipt = asyncio.run(host.app_agent_runtime_queue(AgentRuntimeQueueRequest(
+            receipt = asyncio.run(queue_routes["POST"](AgentRuntimeQueueRequest(
                 sessionId="native-session", clientTurnId=input_id, targetClientTurnId="native-turn",
                 message="Continue", agentMode="orchestrator", subAgentRoute=route,
             )))
             assert receipt["accepted"]
             assert (receipt.get("mode") == "steer") == (input_id == "same")
-        queued = gateway.list_runtime_followups(session_id="native-session")
+        queued = gateway.turns.steering.list_runtime_followups(session_id="native-session")
         assert [item["clientTurnId"] for item in queued] == ["changed", "follow-main"]
     finally:
         release.set()
@@ -184,23 +200,24 @@ def test_queue_steers_only_matching_active_orchestrator_route(tmp_path, monkeypa
 @pytest.mark.parametrize("saved_mode,replay_mode", [(True, None), (True, False), (False, True)])
 def test_queued_replay_uses_persisted_plan_mode(tmp_path, monkeypatch, saved_mode, replay_mode):
     from unittest.mock import Mock
-    import dashboard_server as host
+    from backend.host import composition as host
 
     gateway, _, _ = setup_gateway(tmp_path, [])
-    queued = gateway.enqueue_runtime_followup({
+    queued = gateway.turns.steering.enqueue_runtime_followup({
         "sessionId": "queue", "clientTurnId": "queued-plan", "message": "Inspect", "planMode": saved_mode,
     })
     reloaded, _, _ = setup_gateway(tmp_path, [])
-    reloaded.runtime_message = Mock(return_value={
+    reloaded.turns.run_turn = Mock(return_value={
         "ok": True, "sessionId": "queue", "plan": {"nextStep": "done"}, "steps": [],
     })
     monkeypatch.setattr(host, "AGENT_GATEWAY", reloaded)
+    bind_app_turns(monkeypatch, host, reloaded)
     request = {"session_id": "queue", "clientTurnId": "queued-plan", "message": "Inspect",
                "followupQueueId": queued["queueId"], "followupLaneId": "queue"}
     if replay_mode is not None:
         request["planMode"] = replay_mode
-    asyncio.run(host.app_agent_runtime_message(AgentRuntimeMessageRequest(**request)))
-    assert reloaded.runtime_message.call_args.args[0]["planMode"] is saved_mode
+    asyncio.run(turn_routes.app_agent_runtime_message(AgentRuntimeMessageRequest(**request)))
+    assert reloaded.turns.run_turn.call_args.args[0]["planMode"] is saved_mode
 
 
 
@@ -224,8 +241,8 @@ def test_same_chat_execute_after_explicit_plan_exit_runs_authorized_request(tmp_
 
 
 @pytest.mark.parametrize("active_mode", [False, True])
-def test_mode_change_while_restored_turn_is_running_queues_its_own_mode(tmp_path, monkeypatch, active_mode):
-    import dashboard_server as host
+def test_mode_change_while_restored_turn_is_running_queues_its_own_mode(tmp_path, monkeypatch, active_mode, queue_routes):
+    from backend.host import composition as host
 
     entered, release = threading.Event(), threading.Event()
     result = []
@@ -237,6 +254,8 @@ def test_mode_change_while_restored_turn_is_running_queues_its_own_mode(tmp_path
 
     gateway, _model, _invoked = setup_gateway(tmp_path, [provider])
     monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
+    bind_app_turns(monkeypatch, host, gateway)
+    monkeypatch.setattr(host.RUNTIME_QUEUE_PORT, "_callbacks", gateway.turns.steering)
     def run_restored_turn():
         params = {
             "message": "Continue the original instructions.",
@@ -250,8 +269,8 @@ def test_mode_change_while_restored_turn_is_running_queues_its_own_mode(tmp_path
             "projectRoot": str(tmp_path), "planMode": active_mode,
             "exposureLayer": "planning" if active_mode else "execution",
         }
-        with gateway.runtime_planner.bind_turn(params):
-            result.append(gateway._runtime_message_impl(
+        with gateway.turns.runtime_planner.turn_scope.bind(params):
+            result.append(gateway.turns.execute(
                 params, task_continuation={"context": context, "completion": {"status": "completed"}},
             ))
 
@@ -259,13 +278,13 @@ def test_mode_change_while_restored_turn_is_running_queues_its_own_mode(tmp_path
     worker.start()
     try:
         assert entered.wait(5)
-        reply = asyncio.run(host.app_agent_runtime_queue(AgentRuntimeQueueRequest(
+        reply = asyncio.run(queue_routes["POST"](AgentRuntimeQueueRequest(
             sessionId="native-session", targetClientTurnId="native-turn", clientTurnId="new-mode",
             message="Work in the mode selected for this message.", planMode=not active_mode,
         )))
         assert reply["queueId"]
         assert reply.get("mode") != "steer"
-        queued = gateway.list_runtime_followups(session_id="native-session")
+        queued = gateway.turns.steering.list_runtime_followups(session_id="native-session")
         assert [(entry["clientTurnId"], entry["planMode"]) for entry in queued] == [("new-mode", not active_mode)]
     finally:
         release.set()

@@ -11,7 +11,8 @@ from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
-import dashboard_server
+from backend.host import composition
+from backend.application.settings import migrate_legacy_runtime_data_on_startup
 import data_root_migration
 import data_root_settings_service
 import vrcforge_runtime_paths as runtime_paths
@@ -68,9 +69,9 @@ def test_log_and_artifacts_dirs_follow_data_dir_env(tmp_path: Path) -> None:
         "from pathlib import Path\n"
         "import vrcforge_runtime_paths as runtime_paths\n"
         "assert runtime_paths.DATA_DIR == Path(sys.argv[1]).resolve()\n"
-        "import dashboard_server\n"
-        "result = {'log': str(dashboard_server.LOG_DIR),"
-        " 'artifacts': str(dashboard_server.ARTIFACTS_DIR)}\n"
+        "from backend.host import composition\n"
+        "result = {'log': str(composition.LOG_DIR),"
+        " 'artifacts': str(composition.ARTIFACTS_DIR)}\n"
         "print('PROBE_RESULT:' + json.dumps(result))\n"
     )
     env = dict(os.environ)
@@ -109,9 +110,9 @@ def test_startup_migration_entry_moves_legacy_items(
     build_legacy_root(old_root)
     monkeypatch.setattr(runtime_paths, "DATA_DIR", data_dir)
     monkeypatch.setenv("VRCFORGE_USER_DATA_DIR", str(old_root))
-    monkeypatch.setattr(dashboard_server, "emit_log", lambda *a, **k: None)
+    monkeypatch.setattr(composition.DASHBOARD_LOGS, "emit_log", lambda *a, **k: None)
 
-    report = dashboard_server.migrate_legacy_runtime_data_on_startup()
+    report = migrate_legacy_runtime_data_on_startup(composition.DASHBOARD_LOGS.emit_log)
 
     assert report is not None
     assert set(report["moved"]) == set(data_root_migration.LEGACY_RUNTIME_ITEMS)
@@ -130,9 +131,9 @@ def test_startup_migration_entry_skips_existing_target_entries(
     (data_dir / "backups").mkdir(parents=True)
     monkeypatch.setattr(runtime_paths, "DATA_DIR", data_dir)
     monkeypatch.setenv("VRCFORGE_USER_DATA_DIR", str(old_root))
-    monkeypatch.setattr(dashboard_server, "emit_log", lambda *a, **k: None)
+    monkeypatch.setattr(composition.DASHBOARD_LOGS, "emit_log", lambda *a, **k: None)
 
-    report = dashboard_server.migrate_legacy_runtime_data_on_startup()
+    report = migrate_legacy_runtime_data_on_startup(composition.DASHBOARD_LOGS.emit_log)
 
     assert "backups" in report["skipped"]
     assert (old_root / "backups" / "keep.zip").exists()
@@ -150,9 +151,9 @@ def test_startup_migration_failure_logs_error_and_never_raises(
     monkeypatch.setattr(runtime_paths, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(runtime_paths, "default_user_data_root", lambda: tmp_path / "legacy")
     monkeypatch.setattr(data_root_migration, "migrate_legacy_runtime_data", boom)
-    monkeypatch.setattr(dashboard_server, "emit_log", lambda *a, **k: logged.append((a, k)))
+    monkeypatch.setattr(composition.DASHBOARD_LOGS, "emit_log", lambda *a, **k: logged.append((a, k)))
 
-    report = dashboard_server.migrate_legacy_runtime_data_on_startup()
+    report = migrate_legacy_runtime_data_on_startup(composition.DASHBOARD_LOGS.emit_log)
 
     assert report is None
     assert logged
@@ -175,7 +176,7 @@ def test_get_data_root_reports_path_writable_and_program_files(
     isolate_program_files(monkeypatch, tmp_path)
     monkeypatch.setattr(runtime_paths, "DATA_DIR", data_dir)
 
-    payload = dashboard_server.read_agentic_app_data_root()
+    payload = TestClient(composition.app).get("/api/app/settings/data-root").json()
 
     assert payload["path"] == str(data_dir)
     assert payload["writable"] is True
@@ -192,7 +193,7 @@ def test_get_data_root_reports_migrated_when_marker_exists(
     isolate_program_files(monkeypatch, tmp_path)
     monkeypatch.setattr(runtime_paths, "DATA_DIR", data_dir)
 
-    payload = dashboard_server.read_agentic_app_data_root()
+    payload = TestClient(composition.app).get("/api/app/settings/data-root").json()
 
     assert payload["migrated"] is True
 
@@ -210,7 +211,7 @@ def test_post_rejects_program_files_target(tmp_path: Path, monkeypatch) -> None:
     pf = tmp_path / "Program Files"
     current = isolate_desktop_data_root(monkeypatch, tmp_path)
 
-    with TestClient(dashboard_server.app) as client:
+    with TestClient(composition.app) as client:
         response = post_data_root(client, str(pf / "VRCForgeData"))
 
     assert response.status_code == 200
@@ -226,7 +227,7 @@ def test_post_rejects_relative_and_empty_paths(tmp_path: Path, monkeypatch) -> N
     monkeypatch.setattr(runtime_paths, "DATA_DIR", tmp_path / "current")
     monkeypatch.setattr(runtime_paths, "default_user_data_root", lambda: tmp_path / "legacy")
 
-    with TestClient(dashboard_server.app) as client:
+    with TestClient(composition.app) as client:
         relative = post_data_root(client, "relative/data")
         empty = post_data_root(client, "")
 
@@ -254,7 +255,7 @@ def test_desktop_post_stages_switch_and_restart_consumes_the_saved_root(
         "systemPrompt": "Read the fixture.",
     }), encoding="utf-8")
 
-    with TestClient(dashboard_server.app) as client:
+    with TestClient(composition.app) as client:
         response = post_data_root(client, str(target))
 
     assert response.status_code == 200
@@ -269,11 +270,11 @@ def test_desktop_post_stages_switch_and_restart_consumes_the_saved_root(
     # Launch a fresh backend with the same environment as the desktop shell.
     launch = subprocess.run(
         [sys.executable, "-c",
-         "import json, sys, dashboard_server as s; "
+         "import json, sys; from backend.host import composition as s; from backend.workspace import projects, selection; "
          "copied = s.AGENT_GATEWAY.checkpoint_recovery._resolve_checkpoint_archive_path("
          "{'id':'ckpt_fixture','strategy':'local_state_archive','archivePath':sys.argv[1]}, 'local_state_archive'); "
          "print('PROBE_RESULT:' + json.dumps([str(s.runtime_paths.DATA_DIR), str(s.LOG_DIR), "
-         "str(s.ARTIFACTS_DIR), str(s.PROJECT_SNAPSHOT_SELECTION.cache_path), str(s.PROJECT_MEMORY_INDEX_DIR), str(copied)]))",
+         "str(s.ARTIFACTS_DIR), str(selection.PROJECT_SNAPSHOT_SELECTION.cache_path), str(projects.PROJECT_MEMORY_INDEX_DIR), str(copied)]))",
          str(archive)],
         cwd=REPO_ROOT, capture_output=True, text=True, timeout=120,
         env=os.environ | {
@@ -318,7 +319,7 @@ def test_legacy_split_is_reviewed_and_adopted_without_writing_either_directory(t
     (target / "logs" / "keep.log").write_text("target copy", encoding="utf-8")
     monkeypatch.setattr(runtime_paths, "_read_registry_data_dir", lambda: str(target))
 
-    with TestClient(dashboard_server.app) as client:
+    with TestClient(composition.app) as client:
         status = client.get("/api/app/settings/data-root").json()
         assert status["path"] == str(current)
         assert status["split"]["targetPath"] == str(target)
@@ -347,7 +348,7 @@ def test_failed_startup_copy_keeps_active_profile_and_reports_target_conflicts(t
     (target / "logs" / "keep.log").write_text("already present", encoding="utf-8")
     runtime_paths.activate_pending_data_root()
 
-    status = dashboard_server.read_agentic_app_data_root()
+    status = TestClient(composition.app).get("/api/app/settings/data-root").json()
     assert status["path"] == str(current)
     assert status["startupError"] == "logs"
     assert status["split"]["conflicts"] == ["logs"]
@@ -367,11 +368,11 @@ def test_retained_roots_report_logical_bytes_and_keep_the_live_profile(tmp_path,
     (archived / "history.json").write_bytes(b"abc")
 
     runtime_paths.store_data_root(profile, replacement, previous=(archived, gone))
-    before = dashboard_server.read_agentic_app_data_root()
+    before = TestClient(composition.app).get("/api/app/settings/data-root").json()
     assert [root["path"] for root in before["retainedRoots"]] == [str(archived)]
     runtime_paths.activate_pending_data_root()
 
-    with TestClient(dashboard_server.app) as client:
+    with TestClient(composition.app) as client:
         response = client.get("/api/app/settings/data-root")
         lightweight = client.get("/api/app/settings/data-root?includeRetained=false")
     roots = response.json()["retainedRoots"]
@@ -405,7 +406,7 @@ def test_directory_size_skips_links_and_reports_an_unreadable_entry(tmp_path, mo
 def test_environment_override_does_not_allow_a_silently_ignored_save(tmp_path, monkeypatch):
     current = isolate_desktop_data_root(monkeypatch, tmp_path)
     monkeypatch.setenv("VRCFORGE_DATA_DIR", str(current))
-    with TestClient(dashboard_server.app) as client:
+    with TestClient(composition.app) as client:
         response = post_data_root(client, str(tmp_path / "new"))
     assert response.json() == {"ok": False, "errors": ["data root is managed by the startup environment"]}
     assert runtime_paths.saved_data_root() == (None, None)
@@ -422,7 +423,7 @@ def test_doctor_report_includes_data_root(tmp_path: Path, monkeypatch) -> None:
     isolate_program_files(monkeypatch, tmp_path)
     monkeypatch.setattr(runtime_paths, "DATA_DIR", data_dir)
 
-    report = dashboard_server.read_agentic_app_doctor()
+    report = composition.DIAGNOSTICS.read_agentic_app_doctor()
 
     assert report["schema"] == "vrcforge.doctor.v1"
     assert report["dataRoot"]["path"] == str(data_dir)

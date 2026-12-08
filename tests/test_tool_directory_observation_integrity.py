@@ -1,3 +1,6 @@
+from backend.context import assembly as context_assembly
+from backend.context import observations
+from backend.context import prompt as legacy_prompt
 import copy
 import json
 
@@ -9,7 +12,7 @@ from tests.test_runtime_planner_service import service
 
 
 def projected(result, native=False):
-    text = service()._llm_loop_step_observation({
+    text = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, {
         "tool": "vrcforge_list_internal_tool_blocks", "status": "executed",
         "result": result,
     }, native_contract=native)
@@ -64,8 +67,8 @@ def test_directory_excludes_private_schema_and_redacts_secrets():
     text = json.dumps(result)
     assert "privateSchema" not in text
     assert result["blocks"][0]["description"] == original["blocks"][0]["description"]
-    from dashboard_server import redact_support_payload
-    safe_export = json.dumps(redact_support_payload(result))
+    from backend.host.composition import DIAGNOSTICS
+    safe_export = json.dumps(DIAGNOSTICS.archive.redact_support_payload(result))
     assert "fixture-secret" not in safe_export
     assert "Use when authorized." in safe_export
 
@@ -82,7 +85,7 @@ def test_complete_directory_reaches_actual_native_model_request(tmp_path):
     tool_message = next(message for message in model.requests[1]["messages"] if message["role"] == "tool")
     observation = json.loads(tool_message["content"])["observations"][0]["observation"]
     from agent_tool_result_reader import bind_tool_result_context, read_tool_result
-    from runtime_planner_service import sanitize_planner_observation_text
+    from backend.context.observations import sanitize_planner_observation_text
     page, _ = json.JSONDecoder().raw_decode(observation.split("; modelInformationPage=", 1)[1])
     assert page["hasMore"] is True
     chunks = []
@@ -104,7 +107,7 @@ def test_complete_directory_reaches_actual_native_model_request(tmp_path):
 
 def test_complete_directory_reaches_legacy_final_prompt():
     original = large_directory()
-    prompt = service()._build_llm_plan_prompt("Inspect", [], loop_state=[{
+    prompt = legacy_prompt.build_llm_plan_prompt(service().projection, "Inspect", [], loop_state=[{
         "tool": "vrcforge_list_internal_tool_blocks", "status": "executed", "result": original,
     }])
     payload, _ = json.JSONDecoder().raw_decode(prompt.split("; toolBlockDirectory=", 1)[1])

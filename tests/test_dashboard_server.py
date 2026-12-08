@@ -1,3 +1,35 @@
+from unity_mcp_core_client import APP_SETUP_OUTFIT_POLL_LANE, UnityMcpCoreError
+from dashboard_api_models import (
+    AgentHarnessJourneyReceiptRequest,
+    AgentRuntimeMessageRequest,
+    ChatTranscriptsRequest,
+    DashboardRequest,
+    ManagedVisionAuditMultiRequest,
+    ShaderMaterialApplyRequest,
+)
+from fastapi import BackgroundTasks, HTTPException
+import asyncio
+from backend.unity import write_contract
+from backend.transport.http import turns as turn_routes
+from backend.application.turns import agent_runtime_request_payload
+from backend.agent import loop as turn_loop
+from backend.context import budget as context_budget
+from backend.providers.errors import RuntimePlannerProviderCancelledError
+from backend.providers.stream import extract_streaming_dialogue_text
+from backend.context import assembly as context_assembly
+from backend.context import observations
+from backend.context import prompt as legacy_prompt
+from backend.external.catalog import EXTERNAL_MCP_TYPED_WRAPPER_CAPABILITIES
+from backend.tools.contracts import WRAPPER_ONLY_WRITE_TARGETS
+from backend.workspace import readiness as workspace_readiness
+from backend.host import lifecycle as host_lifecycle
+from backend.host import cli as host_cli
+from backend.host.settings import configure_paths
+from dashboard_api_models import AgentApprovalRevisionRequest, AvatarBlendshapeListRequest
+from unity_execution_plans_scene import build_ensure_animator_state_request, build_ensure_expression_parameter_request
+from unity_execution_plans_workflows import build_workflow_execution_plan
+from backend.application import supervised_writes
+from backend.unity import approved_writes, backup, checkpoint_footprint, checkpoint_io
 import asyncio
 import hashlib
 import json
@@ -10,35 +42,76 @@ import time
 import unittest
 import zipfile
 from collections.abc import Callable, Mapping
-from contextlib import contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock, patch
 
+from fastapi import WebSocketDisconnect
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-import dashboard_server
+from backend.common import paths as common_paths
+from backend.workspace import processes as workspace_processes
+from backend.workspace import projects as workspace_projects
+from backend.workspace import selection as workspace_selection
+from backend.common import atomic_io, values as backend_values
+from backend.common.redaction import redact_background_goal_persistence, redact_sensitive
+from backend.common.values import summarize_text
+from backend.workspace import connection as workspace_connection
+from backend.providers import probe as provider_probe
+from backend.tools import contracts as tool_contracts
+from backend.tools.contracts import AgentGatewayError
+from sub_agent_roles import SubAgentRole
+from backend.sessions import attachments as chat_attachments
+from backend.sessions import handoff as session_handoff_storage
+from backend.sessions import project_index as chat_project_index
+from backend.sessions import repair as chat_repair
+from backend.sessions import timeline as chat_timeline
+from backend.sessions import transcripts
+from backend.transport.http import chats as chat_routes
+from backend.transport.http import subagents as subagent_routes
+from doctor_service import DoctorServiceError, DoctorService, PhaseLog
+from session_store_integrity import SessionStoreTarget
+from dashboard_api_models import ExternalAgentConnectorActionRequest, UnityMcpRepairRequest
+from backend.host import composition
+from backend.unity import (
+    animation,
+    build,
+    import_jobs,
+    core_install,
+    inspection as unity_inspection,
+    job_status,
+    outfits,
+    parameters,
+    editor as unity_editor,
+    results as unity_results,
+    scene as unity_scene,
+    skinning as unity_skinning,
+    shaders as unity_shaders,
+    tuning,
+    validation,
+    vision_audit,
+)
 import unity_status_service
 from unity_mcp_tool_contract import EXPECTED_TOOL_COUNT, EXPECTED_TOOL_NAMES, PRODUCT_VERSION
 import vrcforge_runtime_paths as runtime_paths
 from agent_task_loop import canonical_action_id
+from memory_consolidation_sources import MemoryScope
 from path_to_skill import build_path_to_skill_source
 from agent_command_safety import normalize_filesystem_path
-from agent_gateway import (
-    AgentGateway,
-    AgentGatewayError,
-    CHECKPOINT_ARCHIVE_DEFAULT_MAX_SIZE_MB,
-    EXTERNAL_MCP_READ_TOOL_BLOCKS,
+from backend.host.gateway import AgentGateway
+from external_mcp_tool_blocks import EXTERNAL_MCP_READ_TOOL_BLOCKS
+from backend.external.config import CHECKPOINT_ARCHIVE_DEFAULT_MAX_SIZE_MB
+from backend.external.connectors import ExternalConnectors
+from backend.skills.catalog import (
     PROJECTED_SKILL_STATE_MAX_BYTES,
     PROJECTED_SKILL_STATE_NAME,
     PROJECTED_SKILL_STATE_SCHEMA,
     parse_skill_markdown,
-    redact_background_goal_persistence,
-    redact_sensitive,
-    summarize_text,
     summarize_skill_registry,
     build_runtime_skill_payload,
 )
@@ -50,7 +123,7 @@ from agent_shell_service import (
     native_shell_argv,
     resolve_powershell_executable,
 )
-from agent_shell_process_supervisor import ShellProcessSupervisor, ShellSessionPorts
+from backend.desktop.agent_shell_process_supervisor import ShellProcessSupervisor, ShellSessionPorts
 from agent_unity_path_guard import UnityPathGuard
 from wardrobe_outfit_workflow_service import (
     build_create_wardrobe_request,
@@ -63,8 +136,8 @@ from agent_question_service import (
     AgentQuestionService,
     GoalQuestionResolutionPort,
 )
-from agent_goal_service import AgentGoalServiceError
-from agent_runtime_run_ledger import AgentRuntimeRunLedger
+from backend.tasks.goals import AgentGoalServiceError
+from backend.sessions.runs import AgentRuntimeRunLedger
 from optimization_workflow_service import (
     OptimizationWorkflowService,
     OptimizerProofStore,
@@ -74,13 +147,14 @@ from package_install_workflow_service import (
     PackageInstallWorkflowPorts,
     PackageInstallWorkflowService,
 )
-from provider_configuration_service import (
+from dashboard_api_models import ApiConfigRequest, ProjectInstallRequest, ProviderTestRequest, VisionAuditMultiRequest
+from backend.providers.configuration_service import (
     ProviderApiConfig,
     ProviderVisionConfig,
     ProviderConfigurationPersistencePorts,
     ProviderConfigurationService,
 )
-from provider_model_catalog_service import (
+from backend.providers.model_catalog_service import (
     ProviderModelCatalogSdkPorts,
     ProviderModelCatalogService,
 )
@@ -88,25 +162,20 @@ from provider_test_integration_service import (
     ProviderTestIntegrationService,
     ProviderTestServicePorts,
 )
-from runtime_planner_service import (
-    EXPOSURE_LAYER_EXECUTION,
-    PlannerCatalogSnapshot,
-    PlannerModelResult,
-    PlannerSkill,
-    PlannerTool,
-    PlannerTurnMetadata,
-    RUNTIME_PLANNER_TOOL_OBSERVATION_MAX_CHARS,
-    RuntimePlannerService,
-)
+from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerSkill, PlannerTool
+from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
+from backend.context.observations import RUNTIME_PLANNER_TOOL_OBSERVATION_MAX_CHARS
+from backend.agent.planner import RuntimePlannerService
 from scripts.evaluate_agent_harness import _find_runtime_receipt
 from skill_packages import SkillPackageError, SkillPackageService
 from skill_package_controller import SkillPackageController
-from skill_package_projection import (
+from backend.skills.package_projection import (
     SkillPackageProjectionPorts,
     SkillPackageProjectionService,
 )
 from sub_agent_collaboration_service import SubAgentCollaborationService
-from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
+from sub_agent_tasks import SubAgentTaskRegistry
 from vrchat_blendshape_agent import BlendshapeAdjustment, BlendshapePlan, LlmPlanResponse
 
 
@@ -133,11 +202,11 @@ class _TestRuntimePlannerCatalog:
         project_context_active: bool = True,
     ) -> PlannerCatalogSnapshot:
         _ = project_context_active
-        config = self._gateway.ensure_config()
+        config = self._gateway.external_config.ensure_config()
         visible_tools = tuple(
             self._tool(tool)
             for tool in self._gateway._tools.values()
-            if self._gateway._tool_visible(tool, config, exposure_layer)
+            if self._gateway.external_catalog.tool_available(tool, config, exposure_layer)
         )
         skills = tuple(
             PlannerSkill(
@@ -280,7 +349,7 @@ def use_test_runtime_planner(
         model=_TestRuntimePlannerModel(respond),
         turn=_TestRuntimePlannerTurn(),
     )
-    with patch.object(gateway, "_runtime_planner", planner):
+    with patch.object(gateway.turns, "_runtime_planner", planner):
         yield planner
 
 
@@ -288,7 +357,7 @@ def use_test_runtime_planner(
 def bind_test_unity_path_guard(guard: UnityPathGuard):
     """Bind an explicit registered-project guard for shell contract tests."""
 
-    shell = dashboard_server.AGENT_GATEWAY.shell
+    shell = composition.AGENT_GATEWAY.shell
     previous = shell._project_path_guard
     shell.bind_project_path_guard(lambda: guard)
     try:
@@ -321,10 +390,10 @@ def isolated_provider_configuration_service(
         ProviderConfigurationPersistencePorts(
             config_path=config_path,
             load_runtime_settings=lambda: runtime_settings,
-            atomic_write_json=dashboard_server.atomic_write_json,
-            path_is_reparse_or_link=dashboard_server._path_is_reparse_or_link,
+            atomic_write_json=atomic_io.atomic_write_json,
+            path_is_reparse_or_link=common_paths.path_is_reparse_or_link,
         ),
-        dashboard_server.PROVIDER_CONFIGURATION._policy,
+        composition.PROVIDER_CONFIGURATION._policy,
         threading.RLock(),
     )
 
@@ -334,7 +403,7 @@ def isolated_provider_model_catalog_service(
 ) -> ProviderModelCatalogService:
     client = SimpleNamespace(models=SimpleNamespace(list=lambda: list(models)))
     return ProviderModelCatalogService(
-        dashboard_server.PROVIDER_MODEL_CATALOG._policy,
+        composition.PROVIDER_MODEL_CATALOG._policy,
         ProviderModelCatalogSdkPorts(
             openai_client=lambda _key, _base_url, _timeout: client,
             google_ai_studio_client=lambda _key: client,
@@ -343,8 +412,8 @@ def isolated_provider_model_catalog_service(
         ),
     )
 def isolated_project_snapshot_service(*, cache_path: Path | None = None):
-    original = dashboard_server.PROJECT_SNAPSHOT_SELECTION
-    return dashboard_server.ProjectSnapshotSelectionService(
+    original = workspace_selection.PROJECT_SNAPSHOT_SELECTION
+    return composition.ProjectSnapshotSelectionService(
         original._ports,
         cache_path=cache_path or original.cache_path,
         selection_path=original.selection_path,
@@ -518,61 +587,78 @@ def fake_dashboard_shell_process_ports(
     )
 
 
+@asynccontextmanager
+async def isolated_dashboard_startup_tasks():
+    # Startup owns these references until shutdown drains them on the same loop.
+    with patch.multiple(
+        host_lifecycle,
+        AGENT_MCP_INIT_TASK=None,
+        STATUS_MONITOR_TASK=None,
+        BACKGROUND_GOAL_MONITOR_TASK=None,
+        STARTUP_DEFERRED_MAINTENANCE_TASK=None,
+        SUB_AGENT_CONTINUATION_REPLAY_TASK=None,
+    ):
+        try:
+            yield
+        finally:
+            await host_lifecycle.on_shutdown()
+
+
 class DashboardServerTests(unittest.TestCase):
     def setUp(self) -> None:
         # TestClient shutdown closes the process-owned Provider planner. Each
         # unittest method models a fresh live App process, so reopen that owner
         # explicitly instead of weakening production shutdown fail-closed.
-        dashboard_server._RUNTIME_PLANNER_MODEL.start()
-        gateway = dashboard_server.AGENT_GATEWAY
-        continuations_running = gateway._runtime_continuation_accepting
+        composition._RUNTIME_PLANNER_MODEL.workers.start()
+        gateway = composition.AGENT_GATEWAY
+        continuations_running = gateway.turns._runtime_continuation_accepting
         def restore_continuations():
-            if continuations_running and not gateway._runtime_continuation_accepting:
-                gateway.start_runtime_continuations()
-            elif not continuations_running and gateway._runtime_continuation_accepting:
-                gateway.shutdown_runtime_continuations()
+            if continuations_running and not gateway.turns._runtime_continuation_accepting:
+                gateway.continuations.start_runtime_continuations()
+            elif not continuations_running and gateway.turns._runtime_continuation_accepting:
+                gateway.continuations.shutdown_runtime_continuations()
         self.addCleanup(restore_continuations)
         if not continuations_running:
-            gateway.start_runtime_continuations()
-        dashboard_server.DASHBOARD_RUNTIME.manual_undo_stack.clear()
-        dashboard_server.DASHBOARD_RUNTIME.current_avatar_path = ""
-        dashboard_server.DASHBOARD_RUNTIME.current_avatar_name = ""
-        dashboard_server.DASHBOARD_STATE.selected_project_path = ""
+            gateway.continuations.start_runtime_continuations()
+        tuning.DASHBOARD_RUNTIME.manual_undo_stack.clear()
+        tuning.DASHBOARD_RUNTIME.current_avatar_path = ""
+        tuning.DASHBOARD_RUNTIME.current_avatar_name = ""
+        workspace_selection.DASHBOARD_STATE.selected_project_path = ""
         self.tuning_store_dir = tempfile.TemporaryDirectory()
         self.original_tuning_paths = (
-            dashboard_server.TUNING_HISTORY_PATH,
-            dashboard_server.TUNING_PRESETS_PATH,
-            dashboard_server.TUNING_LOCKS_PATH,
-            dashboard_server.SHADER_TUNING_HISTORY_PATH,
-            dashboard_server.SHADER_TUNING_PRESETS_PATH,
-            dashboard_server.SHADER_TUNING_LOCKS_PATH,
+            tuning.TUNING_HISTORY_PATH,
+            tuning.TUNING_PRESETS_PATH,
+            tuning.TUNING_LOCKS_PATH,
+            unity_shaders.SHADER_TUNING_HISTORY_PATH,
+            unity_shaders.SHADER_TUNING_PRESETS_PATH,
+            unity_shaders.SHADER_TUNING_LOCKS_PATH,
         )
         self.original_agent_paths = (
-            dashboard_server.AGENT_GATEWAY.config_path,
-            dashboard_server.AGENT_GATEWAY.audit_dir,
+            composition.AGENT_GATEWAY.external_config.path,
+            composition.AGENT_GATEWAY.audit_dir,
         )
         tuning_root = Path(self.tuning_store_dir.name)
-        dashboard_server.TUNING_HISTORY_PATH = tuning_root / "tuning_history.json"
-        dashboard_server.TUNING_PRESETS_PATH = tuning_root / "tuning_presets.json"
-        dashboard_server.TUNING_LOCKS_PATH = tuning_root / "tuning_locks.json"
-        dashboard_server.SHADER_TUNING_HISTORY_PATH = tuning_root / "shader_tuning_history.json"
-        dashboard_server.SHADER_TUNING_PRESETS_PATH = tuning_root / "shader_tuning_presets.json"
-        dashboard_server.SHADER_TUNING_LOCKS_PATH = tuning_root / "shader_tuning_locks.json"
-        dashboard_server.AGENT_GATEWAY.configure_paths(
+        tuning.TUNING_HISTORY_PATH = tuning_root / "tuning_history.json"
+        tuning.TUNING_PRESETS_PATH = tuning_root / "tuning_presets.json"
+        tuning.TUNING_LOCKS_PATH = tuning_root / "tuning_locks.json"
+        unity_shaders.SHADER_TUNING_HISTORY_PATH = tuning_root / "shader_tuning_history.json"
+        unity_shaders.SHADER_TUNING_PRESETS_PATH = tuning_root / "shader_tuning_presets.json"
+        unity_shaders.SHADER_TUNING_LOCKS_PATH = tuning_root / "shader_tuning_locks.json"
+        configure_paths(composition.AGENT_GATEWAY,
             tuning_root / "config" / "agent_gateway.json",
             tuning_root / "agent_gateway",
         )
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.developer_options_enabled = True
         config.developer_options_ever_enabled = True
         config.computer_use_enabled = True
         config.computer_use_ever_enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
-        dashboard_server.AGENT_GATEWAY.desktop._desktop_bridges.clear()  # noqa: SLF001
+        composition.AGENT_GATEWAY.external_config.save_config(config)
+        composition.AGENT_GATEWAY.desktop._desktop_bridges.clear()  # noqa: SLF001
         # Keep the suite independent from the developer's saved Provider
         # profile and fail closed if a test accidentally reaches the SDK.
         self.provider_config_patcher = patch.object(
-            dashboard_server.PROVIDER_CONFIGURATION,
+            composition.PROVIDER_CONFIGURATION,
             "current_api_config",
             return_value=ProviderApiConfig(
                 provider="deepseek",
@@ -583,7 +669,7 @@ class DashboardServerTests(unittest.TestCase):
         )
         self.provider_config_patcher.start()
         self.provider_network_guard = patch(
-            "dashboard_server.request_llm_plan_with_metadata",
+            "vrchat_blendshape_agent.request_llm_plan_with_metadata",
             side_effect=AssertionError("test attempted an external Provider request"),
         )
         self.provider_network_guard.start()
@@ -601,24 +687,30 @@ class DashboardServerTests(unittest.TestCase):
             },
         )
         self.status_snapshot_patcher.start()
+        # The monitor captures its read port at app composition, before these
+        # per-test Unity probes are installed.
+        self.enterContext(patch.dict(
+            host_lifecycle.runtime.monitor_status.keywords,
+            read_snapshot=lambda: composition.UNITY_STATUS.build_unity_status_snapshot(),
+        ))
 
     def tearDown(self) -> None:
         self.status_snapshot_patcher.stop()
         self.provider_network_guard.stop()
         self.provider_config_patcher.stop()
         (
-            dashboard_server.TUNING_HISTORY_PATH,
-            dashboard_server.TUNING_PRESETS_PATH,
-            dashboard_server.TUNING_LOCKS_PATH,
-            dashboard_server.SHADER_TUNING_HISTORY_PATH,
-            dashboard_server.SHADER_TUNING_PRESETS_PATH,
-            dashboard_server.SHADER_TUNING_LOCKS_PATH,
+            tuning.TUNING_HISTORY_PATH,
+            tuning.TUNING_PRESETS_PATH,
+            tuning.TUNING_LOCKS_PATH,
+            unity_shaders.SHADER_TUNING_HISTORY_PATH,
+            unity_shaders.SHADER_TUNING_PRESETS_PATH,
+            unity_shaders.SHADER_TUNING_LOCKS_PATH,
         ) = self.original_tuning_paths
-        dashboard_server.AGENT_GATEWAY.configure_paths(*self.original_agent_paths)
+        configure_paths(composition.AGENT_GATEWAY, *self.original_agent_paths)
         self.tuning_store_dir.cleanup()
 
     def test_websocket_sends_bootstrap_payload(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             with client.websocket_connect("/ws") as websocket:
                 message = websocket.receive_json()
                 self.assertEqual(message["type"], "hello")
@@ -627,8 +719,8 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertNotIn("api_key", json.dumps(message["payload"]).lower())
 
     def test_desktop_websocket_hello_does_not_build_full_health(self) -> None:
-        with patch.object(dashboard_server, "build_dashboard_socket_payload", return_value={"health": {}}) as build_payload:
-            with TestClient(dashboard_server.app) as client:
+        with patch.object(composition.WORKSPACE, "build_dashboard_socket_payload", return_value={"health": {}}) as build_payload:
+            with TestClient(composition.app) as client:
                 with client.websocket_connect("/ws", headers={"Origin": "tauri://localhost"}) as websocket:
                     message = websocket.receive_json()
                     self.assertEqual(message["type"], "hello")
@@ -636,18 +728,18 @@ class DashboardServerTests(unittest.TestCase):
             build_payload.assert_not_called()
 
     def test_websocket_uses_header_or_cookie_instead_of_query_token(self) -> None:
-        original_required = dashboard_server.APP_AUTH_REQUIRED
-        original_token = dashboard_server.APP_SESSION_TOKEN
-        dashboard_server.APP_AUTH_REQUIRED = True
-        dashboard_server.APP_SESSION_TOKEN = "test-app-session-token"
+        original_required = composition.APP_AUTH.required
+        original_token = composition.APP_AUTH.session_token
+        composition.APP_AUTH.required = True
+        composition.APP_AUTH.session_token = "test-app-session-token"
         headers = {"Authorization": "Bearer test-app-session-token"}
         try:
-            with TestClient(dashboard_server.app) as client:
-                with self.assertRaises(dashboard_server.WebSocketDisconnect):
+            with TestClient(composition.app) as client:
+                with self.assertRaises(WebSocketDisconnect):
                     with client.websocket_connect("/ws?ws_ticket=test-app-session-token") as websocket:
                         websocket.receive_json()
 
-                with self.assertRaises(dashboard_server.WebSocketDisconnect):
+                with self.assertRaises(WebSocketDisconnect):
                     with client.websocket_connect("/ws?app_token=test-app-session-token") as websocket:
                         websocket.receive_json()
 
@@ -665,22 +757,33 @@ class DashboardServerTests(unittest.TestCase):
                     message = websocket.receive_json()
                     self.assertEqual(message["type"], "hello")
 
-                dashboard_response = client.get("/")
+                dashboard_response = client.get("/", follow_redirects=False)
                 self.assertEqual(dashboard_response.status_code, 200)
-                self.assertIn("httponly", dashboard_response.headers.get("set-cookie", "").lower())
+                cookie_header = dashboard_response.headers["set-cookie"]
+                self.assertEqual(dashboard_response.cookies["vrcforge_dashboard_session"], "test-app-session-token")
+                self.assertIn("httponly", cookie_header.lower())
+                self.assertIn("samesite=strict", cookie_header.lower())
+                alias = client.get("/dashboard", follow_redirects=False)
+                self.assertEqual(alias.status_code, 200)
+                self.assertEqual(alias.content, dashboard_response.content)
+                self.assertEqual(alias.headers["set-cookie"], cookie_header)
+                static_index = client.get("/dashboard/", follow_redirects=False)
+                self.assertEqual(static_index.status_code, 200)
+                self.assertEqual(static_index.content, dashboard_response.content)
+                self.assertNotIn("set-cookie", static_index.headers)
                 with client.websocket_connect("/ws") as websocket:
                     message = websocket.receive_json()
                     self.assertEqual(message["type"], "hello")
 
-                with self.assertRaises(dashboard_server.WebSocketDisconnect):
+                with self.assertRaises(WebSocketDisconnect):
                     with client.websocket_connect(
                         "/ws",
                         headers={"Authorization": "Bearer test-app-session-token", "Origin": "https://example.invalid"},
                     ) as websocket:
                         websocket.receive_json()
         finally:
-            dashboard_server.APP_AUTH_REQUIRED = original_required
-            dashboard_server.APP_SESSION_TOKEN = original_token
+            composition.APP_AUTH.required = original_required
+            composition.APP_AUTH.session_token = original_token
 
     def test_legacy_dashboard_websocket_avoids_query_tokens(self) -> None:
         app_js = (Path(__file__).resolve().parents[1] / "dashboard" / "app.js").read_text(encoding="utf-8")
@@ -697,7 +800,7 @@ class DashboardServerTests(unittest.TestCase):
                 {"id": "project-chat", "projectPath": str(project), "items": [{"id": "u2", "type": "user", "text": "project"}]},
             ]
 
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.post("/api/app/chats", json={"chats": chats})
                 self.assertEqual(response.status_code, 200)
                 payload = response.json()
@@ -732,10 +835,10 @@ class DashboardServerTests(unittest.TestCase):
         updated = {"id": "chat-1", "projectPath": "ProjectA", "revision": 3}
         saved = {**updated, "revision": 4}
         with (
-            patch.object(dashboard_server, "_load_handoff_chat") as load_chat,
-            patch.object(dashboard_server, "_write_handoff_chat_snapshot", return_value=saved) as write_snapshot,
+            patch.object(session_handoff_storage, "_load_handoff_chat") as load_chat,
+            patch.object(session_handoff_storage, "_write_handoff_chat_snapshot", return_value=saved) as write_snapshot,
         ):
-            result = dashboard_server._save_handoff_chat("chat-1", "ProjectA", updated, 3)
+            result = session_handoff_storage._save_handoff_chat("chat-1", "ProjectA", updated, 3)
 
         self.assertEqual(result, saved)
         load_chat.assert_not_called()
@@ -743,7 +846,7 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_conversation_tools_use_chat_links_with_scoped_durable_history(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir, patch.object(
-            dashboard_server, "_CROSS_SESSION_CONVERSATION_SERVICE", None,
+            composition.CROSS_SESSION, "_service", None,
         ):
             chat_id = "chat peer-喵"
             link = "vrcforge://chat/chat%20peer-%E5%96%B5"
@@ -760,8 +863,8 @@ class DashboardServerTests(unittest.TestCase):
                 {"id": "foreign-chat", "projectPath": str(foreign),
                  "items": [{"id": "foreign", "type": "user", "text": "Foreign transcript"}]},
             ]
-            dashboard_server.write_chat_transcripts_storage(dashboard_server.ChatTranscriptsRequest(chats=chats))
-            tools = dashboard_server.AGENT_GATEWAY._tools
+            transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=chats))
+            tools = composition.AGENT_GATEWAY._tools
             context = {
                 "chatId": "source-chat", "sessionId": "source-session", "projectRoot": str(project),
                 "clientTurnId": "source-turn", "actionId": "send-action",
@@ -781,7 +884,7 @@ class DashboardServerTests(unittest.TestCase):
             listed = call("list_conversations")
             self.assertEqual([row["chatLink"] for row in listed["items"]], [link])
             for tool, result in [("list_conversations", listed), ("read_conversation", second)]:
-                observation = dashboard_server.RUNTIME_PLANNER.native_result_observation({
+                observation = composition.RUNTIME_PLANNER.projection.observe_result({
                     "tool": f"vrcforge_{tool}", "kind": "skill", "status": "completed", "result": result,
                 })["observation"]
                 self.assertIn(link, observation)
@@ -798,18 +901,18 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_handoff_target_busy_reads_one_runtime_snapshot(self) -> None:
         with patch.object(
-            dashboard_server,
-            "_handoff_runtime_snapshot",
+            composition.CROSS_SESSION,
+            "snapshot",
             return_value={"active_stream": False, "pending_approval": False, "pending_question": True},
         ) as runtime_snapshot:
-            self.assertTrue(dashboard_server._handoff_target_busy("chat-1", "session-1", "ProjectA"))
+            self.assertTrue(composition.CROSS_SESSION.target_busy("chat-1", "session-1", "ProjectA"))
 
         runtime_snapshot.assert_called_once_with("chat-1", "session-1", "ProjectA")
 
     def test_conversation_read_can_recover_long_message_tail(self) -> None:
-        with patch.object(dashboard_server, "_CROSS_SESSION_CONVERSATION_SERVICE", None):
+        with patch.object(composition.CROSS_SESSION, "_service", None):
             full_reply = "a" * 8500 + "\nFinal detail:\n    use the spare palette."
-            dashboard_server.write_chat_transcripts_storage(dashboard_server.ChatTranscriptsRequest(chats=[
+            transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[
                 {"id": "long-peer", "sessionId": "peer-session", "items": [
                     {"id": "question", "type": "user", "text": "What did you find?"},
                     {"id": "reply", "type": "agent", "response": {"plan": {
@@ -818,7 +921,7 @@ class DashboardServerTests(unittest.TestCase):
                     {"id": "later", "type": "user", "text": "Another question."},
                 ]},
             ]))
-            read = dashboard_server.AGENT_GATEWAY._tools["vrcforge_read_conversation"].handler
+            read = composition.AGENT_GATEWAY._tools["vrcforge_read_conversation"].handler
             params = {"chatId": "vrcforge://chat/long-peer", "_trustedConversationContext": {
                 "chatId": "source", "sessionId": "source-session", "clientTurnId": "turn", "actionId": "read",
             }}
@@ -830,7 +933,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertFalse(tail["messages"][0]["truncated"])
             self.assertEqual(tail["nextOffset"], 2)
             self.assertEqual(read({**params, "offset": tail["nextOffset"]})["messages"][0]["text"], "Another question.")
-            observation = dashboard_server.RUNTIME_PLANNER.native_result_observation({
+            observation = composition.RUNTIME_PLANNER.projection.observe_result({
                 "tool": "vrcforge_read_conversation", "kind": "skill", "status": "completed", "result": tail,
             })["observation"]
             projected = json.JSONDecoder().raw_decode(observation.split("structuredEvidence=", 1)[1])[0]["data"]
@@ -840,11 +943,11 @@ class DashboardServerTests(unittest.TestCase):
         origin_id = "00000000-0000-4000-8000-000000000001"
         vault = SimpleNamespace(retain=lambda _references: {})
         with (
-            patch.object(dashboard_server, "write_chat_transcripts_storage", return_value=({"ok": True}, [], [])),
-            patch.object(dashboard_server, "chat_attachment_vault_store", return_value=vault),
-            patch.object(dashboard_server, "capture_automatic_memory_after_chat_storage", return_value={}),
-            patch.object(dashboard_server.EVENT_BUS, "broadcast", new_callable=AsyncMock) as broadcast,
-            TestClient(dashboard_server.app) as client,
+            patch.object(transcripts, "write_chat_transcripts_storage", return_value=({"ok": True}, [], [])),
+            patch.object(chat_attachments, "chat_attachment_vault_store", return_value=vault),
+            patch.object(composition.chat_actions, "capture_memory", return_value={}),
+            patch.object(composition.EVENT_BUS, "broadcast", new_callable=AsyncMock) as broadcast,
+            TestClient(composition.app) as client,
         ):
             response = client.post("/api/app/chats", json={"chats": [], "chatOriginId": origin_id})
 
@@ -879,7 +982,7 @@ class DashboardServerTests(unittest.TestCase):
                 },
             ]
 
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.post("/api/app/chats", json={"chats": chats})
 
             self.assertEqual(response.status_code, 200, response.text)
@@ -894,7 +997,7 @@ class DashboardServerTests(unittest.TestCase):
                 {"id": "app-chat", "projectPath": "", "items": [{"id": "u1", "type": "user", "text": "healthy"}]},
                 {"id": "project-chat", "projectPath": str(project), "items": [{"id": "u2", "type": "user", "text": "project"}]},
             ]
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 created = client.post("/api/app/chats", json={"chats": chats})
                 self.assertEqual(created.status_code, 200)
                 project_path = project / ".vrcforge" / "chat-transcripts.json"
@@ -924,7 +1027,7 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_chat_save_rejects_stale_source_revision(self) -> None:
         chat = {"id": "app-chat", "projectPath": "", "items": [{"id": "u1", "type": "user", "text": "one"}]}
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             created = client.post("/api/app/chats", json={"chats": [chat]})
             self.assertEqual(created.status_code, 200)
             restored = client.get("/api/app/chats").json()
@@ -947,7 +1050,7 @@ class DashboardServerTests(unittest.TestCase):
     def test_chat_save_retry_recovers_committed_acknowledgement(self) -> None:
         chat = {"id": "app-chat", "projectPath": "", "items": [{"id": "u1", "type": "user", "text": "one"}]}
         updated = {**chat, "items": [*chat["items"], {"id": "u2", "type": "user", "text": "two"}]}
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             self.assertEqual(client.post("/api/app/chats", json={"chats": [chat]}).status_code, 200)
             source_revisions = client.get("/api/app/chats").json()["sources"]
             request = {
@@ -956,7 +1059,7 @@ class DashboardServerTests(unittest.TestCase):
                 "chatOriginId": "lost-save-ack-origin",
                 "chatSaveId": "lost-save-ack-operation",
             }
-            with patch.object(dashboard_server.EVENT_BUS, "broadcast", new_callable=AsyncMock) as broadcast:
+            with patch.object(composition.EVENT_BUS, "broadcast", new_callable=AsyncMock) as broadcast:
                 committed = client.post("/api/app/chats", json=request)
                 self.assertEqual(committed.status_code, 200, committed.text)
                 # Simulate loss of the first response while replaying its exact request.
@@ -970,30 +1073,30 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_chat_save_acknowledges_before_notifying_other_windows_or_memory(self) -> None:
         async def save() -> None:
-            request = dashboard_server.ChatTranscriptsRequest(
+            request = ChatTranscriptsRequest(
                 chatOriginId="ack-before-side-effects-origin", chatSaveId="ack-before-side-effects-operation",
             )
-            tasks = dashboard_server.BackgroundTasks()
+            tasks = BackgroundTasks()
             with (
-                patch.object(dashboard_server, "chat_attachment_vault_store") as vault,
-                patch.object(dashboard_server, "capture_automatic_memory_after_chat_storage", return_value={}) as capture,
-                patch.object(dashboard_server.EVENT_BUS, "broadcast", new_callable=AsyncMock) as broadcast,
+                patch.object(chat_attachments, "chat_attachment_vault_store") as vault,
+                patch.object(composition.chat_actions, "capture_memory", return_value={}) as capture,
+                patch.object(composition.EVENT_BUS, "broadcast", new_callable=AsyncMock) as broadcast,
             ):
-                receipt = await dashboard_server.write_chat_transcripts(request, tasks)
+                receipt = await chat_routes.write_chat_transcripts(request, tasks)
                 self.assertTrue(receipt["ok"])
-                self.assertTrue(dashboard_server.chat_transcripts_path().is_file())
+                self.assertTrue(chat_project_index.chat_transcripts_path().is_file())
                 vault.return_value.retain.assert_called_once_with({})
                 broadcast.assert_not_awaited()
                 capture.assert_not_called()
                 await tasks()
                 broadcast.assert_awaited_once_with("chatStorageChanged", {"source": "app", "originId": request.chat_origin_id})
-                capture.assert_called_once_with([(dashboard_server.MemoryScope("user", "user"), "", [])])
+                capture.assert_called_once_with([(MemoryScope("user", "user"), "", [])])
 
         asyncio.run(save())
 
     def test_chat_save_rejects_missing_revision_for_existing_source(self) -> None:
         chat = {"id": "app-chat", "projectPath": "", "items": [{"id": "u1", "type": "user", "text": "one"}]}
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             created = client.post("/api/app/chats", json={"chats": [chat]})
             self.assertEqual(created.status_code, 200)
             app_path = Path(created.json()["path"])
@@ -1014,7 +1117,7 @@ class DashboardServerTests(unittest.TestCase):
                 "projectPath": str(project),
                 "items": [{"id": "u1", "type": "user", "text": "keep"}],
             }
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 created = client.post("/api/app/chats", json={"chats": [chat]})
                 self.assertEqual(created.status_code, 200)
 
@@ -1041,7 +1144,7 @@ class DashboardServerTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 loaded = client.get("/api/app/chats", params=[("projectPath", str(project))])
                 self.assertEqual([item["id"] for item in loaded.json()["chats"]], [chat["id"]])
                 saved = client.post(
@@ -1070,7 +1173,7 @@ class DashboardServerTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 loaded = client.get("/api/app/chats", params=[("projectPath", str(project))])
                 moved = {**loaded.json()["chats"][0], "projectPath": ""}
                 saved = client.post(
@@ -1093,7 +1196,7 @@ class DashboardServerTests(unittest.TestCase):
                 "projectPath": str(project),
                 "items": [{"id": "u1", "type": "user", "text": "move atomically"}],
             }
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 created = client.post("/api/app/chats", json={"chats": [chat]})
                 self.assertEqual(created.status_code, 200)
                 loaded = client.get("/api/app/chats", params=[("projectPath", str(project))]).json()
@@ -1102,14 +1205,14 @@ class DashboardServerTests(unittest.TestCase):
                 index_path = app_path.parent / "chat-projects.json"
                 before = {path: path.read_bytes() for path in (app_path, project_path, index_path)}
                 moved = {**loaded["chats"][0], "projectPath": ""}
-                real_atomic_write = dashboard_server.atomic_write_text
+                real_atomic_write = atomic_io.atomic_write_text
 
                 def fail_index_write(path: Path, content: str) -> None:
                     if path == index_path:
                         raise OSError("injected index failure")
                     real_atomic_write(path, content)
 
-                with patch("dashboard_server.atomic_write_text", side_effect=fail_index_write):
+                with patch('backend.common.atomic_io.atomic_write_text', side_effect=fail_index_write):
                     failed = client.post(
                         "/api/app/chats",
                         json={"chats": [moved], "sourceRevisions": loaded["sources"]},
@@ -1133,9 +1236,9 @@ class DashboardServerTests(unittest.TestCase):
             except OSError as exc:
                 self.skipTest(f"directory symlink creation is unavailable: {exc}")
 
-            self.assertIsNone(dashboard_server.resolve_chat_project_root(str(linked_parent / project.name)))
-            self.assertIsNone(dashboard_server.project_chat_transcripts_path(str(linked_parent / project.name)))
-            self.assertIsNotNone(dashboard_server.resolve_chat_project_root(str(project)))
+            self.assertIsNone(chat_project_index.resolve_chat_project_root(str(linked_parent / project.name)))
+            self.assertIsNone(chat_project_index.project_chat_transcripts_path(str(linked_parent / project.name)))
+            self.assertIsNotNone(chat_project_index.resolve_chat_project_root(str(project)))
 
     def test_project_chat_source_overrides_embedded_project_path_and_never_touches_other_project(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1171,7 +1274,7 @@ class DashboardServerTests(unittest.TestCase):
             )
             before_b = store_b.read_bytes()
 
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 loaded = client.get("/api/app/chats", params=[("projectPath", str(project_a))])
                 self.assertEqual(loaded.status_code, 200)
                 self.assertEqual(loaded.json()["chats"][0]["projectPath"], str(project_a.resolve()))
@@ -1188,8 +1291,8 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             project = Path(temp_dir) / "AvatarProject"
             project.mkdir()
-            app_path = dashboard_server.chat_transcripts_path()
-            index_path = dashboard_server.chat_project_index_path()
+            app_path = chat_project_index.chat_transcripts_path()
+            index_path = chat_project_index.chat_project_index_path()
             project_path = project / ".vrcforge" / "chat-transcripts.json"
             app_path.parent.mkdir(parents=True, exist_ok=True)
             project_path.parent.mkdir()
@@ -1207,7 +1310,7 @@ class DashboardServerTests(unittest.TestCase):
             index_path.write_text(json.dumps({"version": 1, "projectPaths": [str(project)]}), encoding="utf-8")
             before = {path: path.read_bytes() for path in (app_path, project_path, index_path)}
 
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 loaded = client.get("/api/app/chats")
                 self.assertEqual(loaded.status_code, 200)
                 self.assertTrue(loaded.json()["writeBlocked"])
@@ -1225,11 +1328,11 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_missing_project_is_reported_without_blocking_indexed_or_ad_hoc_reads(self) -> None:
         missing_project = str(Path(self.tuning_store_dir.name) / "missing-project")
-        index_path = dashboard_server.chat_project_index_path()
+        index_path = chat_project_index.chat_project_index_path()
         index_path.parent.mkdir(parents=True, exist_ok=True)
         index_path.write_text(json.dumps({"version": 1, "projectPaths": [missing_project]}), encoding="utf-8")
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             indexed = client.get("/api/app/chats")
             self.assertFalse(indexed.json()["writeBlocked"])
             self.assertEqual(indexed.json()["recoveries"], [])
@@ -1248,14 +1351,14 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(ad_hoc.json()["recoveries"], [])
 
     def test_chat_get_quarantines_exponent_overflow_instead_of_returning_500(self) -> None:
-        app_path = dashboard_server.chat_transcripts_path()
+        app_path = chat_project_index.chat_transcripts_path()
         app_path.parent.mkdir(parents=True, exist_ok=True)
         app_path.write_text(
             '{"version":1,"chats":[{"id":"overflow","items":[],"future":1e999}]}',
             encoding="utf-8",
         )
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.get("/api/app/chats")
 
         self.assertEqual(response.status_code, 200)
@@ -1264,18 +1367,18 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(any(item["reason"] == "invalid_json" for item in response.json()["recoveries"]))
 
     def test_chat_get_blocks_oversized_record_count_without_loading_unsavable_state(self) -> None:
-        app_path = dashboard_server.chat_transcripts_path()
+        app_path = chat_project_index.chat_transcripts_path()
         app_path.parent.mkdir(parents=True, exist_ok=True)
         chats = [
             {
                 "id": f"chat-{index}",
                 "items": [{"id": f"u-{index}", "type": "user", "text": "keep"}],
             }
-            for index in range(dashboard_server.CHAT_TRANSCRIPTS_MAX_CHATS + 1)
+            for index in range(transcripts.CHAT_TRANSCRIPTS_MAX_CHATS + 1)
         ]
         app_path.write_text(json.dumps({"version": 1, "chats": chats}), encoding="utf-8")
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.get("/api/app/chats")
 
         self.assertEqual(response.status_code, 200)
@@ -1295,7 +1398,7 @@ class DashboardServerTests(unittest.TestCase):
                 {"id": "project-chat", "projectPath": str(project), "items": [{"id": "u2", "type": "user", "text": "project"}]},
             ]
 
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.post("/api/app/chats", json={"chats": chats})
                 self.assertEqual(response.status_code, 200)
                 payload = response.json()
@@ -1393,7 +1496,7 @@ class DashboardServerTests(unittest.TestCase):
                 ],
             }
         ]
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             written = client.post("/api/app/chats", json={"chats": chats})
             restored = client.get("/api/app/chats")
 
@@ -1407,13 +1510,13 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("dataUrl", compacted_ref)
 
     def test_extract_streaming_dialogue_text_does_not_stream_summary(self) -> None:
-        field, text = dashboard_server.extract_streaming_dialogue_text('{"action":"reply","summary":"hel')
+        field, text = extract_streaming_dialogue_text('{"action":"reply","summary":"hel')
 
         self.assertEqual(field, "")
         self.assertEqual(text, "")
 
     def test_extract_streaming_dialogue_text_prefers_reply(self) -> None:
-        field, text = dashboard_server.extract_streaming_dialogue_text(
+        field, text = extract_streaming_dialogue_text(
             '{"action":"reply","summary":"draft","reply":"final line"}'
         )
 
@@ -1421,7 +1524,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(text, "final line")
 
     def test_extract_streaming_dialogue_text_does_not_stream_tool_reply_or_summary(self) -> None:
-        field, text = dashboard_server.extract_streaming_dialogue_text(
+        field, text = extract_streaming_dialogue_text(
             '{"action":"skill","summary":"I will inspect the project.","reply":"tool preamble"}'
         )
 
@@ -1429,7 +1532,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(text, "")
 
     def test_extract_streaming_dialogue_text_skips_non_string_reply(self) -> None:
-        field, text = dashboard_server.extract_streaming_dialogue_text(
+        field, text = extract_streaming_dialogue_text(
             '{"action":"reply","reply":null,"summary":"visible"}'
         )
 
@@ -1450,20 +1553,20 @@ class DashboardServerTests(unittest.TestCase):
             plain_dir = root / "Start Menu Shortcut Folder"
             plain_dir.mkdir()
 
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.post(
                     "/api/app/projects/prefs",
                     json={"customPaths": [str(valid)], "hiddenPaths": []},
                 )
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.json()["customPaths"], [str(valid).replace("\\", "/")])
-                saved = dashboard_server.project_prefs_path().read_bytes()
+                saved = workspace_projects.project_prefs_path(composition.AGENT_GATEWAY.instructions.path).read_bytes()
                 rejected = client.post(
                     "/api/app/projects/prefs",
                     json={"customPaths": [str(valid), str(plain_dir)], "hiddenPaths": []},
                 )
                 self.assertEqual(rejected.status_code, 422)
-                self.assertEqual(dashboard_server.project_prefs_path().read_bytes(), saved)
+                self.assertEqual(workspace_projects.project_prefs_path(composition.AGENT_GATEWAY.instructions.path).read_bytes(), saved)
 
     def test_project_prefs_rejects_parent_directory_without_project_version(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1477,9 +1580,9 @@ class DashboardServerTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            prefs_path = dashboard_server.project_prefs_path()
+            prefs_path = workspace_projects.project_prefs_path(composition.AGENT_GATEWAY.instructions.path)
             saved = prefs_path.read_bytes() if prefs_path.exists() else None
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.post(
                     "/api/app/projects/prefs",
                     json={"customPaths": [str(parent)], "hiddenPaths": []},
@@ -1493,11 +1596,11 @@ class DashboardServerTests(unittest.TestCase):
             await asyncio.sleep(60)
 
         with (
-            patch("dashboard_server.build_full_health_payload", side_effect=AssertionError("bootstrap waited for full health")),
+            patch("backend.host.composition.WORKSPACE.build_full_health_payload", side_effect=AssertionError("bootstrap waited for full health")),
             patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", side_effect=AssertionError("bootstrap waited for Unity diagnostics")),
-            patch("dashboard_server.status_monitor_loop", side_effect=idle_status_monitor),
+            patch.object(host_lifecycle.runtime, "monitor_status", side_effect=idle_status_monitor),
         ):
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.get("/api/app/bootstrap")
 
         self.assertEqual(response.status_code, 200)
@@ -1511,9 +1614,9 @@ class DashboardServerTests(unittest.TestCase):
         async def idle_status_monitor() -> None:
             await asyncio.sleep(60)
 
-        previous_status = dashboard_server.CURRENT_UNITY_STATUS
-        previous_fingerprint = dashboard_server.LAST_STATUS_FINGERPRINT
-        previous_connected = dashboard_server.LAST_STATUS_CONNECTED
+        previous_status = workspace_readiness.CURRENT_UNITY_STATUS
+        previous_fingerprint = workspace_readiness.LAST_STATUS_FINGERPRINT
+        previous_connected = workspace_readiness.LAST_STATUS_CONNECTED
         snapshot = {
             "connected": True,
             "executionReady": True,
@@ -1529,27 +1632,27 @@ class DashboardServerTests(unittest.TestCase):
             "error": "",
         }
         try:
-            dashboard_server.CURRENT_UNITY_STATUS = {"connected": False}
+            workspace_readiness.CURRENT_UNITY_STATUS = {"connected": False}
             with (
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", return_value=snapshot) as mock_status,
-                patch("dashboard_server.status_monitor_loop", side_effect=idle_status_monitor),
-                patch("project_snapshot_selection_service.ProjectSnapshotSelectionService.bootstrap_project_snapshot_payload", side_effect=AssertionError("Unity refresh triggered project scan")),
+                patch.object(host_lifecycle.runtime, "monitor_status", side_effect=idle_status_monitor),
+                patch("backend.workspace.snapshot_selection_service.ProjectSnapshotSelectionService.bootstrap_project_snapshot_payload", side_effect=AssertionError("Unity refresh triggered project scan")),
             ):
-                with TestClient(dashboard_server.app) as client:
+                with TestClient(composition.app) as client:
                     response = client.post("/api/app/unity/readiness/refresh")
 
             self.assertEqual(response.status_code, 200)
             payload = response.json()
             self.assertEqual(payload["schema"], "vrcforge.unity_readiness_refresh.v1")
             self.assertEqual(payload["unityStatus"], snapshot)
-            self.assertEqual(dashboard_server.CURRENT_UNITY_STATUS, snapshot)
+            self.assertEqual(workspace_readiness.CURRENT_UNITY_STATUS, snapshot)
             self.assertEqual(payload["health"]["components"]["unityMcpBridgeReachable"]["status"], "ok")
             self.assertEqual(payload["health"]["components"]["vrcForgeUnityTools"]["status"], "ok")
             mock_status.assert_called_once_with()
         finally:
-            dashboard_server.CURRENT_UNITY_STATUS = previous_status
-            dashboard_server.LAST_STATUS_FINGERPRINT = previous_fingerprint
-            dashboard_server.LAST_STATUS_CONNECTED = previous_connected
+            workspace_readiness.CURRENT_UNITY_STATUS = previous_status
+            workspace_readiness.LAST_STATUS_FINGERPRINT = previous_fingerprint
+            workspace_readiness.LAST_STATUS_CONNECTED = previous_connected
 
     def test_app_unity_readiness_health_runs_off_event_loop(self) -> None:
         async def exercise() -> None:
@@ -1561,14 +1664,14 @@ class DashboardServerTests(unittest.TestCase):
                 return {"state": {"executionReady": True}}
 
             with (
-                patch.multiple(dashboard_server, CURRENT_UNITY_STATUS=None,
+                patch.multiple(workspace_readiness, CURRENT_UNITY_STATUS=None,
                                LAST_STATUS_FINGERPRINT="", LAST_STATUS_CONNECTED=None),
-                patch.object(type(dashboard_server.UNITY_STATUS), "build_unity_status_snapshot",
+                patch.object(type(composition.UNITY_STATUS), "build_unity_status_snapshot",
                              return_value={"connected": True, "executionReady": True}),
-                patch.object(dashboard_server.EVENT_BUS, "broadcast", new_callable=AsyncMock),
-                patch.object(dashboard_server, "build_bootstrap_app_health", side_effect=build_health),
+                patch.object(composition.EVENT_BUS, "broadcast", new_callable=AsyncMock),
+                patch.object(composition.WORKSPACE, "build_bootstrap_app_health", side_effect=build_health),
             ):
-                payload = await dashboard_server.refresh_app_unity_readiness()
+                payload = await composition.WORKSPACE.refresh_unity_readiness(None, composition.EVENT_BUS.broadcast)
             self.assertTrue(payload["health"]["state"]["executionReady"])
 
         asyncio.run(exercise())
@@ -1584,16 +1687,16 @@ class DashboardServerTests(unittest.TestCase):
             "readiness": {"ready": True, "blockerCode": ""},
         }
         with (
-            patch.multiple(dashboard_server, CURRENT_UNITY_STATUS=global_status,
+            patch.multiple(workspace_readiness, CURRENT_UNITY_STATUS=global_status,
                            LAST_STATUS_FINGERPRINT="global", LAST_STATUS_CONNECTED=False),
-            patch.object(dashboard_server.DASHBOARD_STATE, "selected_project_path", ""),
-            patch.object(type(dashboard_server.UNITY_STATUS), "build_unity_status_snapshot", return_value=scoped_status) as probe,
-            patch.object(dashboard_server, "is_unity_project_path", return_value=True),
-            patch.object(dashboard_server, "vrcforge_mcp_core_installed", return_value=True),
-            patch.object(dashboard_server, "build_bootstrap_app_health", side_effect=AssertionError("scoped probe built global health")),
-            patch.object(dashboard_server.EVENT_BUS, "broadcast", new_callable=AsyncMock) as broadcast,
+            patch.object(workspace_selection.DASHBOARD_STATE, "selected_project_path", ""),
+            patch.object(type(composition.UNITY_STATUS), "build_unity_status_snapshot", return_value=scoped_status) as probe,
+            patch.object(workspace_projects, "is_unity_project_path", return_value=True),
+            patch.object(workspace_projects, "vrcforge_mcp_core_installed", return_value=True),
+            patch.object(composition.WORKSPACE, "build_bootstrap_app_health", side_effect=AssertionError("scoped probe built global health")),
+            patch.object(composition.EVENT_BUS, "broadcast", new_callable=AsyncMock) as broadcast,
         ):
-            client = TestClient(dashboard_server.app)
+            client = TestClient(composition.app)
             response = client.post("/api/app/unity/readiness/refresh", json={"projectPath": str(project)})
             self.assertEqual(response.status_code, 200, response.text)
             payload = response.json()
@@ -1602,20 +1705,20 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(payload["components"]["mcpPackageConfigured"]["status"], "ok")
             self.assertEqual(payload["components"]["unityMcpBridgeReachable"]["status"], "ok")
             self.assertEqual(payload["components"]["vrcForgeUnityTools"]["status"], "ok")
-            self.assertIs(dashboard_server.CURRENT_UNITY_STATUS, global_status)
-            self.assertEqual(dashboard_server.LAST_STATUS_FINGERPRINT, "global")
-            self.assertEqual(dashboard_server.DASHBOARD_STATE.selected_project_path, "")
+            self.assertIs(workspace_readiness.CURRENT_UNITY_STATUS, global_status)
+            self.assertEqual(workspace_readiness.LAST_STATUS_FINGERPRINT, "global")
+            self.assertEqual(workspace_selection.DASHBOARD_STATE.selected_project_path, "")
             probe.assert_called_once_with(project_root=project)
             broadcast.assert_not_awaited()
 
     def test_app_bootstrap_degrades_when_agent_surfaces_fail(self) -> None:
         with (
-            patch.object(dashboard_server.AGENT_GATEWAY, "build_manifest", side_effect=RuntimeError("manifest broken")),
-            patch.object(dashboard_server.AGENT_GATEWAY, "build_health", side_effect=RuntimeError("health broken")),
-            patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "permission_state", side_effect=RuntimeError("permission broken")),
-            patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "list_approvals", side_effect=RuntimeError("approvals broken")),
+            patch.object(composition.WORKSPACE, "agent_manifest", side_effect=RuntimeError("manifest broken")),
+            patch.object(composition.WORKSPACE, "agent_health", side_effect=RuntimeError("health broken")),
+            patch.object(type(composition.AGENT_GATEWAY.approval_transactions), "permission_state", side_effect=RuntimeError("permission broken")),
+            patch.object(type(composition.AGENT_GATEWAY.approval_transactions), "list_approvals", side_effect=RuntimeError("approvals broken")),
         ):
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.get("/api/app/bootstrap")
 
         self.assertEqual(response.status_code, 200)
@@ -1631,12 +1734,12 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_chat_bootstrap_leaves_continuation_replay_to_its_own_request(self) -> None:
         continuation = {"sessionId": "same-session", "turnId": "completed-turn", "plan": {"reply": "done"}}
-        client = TestClient(dashboard_server.app)
+        client = TestClient(composition.app)
         with (
-            patch.object(type(dashboard_server.AGENT_GATEWAY.runtime_runs), "list_runtime_continuations",
+            patch.object(type(composition.AGENT_GATEWAY.runtime_runs), "list_runtime_continuations",
                          return_value=[continuation]) as history,
-            patch.object(type(dashboard_server.PROVIDER_CONFIGURATION), "serialize_app_api_config",
-                         wraps=dashboard_server.PROVIDER_CONFIGURATION.serialize_app_api_config) as config,
+            patch.object(type(composition.PROVIDER_CONFIGURATION), "serialize_app_api_config",
+                         wraps=composition.PROVIDER_CONFIGURATION.serialize_app_api_config) as config,
         ):
             response = client.get("/api/app/bootstrap", params={"deferAgentCatalog": "true", "includeContinuations": "false"})
             self.assertEqual(response.status_code, 200)
@@ -1648,15 +1751,15 @@ class DashboardServerTests(unittest.TestCase):
             recovered = client.get("/api/app/runtime/continuations")
             self.assertEqual(recovered.status_code, 200)
             history.assert_called_once_with(limit=64)
-            self.assertEqual(recovered.json(), [dashboard_server._desktop_turn(continuation)])
+            self.assertEqual(recovered.json(), [chat_timeline._desktop_turn(continuation)])
             legacy = client.get("/api/app/bootstrap", params={"deferAgentCatalog": "true"})
             self.assertEqual(legacy.json()["runtimeContinuations"], recovered.json())
 
     def test_app_bootstrap_can_defer_heavy_agent_catalog_without_losing_status(self) -> None:
         with (
-            patch.object(dashboard_server.AGENT_GATEWAY, "build_manifest", side_effect=AssertionError("manifest scanned")) as manifest,
-            patch.object(dashboard_server.AGENT_GATEWAY, "build_health", side_effect=AssertionError("agent health scanned")) as health,
-            TestClient(dashboard_server.app) as client,
+            patch.object(composition.WORKSPACE, "agent_manifest", side_effect=AssertionError("manifest scanned")) as manifest,
+            patch.object(composition.WORKSPACE, "agent_health", side_effect=AssertionError("agent health scanned")) as health,
+            TestClient(composition.app) as client,
         ):
             response = client.get("/api/app/bootstrap", params={"deferAgentCatalog": "true"})
 
@@ -1681,8 +1784,8 @@ class DashboardServerTests(unittest.TestCase):
             "recentWindowSeconds": 90,
         }
         with (
-            patch.object(dashboard_server.AGENT_GATEWAY, "external_mcp_activity_status", return_value=activity),
-            TestClient(dashboard_server.app) as client,
+            patch.object(composition.WORKSPACE, "external_activity", return_value=activity),
+            TestClient(composition.app) as client,
         ):
             response = client.get("/api/app/bootstrap", params={"deferAgentCatalog": "true"})
 
@@ -1695,13 +1798,13 @@ class DashboardServerTests(unittest.TestCase):
     def test_deferred_bootstrap_marks_gateway_unknown_when_approvals_cannot_load(self) -> None:
         with (
             patch.object(
-                type(dashboard_server.AGENT_GATEWAY.approval_transactions),
+                type(composition.AGENT_GATEWAY.approval_transactions),
                 "list_approvals",
                 side_effect=RuntimeError("approval store unavailable"),
             ),
-            patch.object(dashboard_server.AGENT_GATEWAY, "build_manifest") as manifest,
-            patch.object(dashboard_server.AGENT_GATEWAY, "build_health") as health,
-            TestClient(dashboard_server.app) as client,
+            patch.object(composition.WORKSPACE, "agent_manifest") as manifest,
+            patch.object(composition.WORKSPACE, "agent_health") as health,
+            TestClient(composition.app) as client,
         ):
             response = client.get("/api/app/bootstrap", params={"deferAgentCatalog": "true"})
 
@@ -1716,8 +1819,8 @@ class DashboardServerTests(unittest.TestCase):
         health.assert_not_called()
 
     def test_mcp_startup_failure_does_not_block_app_bootstrap(self) -> None:
-        with patch("dashboard_server.create_agent_mcp_app", side_effect=RuntimeError("mcp broken")):
-            with TestClient(dashboard_server.app) as client:
+        with patch("backend.host.composition.create_agent_mcp_app", side_effect=RuntimeError("mcp broken")):
+            with TestClient(composition.app) as client:
                 response = client.get("/api/app/bootstrap")
 
         self.assertEqual(response.status_code, 200)
@@ -1731,69 +1834,42 @@ class DashboardServerTests(unittest.TestCase):
             await asyncio.sleep(60)
 
         async def exercise() -> None:
-            original_mcp_task = dashboard_server.AGENT_MCP_INIT_TASK
-            original_status_task = dashboard_server.STATUS_MONITOR_TASK
-            original_replay_task = dashboard_server.SUB_AGENT_CONTINUATION_REPLAY_TASK
-            dashboard_server.AGENT_MCP_INIT_TASK = None
-            dashboard_server.STATUS_MONITOR_TASK = None
-            dashboard_server.SUB_AGENT_CONTINUATION_REPLAY_TASK = None
             start_sub_agents = Mock()
             reconcile_sub_agents = Mock(return_value=True)
             replay_parent_continuations = Mock(return_value=0)
             reconcile_shell_continuations = Mock(return_value={"delivered": 0})
-            try:
+            async with isolated_dashboard_startup_tasks():
                 with (
-                    patch("dashboard_server.initialize_agent_mcp_mount", side_effect=slow_mcp_init),
-                    patch("dashboard_server.status_monitor_loop", side_effect=slow_status_loop),
-                    patch("dashboard_server.BACKEND_OWNER_LEASE", SimpleNamespace(owned=True)),
-                    patch.object(
-                        dashboard_server,
-                        "SUB_AGENT_COLLABORATION",
-                        SimpleNamespace(
-                            start=start_sub_agents,
-                            reconcile_startup=reconcile_sub_agents,
-                            replay_parent_continuations=replay_parent_continuations,
-                        ),
+                    patch.object(host_lifecycle.runtime, "initialize_mcp_mount", side_effect=slow_mcp_init),
+                    patch.object(host_lifecycle.runtime, "monitor_status", side_effect=slow_status_loop),
+                    patch("backend.host.lifecycle.BACKEND_OWNER_LEASE", SimpleNamespace(owned=True)),
+                    patch.object(type(host_lifecycle.runtime.sub_agents), "start", start_sub_agents),
+                    patch.object(type(host_lifecycle.runtime.sub_agents), "reconcile_startup", reconcile_sub_agents),
+                    patch.object(type(host_lifecycle.runtime.sub_agents), "replay_parent_continuations", replay_parent_continuations),
+                    patch.dict(
+                        host_lifecycle.runtime.replay_parent_continuations.keywords,
+                        reconcile_shell=reconcile_shell_continuations,
                     ),
                     patch.object(
-                        dashboard_server.AGENT_GATEWAY,
-                        "reconcile_runtime_shell_continuations",
-                        reconcile_shell_continuations,
-                    ),
-                    patch.object(
-                        dashboard_server.AGENT_GATEWAY.goal,
+                        composition.AGENT_GATEWAY.goal,
                         "reconcile_stale_agent_goal_deliveries",
                         return_value={"ok": True, "deliveries": [], "count": 0},
                     ) as reconcile_goal_deliveries,
                 ):
-                    await dashboard_server.on_startup()
+                    await host_lifecycle.on_startup()
+                    await host_lifecycle.STARTUP_DEFERRED_MAINTENANCE_TASK
                     reconcile_sub_agents.assert_called_once_with(
                         refresh_from_disk=True,
                         replay_parent_continuations=False,
                     )
                     start_sub_agents.assert_called_once_with()
                     reconcile_goal_deliveries.assert_called_once_with()
-                    self.assertIsNotNone(dashboard_server.AGENT_MCP_INIT_TASK)
-                    self.assertFalse(dashboard_server.AGENT_MCP_INIT_TASK.done())
-                    self.assertIsNotNone(dashboard_server.SUB_AGENT_CONTINUATION_REPLAY_TASK)
-                    await dashboard_server.SUB_AGENT_CONTINUATION_REPLAY_TASK
+                    self.assertIsNotNone(host_lifecycle.AGENT_MCP_INIT_TASK)
+                    self.assertFalse(host_lifecycle.AGENT_MCP_INIT_TASK.done())
+                    self.assertIsNotNone(host_lifecycle.SUB_AGENT_CONTINUATION_REPLAY_TASK)
+                    await host_lifecycle.SUB_AGENT_CONTINUATION_REPLAY_TASK
                     replay_parent_continuations.assert_called_once_with()
                     reconcile_shell_continuations.assert_called_once_with()
-            finally:
-                for task in (
-                    dashboard_server.AGENT_MCP_INIT_TASK,
-                    dashboard_server.STATUS_MONITOR_TASK,
-                    dashboard_server.SUB_AGENT_CONTINUATION_REPLAY_TASK,
-                ):
-                    if task is not None and not task.done():
-                        task.cancel()
-                        try:
-                            await task
-                        except asyncio.CancelledError:
-                            pass
-                dashboard_server.AGENT_MCP_INIT_TASK = original_mcp_task
-                dashboard_server.STATUS_MONITOR_TASK = original_status_task
-                dashboard_server.SUB_AGENT_CONTINUATION_REPLAY_TASK = original_replay_task
 
         asyncio.run(exercise())
 
@@ -1805,48 +1881,31 @@ class DashboardServerTests(unittest.TestCase):
             await asyncio.sleep(60)
 
         async def exercise() -> None:
-            original_mcp_task = dashboard_server.AGENT_MCP_INIT_TASK
-            original_status_task = dashboard_server.STATUS_MONITOR_TASK
-            dashboard_server.AGENT_MCP_INIT_TASK = None
-            dashboard_server.STATUS_MONITOR_TASK = None
             reconcile_sub_agents = Mock(side_effect=AssertionError("a non-owner must not reconcile sub-agent tasks"))
-            try:
+            async with isolated_dashboard_startup_tasks():
                 with (
-                    patch("dashboard_server.initialize_agent_mcp_mount", side_effect=slow_mcp_init),
-                    patch("dashboard_server.status_monitor_loop", side_effect=slow_status_loop),
-                    patch("dashboard_server.BACKEND_OWNER_LEASE", SimpleNamespace(owned=False)),
+                    patch.object(host_lifecycle.runtime, "initialize_mcp_mount", side_effect=slow_mcp_init),
+                    patch.object(host_lifecycle.runtime, "monitor_status", side_effect=slow_status_loop),
+                    patch("backend.host.lifecycle.BACKEND_OWNER_LEASE", SimpleNamespace(owned=False)),
                     patch.object(
-                        dashboard_server.AGENT_GATEWAY.desktop,
+                        composition.AGENT_GATEWAY.desktop,
                         "embedded_worker_enabled",
                         return_value=False,
                     ),
-                    patch("project_snapshot_selection_service.ProjectSnapshotSelectionService.load_project_snapshot_cache"),
+                    patch("backend.workspace.snapshot_selection_service.ProjectSnapshotSelectionService.load_project_snapshot_cache"),
+                    patch.object(type(host_lifecycle.runtime.sub_agents), "reconcile_startup", reconcile_sub_agents),
                     patch.object(
-                        dashboard_server,
-                        "SUB_AGENT_COLLABORATION",
-                        SimpleNamespace(reconcile_startup=reconcile_sub_agents),
-                    ),
-                    patch.object(
-                        dashboard_server.AGENT_GATEWAY.goal,
+                        composition.AGENT_GATEWAY.goal,
                         "reconcile_stale_agent_goal_deliveries",
                         side_effect=AssertionError("a non-owner must not reconcile goal deliveries"),
                     ) as reconcile_goal_deliveries,
                 ):
-                    await dashboard_server.on_startup()
+                    await host_lifecycle.on_startup()
+                    await host_lifecycle.STARTUP_DEFERRED_MAINTENANCE_TASK
                     reconcile_sub_agents.assert_not_called()
                     reconcile_goal_deliveries.assert_not_called()
-                    self.assertIsNotNone(dashboard_server.AGENT_MCP_INIT_TASK)
-                    self.assertIsNotNone(dashboard_server.STATUS_MONITOR_TASK)
-            finally:
-                for task in (dashboard_server.AGENT_MCP_INIT_TASK, dashboard_server.STATUS_MONITOR_TASK):
-                    if task is not None and not task.done():
-                        task.cancel()
-                        try:
-                            await task
-                        except asyncio.CancelledError:
-                            pass
-                dashboard_server.AGENT_MCP_INIT_TASK = original_mcp_task
-                dashboard_server.STATUS_MONITOR_TASK = original_status_task
+                    self.assertIsNotNone(host_lifecycle.AGENT_MCP_INIT_TASK)
+                    self.assertIsNotNone(host_lifecycle.STATUS_MONITOR_TASK)
 
         asyncio.run(exercise())
 
@@ -1858,61 +1917,49 @@ class DashboardServerTests(unittest.TestCase):
             await asyncio.sleep(60)
 
         async def exercise(sub_agent_error: Exception | None, goal_error: Exception | None) -> None:
-            original_mcp_task = dashboard_server.AGENT_MCP_INIT_TASK
-            original_status_task = dashboard_server.STATUS_MONITOR_TASK
-            original_replay_task = dashboard_server.SUB_AGENT_CONTINUATION_REPLAY_TASK
-            dashboard_server.AGENT_MCP_INIT_TASK = None
-            dashboard_server.STATUS_MONITOR_TASK = None
-            dashboard_server.SUB_AGENT_CONTINUATION_REPLAY_TASK = None
             start_sub_agents = Mock()
             reconcile_sub_agents = Mock(side_effect=sub_agent_error)
             replay_parent_continuations = Mock(return_value=0)
             reconcile_shell_continuations = Mock(return_value={"delivered": 0})
-            try:
+            async with isolated_dashboard_startup_tasks():
                 with (
-                    patch("dashboard_server.initialize_agent_mcp_mount", side_effect=slow_mcp_init),
-                    patch("dashboard_server.status_monitor_loop", side_effect=slow_status_loop),
-                    patch("dashboard_server.BACKEND_OWNER_LEASE", SimpleNamespace(owned=True)),
+                    patch.object(host_lifecycle.runtime, "initialize_mcp_mount", side_effect=slow_mcp_init),
+                    patch.object(host_lifecycle.runtime, "monitor_status", side_effect=slow_status_loop),
+                    patch("backend.host.lifecycle.BACKEND_OWNER_LEASE", SimpleNamespace(owned=True)),
                     patch.object(
-                        dashboard_server.AGENT_GATEWAY.desktop,
+                        composition.AGENT_GATEWAY.desktop,
                         "embedded_worker_enabled",
                         return_value=False,
                     ),
-                    patch("project_snapshot_selection_service.ProjectSnapshotSelectionService.load_project_snapshot_cache"),
-                    patch.object(
-                        dashboard_server,
-                        "SUB_AGENT_COLLABORATION",
-                        SimpleNamespace(
-                            start=start_sub_agents,
-                            reconcile_startup=reconcile_sub_agents,
-                            replay_parent_continuations=replay_parent_continuations,
-                        ),
+                    patch("backend.workspace.snapshot_selection_service.ProjectSnapshotSelectionService.load_project_snapshot_cache"),
+                    patch.object(type(host_lifecycle.runtime.sub_agents), "start", start_sub_agents),
+                    patch.object(type(host_lifecycle.runtime.sub_agents), "reconcile_startup", reconcile_sub_agents),
+                    patch.object(type(host_lifecycle.runtime.sub_agents), "replay_parent_continuations", replay_parent_continuations),
+                    patch.dict(
+                        host_lifecycle.runtime.replay_parent_continuations.keywords,
+                        reconcile_shell=reconcile_shell_continuations,
                     ),
                     patch.object(
-                        dashboard_server.AGENT_GATEWAY,
-                        "reconcile_runtime_shell_continuations",
-                        reconcile_shell_continuations,
-                    ),
-                    patch.object(
-                        dashboard_server.AGENT_GATEWAY.goal,
+                        composition.AGENT_GATEWAY.goal,
                         "reconcile_stale_agent_goal_deliveries",
                         side_effect=goal_error,
                     ) as reconcile_goal_deliveries,
-                    patch("dashboard_server.emit_log") as emit_log,
+                    patch("backend.host.composition.DASHBOARD_LOGS.emit_log") as emit_log,
                 ):
-                    await dashboard_server.on_startup()
+                    await host_lifecycle.on_startup()
+                    await host_lifecycle.STARTUP_DEFERRED_MAINTENANCE_TASK
                     reconcile_sub_agents.assert_called_once_with(
                         refresh_from_disk=True,
                         replay_parent_continuations=False,
                     )
                     start_sub_agents.assert_called_once_with()
                     reconcile_goal_deliveries.assert_called_once_with()
-                    self.assertIsNotNone(dashboard_server.AGENT_MCP_INIT_TASK)
-                    self.assertFalse(dashboard_server.AGENT_MCP_INIT_TASK.done())
-                    self.assertIsNotNone(dashboard_server.STATUS_MONITOR_TASK)
-                    self.assertFalse(dashboard_server.STATUS_MONITOR_TASK.done())
-                    if dashboard_server.SUB_AGENT_CONTINUATION_REPLAY_TASK is not None:
-                        await dashboard_server.SUB_AGENT_CONTINUATION_REPLAY_TASK
+                    self.assertIsNotNone(host_lifecycle.AGENT_MCP_INIT_TASK)
+                    self.assertFalse(host_lifecycle.AGENT_MCP_INIT_TASK.done())
+                    self.assertIsNotNone(host_lifecycle.STATUS_MONITOR_TASK)
+                    self.assertFalse(host_lifecycle.STATUS_MONITOR_TASK.done())
+                    if host_lifecycle.SUB_AGENT_CONTINUATION_REPLAY_TASK is not None:
+                        await host_lifecycle.SUB_AGENT_CONTINUATION_REPLAY_TASK
                     warning_messages = [
                         call.args[2]
                         for call in emit_log.call_args_list
@@ -1942,21 +1989,6 @@ class DashboardServerTests(unittest.TestCase):
                         )
                     replay_parent_continuations.assert_called_once_with()
                     reconcile_shell_continuations.assert_called_once_with()
-            finally:
-                for task in (
-                    dashboard_server.AGENT_MCP_INIT_TASK,
-                    dashboard_server.STATUS_MONITOR_TASK,
-                    dashboard_server.SUB_AGENT_CONTINUATION_REPLAY_TASK,
-                ):
-                    if task is not None and not task.done():
-                        task.cancel()
-                        try:
-                            await task
-                        except asyncio.CancelledError:
-                            pass
-                dashboard_server.AGENT_MCP_INIT_TASK = original_mcp_task
-                dashboard_server.STATUS_MONITOR_TASK = original_status_task
-                dashboard_server.SUB_AGENT_CONTINUATION_REPLAY_TASK = original_replay_task
 
         for sub_agent_error, goal_error in (
             (RuntimeError("sub-agent disk unavailable"), None),
@@ -1968,17 +2000,13 @@ class DashboardServerTests(unittest.TestCase):
     def test_shutdown_does_not_release_the_process_owner_lease(self) -> None:
         async def exercise() -> None:
             originals = (
-                dashboard_server.AGENT_MCP_INIT_TASK,
-                dashboard_server.STATUS_MONITOR_TASK,
-                dashboard_server.AGENT_MCP_APP,
-                dashboard_server.AGENT_MCP_CONTEXT,
-                dashboard_server.AGENT_MCP_MOUNT.app,
+                host_lifecycle.AGENT_MCP_INIT_TASK,
+                host_lifecycle.STATUS_MONITOR_TASK,
+                composition.AGENT_MCP_MOUNT.app,
             )
-            dashboard_server.AGENT_MCP_INIT_TASK = None
-            dashboard_server.STATUS_MONITOR_TASK = None
-            dashboard_server.AGENT_MCP_APP = None
-            dashboard_server.AGENT_MCP_CONTEXT = None
-            dashboard_server.AGENT_MCP_MOUNT.app = None
+            host_lifecycle.AGENT_MCP_INIT_TASK = None
+            host_lifecycle.STATUS_MONITOR_TASK = None
+            composition.AGENT_MCP_MOUNT.app = None
             lease = Mock()
             drain_shutdown = AsyncMock(
                 return_value=SimpleNamespace(
@@ -2000,53 +2028,51 @@ class DashboardServerTests(unittest.TestCase):
             )
             try:
                 with (
-                    patch("dashboard_server.BACKEND_OWNER_LEASE", lease),
+                    patch("backend.host.lifecycle.BACKEND_OWNER_LEASE", lease),
                     patch.object(
-                        dashboard_server.BACKGROUND_GOAL_COORDINATOR,
+                        composition.BACKGROUND_GOAL_COORDINATOR,
                         "shutdown",
                         drain_shutdown,
                     ),
                     patch.object(
-                        dashboard_server.AGENT_GATEWAY.desktop,
+                        composition.AGENT_GATEWAY.desktop,
                         "stop_embedded_worker",
                     ),
                     patch.object(
-                        dashboard_server.AGENT_GATEWAY,
-                        "shutdown_runtime_continuations",
+                        host_lifecycle.runtime,
+                        "shutdown_continuations",
                         continuation_shutdown,
                     ),
                     patch.object(
-                        type(dashboard_server.SUB_AGENT_COLLABORATION),
+                        type(composition.SUB_AGENT_COLLABORATION),
                         "shutdown",
                         sub_agent_shutdown,
                     ),
                 ):
-                    await dashboard_server.on_shutdown()
+                    await host_lifecycle.on_shutdown()
                 lease.release.assert_not_called()
                 drain_shutdown.assert_awaited_once_with()
                 continuation_shutdown.assert_called_once_with(5.0)
                 sub_agent_shutdown.assert_called_once_with(5.0)
             finally:
                 (
-                    dashboard_server.AGENT_MCP_INIT_TASK,
-                    dashboard_server.STATUS_MONITOR_TASK,
-                    dashboard_server.AGENT_MCP_APP,
-                    dashboard_server.AGENT_MCP_CONTEXT,
-                    dashboard_server.AGENT_MCP_MOUNT.app,
+                    host_lifecycle.AGENT_MCP_INIT_TASK,
+                    host_lifecycle.STATUS_MONITOR_TASK,
+                    composition.AGENT_MCP_MOUNT.app,
                 ) = originals
 
         asyncio.run(exercise())
 
     def test_app_bootstrap_uses_cached_project_snapshot_without_waiting(self) -> None:
-        original_service = dashboard_server.PROJECT_SNAPSHOT_SELECTION
+        original_service = workspace_selection.PROJECT_SNAPSHOT_SELECTION
         service = isolated_project_snapshot_service()
         service._cache_loaded = True
-        dashboard_server.PROJECT_SNAPSHOT_SELECTION = service
+        workspace_selection.PROJECT_SNAPSHOT_SELECTION = service
         try:
             with (
                 patch.object(type(service), "schedule_project_snapshot_refresh", return_value=True) as schedule_refresh,
-                patch("dashboard_server.build_project_snapshot_payload", side_effect=AssertionError("bootstrap waited for project discovery")),
-                TestClient(dashboard_server.app) as client,
+                patch("backend.host.composition._workspace_project_snapshot", side_effect=AssertionError("bootstrap waited for project discovery")),
+                TestClient(composition.app) as client,
             ):
                 normal_response = client.get("/api/app/bootstrap")
                 response = client.get("/api/app/bootstrap", params={"refreshProjects": "true"})
@@ -2062,10 +2088,10 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(schedule_refresh.call_count, 1)
             schedule_refresh.assert_called_once_with(force=False)
         finally:
-            dashboard_server.PROJECT_SNAPSHOT_SELECTION = original_service
+            workspace_selection.PROJECT_SNAPSHOT_SELECTION = original_service
 
     def test_projects_get_reads_cache_without_scheduling_refresh(self) -> None:
-        original_service = dashboard_server.PROJECT_SNAPSHOT_SELECTION
+        original_service = workspace_selection.PROJECT_SNAPSHOT_SELECTION
         service = isolated_project_snapshot_service()
         service._cache = {
             "selectedProjectPath": "",
@@ -2073,12 +2099,12 @@ class DashboardServerTests(unittest.TestCase):
             "projects": [{"name": "Cached Project", "path": "", "sources": ["test"]}],
         }
         service._cache_loaded = True
-        dashboard_server.PROJECT_SNAPSHOT_SELECTION = service
+        workspace_selection.PROJECT_SNAPSHOT_SELECTION = service
         try:
             with (
                 patch.object(type(service), "schedule_project_snapshot_refresh", return_value=True) as schedule_refresh,
-                patch("dashboard_server.build_project_snapshot_payload", side_effect=AssertionError("GET /api/projects scanned project roots")),
-                TestClient(dashboard_server.app) as client,
+                patch("backend.host.composition._workspace_project_snapshot", side_effect=AssertionError("GET /api/projects scanned project roots")),
+                TestClient(composition.app) as client,
             ):
                 response = client.get("/api/projects")
 
@@ -2086,10 +2112,10 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(response.json()["projects"][0]["name"], "Cached Project")
             self.assertFalse(schedule_refresh.called)
         finally:
-            dashboard_server.PROJECT_SNAPSHOT_SELECTION = original_service
+            workspace_selection.PROJECT_SNAPSHOT_SELECTION = original_service
 
     def test_full_health_reads_project_cache_without_scheduling_refresh(self) -> None:
-        original_service = dashboard_server.PROJECT_SNAPSHOT_SELECTION
+        original_service = workspace_selection.PROJECT_SNAPSHOT_SELECTION
         service = isolated_project_snapshot_service()
         service._cache = {
             "selectedProjectPath": "",
@@ -2097,12 +2123,12 @@ class DashboardServerTests(unittest.TestCase):
             "projects": [{"name": "Cached Project", "path": "", "sources": ["test"]}],
         }
         service._cache_loaded = True
-        dashboard_server.PROJECT_SNAPSHOT_SELECTION = service
+        workspace_selection.PROJECT_SNAPSHOT_SELECTION = service
         try:
             with (
                 patch.object(type(service), "schedule_project_snapshot_refresh", return_value=True) as schedule_refresh,
-                patch("dashboard_server.build_project_snapshot_payload", side_effect=AssertionError("/api/health scanned project roots")),
-                TestClient(dashboard_server.app) as client,
+                patch("backend.host.composition._workspace_project_snapshot", side_effect=AssertionError("/api/health scanned project roots")),
+                TestClient(composition.app) as client,
             ):
                 response = client.get("/api/health")
 
@@ -2110,10 +2136,10 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(response.json()["projects"]["projects"][0]["name"], "Cached Project")
             self.assertFalse(schedule_refresh.called)
         finally:
-            dashboard_server.PROJECT_SNAPSHOT_SELECTION = original_service
+            workspace_selection.PROJECT_SNAPSHOT_SELECTION = original_service
 
     def test_root_serves_dashboard_page(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.get("/")
             self.assertEqual(response.status_code, 200)
             self.assertIn("VRCForge 控制台", response.text)
@@ -2138,7 +2164,7 @@ class DashboardServerTests(unittest.TestCase):
             tracked.write_text("one\ntwo\n", encoding="utf-8")
             (root / "new.txt").write_text("new\n", encoding="utf-8")
 
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.get("/api/app/workspace/diff", params={"root": str(root)})
                 patch_response = client.get("/api/app/workspace/diff", params={"root": str(root), "includePatch": "true"})
 
@@ -2163,7 +2189,7 @@ class DashboardServerTests(unittest.TestCase):
             project_root = Path(tmp) / "UnityProject"
             project_root.mkdir()
             with patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(Path(tmp))}):
-                with TestClient(dashboard_server.app) as client:
+                with TestClient(composition.app) as client:
                     response = client.get("/api/app/workspace/diff", params={"root": str(project_root), "includePatch": "true"})
 
         self.assertEqual(response.status_code, 200)
@@ -2183,7 +2209,7 @@ class DashboardServerTests(unittest.TestCase):
             project_root = Path(tmp) / "ProjectA"
             project_root.mkdir()
             with patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(Path(tmp))}):
-                with TestClient(dashboard_server.app) as client:
+                with TestClient(composition.app) as client:
                     response = client.get(
                         "/api/app/runtime/snapshot",
                         params={"sessionId": "session-a", "projectRoot": str(project_root), "globalOnly": "false"},
@@ -2216,14 +2242,15 @@ class DashboardServerTests(unittest.TestCase):
             )
             gateway.desktop.request_desktop_action({"action": "browser", "sessionId": "session-a", "message": "open"})
             gateway.goal.create_agent_goal({"title": "Scoped goal", "sessionId": "session-a"})
-            gateway.create_agent_memory({"scope": "user", "text": "user memory", "kind": "preference"})
-            original_gateway = dashboard_server.AGENT_GATEWAY
-            try:
-                dashboard_server.AGENT_GATEWAY = gateway
-                with TestClient(dashboard_server.app) as client:
-                    response = client.get("/api/app/runtime/snapshot")
-            finally:
-                dashboard_server.AGENT_GATEWAY = original_gateway
+            gateway.memory_access.create({"scope": "user", "text": "user memory", "kind": "preference"})
+            with (
+                patch.object(composition.WORKSPACE, "runs", gateway.runtime_runs),
+                patch.object(composition.WORKSPACE, "desktop", gateway.desktop),
+                patch.object(composition.WORKSPACE, "goals", gateway.goal),
+                patch.object(composition.WORKSPACE, "memory", gateway.memory),
+                TestClient(composition.app) as client,
+            ):
+                response = client.get("/api/app/runtime/snapshot")
 
         self.assertEqual(response.status_code, 200)
         payload = response.json()
@@ -2241,7 +2268,7 @@ class DashboardServerTests(unittest.TestCase):
             {"id": f"selection-{index}", "name": "Selected text", "payloadKind": "text", "text": f"quote {index}"}
             for index in range(5)
         ]
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post(
                 "/api/app/agent/message",
                 json={
@@ -2266,7 +2293,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(payload["attachments"][0]["name"], "note.txt")
         self.assertEqual(payload["attachments"][0]["payloadKind"], "text")
         self.assertNotIn("text", payload["attachments"][0])
-        persisted = dashboard_server.AGENT_GATEWAY.runtime_runs.read_chat_turn(payload["sessionId"], payload["clientTurnId"], payload["turnId"])
+        persisted = composition.AGENT_GATEWAY.runtime_runs.read_chat_turn(payload["sessionId"], payload["clientTurnId"], payload["turnId"])
         self.assertEqual(persisted["attachments"][0]["text"], "hello world")
         self.assertEqual([item["id"] for item in payload["attachments"]], [
             "att-1", *(item["id"] for item in extra_files), *(item["id"] for item in quotes),
@@ -2275,7 +2302,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(payload["attachments"][0]["payloadHash"])
 
     def test_agent_runtime_message_keeps_vision_fallback_out_of_reply(self) -> None:
-        previous_hook = dashboard_server.AGENT_GATEWAY.vision_analyze_fn
+        previous_hook = composition.AGENT_GATEWAY.turns.vision_analyze_fn
 
         def fake_vision(_message, images):
             return {
@@ -2287,17 +2314,17 @@ class DashboardServerTests(unittest.TestCase):
             }
 
         try:
-            dashboard_server.AGENT_GATEWAY.vision_analyze_fn = fake_vision
+            composition.AGENT_GATEWAY.turns.vision_analyze_fn = fake_vision
             with (
                 patch.object(
-                    dashboard_server.PROVIDER_CONFIGURATION,
+                    composition.PROVIDER_CONFIGURATION,
                     "current_vision_config",
                     return_value=ProviderVisionConfig(
                         provider="openai", api_key="fixture-vision-key",
                         base_url="https://fixture.invalid/v1", model="gpt-4o", enabled=True,
                     ),
                 ),
-                TestClient(dashboard_server.app) as client,
+                TestClient(composition.app) as client,
             ):
                 response = client.post(
                     "/api/app/agent/message",
@@ -2316,7 +2343,7 @@ class DashboardServerTests(unittest.TestCase):
                     },
                 )
         finally:
-            dashboard_server.AGENT_GATEWAY.vision_analyze_fn = previous_hook
+            composition.AGENT_GATEWAY.turns.vision_analyze_fn = previous_hook
 
         self.assertEqual(response.status_code, 200)
         payload = response.json()
@@ -2328,7 +2355,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(payload["plan"].get("visionStatus"), "unconfigured")
 
     def test_agent_runtime_message_discards_image_bytes_after_permanent_provider_rejection(self) -> None:
-        previous_hook = dashboard_server.AGENT_GATEWAY.vision_analyze_fn
+        previous_hook = composition.AGENT_GATEWAY.turns.vision_analyze_fn
 
         def fake_vision(_message, _images):
             return {
@@ -2344,17 +2371,17 @@ class DashboardServerTests(unittest.TestCase):
             }
 
         try:
-            dashboard_server.AGENT_GATEWAY.vision_analyze_fn = fake_vision
+            composition.AGENT_GATEWAY.turns.vision_analyze_fn = fake_vision
             with (
                 patch.object(
-                    dashboard_server.PROVIDER_CONFIGURATION,
+                    composition.PROVIDER_CONFIGURATION,
                     "current_vision_config",
                     return_value=ProviderVisionConfig(
                         provider="openai", api_key="fixture-vision-key",
                         base_url="https://fixture.invalid/v1", model="gpt-4o", enabled=True,
                     ),
                 ),
-                TestClient(dashboard_server.app) as client,
+                TestClient(composition.app) as client,
             ):
                 response = client.post(
                     "/api/app/agent/message",
@@ -2373,7 +2400,7 @@ class DashboardServerTests(unittest.TestCase):
                     },
                 )
         finally:
-            dashboard_server.AGENT_GATEWAY.vision_analyze_fn = previous_hook
+            composition.AGENT_GATEWAY.turns.vision_analyze_fn = previous_hook
 
         self.assertEqual(response.status_code, 200)
         payload = response.json()
@@ -2391,7 +2418,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(payload["plan"].get("visionStatus"), "error")
 
     def test_agent_runtime_message_retains_image_bytes_for_transient_provider_failure(self) -> None:
-        previous_hook = dashboard_server.AGENT_GATEWAY.vision_analyze_fn
+        previous_hook = composition.AGENT_GATEWAY.turns.vision_analyze_fn
 
         def fake_vision(_message, _images):
             return {
@@ -2407,17 +2434,17 @@ class DashboardServerTests(unittest.TestCase):
             }
 
         try:
-            dashboard_server.AGENT_GATEWAY.vision_analyze_fn = fake_vision
+            composition.AGENT_GATEWAY.turns.vision_analyze_fn = fake_vision
             with (
                 patch.object(
-                    dashboard_server.PROVIDER_CONFIGURATION,
+                    composition.PROVIDER_CONFIGURATION,
                     "current_vision_config",
                     return_value=ProviderVisionConfig(
                         provider="openai", api_key="fixture-vision-key",
                         base_url="https://fixture.invalid/v1", model="gpt-4o", enabled=True,
                     ),
                 ),
-                TestClient(dashboard_server.app) as client,
+                TestClient(composition.app) as client,
             ):
                 response = client.post(
                     "/api/app/agent/message",
@@ -2436,7 +2463,7 @@ class DashboardServerTests(unittest.TestCase):
                     },
                 )
         finally:
-            dashboard_server.AGENT_GATEWAY.vision_analyze_fn = previous_hook
+            composition.AGENT_GATEWAY.turns.vision_analyze_fn = previous_hook
 
         self.assertEqual(response.status_code, 200)
         payload = response.json()
@@ -2448,18 +2475,18 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(attachment["payloadKind"], "data_url")
         self.assertTrue(attachment["replayable"])
         self.assertNotIn("dataUrl", attachment)
-        persisted = dashboard_server.AGENT_GATEWAY.runtime_runs.read_chat_turn(payload["sessionId"], payload["clientTurnId"], payload["turnId"])
+        persisted = composition.AGENT_GATEWAY.runtime_runs.read_chat_turn(payload["sessionId"], payload["clientTurnId"], payload["turnId"])
         self.assertIn("dataUrl", persisted["attachments"][0])
         self.assertNotIn("discardedAfterVisionError", attachment)
 
     def test_agent_runtime_message_runs_off_event_loop(self) -> None:
-        with patch("dashboard_server.asyncio.to_thread", wraps=dashboard_server.asyncio.to_thread) as to_thread:
-            with TestClient(dashboard_server.app) as client:
+        with patch("asyncio.to_thread", wraps=asyncio.to_thread) as to_thread:
+            with TestClient(composition.app) as client:
                 response = client.post("/api/app/agent/message", json={"message": "check repository status"})
 
         self.assertEqual(response.status_code, 200)
         self.assertTrue(
-            any(call.args and call.args[0] == dashboard_server.AGENT_GATEWAY.runtime_message for call in to_thread.call_args_list)
+            any(call.args and call.args[0] == composition.AGENT_GATEWAY.turns.run_turn for call in to_thread.call_args_list)
         )
 
     def test_advanced_settings_remember_only_ever_enabled_flags(self) -> None:
@@ -2470,7 +2497,7 @@ class DashboardServerTests(unittest.TestCase):
             gateway = AgentGateway(config_path, audit_path)
 
             self.assertEqual(
-                gateway.advanced_settings_state(),
+                gateway.settings.advanced_settings_state(),
                 {
                     "developerOptionsEnabled": False,
                     "developerOptionsEverEnabled": False,
@@ -2482,17 +2509,17 @@ class DashboardServerTests(unittest.TestCase):
                     "maxAgenticTurns": None,
                 },
             )
-            gateway.update_advanced_settings(
+            gateway.settings.update_advanced_settings(
                 developer_options_enabled=True,
                 computer_use_enabled=True,
             )
-            gateway.update_advanced_settings(
+            gateway.settings.update_advanced_settings(
                 developer_options_enabled=False,
                 computer_use_enabled=False,
             )
 
             reloaded = AgentGateway(config_path, audit_path)
-            state = reloaded.advanced_settings_state()
+            state = reloaded.settings.advanced_settings_state()
 
         self.assertFalse(state["developerOptionsEnabled"])
         self.assertFalse(state["computerUseEnabled"])
@@ -2514,13 +2541,13 @@ class DashboardServerTests(unittest.TestCase):
 
         with (
             patch.object(
-                dashboard_server.PROVIDER_CONFIGURATION,
+                composition.PROVIDER_CONFIGURATION,
                 "current_api_config",
                 return_value=_test_runtime_provider_config(),
             ),
-            patch("dashboard_server.request_llm_plan_with_metadata", side_effect=plan_fn),
+            patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=plan_fn),
         ):
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 ordinary = client.post(
                     "/api/app/agent/message",
                     json={"message": "ordinary turn", "session_id": "sess-ordinary-computer-use"},
@@ -2546,7 +2573,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(len(captured), 2)
         self.assertNotIn("vrcforge_agent_desktop_action", captured[0])
         self.assertIn("vrcforge_agent_desktop_action", captured[1])
-        self.assertFalse(dashboard_server.AGENT_GATEWAY.desktop.computer_use_turn_active())
+        self.assertFalse(composition.AGENT_GATEWAY.desktop.computer_use_turn_active())
 
     def test_computer_use_turn_grant_is_required_bound_and_single_use(self) -> None:
         response = LlmPlanResponse(
@@ -2556,13 +2583,13 @@ class DashboardServerTests(unittest.TestCase):
         )
         with (
             patch.object(
-                dashboard_server.PROVIDER_CONFIGURATION,
+                composition.PROVIDER_CONFIGURATION,
                 "current_api_config",
                 return_value=_test_runtime_provider_config(),
             ),
-            patch("dashboard_server.request_llm_plan_with_metadata", return_value=response),
+            patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", return_value=response),
         ):
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 forged = client.post(
                     "/api/app/agent/message",
                     json={"message": "forged", "clientTurnId": "forged-turn", "computerUseRequested": True},
@@ -2601,17 +2628,17 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_computer_use_direct_app_action_is_blocked_while_setting_is_off(self) -> None:
         try:
-            dashboard_server.AGENT_GATEWAY.update_advanced_settings(
+            composition.AGENT_GATEWAY.settings.update_advanced_settings(
                 developer_options_enabled=False,
                 computer_use_enabled=False,
             )
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.post(
                     "/api/app/agent/desktop-actions",
                     json={"action": "computer_use", "params": {"operation": "screenshot"}},
                 )
         finally:
-            dashboard_server.AGENT_GATEWAY.update_advanced_settings(
+            composition.AGENT_GATEWAY.settings.update_advanced_settings(
                 developer_options_enabled=True,
                 computer_use_enabled=True,
             )
@@ -2621,13 +2648,13 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_desktop_capture_root_is_the_gateway_trusted_vision_root(self) -> None:
         self.assertEqual(
-            dashboard_server.AGENT_GATEWAY.desktop.capture_dir.resolve(),
-            (dashboard_server.AGENT_GATEWAY.audit_dir / "desktop-captures").resolve(),
+            composition.AGENT_GATEWAY.desktop.capture_dir.resolve(),
+            (composition.AGENT_GATEWAY.audit_dir / "desktop-captures").resolve(),
         )
 
     def test_agent_desktop_action_is_explicit_and_audited(self) -> None:
-        with patch("dashboard_server.asyncio.to_thread", wraps=dashboard_server.asyncio.to_thread) as to_thread:
-            with TestClient(dashboard_server.app) as client:
+        with patch("backend.transport.http.desktop.asyncio.to_thread", wraps=asyncio.to_thread) as to_thread:
+            with TestClient(composition.app) as client:
                 response = client.post(
                     "/api/app/agent/desktop-actions",
                     json={
@@ -2649,11 +2676,11 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(actions[0]["action"], "computer_use")
         self.assertEqual(actions[0]["clientTurnId"], "turn-test")
         self.assertTrue(
-                any(call.args and call.args[0] == dashboard_server.AGENT_GATEWAY.desktop.request_desktop_action for call in to_thread.call_args_list)
+                any(call.args and call.args[0] == composition.AGENT_GATEWAY.desktop.request_desktop_action for call in to_thread.call_args_list)
         )
 
     def test_desktop_bridge_lifecycle_claim_and_complete(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             registered = client.post(
                 "/api/app/agent/desktop-bridge/register",
                 json={"name": "mock-bridge", "provider": "mock-provider", "capabilities": ["computer_use"]},
@@ -2729,7 +2756,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(merged[0]["bridgeId"], bridge_id)
 
     def test_active_desktop_action_is_global_and_result_stays_transient(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             registration = client.post(
                 "/api/app/agent/desktop-bridge/register",
                 json={
@@ -2805,13 +2832,13 @@ class DashboardServerTests(unittest.TestCase):
             "count": 1,
         }
         with (
-            patch.object(dashboard_server.AGENT_GATEWAY.desktop, "list_active_desktop_actions", return_value=active) as list_active,
+            patch.object(composition.AGENT_GATEWAY.desktop, "list_active_desktop_actions", return_value=active) as list_active,
             patch.object(
-                dashboard_server.AGENT_GATEWAY.desktop,
+                composition.AGENT_GATEWAY.desktop,
                 "list_desktop_actions",
                 side_effect=AssertionError("historical desktop actions must not be loaded"),
             ) as list_history,
-            TestClient(dashboard_server.app) as client,
+            TestClient(composition.app) as client,
         ):
             response = client.get("/api/app/agent/desktop-actions", params={"activeOnly": "true", "limit": 8})
 
@@ -2821,7 +2848,7 @@ class DashboardServerTests(unittest.TestCase):
         list_history.assert_not_called()
 
     def test_desktop_bridge_stale_heartbeat_blocks_claim_and_requests(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             registered = client.post(
                 "/api/app/agent/desktop-bridge/register",
                 json={"name": "stale-bridge", "provider": "mock-provider", "capabilities": ["computer_use"]},
@@ -2830,7 +2857,7 @@ class DashboardServerTests(unittest.TestCase):
             bridge_id = registration["bridge"]["bridgeId"]
             bridge_credential = registration["bridgeCredential"]
             stale_at = (datetime.now(timezone.utc) - timedelta(seconds=999)).isoformat().replace("+00:00", "Z")
-            dashboard_server.AGENT_GATEWAY.desktop._desktop_bridges[bridge_id]["lastHeartbeatAt"] = stale_at  # noqa: SLF001
+            composition.AGENT_GATEWAY.desktop._desktop_bridges[bridge_id]["lastHeartbeatAt"] = stale_at  # noqa: SLF001
 
             status = client.get("/api/app/agent/desktop-bridge")
             self.assertFalse(status.json()["connected"])
@@ -2848,7 +2875,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(claimed.status_code, 409)
 
     def test_desktop_bridge_capability_and_type_filtering(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             registered = client.post(
                 "/api/app/agent/desktop-bridge/register",
                 json={"name": "rescue-bridge", "provider": "mock-provider", "capabilities": ["desktop_rescue"]},
@@ -2879,7 +2906,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(claimed_action["action"], "desktop_rescue")
 
     def test_desktop_bridge_unknown_and_failed_paths(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             missing = client.post(
                 "/api/app/agent/desktop-bridge/heartbeat",
                 json={"bridgeId": "bridge_missing", "bridgeCredential": "missing-credential"},
@@ -2947,7 +2974,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("window not found", failed_rows[0]["error"])
 
     def test_desktop_bridge_requires_explicit_capability_and_credential(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             missing_capability = client.post(
                 "/api/app/agent/desktop-bridge/register",
                 json={"name": "empty-bridge", "provider": "mock-provider", "capabilities": []},
@@ -2971,7 +2998,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(wrong_credential.status_code, 401)
 
     def test_desktop_interaction_requires_auto_or_full_permission(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             client.post(
                 "/api/app/agent/desktop-bridge/register",
                 json={"name": "permission-bridge", "provider": "mock-provider", "capabilities": ["computer_use"]},
@@ -2990,10 +3017,10 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(screenshot.json()["status"], "requested")
 
     def test_desktop_bridge_preserves_params_and_fails_closed_after_interactive_claim_loss(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.execution_mode = "auto"
-        dashboard_server.AGENT_GATEWAY.save_config(config)
-        with TestClient(dashboard_server.app) as client:
+        composition.AGENT_GATEWAY.external_config.save_config(config)
+        with TestClient(composition.app) as client:
             first_registration = client.post(
                 "/api/app/agent/desktop-bridge/register",
                 json={"name": "first-bridge", "provider": "mock-provider", "capabilities": ["computer_use"]},
@@ -3024,7 +3051,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(claimed["params"]["steps"][0]["titleContains"], "Settings")
 
             stale_at = (datetime.now(timezone.utc) - timedelta(seconds=999)).isoformat().replace("+00:00", "Z")
-            dashboard_server.AGENT_GATEWAY.desktop._desktop_bridges[first_id]["lastHeartbeatAt"] = stale_at  # noqa: SLF001
+            composition.AGENT_GATEWAY.desktop._desktop_bridges[first_id]["lastHeartbeatAt"] = stale_at  # noqa: SLF001
             replacement_registration = client.post(
                 "/api/app/agent/desktop-bridge/register",
                 json={"name": "replacement-bridge", "provider": "mock-provider", "capabilities": ["computer_use"]},
@@ -3044,7 +3071,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("not replayed", failed_action["error"])
 
     def test_desktop_bridge_requeues_read_only_action_after_stale_claim(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             first_registration = client.post(
                 "/api/app/agent/desktop-bridge/register",
                 json={"name": "read-bridge", "provider": "mock-provider", "capabilities": ["computer_use"]},
@@ -3064,7 +3091,7 @@ class DashboardServerTests(unittest.TestCase):
                 json={"bridgeId": first_id, "bridgeCredential": first_credential},
             )
             stale_at = (datetime.now(timezone.utc) - timedelta(seconds=999)).isoformat().replace("+00:00", "Z")
-            dashboard_server.AGENT_GATEWAY.desktop._desktop_bridges[first_id]["lastHeartbeatAt"] = stale_at  # noqa: SLF001
+            composition.AGENT_GATEWAY.desktop._desktop_bridges[first_id]["lastHeartbeatAt"] = stale_at  # noqa: SLF001
             replacement_registration = client.post(
                 "/api/app/agent/desktop-bridge/register",
                 json={"name": "read-replacement", "provider": "mock-provider", "capabilities": ["computer_use"]},
@@ -3082,7 +3109,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(replacement_claim.json()["action"]["params"]["operation"], "screenshot")
 
     def test_desktop_bridge_claim_and_complete_are_idempotent(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             registration = client.post(
                 "/api/app/agent/desktop-bridge/register",
                 json={"name": "retry-bridge", "provider": "mock-provider", "capabilities": ["computer_use"]},
@@ -3117,7 +3144,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(retry_complete["idempotent"])
 
     def test_desktop_action_cancel_lifecycle(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             registration = client.post(
                 "/api/app/agent/desktop-bridge/register",
                 json={"name": "cancel-bridge", "provider": "mock-provider", "capabilities": ["computer_use"]},
@@ -3160,7 +3187,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(retry_cancel.json()["idempotent"])
 
     def test_runtime_stop_cascades_to_owned_desktop_actions(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             client.post(
                 "/api/app/agent/desktop-bridge/register",
                 json={"name": "runtime-cancel-bridge", "provider": "mock-provider", "capabilities": ["computer_use"]},
@@ -3213,22 +3240,22 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(listing["actions"][0]["status"], "completed")
 
     def test_goal_and_question_composition_use_gateway_singletons_without_dashboard_aliases(self) -> None:
-        goal = dashboard_server.AGENT_GATEWAY.goal
+        goal = composition.AGENT_GATEWAY.goal
 
-        self.assertFalse(hasattr(dashboard_server, "AGENT_GOALS"))
-        self.assertFalse(hasattr(dashboard_server, "AGENT_QUESTIONS"))
-        self.assertIs(dashboard_server.BACKGROUND_GOAL_COORDINATOR._goal, goal)
-        self.assertIs(dashboard_server.BACKGROUND_GOAL_COORDINATOR._approval, goal)
+        self.assertFalse(hasattr(composition, "AGENT_GOALS"))
+        self.assertFalse(hasattr(composition, "AGENT_QUESTIONS"))
+        self.assertIs(composition.BACKGROUND_GOAL_COORDINATOR._goal, goal)
+        self.assertIs(composition.BACKGROUND_GOAL_COORDINATOR._approval, goal)
         self.assertIs(
-            dashboard_server.AGENT_GATEWAY.questions._persistence.shared_state_lock,
-            dashboard_server.AGENT_GATEWAY._lock,
+            composition.AGENT_GATEWAY.questions._persistence.shared_state_lock,
+            composition.AGENT_GATEWAY._lock,
         )
         with patch.object(
             goal,
             "resolve_agent_goal_question",
             return_value={"ok": True, "resolved": True},
         ) as resolve:
-            payload = dashboard_server.AGENT_GATEWAY.questions._goal_resolution.resolve(
+            payload = composition.AGENT_GATEWAY.questions._goal_resolution.resolve(
                 "question-singleton",
                 "Continue the same goal.",
             )
@@ -3240,7 +3267,7 @@ class DashboardServerTests(unittest.TestCase):
         )
 
     def test_agent_goals_are_durable_and_statused(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             created = client.post(
                 "/api/app/agent/goals",
                 json={"title": "Finish avatar QA", "summary": "Long task", "sessionId": "sess-goal", "projectRoot": "ProjectA"},
@@ -3350,20 +3377,20 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_timed_out_wake_worker_rearms_after_its_thread_exits(self) -> None:
         past = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             created = client.post(
                 "/api/app/agent/goals",
                 json={"title": "Slow wake", "chatId": "chat-slow-wake", "wakeAt": past},
             ).json()["goal"]
-            original_wake = dashboard_server.AGENT_GATEWAY.goal.wake_agent_goal
+            original_wake = composition.AGENT_GATEWAY.goal.wake_agent_goal
 
             def slow_wake(*args, **kwargs):
                 time.sleep(0.05)
                 return original_wake(*args, **kwargs)
 
             with (
-                patch.object(dashboard_server.AGENT_GATEWAY.goal, "wake_agent_goal", side_effect=slow_wake),
-                patch("dashboard_server.PHASE_TIMEOUT_SECONDS", {"wake": 0.01}),
+                patch.object(composition.AGENT_GATEWAY.goal, "wake_agent_goal", side_effect=slow_wake),
+                patch("backend.application.goals.PHASE_TIMEOUT_SECONDS", {"wake": 0.01}),
             ):
                 response = client.post(
                     f"/api/app/agent/goals/{created['goalId']}/wake",
@@ -3372,7 +3399,7 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 504)
                 time.sleep(0.15)
 
-            deliveries = dashboard_server.AGENT_GATEWAY.goal.project_deliveries()
+            deliveries = composition.AGENT_GATEWAY.goal.project_deliveries()
             delivery = next(
                 item for item in deliveries.values() if item.get("chatId") == "chat-slow-wake"
             )
@@ -3382,7 +3409,7 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_claimed_goal_handoff_can_be_released_without_consuming_retry(self) -> None:
         past = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             goal = client.post(
                 "/api/app/agent/goals",
                 json={"title": "Deferred handoff", "chatId": "chat-handoff", "wakeAt": past},
@@ -3474,8 +3501,8 @@ class DashboardServerTests(unittest.TestCase):
     def test_linked_approval_scope_error_restores_waiting_delivery_immediately(self) -> None:
         with tempfile.TemporaryDirectory() as project_a, tempfile.TemporaryDirectory() as project_b:
             past = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
-            with TestClient(dashboard_server.app) as client:
-                goal = dashboard_server.AGENT_GATEWAY.goal.create_agent_goal(
+            with TestClient(composition.app) as client:
+                goal = composition.AGENT_GATEWAY.goal.create_agent_goal(
                     {
                         "title": "Approval scope retry",
                         "chatId": "chat-approval-scope",
@@ -3483,13 +3510,13 @@ class DashboardServerTests(unittest.TestCase):
                         "wakeAt": past,
                     }
                 )["goal"]
-                woken = dashboard_server.AGENT_GATEWAY.goal.wake_agent_goal(goal["goalId"])
+                woken = composition.AGENT_GATEWAY.goal.wake_agent_goal(goal["goalId"])
                 delivery_id = woken["delivery"]["deliveryId"]
-                dashboard_server.AGENT_GATEWAY.goal.begin_agent_goal_delivery(
+                composition.AGENT_GATEWAY.goal.begin_agent_goal_delivery(
                     delivery_id,
                     {"clientTurnId": woken["delivery"]["clientTurnId"]},
                 )
-                approval = dashboard_server.AGENT_GATEWAY.approval_transactions._new_approval(
+                approval = composition.AGENT_GATEWAY.approval_transactions._new_approval(
                     "test-agent",
                     "vrcforge_test_linked_write",
                     {"projectRoot": project_a},
@@ -3498,7 +3525,7 @@ class DashboardServerTests(unittest.TestCase):
                     "high",
                     goal_delivery_id=delivery_id,
                 )
-                dashboard_server.AGENT_GATEWAY.goal.block_agent_goal_delivery(
+                composition.AGENT_GATEWAY.goal.block_agent_goal_delivery(
                     delivery_id,
                     kind="approval",
                     reference=approval["id"],
@@ -3511,24 +3538,24 @@ class DashboardServerTests(unittest.TestCase):
                 )
 
             self.assertEqual(rejected.status_code, 409)
-            current = dashboard_server.AGENT_GATEWAY.goal.project_deliveries()[delivery_id]
+            current = composition.AGENT_GATEWAY.goal.project_deliveries()[delivery_id]
             self.assertEqual(current["status"], "blocked")
             self.assertFalse(current["approvalPendingResolution"])
-            self.assertEqual(dashboard_server.AGENT_GATEWAY._approvals[approval["id"]]["status"], "pending")
-            self.assertEqual(dashboard_server.RUNTIME_LANE_BUDGET.snapshot()["total"], 0)
+            self.assertEqual(composition.AGENT_GATEWAY._approvals[approval["id"]]["status"], "pending")
+            self.assertEqual(composition.RUNTIME_LANE_BUDGET.snapshot()["total"], 0)
 
     def test_linked_approval_revision_broadcasts_terminal_background_state(self) -> None:
         past = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
-        goal = dashboard_server.AGENT_GATEWAY.goal.create_agent_goal(
+        goal = composition.AGENT_GATEWAY.goal.create_agent_goal(
             {"title": "Approval revision", "chatId": "chat-approval-revision", "wakeAt": past}
         )["goal"]
-        woken = dashboard_server.AGENT_GATEWAY.goal.wake_agent_goal(goal["goalId"])
+        woken = composition.AGENT_GATEWAY.goal.wake_agent_goal(goal["goalId"])
         delivery_id = woken["delivery"]["deliveryId"]
-        dashboard_server.AGENT_GATEWAY.goal.begin_agent_goal_delivery(
+        composition.AGENT_GATEWAY.goal.begin_agent_goal_delivery(
             delivery_id,
             {"clientTurnId": woken["delivery"]["clientTurnId"]},
         )
-        approval = dashboard_server.AGENT_GATEWAY.approval_transactions._new_approval(
+        approval = composition.AGENT_GATEWAY.approval_transactions._new_approval(
             "test-agent",
             "vrcforge_test_linked_write",
             {},
@@ -3537,7 +3564,7 @@ class DashboardServerTests(unittest.TestCase):
             "high",
             goal_delivery_id=delivery_id,
         )
-        dashboard_server.AGENT_GATEWAY.goal.block_agent_goal_delivery(
+        composition.AGENT_GATEWAY.goal.block_agent_goal_delivery(
             delivery_id,
             kind="approval",
             reference=approval["id"],
@@ -3545,18 +3572,18 @@ class DashboardServerTests(unittest.TestCase):
         )
 
         broadcast = AsyncMock()
-        with patch("dashboard_server.broadcast_background_goal_state", new=broadcast):
+        with patch.object(composition.BACKGROUND_GOALS, "broadcast_background_goal_state", new=broadcast):
             payload = asyncio.run(
-                dashboard_server.app_agent_request_approval_revision(
+                composition.APPROVAL_DECISIONS.request_revision(
                     approval["id"],
-                    dashboard_server.AgentApprovalRevisionRequest(reason="change requested"),
+                    AgentApprovalRevisionRequest(reason="change requested"),
                 )
             )
 
         self.assertEqual(payload["approval"]["status"], "revision_requested")
         self.assertEqual(payload["goalDelivery"]["delivery"]["status"], "denied")
         self.assertEqual(
-            dashboard_server.AGENT_GATEWAY.goal.project_deliveries()[delivery_id]["status"],
+            composition.AGENT_GATEWAY.goal.project_deliveries()[delivery_id]["status"],
             "denied",
         )
         broadcast.assert_awaited_once_with({})
@@ -3667,7 +3694,7 @@ class DashboardServerTests(unittest.TestCase):
             start = threading.Barrier(4)
             results: list[str | int] = []
             results_lock = threading.Lock()
-            original_append = gateway._append_jsonl
+            original_append = gateway.journal.append
 
             def slow_append(*args, **kwargs):
                 time.sleep(0.05)
@@ -3689,7 +3716,7 @@ class DashboardServerTests(unittest.TestCase):
                 with results_lock:
                     results.append("updated")
 
-            with patch.object(gateway, "_append_jsonl", side_effect=slow_append):
+            with patch.object(gateway.goal._store, "_append_event_callback", side_effect=slow_append):
                 threads = [threading.Thread(target=wake) for _ in range(2)] + [threading.Thread(target=update)]
                 for thread in threads:
                     thread.start()
@@ -3702,13 +3729,13 @@ class DashboardServerTests(unittest.TestCase):
             projected = gateway.goal.list_agent_goals(limit=1)["goals"][0]
             self.assertEqual(projected["wakeCount"], 0)
             self.assertEqual(projected["summary"], "concurrent update")
-            events = gateway._read_jsonl(gateway.goal.log_path, limit=0)
+            events = gateway.journal.read(gateway.goal.log_path, limit=0)
             self.assertEqual(sum(event.get("event") == "goal_delivery_pending" for event in events), 1)
             self.assertEqual(sum(event.get("event") == "goal_delivery_claimed" for event in events), 1)
             self.assertEqual(sum(event.get("event") == "goal_updated" for event in events), 1)
 
     def test_agent_goal_wake_routes_and_key_presence_semantics(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             past = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
             created = client.post(
                 "/api/app/agent/goals",
@@ -3758,7 +3785,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("ISO-8601", overflow.json()["detail"]["message"])
 
     def test_agent_goal_delivery_runtime_is_cached_until_chat_ack(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             past = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
             created = client.post(
                 "/api/app/agent/goals",
@@ -3789,11 +3816,11 @@ class DashboardServerTests(unittest.TestCase):
                 "goalDeliveryId": delivery["deliveryId"],
             }
             runtime = Mock(return_value=runtime_payload)
-            runtime_port = dashboard_server.RuntimeExecutionPort(
+            runtime_port = composition.RuntimeExecutionPort(
                 execute=runtime,
-                request_cancel=dashboard_server.AGENT_GATEWAY.request_runtime_cancel,
+                request_cancel=composition.AGENT_GATEWAY.turns.cancellation.request_runtime_cancel,
             )
-            with patch.object(dashboard_server.BACKGROUND_GOAL_COORDINATOR, "_runtime", runtime_port):
+            with patch.object(composition.BACKGROUND_GOAL_COORDINATOR, "_runtime", runtime_port):
                 first = client.post("/api/app/agent/message", json=request)
                 second = client.post("/api/app/agent/message", json=request)
 
@@ -3833,11 +3860,11 @@ class DashboardServerTests(unittest.TestCase):
             with (
                 bind_test_unity_path_guard(guard),
                 use_test_runtime_planner(
-                    dashboard_server.AGENT_GATEWAY,
+                    composition.AGENT_GATEWAY,
                     lambda _prompt: next(responses),
-                    catalog=dashboard_server._RuntimePlannerCatalog(),
+                    catalog=composition.create_runtime_planner_catalog(),
                 ),
-                TestClient(dashboard_server.app) as client,
+                TestClient(composition.app) as client,
             ):
                 created = client.post(
                     "/api/app/agent/goals",
@@ -3871,7 +3898,7 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertEqual(blocked["approvalId"], approval_id)
                 self.assertNotEqual(blocked["status"], "completed")
                 run_sidecar = (
-                    dashboard_server.AGENT_GATEWAY.audit_dir
+                    composition.AGENT_GATEWAY.audit_dir
                     / "agent-goal-runs"
                     / f"{delivery['deliveryId']}.json"
                 ).read_text(encoding="utf-8")
@@ -3902,46 +3929,45 @@ class DashboardServerTests(unittest.TestCase):
         self.assertFalse(target.exists())
 
     def test_sub_agent_composition_keeps_one_registry_and_memory_commit_lock(self) -> None:
-        owner = dashboard_server.SUB_AGENT_COLLABORATION
+        owner = composition.SUB_AGENT_COLLABORATION
 
-        self.assertFalse(hasattr(dashboard_server, "_SUB_AGENT_COLLABORATION"))
-        self.assertIs(
-            dashboard_server.MEMORY_REVIEW.source_commit_lock._locks[3],
-            owner.source_commit_lock(),
-        )
+        self.assertFalse(hasattr(composition, "_SUB_AGENT_COLLABORATION"))
+        with composition.MEMORY_REVIEW.source_commit():
+            self.assertTrue(owner.source_commit_lock()._is_owned())
+        self.assertFalse(owner.source_commit_lock()._is_owned())
         self.assertIn(
             "SUB_AGENT_COLLABORATION",
-            dashboard_server.MEMORY_REVIEW.adapter.list_tasks.__code__.co_names,
+            composition.MEMORY_REVIEW.adapter.list_tasks.__code__.co_names,
         )
         self.assertNotIn(
             "_SUB_AGENT_COLLABORATION",
-            dashboard_server.MEMORY_REVIEW.adapter.list_tasks.__code__.co_names,
+            composition.MEMORY_REVIEW.adapter.list_tasks.__code__.co_names,
         )
 
     def test_sub_agent_continuation_fault_propagates_to_durable_retry_owner(self) -> None:
         event = {"subAgentTaskId": "retry-task", "status": "completed"}
         with patch.object(
-            dashboard_server.EVENT_BUS,
+            composition.EVENT_BUS,
             "broadcast_from_sync",
         ), patch.object(
-            dashboard_server.AGENT_GATEWAY,
-            "resume_runtime_task_after_sub_agent",
+            composition.SUB_AGENT_COMPLETION, "resume_parent",
             side_effect=RuntimeError("transient continuation failure"),
         ):
             with self.assertRaisesRegex(RuntimeError, "transient continuation failure"):
-                dashboard_server._sub_agent_task_finished(event)
+                composition.SUB_AGENT_COMPLETION.task_finished(event)
 
     def test_sub_agent_routes_persist_parent_handoff_and_merge_revision(self) -> None:
-        original_service = dashboard_server.SUB_AGENT_COLLABORATION
+        original_service = composition.SUB_AGENT_COLLABORATION
         with tempfile.TemporaryDirectory() as tmp:
             registry = SubAgentTaskRegistry(
                 Path(tmp),
                 roles=[SubAgentRole("test_role", "Test", "Test role")],
                 handlers={"test_role": lambda _payload, _cancel: {"ok": True, "summaryText": "ready"}},
             )
-            dashboard_server.SUB_AGENT_COLLABORATION = SubAgentCollaborationService.from_registry_for_testing(registry)
+            composition.SUB_AGENT_COLLABORATION = SubAgentCollaborationService.from_registry_for_testing(registry)
+            subagent_routes.queries = composition.SUB_AGENT_COLLABORATION
             try:
-                with TestClient(dashboard_server.app) as client:
+                with TestClient(composition.app) as client:
                     ownerless = client.post(
                         "/api/app/sub-agents",
                         json={"role": "test_role", "task": "run"},
@@ -3978,7 +4004,8 @@ class DashboardServerTests(unittest.TestCase):
                         },
                     )
             finally:
-                dashboard_server.SUB_AGENT_COLLABORATION = original_service
+                composition.SUB_AGENT_COLLABORATION = original_service
+                subagent_routes.queries = original_service
 
         self.assertEqual(ownerless.status_code, 400)
         self.assertEqual(task["parentChatId"], "chat-a")
@@ -3990,7 +4017,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(adopted.json()["task"]["mergeDecision"], "adopted")
 
     def test_agent_progress_replace_update_and_delete(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             replaced = client.post(
                 "/api/app/agent/progress/replace",
                 json={
@@ -4017,7 +4044,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(items[0]["status"], "completed")
 
     def test_agent_progress_and_questions_are_strictly_scoped(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             client.post(
                 "/api/app/agent/progress/replace",
                 json={"sessionId": "scope-a", "projectRoot": "ProjectA", "items": [{"id": "step-1", "title": "A"}]},
@@ -4026,8 +4053,8 @@ class DashboardServerTests(unittest.TestCase):
                 "/api/app/agent/progress/replace",
                 json={"sessionId": "scope-b", "projectRoot": "ProjectB", "items": [{"id": "step-1", "title": "B"}]},
             )
-            dashboard_server.AGENT_GATEWAY.create_agent_progress({"title": "legacy unscoped"})
-            dashboard_server.AGENT_GATEWAY.questions.create(
+            composition.AGENT_GATEWAY.progress_writes.create({"title": "legacy unscoped"})
+            composition.AGENT_GATEWAY.questions.create(
                 {"question": "Unscoped?", "options": ["A", "B"]}
             )
             progress_a = client.get("/api/app/agent/progress", params={"sessionId": "scope-a", "projectRoot": "ProjectA"})
@@ -4039,7 +4066,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(questions_a.json()["questions"], [])
 
     def test_agent_questions_can_be_answered_and_snapshot(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             created = client.post(
                 "/api/app/agent/questions",
                 json={
@@ -4069,14 +4096,14 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_answered_runtime_question_survives_snapshot_and_answer_broadcast(self) -> None:
         scope = {"sessionId": "question-continuation-visible", "projectRoot": "ProjectA"}
-        with TestClient(dashboard_server.app) as client:
-            question = dashboard_server.AGENT_GATEWAY.questions.create({
+        with TestClient(composition.app) as client:
+            question = composition.AGENT_GATEWAY.questions.create({
                 "question": "Continue the unfinished task?", **scope,
             })["question"]
             question_id = question["questionId"]
-            dashboard_server.AGENT_GATEWAY.questions.answer(question_id, {"answer": "yes", **scope})
-            dashboard_server.AGENT_GATEWAY.questions.record_runtime_continuation(question_id, "queued")
-            with patch.object(dashboard_server.EVENT_BUS, "broadcast", new_callable=AsyncMock) as broadcast:
+            composition.AGENT_GATEWAY.questions.answer(question_id, {"answer": "yes", **scope})
+            composition.AGENT_GATEWAY.questions.record_runtime_continuation(question_id, "queued")
+            with patch.object(composition.QUESTION_ANSWERS, "broadcast", new_callable=AsyncMock) as broadcast:
                 answered = client.post(f"/api/app/agent/questions/{question_id}/answer", json={"answer": "yes", **scope})
             snapshot = client.get("/api/app/runtime/snapshot", params=scope)
             other = client.get("/api/app/runtime/snapshot", params={**scope, "sessionId": "another-session"})
@@ -4094,8 +4121,8 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_runtime_snapshot_retains_active_questions_beyond_history_limit(self) -> None:
         scope = {"sessionId": "question-snapshot-active", "projectRoot": "ProjectA"}
-        with TestClient(dashboard_server.app) as client:
-            questions = dashboard_server.AGENT_GATEWAY.questions
+        with TestClient(composition.app) as client:
+            questions = composition.AGENT_GATEWAY.questions
             pending = {
                 questions.create({"question": f"Pending question {index}?", "blocking": False, **scope})["question"]["questionId"]
                 for index in range(7)
@@ -4124,12 +4151,12 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_question_answer_broadcast_includes_exact_answer_beyond_pending_limit(self) -> None:
         scope = {"sessionId": "question-broadcast-active", "projectRoot": "ProjectA"}
-        with TestClient(dashboard_server.app) as client:
-            questions = dashboard_server.AGENT_GATEWAY.questions
+        with TestClient(composition.app) as client:
+            questions = composition.AGENT_GATEWAY.questions
             question_id = questions.create({"question": "Which result should be kept?", **scope})["question"]["questionId"]
             for index in range(31):
                 questions.create({"question": f"Pending question {index}?", **scope})
-            with patch.object(dashboard_server.EVENT_BUS, "broadcast", new_callable=AsyncMock) as broadcast:
+            with patch.object(composition.QUESTION_ANSWERS, "broadcast", new_callable=AsyncMock) as broadcast:
                 answered = client.post(f"/api/app/agent/questions/{question_id}/answer", json={"answer": "The first result", **scope})
 
         self.assertEqual(answered.status_code, 200)
@@ -4197,7 +4224,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertNotIn("PrivateName", durable_text)
 
     def test_agent_questions_require_at_least_two_options(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             created = client.post(
                 "/api/app/agent/questions",
                 json={
@@ -4211,7 +4238,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("at least two options", created.json()["detail"]["message"])
 
     def test_agent_questions_keep_more_than_three_options(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             created = client.post(
                 "/api/app/agent/questions",
                 json={
@@ -4230,12 +4257,12 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual([option["id"] for option in created.json()["question"]["options"]], ["a", "b", "c", "d"])
 
     def test_agent_todo_crud_and_question_tools_are_callable_but_computer_use_needs_app_turn(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        composition.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             progress = client.post(
                 "/api/agent/tool/vrcforge_progress_replace",
                 headers=headers,
@@ -4346,7 +4373,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(snapshot.json()["questions"]["questions"][0]["question"], "Pick a proof path")
 
     def test_agent_memory_can_be_inspected_deleted_and_cleared(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             first = client.post(
                 "/api/app/agent/memory",
                 json={"scope": "project", "kind": "style", "text": "Prefer soft lilToon outlines.", "projectRoot": "ProjectA"},
@@ -4373,7 +4400,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(after_clear.json()["count"], 0)
 
     def test_agent_project_memory_requires_project_root(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             missing_project = client.post(
                 "/api/app/agent/memory",
                 json={"scope": "project", "kind": "style", "text": "Project-specific preference."},
@@ -4389,7 +4416,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(user_memory.json()["memory"]["scope"], "user")
 
     def test_agent_memory_clear_requires_valid_scope_and_project_root(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             missing_scope = client.post("/api/app/agent/memory/clear", json={"reason": "test"})
             invalid_scope = client.post("/api/app/agent/memory/clear", json={"scope": "all", "reason": "test"})
             missing_project = client.post("/api/app/agent/memory/clear", json={"scope": "project", "reason": "test"})
@@ -4405,13 +4432,13 @@ class DashboardServerTests(unittest.TestCase):
             gateway = AgentGateway(root / "config.json", root / "audit")
             project_a = str(root / "ProjectA")
             project_b = str(root / "ProjectB")
-            gateway.create_agent_memory({"scope": "project", "text": "Project A memory.", "projectRoot": project_a})
-            gateway.create_agent_memory({"scope": "project", "text": "Project B memory.", "projectRoot": project_b})
-            gateway.create_agent_memory({"scope": "user", "text": "User memory."})
+            gateway.memory_access.create({"scope": "project", "text": "Project A memory.", "projectRoot": project_a})
+            gateway.memory_access.create({"scope": "project", "text": "Project B memory.", "projectRoot": project_b})
+            gateway.memory_access.create({"scope": "user", "text": "User memory."})
 
-            cleared = gateway.clear_agent_memory({"scope": "project", "projectRoot": project_a})
-            project_a_after = gateway.list_agent_memory(project_root=project_a, limit=10)
-            project_b_after = gateway.list_agent_memory(project_root=project_b, limit=10)
+            cleared = gateway.memory.clear({"scope": "project", "projectRoot": project_a})
+            project_a_after = gateway.memory.list(project_root=project_a, limit=10)
+            project_b_after = gateway.memory.list(project_root=project_b, limit=10)
 
         self.assertEqual(cleared["cleared"], 1)
         self.assertEqual({item["text"] for item in project_a_after["memories"]}, {"User memory."})
@@ -4424,16 +4451,16 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config.json", root / "audit")
-            gateway.create_agent_memory(
+            gateway.memory_access.create(
                 {"scope": "project", "kind": "note", "text": "Project A private memory.", "projectRoot": str(root / "ProjectA")}
             )
-            gateway.create_agent_memory(
+            gateway.memory_access.create(
                 {"scope": "project", "kind": "note", "text": "Project B private memory.", "projectRoot": str(root / "ProjectB")}
             )
-            gateway.create_agent_memory({"scope": "user", "kind": "preference", "text": "User-wide memory."})
+            gateway.memory_access.create({"scope": "user", "kind": "preference", "text": "User-wide memory."})
 
-            no_project = gateway.list_agent_memory(limit=10)
-            project_a = gateway.list_agent_memory(limit=10, project_root=str(root / "ProjectA"))
+            no_project = gateway.memory.list(limit=10)
+            project_a = gateway.memory.list(limit=10, project_root=str(root / "ProjectA"))
 
         self.assertEqual([item["text"] for item in no_project["memories"]], ["User-wide memory."])
         self.assertEqual(
@@ -4445,19 +4472,19 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config.json", root / "audit")
-            gateway.create_agent_memory({
+            gateway.memory_access.create({
                 "scope": "user",
                 "kind": "preference",
                 "text": "Keep status updates compact.",
             })
-            gateway.set_memory_preferences_provider(lambda: {
+            gateway.memory_access.bind_preferences(lambda: {
                 "memoryEnabled": True,
                 "crossSessionEnabled": False,
             })
 
-            observation = gateway.runtime_observe(session_id="memory-pref-test")
+            observation = gateway.turns.runtime_observe(session_id="memory-pref-test")
             with self.assertRaises(AgentGatewayError) as blocked:
-                gateway.create_agent_memory({
+                gateway.memory_access.create({
                     "scope": "user",
                     "kind": "preference",
                     "text": "Do not persist this Memory.",
@@ -4466,11 +4493,11 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(observation["memory"]["count"], 0)
             self.assertEqual(blocked.exception.status_code, 409)
             self.assertIn("Cross-conversation", str(blocked.exception))
-            gateway.set_memory_preferences_provider(lambda: {
+            gateway.memory_access.bind_preferences(lambda: {
                 "memoryEnabled": False,
                 "crossSessionEnabled": True,
             })
-            self.assertEqual(gateway.memory_preferences(), {
+            self.assertEqual(gateway.memory_access.preferences(), {
                 "memoryEnabled": False,
                 "crossSessionEnabled": False,
             })
@@ -4488,12 +4515,12 @@ class DashboardServerTests(unittest.TestCase):
             )
             gateway.desktop.request_desktop_action({"action": "computer_use", "prompt": "inspect", "projectRoot": stored_project})
             gateway.goal.create_agent_goal({"title": "Path scoped goal", "projectRoot": stored_project})
-            gateway.create_agent_memory({"scope": "project", "text": "Path scoped memory", "projectRoot": stored_project})
+            gateway.memory_access.create({"scope": "project", "text": "Path scoped memory", "projectRoot": stored_project})
 
             runs = gateway.runtime_runs.list_runs(project_root=query_project, limit=10)
             actions = gateway.desktop.list_desktop_actions(project_root=query_project, limit=10)
             goals = gateway.goal.list_agent_goals(project_root=query_project, limit=10)
-            memories = gateway.list_agent_memory(project_root=query_project, limit=10)
+            memories = gateway.memory.list(project_root=query_project, limit=10)
 
         self.assertEqual(runs["count"], 1)
         self.assertEqual(actions["count"], 1)
@@ -4504,11 +4531,11 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config.json", root / "audit")
-            first_id = gateway.create_agent_memory({"scope": "user", "text": "Oldest active memory."})["memory"]["memoryId"]
+            first_id = gateway.memory_access.create({"scope": "user", "text": "Oldest active memory."})["memory"]["memoryId"]
             for index in range(4001):
-                gateway.create_agent_memory({"scope": "user", "text": f"Active memory {index}"})
+                gateway.memory_access.create({"scope": "user", "text": f"Active memory {index}"})
 
-            active_memory_ids = set(gateway._project_agent_memory())  # noqa: SLF001
+            active_memory_ids = set(gateway.memory.store.project())  # noqa: SLF001
 
         self.assertIn(first_id, active_memory_ids)
 
@@ -4547,21 +4574,19 @@ class DashboardServerTests(unittest.TestCase):
             approval_b = gateway.approval_transactions.create_apply_request(
                 {"target_tool": "tool_b", "arguments": {"projectRoot": str(project_b)}, "reason": "B"}
             )["approval"]
-            original_gateway = dashboard_server.AGENT_GATEWAY
-            dashboard_server.AGENT_GATEWAY = gateway
-            try:
-                with patch("dashboard_server.build_workspace_diff_summary", return_value={"ok": True}):
-                    snapshot = dashboard_server.read_app_runtime_snapshot(projectRoot=str(project_a))
+            with (
+                patch.object(composition.WORKSPACE, "approvals", gateway.approval_transactions),
+                patch("backend.application.workspace.build_workspace_diff_summary", return_value={"ok": True}),
+            ):
+                snapshot = composition.WORKSPACE.runtime_snapshot(project_root=str(project_a))
                 with (
-                    patch("dashboard_server.build_bootstrap_app_health", return_value={}),
-                    patch("dashboard_server.safe_agent_manifest", return_value={}),
-                    patch("dashboard_server.safe_agent_health", return_value={}),
-                    patch("dashboard_server.safe_permission_state", return_value={}),
-                    patch.object(gateway, "advanced_settings_state", return_value={}),
+                    patch.object(composition.WORKSPACE, "build_bootstrap_app_health", return_value={}),
+                    patch.object(composition.WORKSPACE, "safe_agent_manifest", return_value={}),
+                    patch.object(composition.WORKSPACE, "safe_agent_health", return_value={}),
+                    patch.object(composition.WORKSPACE, "safe_permission_state", return_value={}),
+                    patch.object(composition.WORKSPACE.settings, "advanced_settings_state", return_value={}),
                 ):
-                    bootstrap = dashboard_server.build_agentic_app_bootstrap_payload()
-            finally:
-                dashboard_server.AGENT_GATEWAY = original_gateway
+                    bootstrap = composition.WORKSPACE.build_agentic_app_bootstrap_payload()
 
         snapshot_approvals = snapshot["approvals"]
         self.assertEqual(snapshot_approvals["count"], 2)
@@ -4581,9 +4606,16 @@ class DashboardServerTests(unittest.TestCase):
     def test_external_mcp_pending_callback_broadcasts_approval_refresh(self) -> None:
         async def exercise() -> AsyncMock:
             broadcast = AsyncMock()
-            with patch.object(dashboard_server.EVENT_BUS, "broadcast", broadcast):
-                dashboard_server._notify_mcp_pending_approval({"id": "approval-id"})
-                await asyncio.sleep(0)
+            notify = partial(
+                composition.mcp_transport._notify_mcp_pending_approval,
+                broadcast_approvals=partial(
+                    composition.approvals_application.broadcast_current_approvals,
+                    list_approvals=composition.AGENT_GATEWAY.approval_transactions.list_approvals,
+                    broadcast=broadcast,
+                ),
+            )
+            notify({"id": "approval-id"})
+            await asyncio.sleep(0)
             return broadcast
 
         broadcast = asyncio.run(exercise())
@@ -4596,13 +4628,13 @@ class DashboardServerTests(unittest.TestCase):
     def test_external_confirmation_is_reviewed_only_through_app_session(self) -> None:
         root = Path(self.tuning_store_dir.name)
         gateway = AgentGateway(root / "gateway.json", root / "gateway-audit")
-        config = gateway.ensure_config()
+        config = gateway.external_config.ensure_config()
         config.enabled = True
         config.execution_mode = "approval"
-        gateway.save_config(config)
-        legacy_config = json.loads(gateway.config_path.read_text(encoding="utf-8"))
+        gateway.external_config.save_config(config)
+        legacy_config = json.loads(gateway.external_config.path.read_text(encoding="utf-8"))
         legacy_config["allow_write_requests"] = False
-        gateway.config_path.write_text(json.dumps(legacy_config), encoding="utf-8")
+        gateway.external_config.path.write_text(json.dumps(legacy_config), encoding="utf-8")
         name = "vrcforge_external_app_approval_probe"
         self.addCleanup(gateway._write_handlers.pop, name, None)
         self.addCleanup(gateway._external_mcp_tool_block_overrides.pop, (name, True), None)
@@ -4618,19 +4650,21 @@ class DashboardServerTests(unittest.TestCase):
         gateway.approval_transactions.register_write_handler(
             name, "Propose a disposable write.", "medium", write_confirmed,
         )
-        gateway.register_external_mcp_unity_tool(name, "avatar")
-        proposal = gateway.call_external_mcp_tool(name, {"value": 1})
+        gateway.external_catalog.register_external_mcp_unity_tool(name, "avatar")
+        proposal = gateway.external_tools.call_external_mcp_tool(name, {"value": 1})
         confirmation = proposal["confirmation"]
         operation_id = confirmation["operationId"]
         route = f"/api/app/agent/approvals/{operation_id}/approve"
         mcp_headers = {"Authorization": f"Bearer {config.token}"}
         app_headers = {"Authorization": "Bearer disposable-app-session"}
         with (
-            patch.object(dashboard_server, "AGENT_GATEWAY", gateway),
-            patch.object(dashboard_server, "APP_AUTH_REQUIRED", True),
-            patch.object(dashboard_server, "APP_SESSION_TOKEN", "disposable-app-session"),
-            patch.object(dashboard_server, "build_bootstrap_app_health", return_value={}),
-            TestClient(dashboard_server.app) as client,
+            patch.object(composition.APPROVAL_DECISIONS, "owns_external", gateway.owns_external_mcp_confirmation),
+            patch.object(composition.APPROVAL_DECISIONS, "decide_external", gateway.decide_external_mcp_confirmation),
+            patch.object(composition.WORKSPACE, "external_confirmations", gateway.list_external_mcp_pending_confirmations),
+            patch.object(composition.APP_AUTH, "required", True),
+            patch.object(composition.APP_AUTH, "session_token", "disposable-app-session"),
+            patch.object(composition.WORKSPACE, "build_bootstrap_app_health", return_value={}),
+            TestClient(composition.app) as client,
         ):
             before = client.get("/api/app/bootstrap?deferAgentCatalog=true", headers=app_headers).json()
             self.assertEqual([item["id"] for item in before["externalMcpConfirmations"]], [operation_id])
@@ -4643,18 +4677,18 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(client.post(route, json={"globalOnly": True}, headers=app_headers).status_code, 409)
             after = client.get("/api/app/bootstrap?deferAgentCatalog=true", headers=app_headers).json()
             self.assertEqual(after["externalMcpConfirmations"], [])
-            declined = gateway.call_external_mcp_tool(name, {"value": 2})["confirmation"]
+            declined = gateway.external_tools.call_external_mcp_tool(name, {"value": 2})["confirmation"]
             reject_route = f"/api/app/agent/approvals/{declined['operationId']}/reject"
             decision = client.post(reject_route, json={"globalOnly": True}, headers=app_headers)
             self.assertEqual(decision.status_code, 200)
             self.assertEqual(decision.json()["approval"]["status"], "rejected")
         self.assertEqual(executed, [])
-        result = gateway.call_external_mcp_tool(name, {"value": 1, "confirmation": confirmation})
+        result = gateway.external_tools.call_external_mcp_tool(name, {"value": 1, "confirmation": confirmation})
         self.assertEqual(result["status"], "done")
         self.assertEqual(result["outcome"]["readback"], {"value": "1"})
         self.assertEqual(target.read_bytes(), b"1")
         self.assertEqual(executed, [{"value": 1}])
-        declined_result = gateway.call_external_mcp_tool(name, {"value": 2, "confirmation": declined})
+        declined_result = gateway.external_tools.call_external_mcp_tool(name, {"value": 2, "confirmation": declined})
         self.assertEqual(declined_result["status"], "denied")
         self.assertEqual(executed, [{"value": 1}])
         self.assertEqual(target.read_bytes(), b"1")
@@ -4705,10 +4739,10 @@ class DashboardServerTests(unittest.TestCase):
             gateway.goal.update_agent_goal(paused["goalId"], {"status": "paused"})
             gateway.goal.create_agent_goal({"title": "Goal B private", "projectRoot": str(project_b)})
 
-            observe = gateway.runtime_observe(project_root=str(project_a))
+            observe = gateway.turns.runtime_observe(project_root=str(project_a))
             titles = {item["title"] for item in observe["goals"]["items"]}
             bind_test_runtime_planner(gateway, lambda _prompt: {})
-            prompt = gateway.runtime_planner._message_with_runtime_context("continue", observe)  # noqa: SLF001
+            prompt = context_assembly.message_with_runtime_context(gateway.turns.runtime_planner.projection, "continue", observe)  # noqa: SLF001
 
         self.assertEqual(titles, {"Goal A", "Goal A paused"})
         self.assertIn("Long-running goals:", prompt)
@@ -4745,7 +4779,7 @@ class DashboardServerTests(unittest.TestCase):
             results: dict[str, dict[str, object]] = {}
 
             def run_turn(name: str, message: str) -> None:
-                results[name] = gateway.runtime_message({"message": message, "sessionId": f"sess-{name}"})
+                results[name] = gateway.turns.run_turn({"message": message, "sessionId": f"sess-{name}"})
 
             threads = [
                 threading.Thread(target=run_turn, args=("alpha", "alpha request")),
@@ -4823,7 +4857,7 @@ class DashboardServerTests(unittest.TestCase):
                 {"role": "user" if index % 2 == 0 else "agent", "text": f"OLD_HISTORY_{index}_" + ("x" * 1200)}
                 for index in range(24)
             ]
-            response = gateway.runtime_message(
+            response = gateway.turns.run_turn(
                 {
                     "message": "continue safely",
                     "sessionId": "sess-mid-turn-compaction",
@@ -4831,7 +4865,7 @@ class DashboardServerTests(unittest.TestCase):
                     "_contextCompactionLimit": 20_000,
                 }
             )
-            audit_text = gateway.audit_log_path.read_text(encoding="utf-8")
+            audit_text = gateway.audit.path.read_text(encoding="utf-8")
             runtime_run_text = gateway.runtime_runs.log_path.read_text(encoding="utf-8")
             runtime_runs = gateway.runtime_runs.list_runs(session_id="sess-mid-turn-compaction")
 
@@ -4892,7 +4926,7 @@ class DashboardServerTests(unittest.TestCase):
             history = [{"role": role, "text": text} for _ in range(9) for role, text in (
                 ("user", "Earlier request"), ("agent", "Original agent diagnostic. " * 100),
             )]
-            result = gateway.runtime_message({
+            result = gateway.turns.run_turn({
                 "message": "Continue safely", "sessionId": "legacy-provider-overflow",
                 "history": history, "_contextCompactionLimit": 50_000,
             })
@@ -4945,7 +4979,7 @@ class DashboardServerTests(unittest.TestCase):
                     TimeoutError("compactor unavailable")
                 ),
             )
-            response = gateway.runtime_message(
+            response = gateway.turns.run_turn(
                 {
                     "message": "continue safely",
                     "sessionId": "sess-mid-turn-hard-stop",
@@ -5009,7 +5043,7 @@ class DashboardServerTests(unittest.TestCase):
                 raise TimeoutError("compactor unavailable")
 
             bind_test_runtime_planner(gateway, fake_llm, compact=failing_compactor)
-            response = gateway.runtime_message(
+            response = gateway.turns.run_turn(
                 {
                     "message": "continue safely",
                     "sessionId": "sess-mid-turn-recheck",
@@ -5061,7 +5095,7 @@ class DashboardServerTests(unittest.TestCase):
                 }
 
             def cancelling_compactor(history: list[dict[str, object]], _metadata: dict[str, object]) -> dict[str, object]:
-                gateway.request_runtime_cancel(
+                gateway.turns.cancellation.request_runtime_cancel(
                     {
                         "sessionId": "sess-mid-turn-cancel",
                         "clientTurnId": "client-mid-turn-cancel",
@@ -5077,7 +5111,7 @@ class DashboardServerTests(unittest.TestCase):
                 }
 
             bind_test_runtime_planner(gateway, fake_llm, compact=cancelling_compactor)
-            response = gateway.runtime_message(
+            response = gateway.turns.run_turn(
                 {
                     "message": "continue safely",
                     "sessionId": "sess-mid-turn-cancel",
@@ -5111,14 +5145,14 @@ class DashboardServerTests(unittest.TestCase):
             model="model-id",
         )
         with (
-            patch.object(dashboard_server.AGENT_GATEWAY, "runtime_message", return_value=runtime_payload) as runtime_message,
+            patch.object(composition.AGENT_GATEWAY.turns, "run_turn", return_value=runtime_payload) as runtime_message,
             patch.object(
-                dashboard_server.PROVIDER_CONFIGURATION,
+                composition.PROVIDER_CONFIGURATION,
                 "current_api_config",
                 return_value=configured,
             ),
         ):
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.post(
                     "/api/app/agent/message",
                     json={
@@ -5130,10 +5164,10 @@ class DashboardServerTests(unittest.TestCase):
                 )
 
             forwarded = runtime_message.call_args.args[0]
-            with dashboard_server.RUNTIME_PLANNER.bind_turn(forwarded) as matching_metadata:
+            with composition.RUNTIME_PLANNER.turn_scope.bind(forwarded) as matching_metadata:
                 self.assertEqual(matching_metadata.verified_context_limit, 64_000)
 
-            mismatched = dashboard_server.AgentRuntimeMessageRequest.model_validate(
+            mismatched = AgentRuntimeMessageRequest.model_validate(
                 {
                     "message": "continue",
                     "provider": "ollama",
@@ -5141,17 +5175,17 @@ class DashboardServerTests(unittest.TestCase):
                     "contextLimit": 64_000,
                 }
             )
-            selected_params = dashboard_server.agent_runtime_request_payload(mismatched)
-            with dashboard_server.RUNTIME_PLANNER.bind_turn(selected_params) as selected_metadata:
+            selected_params = agent_runtime_request_payload(mismatched)
+            with composition.RUNTIME_PLANNER.turn_scope.bind(selected_params) as selected_metadata:
                 self.assertEqual(selected_metadata.verified_context_limit, 64_000)
 
             # A valid session model override is not a binding mismatch. Exercise
             # the negative case against the model the resolver actually binds.
             with patch.object(
-                dashboard_server.PROVIDER_CONFIGURATION,
+                composition.PROVIDER_CONFIGURATION,
                 "resolve_session_config",
                 return_value=configured,
-            ), dashboard_server.RUNTIME_PLANNER.bind_turn(selected_params) as mismatched_metadata:
+            ), composition.RUNTIME_PLANNER.turn_scope.bind(selected_params) as mismatched_metadata:
                 self.assertIsNone(mismatched_metadata.verified_context_limit)
 
         self.assertEqual(response.status_code, 200)
@@ -5160,14 +5194,14 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(forwarded["model"], "model-id")
 
     def test_agent_runtime_payload_freezes_general_or_project_context_per_turn(self) -> None:
-        general = dashboard_server.agent_runtime_request_payload(
-            dashboard_server.AgentRuntimeMessageRequest(
+        general = agent_runtime_request_payload(
+            AgentRuntimeMessageRequest(
                 message="inspect an ordinary folder",
                 cwd=r"E:\ordinary-folder",
             )
         )
-        project = dashboard_server.agent_runtime_request_payload(
-            dashboard_server.AgentRuntimeMessageRequest(
+        project = agent_runtime_request_payload(
+            AgentRuntimeMessageRequest(
                 message="inspect the selected avatar",
                 chatId="chat-project",
                 projectPath=r"E:\Unity\AvatarProject",
@@ -5179,8 +5213,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(project["chatId"], "chat-project")
 
     def test_agent_gateway_requires_token_and_is_disabled_by_default(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
-        with TestClient(dashboard_server.app) as client:
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
+        with TestClient(composition.app) as client:
             missing_token = client.get("/api/agent/manifest")
             self.assertEqual(missing_token.status_code, 401)
 
@@ -5198,7 +5232,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(blocked_mcp.status_code, 401)
 
     def test_agentic_app_bootstrap_is_local_desktop_surface(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.get("/api/app/bootstrap")
 
         self.assertEqual(response.status_code, 200)
@@ -5213,22 +5247,22 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("api_key", serialized)
 
     def test_app_doctor_report_is_read_only_and_redacted(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.token = "doctor-secret-token"
         config.approval_token = "doctor-approval-secret"
-        dashboard_server.AGENT_GATEWAY.save_config(config)
-        original_project_path = dashboard_server.DASHBOARD_STATE.selected_project_path
+        composition.AGENT_GATEWAY.external_config.save_config(config)
+        original_project_path = workspace_selection.DASHBOARD_STATE.selected_project_path
         private_project_path = r"C:\Users\TestUser\PrivateAvatarProjects\DoctorLeakTest"
-        dashboard_server.DASHBOARD_STATE.selected_project_path = private_project_path
+        workspace_selection.DASHBOARD_STATE.selected_project_path = private_project_path
 
         try:
             with patch(
-                "dashboard_server._selected_project_path_from_health",
+                "backend.host.composition.doctor_checks._selected_project_path_from_health",
                 return_value=private_project_path,
-            ), TestClient(dashboard_server.app) as client:
+            ), TestClient(composition.app) as client:
                 response = client.get("/api/app/doctor")
         finally:
-            dashboard_server.DASHBOARD_STATE.selected_project_path = original_project_path
+            workspace_selection.DASHBOARD_STATE.selected_project_path = original_project_path
 
         self.assertEqual(response.status_code, 200)
         payload = response.json()
@@ -5273,8 +5307,8 @@ class DashboardServerTests(unittest.TestCase):
             "changed": False,
             "phases": [],
         }
-        with patch("dashboard_server.app_doctor_service", return_value=service):
-            with TestClient(dashboard_server.app) as client:
+        with patch.object(composition.DIAGNOSTICS, "doctor_service", lambda: service):
+            with TestClient(composition.app) as client:
                 response = client.post(
                     "/api/app/doctor/fix/unity.mcp.package",
                     json={"mode": "safe", "projectPath": r"C:\FixtureProjects\SelectedAvatar"},
@@ -5283,7 +5317,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["schema"], "vrcforge.doctor_fix.v1")
         self.assertEqual(service.fix.call_args.args, ("unity.mcp.package", "safe"))
-        with patch("dashboard_server.build_doctor_service_context", return_value={"selected_project_path": r"C:\FixtureProjects\SelectedAvatar"}) as build_context:
+        with patch("backend.host.composition.DIAGNOSTICS.build_doctor_service_context", return_value={"selected_project_path": r"C:\FixtureProjects\SelectedAvatar"}) as build_context:
             context = service.fix.call_args.kwargs["context_source"]()
         build_context.assert_called_once_with(r"C:\FixtureProjects\SelectedAvatar")
         self.assertEqual(context["selected_project_path"], r"C:\FixtureProjects\SelectedAvatar")
@@ -5291,14 +5325,14 @@ class DashboardServerTests(unittest.TestCase):
     def test_generic_doctor_fix_endpoint_emits_terminal_audit_for_service_errors(self) -> None:
         service = Mock()
         service.fix.side_effect = [
-            dashboard_server.DoctorServiceError(409, "approval required"),
-            dashboard_server.DoctorServiceError(500, "repair failed"),
+            DoctorServiceError(409, "approval required"),
+            DoctorServiceError(500, "repair failed"),
         ]
         with (
-            patch("dashboard_server.app_doctor_service", return_value=service),
-            patch("dashboard_server.emit_log_async", new_callable=AsyncMock) as emit_log,
+            patch.object(composition.DIAGNOSTICS, "doctor_service", lambda: service),
+            patch("backend.host.composition.DASHBOARD_LOGS.emit_log_async", new_callable=AsyncMock) as emit_log,
         ):
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 warning = client.post("/api/app/doctor/fix/test.warning", json={"mode": "safe"})
                 error = client.post("/api/app/doctor/fix/test.error", json={"mode": "safe"})
 
@@ -5319,10 +5353,10 @@ class DashboardServerTests(unittest.TestCase):
             for status in statuses
         ]
         with (
-            patch("dashboard_server.app_doctor_service", return_value=service),
-            patch("dashboard_server.emit_log_async", new_callable=AsyncMock) as emit_log,
+            patch.object(composition.DIAGNOSTICS, "doctor_service", lambda: service),
+            patch("backend.host.composition.DASHBOARD_LOGS.emit_log_async", new_callable=AsyncMock) as emit_log,
         ):
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 for status in statuses:
                     response = client.post(f"/api/app/doctor/fix/test.{status}", json={"mode": "safe"})
                     self.assertEqual(response.status_code, 200)
@@ -5348,8 +5382,8 @@ class DashboardServerTests(unittest.TestCase):
             "changed": False,
             "phases": [],
         }
-        with patch("dashboard_server.app_doctor_service", return_value=service):
-            with TestClient(dashboard_server.app) as client:
+        with patch.object(composition.DIAGNOSTICS, "doctor_service", lambda: service):
+            with TestClient(composition.app) as client:
                 response = client.post(
                     "/api/app/doctor/fix/session.storage",
                     json={"mode": "safe", "projectPath": r"C:\FixtureProjects\ActiveAvatar"},
@@ -5357,13 +5391,13 @@ class DashboardServerTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(service.fix.call_args.args, ("session.storage", "safe"))
-        with patch("dashboard_server.build_doctor_service_context", return_value={"selected_project_path": r"C:\FixtureProjects\ActiveAvatar"}) as build_context:
+        with patch("backend.host.composition.DIAGNOSTICS.build_doctor_service_context", return_value={"selected_project_path": r"C:\FixtureProjects\ActiveAvatar"}) as build_context:
             context = service.fix.call_args.kwargs["context_source"]()
         build_context.assert_called_once_with(r"C:\FixtureProjects\ActiveAvatar")
         self.assertEqual(context["selected_project_path"], r"C:\FixtureProjects\ActiveAvatar")
 
     def test_doctor_mcp_core_check_is_read_only_and_never_requests_a_package(self) -> None:
-        rule = dashboard_server.app_doctor_service().rules["unity.mcp.package"]
+        rule = composition.DIAGNOSTICS.doctor_service().rules["unity.mcp.package"]
 
         self.assertEqual(rule.title, "VRCForge MCP Core")
         self.assertFalse(rule.fixable)
@@ -5375,13 +5409,13 @@ class DashboardServerTests(unittest.TestCase):
                 (project / folder).mkdir(parents=True)
             (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1")
             with (
-                patch("dashboard_server.vrcforge_mcp_core_installed", return_value=True),
+                patch("backend.workspace.projects.vrcforge_mcp_core_installed", return_value=True),
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", return_value={"connected": False}),
-                patch("dashboard_server.open_unity_project_sync", return_value={"status": "launched"}) as launch,
-                patch("dashboard_server.wait_for_unity_tools_ready", return_value=(True, {"readiness": {"ready": True}})) as wait,
+                patch("backend.workspace.processes.open_unity_project_sync", return_value={"status": "launched"}) as launch,
+                patch("backend.host.composition.DIAGNOSTICS.wait_for_unity_tools_ready", return_value=(True, {"readiness": {"ready": True}})) as wait,
             ):
-                result = dashboard_server._repair_unity_bridge_doctor(
-                    {"selected_project_path": str(project)}, "safe", dashboard_server.PhaseLog(),
+                result = composition.DIAGNOSTICS._repair_unity_bridge_doctor(
+                    {"selected_project_path": str(project)}, "safe", PhaseLog(),
                 )
 
         self.assertEqual(result, {"status": "repaired", "changed": True})
@@ -5403,9 +5437,9 @@ class DashboardServerTests(unittest.TestCase):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text("// probe", encoding="utf-8")
 
-            self.assertTrue(dashboard_server.vrcforge_mcp_core_installed(project))
+            self.assertTrue(workspace_projects.vrcforge_mcp_core_installed(project))
             (project / required[-1]).unlink()
-            self.assertFalse(dashboard_server.vrcforge_mcp_core_installed(project))
+            self.assertFalse(workspace_projects.vrcforge_mcp_core_installed(project))
 
     def test_manifest_dependency_check_accepts_bundled_core_without_legacy_dependency(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -5424,7 +5458,7 @@ class DashboardServerTests(unittest.TestCase):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text("// probe", encoding="utf-8")
 
-            self.assertTrue(dashboard_server.has_unity_mcp_dependency(manifest))
+            self.assertTrue(workspace_projects.has_unity_mcp_dependency(manifest))
 
     def test_project_scoped_core_status_never_falls_back_to_legacy_transport(self) -> None:
         self.status_snapshot_patcher.stop()
@@ -5455,7 +5489,7 @@ class DashboardServerTests(unittest.TestCase):
                 with (
                     patch("unity_status_service.UnityMcpCoreClient", return_value=core_client),
                 ):
-                    status = dashboard_server.UNITY_STATUS.build_unity_status_snapshot(
+                    status = composition.UNITY_STATUS.build_unity_status_snapshot(
                         SimpleNamespace(unity_mcp_timeout_seconds=10),
                         project,
                     )
@@ -5503,11 +5537,11 @@ class DashboardServerTests(unittest.TestCase):
             }
             with (
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", return_value=healthy),
-                patch("dashboard_server.subprocess.Popen") as external_start,
-                patch("dashboard_server.launch_unity_project") as launch_unity,
+                patch("backend.host.composition.subprocess.Popen") as external_start,
+                patch("backend.workspace.processes.launch_unity_project") as launch_unity,
             ):
-                result = dashboard_server.repair_unity_mcp_bridge_sync(
-                    dashboard_server.UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=True)
+                result = composition.DIAGNOSTICS.repair_unity_mcp_bridge_sync(
+                    UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=True)
                 )
 
         self.assertTrue(result["ok"])
@@ -5523,11 +5557,11 @@ class DashboardServerTests(unittest.TestCase):
                 (project / directory).mkdir(parents=True, exist_ok=True)
             (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1\n", encoding="utf-8")
             with (
-                patch("dashboard_server.subprocess.Popen") as external_start,
-                patch("dashboard_server.launch_unity_project") as launch_unity,
+                patch("backend.host.composition.subprocess.Popen") as external_start,
+                patch("backend.workspace.processes.launch_unity_project") as launch_unity,
             ):
-                result = dashboard_server.repair_unity_mcp_bridge_sync(
-                    dashboard_server.UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=True)
+                result = composition.DIAGNOSTICS.repair_unity_mcp_bridge_sync(
+                    UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=True)
                 )
 
         self.assertFalse(result["ok"])
@@ -5540,7 +5574,7 @@ class DashboardServerTests(unittest.TestCase):
     def test_cached_doctor_service_reloads_runtime_settings_on_every_detection(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "settings.json"
-            service = dashboard_server.app_doctor_service()
+            service = composition.DIAGNOSTICS.doctor_service()
             with patch.object(runtime_paths, "RUNTIME_SETTINGS_PATH", path):
                 path.write_text('{"llm":{"provider":"ollama"}}', encoding="utf-8")
                 healthy = service.detect("app.runtime_settings")
@@ -5580,11 +5614,11 @@ class DashboardServerTests(unittest.TestCase):
                     token_rotated_at="",
                 )
                 with (
-                    patch.object(dashboard_server.AGENT_GATEWAY, "ensure_config", return_value=config),
-                    patch("dashboard_server.build_agentic_app_health", return_value={}),
-                    patch("dashboard_server.skill_package_service", return_value=package_service),
+                    patch.object(composition.AGENT_GATEWAY.external_config, "ensure_config", return_value=config),
+                    patch("backend.host.composition.WORKSPACE.build_agentic_app_health", return_value={}),
+                    patch("backend.host.composition.SKILL_PACKAGES.skill_package_service", return_value=package_service),
                 ):
-                    context = dashboard_server.build_doctor_service_context()
+                    context = composition.DIAGNOSTICS.build_doctor_service_context()
 
                 external = context["security"]["external_writes"]
                 process = context["security"]["process_exec"]
@@ -5592,19 +5626,19 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertEqual(external["fullPermission"], full)
                 self.assertEqual(process["fullPermission"], full)
                 self.assertEqual(
-                    dashboard_server.DoctorService(context).detect("security.external_writes")["status"],
+                    DoctorService(context).detect("security.external_writes")["status"],
                     external_status,
                 )
                 self.assertEqual(
-                    dashboard_server.DoctorService(context).detect("security.process_exec")["status"],
+                    DoctorService(context).detect("security.process_exec")["status"],
                     process_status,
                 )
                 self.assertEqual(
-                    dashboard_server.DoctorService(context).detect("security.bind_auth")["status"],
+                    DoctorService(context).detect("security.bind_auth")["status"],
                     "ok",
                 )
                 self.assertEqual(
-                    dashboard_server.DoctorService(context).detect("security.mcp_exposure")["status"],
+                    DoctorService(context).detect("security.mcp_exposure")["status"],
                     "ok",
                 )
 
@@ -5653,24 +5687,24 @@ class DashboardServerTests(unittest.TestCase):
             store_path = project / ".vrcforge" / "chat-transcripts.json"
             store_path.parent.mkdir(parents=True)
             store_path.write_bytes(b'{"chats":[')
-            project_key = dashboard_server.normalize_chat_project_key(str(project))
+            project_key = chat_project_index.normalize_chat_project_key(str(project))
             suffix = hashlib.sha256(project_key.encode("utf-8", errors="replace")).hexdigest()[:16]
-            target = dashboard_server.SessionStoreTarget(
+            target = SessionStoreTarget(
                 f"session.chat.project.{suffix}",
                 store_path,
                 "project_owned",
                 "json",
             )
             with (
-                patch("dashboard_server._session_store_targets", return_value=[target]),
+                patch("backend.host.composition.DIAGNOSTICS._session_store_targets", return_value=[target]),
                 patch.object(
-                    type(dashboard_server.AGENT_GATEWAY.approval_transactions),
+                    type(composition.AGENT_GATEWAY.approval_transactions),
                     "create_apply_request",
                     return_value={"ok": True, "status": "pending"},
                 ) as create_request,
             ):
-                phases = dashboard_server.PhaseLog()
-                result = dashboard_server._repair_session_storage_doctor(
+                phases = PhaseLog()
+                result = composition.DIAGNOSTICS._repair_session_storage_doctor(
                     {"selected_project_path": str(project)},
                     "safe",
                     phases,
@@ -5694,17 +5728,17 @@ class DashboardServerTests(unittest.TestCase):
             store_path = Path(temp_dir) / "chat-transcripts.json"
             original = b'{"version":1,"chats":{}}'
             store_path.write_bytes(original)
-            target = dashboard_server.SessionStoreTarget(
+            target = SessionStoreTarget(
                 "session.chat.app",
                 store_path,
                 "app_owned",
                 "json",
                 required_list_field="chats",
             )
-            with patch("dashboard_server._session_store_targets", return_value=[target]):
-                detected = dashboard_server._detect_session_storage_doctor({})
-                phases = dashboard_server.PhaseLog()
-                repaired = dashboard_server._repair_session_storage_doctor({}, "safe", phases)
+            with patch("backend.host.composition.DIAGNOSTICS._session_store_targets", return_value=[target]):
+                detected = composition.DIAGNOSTICS._detect_session_storage_doctor({})
+                phases = PhaseLog()
+                repaired = composition.DIAGNOSTICS._repair_session_storage_doctor({}, "safe", phases)
 
             self.assertEqual(detected["status"], "error")
             self.assertEqual(detected["detail"]["appRepairCount"], 1)
@@ -5724,16 +5758,16 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             store_path = Path(temp_dir) / "future-result.json"
             store_path.write_text('{"schema":"future.v9","payload":{}}', encoding="utf-8")
-            target = dashboard_server.SessionStoreTarget(
+            target = SessionStoreTarget(
                 "session.future-result",
                 store_path,
                 "app_owned",
                 "json",
                 ("known.v1",),
             )
-            with patch("dashboard_server._session_store_targets", return_value=[target]):
-                phases = dashboard_server.PhaseLog()
-                result = dashboard_server._repair_session_storage_doctor({}, "safe", phases)
+            with patch("backend.host.composition.DIAGNOSTICS._session_store_targets", return_value=[target]):
+                phases = PhaseLog()
+                result = composition.DIAGNOSTICS._repair_session_storage_doctor({}, "safe", phases)
 
             self.assertEqual(result, {"status": "needs_user_action", "changed": False})
             self.assertEqual(phases.snapshot()[0]["status"], "warning")
@@ -5747,9 +5781,9 @@ class DashboardServerTests(unittest.TestCase):
             store_path.parent.mkdir(parents=True)
             original = b'{"chats":['
             store_path.write_bytes(original)
-            project_key = dashboard_server.normalize_chat_project_key(str(project))
+            project_key = chat_project_index.normalize_chat_project_key(str(project))
             suffix = hashlib.sha256(project_key.encode("utf-8", errors="replace")).hexdigest()[:16]
-            target = dashboard_server.SessionStoreTarget(
+            target = SessionStoreTarget(
                 f"session.chat.project.{suffix}", store_path, "project_owned", "json"
             )
             pending = {
@@ -5762,11 +5796,11 @@ class DashboardServerTests(unittest.TestCase):
                 },
             }
             with (
-                patch("dashboard_server._session_store_targets", return_value=[target]),
-                patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "list_approvals", return_value=[pending]),
-                patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "create_apply_request") as create_request,
+                patch("backend.host.composition.DIAGNOSTICS._session_store_targets", return_value=[target]),
+                patch.object(type(composition.AGENT_GATEWAY.approval_transactions), "list_approvals", return_value=[pending]),
+                patch.object(type(composition.AGENT_GATEWAY.approval_transactions), "create_apply_request") as create_request,
             ):
-                result = dashboard_server._repair_session_storage_doctor({}, "safe", dashboard_server.PhaseLog())
+                result = composition.DIAGNOSTICS._repair_session_storage_doctor({}, "safe", PhaseLog())
 
             self.assertEqual(result["status"], "queued_for_approval")
             create_request.assert_not_called()
@@ -5778,11 +5812,11 @@ class DashboardServerTests(unittest.TestCase):
             store_path.parent.mkdir(parents=True)
             original = b'{"chats":['
             store_path.write_bytes(original)
-            project_key = dashboard_server.normalize_chat_project_key(str(project))
+            project_key = chat_project_index.normalize_chat_project_key(str(project))
             suffix = hashlib.sha256(project_key.encode("utf-8", errors="replace")).hexdigest()[:16]
             store_id = f"session.chat.project.{suffix}"
 
-            result = dashboard_server.repair_project_chat_store_sync(
+            result = chat_repair.repair_project_chat_store_sync(
                 {
                     "projectRoot": str(project),
                     "expectedDigest": hashlib.sha256(original).hexdigest(),
@@ -5798,7 +5832,7 @@ class DashboardServerTests(unittest.TestCase):
             )
             self.assertEqual(backup.read_bytes(), original)
 
-            repeated = dashboard_server.repair_project_chat_store_sync(
+            repeated = chat_repair.repair_project_chat_store_sync(
                 {
                     "projectRoot": str(project),
                     "expectedDigest": hashlib.sha256(original).hexdigest(),
@@ -5817,14 +5851,14 @@ class DashboardServerTests(unittest.TestCase):
             store_path = project / ".vrcforge" / "chat-transcripts.json"
             original = b'{"chats":['
             store_path.write_bytes(original)
-            gateway = dashboard_server.AgentGateway(root / "config" / "gateway.json", root / "audit")
+            gateway = composition.AgentGateway(root / "config" / "gateway.json", root / "audit")
             gateway.approval_transactions.register_write_handler(
                 "vrcforge_repair_project_chat_store",
                 "Repair project chat store.",
                 "medium",
-                dashboard_server.repair_project_chat_store_sync,
+                chat_repair.repair_project_chat_store_sync,
             )
-            project_key = dashboard_server.normalize_chat_project_key(str(project))
+            project_key = chat_project_index.normalize_chat_project_key(str(project))
             suffix = hashlib.sha256(project_key.encode("utf-8", errors="replace")).hexdigest()[:16]
             arguments = {
                 "projectRoot": str(project),
@@ -5832,7 +5866,7 @@ class DashboardServerTests(unittest.TestCase):
                 "expectedDigest": hashlib.sha256(original).hexdigest(),
                 "storeId": f"session.chat.project.{suffix}",
             }
-            with patch("dashboard_server.AGENT_GATEWAY", gateway):
+            with patch("backend.host.composition.AGENT_GATEWAY", gateway):
                 requests = [
                     gateway.approval_transactions.create_apply_request(
                         {
@@ -5867,14 +5901,14 @@ class DashboardServerTests(unittest.TestCase):
             original = b'{"chats":['
             concurrent = b'{"chats":[{"id":"newer-save"}]}'
             store_path.write_bytes(original)
-            gateway = dashboard_server.AgentGateway(root / "config" / "gateway.json", root / "audit")
+            gateway = composition.AgentGateway(root / "config" / "gateway.json", root / "audit")
             gateway.approval_transactions.register_write_handler(
                 "vrcforge_repair_project_chat_store",
                 "Repair project chat store.",
                 "medium",
-                dashboard_server.repair_project_chat_store_sync,
+                chat_repair.repair_project_chat_store_sync,
             )
-            project_key = dashboard_server.normalize_chat_project_key(str(project))
+            project_key = chat_project_index.normalize_chat_project_key(str(project))
             suffix = hashlib.sha256(project_key.encode("utf-8", errors="replace")).hexdigest()[:16]
             arguments = {
                 "projectRoot": str(project),
@@ -5900,7 +5934,7 @@ class DashboardServerTests(unittest.TestCase):
                 return checkpoint
 
             with (
-                patch("dashboard_server.AGENT_GATEWAY", gateway),
+                patch("backend.host.composition.AGENT_GATEWAY", gateway),
                 patch.object(type(gateway.approval_transactions), "_create_pre_write_checkpoint", side_effect=checkpoint_then_change),
             ):
                 execution = gateway.approval_transactions.apply_approved({"approvalId": approval_id})
@@ -5925,7 +5959,7 @@ class DashboardServerTests(unittest.TestCase):
     def test_skill_quarantine_rejects_changed_manifest_snapshot(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            gateway = dashboard_server.AgentGateway(root / "config" / "gateway.json", root / "audit")
+            gateway = composition.AgentGateway(root / "config" / "gateway.json", root / "audit")
             manifest = gateway.skills.user_skills_dir / "broken-skill" / "SKILL.md"
             manifest.parent.mkdir(parents=True)
             original = b"broken-before"
@@ -5936,8 +5970,11 @@ class DashboardServerTests(unittest.TestCase):
             }
             manifest.write_bytes(b"changed-after-scan")
 
-            with patch("dashboard_server.AGENT_GATEWAY", gateway):
-                changed = dashboard_server._quarantine_broken_user_skill(candidate)
+            with (
+                patch.object(composition.DIAGNOSTICS, "skills", gateway.skills),
+                patch.object(composition.DIAGNOSTICS, "state_root", lambda: gateway.instructions.path.parent),
+            ):
+                changed = composition.DIAGNOSTICS._quarantine_broken_user_skill(candidate)
 
             self.assertFalse(changed)
             self.assertEqual(manifest.read_bytes(), b"changed-after-scan")
@@ -5945,7 +5982,7 @@ class DashboardServerTests(unittest.TestCase):
     def test_skill_quarantine_rejects_linked_source_and_destination(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            gateway = dashboard_server.AgentGateway(root / "config" / "gateway.json", root / "audit")
+            gateway = composition.AgentGateway(root / "config" / "gateway.json", root / "audit")
             skills_root = gateway.skills.user_skills_dir
             victim = skills_root / "victim" / "SKILL.md"
             victim.parent.mkdir(parents=True)
@@ -5962,8 +5999,11 @@ class DashboardServerTests(unittest.TestCase):
                 "manifestDigest": hashlib.sha256(victim_bytes).hexdigest(),
             }
 
-            with patch("dashboard_server.AGENT_GATEWAY", gateway):
-                self.assertFalse(dashboard_server._quarantine_broken_user_skill(linked_candidate))
+            with (
+                patch.object(composition.DIAGNOSTICS, "skills", gateway.skills),
+                patch.object(composition.DIAGNOSTICS, "state_root", lambda: gateway.instructions.path.parent),
+            ):
+                self.assertFalse(composition.DIAGNOSTICS._quarantine_broken_user_skill(linked_candidate))
 
             self.assertEqual(victim.read_bytes(), victim_bytes)
             self.assertTrue(linked_source.is_symlink())
@@ -5972,7 +6012,7 @@ class DashboardServerTests(unittest.TestCase):
             normal.parent.mkdir()
             normal_bytes = b"normal broken manifest"
             normal.write_bytes(normal_bytes)
-            quarantine_parent = gateway.user_constraints_path.parent / "quarantine"
+            quarantine_parent = gateway.instructions.path.parent / "quarantine"
             quarantine_parent.mkdir(parents=True, exist_ok=True)
             external = root / "external-quarantine"
             external.mkdir()
@@ -5986,8 +6026,11 @@ class DashboardServerTests(unittest.TestCase):
                 "manifestDigest": hashlib.sha256(normal_bytes).hexdigest(),
             }
 
-            with patch("dashboard_server.AGENT_GATEWAY", gateway):
-                self.assertFalse(dashboard_server._quarantine_broken_user_skill(normal_candidate))
+            with (
+                patch.object(composition.DIAGNOSTICS, "skills", gateway.skills),
+                patch.object(composition.DIAGNOSTICS, "state_root", lambda: gateway.instructions.path.parent),
+            ):
+                self.assertFalse(composition.DIAGNOSTICS._quarantine_broken_user_skill(normal_candidate))
 
             self.assertEqual(normal.read_bytes(), normal_bytes)
             self.assertEqual(list(external.iterdir()), [])
@@ -5997,62 +6040,55 @@ class DashboardServerTests(unittest.TestCase):
         package_service.list_installed.side_effect = OSError("registry unavailable")
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            gateway = dashboard_server.AgentGateway(root / "config" / "gateway.json", root / "audit")
+            gateway = composition.AgentGateway(root / "config" / "gateway.json", root / "audit")
             with (
-                patch("dashboard_server.AGENT_GATEWAY", gateway),
-                patch("dashboard_server.skill_package_service", return_value=package_service),
+                patch.object(composition.DIAGNOSTICS, "skills", gateway.skills),
+                patch("backend.host.composition.SKILL_PACKAGES.skill_package_service", return_value=package_service),
             ):
-                result = dashboard_server.app_doctor_service().fix("skills.registry", "safe")
+                result = composition.DIAGNOSTICS.doctor_service().fix("skills.registry", "safe")
 
         self.assertFalse(result["ok"])
         self.assertEqual(result["status"], "needs_user_action")
         self.assertEqual(result["after"]["status"], "error")
 
     def test_skill_doctor_repair_is_blocked_by_active_local_state_recovery(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            gateway = dashboard_server.AgentGateway(
-                root / "config" / "gateway.json",
-                root / "audit",
+        calls: list[str] = []
+
+        @contextmanager
+        def blocked_guard():
+            calls.append("guard")
+            raise tool_contracts.AgentGatewayError(
+                "active local-state recovery",
+                status_code=409,
             )
-            calls: list[str] = []
+            yield  # pragma: no cover - the active recovery blocks entry.
 
-            @contextmanager
-            def blocked_guard():
-                calls.append("guard")
-                raise dashboard_server.AgentGatewayError(
-                    "active local-state recovery",
-                    status_code=409,
-                )
-                yield  # pragma: no cover - the active recovery blocks entry.
-
-            with (
-                patch("dashboard_server.AGENT_GATEWAY", gateway),
-                patch.object(
-                    gateway,
-                    "local_state_write_guard",
-                    side_effect=lambda: blocked_guard(),
-                ),
-                patch(
-                    "dashboard_server._skill_doctor_snapshot",
-                    side_effect=AssertionError("snapshot must not run"),
-                ),
+        with (
+            patch.object(
+                composition.DIAGNOSTICS,
+                "local_write_guard",
+                side_effect=lambda: blocked_guard(),
+            ),
+            patch(
+                "backend.host.composition.DIAGNOSTICS._skill_doctor_snapshot",
+                side_effect=AssertionError("snapshot must not run"),
+            ),
+        ):
+            with self.assertRaisesRegex(
+                tool_contracts.AgentGatewayError,
+                "active local-state recovery",
             ):
-                with self.assertRaisesRegex(
-                    dashboard_server.AgentGatewayError,
-                    "active local-state recovery",
-                ):
-                    dashboard_server._repair_skills_doctor(
-                        {},
-                        "safe",
-                        dashboard_server.PhaseLog(),
-                    )
+                composition.DIAGNOSTICS._repair_skills_doctor(
+                    {},
+                    "safe",
+                    PhaseLog(),
+                )
 
-            self.assertEqual(calls, ["guard"])
+        self.assertEqual(calls, ["guard"])
 
     def test_app_doctor_degrades_when_diagnostics_fail(self) -> None:
         with patch(
-            "dashboard_server.DOCTOR_READINESS_REPORT",
+            "backend.host.composition.DIAGNOSTICS.readiness_report",
             SimpleNamespace(
                 build_app_doctor_report=Mock(
                     side_effect=RuntimeError(
@@ -6061,7 +6097,7 @@ class DashboardServerTests(unittest.TestCase):
                 )
             ),
         ):
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.get("/api/app/doctor")
 
         self.assertEqual(response.status_code, 200)
@@ -6083,18 +6119,17 @@ class DashboardServerTests(unittest.TestCase):
     def test_debug_diagnostics_toggle_records_unified_redacted_log(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
-            privacy = dashboard_server.DiagnosticPrivacy(temp_path / "config")
-            manager = dashboard_server.DiagnosticLogManager(
+            privacy = composition.DiagnosticPrivacy(temp_path / "config")
+            manager = composition.DiagnosticLogManager(
                 temp_path / "logs",
                 temp_path / "config" / "diagnostics.json",
                 privacy,
             )
             with (
-                patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy),
-                patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", manager),
-                patch.object(dashboard_server, "RECENT_LOGS", manager.recent_entries),
+                patch.object(composition, "DIAGNOSTIC_PRIVACY", privacy),
+                patch.object(composition.DASHBOARD_LOGS, "manager", manager),
             ):
-                with TestClient(dashboard_server.app) as client:
+                with TestClient(composition.app) as client:
                     update = client.post("/api/app/diagnostics", json={"debugLogging": True})
                     self.assertEqual(update.status_code, 200)
                     self.assertTrue(update.json()["debugLogging"])
@@ -6117,8 +6152,8 @@ class DashboardServerTests(unittest.TestCase):
     def test_support_bundle_exports_redacted_diagnostics(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
-            privacy = dashboard_server.DiagnosticPrivacy(temp_path / "config")
-            manager = dashboard_server.DiagnosticLogManager(
+            privacy = composition.DiagnosticPrivacy(temp_path / "config")
+            manager = composition.DiagnosticLogManager(
                 temp_path / "logs",
                 temp_path / "config" / "diagnostics.json",
                 privacy,
@@ -6133,12 +6168,11 @@ class DashboardServerTests(unittest.TestCase):
                 {"api_key": "provider-secret", "projectPath": private_path},
             )
             with (
-                patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy),
-                patch.object(dashboard_server, "DIAGNOSTIC_LOGGER", manager),
-                patch.object(dashboard_server, "RECENT_LOGS", manager.recent_entries),
-                patch.object(dashboard_server, "SUPPORT_BUNDLE_DIR", temp_path / "support-bundles"),
+                patch.object(composition, "DIAGNOSTIC_PRIVACY", privacy),
+                patch.object(composition.DASHBOARD_LOGS, "manager", manager),
+                patch.object(composition.DIAGNOSTICS.archive, "directory", temp_path / "support-bundles"),
             ):
-                with TestClient(dashboard_server.app) as client:
+                with TestClient(composition.app) as client:
                     response = client.post(
                         "/api/app/support-bundle",
                         json={"logLimit": 20, "includeFullPaths": True},
@@ -6170,7 +6204,7 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertNotIn("diagnostic-alias.key", lowered)
 
     def test_validation_report_mvp_is_read_only_and_registered(self) -> None:
-        run_validation_source = dashboard_server._run_validation_source
+        run_validation_source = validation._run_validation_source
         wardrobe_readbacks = {
             "vrc_scan_avatar_controls": {
                 "ok": True,
@@ -6185,7 +6219,7 @@ class DashboardServerTests(unittest.TestCase):
                 raise AssertionError(f"Unexpected live Unity read: {tool_name}")
             if tool_name == "vrc_scan_avatar_controls":
                 self.assertEqual(_arguments["avatarPath"], "Scene/Avatar")
-            return dashboard_server.McpResult(
+            return backend_values.McpResult(
                 exit_code=0,
                 stdout="ok",
                 stderr="",
@@ -6207,26 +6241,27 @@ class DashboardServerTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as artifact_dir,
             patch.object(
-                dashboard_server,
+                unity_results,
                 "DASHBOARD_ARTIFACTS_DIR",
                 Path(artifact_dir),
             ),
-            patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()),
-            patch("dashboard_server.invoke_unity_mcp", side_effect=invoke_wardrobe_read),
+            patch.object(unity_inspection, "load_dashboard_settings", return_value=SimpleNamespace()),
+            patch.object(unity_inspection, "invoke_unity_mcp", side_effect=invoke_wardrobe_read) as wardrobe_core,
+            patch.object(outfits, "invoke_unity_mcp", wardrobe_core),
             patch(
-                "dashboard_server.read_agent_compile_errors",
+                "backend.unity.job_status.read_agent_compile_errors",
                 return_value={"ok": True, "result": {"exitCode": 0, "stdout": "hasErrors: False\nerrorCount: 0"}},
             ),
-            patch("dashboard_server.scan_avatar_parameters_gateway_sync", return_value={"ok": True, "warningCount": 1, "suggestions": [{"id": "compress"}]}),
-            patch("dashboard_server.scan_fx_animator_sync", return_value={"ok": True, "parameterTypeMismatches": []}),
-            patch("dashboard_server.scan_animation_bindings_sync", return_value={"ok": True, "brokenBindings": [{"clip": "BadClip"}]}),
-            patch("dashboard_server.scan_shader_materials_direct", return_value={"materials": [], "summary": {"unsupportedShaderCount": 1}}),
-            patch("dashboard_server.scan_avatar_performance_sync", side_effect=[
+            patch("backend.unity.animation.scan_avatar_parameters_gateway_sync", return_value={"ok": True, "warningCount": 1, "suggestions": [{"id": "compress"}]}),
+            patch("backend.unity.inspection.scan_fx_animator_sync", return_value={"ok": True, "parameterTypeMismatches": []}),
+            patch("backend.unity.inspection.scan_animation_bindings_sync", return_value={"ok": True, "brokenBindings": [{"clip": "BadClip"}]}),
+            patch("backend.unity.shaders.scan_shader_materials_direct", return_value={"materials": [], "summary": {"unsupportedShaderCount": 1}}),
+            patch("backend.unity.backup.scan_avatar_performance_sync", side_effect=[
                 {"ok": True, "rank": "Poor"},
                 {"ok": True, "rank": "Excellent"},
             ]),
             patch(
-                "dashboard_server.validation_dependency_status_sync",
+                "backend.host.composition.VALIDATION_DIAGNOSTICS.validation_dependency_status_sync",
                 return_value={
                     "ok": True,
                     "projectConfigured": True,
@@ -6239,7 +6274,7 @@ class DashboardServerTests(unittest.TestCase):
                 },
             ),
             patch(
-                "dashboard_server.validation_environment_status_sync",
+                "backend.host.composition.VALIDATION_DIAGNOSTICS.validation_environment_status_sync",
                 return_value={
                     "ok": True,
                     "components": {
@@ -6252,12 +6287,12 @@ class DashboardServerTests(unittest.TestCase):
                 },
             ),
             patch(
-                "dashboard_server._run_validation_source",
+                "backend.unity.validation._run_validation_source",
                 side_effect=package_manager_observation,
             ),
-            patch("dashboard_server.scan_generated_asset_residue_sync", return_value={"ok": True, "projectReadable": True, "residueCount": 0}),
+            patch("backend.unity.validation.scan_generated_asset_residue_sync", return_value={"ok": True, "projectReadable": True, "residueCount": 0}),
         ):
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.post("/api/app/validation/report", json={"avatarPath": "Scene/Avatar", "projectPath": r"C:\Private\UnityProject"})
 
         self.assertEqual(response.status_code, 200)
@@ -6281,7 +6316,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(payload["summary"]["gateStatus"], "incomplete")
         self.assertNotIn(r"C:\Private\UnityProject".lower(), json.dumps(payload).lower())
 
-        manifest = dashboard_server.AGENT_GATEWAY.build_manifest()
+        manifest = composition.AGENT_GATEWAY.build_manifest()
         tool_names = {tool["name"] for tool in manifest["tools"]}
         write_targets = {target["name"] for target in manifest["writeTargets"]}
         self.assertIn("vrcforge_run_validation_report", tool_names)
@@ -6292,7 +6327,7 @@ class DashboardServerTests(unittest.TestCase):
     def test_generated_asset_directory_presence_is_not_reported_as_residue(self) -> None:
         findings: list[dict[str, object]] = []
 
-        dashboard_server._generated_residue_validation(
+        validation._generated_residue_validation(
             findings,
             {
                 "ok": True,
@@ -6313,7 +6348,7 @@ class DashboardServerTests(unittest.TestCase):
     def test_generated_asset_scan_suggests_cleanup_only_for_confirmed_orphans(self) -> None:
         findings: list[dict[str, object]] = []
 
-        dashboard_server._generated_residue_validation(
+        validation._generated_residue_validation(
             findings,
             {
                 "ok": True,
@@ -6338,7 +6373,7 @@ class DashboardServerTests(unittest.TestCase):
         def invoke_wardrobe_read(_settings, tool_name, _arguments):
             if tool_name not in wardrobe_readbacks:
                 raise AssertionError(f"Unexpected live Unity read: {tool_name}")
-            return dashboard_server.McpResult(
+            return backend_values.McpResult(
                 exit_code=0,
                 stdout="ok",
                 stderr="",
@@ -6348,23 +6383,24 @@ class DashboardServerTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as artifact_dir,
             patch.object(
-                dashboard_server,
+                unity_results,
                 "DASHBOARD_ARTIFACTS_DIR",
                 Path(artifact_dir),
             ),
-            patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()),
-            patch("dashboard_server.invoke_unity_mcp", side_effect=invoke_wardrobe_read),
+            patch.object(unity_inspection, "load_dashboard_settings", return_value=SimpleNamespace()),
+            patch.object(unity_inspection, "invoke_unity_mcp", side_effect=invoke_wardrobe_read) as wardrobe_core,
+            patch.object(outfits, "invoke_unity_mcp", wardrobe_core),
             patch(
-                "dashboard_server.read_agent_compile_errors",
+                "backend.unity.job_status.read_agent_compile_errors",
                 return_value={"ok": True, "result": {"exitCode": 0, "stdout": "hasErrors: False\nerrorCount: 0"}},
             ),
-            patch("dashboard_server.scan_avatar_parameters_gateway_sync", side_effect=RuntimeError("parameter scanner down")),
-            patch("dashboard_server.scan_fx_animator_sync", return_value={"ok": True}),
-            patch("dashboard_server.scan_animation_bindings_sync", return_value={"ok": True}),
-            patch("dashboard_server.scan_shader_materials_direct", return_value={"materials": []}),
-            patch("dashboard_server.scan_avatar_performance_sync", return_value={"ok": True, "rank": "Good"}),
+            patch("backend.unity.animation.scan_avatar_parameters_gateway_sync", side_effect=RuntimeError("parameter scanner down")),
+            patch("backend.unity.inspection.scan_fx_animator_sync", return_value={"ok": True}),
+            patch("backend.unity.inspection.scan_animation_bindings_sync", return_value={"ok": True}),
+            patch("backend.unity.shaders.scan_shader_materials_direct", return_value={"materials": []}),
+            patch("backend.unity.backup.scan_avatar_performance_sync", return_value={"ok": True, "rank": "Good"}),
         ):
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.post("/api/app/validation/report", json={"includeQuest": False, "includeReadiness": False})
 
         self.assertEqual(response.status_code, 200)
@@ -6393,8 +6429,8 @@ class DashboardServerTests(unittest.TestCase):
             ],
             "rules": {"noUnattendedVrchatSdkPublish": True},
         }
-        with patch("dashboard_server.build_test_readiness_sync", return_value=readiness):
-            with TestClient(dashboard_server.app) as client:
+        with patch("backend.host.composition.VALIDATION_DIAGNOSTICS.build_test_readiness_sync", return_value=readiness):
+            with TestClient(composition.app) as client:
                 response = client.post("/api/app/build-test/readiness", json={"avatarPath": "Scene/Avatar", "projectPath": r"C:\Private\UnityProject"})
 
         self.assertEqual(response.status_code, 200)
@@ -6419,13 +6455,13 @@ class DashboardServerTests(unittest.TestCase):
             "findings": [],
         }
         with (
-            patch("dashboard_server.build_validation_report_sync", return_value=validation),
+            patch("backend.host.composition.VALIDATION_DIAGNOSTICS.build_validation_report_sync", return_value=validation),
             patch(
-                "dashboard_server.PACKAGE_INSTALL_WORKFLOWS.diagnose_install",
+                "backend.host.composition.PACKAGE_INSTALL_WORKFLOWS.diagnose_install",
                 return_value={"ok": True, "symptoms": [], "suggestedFixPlans": []},
             ),
         ):
-            payload = dashboard_server.build_test_readiness_sync({})
+            payload = composition.VALIDATION_DIAGNOSTICS.build_test_readiness_sync({})
 
         self.assertFalse(payload["ok"])
         self.assertEqual(payload["status"], "blocked")
@@ -6450,13 +6486,13 @@ class DashboardServerTests(unittest.TestCase):
             "authoritativeForSdkPanelAlerts": False,
         }
         with (
-            patch("dashboard_server.build_validation_report_sync", return_value=validation),
+            patch("backend.host.composition.VALIDATION_DIAGNOSTICS.build_validation_report_sync", return_value=validation),
             patch(
-                "dashboard_server.PACKAGE_INSTALL_WORKFLOWS.diagnose_install",
+                "backend.host.composition.PACKAGE_INSTALL_WORKFLOWS.diagnose_install",
                 return_value={"ok": True, "symptoms": [], "suggestedFixPlans": []},
             ),
         ):
-            payload = dashboard_server.build_test_readiness_sync({})
+            payload = composition.VALIDATION_DIAGNOSTICS.build_test_readiness_sync({})
 
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["status"], "review")
@@ -6464,7 +6500,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(payload["sdkControlPanelAlertCoverage"], coverage)
 
     def test_provider_test_vision_is_explicit_skip_without_project_upload(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post(
                 "/api/app/provider/test",
                 json={"provider": "ollama", "api_key": "", "base_url": "http://127.0.0.1:11434/v1", "model": "llama3.2", "capability": "vision"},
@@ -6496,16 +6532,16 @@ class DashboardServerTests(unittest.TestCase):
                     api_type=request.api_type,
                     thinking_level=request.thinking_level,
                 ),
-                normalize_provider_name=dashboard_server.normalize_provider_name,
-                provider_display_name=dashboard_server.provider_display_name,
-                provider_config_descriptor=dashboard_server.PROVIDER_MODEL_CATALOG.provider_config_descriptor,
-                provider_requires_api_key=dashboard_server.provider_requires_api_key,
-                extract_json_block=dashboard_server.extract_json_block,
+                normalize_provider_name=composition.normalize_provider_name,
+                provider_display_name=composition.provider_display_name,
+                provider_config_descriptor=composition.PROVIDER_MODEL_CATALOG.provider_config_descriptor,
+                provider_requires_api_key=composition.provider_requires_api_key,
+                extract_json_block=backend_values.extract_json_block,
             ),
             FakeProbe(),
         )
         payload = owner.run(
-            dashboard_server.ProviderTestRequest(
+            ProviderTestRequest(
                 provider="openai",
                 api_key="provider-secret",
                 base_url="",
@@ -6531,12 +6567,12 @@ class DashboardServerTests(unittest.TestCase):
     def test_read_avatars_sync_reports_execution_mode_without_name_error(self) -> None:
         export_payload = {"summary": {"avatarCount": 1}}
         with (
-            patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()),
-            patch("dashboard_server.load_dashboard_export_payload", return_value=(export_payload, "unit-test", False)),
-            patch("dashboard_server.serialize_avatar_list", return_value=[{"name": "Avatar", "path": "Scene/Avatar"}]),
+            patch("backend.unity.tuning.load_dashboard_settings", return_value=SimpleNamespace()),
+            patch("backend.unity.results.load_dashboard_export_payload", return_value=(export_payload, "unit-test", False)),
+            patch("backend.unity.tuning.serialize_avatar_list", return_value=[{"name": "Avatar", "path": "Scene/Avatar"}]),
         ):
-            payload = dashboard_server.AVATAR_TUNING_WORKFLOWS.read_avatars(
-                dashboard_server.DashboardRequest()
+            payload = tuning.AVATAR_TUNING_WORKFLOWS.read_avatars(
+                DashboardRequest()
             )
 
         self.assertTrue(payload["ok"])
@@ -6548,17 +6584,17 @@ class DashboardServerTests(unittest.TestCase):
         export_payload = {"summary": {"avatarCount": 1}}
         seen: dict[str, object] = {}
 
-        def fake_export(_settings: object, request: dashboard_server.DashboardRequest) -> tuple[dict[str, object], str, bool]:
+        def fake_export(_settings: object, request: DashboardRequest) -> tuple[dict[str, object], str, bool]:
             seen["source_mode"] = request.source_mode
             seen["mock_execute"] = request.mock_execute
             seen["save_artifacts"] = request.save_artifacts
             return export_payload, "unit-test", False
 
         with (
-            patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()),
-            patch("dashboard_server.load_dashboard_export_payload", side_effect=fake_export),
+            patch("backend.unity.tuning.load_dashboard_settings", return_value=SimpleNamespace()),
+            patch("backend.unity.results.load_dashboard_export_payload", side_effect=fake_export),
             patch(
-                "dashboard_server.serialize_avatar_list",
+                "backend.unity.tuning.serialize_avatar_list",
                 return_value=[
                     {
                         "avatarName": "Hero",
@@ -6569,7 +6605,7 @@ class DashboardServerTests(unittest.TestCase):
                     }
                 ],
             ),
-            TestClient(dashboard_server.app) as client,
+            TestClient(composition.app) as client,
         ):
             response = client.post("/api/app/avatars", json={"projectPath": r"C:\Unity\Hero"})
 
@@ -6592,15 +6628,15 @@ class DashboardServerTests(unittest.TestCase):
         }
         selected = SimpleNamespace(avatar_name="Avatar", avatar_path="Scene/Avatar")
         with (
-            patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()),
-            patch("dashboard_server.load_dashboard_export_payload", return_value=(export_payload, "unity-mcp export", False)),
-            patch("dashboard_server.resolve_avatar_selection", return_value=selected),
-            patch("dashboard_server.remember_loaded_avatar"),
-            patch("dashboard_server.serialize_selected_avatar", return_value={"avatarName": "Avatar", "avatarPath": "Scene/Avatar"}),
-            patch("dashboard_server.serialize_blendshape_details", return_value=[]),
+            patch("backend.unity.tuning.load_dashboard_settings", return_value=SimpleNamespace()),
+            patch("backend.unity.results.load_dashboard_export_payload", return_value=(export_payload, "unity-mcp export", False)),
+            patch("backend.unity.tuning.resolve_avatar_selection", return_value=selected),
+            patch("backend.unity.tuning.remember_loaded_avatar"),
+            patch("backend.unity.tuning.serialize_selected_avatar", return_value={"avatarName": "Avatar", "avatarPath": "Scene/Avatar"}),
+            patch("backend.unity.tuning.serialize_blendshape_details", return_value=[]),
         ):
-            payload = dashboard_server.AVATAR_TUNING_WORKFLOWS.read_avatar_blendshapes(
-                dashboard_server.AvatarBlendshapeListRequest()
+            payload = tuning.AVATAR_TUNING_WORKFLOWS.read_avatar_blendshapes(
+                AvatarBlendshapeListRequest()
             )
 
         self.assertEqual(payload["generatedAtUtc"], export_payload["generatedAtUtc"])
@@ -6614,15 +6650,15 @@ class DashboardServerTests(unittest.TestCase):
         }
         selected = SimpleNamespace(avatar_name="Avatar", avatar_path="Scene/Avatar")
         with (
-            patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()),
-            patch("dashboard_server.load_dashboard_export_payload", return_value=(export_payload, "unit-test", False)),
-            patch("dashboard_server.resolve_avatar_selection", return_value=selected),
-            patch("dashboard_server.remember_loaded_avatar"),
-            patch("dashboard_server.serialize_selected_avatar", return_value={"avatarPath": "Scene/Avatar"}),
-            patch("dashboard_server.serialize_blendshape_details", return_value=[{"blendshapeName": "BodyHide"}]) as serialize,
+            patch("backend.unity.tuning.load_dashboard_settings", return_value=SimpleNamespace()),
+            patch("backend.unity.results.load_dashboard_export_payload", return_value=(export_payload, "unit-test", False)),
+            patch("backend.unity.tuning.resolve_avatar_selection", return_value=selected),
+            patch("backend.unity.tuning.remember_loaded_avatar"),
+            patch("backend.unity.tuning.serialize_selected_avatar", return_value={"avatarPath": "Scene/Avatar"}),
+            patch("backend.unity.tuning.serialize_blendshape_details", return_value=[{"blendshapeName": "BodyHide"}]) as serialize,
         ):
-            payload = dashboard_server.AVATAR_TUNING_WORKFLOWS.read_avatar_blendshapes(
-                dashboard_server.AvatarBlendshapeListRequest(filterScope="all")
+            payload = tuning.AVATAR_TUNING_WORKFLOWS.read_avatar_blendshapes(
+                AvatarBlendshapeListRequest(filterScope="all")
             )
 
         serialize.assert_called_once_with(export_payload, selected, "all")
@@ -6631,26 +6667,26 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_blendshape_scan_rejects_invalid_or_conflicting_scope(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "one of 'face', 'face_static', 'face_unknown', or 'all'"):
-            dashboard_server.resolve_blendshape_filter_scope(
-                dashboard_server.AvatarBlendshapeListRequest(scope="body")
+            tuning.resolve_blendshape_filter_scope(
+                AvatarBlendshapeListRequest(scope="body")
             )
         with self.assertRaisesRegex(RuntimeError, "Conflicting scope"):
-            dashboard_server.resolve_blendshape_filter_scope(
-                dashboard_server.AvatarBlendshapeListRequest(scope="all", filterScope="face")
+            tuning.resolve_blendshape_filter_scope(
+                AvatarBlendshapeListRequest(scope="all", filterScope="face")
             )
 
     def test_external_dashboard_request_preserves_avatar_path_selector(self) -> None:
-        camel = dashboard_server.build_agent_dashboard_request(
+        camel = workspace_connection.build_agent_dashboard_request(
             {"avatarPath": "Scene/Sapphy_VRCFT_Source"}
         )
-        snake = dashboard_server.build_agent_dashboard_request(
+        snake = workspace_connection.build_agent_dashboard_request(
             {"avatar_path": "Scene/MANUKA_Body_Source"}
         )
 
         self.assertEqual(camel.avatar, "Scene/Sapphy_VRCFT_Source")
         self.assertEqual(snake.avatar, "Scene/MANUKA_Body_Source")
         with self.assertRaisesRegex(RuntimeError, "Conflicting avatar_path"):
-            dashboard_server.build_agent_dashboard_request(
+            workspace_connection.build_agent_dashboard_request(
                 {
                     "avatarPath": "Scene/Sapphy_VRCFT_Source",
                     "avatar_path": "Scene/MANUKA_Body_Source",
@@ -6658,8 +6694,8 @@ class DashboardServerTests(unittest.TestCase):
             )
 
     def test_animation_binding_scan_defaults_to_compact_external_summary(self) -> None:
-        with patch("dashboard_server.run_unity_artifact_scan_sync", return_value={}) as run_scan:
-            dashboard_server.scan_animation_bindings_sync({"avatarPath": "Scene/Sapphy_VRCFT_Source"})
+        with patch("backend.unity.inspection.run_unity_artifact_scan_sync", return_value={}) as run_scan:
+            unity_inspection.scan_animation_bindings_sync({"avatarPath": "Scene/Sapphy_VRCFT_Source"})
 
         request = run_scan.call_args.args[3]
         self.assertEqual(request["includeBindingDetails"], False)
@@ -6667,8 +6703,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(request["refreshAssets"], False)
 
     def test_animation_binding_scan_allows_explicit_details_for_selected_clips(self) -> None:
-        with patch("dashboard_server.run_unity_artifact_scan_sync", return_value={}) as run_scan:
-            dashboard_server.scan_animation_bindings_sync(
+        with patch("backend.unity.inspection.run_unity_artifact_scan_sync", return_value={}) as run_scan:
+            unity_inspection.scan_animation_bindings_sync(
                 {
                     "clipPaths": ["Assets/FX/Face.anim"],
                     "includeBindingDetails": True,
@@ -6683,7 +6719,7 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_binding_validation_uses_compact_summary_warning_count(self) -> None:
         findings: list[dict[str, Any]] = []
-        dashboard_server._binding_validation(
+        validation._binding_validation(
             findings,
             {"ok": True, "payload": {"summary": {"unsupportedWarningCount": 2}}},
         )
@@ -6691,37 +6727,37 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("2 warning(s)", findings[0]["message"])
 
     def test_app_auth_validation_checks_loopback_origin_and_token(self) -> None:
-        original_required = dashboard_server.APP_AUTH_REQUIRED
-        original_token = dashboard_server.APP_SESSION_TOKEN
-        dashboard_server.APP_AUTH_REQUIRED = True
-        dashboard_server.APP_SESSION_TOKEN = "test-app-session-token"
+        original_required = composition.APP_AUTH.required
+        original_token = composition.APP_AUTH.session_token
+        composition.APP_AUTH.required = True
+        composition.APP_AUTH.session_token = "test-app-session-token"
         try:
-            with self.assertRaises(dashboard_server.HTTPException) as non_loopback:
-                dashboard_server.validate_app_request_auth("192.0.2.10", "", "test-app-session-token")
+            with self.assertRaises(HTTPException) as non_loopback:
+                composition.APP_AUTH.validate_app_request_auth("192.0.2.10", "", "test-app-session-token")
             self.assertEqual(non_loopback.exception.status_code, 403)
 
-            with self.assertRaises(dashboard_server.HTTPException) as bad_origin:
-                dashboard_server.validate_app_request_auth(
+            with self.assertRaises(HTTPException) as bad_origin:
+                composition.APP_AUTH.validate_app_request_auth(
                     "127.0.0.1",
                     "https://example.invalid",
                     "test-app-session-token",
                 )
             self.assertEqual(bad_origin.exception.status_code, 403)
 
-            with self.assertRaises(dashboard_server.HTTPException) as bad_token:
-                dashboard_server.validate_app_request_auth("127.0.0.1", "", "wrong-token")
+            with self.assertRaises(HTTPException) as bad_token:
+                composition.APP_AUTH.validate_app_request_auth("127.0.0.1", "", "wrong-token")
             self.assertEqual(bad_token.exception.status_code, 401)
 
-            dashboard_server.validate_app_request_auth("127.0.0.1", "tauri://localhost", "test-app-session-token")
+            composition.APP_AUTH.validate_app_request_auth("127.0.0.1", "tauri://localhost", "test-app-session-token")
         finally:
-            dashboard_server.APP_AUTH_REQUIRED = original_required
-            dashboard_server.APP_SESSION_TOKEN = original_token
+            composition.APP_AUTH.required = original_required
+            composition.APP_AUTH.session_token = original_token
 
     def test_source_mode_app_session_handshake_is_local_and_lightweight(self) -> None:
         original_portable = runtime_paths.PORTABLE_MODE
         runtime_paths.PORTABLE_MODE = False
         try:
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 missing_origin = client.get("/api/app/session")
                 bad_origin = client.get("/api/app/session", headers={"Origin": "https://example.invalid"})
                 dev_session = client.get("/api/app/session", headers={"Origin": "http://127.0.0.1:1420"})
@@ -6738,19 +6774,19 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(challenge.status_code, 200)
             self.assertEqual(
                 challenge.json()["signature"],
-                dashboard_server.app_session_challenge_signature("startup-nonce-1"),
+                composition.APP_AUTH.app_session_challenge_signature("startup-nonce-1"),
             )
             self.assertNotIn("appSessionToken", challenge.json())
         finally:
             runtime_paths.PORTABLE_MODE = original_portable
 
     def test_app_cors_preflight_is_not_blocked_by_session_auth(self) -> None:
-        original_required = dashboard_server.APP_AUTH_REQUIRED
-        original_token = dashboard_server.APP_SESSION_TOKEN
-        dashboard_server.APP_AUTH_REQUIRED = True
-        dashboard_server.APP_SESSION_TOKEN = "test-app-session-token"
+        original_required = composition.APP_AUTH.required
+        original_token = composition.APP_AUTH.session_token
+        composition.APP_AUTH.required = True
+        composition.APP_AUTH.session_token = "test-app-session-token"
         try:
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 preflight = client.options(
                     "/api/app/bootstrap",
                     headers={
@@ -6766,17 +6802,17 @@ class DashboardServerTests(unittest.TestCase):
             self.assertIn("authorization", preflight.headers.get("access-control-allow-headers", "").lower())
             self.assertEqual(missing_token_get.status_code, 401)
         finally:
-            dashboard_server.APP_AUTH_REQUIRED = original_required
-            dashboard_server.APP_SESSION_TOKEN = original_token
+            composition.APP_AUTH.required = original_required
+            composition.APP_AUTH.session_token = original_token
 
     def test_app_auth_covers_legacy_api_routes_but_keeps_health_public(self) -> None:
-        original_required = dashboard_server.APP_AUTH_REQUIRED
-        original_token = dashboard_server.APP_SESSION_TOKEN
-        dashboard_server.APP_AUTH_REQUIRED = True
-        dashboard_server.APP_SESSION_TOKEN = "test-app-session-token"
+        original_required = composition.APP_AUTH.required
+        original_token = composition.APP_AUTH.session_token
+        composition.APP_AUTH.required = True
+        composition.APP_AUTH.session_token = "test-app-session-token"
         headers = {"Authorization": "Bearer test-app-session-token"}
         try:
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 health = client.get("/api/health")
                 authorized_health = client.get("/api/health", headers=headers)
                 missing_token_get = client.get("/api/projects")
@@ -6798,28 +6834,28 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(missing_token_post.status_code, 401)
             self.assertEqual(authorized_get.status_code, 200)
         finally:
-            dashboard_server.APP_AUTH_REQUIRED = original_required
-            dashboard_server.APP_SESSION_TOKEN = original_token
+            composition.APP_AUTH.required = original_required
+            composition.APP_AUTH.session_token = original_token
 
     def test_artifact_urls_require_scoped_signature(self) -> None:
-        original_required = dashboard_server.APP_AUTH_REQUIRED
-        original_token = dashboard_server.APP_SESSION_TOKEN
-        dashboard_server.APP_AUTH_REQUIRED = True
-        dashboard_server.APP_SESSION_TOKEN = "test-app-session-token"
-        artifact_path = dashboard_server.DASHBOARD_ARTIFACTS_DIR / "latest" / "signed-artifact-test.txt"
-        runtime_path = dashboard_server.ARTIFACTS_DIR / "optimizer-apply-smoke" / "runtime-signed-artifact-test.txt"
+        original_required = composition.APP_AUTH.required
+        original_token = composition.APP_AUTH.session_token
+        composition.APP_AUTH.required = True
+        composition.APP_AUTH.session_token = "test-app-session-token"
+        artifact_path = unity_results.DASHBOARD_ARTIFACTS_DIR / "latest" / "signed-artifact-test.txt"
+        runtime_path = composition.ARTIFACTS_DIR / "optimizer-apply-smoke" / "runtime-signed-artifact-test.txt"
         artifact_path.parent.mkdir(parents=True, exist_ok=True)
         artifact_path.write_text("artifact-ok", encoding="utf-8")
         try:
-            signed_url = dashboard_server.to_artifact_url(str(artifact_path))
-            repeated_url = dashboard_server.to_artifact_url(str(artifact_path))
+            signed_url = composition.APP_AUTH.to_artifact_url(str(artifact_path), unity_results.DASHBOARD_ARTIFACTS_DIR)
+            repeated_url = composition.APP_AUTH.to_artifact_url(str(artifact_path), unity_results.DASHBOARD_ARTIFACTS_DIR)
             self.assertTrue(signed_url.startswith("/artifacts/latest/signed-artifact-test.txt?"))
             self.assertIn("artifact_sig=", signed_url)
             self.assertIn("artifact_v=", signed_url)
             self.assertNotIn("app_token=", signed_url)
             self.assertEqual(repeated_url, signed_url)
 
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 unsigned = client.get("/artifacts/latest/signed-artifact-test.txt")
                 signed = client.get(signed_url)
 
@@ -6829,10 +6865,10 @@ class DashboardServerTests(unittest.TestCase):
 
             runtime_path.parent.mkdir(parents=True, exist_ok=True)
             runtime_path.write_text("runtime-artifact-ok", encoding="utf-8")
-            runtime_url = dashboard_server.to_runtime_artifact_url(str(runtime_path))
+            runtime_url = composition.APP_AUTH.to_runtime_artifact_url(str(runtime_path), composition.ARTIFACTS_DIR)
             self.assertTrue(runtime_url.startswith("/runtime-artifacts/optimizer-apply-smoke/runtime-signed-artifact-test.txt?"))
             self.assertIn("artifact_sig=", runtime_url)
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 runtime_unsigned = client.get("/runtime-artifacts/optimizer-apply-smoke/runtime-signed-artifact-test.txt")
                 runtime_signed = client.get(runtime_url)
             self.assertEqual(runtime_unsigned.status_code, 401)
@@ -6841,16 +6877,16 @@ class DashboardServerTests(unittest.TestCase):
         finally:
             artifact_path.unlink(missing_ok=True)
             runtime_path.unlink(missing_ok=True)
-            dashboard_server.APP_AUTH_REQUIRED = original_required
-            dashboard_server.APP_SESSION_TOKEN = original_token
+            composition.APP_AUTH.required = original_required
+            composition.APP_AUTH.session_token = original_token
 
     def test_packaged_backend_exe_resolves_payload_root(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             payload_root = Path(tmp) / "VRCForge_Windows_x64"
             backend_exe = payload_root / "backend" / "vrcforge_backend.exe"
             with (
-                patch.object(dashboard_server.sys, "frozen", True, create=True),
-                patch.object(dashboard_server.sys, "executable", str(backend_exe)),
+                patch.object(composition.sys, "frozen", True, create=True),
+                patch.object(composition.sys, "executable", str(backend_exe)),
             ):
                 self.assertEqual(runtime_paths.default_runtime_root(), payload_root.resolve())
 
@@ -6861,7 +6897,7 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertEqual(runtime_paths.default_user_data_root(), expected)
 
     def test_agentic_permission_full_auto_does_not_wait_for_unity_acknowledgement(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             blocked = client.post("/api/app/permission", json={"execution_mode": "roslyn_full_auto"})
             self.assertEqual(blocked.status_code, 200)
             self.assertEqual(blocked.json()["permission"]["executionMode"], "roslyn_full_auto")
@@ -6914,10 +6950,10 @@ class DashboardServerTests(unittest.TestCase):
                 shell_process_ports=shell_process_ports,
             )
 
-            config = gateway.ensure_config()
+            config = gateway.external_config.ensure_config()
             config.enabled = True
             config.execution_mode = "auto"
-            gateway.save_config(config)
+            gateway.external_config.save_config(config)
 
             outside_read = gateway.shell.execute(
                 {
@@ -6942,11 +6978,11 @@ class DashboardServerTests(unittest.TestCase):
             self.assertTrue(victim.exists())
             self.assertEqual(len(shell_processes), 2)
 
-            config = gateway.ensure_config()
+            config = gateway.external_config.ensure_config()
             config.execution_mode = "roslyn_full_auto"
             config.roslyn_risk_acknowledged = True
             config.allow_roslyn_advanced = True
-            gateway.save_config(config)
+            gateway.external_config.save_config(config)
 
             full_read = gateway.shell.execute(
                 {
@@ -6992,10 +7028,10 @@ class DashboardServerTests(unittest.TestCase):
                         "readback": {"exists": target.exists()}}
 
             gateway.approval_transactions.register_write_handler("vrcforge_test_delete_asset", "Delete test asset.", "high", delete_handler)
-            config = gateway.ensure_config()
+            config = gateway.external_config.ensure_config()
             config.enabled = True
             config.execution_mode = "auto"
-            gateway.save_config(config)
+            gateway.external_config.save_config(config)
 
             auto_request = gateway.approval_transactions.create_apply_request(
                 {
@@ -7011,11 +7047,11 @@ class DashboardServerTests(unittest.TestCase):
             self.assertTrue(auto_request["approval"]["requiresExplicitApproval"])
             self.assertTrue((project / "Assets" / "target.txt").exists())
 
-            config = gateway.ensure_config()
+            config = gateway.external_config.ensure_config()
             config.execution_mode = "roslyn_full_auto"
             config.roslyn_risk_acknowledged = True
             config.allow_roslyn_advanced = True
-            gateway.save_config(config)
+            gateway.external_config.save_config(config)
             full_request = gateway.approval_transactions.create_apply_request(
                 {
                     "target_tool": "vrcforge_test_delete_asset",
@@ -7034,7 +7070,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertTrue(full_request["approval"]["fullPermission"])
             self.assertEqual(full_request["approval"]["permissionMode"], "roslyn_full_auto")
             self.assertFalse((project / "Assets" / "target.txt").exists())
-            audit_logs = gateway.approval_transactions.recent_audit_logs(limit=30)
+            audit_logs = gateway.audit.recent_audit_logs(limit=30)
             self.assertTrue(
                 any(
                     event.get("event") == "approval_auto_approved"
@@ -7063,11 +7099,11 @@ class DashboardServerTests(unittest.TestCase):
         )
         with (
             patch.object(
-                dashboard_server.PROVIDER_CONFIGURATION,
+                composition.PROVIDER_CONFIGURATION,
                 "current_api_config",
                 return_value=unconfigured,
             ),
-            TestClient(dashboard_server.app) as client,
+            TestClient(composition.app) as client,
         ):
             response = client.post("/api/app/agent/message", json={"message": "检查仓库状态"})
 
@@ -7085,7 +7121,7 @@ class DashboardServerTests(unittest.TestCase):
     def test_agent_runtime_run_ledger_records_message_turn(self) -> None:
         with (
             patch.object(
-                dashboard_server.PROVIDER_CONFIGURATION,
+                composition.PROVIDER_CONFIGURATION,
                 "current_api_config",
                 return_value=ProviderApiConfig(
                     provider="deepseek", api_key="fixture-deepseek-key",
@@ -7093,14 +7129,14 @@ class DashboardServerTests(unittest.TestCase):
                 ),
             ),
             patch(
-                "dashboard_server.request_llm_plan_with_metadata",
+                "vrchat_blendshape_agent.request_llm_plan_with_metadata",
                 return_value=LlmPlanResponse(
                     text=json.dumps({"action": "reply", "reply": "hello from the fixture"}),
                     usage={},
                     reasoning={},
                 ),
             ),
-            TestClient(dashboard_server.app) as client,
+            TestClient(composition.app) as client,
         ):
             response = client.post(
                 "/api/app/agent/message",
@@ -7116,7 +7152,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             turn_payload = response.json()
 
-            dashboard_server.AGENT_GATEWAY.runtime_sessions.clear()
+            composition.AGENT_GATEWAY.runtime_sessions.clear()
             ledger_response = client.get(
                 "/api/app/agent/runs",
                 params={"sessionId": turn_payload["sessionId"], "limit": "10"},
@@ -7136,11 +7172,11 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("stepCount", run)
 
     def test_agent_runtime_cancel_records_request(self) -> None:
-        state = dashboard_server.AGENT_GATEWAY._runtime_session_state
+        state = composition.AGENT_GATEWAY._runtime_session_state
         owner = dict(session_id="sess-cancel", turn_id="turn-cancel-1", client_turn_id="client-cancel-1")
         self.assertTrue(state.begin_turn(**owner))
         self.addCleanup(state.finish_turn, **owner)
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post(
                 "/api/app/agent/runs/cancel",
                 json={"sessionId": "sess-cancel", "clientTurnId": "client-cancel-1", "reason": "user_stop"},
@@ -7161,14 +7197,14 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_agent_runtime_cancel_by_session_is_observed_by_turn(self) -> None:
         session_id = "sess-cancel-observed"
-        dashboard_server.AGENT_GATEWAY.request_runtime_cancel({"session_id": session_id, "reason": "user_stop"})
+        composition.AGENT_GATEWAY.turns.cancellation.request_runtime_cancel({"session_id": session_id, "reason": "user_stop"})
         with self.assertRaisesRegex(AgentGatewayError, "stopped before execution") as stopped:
-            dashboard_server.AGENT_GATEWAY.runtime_message(
+            composition.AGENT_GATEWAY.turns.run_turn(
                 {"message": "hello after cancel", "session_id": session_id},
             )
         self.assertEqual(stopped.exception.status_code, 409)
 
-        followup = dashboard_server.AGENT_GATEWAY.runtime_message(
+        followup = composition.AGENT_GATEWAY.turns.run_turn(
             {"message": "hello after consumed cancel", "session_id": session_id},
         )
 
@@ -7178,7 +7214,7 @@ class DashboardServerTests(unittest.TestCase):
         client_turn_id = "client-cancel-after-plan"
 
         def fake_request(_settings, _prompt, *, stream_callback=None, **_kwargs) -> LlmPlanResponse:
-            dashboard_server.AGENT_GATEWAY.request_runtime_cancel(
+            composition.AGENT_GATEWAY.turns.cancellation.request_runtime_cancel(
                 {"clientTurnId": client_turn_id, "reason": "user_stop"}
             )
             return LlmPlanResponse(
@@ -7195,13 +7231,13 @@ class DashboardServerTests(unittest.TestCase):
 
         with (
             patch.object(
-                dashboard_server.PROVIDER_CONFIGURATION,
+                composition.PROVIDER_CONFIGURATION,
                 "current_api_config",
                 return_value=_test_runtime_provider_config(),
             ),
-            patch("dashboard_server.request_llm_plan_with_metadata", side_effect=fake_request),
+            patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=fake_request),
         ):
-            payload = dashboard_server.AGENT_GATEWAY.runtime_message(
+            payload = composition.AGENT_GATEWAY.turns.run_turn(
                 {
                     "message": "cancel after provider call",
                     "session_id": "sess-cancel-after-plan",
@@ -7221,7 +7257,7 @@ class DashboardServerTests(unittest.TestCase):
         release_provider = threading.Event()
         result: dict[str, object] = {}
         errors: list[BaseException] = []
-        baseline_owners = dashboard_server._RUNTIME_PLANNER_MODEL.active_call_count()
+        baseline_owners = composition._RUNTIME_PLANNER_MODEL.workers.active_call_count()
 
         def fake_request(_settings, _prompt, *, stream_callback=None, **_kwargs) -> LlmPlanResponse:
             provider_started.set()
@@ -7234,7 +7270,7 @@ class DashboardServerTests(unittest.TestCase):
         def run_turn() -> None:
             try:
                 result.update(
-                    dashboard_server.AGENT_GATEWAY.runtime_message(
+                    composition.AGENT_GATEWAY.turns.run_turn(
                         {
                             "message": "wait inside provider planning",
                             "session_id": "sess-cancel-blocked-provider",
@@ -7248,13 +7284,13 @@ class DashboardServerTests(unittest.TestCase):
                 startup_observed.set()
 
         with (
-            patch.object(dashboard_server.PROVIDER_MODEL_CATALOG, "resolve_context_limit", return_value=128_000),
+            patch.object(composition.PROVIDER_MODEL_CATALOG, "resolve_context_limit", return_value=128_000),
             patch.object(
-                dashboard_server.PROVIDER_CONFIGURATION,
+                composition.PROVIDER_CONFIGURATION,
                 "current_api_config",
                 return_value=_test_runtime_provider_config(),
             ),
-            patch("dashboard_server.request_llm_plan_with_metadata", side_effect=fake_request),
+            patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=fake_request),
         ):
             deadline = time.monotonic() + 30.0
             caller = threading.Thread(target=run_turn, daemon=True)
@@ -7263,7 +7299,7 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertTrue(startup_observed.wait(max(0.0, deadline - time.monotonic())), "Provider did not start")
                 self.assertTrue(provider_started.is_set(), errors or result)
             finally:
-                dashboard_server.AGENT_GATEWAY.request_runtime_cancel(
+                composition.AGENT_GATEWAY.turns.cancellation.request_runtime_cancel(
                     {"clientTurnId": client_turn_id, "reason": "user_stop"}
                 )
                 caller.join(max(0.0, deadline - time.monotonic()))
@@ -7278,7 +7314,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(result["plan"]["nextStep"], "cancelled")
         self.assertFalse(result.get("steps"))
         self.assertEqual(
-            dashboard_server._RUNTIME_PLANNER_MODEL.active_call_count(),
+            composition._RUNTIME_PLANNER_MODEL.workers.active_call_count(),
             baseline_owners,
         )
 
@@ -7312,16 +7348,16 @@ class DashboardServerTests(unittest.TestCase):
 
         with (
             patch.object(
-                dashboard_server.PROVIDER_CONFIGURATION,
+                composition.PROVIDER_CONFIGURATION,
                 "current_api_config",
                 return_value=_test_runtime_provider_config(),
             ),
-            patch.object(dashboard_server._RUNTIME_PLANNER_MODEL, "_FIRST_BYTE_TIMEOUT_SECONDS", None),
-            patch.object(dashboard_server._RUNTIME_PLANNER_MODEL, "_IDLE_TIMEOUT_SECONDS", 0.04),
-            patch.object(dashboard_server._RUNTIME_PLANNER_MODEL, "_OVERALL_TIMEOUT_SECONDS", None),
-            patch("dashboard_server.request_llm_plan_with_metadata", side_effect=fake_request),
+            patch.object(composition._RUNTIME_PLANNER_MODEL.workers, "_FIRST_BYTE_TIMEOUT_SECONDS", None),
+            patch.object(composition._RUNTIME_PLANNER_MODEL.workers, "_IDLE_TIMEOUT_SECONDS", 0.04),
+            patch.object(composition._RUNTIME_PLANNER_MODEL.workers, "_OVERALL_TIMEOUT_SECONDS", None),
+            patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=fake_request),
         ):
-            payload = dashboard_server.AGENT_GATEWAY.runtime_message(
+            payload = composition.AGENT_GATEWAY.turns.run_turn(
                 {
                     "message": "keep working while activity remains live",
                     "session_id": "sess-provider-idle-activity",
@@ -7336,7 +7372,7 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_provider_idle_five_of_five_closes_silent_transport_without_retry(self) -> None:
         client_turn_id = "client-provider-idle-timeout"
-        baseline_owners = dashboard_server._RUNTIME_PLANNER_MODEL.active_call_count()
+        baseline_owners = composition._RUNTIME_PLANNER_MODEL.workers.active_call_count()
         provider_calls = 0
         transport_closed = threading.Event()
         timing = {}
@@ -7358,22 +7394,22 @@ class DashboardServerTests(unittest.TestCase):
                 time.sleep(0.002)
             transport_closed.set()
             timing["transport_closed"] = time.monotonic()
-            raise dashboard_server.RuntimePlannerProviderCancelledError("fixture observed cancellation")
+            raise RuntimePlannerProviderCancelledError("fixture observed cancellation")
 
         started_at = time.monotonic()
         with (
-            patch.object(dashboard_server.PROVIDER_MODEL_CATALOG, "resolve_context_limit", return_value=128_000),
+            patch.object(composition.PROVIDER_MODEL_CATALOG, "resolve_context_limit", return_value=128_000),
             patch.object(
-                dashboard_server.PROVIDER_CONFIGURATION,
+                composition.PROVIDER_CONFIGURATION,
                 "current_api_config",
                 return_value=_test_runtime_provider_config(),
             ),
-            patch.object(dashboard_server._RUNTIME_PLANNER_MODEL, "_FIRST_BYTE_TIMEOUT_SECONDS", None),
-            patch.object(dashboard_server._RUNTIME_PLANNER_MODEL, "_IDLE_TIMEOUT_SECONDS", 0.05),
-            patch.object(dashboard_server._RUNTIME_PLANNER_MODEL, "_OVERALL_TIMEOUT_SECONDS", None),
-            patch("dashboard_server.request_llm_plan_with_metadata", side_effect=fake_request),
+            patch.object(composition._RUNTIME_PLANNER_MODEL.workers, "_FIRST_BYTE_TIMEOUT_SECONDS", None),
+            patch.object(composition._RUNTIME_PLANNER_MODEL.workers, "_IDLE_TIMEOUT_SECONDS", 0.05),
+            patch.object(composition._RUNTIME_PLANNER_MODEL.workers, "_OVERALL_TIMEOUT_SECONDS", None),
+            patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=fake_request),
         ):
-            payload = dashboard_server.AGENT_GATEWAY.runtime_message(
+            payload = composition.AGENT_GATEWAY.turns.run_turn(
                 {
                     "message": "remain silent until the idle watchdog closes the transport",
                     "session_id": "sess-provider-idle-timeout",
@@ -7396,7 +7432,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(provider_calls, 1, "an idle timeout must never auto-retry or replay the Provider call")
         self.assertTrue(transport_closed.is_set(), "the Provider transport must observe cancellation at 5/5")
         self.assertEqual(
-            dashboard_server._RUNTIME_PLANNER_MODEL.active_call_count(),
+            composition._RUNTIME_PLANNER_MODEL.workers.active_call_count(),
             baseline_owners,
             "the timed-out Provider worker must leave the active registry",
         )
@@ -7421,7 +7457,7 @@ class DashboardServerTests(unittest.TestCase):
 
             def finish_write(_params: dict) -> dict:
                 calls.append(write_tool)
-                gateway.request_runtime_cancel(
+                gateway.turns.cancellation.request_runtime_cancel(
                     {"clientTurnId": client_turn_id, "reason": "user_stop"}
                 )
                 return {"ok": True, "status": "applied", "readbackVerified": True}
@@ -7440,11 +7476,11 @@ class DashboardServerTests(unittest.TestCase):
                 lambda _params: calls.append(next_tool) or {"ok": True, "status": "executed"},
                 write=False,
             )
-            config = gateway.ensure_config()
+            config = gateway.external_config.ensure_config()
             config.execution_mode = "roslyn_full_auto"
             config.roslyn_risk_acknowledged = True
             config.allow_roslyn_advanced = True
-            gateway.save_config(config)
+            gateway.external_config.save_config(config)
             planner_calls = 0
 
             def respond(_prompt: str) -> PlannerModelResult:
@@ -7474,7 +7510,7 @@ class DashboardServerTests(unittest.TestCase):
                 )
 
             bind_test_runtime_planner(gateway, respond)
-            payload = gateway.runtime_message(
+            payload = gateway.turns.run_turn(
                 {
                     "message": "finish the write and then inspect",
                     "clientTurnId": client_turn_id,
@@ -7499,7 +7535,7 @@ class DashboardServerTests(unittest.TestCase):
                 Mock(side_effect=ConnectionError("provider unavailable")),
             )
 
-            interactive = gateway.runtime_message({"message": "hello"})
+            interactive = gateway.turns.run_turn({"message": "hello"})
             self.assertEqual(interactive["plan"]["planner"], "llm")
             self.assertEqual(interactive["plan"]["nextStep"], "planner_failed")
             self.assertEqual(
@@ -7508,7 +7544,7 @@ class DashboardServerTests(unittest.TestCase):
             )
 
             with self.assertRaises(ConnectionError):
-                gateway.runtime_message(
+                gateway.turns.run_turn(
                     {
                         "message": "resume the background goal",
                         "goalDeliveryId": "goal-delivery-provider-failure",
@@ -7517,23 +7553,23 @@ class DashboardServerTests(unittest.TestCase):
                 )
 
     def test_background_provider_probe_treats_http_error_as_reachable_but_connection_failure_as_offline(self) -> None:
-        unavailable = dashboard_server.urllib.error.HTTPError(
+        unavailable = provider_probe.urllib.error.HTTPError(
             "http://127.0.0.1:11434/api/tags",
             503,
             "temporarily unavailable",
             hdrs=None,
             fp=None,
         )
-        with patch("dashboard_server.urllib.request.urlopen", side_effect=unavailable):
+        with patch("backend.providers.probe.urllib.request.urlopen", side_effect=unavailable):
             self.assertTrue(
-                dashboard_server.probe_background_goal_provider(
+                provider_probe.probe_background_goal_provider(
                     "local",
                     "http://127.0.0.1:11434",
                 )
             )
-        with patch("dashboard_server.urllib.request.urlopen", side_effect=ConnectionError("offline")):
+        with patch("backend.providers.probe.urllib.request.urlopen", side_effect=ConnectionError("offline")):
             self.assertFalse(
-                dashboard_server.probe_background_goal_provider(
+                provider_probe.probe_background_goal_provider(
                     "local",
                     "http://127.0.0.1:11434",
                 )
@@ -7626,7 +7662,7 @@ class DashboardServerTests(unittest.TestCase):
             )
             bind_test_runtime_planner(gateway, lambda _prompt: next(plans))
 
-            payload = gateway.runtime_message({"message": "read, observe, then verify the same read"})
+            payload = gateway.turns.run_turn({"message": "read, observe, then verify the same read"})
 
         self.assertEqual(calls, [first_tool, second_tool, first_tool])
         self.assertEqual(len(payload["steps"]), 3)
@@ -7663,7 +7699,7 @@ class DashboardServerTests(unittest.TestCase):
             )
             bind_test_runtime_planner(gateway, repeat_plan)
 
-            payload = gateway.runtime_message({"message": "repeat the exact same read"})
+            payload = gateway.turns.run_turn({"message": "repeat the exact same read"})
 
         self.assertEqual(calls, [tool] * 6)
         self.assertEqual(planner_calls, 6)
@@ -7697,11 +7733,11 @@ class DashboardServerTests(unittest.TestCase):
                     lambda _params, current=tool: calls.append(current)
                     or {"ok": True, "status": "applied", "readbackVerified": True},
                 )
-            config = gateway.ensure_config()
+            config = gateway.external_config.ensure_config()
             config.execution_mode = "roslyn_full_auto"
             config.roslyn_risk_acknowledged = True
             config.allow_roslyn_advanced = True
-            gateway.save_config(config)
+            gateway.external_config.save_config(config)
             responses = iter(
                 [
                     PlannerModelResult(
@@ -7741,7 +7777,7 @@ class DashboardServerTests(unittest.TestCase):
             )
             bind_test_runtime_planner(gateway, lambda _prompt: next(responses))
 
-            payload = gateway.runtime_message({"message": "run two distinct writes with the same parameters"})
+            payload = gateway.turns.run_turn({"message": "run two distinct writes with the same parameters"})
 
         self.assertEqual(calls, [first_tool, second_tool])
         self.assertEqual(
@@ -7771,7 +7807,7 @@ class DashboardServerTests(unittest.TestCase):
             }
 
             bind_test_runtime_planner(gateway, lambda _prompt: repeated_plan)
-            payload = gateway.runtime_message({"message": "exercise bounded failure"})
+            payload = gateway.turns.run_turn({"message": "exercise bounded failure"})
 
         self.assertEqual(len(payload["steps"]), 6)
         self.assertEqual(payload["plan"]["nextStep"], "loop_suppressed")
@@ -7810,7 +7846,7 @@ class DashboardServerTests(unittest.TestCase):
             )
             plan_iterator = iter(plans)
             bind_test_runtime_planner(gateway, lambda _prompt: next(plan_iterator))
-            payload = gateway.runtime_message({"message": "exercise distinct failures"})
+            payload = gateway.turns.run_turn({"message": "exercise distinct failures"})
 
         self.assertEqual(len(payload["steps"]), 3)
         self.assertEqual(payload["plan"]["nextStep"], "tool_failed")
@@ -7869,7 +7905,7 @@ class DashboardServerTests(unittest.TestCase):
             plans.append(dict(plans[-1]))
             plan_iterator = iter(plans)
             bind_test_runtime_planner(gateway, lambda _prompt: next(plan_iterator))
-            payload = gateway.runtime_message(
+            payload = gateway.turns.run_turn(
                 {
                     "message": "exercise tool-call budget",
                     "sessionId": "tool-budget-session",
@@ -7926,7 +7962,7 @@ class DashboardServerTests(unittest.TestCase):
                 return result
 
             bind_test_runtime_planner(gateway, planner)
-            payload = gateway.runtime_message({
+            payload = gateway.turns.run_turn({
                 "message": "exercise explicit agentic-turn budget",
                 "sessionId": "explicit-budget-session",
                 "clientTurnId": "explicit-budget-client-turn",
@@ -7967,7 +8003,7 @@ class DashboardServerTests(unittest.TestCase):
                     "continueLoop": True,
                 },
             )
-            payload = gateway.runtime_message({
+            payload = gateway.turns.run_turn({
                 "message": "exercise budget pause after a failed action",
                 "sessionId": "budget-failure-session",
                 "clientTurnId": "budget-failure-client-turn",
@@ -7995,7 +8031,7 @@ class DashboardServerTests(unittest.TestCase):
                     write=False,
                 )
                 planner = bind_test_runtime_planner(gateway, lambda _prompt: {})
-                gateway.runtime_observe = lambda **_kwargs: {
+                gateway.turns.runtime_observe = lambda **_kwargs: {
                     "modelTurnBudget": {"remainingModelTurns": 99},
                     "callerField": "preserved",
                 }
@@ -8033,7 +8069,7 @@ class DashboardServerTests(unittest.TestCase):
                 }
                 if max_turns is not None:
                     request["maxAgenticTurns"] = max_turns
-                gateway.runtime_message(request)
+                gateway.turns.run_turn(request)
                 return observed
 
         bounded = run(2)
@@ -8096,7 +8132,7 @@ class DashboardServerTests(unittest.TestCase):
                 ]
             )
             planner.plan_agent_turn = lambda *args, **kwargs: next(plans)
-            payload = gateway.runtime_message({
+            payload = gateway.turns.run_turn({
                 "message": "diagnose startup",
                 "sessionId": "failure-reply-gateway-session",
                 "clientTurnId": "failure-reply-gateway-client-turn",
@@ -8166,7 +8202,7 @@ class DashboardServerTests(unittest.TestCase):
             result: dict[str, dict] = {}
 
             def run_turn() -> None:
-                result["payload"] = gateway.runtime_message(
+                result["payload"] = gateway.turns.run_turn(
                     {
                         "session_id": "steer-session",
                         "clientTurnId": "steer-owner",
@@ -8177,7 +8213,7 @@ class DashboardServerTests(unittest.TestCase):
             worker = threading.Thread(target=run_turn)
             worker.start()
             self.assertTrue(first_plan_ready.wait(2))
-            steer = gateway.submit_runtime_steer(
+            steer = gateway.turns.steering.submit_runtime_steer(
                 {
                     "sessionId": "steer-session",
                     "targetClientTurnId": "steer-owner",
@@ -8218,10 +8254,10 @@ class DashboardServerTests(unittest.TestCase):
             bind_test_runtime_planner(gateway, lambda prompt: prompts.append(prompt) or next(plans))
             result: dict[str, dict] = {}
 
-            worker = threading.Thread(target=lambda: result.setdefault("payload", gateway.runtime_message({"session_id": "steer-tool-session", "clientTurnId": "steer-tool-owner", "message": "inspect"})))
+            worker = threading.Thread(target=lambda: result.setdefault("payload", gateway.turns.run_turn({"session_id": "steer-tool-session", "clientTurnId": "steer-tool-owner", "message": "inspect"})))
             worker.start()
             self.assertTrue(tool_started.wait(2))
-            steer = gateway.submit_runtime_steer({"sessionId": "steer-tool-session", "targetClientTurnId": "steer-tool-owner", "clientTurnId": "steer-tool-input", "message": "change direction"})
+            steer = gateway.turns.steering.submit_runtime_steer({"sessionId": "steer-tool-session", "targetClientTurnId": "steer-tool-owner", "clientTurnId": "steer-tool-input", "message": "change direction"})
             self.assertTrue(steer["accepted"])
             release_tool.set()
             worker.join(timeout=5)
@@ -8235,7 +8271,7 @@ class DashboardServerTests(unittest.TestCase):
             root = Path(tmp)
             gateway = AgentGateway(root / "config.json", root / "audit")
 
-            def body(params: dict, **_kwargs) -> dict:
+            def body(_engine, params: dict, **_kwargs) -> dict:
                 params["_resolvedRuntimeSessionId"] = "runtime-session-late"
                 params["_resolvedRuntimeTurnId"] = "runtime-turn-late"
                 params["_resolvedRuntimeClientTurnId"] = "runtime-client-late"
@@ -8244,7 +8280,7 @@ class DashboardServerTests(unittest.TestCase):
                     turn_id="runtime-turn-late",
                     client_turn_id="runtime-client-late",
                 )
-                accepted = gateway.submit_runtime_steer({
+                accepted = gateway.turns.steering.submit_runtime_steer({
                     "sessionId": "runtime-session-late",
                     "targetClientTurnId": "runtime-client-late",
                     "clientTurnId": "late-user-input",
@@ -8254,12 +8290,12 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertTrue(accepted["accepted"])
                 return {"ok": True, "plan": {"nextStep": "done"}}
 
-            with patch.object(gateway, "_runtime_message_impl_body", side_effect=body):
-                payload = gateway._runtime_message_impl({})
+            with patch.object(turn_loop, "run_turn_body", side_effect=body):
+                payload = gateway.turns.execute({})
 
         deferred = payload["deferredSteerFollowups"]
         self.assertEqual([item["inputId"] for item in deferred], ["late-user-input"])
-        queued = gateway.list_runtime_followups(session_id="chat-lane-late", include_terminal=False)
+        queued = gateway.turns.steering.list_runtime_followups(session_id="chat-lane-late", include_terminal=False)
         self.assertEqual([item["clientTurnId"] for item in queued], ["late-user-input"])
 
     def test_steer_persistence_backpressure_refuses_volatile_acceptance(self) -> None:
@@ -8267,7 +8303,7 @@ class DashboardServerTests(unittest.TestCase):
             root = Path(tmp)
             gateway = AgentGateway(root / "config.json", root / "audit")
 
-            def body(params: dict, **_kwargs) -> dict:
+            def body(_engine, params: dict, **_kwargs) -> dict:
                 params["_resolvedRuntimeSessionId"] = "runtime-session-backpressure"
                 params["_resolvedRuntimeTurnId"] = "runtime-turn-backpressure"
                 params["_resolvedRuntimeClientTurnId"] = "runtime-client-backpressure"
@@ -8276,7 +8312,7 @@ class DashboardServerTests(unittest.TestCase):
                     turn_id="runtime-turn-backpressure",
                     client_turn_id="runtime-client-backpressure",
                 )
-                accepted = gateway.submit_runtime_steer({
+                accepted = gateway.turns.steering.submit_runtime_steer({
                     "sessionId": "runtime-session-backpressure",
                     "targetClientTurnId": "runtime-client-backpressure",
                     "clientTurnId": "late-backpressure-input",
@@ -8294,8 +8330,8 @@ class DashboardServerTests(unittest.TestCase):
                 "enqueue",
                 return_value={"accepted": False, "status": "backpressure", "reason": "durable_store_capacity"},
             ):
-                with patch.object(gateway, "_runtime_message_impl_body", side_effect=body):
-                    payload = gateway._runtime_message_impl({})
+                with patch.object(turn_loop, "run_turn_body", side_effect=body):
+                    payload = gateway.turns.execute({})
 
         self.assertNotIn("deferredSteerFollowups", payload)
         self.assertNotIn("deferredSteerFollowupOutcomes", payload)
@@ -8304,10 +8340,10 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             gateway = AgentGateway(root / "config.json", root / "audit")
-            config = gateway.ensure_config()
+            config = gateway.external_config.ensure_config()
             config.developer_options_enabled = True
             config.computer_use_enabled = True
-            gateway.save_config(config)
+            gateway.external_config.save_config(config)
             calls: list[str] = []
             gateway.register_tool(
                 "vrcforge_agent_desktop_action",
@@ -8355,7 +8391,7 @@ class DashboardServerTests(unittest.TestCase):
             plan_iterator = iter(plans)
             bind_test_runtime_planner(gateway, lambda _prompt: next(plan_iterator))
             grant = gateway.desktop.issue_computer_use_turn_grant({"clientTurnId": "desktop-budget"})
-            payload = gateway.runtime_message({
+            payload = gateway.turns.run_turn({
                 "message": "exercise bootstrap tool-call budget", "clientTurnId": "desktop-budget",
                 "_computerUseRequested": True, "_computerUseGrantId": grant["grantId"],
             })
@@ -8370,10 +8406,10 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             gateway = AgentGateway(root / "config.json", root / "audit")
-            config = gateway.ensure_config()
+            config = gateway.external_config.ensure_config()
             config.developer_options_enabled = True
             config.computer_use_enabled = True
-            gateway.save_config(config)
+            gateway.external_config.save_config(config)
             calls: list[str] = []
             gateway.register_tool(
                 "vrcforge_agent_desktop_action",
@@ -8392,7 +8428,7 @@ class DashboardServerTests(unittest.TestCase):
             def run_rescue(session, message):
                 identity = {"sessionId": session, "clientTurnId": message}
                 grant = gateway.desktop.issue_computer_use_turn_grant(identity)
-                return gateway.runtime_message({
+                return gateway.turns.run_turn({
                     **identity, "message": message, "_computerUseRequested": True,
                     "_computerUseGrantId": grant["grantId"],
                 })
@@ -8419,7 +8455,7 @@ class DashboardServerTests(unittest.TestCase):
             )
 
         self.assertEqual(created["question"]["goalDeliveryId"], "goal-delivery-question-link")
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post(
                 "/api/app/agent/questions",
                 json={
@@ -8434,10 +8470,11 @@ class DashboardServerTests(unittest.TestCase):
     def test_agent_runtime_queue_is_durable_idempotent_and_claim_bound(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             gateway = AgentGateway(Path(tmp) / "config.json", Path(tmp) / "audit")
-            original_gateway = dashboard_server.AGENT_GATEWAY
-            dashboard_server.AGENT_GATEWAY = gateway
+            original_gateway = composition.AGENT_GATEWAY
+            composition.AGENT_GATEWAY = gateway
+            self.enterContext(patch.object(composition, "RUNTIME_QUEUE_PORT", gateway.turns.steering))
             try:
-                with TestClient(dashboard_server.app) as client:
+                with TestClient(composition.app) as client:
                     body = {
                         "sessionId": "runtime-session-queue",
                         "laneId": "chat-lane-queue",
@@ -8483,7 +8520,7 @@ class DashboardServerTests(unittest.TestCase):
                     ).json()["items"]
                     self.assertEqual(remaining, [])
             finally:
-                dashboard_server.AGENT_GATEWAY = original_gateway
+                composition.AGENT_GATEWAY = original_gateway
 
     def test_attachment_input_for_finished_turn_keeps_durable_safe_reference(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -8493,10 +8530,11 @@ class DashboardServerTests(unittest.TestCase):
                 turn_id="runtime-turn-attachment",
                 client_turn_id="runtime-client-attachment",
             )
-            original_gateway = dashboard_server.AGENT_GATEWAY
-            dashboard_server.AGENT_GATEWAY = gateway
+            original_gateway = composition.AGENT_GATEWAY
+            composition.AGENT_GATEWAY = gateway
+            self.enterContext(patch.object(composition, "RUNTIME_QUEUE_PORT", gateway.turns.steering))
             try:
-                with TestClient(dashboard_server.app) as client:
+                with TestClient(composition.app) as client:
                     response = client.post(
                         "/api/app/agent/runs/queue",
                         json={
@@ -8524,24 +8562,24 @@ class DashboardServerTests(unittest.TestCase):
                     ),
                     [],
                 )
-                queued = gateway.list_runtime_followups(
+                queued = gateway.turns.steering.list_runtime_followups(
                     session_id="chat-lane-attachment",
                     include_terminal=False,
                 )
                 self.assertEqual(queued[0]["attachments"][0]["payloadHash"], "sha256:abc")
                 self.assertNotIn("dataUrl", queued[0]["attachments"][0])
             finally:
-                dashboard_server.AGENT_GATEWAY = original_gateway
+                composition.AGENT_GATEWAY = original_gateway
 
     def test_followup_claim_is_acked_by_the_runtime_request_boundary(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             gateway = AgentGateway(Path(tmp) / "config.json", Path(tmp) / "audit")
-            queued = gateway.enqueue_runtime_followup({
+            queued = gateway.turns.steering.enqueue_runtime_followup({
                 "sessionId": "chat-lane-runtime-ack",
                 "clientTurnId": "client-runtime-ack",
                 "message": "run me once",
             })
-            gateway.runtime_message = Mock(return_value={
+            gateway.turns.run_turn = Mock(return_value={
                 "ok": True,
                 "sessionId": "sess-runtime-ack",
                 "clientTurnId": "client-runtime-ack",
@@ -8550,10 +8588,13 @@ class DashboardServerTests(unittest.TestCase):
                 "plan": {"nextStep": "done"},
                 "steps": [],
             })
-            original_gateway = dashboard_server.AGENT_GATEWAY
-            dashboard_server.AGENT_GATEWAY = gateway
+            original_gateway = composition.AGENT_GATEWAY
+            composition.AGENT_GATEWAY = gateway
+            self.enterContext(patch.object(composition.APP_TURNS, "engine", gateway.turns))
+            self.enterContext(patch.object(composition.APP_TURNS, "queue", gateway.turns.steering))
+            self.enterContext(patch.object(composition, "RUNTIME_QUEUE_PORT", gateway.turns.steering))
             try:
-                with TestClient(dashboard_server.app) as client:
+                with TestClient(composition.app) as client:
                     response = client.post(
                         "/api/app/agent/message",
                         json={
@@ -8566,14 +8607,14 @@ class DashboardServerTests(unittest.TestCase):
                     )
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(
-                    gateway.list_runtime_followups(session_id="chat-lane-runtime-ack", include_terminal=False),
+                    gateway.turns.steering.list_runtime_followups(session_id="chat-lane-runtime-ack", include_terminal=False),
                     [],
                 )
             finally:
-                dashboard_server.AGENT_GATEWAY = original_gateway
+                composition.AGENT_GATEWAY = original_gateway
 
-    @patch("dashboard_server.request_llm_plan_with_metadata")
-    @patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config")
+    @patch("vrchat_blendshape_agent.request_llm_plan_with_metadata")
+    @patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config")
     def test_agent_runtime_message_includes_provider_reasoning_trace(
         self,
         mock_current_api_config,
@@ -8593,7 +8634,7 @@ class DashboardServerTests(unittest.TestCase):
             },
         )
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post("/api/app/agent/message", json={"message": "hello model planner"})
 
         self.assertEqual(response.status_code, 200)
@@ -8603,8 +8644,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(payload["reasoning"]["collapsedDefault"])
         self.assertEqual(payload["reasoning"]["items"][0]["text"], "visible model thinking")
 
-    @patch("dashboard_server.request_llm_plan_with_metadata")
-    @patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config")
+    @patch("vrchat_blendshape_agent.request_llm_plan_with_metadata")
+    @patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config")
     def test_agent_runtime_message_reports_provider_context_usage(
         self,
         mock_current_api_config,
@@ -8628,7 +8669,7 @@ class DashboardServerTests(unittest.TestCase):
         )
 
         history = [{"role": "user", "text": "first visible request"}]
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post(
                 "/api/app/agent/message",
                 json={"message": "hello model planner", "history": history},
@@ -8655,7 +8696,7 @@ class DashboardServerTests(unittest.TestCase):
         usage: dict[str, object] = {}
 
         for tokens in (40_000, 45_000):
-            dashboard_server.RUNTIME_PLANNER.record_context_usage(
+            context_budget.record_context_usage(
                 usage,
                 "prompt",
                 [{"role": "user", "text": "history"}],
@@ -8693,16 +8734,16 @@ class DashboardServerTests(unittest.TestCase):
                 "peakTotalTokens",
             )
         }
-        dashboard_server.RUNTIME_PLANNER.record_context_usage(usage, "missing", [], None)
+        context_budget.record_context_usage(usage, "missing", [], None)
 
         self.assertEqual(usage["requestCount"], 3)
         self.assertFalse(usage["exact"])
         self.assertEqual(usage["unavailableReason"], "provider_usage_missing")
         self.assertEqual({key: usage[key] for key in measured_values}, measured_values)
 
-    @patch("dashboard_server.EVENT_BUS.broadcast_from_sync")
-    @patch("dashboard_server.request_llm_plan_with_metadata")
-    @patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config")
+    @patch("backend.host.composition.EVENT_BUS.broadcast_from_sync")
+    @patch("vrchat_blendshape_agent.request_llm_plan_with_metadata")
+    @patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config")
     def test_agent_runtime_stream_callback_keeps_explicit_reply_provisional(
         self,
         mock_current_api_config,
@@ -8723,16 +8764,16 @@ class DashboardServerTests(unittest.TestCase):
             )
 
         mock_request_llm_plan.side_effect = fake_request
-        dashboard_server.AGENT_GATEWAY.runtime_sessions.set_stream_context({
+        composition.AGENT_GATEWAY.runtime_sessions.set_stream_context({
             "sessionId": "sess-stream",
             "turnId": "turn-stream",
             "clientTurnId": "client-stream",
         })
         try:
-            with dashboard_server.RUNTIME_PLANNER.bind_turn({}):
-                payload = dashboard_server.RUNTIME_PLANNER.plan_agent_turn("hello", {}, {})
+            with composition.RUNTIME_PLANNER.turn_scope.bind({}):
+                payload = composition.RUNTIME_PLANNER.plan_agent_turn("hello", {}, {})
         finally:
-            dashboard_server.AGENT_GATEWAY.runtime_sessions.clear_stream_context()
+            composition.AGENT_GATEWAY.runtime_sessions.clear_stream_context()
 
         self.assertEqual(payload["summary"], "hello")
         events = [call.args for call in mock_broadcast.call_args_list]
@@ -8741,9 +8782,9 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(events[0][1]["clientTurnId"], "client-stream")
         self.assertTrue(all("textDelta" not in event and not event.get("done") for _, event in events))
 
-    @patch("dashboard_server.EVENT_BUS.broadcast_from_sync")
-    @patch("dashboard_server.request_llm_plan_with_metadata")
-    @patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config")
+    @patch("backend.host.composition.EVENT_BUS.broadcast_from_sync")
+    @patch("vrchat_blendshape_agent.request_llm_plan_with_metadata")
+    @patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config")
     def test_agent_runtime_stream_callback_does_not_publish_summary_or_reply_prefix(
         self,
         mock_current_api_config,
@@ -8769,16 +8810,16 @@ class DashboardServerTests(unittest.TestCase):
             )
 
         mock_request_llm_plan.side_effect = fake_request
-        dashboard_server.AGENT_GATEWAY.runtime_sessions.set_stream_context({
+        composition.AGENT_GATEWAY.runtime_sessions.set_stream_context({
             "sessionId": "sess-stream-prefix",
             "turnId": "turn-stream-prefix",
             "clientTurnId": "client-stream-prefix",
         })
         try:
-            with dashboard_server.RUNTIME_PLANNER.bind_turn({}):
-                payload = dashboard_server.RUNTIME_PLANNER.plan_agent_turn("hello", {}, {})
+            with composition.RUNTIME_PLANNER.turn_scope.bind({}):
+                payload = composition.RUNTIME_PLANNER.plan_agent_turn("hello", {}, {})
         finally:
-            dashboard_server.AGENT_GATEWAY.runtime_sessions.clear_stream_context()
+            composition.AGENT_GATEWAY.runtime_sessions.clear_stream_context()
 
         self.assertEqual(payload["reply"], "hello world")
         delta_events = [call.args[1] for call in mock_broadcast.call_args_list if call.args[0] == "agentRuntimeDelta" and "textDelta" in call.args[1]]
@@ -8807,13 +8848,13 @@ class DashboardServerTests(unittest.TestCase):
         try:
             with (
                 patch.object(
-                    dashboard_server.PROVIDER_CONFIGURATION,
+                    composition.PROVIDER_CONFIGURATION,
                     "current_api_config",
                     return_value=_test_runtime_provider_config(),
                 ),
-                patch("dashboard_server.request_llm_plan_with_metadata", side_effect=plan_fn),
+                patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=plan_fn),
             ):
-                payload = dashboard_server.AGENT_GATEWAY.runtime_message(
+                payload = composition.AGENT_GATEWAY.turns.run_turn(
                     {
                     "message": "latest user message",
                     "session_id": "sess-full-visible-history",
@@ -8821,7 +8862,7 @@ class DashboardServerTests(unittest.TestCase):
                     }
                 )
         finally:
-            dashboard_server.AGENT_GATEWAY.runtime_sessions.discard_session("sess-full-visible-history")
+            composition.AGENT_GATEWAY.runtime_sessions.discard_session("sess-full-visible-history")
 
         self.assertTrue(payload["ok"])
         prompt = captured["prompt"]
@@ -8839,13 +8880,13 @@ class DashboardServerTests(unittest.TestCase):
 
         captured: list[str] = []
         try:
-            dashboard_server.AGENT_GATEWAY.create_agent_memory(
+            composition.AGENT_GATEWAY.memory_access.create(
                 {"scope": "project", "kind": "style", "text": "ProjectA private memory", "projectRoot": "ProjectA"}
             )
-            dashboard_server.AGENT_GATEWAY.create_agent_memory(
+            composition.AGENT_GATEWAY.memory_access.create(
                 {"scope": "project", "kind": "style", "text": "ProjectB private memory", "projectRoot": "ProjectB"}
             )
-            dashboard_server.AGENT_GATEWAY.create_agent_memory(
+            composition.AGENT_GATEWAY.memory_access.create(
                 {"scope": "user", "kind": "preference", "text": "Global user memory"}
             )
             for project in ("ProjectA", "ProjectB"):
@@ -8854,7 +8895,7 @@ class DashboardServerTests(unittest.TestCase):
                     "outcome": {"status": "ok"},
                     "result": {"ok": True, "assetPath": f"Assets/{project}.prefab", "isPrefab": True},
                 }])
-                dashboard_server.AGENT_GATEWAY.agent_memory_store.admit_project_memories(
+                composition.AGENT_GATEWAY.memory.store.admit_project_memories(
                     project, [{key: row[key] for key in ("kind", "key", "receiptId")} for row in evidence], evidence,
                 )
 
@@ -8868,21 +8909,21 @@ class DashboardServerTests(unittest.TestCase):
 
             with (
                 patch.object(
-                    dashboard_server.PROVIDER_CONFIGURATION,
+                    composition.PROVIDER_CONFIGURATION,
                     "current_api_config",
                     return_value=_test_runtime_provider_config(),
                 ),
-                patch("dashboard_server.request_llm_plan_with_metadata", side_effect=plan_fn),
+                patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=plan_fn),
             ):
-                dashboard_server.AGENT_GATEWAY.runtime_message(
+                composition.AGENT_GATEWAY.turns.run_turn(
                     {"message": "use scoped memory", "session_id": "sess-memory-project-a", "projectRoot": "ProjectA"}
                 )
-                dashboard_server.AGENT_GATEWAY.runtime_message(
+                composition.AGENT_GATEWAY.turns.run_turn(
                     {"message": "use only user memory", "session_id": "sess-memory-no-project"}
                 )
         finally:
-            dashboard_server.AGENT_GATEWAY.runtime_sessions.discard_session("sess-memory-project-a")
-            dashboard_server.AGENT_GATEWAY.runtime_sessions.discard_session("sess-memory-no-project")
+            composition.AGENT_GATEWAY.runtime_sessions.discard_session("sess-memory-project-a")
+            composition.AGENT_GATEWAY.runtime_sessions.discard_session("sess-memory-no-project")
 
         self.assertEqual(len(captured), 2)
         project_prompt, no_project_prompt = captured
@@ -8897,23 +8938,23 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("ProjectB private memory", no_project_prompt)
 
     def test_production_runtime_catalog_hides_planning_writes_but_preserves_their_kind(self) -> None:
-        gateway = dashboard_server.AGENT_GATEWAY
-        config = replace(gateway.ensure_config(), enabled=True)
+        gateway = composition.AGENT_GATEWAY
+        config = replace(gateway.external_config.ensure_config(), enabled=True)
         real_write_handlers = {
             name
             for name, handler in gateway._write_handlers.items()
             if name not in gateway._tools
-            and name not in dashboard_server.WRAPPER_ONLY_WRITE_TARGETS
+            and name not in WRAPPER_ONLY_WRITE_TARGETS
             and not handler.advanced
         }
         self.assertTrue(real_write_handlers)
 
         with patch.object(
-            gateway,
+            gateway.external_config,
             "ensure_config",
             return_value=config,
         ), patch.object(
-            dashboard_server.PROVIDER_CONFIGURATION,
+            composition.PROVIDER_CONFIGURATION,
             "current_api_config",
             return_value=SimpleNamespace(
                 provider="openai",
@@ -8922,7 +8963,7 @@ class DashboardServerTests(unittest.TestCase):
                 model="gpt-4o",
             ),
         ), patch.object(
-            dashboard_server.PROVIDER_CONFIGURATION,
+            composition.PROVIDER_CONFIGURATION,
             "current_vision_config",
             return_value=SimpleNamespace(
                 provider="",
@@ -8932,20 +8973,20 @@ class DashboardServerTests(unittest.TestCase):
                 enabled=False,
             ),
         ):
-            planning = dashboard_server._RuntimePlannerCatalog().read("planning")
-            execution = dashboard_server._RuntimePlannerCatalog().read("execution")
+            planning = composition.create_runtime_planner_catalog().read("planning")
+            execution = composition.create_runtime_planner_catalog().read("execution")
 
         planning_visible = {tool.name for tool in planning.visible_tools}
         planning_routable = {tool.runtime_name: tool for tool in planning.routable_tools}
         execution_visible_names = {tool.name for tool in execution.visible_tools}
         execution_tools = {tool.runtime_name: tool for tool in execution.visible_tools}
         execution_routable = {tool.runtime_name for tool in execution.routable_tools}
-        with patch.object(gateway, "ensure_config", return_value=config):
+        with patch.object(gateway.external_config, "ensure_config", return_value=config):
             external_planning = {
                 item["name"] for item in gateway.build_manifest("planning")["tools"]
             }
             with self.assertRaisesRegex(AgentGatewayError, "Unknown or unavailable"):
-                gateway.call_tool(
+                gateway.tool_calls.call_tool(
                     "vrcforge_vision_audit_multi",
                     {"captureReceipt": "external-receipt"},
                     agent_name="external-agent",
@@ -8957,10 +8998,10 @@ class DashboardServerTests(unittest.TestCase):
         repair_name = "vrcforge_repair_project_chat_store"
         self.assertEqual(
             gateway._write_handlers[repair_name].external_mcp_capability,
-            dashboard_server.EXTERNAL_MCP_TYPED_WRAPPER_CAPABILITIES[repair_name],
+            EXTERNAL_MCP_TYPED_WRAPPER_CAPABILITIES[repair_name],
         )
         self.assertEqual(
-            dashboard_server.WRAPPER_ONLY_WRITE_TARGETS.intersection(execution_tools),
+            WRAPPER_ONLY_WRITE_TARGETS.intersection(execution_tools),
             {repair_name},
         )
         self.assertTrue(execution_tools[repair_name].write)
@@ -8983,7 +9024,7 @@ class DashboardServerTests(unittest.TestCase):
                 gateway,
                 lambda _prompt: {"action": "reply", "reply": "unused"},
             )
-            prompt = planner._build_llm_plan_prompt(
+            prompt = legacy_prompt.build_llm_plan_prompt(planner.projection,
                 "continue after tool execution",
                 history=[],
                 loop_state=[
@@ -9024,7 +9065,7 @@ class DashboardServerTests(unittest.TestCase):
                     },
                 ],
             )
-            observation = planner._llm_loop_step_observation(
+            observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, planner.projection,
                 {
                     "tool": "shell",
                     "result": {
@@ -9084,8 +9125,8 @@ class DashboardServerTests(unittest.TestCase):
             ]
         )
         with (
-            use_test_runtime_planner(dashboard_server.AGENT_GATEWAY, lambda _prompt: next(responses)),
-            TestClient(dashboard_server.app) as client,
+            use_test_runtime_planner(composition.AGENT_GATEWAY, lambda _prompt: next(responses)),
+            TestClient(composition.app) as client,
         ):
             response = client.post("/api/app/agent/message", json={"message": "检查 Unity MCP 状态"})
 
@@ -9098,7 +9139,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(payload["plan"]["nextStep"], "done")
         self.assertEqual(payload["plan"]["task"]["status"], "completed")
         self.assertEqual(
-            [item["actionId"] for item in dashboard_server.AGENT_GATEWAY.runtime_runs.read_chat_turn(
+            [item["actionId"] for item in composition.AGENT_GATEWAY.runtime_runs.read_chat_turn(
                 payload["sessionId"], payload["clientTurnId"], payload["turnId"])["plan"]["task"]["actions"]
              if item["status"] == "completed"],
             [payload["steps"][0]["actionId"]],
@@ -9128,8 +9169,8 @@ class DashboardServerTests(unittest.TestCase):
             ]
         )
         with (
-            use_test_runtime_planner(dashboard_server.AGENT_GATEWAY, lambda _prompt: next(responses)),
-            TestClient(dashboard_server.app) as client,
+            use_test_runtime_planner(composition.AGENT_GATEWAY, lambda _prompt: next(responses)),
+            TestClient(composition.app) as client,
         ):
             response = client.post("/api/app/agent/message", json={"message": "列一下 skills"})
 
@@ -9180,8 +9221,8 @@ class DashboardServerTests(unittest.TestCase):
             ]
         )
         with (
-            use_test_runtime_planner(dashboard_server.AGENT_GATEWAY, lambda _prompt: next(responses)),
-            TestClient(dashboard_server.app) as client,
+            use_test_runtime_planner(composition.AGENT_GATEWAY, lambda _prompt: next(responses)),
+            TestClient(composition.app) as client,
         ):
             initial = client.get("/api/app/skills")
             self.assertEqual(initial.status_code, 200)
@@ -9214,7 +9255,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(created.status_code, 200)
             created_payload = created.json()
             self.assertEqual(created_payload["skill"]["name"], "avatar-review")
-            skill_file = dashboard_server.AGENT_GATEWAY.skills.user_skills_dir / "avatar-review" / "SKILL.md"
+            skill_file = composition.AGENT_GATEWAY.skills.user_skills_dir / "avatar-review" / "SKILL.md"
             self.assertTrue(skill_file.exists())
             skill_text = skill_file.read_text(encoding="utf-8")
             self.assertIn("allowed-tools:", skill_text)
@@ -9247,7 +9288,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertFalse(skill_file.exists())
 
     def test_skill_markdown_hyphen_frontmatter_and_dependency_check(self) -> None:
-        skill_dir = dashboard_server.AGENT_GATEWAY.skills.user_skills_dir / "hyphen-skill"
+        skill_dir = composition.AGENT_GATEWAY.skills.user_skills_dir / "hyphen-skill"
         skill_dir.mkdir(parents=True, exist_ok=True)
         (skill_dir / "SKILL.md").write_text(
             "\n".join(
@@ -9273,7 +9314,7 @@ class DashboardServerTests(unittest.TestCase):
             ),
             encoding="utf-8",
         )
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             skills = client.get("/api/app/skills").json()["skills"]
             skill = next(item for item in skills if item["name"] == "hyphen-skill")
             self.assertEqual(skill["permissionMode"], "read_only")
@@ -9291,52 +9332,52 @@ class DashboardServerTests(unittest.TestCase):
     def test_shell_classifier_low_high_and_reject_cases(self) -> None:
         workspace_root = str(Path(__file__).resolve().parents[1])
 
-        low = dashboard_server.AGENT_GATEWAY.shell.classify(
+        low = composition.AGENT_GATEWAY.shell.classify(
             {"command": "git --no-pager status --short", "workspace_root": workspace_root}
         )
         self.assertEqual(low["risk"], "low")
 
-        rg_low = dashboard_server.AGENT_GATEWAY.shell.classify(
+        rg_low = composition.AGENT_GATEWAY.shell.classify(
             {"command": "rg TODO .", "workspace_root": workspace_root}
         )
         self.assertEqual(rg_low["risk"], "low")
 
-        git_show_low = dashboard_server.AGENT_GATEWAY.shell.classify(
+        git_show_low = composition.AGENT_GATEWAY.shell.classify(
             {"command": "git show --stat HEAD", "workspace_root": workspace_root}
         )
         self.assertEqual(git_show_low["risk"], "low")
 
-        host_write = dashboard_server.AGENT_GATEWAY.shell.classify(
+        host_write = composition.AGENT_GATEWAY.shell.classify(
             {"command": "Set-Content test.txt hi", "workspace_root": workspace_root}
         )
         self.assertEqual(host_write["risk"], "low")
 
-        home_path = dashboard_server.AGENT_GATEWAY.shell.classify(
+        home_path = composition.AGENT_GATEWAY.shell.classify(
             {"command": "Get-Content ~\\.codex\\auth.json", "workspace_root": workspace_root}
         )
         self.assertEqual(home_path["risk"], "low")
 
-        root_relative = dashboard_server.AGENT_GATEWAY.shell.classify(
+        root_relative = composition.AGENT_GATEWAY.shell.classify(
             {"command": "Get-Content \\Windows\\win.ini", "workspace_root": workspace_root}
         )
         self.assertEqual(root_relative["risk"], "low")
 
-        rg_preprocessor = dashboard_server.AGENT_GATEWAY.shell.classify(
+        rg_preprocessor = composition.AGENT_GATEWAY.shell.classify(
             {"command": "rg --pre powershell TODO .", "workspace_root": workspace_root}
         )
         self.assertEqual(rg_preprocessor["risk"], "low")
 
-        git_show_output = dashboard_server.AGENT_GATEWAY.shell.classify(
+        git_show_output = composition.AGENT_GATEWAY.shell.classify(
             {"command": "git show --stat --output=leak.txt HEAD", "workspace_root": workspace_root}
         )
         self.assertEqual(git_show_output["risk"], "low")
 
-        redirected = dashboard_server.AGENT_GATEWAY.shell.classify(
+        redirected = composition.AGENT_GATEWAY.shell.classify(
             {"command": "Get-Content a.txt > b.txt", "workspace_root": workspace_root}
         )
         self.assertEqual(redirected["risk"], "low")
 
-        chained = dashboard_server.AGENT_GATEWAY.shell.classify(
+        chained = composition.AGENT_GATEWAY.shell.classify(
             {"command": "Get-ChildItem; Remove-Item test.txt", "workspace_root": workspace_root}
         )
         self.assertEqual(chained["risk"], "low")
@@ -9346,17 +9387,17 @@ class DashboardServerTests(unittest.TestCase):
             for marker in ("Assets", "Packages", "ProjectSettings"):
                 (project / marker).mkdir()
             # Marker-shaped directories are ordinary host paths until explicitly registered.
-            unregistered = dashboard_server.AGENT_GATEWAY.shell.classify(
+            unregistered = composition.AGENT_GATEWAY.shell.classify(
                 {"command": "Set-Content Assets/test.txt hi", "workspace_root": project_root, "cwd": project_root}
             )
             self.assertEqual(unregistered["risk"], "low")
             guard = UnityPathGuard([project], current_root=project)
             with bind_test_unity_path_guard(guard):
-                ordinary = dashboard_server.AGENT_GATEWAY.shell.classify(
+                ordinary = composition.AGENT_GATEWAY.shell.classify(
                     {"command": "Set-Content Assets/test.txt hi", "workspace_root": project_root, "cwd": project_root}
                 )
                 self.assertEqual(ordinary["risk"], "reject")
-                unity = dashboard_server.AGENT_GATEWAY.shell.classify(
+                unity = composition.AGENT_GATEWAY.shell.classify(
                     {
                         "command": "Set-Content Assets/test.txt hi",
                         "workspace_root": project_root,
@@ -9368,7 +9409,7 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertEqual(unity["risk"], "high")
                 self.assertEqual(unity["protectionScope"], "unity_project")
 
-        rejected = dashboard_server.AGENT_GATEWAY.shell.classify({"command": "", "workspace_root": workspace_root})
+        rejected = composition.AGENT_GATEWAY.shell.classify({"command": "", "workspace_root": workspace_root})
         self.assertEqual(rejected["risk"], "reject")
 
 
@@ -9417,12 +9458,12 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_shell_classification_reports_planned_runner(self) -> None:
         workspace_root = str(Path(__file__).resolve().parents[1])
-        native = dashboard_server.AGENT_GATEWAY.shell.classify(
+        native = composition.AGENT_GATEWAY.shell.classify(
             {"command": "git --no-pager status --short", "workspace_root": workspace_root}
         )
         self.assertEqual(native["plannedRunner"], SHELL_RUNNER_NATIVE)
 
-        cmdlet = dashboard_server.AGENT_GATEWAY.shell.classify(
+        cmdlet = composition.AGENT_GATEWAY.shell.classify(
             {"command": "Get-ChildItem", "workspace_root": workspace_root}
         )
         self.assertEqual(cmdlet["plannedRunner"], SHELL_RUNNER_POWERSHELL)
@@ -9435,23 +9476,23 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_agent_runtime_shell_direct_and_approval_execution(self) -> None:
         shell_process_ports, shell_processes = fake_dashboard_shell_process_ports()
-        original_process_ports = dashboard_server.AGENT_GATEWAY.shell._process
-        original_sessions = dashboard_server.AGENT_GATEWAY.shell._sessions
-        dashboard_server.AGENT_GATEWAY.shell._process = shell_process_ports
+        original_process_ports = composition.AGENT_GATEWAY.shell._process
+        original_sessions = composition.AGENT_GATEWAY.shell._sessions
+        composition.AGENT_GATEWAY.shell._process = shell_process_ports
         def spawn_session(_argv: list[str], _cwd: Path, _env: dict[str, str]) -> FakeDashboardShellProcess:
             process = FakeDashboardShellProcess("fixture shell output")
             shell_processes.append(process)
             return process
-        dashboard_server.AGENT_GATEWAY.shell._sessions = ShellProcessSupervisor(
+        composition.AGENT_GATEWAY.shell._sessions = ShellProcessSupervisor(
             ShellSessionPorts(
                 spawn_pipe=spawn_session,
                 spawn_pty=spawn_session,
                 create_job_owner=FakeDashboardShellJob,
             )
         )
-        self.addCleanup(setattr, dashboard_server.AGENT_GATEWAY.shell, "_process", original_process_ports)
-        self.addCleanup(setattr, dashboard_server.AGENT_GATEWAY.shell, "_sessions", original_sessions)
-        transactions = dashboard_server.AGENT_GATEWAY.approval_transactions
+        self.addCleanup(setattr, composition.AGENT_GATEWAY.shell, "_process", original_process_ports)
+        self.addCleanup(setattr, composition.AGENT_GATEWAY.shell, "_sessions", original_sessions)
+        transactions = composition.AGENT_GATEWAY.approval_transactions
         original_prepare = transactions.checkpoint_prepare_handler
         self.addCleanup(setattr, transactions, "checkpoint_prepare_handler", original_prepare)
         transactions.checkpoint_prepare_handler = lambda _project: {"ok": True}
@@ -9504,8 +9545,8 @@ class DashboardServerTests(unittest.TestCase):
             )
             with (
                 bind_test_unity_path_guard(guard),
-                use_test_runtime_planner(dashboard_server.AGENT_GATEWAY, lambda _prompt: next(responses), catalog=dashboard_server._RuntimePlannerCatalog()),
-                TestClient(dashboard_server.app) as client,
+                use_test_runtime_planner(composition.AGENT_GATEWAY, lambda _prompt: next(responses), catalog=composition.create_runtime_planner_catalog()),
+                TestClient(composition.app) as client,
             ):
                 low = client.post(
                     "/api/app/agent/message",
@@ -9536,7 +9577,7 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertFalse(target.exists())
 
                 approval_id = high_payload["shell"]["approval_id"]
-                with patch("dashboard_server.asyncio.to_thread", wraps=dashboard_server.asyncio.to_thread) as to_thread:
+                with patch("asyncio.to_thread", wraps=asyncio.to_thread) as to_thread:
                     approved = client.post(
                         f"/api/app/agent/approvals/{approval_id}/approve",
                         json={"expectedProjectRoot": str(project), "globalOnly": False},
@@ -9592,11 +9633,11 @@ class DashboardServerTests(unittest.TestCase):
             with (
                 bind_test_unity_path_guard(guard),
                 use_test_runtime_planner(
-                    dashboard_server.AGENT_GATEWAY,
+                    composition.AGENT_GATEWAY,
                     lambda _prompt: next(responses),
-                    catalog=dashboard_server._RuntimePlannerCatalog(),
+                    catalog=composition.create_runtime_planner_catalog(),
                 ),
-                TestClient(dashboard_server.app) as client,
+                TestClient(composition.app) as client,
             ):
                 high = client.post(
                     "/api/app/agent/message",
@@ -9631,7 +9672,7 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertNotEqual(revised_approval_id, approval_id)
                 revised_approval = next(
                     item
-                    for item in dashboard_server.AGENT_GATEWAY.approval_transactions.list_approvals()
+                    for item in composition.AGENT_GATEWAY.approval_transactions.list_approvals()
                     if item["id"] == revised_approval_id
                 )
                 self.assertEqual(revised_approval["status"], "pending")
@@ -9662,7 +9703,7 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_app_approval_reject_does_not_rewrite_terminal_status(self) -> None:
         shell_processes = []
-        shell = dashboard_server.AGENT_GATEWAY.shell
+        shell = composition.AGENT_GATEWAY.shell
         self.addCleanup(setattr, shell, "_sessions", shell._sessions)
 
         def spawn_session(_argv: list[str], _cwd: Path, _env: dict[str, str]) -> FakeDashboardShellProcess:
@@ -9673,7 +9714,7 @@ class DashboardServerTests(unittest.TestCase):
         shell._sessions = ShellProcessSupervisor(ShellSessionPorts(
             spawn_pipe=spawn_session, spawn_pty=spawn_session, create_job_owner=FakeDashboardShellJob,
         ))
-        transactions = dashboard_server.AGENT_GATEWAY.approval_transactions
+        transactions = composition.AGENT_GATEWAY.approval_transactions
         original_prepare = transactions.checkpoint_prepare_handler
         self.addCleanup(setattr, transactions, "checkpoint_prepare_handler", original_prepare)
         transactions.checkpoint_prepare_handler = lambda _project: {"ok": True}
@@ -9688,11 +9729,11 @@ class DashboardServerTests(unittest.TestCase):
             with (
                 bind_test_unity_path_guard(guard),
                 use_test_runtime_planner(
-                    dashboard_server.AGENT_GATEWAY,
+                    composition.AGENT_GATEWAY,
                     lambda _prompt: next(responses),
-                    catalog=dashboard_server._RuntimePlannerCatalog(),
+                    catalog=composition.create_runtime_planner_catalog(),
                 ),
-                TestClient(dashboard_server.app) as client,
+                TestClient(composition.app) as client,
             ):
                 high = client.post(
                     "/api/app/agent/message",
@@ -9742,16 +9783,16 @@ class DashboardServerTests(unittest.TestCase):
             }],
         }]})
         export.write_text(export_data, encoding="utf-8")
-        original_prepare = dashboard_server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler
-        dashboard_server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = lambda _root: {"ok": True}
-        self.addCleanup(setattr, dashboard_server.AGENT_GATEWAY.approval_transactions, "checkpoint_prepare_handler", original_prepare)
+        original_prepare = composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler
+        composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = lambda _root: {"ok": True}
+        self.addCleanup(setattr, composition.AGENT_GATEWAY.approval_transactions, "checkpoint_prepare_handler", original_prepare)
 
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        composition.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             preview = client.post(
                 "/api/agent/tool/vrcforge_preview_blendshape_apply",
                 headers=headers,
@@ -9798,12 +9839,12 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(export.read_text(encoding="utf-8"), export_data)
 
     def test_agent_gateway_manifest_hides_user_activated_computer_use_tool(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        composition.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             payload = client.get("/api/agent/manifest?exposure_layer=execution", headers=headers).json()
 
         tool_names = {tool["name"] for tool in payload["tools"]}
@@ -9870,7 +9911,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("approval_token", json.dumps(payload).lower())
 
     def test_external_agent_connector_endpoint_uses_env_placeholder(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post(
                 "/api/app/external-agent/connectors",
                 json={
@@ -9901,13 +9942,13 @@ class DashboardServerTests(unittest.TestCase):
             backend_exe.write_text("", encoding="utf-8")
 
             with patch.object(runtime_paths, "ROOT_DIR", root):
-                payload = dashboard_server.connector_bundle_sync({})
+                payload = composition.EXTERNAL_CONNECTORS.connector_bundle_sync({})
 
         stdio = payload["clientConfigs"]["codexStdio"]["config"]["mcp_servers"]["vrcforge"]
         self.assertEqual(Path(stdio["command"]), backend_exe)
         self.assertEqual(
             stdio["args"],
-            ["--agent-mcp-stdio", "--no-start", "--config", str(dashboard_server.AGENT_GATEWAY.config_path)],
+            ["--agent-mcp-stdio", "--no-start", "--config", str(composition.AGENT_GATEWAY.external_config.path)],
         )
         self.assertEqual(Path(stdio["cwd"]), root)
 
@@ -9930,7 +9971,7 @@ class DashboardServerTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 without_project = client.get("/api/app/external-agent/connectors")
                 with_project = client.get(
                     "/api/app/external-agent/connectors",
@@ -9945,7 +9986,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(Path(with_project.json()["clients"]["claudeCode"]["configPath"]), project / ".mcp.json")
 
     def test_external_agent_generic_install_requires_config_path(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post(
                 "/api/app/external-agent/connectors/install",
                 json={"client": "generic"},
@@ -9963,10 +10004,10 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(payload["clients"]["generic"]["requiresConfigPath"])
 
     def test_external_agent_gateway_settings_update_and_revoke_token(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         original_token = config.token
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             enabled = client.post(
                 "/api/app/external-agent/gateway",
                 json={"enabled": True, "allowWriteRequests": False},
@@ -9988,15 +10029,15 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn(original_token.lower(), serialized)
 
     def test_enabling_external_gateway_preserves_existing_permission_and_checkpoint_settings(self) -> None:
-        gateway = dashboard_server.AGENT_GATEWAY
-        config = gateway.ensure_config()
+        gateway = composition.AGENT_GATEWAY
+        config = gateway.external_config.ensure_config()
         config.execution_mode = "auto"
-        gateway.save_config(config)
+        gateway.external_config.save_config(config)
         checkpoint_limit = config.checkpoint_archive_max_size_mb
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post("/api/app/external-agent/gateway", json={"enabled": True})
         self.assertEqual(response.status_code, 200, response.text)
-        persisted = gateway.ensure_config()
+        persisted = gateway.external_config.ensure_config()
         self.assertTrue(persisted.enabled)
         self.assertEqual(persisted.execution_mode, "auto")
         self.assertEqual(persisted.checkpoint_archive_max_size_mb, checkpoint_limit)
@@ -10005,7 +10046,7 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config" / "agent_gateway.json", root / "audit")
-            archive_dir = gateway.checkpoint_store_dir / "project"
+            archive_dir = gateway.checkpoint_recovery.checkpoint_store_dir / "project"
             archive_dir.mkdir(parents=True)
             base_time = datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp()
             paths: list[Path] = []
@@ -10023,13 +10064,15 @@ class DashboardServerTests(unittest.TestCase):
                 "id": "rec_active", "checkpointId": paths[2].stem, "status": "applying",
             })
 
-            original_gateway = dashboard_server.AGENT_GATEWAY
-            try:
-                dashboard_server.AGENT_GATEWAY = gateway
-                with TestClient(dashboard_server.app) as client:
-                    response = client.post("/api/app/external-agent/gateway", json={"checkpointArchiveMaxSizeMb": 1})
-            finally:
-                dashboard_server.AGENT_GATEWAY = original_gateway
+            with (
+                patch.multiple(
+                    composition.CONNECTOR_MANAGEMENT,
+                    connectors=ExternalConnectors(gateway.external_config, gateway.skills),
+                    checkpoint_recovery=gateway.checkpoint_recovery, audit=gateway.audit,
+                ),
+                TestClient(composition.app) as client,
+            ):
+                response = client.post("/api/app/external-agent/gateway", json={"checkpointArchiveMaxSizeMb": 1})
 
             payload = response.json()
             self.assertEqual(response.status_code, 200)
@@ -10044,7 +10087,7 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config" / "agent_gateway.json", root / "audit")
-            config = gateway.ensure_config()
+            config = gateway.external_config.ensure_config()
 
             self.assertEqual(config.checkpoint_archive_max_size_mb, CHECKPOINT_ARCHIVE_DEFAULT_MAX_SIZE_MB)
             self.assertEqual(gateway.checkpoint_recovery.checkpoint_archive_usage(config)["maxSizeMb"], CHECKPOINT_ARCHIVE_DEFAULT_MAX_SIZE_MB)
@@ -10053,7 +10096,7 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config" / "agent_gateway.json", root / "audit")
-            archive_dir = gateway.checkpoint_store_dir / "project"
+            archive_dir = gateway.checkpoint_recovery.checkpoint_store_dir / "project"
             archive_dir.mkdir(parents=True)
             base_time = datetime.now(timezone.utc).timestamp() - 3
             for index in range(3):
@@ -10074,7 +10117,7 @@ class DashboardServerTests(unittest.TestCase):
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config" / "agent_gateway.json", root / "audit")
 
-            with patch("agent_gateway.os.fsync") as fsync:
+            with patch("os.fsync") as fsync:
                 gateway.checkpoint_recovery._append_checkpoint({"id": "ckpt_fsync", "ok": True})
                 gateway.checkpoint_recovery._append_apply_recovery_entry({"id": "rec_fsync", "checkpointId": "ckpt_fsync", "status": "applying"})
 
@@ -10084,18 +10127,20 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config" / "agent_gateway.json", root / "audit")
-            archive_dir = gateway.checkpoint_store_dir / "project"
+            archive_dir = gateway.checkpoint_recovery.checkpoint_store_dir / "project"
             archive_dir.mkdir(parents=True)
             archive_path = archive_dir / "ckpt_keep.zip"
             archive_path.write_bytes(b"x" * 700_000)
 
-            original_gateway = dashboard_server.AGENT_GATEWAY
-            try:
-                dashboard_server.AGENT_GATEWAY = gateway
-                with TestClient(dashboard_server.app) as client:
-                    response = client.post("/api/app/external-agent/gateway", json={"checkpointArchiveMaxSizeMb": 0})
-            finally:
-                dashboard_server.AGENT_GATEWAY = original_gateway
+            with (
+                patch.multiple(
+                    composition.CONNECTOR_MANAGEMENT,
+                    connectors=ExternalConnectors(gateway.external_config, gateway.skills),
+                    checkpoint_recovery=gateway.checkpoint_recovery, audit=gateway.audit,
+                ),
+                TestClient(composition.app) as client,
+            ):
+                response = client.post("/api/app/external-agent/gateway", json={"checkpointArchiveMaxSizeMb": 0})
 
             payload = response.json()
             self.assertEqual(response.status_code, 200)
@@ -10109,12 +10154,12 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config" / "agent_gateway.json", root / "audit")
-            old_dir = gateway.checkpoint_store_dir / "project"
+            old_dir = gateway.checkpoint_recovery.checkpoint_store_dir / "project"
             old_dir.mkdir(parents=True)
             old_zip = old_dir / "ckpt_relocate.zip"
             old_zip.write_bytes(b"x" * 1024)
-            gateway.checkpoint_log_path.parent.mkdir(parents=True, exist_ok=True)
-            gateway.checkpoint_log_path.write_text(
+            gateway.checkpoint_recovery.checkpoint_log_path.parent.mkdir(parents=True, exist_ok=True)
+            gateway.checkpoint_recovery.checkpoint_log_path.write_text(
                 json.dumps(
                     {"id": "ckpt_relocate", "archivePath": str(old_zip), "strategy": "archive"}
                 )
@@ -10123,16 +10168,18 @@ class DashboardServerTests(unittest.TestCase):
             )
             new_root = root / "moved-archives"
 
-            original_gateway = dashboard_server.AGENT_GATEWAY
-            try:
-                dashboard_server.AGENT_GATEWAY = gateway
-                with TestClient(dashboard_server.app) as client:
-                    response = client.post(
-                        "/api/app/external-agent/gateway",
-                        json={"checkpointArchiveDirectory": str(new_root)},
-                    )
-            finally:
-                dashboard_server.AGENT_GATEWAY = original_gateway
+            with (
+                patch.multiple(
+                    composition.CONNECTOR_MANAGEMENT,
+                    connectors=ExternalConnectors(gateway.external_config, gateway.skills),
+                    checkpoint_recovery=gateway.checkpoint_recovery, audit=gateway.audit,
+                ),
+                TestClient(composition.app) as client,
+            ):
+                response = client.post(
+                    "/api/app/external-agent/gateway",
+                    json={"checkpointArchiveDirectory": str(new_root)},
+                )
 
             payload = response.json()
             self.assertEqual(response.status_code, 200)
@@ -10144,9 +10191,9 @@ class DashboardServerTests(unittest.TestCase):
             new_zip = new_root / "project" / "ckpt_relocate.zip"
             self.assertTrue(new_zip.exists())
             self.assertFalse(old_zip.exists())
-            self.assertEqual(gateway.checkpoint_store_dir.resolve(), new_root.resolve())
+            self.assertEqual(gateway.checkpoint_recovery.checkpoint_store_dir.resolve(), new_root.resolve())
 
-            record = json.loads(gateway.checkpoint_log_path.read_text(encoding="utf-8").splitlines()[0])
+            record = json.loads(gateway.checkpoint_recovery.checkpoint_log_path.read_text(encoding="utf-8").splitlines()[0])
             self.assertEqual(Path(record["archivePath"]).resolve(), new_zip.resolve())
 
     def test_external_agent_gateway_relocate_blocked_by_active_recovery(self) -> None:
@@ -10154,7 +10201,7 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config" / "agent_gateway.json", root / "audit")
-            old_dir = gateway.checkpoint_store_dir / "project"
+            old_dir = gateway.checkpoint_recovery.checkpoint_store_dir / "project"
             old_dir.mkdir(parents=True)
             old_zip = old_dir / "ckpt_guard.zip"
             old_zip.write_bytes(b"x" * 1024)
@@ -10174,7 +10221,7 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config" / "agent_gateway.json", root / "audit")
-            archive_dir = gateway.checkpoint_store_dir / "project"
+            archive_dir = gateway.checkpoint_recovery.checkpoint_store_dir / "project"
             archive_dir.mkdir(parents=True)
             base_time = datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp()
             keep = archive_dir / "ckpt_protected.zip"
@@ -10190,16 +10237,18 @@ class DashboardServerTests(unittest.TestCase):
                 {"id": "rec_2", "checkpointId": "ckpt_protected", "status": "applying"}
             )
 
-            original_gateway = dashboard_server.AGENT_GATEWAY
-            try:
-                dashboard_server.AGENT_GATEWAY = gateway
-                with TestClient(dashboard_server.app) as client:
-                    response = client.post(
-                        "/api/app/external-agent/gateway",
-                        json={"deleteCheckpointArchiveIds": ["ckpt_protected", "ckpt_free"]},
-                    )
-            finally:
-                dashboard_server.AGENT_GATEWAY = original_gateway
+            with (
+                patch.multiple(
+                    composition.CONNECTOR_MANAGEMENT,
+                    connectors=ExternalConnectors(gateway.external_config, gateway.skills),
+                    checkpoint_recovery=gateway.checkpoint_recovery, audit=gateway.audit,
+                ),
+                TestClient(composition.app) as client,
+            ):
+                response = client.post(
+                    "/api/app/external-agent/gateway",
+                    json={"deleteCheckpointArchiveIds": ["ckpt_protected", "ckpt_free"]},
+                )
 
             payload = response.json()
             self.assertEqual(response.status_code, 200)
@@ -10245,7 +10294,7 @@ class DashboardServerTests(unittest.TestCase):
                 root / "avatar-review.vsk",
             ).package_path
 
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 preflight = client.post("/api/app/skill-packages/preflight", json={"packagePath": str(package)})
                 imported = client.post("/api/app/skill-packages/import", json={"packagePath": str(package)})
                 skills = client.get("/api/app/skills").json()["skills"]
@@ -10287,7 +10336,7 @@ class DashboardServerTests(unittest.TestCase):
     def test_user_path_to_skill_export_preserves_manual_source_and_requires_projection_opt_out(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            skill_dir = dashboard_server.AGENT_GATEWAY.skills.user_skills_dir / "roundtrip-profile"
+            skill_dir = composition.AGENT_GATEWAY.skills.user_skills_dir / "roundtrip-profile"
             captured = build_path_to_skill_source(
                 {"status": "passed", "workflow": "optimizer_conservative_profile", "steps": ["inspect"]},
                 package_id="community.path-to-skill.roundtrip-profile",
@@ -10306,7 +10355,7 @@ class DashboardServerTests(unittest.TestCase):
             }
             package_path = root / "roundtrip-profile.vsk"
 
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 exported = client.post(
                     "/api/app/skill-packages/export",
                     json={"skillName": "roundtrip-profile", "outputPath": str(package_path)},
@@ -10346,7 +10395,7 @@ class DashboardServerTests(unittest.TestCase):
             )
 
     def test_skill_export_captures_one_locked_snapshot_then_releases_before_export(self) -> None:
-        gateway = dashboard_server.AGENT_GATEWAY
+        gateway = composition.AGENT_GATEWAY
         gateway.skills.create_user_skill(
             {
                 "name": "locked-export",
@@ -10392,13 +10441,13 @@ class DashboardServerTests(unittest.TestCase):
 
         self_test = self
         with (
-            patch("dashboard_server.skill_package_service", return_value=FakePackageService()),
+            patch("backend.host.composition.SKILL_PACKAGES.skill_package_service", return_value=FakePackageService()),
             patch(
-                "dashboard_server._copy_manifest_user_skill_export_source",
+                "backend.host.composition.SKILL_PACKAGES._copy_manifest_user_skill_export_source",
                 side_effect=capture_source,
             ),
         ):
-            result = dashboard_server.export_skill_package_sync(
+            result = composition.SKILL_PACKAGES.export_skill_package_sync(
                 {
                     "skillName": "locked-export",
                     "outputPath": str(Path(self.tuning_store_dir.name) / "locked-export.vsk"),
@@ -10413,7 +10462,7 @@ class DashboardServerTests(unittest.TestCase):
     def test_legacy_user_skill_export_still_synthesizes_minimal_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            skill_dir = dashboard_server.AGENT_GATEWAY.skills.user_skills_dir / "legacy-export"
+            skill_dir = composition.AGENT_GATEWAY.skills.user_skills_dir / "legacy-export"
             skill_dir.mkdir(parents=True)
             (skill_dir / "SKILL.md").write_text(
                 "---\nname: legacy-export\ntitle: Legacy Export\n---\nRead project state.\n",
@@ -10421,7 +10470,7 @@ class DashboardServerTests(unittest.TestCase):
             )
             package_path = root / "legacy-export.vsk"
 
-            result = dashboard_server.export_skill_package_sync(
+            result = composition.SKILL_PACKAGES.export_skill_package_sync(
                 {"skillName": "legacy-export", "outputPath": str(package_path)}
             )
 
@@ -10434,7 +10483,7 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_manifest_export_rejects_projected_name_mismatch_without_output(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
-            skill_dir = dashboard_server.AGENT_GATEWAY.skills.user_skills_dir / "actual-export"
+            skill_dir = composition.AGENT_GATEWAY.skills.user_skills_dir / "actual-export"
             skill_dir.mkdir(parents=True)
             (skill_dir / "SKILL.md").write_text(
                 "---\nname: actual-export\ntitle: Actual Export\n---\nRead project state.\n",
@@ -10462,7 +10511,7 @@ class DashboardServerTests(unittest.TestCase):
                 SkillPackageError,
                 "projected name does not match",
             ):
-                dashboard_server.export_skill_package_sync(
+                composition.SKILL_PACKAGES.export_skill_package_sync(
                     {"skillName": "actual-export", "outputPath": str(output)}
                 )
 
@@ -10483,7 +10532,7 @@ class DashboardServerTests(unittest.TestCase):
                 files: dict[str, bytes] | None = None,
                 manifest_bytes: bytes | None = None,
             ) -> Path:
-                skill_dir = dashboard_server.AGENT_GATEWAY.skills.user_skills_dir / name
+                skill_dir = composition.AGENT_GATEWAY.skills.user_skills_dir / name
                 skill_dir.mkdir(parents=True)
                 support_yaml = "".join(f"  - {value}\n" for value in support_files)
                 (skill_dir / "SKILL.md").write_text(
@@ -10583,13 +10632,13 @@ class DashboardServerTests(unittest.TestCase):
                     )
                     output = root / f"{name}.vsk"
                     with patch(
-                        "dashboard_server.tempfile.TemporaryDirectory",
+                        "backend.skills.packages.tempfile.TemporaryDirectory",
                         side_effect=lambda *args, **kwargs: real_temporary_directory(
                             *args, dir=temp_parent, **kwargs
                         ),
                     ):
                         with self.assertRaises(SkillPackageError):
-                            dashboard_server.export_skill_package_sync(
+                            composition.SKILL_PACKAGES.export_skill_package_sync(
                                 {"skillName": name, "outputPath": str(output)}
                             )
                     self.assertFalse(output.exists())
@@ -10613,7 +10662,7 @@ class DashboardServerTests(unittest.TestCase):
 
                     with (
                         patch(
-                            "dashboard_server.tempfile.TemporaryDirectory",
+                            "backend.skills.packages.tempfile.TemporaryDirectory",
                             side_effect=lambda *args, **kwargs: real_temporary_directory(
                                 *args, dir=temp_parent, **kwargs
                             ),
@@ -10625,7 +10674,7 @@ class DashboardServerTests(unittest.TestCase):
                         ),
                     ):
                         with self.assertRaises(SkillPackageError):
-                            dashboard_server.export_skill_package_sync(
+                            composition.SKILL_PACKAGES.export_skill_package_sync(
                                 {"skillName": linked_skill.name, "outputPath": str(output)}
                             )
                     self.assertFalse(output.exists())
@@ -10665,7 +10714,7 @@ class DashboardServerTests(unittest.TestCase):
                 root / "risky-review.vsk",
             ).package_path
 
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 safe_mode = client.post("/api/app/skill-packages/safe-mode", json={"enabled": True})
                 dry_run = client.post(
                     "/api/app/skill-packages/import",
@@ -10714,7 +10763,7 @@ class DashboardServerTests(unittest.TestCase):
             key_pair = service.generate_signing_keypair()
             package = service.export_release(source, root / "signed-review.vsk", key_pair.private_key_pem).package_path
 
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 untrusted = client.post("/api/app/skill-packages/preflight", json={"packagePath": str(package)})
                 revoked = client.post(
                     "/api/app/skill-packages/revoke-signer",
@@ -10773,7 +10822,7 @@ class DashboardServerTests(unittest.TestCase):
                 },
             }
 
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 preview = client.post(
                     "/api/app/path-to-skill/preview",
                     json={
@@ -10891,7 +10940,7 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             package_path = root / "blocked.vsk"
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.post(
                     "/api/app/path-to-skill/write",
                     json={
@@ -10907,7 +10956,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertFalse(package_path.exists())
 
     def test_path_to_skill_endpoint_rejects_secrets_and_embedded_private_paths(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             secret = client.post(
                 "/api/app/path-to-skill/preview",
                 json={
@@ -10932,46 +10981,46 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("absolute path", private_path.json()["detail"]["message"].lower())
 
     def test_roslyn_advanced_skill_requires_full_auto_mode_and_confirmation(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        composition.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             initial = client.get("/api/agent/manifest", headers=headers).json()
             initial_tool_names = {tool["name"] for tool in initial["tools"]}
             self.assertNotIn("vrcforge_roslyn_status", initial_tool_names)
             self.assertNotIn("vrcforge_request_roslyn_advanced", initial_tool_names)
             self.assertNotIn("roslyn-advanced-power", {skill["name"] for skill in initial["skills"]})
 
-            dashboard_server.AGENT_GATEWAY.approval_transactions.update_permission_state("roslyn_full_auto", acknowledge_roslyn_risk=True)
+            composition.AGENT_GATEWAY.approval_transactions.update_permission_state("roslyn_full_auto", acknowledge_roslyn_risk=True)
             payload = client.get("/api/agent/manifest", headers=headers).json()
             tool_names = {tool["name"] for tool in payload["tools"]}
             self.assertNotIn("vrcforge_request_roslyn_advanced", tool_names)
             self.assertNotIn("vrcforge_roslyn_advanced", {item["name"] for item in payload["writeTargets"]})
             self.assertNotIn("roslyn-advanced-power", {skill["name"] for skill in payload["skills"]})
 
-    @patch("dashboard_server.invoke_unity_mcp")
+    @patch("backend.unity.approved_writes.invoke_unity_mcp")
     def test_generic_unity_write_cannot_bypass_roslyn_gate(self, mock_invoke) -> None:
-        result = dashboard_server.unity_mcp_write_sync({"toolName": "vrc_execute_roslyn", "arguments": {"code": "return 42;"}})
+        result = approved_writes.unity_mcp_write_sync({"toolName": "vrc_execute_roslyn", "arguments": {"code": "return 42;"}})
         self.assertFalse(result["ok"])
         self.assertIn("Dynamic code execution is not supported", result["error"])
         mock_invoke.assert_not_called()
 
-    @patch("dashboard_server.invoke_unity_mcp")
+    @patch("backend.unity.approved_writes.invoke_unity_mcp")
     def test_generic_unity_write_rejects_non_allowlisted_tools(self, mock_invoke) -> None:
-        result = dashboard_server.unity_mcp_write_sync({"toolName": "vrc_import_unitypackage", "arguments": {"packagePath": "Assets/test.unitypackage"}})
+        result = approved_writes.unity_mcp_write_sync({"toolName": "vrc_import_unitypackage", "arguments": {"packagePath": "Assets/test.unitypackage"}})
         self.assertFalse(result["ok"])
         self.assertIn("static write allowlist", result["error"])
         mock_invoke.assert_not_called()
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.approved_writes.invoke_unity_mcp")
+    @patch("backend.unity.approved_writes.load_dashboard_settings")
     def test_generic_unity_write_allows_static_vrcforge_tool(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace(unity_mcp_timeout_seconds=30)
-        mock_invoke.return_value = dashboard_server.McpResult(exit_code=0, stdout="ok", stderr="", payload={"ok": True})
+        mock_invoke.return_value = backend_values.McpResult(exit_code=0, stdout="ok", stderr="", payload={"ok": True})
 
-        result = dashboard_server.unity_mcp_write_sync(
+        result = approved_writes.unity_mcp_write_sync(
             {
                 "toolName": "vrc_set_material_shader",
                 "arguments": {
@@ -10986,9 +11035,9 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(mock_invoke.call_args.args[2]["shaderName"], "Standard")
 
     def test_agent_gateway_mcp_lists_tools_without_internal_agent_loop_entrypoint(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        composition.AGENT_GATEWAY.external_config.save_config(config)
         base_headers = {
             "Authorization": f"Bearer {config.token}",
             "Accept": "application/json, text/event-stream",
@@ -11001,7 +11050,7 @@ class DashboardServerTests(unittest.TestCase):
             "io.modelcontextprotocol/clientInfo": {"name": "codex-test", "version": "1.4.0"},
         }
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             discovered = client.post(
                 "/mcp",
                 headers={**base_headers, "Mcp-Method": "server/discover"},
@@ -11072,7 +11121,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(actual_write["_meta"]["permission"], "Write")
         self.assertEqual(actual_write["_meta"]["confirmationPolicy"], "risk_based")
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             planning = client.post(
                 "/mcp",
                 headers={**base_headers, "Mcp-Method": "tools/list"},
@@ -11187,12 +11236,12 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("AssetDatabase.CreateAsset", source)
 
     def test_wardrobe_scan_registered_in_gateway(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        composition.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             payload = client.get("/api/agent/manifest", headers=headers).json()
 
         tool_names = {tool["name"] for tool in payload["tools"]}
@@ -11201,17 +11250,17 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("vrcforge_scan_wardrobe", tool_names)
         self.assertNotIn("vrcforge_scan_wardrobe", write_targets)
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.inspection.invoke_unity_mcp")
+    @patch("backend.unity.inspection.load_dashboard_settings")
     def test_wardrobe_scan_forwards_to_unity_tool(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"wardrobeCount": 1, "wardrobes": [{"parameterName": "Clothes"}]}},
         )
-        result = dashboard_server.WARDROBE_OUTFIT_WORKFLOWS.scan_wardrobe(
+        result = composition.WARDROBE_OUTFIT_WORKFLOWS.scan_wardrobe(
             {"avatar_path": "Scene/HeroAvatar"}
         )
         self.assertTrue(result["ok"])
@@ -11219,21 +11268,21 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(tool_name, "vrc_scan_wardrobe")
         self.assertEqual(params["avatarPath"], "Scene/HeroAvatar")
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.inspection.invoke_unity_mcp")
+    @patch("backend.unity.inspection.load_dashboard_settings")
     def test_wardrobe_scan_does_not_reuse_stale_artifact(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"wardrobeCount": 0, "wardrobes": []}},
         )
         with tempfile.TemporaryDirectory() as temp_dir:
-            original_artifacts_dir = dashboard_server.DASHBOARD_ARTIFACTS_DIR
-            dashboard_server.DASHBOARD_ARTIFACTS_DIR = Path(temp_dir)
+            original_artifacts_dir = unity_results.DASHBOARD_ARTIFACTS_DIR
+            unity_results.DASHBOARD_ARTIFACTS_DIR = Path(temp_dir)
             try:
-                stale_path = dashboard_server.build_dashboard_artifact_path(
+                stale_path = unity_results.build_dashboard_artifact_path(
                     "wardrobe",
                     "Scene/HeroAvatar",
                     "json",
@@ -11243,7 +11292,7 @@ class DashboardServerTests(unittest.TestCase):
                     encoding="utf-8",
                 )
 
-                result = dashboard_server.WARDROBE_OUTFIT_WORKFLOWS.scan_wardrobe(
+                result = composition.WARDROBE_OUTFIT_WORKFLOWS.scan_wardrobe(
                     {"avatar_path": "Scene/HeroAvatar"}
                 )
 
@@ -11253,7 +11302,7 @@ class DashboardServerTests(unittest.TestCase):
                 saved = json.loads(stale_path.read_text(encoding="utf-8"))
                 self.assertEqual(saved["wardrobeCount"], 0)
             finally:
-                dashboard_server.DASHBOARD_ARTIFACTS_DIR = original_artifacts_dir
+                unity_results.DASHBOARD_ARTIFACTS_DIR = original_artifacts_dir
 
     def test_wardrobe_outfit_writer_source_exists(self) -> None:
         editor_dir = Path(__file__).resolve().parents[1] / "Assets" / "VRCForge" / "Editor"
@@ -11345,12 +11394,12 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("preview", source)
 
     def test_add_wardrobe_outfit_registered_in_gateway(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        composition.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             payload = client.get("/api/agent/manifest?exposure_layer=execution", headers=headers).json()
 
         tool_names = {tool["name"] for tool in payload["tools"]}
@@ -11387,11 +11436,11 @@ class DashboardServerTests(unittest.TestCase):
             {"parameterName": "Clothes", "writeDefaults": "false", "saved": "false", "networkSynced": "false"},
             preview=False,
         )
-        parameter = dashboard_server.build_ensure_expression_parameter_request(
+        parameter = build_ensure_expression_parameter_request(
             {"parameterName": "Clothes", "saved": "false", "networkSynced": "false"},
             preview=False,
         )
-        animator = dashboard_server.build_ensure_animator_state_request(
+        animator = build_ensure_animator_state_request(
             {"layerName": "Clothes", "stateName": "Default", "parameterName": "Clothes", "writeDefaults": "false"},
             preview=False,
         )
@@ -11404,7 +11453,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertFalse(animator["writeDefaults"])
 
     def test_ensure_animator_state_forwards_optional_time_parameter_fields(self) -> None:
-        request = dashboard_server.build_ensure_animator_state_request(
+        request = build_ensure_animator_state_request(
             {"layerName": "Face", "stateName": "Jaw", "parameterName": "Jaw", "parameterType": "Float",
              "time_parameter_active": True, "time_parameter": "Jaw"},
             preview=True,
@@ -11412,17 +11461,17 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(request["timeParameterActive"])
         self.assertEqual(request["timeParameter"], "Jaw")
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.animation.invoke_unity_mcp")
+    @patch("backend.unity.animation.load_dashboard_settings")
     def test_create_wardrobe_preview_forwards_with_flag(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"preview": True, "plan": {"parameterName": "Clothes"}}},
         )
-        result = dashboard_server.WARDROBE_OUTFIT_WORKFLOWS.preview_create_wardrobe({
+        result = composition.WARDROBE_OUTFIT_WORKFLOWS.preview_create_wardrobe({
             "avatar_path": "Scene/HeroAvatar",
             "parameter_name": "Clothes",
             "menu_name": "Wardrobe",
@@ -11443,11 +11492,11 @@ class DashboardServerTests(unittest.TestCase):
             all(call.kwargs.get("execution_context") == {"lane": "app_preview"} for call in mock_invoke.call_args_list)
         )
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.animation.invoke_unity_mcp")
+    @patch("backend.unity.animation.load_dashboard_settings")
     def test_create_wardrobe_apply_forwards_without_preview(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -11457,7 +11506,7 @@ class DashboardServerTests(unittest.TestCase):
                 "commitState": "committed", "readback": {"parameterName": "Clothes"},
             }},
         )
-        result = dashboard_server.WARDROBE_OUTFIT_APPROVED_WRITES.create_wardrobe({
+        result = composition.WARDROBE_OUTFIT_APPROVED_WRITES.create_wardrobe({
             "avatarPath": "Scene/HeroAvatar",
             "parameterName": "Clothes",
         })
@@ -11470,38 +11519,38 @@ class DashboardServerTests(unittest.TestCase):
         self.assertFalse(any(call.args[2]["preview"] for call in mock_invoke.call_args_list))
 
     def test_create_wardrobe_registry_uses_typed_owner_and_canonical_plan(self) -> None:
-        handler = dashboard_server.AGENT_GATEWAY._write_handlers[  # noqa: SLF001
+        handler = composition.AGENT_GATEWAY._write_handlers[  # noqa: SLF001
             "vrcforge_create_wardrobe"
         ]
         self.assertEqual(
             handler.handler,
-            dashboard_server.WARDROBE_OUTFIT_APPROVED_WRITES.create_wardrobe,
+            composition.WARDROBE_OUTFIT_APPROVED_WRITES.create_wardrobe,
         )
         self.assertTrue(handler.requires_approved_execution_context)
         self.assertIs(
             handler.checkpoint_prepare_handler,
-            dashboard_server.prepare_authoritative_unity_checkpoint_sync,
+            checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync,
         )
         arguments = {"parameterName": "Clothes", "menuName": False}
         self.assertEqual(
             handler.approved_execution_plan_builder(arguments),
-            dashboard_server.build_workflow_execution_plan(
+            build_workflow_execution_plan(
                 "vrcforge_create_wardrobe",
                 arguments,
             ),
         )
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.host.composition.invoke_unity_mcp")
+    @patch("backend.host.composition.load_dashboard_settings")
     def test_add_wardrobe_outfit_preview_forwards_with_flag(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"preview": True, "plan": {"value": 3}}},
         )
-        result = dashboard_server.WARDROBE_OUTFIT_WORKFLOWS.preview_add_wardrobe_outfit({
+        result = composition.WARDROBE_OUTFIT_WORKFLOWS.preview_add_wardrobe_outfit({
             "avatar_path": "Scene/HeroAvatar",
             "parameter_name": "Clothes",
             "outfit_name": "Hoodie",
@@ -11517,17 +11566,17 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(params["preview"])
         self.assertEqual(mock_invoke.call_args.kwargs.get("execution_context"), {"lane": "app_preview"})
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.host.composition.invoke_unity_mcp")
+    @patch("backend.host.composition.load_dashboard_settings")
     def test_add_wardrobe_outfit_apply_forwards_without_preview(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"ok": True, "assignedValue": 3, "fxStateName": "Hoodie"}},
         )
-        result = dashboard_server.WARDROBE_OUTFIT_APPROVED_WRITES.add_wardrobe_outfit({
+        result = composition.WARDROBE_OUTFIT_APPROVED_WRITES.add_wardrobe_outfit({
             "avatarPath": "Scene/HeroAvatar",
             "parameterName": "Clothes",
             "outfitName": "Hoodie",
@@ -11540,12 +11589,12 @@ class DashboardServerTests(unittest.TestCase):
         self.assertFalse(params["preview"])
 
     def test_add_wardrobe_outfit_requires_parameter_and_objects(self) -> None:
-        missing_param = dashboard_server.WARDROBE_OUTFIT_APPROVED_WRITES.add_wardrobe_outfit({
+        missing_param = composition.WARDROBE_OUTFIT_APPROVED_WRITES.add_wardrobe_outfit({
             "outfit_name": "Hoodie",
             "object_paths": ["Outfits/Hoodie"],
         })
         self.assertFalse(missing_param["ok"])
-        missing_objects = dashboard_server.WARDROBE_OUTFIT_APPROVED_WRITES.add_wardrobe_outfit({
+        missing_objects = composition.WARDROBE_OUTFIT_APPROVED_WRITES.add_wardrobe_outfit({
             "parameter_name": "Clothes",
             "outfit_name": "Hoodie",
         })
@@ -11639,12 +11688,12 @@ class DashboardServerTests(unittest.TestCase):
             self.assertNotIn(write_api, inspect_body)
 
     def test_add_outfit_part_and_ma_registered_in_gateway(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        composition.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             payload = client.get("/api/agent/manifest?exposure_layer=execution", headers=headers).json()
 
         tool_names = {tool["name"] for tool in payload["tools"]}
@@ -11660,7 +11709,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("vrcforge_inspect_modular_avatar_component", write_targets)
         self.assertNotIn(
             "vrc_inspect_modular_avatar_component",
-            dashboard_server.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST,
+            write_contract.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST,
         )
         # The writes are approval-gated write targets, never direct read tools.
         self.assertIn("vrcforge_add_outfit_part", write_targets)
@@ -11672,17 +11721,17 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("vrcforge_preview_add_modular_avatar_component", allowed_tools)
         self.assertIn("vrcforge_add_modular_avatar_component", allowed_tools)
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.host.composition.invoke_unity_mcp")
+    @patch("backend.host.composition.load_dashboard_settings")
     def test_add_outfit_part_preview_forwards_with_flag(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"preview": True, "plan": {"partParameterName": "Hat"}}},
         )
-        result = dashboard_server.WARDROBE_OUTFIT_WORKFLOWS.preview_add_outfit_part({
+        result = composition.WARDROBE_OUTFIT_WORKFLOWS.preview_add_outfit_part({
             "avatar_path": "Scene/HeroAvatar",
             "parameter_name": "Clothes",
             "part_name": "Hat",
@@ -11699,22 +11748,22 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(params["preview"])
         self.assertEqual(mock_invoke.call_args.kwargs.get("execution_context"), {"lane": "app_preview"})
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.host.composition.invoke_unity_mcp")
+    @patch("backend.host.composition.load_dashboard_settings")
     def test_add_modular_avatar_component_preview_uses_app_preview_lane(
         self,
         mock_load_settings,
         mock_invoke,
     ) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"ok": True, "preview": True}},
         )
 
-        result = dashboard_server.WARDROBE_OUTFIT_WORKFLOWS.preview_add_modular_avatar_component(
+        result = composition.WARDROBE_OUTFIT_WORKFLOWS.preview_add_modular_avatar_component(
             {
                 "avatarPath": "Scene/HeroAvatar",
                 "gameObjectPath": "Scene/HeroAvatar/Outfit",
@@ -11726,17 +11775,17 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(mock_invoke.call_args.args[1], "vrc_add_modular_avatar_component")
         self.assertEqual(mock_invoke.call_args.kwargs.get("execution_context"), {"lane": "app_preview"})
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.host.composition.invoke_unity_mcp")
+    @patch("backend.host.composition.load_dashboard_settings")
     def test_add_outfit_part_apply_forwards_without_preview(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"ok": True, "assignedPartParameter": "Hat", "fxLayerName": "Hat (part)"}},
         )
-        result = dashboard_server.WARDROBE_OUTFIT_APPROVED_WRITES.add_outfit_part({
+        result = composition.WARDROBE_OUTFIT_APPROVED_WRITES.add_outfit_part({
             "avatarPath": "Scene/HeroAvatar",
             "parameterName": "Clothes",
             "partName": "Hat",
@@ -11751,30 +11800,30 @@ class DashboardServerTests(unittest.TestCase):
         self.assertFalse(params["preview"])
 
     def test_add_outfit_part_requires_parameter_value_and_objects(self) -> None:
-        missing_value = dashboard_server.WARDROBE_OUTFIT_APPROVED_WRITES.add_outfit_part({
+        missing_value = composition.WARDROBE_OUTFIT_APPROVED_WRITES.add_outfit_part({
             "parameter_name": "Clothes",
             "part_name": "Hat",
             "object_paths": ["Outfits/Hoodie/Hat"],
         })
         self.assertFalse(missing_value["ok"])
-        missing_objects = dashboard_server.WARDROBE_OUTFIT_APPROVED_WRITES.add_outfit_part({
+        missing_objects = composition.WARDROBE_OUTFIT_APPROVED_WRITES.add_outfit_part({
             "parameter_name": "Clothes",
             "part_name": "Hat",
             "value": 2,
         })
         self.assertFalse(missing_objects["ok"])
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.host.composition.invoke_unity_mcp")
+    @patch("backend.host.composition.load_dashboard_settings")
     def test_add_modular_avatar_component_forwards_references_and_fields(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"ok": True, "addedComponent": True}},
         )
-        result = dashboard_server.WARDROBE_OUTFIT_APPROVED_WRITES.add_modular_avatar_component({
+        result = composition.WARDROBE_OUTFIT_APPROVED_WRITES.add_modular_avatar_component({
             "game_object_path": "HeroAvatar/Outfits/Hoodie",
             "component_type": "MergeArmature",
             "avatar_path": "Scene/HeroAvatar",
@@ -11790,18 +11839,18 @@ class DashboardServerTests(unittest.TestCase):
         self.assertFalse(params["preview"])
         self.assertFalse(params["saveScene"])
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.host.composition.invoke_unity_mcp")
+    @patch("backend.host.composition.load_dashboard_settings")
     def test_add_modular_avatar_component_only_forwards_explicit_scene_save(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"ok": True, "addedComponent": True, "sceneSaved": True}},
         )
 
-        result = dashboard_server.WARDROBE_OUTFIT_APPROVED_WRITES.add_modular_avatar_component({
+        result = composition.WARDROBE_OUTFIT_APPROVED_WRITES.add_modular_avatar_component({
             "gameObjectPath": "HeroAvatar/Outfits/Hoodie",
             "componentType": "MergeArmature",
             "saveScene": True,
@@ -11812,11 +11861,11 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(tool_name, "vrc_add_modular_avatar_component")
         self.assertTrue(params["saveScene"])
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.backup.invoke_unity_mcp")
+    @patch("backend.unity.backup.load_dashboard_settings")
     def test_inspect_modular_avatar_component_is_exact_read_forwarding(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -11838,7 +11887,7 @@ class DashboardServerTests(unittest.TestCase):
             },
         )
 
-        result = dashboard_server.inspect_modular_avatar_component_sync({
+        result = backup.inspect_modular_avatar_component_sync({
             "game_object_path": "HeroAvatar/Outfits/Hoodie",
             "component_type": "MergeArmature",
             "avatar_path": "HeroAvatar",
@@ -11859,15 +11908,15 @@ class DashboardServerTests(unittest.TestCase):
         )
         self.assertTrue(mock_invoke.call_args.kwargs.get("preserve_tool_error"))
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.backup.invoke_unity_mcp")
+    @patch("backend.unity.backup.load_dashboard_settings")
     def test_inspect_modular_avatar_component_preserves_core_error(
         self,
         mock_load_settings,
         mock_invoke,
     ) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=1,
             stdout="",
             stderr="",
@@ -11881,7 +11930,7 @@ class DashboardServerTests(unittest.TestCase):
             },
         )
 
-        result = dashboard_server.inspect_modular_avatar_component_sync({
+        result = backup.inspect_modular_avatar_component_sync({
             "gameObjectPath": "HeroAvatar/Outfits/Hoodie",
             "componentType": "MergeArmature",
             "avatarPath": "HeroAvatar",
@@ -11893,14 +11942,14 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(result["error"], "Modular Avatar runtime types were not found.")
 
     def test_refresh_asset_database_is_low_risk_external_atomic_tool(self) -> None:
-        handler = dashboard_server.AGENT_GATEWAY._write_handlers[  # noqa: SLF001 - registry contract.
+        handler = composition.AGENT_GATEWAY._write_handlers[  # noqa: SLF001 - registry contract.
             "vrcforge_refresh_asset_database"
         ]
         self.assertEqual(handler.risk_level, "low")
-        self.assertIs(handler.handler, dashboard_server.refresh_asset_database_sync)
+        self.assertIs(handler.handler, import_jobs.refresh_asset_database_sync)
         self.assertIs(
             handler.approved_execution_plan_builder,
-            dashboard_server.build_refresh_asset_database_execution_plan,
+            import_jobs.build_refresh_asset_database_execution_plan,
         )
         self.assertEqual(
             handler.approved_execution_plan_builder(
@@ -11923,15 +11972,15 @@ class DashboardServerTests(unittest.TestCase):
         )
         self.assertIn(
             "vrcforge_refresh_asset_database",
-            dashboard_server.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS,
+            write_contract.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS,
         )
 
     def test_add_modular_avatar_component_requires_target_and_type(self) -> None:
-        missing_type = dashboard_server.WARDROBE_OUTFIT_APPROVED_WRITES.add_modular_avatar_component({
+        missing_type = composition.WARDROBE_OUTFIT_APPROVED_WRITES.add_modular_avatar_component({
             "game_object_path": "HeroAvatar/Outfits/Hoodie",
         })
         self.assertFalse(missing_type["ok"])
-        missing_target = dashboard_server.WARDROBE_OUTFIT_APPROVED_WRITES.add_modular_avatar_component({
+        missing_target = composition.WARDROBE_OUTFIT_APPROVED_WRITES.add_modular_avatar_component({
             "component_type": "MergeArmature",
         })
         self.assertFalse(missing_target["ok"])
@@ -11955,12 +12004,12 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("AnimatorController", source)
 
     def test_face_tuning_skill_exposes_refresh_after_save_to_provider(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        composition.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             payload = client.get("/api/agent/manifest?exposure_layer=execution", headers=headers).json()
 
         skill = next(item for item in payload["skills"] if item["name"] == "face-tuning-workflow")
@@ -11971,12 +12020,12 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("vrcforge_refresh_execution_target", runtime_skill["allowedTools"])
 
         observed_registry = summarize_skill_registry(
-            dashboard_server.AGENT_GATEWAY.skills.build_skill_registry()
+            composition.AGENT_GATEWAY.skills.build_skill_registry()
         )
         observed_skill = next(item for item in observed_registry["skills"] if item["name"] == "face-tuning-workflow")
         self.assertNotIn("vrcforge_refresh_execution_target", observed_skill["allowedTools"])
 
-        planner_catalog = dashboard_server._RuntimePlannerCatalog().read(
+        planner_catalog = composition.create_runtime_planner_catalog().read(
             "execution", project_context_active=True
         )
         planner_tool_names = {item.name for item in planner_catalog.visible_tools}
@@ -11985,12 +12034,12 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(planner_skill.description)
 
     def test_avatar_primitive_tools_registered_with_safe_exposure(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        composition.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             payload = client.get("/api/agent/manifest?exposure_layer=execution", headers=headers).json()
 
         tool_names = {tool["name"] for tool in payload["tools"]}
@@ -12021,11 +12070,11 @@ class DashboardServerTests(unittest.TestCase):
 
         external_tools = {
             item["name"]: item
-            for item in dashboard_server.AGENT_GATEWAY.build_external_mcp_tools(
+            for item in composition.AGENT_GATEWAY.build_external_mcp_tools(
                 "execution", tool_blocks=["*"]
             )
         }
-        default_external_tools = dashboard_server.AGENT_GATEWAY.build_external_mcp_tools(
+        default_external_tools = composition.AGENT_GATEWAY.build_external_mcp_tools(
             "execution", tool_blocks=["core"]
         )
         self.assertEqual(
@@ -12096,7 +12145,7 @@ class DashboardServerTests(unittest.TestCase):
             "vrcforge_set_texture_import_settings",
             {
                 item["name"]
-                for item in dashboard_server.AGENT_GATEWAY.build_external_mcp_tools(
+                for item in composition.AGENT_GATEWAY.build_external_mcp_tools(
                     "planning", tool_blocks=["materials"]
                 )
             },
@@ -12106,11 +12155,11 @@ class DashboardServerTests(unittest.TestCase):
             "low",
         )
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.animation.invoke_unity_mcp")
+    @patch("backend.unity.animation.load_dashboard_settings")
     def test_avatar_primitive_wrappers_forward_to_unity_tools(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -12118,9 +12167,9 @@ class DashboardServerTests(unittest.TestCase):
         )
 
         calls = [
-            (dashboard_server.read_avatar_descriptor_sync, {"avatar_path": "Avatar"}, "vrc_read_avatar_descriptor"),
+            (animation.read_avatar_descriptor_sync, {"avatar_path": "Avatar"}, "vrc_read_avatar_descriptor"),
             (
-                lambda params: dashboard_server.write_avatar_descriptor_sync(params, preview=True),
+                lambda params: animation.write_avatar_descriptor_sync(params, preview=True),
                 {
                     "avatar_path": "Avatar",
                     "view_position": {"x": 0, "y": 1.5, "z": 0},
@@ -12129,10 +12178,10 @@ class DashboardServerTests(unittest.TestCase):
                 },
                 "vrc_write_avatar_descriptor",
             ),
-            (lambda params: dashboard_server.write_animation_curve_sync(params, preview=True), {"action": "retarget_curve", "animatorRootPath": "Avatar", "clip_path": "Assets/Test.anim", "binding_path": "Body", "component_type": "SkinnedMeshRenderer", "property_name": "blendShape.jawOpen", "source_binding_path": "Body", "source_component_type": "SkinnedMeshRenderer", "source_property_name": "blendShape.JawOpen", "delete_source": True, "overwrite_existing": False}, "vrc_write_animation_curve"),
-            (lambda params: dashboard_server.manage_expression_parameters_sync(params, preview=True), {"avatar_path": "Avatar", "action": "delete", "parameter_name": "Old"}, "vrc_manage_expression_parameters"),
-            (lambda params: dashboard_server.manage_expression_menu_sync(params, preview=True), {"avatar_path": "Avatar", "action": "delete", "control_name": "Old"}, "vrc_manage_expression_menu"),
-            (lambda params: dashboard_server.manage_fx_animator_sync(params, preview=True), {"avatar_path": "Avatar", "action": "delete_state", "layer_name": "FX", "state_name": "Old"}, "vrc_manage_fx_animator"),
+            (lambda params: animation.write_animation_curve_sync(params, preview=True), {"action": "retarget_curve", "animatorRootPath": "Avatar", "clip_path": "Assets/Test.anim", "binding_path": "Body", "component_type": "SkinnedMeshRenderer", "property_name": "blendShape.jawOpen", "source_binding_path": "Body", "source_component_type": "SkinnedMeshRenderer", "source_property_name": "blendShape.JawOpen", "delete_source": True, "overwrite_existing": False}, "vrc_write_animation_curve"),
+            (lambda params: animation.manage_expression_parameters_sync(params, preview=True), {"avatar_path": "Avatar", "action": "delete", "parameter_name": "Old"}, "vrc_manage_expression_parameters"),
+            (lambda params: animation.manage_expression_menu_sync(params, preview=True), {"avatar_path": "Avatar", "action": "delete", "control_name": "Old"}, "vrc_manage_expression_menu"),
+            (lambda params: animation.manage_fx_animator_sync(params, preview=True), {"avatar_path": "Avatar", "action": "delete_state", "layer_name": "FX", "state_name": "Old"}, "vrc_manage_fx_animator"),
         ]
 
         for func, params, expected_tool in calls:
@@ -12162,11 +12211,11 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertTrue(forwarded["deleteSource"])
                 self.assertFalse(forwarded["overwriteExisting"])
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.animation.invoke_unity_mcp")
+    @patch("backend.unity.animation.load_dashboard_settings")
     def test_ensure_preview_wrappers_use_app_preview_lane(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -12174,17 +12223,17 @@ class DashboardServerTests(unittest.TestCase):
         )
         calls = [
             (
-                dashboard_server.ensure_expression_parameter_sync,
+                animation.ensure_expression_parameter_sync,
                 {"avatarPath": "Avatar", "parameterName": "Clothes"},
                 "vrc_ensure_expression_parameter",
             ),
             (
-                dashboard_server.ensure_expression_menu_control_sync,
+                animation.ensure_expression_menu_control_sync,
                 {"avatarPath": "Avatar", "controlName": "Clothes"},
                 "vrc_ensure_expression_menu_control",
             ),
             (
-                dashboard_server.ensure_animator_state_sync,
+                animation.ensure_animator_state_sync,
                 {
                     "avatarPath": "Avatar",
                     "layerName": "FX",
@@ -12224,17 +12273,17 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("confirmDeleteWardrobe", request)
         self.assertFalse(request["preview"])
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.host.composition.invoke_unity_mcp")
+    @patch("backend.host.composition.load_dashboard_settings")
     def test_manage_wardrobe_preview_forwards_with_flag(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"preview": True, "plan": {"action": "remove_outfit", "targetValues": [3]}}},
         )
-        result = dashboard_server.WARDROBE_OUTFIT_WORKFLOWS.preview_manage_wardrobe({
+        result = composition.WARDROBE_OUTFIT_WORKFLOWS.preview_manage_wardrobe({
             "avatar_path": "Scene/HeroAvatar",
             "parameter_name": "Clothes",
             "action": "remove_outfit",
@@ -12250,17 +12299,17 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(params["preview"])
         self.assertEqual(mock_invoke.call_args.kwargs.get("execution_context"), {"lane": "app_preview"})
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.host.composition.invoke_unity_mcp")
+    @patch("backend.host.composition.load_dashboard_settings")
     def test_manage_wardrobe_apply_forwards_without_preview(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"ok": True, "action": "rename_outfit", "targetValues": [3], "newName": "Coat"}},
         )
-        result = dashboard_server.WARDROBE_OUTFIT_APPROVED_WRITES.manage_wardrobe({
+        result = composition.WARDROBE_OUTFIT_APPROVED_WRITES.manage_wardrobe({
             "avatarPath": "Scene/HeroAvatar",
             "parameterName": "Clothes",
             "action": "rename_outfit",
@@ -12276,14 +12325,14 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(params["newName"], "Coat")
 
     def test_manage_wardrobe_requires_action_and_parameter(self) -> None:
-        missing_action = dashboard_server.WARDROBE_OUTFIT_APPROVED_WRITES.manage_wardrobe({"parameterName": "Clothes"})
+        missing_action = composition.WARDROBE_OUTFIT_APPROVED_WRITES.manage_wardrobe({"parameterName": "Clothes"})
         self.assertFalse(missing_action["ok"])
-        missing_parameter = dashboard_server.WARDROBE_OUTFIT_APPROVED_WRITES.manage_wardrobe({"action": "remove_outfit", "targetValue": 3})
+        missing_parameter = composition.WARDROBE_OUTFIT_APPROVED_WRITES.manage_wardrobe({"action": "remove_outfit", "targetValue": 3})
         self.assertFalse(missing_parameter["ok"])
 
     def test_manage_wardrobe_registry_keeps_handler_checkpoint_and_plan_identity(self) -> None:
         target = "vrcforge_manage_wardrobe"
-        handler = dashboard_server.AGENT_GATEWAY._write_handlers[target]
+        handler = composition.AGENT_GATEWAY._write_handlers[target]
         params = {
             "action": "rename_outfit",
             "parameterName": "Clothes",
@@ -12293,11 +12342,11 @@ class DashboardServerTests(unittest.TestCase):
 
         self.assertIs(
             handler.handler,
-            dashboard_server.WARDROBE_OUTFIT_APPROVED_WRITES.manage_wardrobe,
+            composition.WARDROBE_OUTFIT_APPROVED_WRITES.manage_wardrobe,
         )
         self.assertIn(
             target,
-            dashboard_server.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS,
+            write_contract.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS,
         )
         self.assertIsNotNone(handler.approved_execution_plan_builder)
         self.assertEqual(
@@ -12336,51 +12385,51 @@ class DashboardServerTests(unittest.TestCase):
                 return {"committed": True, "persistedReadback": True, "wrote": "Assets/generated.txt",
                         "readback": {"value": target.read_text(encoding="utf-8")}}
 
-            original_handlers = dict(dashboard_server.AGENT_GATEWAY._write_handlers)
-            original_prepare = dashboard_server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler
-            original_restore_prepare = dashboard_server.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler
-            original_reload = dashboard_server.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler
+            original_handlers = dict(composition.AGENT_GATEWAY._write_handlers)
+            original_prepare = composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler
+            original_restore_prepare = composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler
+            original_reload = composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler
             try:
-                dashboard_server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = lambda _root: {"ok": True}
-                dashboard_server.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler = lambda _root, *, checkpoint_files: {"ok": True, "scenes": []}
-                dashboard_server.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler = lambda _root, _prepare: {"ok": True}
-                dashboard_server.AGENT_GATEWAY.approval_transactions.register_write_handler(
+                composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = lambda _root: {"ok": True}
+                composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler = lambda _root, *, checkpoint_files: {"ok": True, "scenes": []}
+                composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler = lambda _root, _prepare: {"ok": True}
+                composition.AGENT_GATEWAY.approval_transactions.register_write_handler(
                     "vrcforge_test_checkpoint_write",
                     "Test checkpoint write.",
                     "high",
                     write_handler,
                 )
-                request = dashboard_server.AGENT_GATEWAY.approval_transactions.create_apply_request({
+                request = composition.AGENT_GATEWAY.approval_transactions.create_apply_request({
                     "target_tool": "vrcforge_test_checkpoint_write",
                     "arguments": {"projectRoot": str(project)},
                 })
                 approval_id = request["approval"]["id"]
-                dashboard_server.AGENT_GATEWAY.approval_transactions.approve(approval_id)
-                applied = dashboard_server.AGENT_GATEWAY.approval_transactions.apply_approved({"approval_id": approval_id})
+                composition.AGENT_GATEWAY.approval_transactions.approve(approval_id)
+                applied = composition.AGENT_GATEWAY.approval_transactions.apply_approved({"approval_id": approval_id})
 
                 self.assertEqual(applied["status"], "done")
                 self.assertEqual(applied["result"]["readback"]["value"], "after")
                 self.assertTrue(applied["checkpoint"]["ok"])
                 self.assertTrue((project / "Assets" / "generated.txt").exists())
 
-                listed = dashboard_server.AGENT_GATEWAY.checkpoint_recovery.list_checkpoints({"projectRoot": str(project)})
+                listed = composition.AGENT_GATEWAY.checkpoint_recovery.list_checkpoints({"projectRoot": str(project)})
                 self.assertEqual(listed["count"], 1)
                 checkpoint_id = listed["checkpoints"][0]["id"]
-                preview = dashboard_server.AGENT_GATEWAY.checkpoint_recovery.preview_restore_checkpoint({"checkpointId": checkpoint_id})
+                preview = composition.AGENT_GATEWAY.checkpoint_recovery.preview_restore_checkpoint({"checkpointId": checkpoint_id})
                 self.assertTrue(preview["ok"])
                 self.assertTrue(any("generated.txt" in item for item in preview["workingTreeStatus"] + preview["changedFiles"]))
 
-                restored = dashboard_server.AGENT_GATEWAY.checkpoint_recovery.restore_checkpoint({
+                restored = composition.AGENT_GATEWAY.checkpoint_recovery.restore_checkpoint({
                     "checkpointId": checkpoint_id,
                     "preview": False,
                 })
                 self.assertTrue(restored["ok"], restored)
                 self.assertFalse((project / "Assets" / "generated.txt").exists())
             finally:
-                dashboard_server.AGENT_GATEWAY._write_handlers = original_handlers
-                dashboard_server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = original_prepare
-                dashboard_server.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler = original_restore_prepare
-                dashboard_server.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler = original_reload
+                composition.AGENT_GATEWAY._write_handlers = original_handlers
+                composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = original_prepare
+                composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler = original_restore_prepare
+                composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler = original_reload
 
     def test_archive_checkpoint_restores_non_git_unity_project(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -12661,9 +12710,9 @@ class DashboardServerTests(unittest.TestCase):
             external_zip = root / "outside.zip"
             with zipfile.ZipFile(external_zip, "w") as archive:
                 archive.writestr("Assets/existing.txt", "outside")
-            records = [json.loads(line) for line in gateway.checkpoint_log_path.read_text(encoding="utf-8").splitlines()]
+            records = [json.loads(line) for line in gateway.checkpoint_recovery.checkpoint_log_path.read_text(encoding="utf-8").splitlines()]
             records[-1]["archivePath"] = str(external_zip)
-            gateway.checkpoint_log_path.write_text(
+            gateway.checkpoint_recovery.checkpoint_log_path.write_text(
                 "\n".join(json.dumps(record, ensure_ascii=False) for record in records) + "\n",
                 encoding="utf-8",
             )
@@ -12694,9 +12743,9 @@ class DashboardServerTests(unittest.TestCase):
             external_zip = root / "outside-local.zip"
             with zipfile.ZipFile(external_zip, "w") as archive:
                 archive.writestr("skills/avatar-review/SKILL.md", "outside")
-            records = [json.loads(line) for line in gateway.checkpoint_log_path.read_text(encoding="utf-8").splitlines()]
+            records = [json.loads(line) for line in gateway.checkpoint_recovery.checkpoint_log_path.read_text(encoding="utf-8").splitlines()]
             records[-1]["archivePath"] = str(external_zip)
-            gateway.checkpoint_log_path.write_text(
+            gateway.checkpoint_recovery.checkpoint_log_path.write_text(
                 "\n".join(json.dumps(record, ensure_ascii=False) for record in records) + "\n",
                 encoding="utf-8",
             )
@@ -12866,8 +12915,8 @@ class DashboardServerTests(unittest.TestCase):
                 skill_package_write_lock=package_lock,
             )
             service = SkillPackageService(
-                gateway.user_constraints_path.parent / "skill-packages",
-                vrcforge_version=dashboard_server.app.version,
+                gateway.instructions.path.parent / "skill-packages",
+                vrcforge_version=composition.app.version,
             )
             projection = SkillPackageProjectionService(
                 SkillPackageProjectionPorts(
@@ -12889,7 +12938,7 @@ class DashboardServerTests(unittest.TestCase):
             )
             controller = SkillPackageController(
                 replace(
-                    dashboard_server.SKILL_PACKAGE_CONTROLLER._ports,  # noqa: SLF001 - isolated checkpoint integration fixture.
+                    composition.SKILL_PACKAGES.controller._ports,  # noqa: SLF001 - isolated checkpoint integration fixture.
                     make_service=lambda: service,
                     write_lock=package_lock,
                     project_installed_skill=lambda installed,
@@ -12907,7 +12956,7 @@ class DashboardServerTests(unittest.TestCase):
                     delete_projected_skill=projection.delete_transaction,
                 )
             )
-            production = dashboard_server.AGENT_GATEWAY._write_handlers[  # noqa: SLF001 - exact handler metadata fixture.
+            production = composition.AGENT_GATEWAY._write_handlers[  # noqa: SLF001 - exact handler metadata fixture.
                 "vrcforge_import_skill_package"
             ]
             gateway.approval_transactions.register_write_handler(
@@ -12930,7 +12979,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(checkpoint["strategy"], "local_state_archive")
             self.assertEqual(checkpoint["pathspecs"], ["skill-packages", "skills"])
             self.assertTrue((gateway.skills.user_skills_dir / "avatar-review" / "SKILL.md").is_file())
-            self.assertTrue((gateway.user_constraints_path.parent / "skill-packages" / "community.avatar-review").is_dir())
+            self.assertTrue((gateway.instructions.path.parent / "skill-packages" / "community.avatar-review").is_dir())
             preview = gateway.checkpoint_recovery.preview_restore_checkpoint({"checkpointId": checkpoint["id"]})
             self.assertTrue(preview["ok"])
             self.assertTrue(any("avatar-review" in item for item in preview["workingTreeStatus"] + preview["changedFiles"]))
@@ -12945,7 +12994,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertTrue(restored["ok"])
             self.assertEqual(restored["status"], "restored")
             self.assertFalse((gateway.skills.user_skills_dir / "avatar-review").exists())
-            self.assertFalse((gateway.user_constraints_path.parent / "skill-packages").exists())
+            self.assertFalse((gateway.instructions.path.parent / "skill-packages").exists())
             audit = restored["rollbackCoverageAudit"]
             checks = {item["id"]: item for item in audit["checks"]}
             self.assertEqual(checks["local_skill_package_store"]["status"], "covered")
@@ -13152,33 +13201,33 @@ class DashboardServerTests(unittest.TestCase):
             "coreReady": True,
             "domainReloadObserved": True,
         }
-        connection_closed = dashboard_server.UnityMcpError("reload transport failed")
-        connection_closed.__cause__ = dashboard_server.UnityMcpCoreError(
-            dashboard_server.CHECKPOINT_RELOAD_CONNECTION_CLOSED_ERROR
+        connection_closed = composition.UnityMcpError("reload transport failed")
+        connection_closed.__cause__ = UnityMcpCoreError(
+            checkpoint_io.CHECKPOINT_RELOAD_CONNECTION_CLOSED_ERROR
         )
         with (
-            patch("dashboard_server.load_dashboard_settings", return_value=settings),
-            patch("dashboard_server.load_unity_mcp_core_connection", return_value=previous),
+            patch("backend.unity.checkpoint_io.load_dashboard_settings", return_value=settings),
+            patch("backend.unity.checkpoint_io.load_unity_mcp_core_connection", return_value=previous),
             patch(
-                "dashboard_server.invoke_unity_mcp",
+                "backend.unity.checkpoint_io.invoke_unity_mcp",
                 side_effect=connection_closed,
             ) as invoke,
-            patch("dashboard_server._wait_for_reloaded_unity_core", return_value=ready) as wait_ready,
+            patch("backend.unity.checkpoint_io._wait_for_reloaded_unity_core", return_value=ready) as wait_ready,
         ):
-            result = dashboard_server.reload_unity_checkpoint_sync(project)
+            result = checkpoint_io.reload_unity_checkpoint_sync(project)
 
         self.assertEqual(result, ready)
         self.assertEqual(settings.unity_mcp_retries, 1)
         self.assertEqual(
             settings.unity_mcp_timeout_seconds,
-            dashboard_server.CHECKPOINT_RELOAD_CALL_TIMEOUT_SECONDS,
+            checkpoint_io.CHECKPOINT_RELOAD_CALL_TIMEOUT_SECONDS,
         )
         invoke.assert_called_once()
         wait_ready.assert_called_once_with(project, previous)
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
-    @patch("dashboard_server.load_unity_mcp_core_connection", side_effect=dashboard_server.UnityMcpCoreError("offline"))
+    @patch("backend.unity.checkpoint_io.invoke_unity_mcp")
+    @patch("backend.unity.checkpoint_io.load_dashboard_settings")
+    @patch("backend.unity.checkpoint_io.load_unity_mcp_core_connection", side_effect=UnityMcpCoreError("offline"))
     def test_checkpoint_reload_forwards_exact_prepared_scenes_and_active_scene(
         self,
         _load_connection,
@@ -13189,7 +13238,7 @@ class DashboardServerTests(unittest.TestCase):
             unity_mcp_timeout_seconds=30,
             unity_mcp_retries=3,
         )
-        invoke.return_value = dashboard_server.McpResult(
+        invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="",
             stderr="",
@@ -13212,10 +13261,10 @@ class DashboardServerTests(unittest.TestCase):
             "domainReloadObserved": False,
         }
         with patch(
-            "dashboard_server._wait_for_checkpoint_reload_ready",
+            "backend.unity.checkpoint_io._wait_for_checkpoint_reload_ready",
             return_value=ready,
         ) as wait_ready:
-            result = dashboard_server.reload_unity_checkpoint_sync(project, prepared)
+            result = checkpoint_io.reload_unity_checkpoint_sync(project, prepared)
 
         self.assertTrue(result["ok"])
         self.assertTrue(result["mainThreadReadVerified"])
@@ -13234,7 +13283,7 @@ class DashboardServerTests(unittest.TestCase):
             unity_mcp_retries=3,
         )
         previous = SimpleNamespace(process_id=77, project_id="project-id", instance_id="same")
-        reload_result = dashboard_server.McpResult(
+        reload_result = backend_values.McpResult(
             exit_code=0,
             stdout="",
             stderr="",
@@ -13248,16 +13297,16 @@ class DashboardServerTests(unittest.TestCase):
             "domainReloadObserved": False,
         }
         with (
-            patch("dashboard_server.load_dashboard_settings", return_value=settings),
-            patch("dashboard_server.load_unity_mcp_core_connection", return_value=previous),
-            patch("dashboard_server.invoke_unity_mcp", return_value=reload_result),
+            patch("backend.unity.checkpoint_io.load_dashboard_settings", return_value=settings),
+            patch("backend.unity.checkpoint_io.load_unity_mcp_core_connection", return_value=previous),
+            patch("backend.unity.checkpoint_io.invoke_unity_mcp", return_value=reload_result),
             patch(
-                "dashboard_server._wait_for_checkpoint_reload_ready",
+                "backend.unity.checkpoint_io._wait_for_checkpoint_reload_ready",
                 create=True,
                 return_value=ready,
             ) as wait_ready,
         ):
-            result = dashboard_server.reload_unity_checkpoint_sync(project)
+            result = checkpoint_io.reload_unity_checkpoint_sync(project)
 
         self.assertTrue(result["coreReady"])
         self.assertTrue(result["mainThreadReadVerified"])
@@ -13272,23 +13321,23 @@ class DashboardServerTests(unittest.TestCase):
         )
         previous = SimpleNamespace(process_id=77, project_id="project-id", instance_id="old")
         not_ready = {"ok": False, "error": "Core readiness timed out."}
-        connection_closed = dashboard_server.UnityMcpError("reload transport failed")
-        connection_closed.__cause__ = dashboard_server.UnityMcpCoreError(
-            dashboard_server.CHECKPOINT_RELOAD_CONNECTION_CLOSED_ERROR
+        connection_closed = composition.UnityMcpError("reload transport failed")
+        connection_closed.__cause__ = UnityMcpCoreError(
+            checkpoint_io.CHECKPOINT_RELOAD_CONNECTION_CLOSED_ERROR
         )
         with (
-            patch("dashboard_server.load_dashboard_settings", return_value=settings),
-            patch("dashboard_server.load_unity_mcp_core_connection", return_value=previous),
+            patch("backend.unity.checkpoint_io.load_dashboard_settings", return_value=settings),
+            patch("backend.unity.checkpoint_io.load_unity_mcp_core_connection", return_value=previous),
             patch(
-                "dashboard_server.invoke_unity_mcp",
+                "backend.unity.checkpoint_io.invoke_unity_mcp",
                 side_effect=connection_closed,
             ) as invoke,
-            patch("dashboard_server.list_running_unity_processes", return_value=[{
+            patch("backend.workspace.processes.list_running_unity_processes", return_value=[{
                 "processId": 77, "commandLine": f'Unity.exe -projectPath "{project}"',
             }]),
-            patch("dashboard_server._wait_for_reloaded_unity_core", return_value=not_ready),
+            patch("backend.unity.checkpoint_io._wait_for_reloaded_unity_core", return_value=not_ready),
         ):
-            result = dashboard_server.reload_unity_checkpoint_sync(project)
+            result = checkpoint_io.reload_unity_checkpoint_sync(project)
 
         self.assertEqual(result, not_ready)
         invoke.assert_called_once()
@@ -13301,20 +13350,20 @@ class DashboardServerTests(unittest.TestCase):
             unity_mcp_retry_backoff_seconds=2,
         )
         previous = SimpleNamespace(process_id=77, project_id="project-id", instance_id="old")
-        protocol_failure = dashboard_server.UnityMcpError("reload transport failed")
-        protocol_failure.__cause__ = dashboard_server.UnityMcpCoreError(
+        protocol_failure = composition.UnityMcpError("reload transport failed")
+        protocol_failure.__cause__ = UnityMcpCoreError(
             "Unity MCP Core returned an invalid transport response."
         )
         with (
-            patch("dashboard_server.load_dashboard_settings", return_value=settings),
-            patch("dashboard_server.load_unity_mcp_core_connection", return_value=previous),
-            patch("dashboard_server.invoke_unity_mcp", side_effect=protocol_failure) as invoke,
-            patch("dashboard_server.list_running_unity_processes", return_value=[{
+            patch("backend.unity.checkpoint_io.load_dashboard_settings", return_value=settings),
+            patch("backend.unity.checkpoint_io.load_unity_mcp_core_connection", return_value=previous),
+            patch("backend.unity.checkpoint_io.invoke_unity_mcp", side_effect=protocol_failure) as invoke,
+            patch("backend.workspace.processes.list_running_unity_processes", return_value=[{
                 "processId": 77, "commandLine": f'Unity.exe -projectPath "{project}"',
             }]),
-            patch("dashboard_server._wait_for_reloaded_unity_core") as wait_ready,
+            patch("backend.unity.checkpoint_io._wait_for_reloaded_unity_core") as wait_ready,
         ):
-            result = dashboard_server.reload_unity_checkpoint_sync(project)
+            result = checkpoint_io.reload_unity_checkpoint_sync(project)
 
         self.assertFalse(result["ok"])
         self.assertIn("did not confirm", result["error"])
@@ -13334,14 +13383,14 @@ class DashboardServerTests(unittest.TestCase):
         core_client.call_tool.return_value = {"resultType": "complete", "structuredContent": {"success": True}}
         with (
             patch(
-                "dashboard_server.load_unity_mcp_core_connection",
+                "backend.unity.checkpoint_io.load_unity_mcp_core_connection",
                 side_effect=[unchanged, replaced],
             ),
-            patch("dashboard_server.UnityMcpCoreClient", return_value=core_client) as client_type,
-            patch("dashboard_server.time.monotonic", side_effect=[0.0, 0.0, 0.1, 0.2, 0.3]),
-            patch("dashboard_server.time.sleep"),
+            patch("backend.unity.checkpoint_io.UnityMcpCoreClient", return_value=core_client) as client_type,
+            patch("backend.unity.checkpoint_io.time.monotonic", side_effect=[0.0, 0.0, 0.1, 0.2, 0.3]),
+            patch("backend.unity.checkpoint_io.time.sleep"),
         ):
-            result = dashboard_server._wait_for_reloaded_unity_core(
+            result = checkpoint_io._wait_for_reloaded_unity_core(
                 project,
                 previous,
                 timeout_seconds=1.0,
@@ -13362,22 +13411,22 @@ class DashboardServerTests(unittest.TestCase):
         wrong_process = SimpleNamespace(process_id=88, project_id="project-id", instance_id="new-a")
         incomplete = SimpleNamespace(process_id=77, project_id="project-id", instance_id="new-b")
         core_client = Mock()
-        core_client.core_info.side_effect = dashboard_server.UnityMcpCoreError(
+        core_client.core_info.side_effect = UnityMcpCoreError(
             "Unity MCP Core version does not match this VRCForge App."
         )
         with (
             patch(
-                "dashboard_server.load_unity_mcp_core_connection",
+                "backend.unity.checkpoint_io.load_unity_mcp_core_connection",
                 side_effect=[wrong_process, incomplete],
             ),
-            patch("dashboard_server.UnityMcpCoreClient", return_value=core_client),
+            patch("backend.unity.checkpoint_io.UnityMcpCoreClient", return_value=core_client),
             patch(
-                "dashboard_server.time.monotonic",
+                "backend.unity.checkpoint_io.time.monotonic",
                 side_effect=[0.0, 0.0, 0.1, 0.2, 0.3, 0.4, 1.1],
             ),
-            patch("dashboard_server.time.sleep"),
+            patch("backend.unity.checkpoint_io.time.sleep"),
         ):
-            result = dashboard_server._wait_for_reloaded_unity_core(
+            result = checkpoint_io._wait_for_reloaded_unity_core(
                 project,
                 previous,
                 timeout_seconds=1.0,
@@ -13390,12 +13439,12 @@ class DashboardServerTests(unittest.TestCase):
         core_client.list_tools.assert_not_called()
 
     def test_checkpoint_tools_registered_with_restore_as_write_target(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        composition.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             payload = client.get("/api/agent/manifest?exposure_layer=execution", headers=headers).json()
 
         tool_names = {tool["name"] for tool in payload["tools"]}
@@ -13407,12 +13456,12 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("vrcforge_unity_mcp_write", write_targets)
 
     def test_write_targets_publish_rollback_policy(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        composition.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             manifest = client.get("/api/agent/manifest?exposure_layer=execution", headers=headers).json()
             registry = client.get("/api/app/tools/registry").json()
 
@@ -13480,11 +13529,11 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(policy["restoreTool"], "")
             self.assertEqual(policy["coverageAudit"], "")
         unknown = replace(
-            dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_write_file"],
+            composition.AGENT_GATEWAY._write_handlers["vrcforge_write_file"],
             name="fixture_unknown_write",
         )
         with self.assertRaisesRegex(ValueError, "no truthful rollback policy"):
-            dashboard_server.AGENT_GATEWAY.approval_transactions._write_handler_rollback_policy(unknown)
+            composition.AGENT_GATEWAY.approval_transactions._write_handler_rollback_policy(unknown)
 
         for name in managed_artifact_tools:
             policy = targets[name]["rollbackPolicy"]
@@ -13524,7 +13573,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertFalse(gm_runtime_policy["preWriteCheckpointRequired"])
         play_exit_policy = targets["vrcforge_set_play_mode"]["rollbackPolicy"]
         self.assertFalse(play_exit_policy["preWriteCheckpointRequired"])
-        play_policy = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_set_play_mode"].pre_write_checkpoint_required
+        play_policy = composition.AGENT_GATEWAY._write_handlers["vrcforge_set_play_mode"].pre_write_checkpoint_required
         self.assertFalse(play_policy)
 
         restore_policy = targets["vrcforge_restore_checkpoint"]["rollbackPolicy"]
@@ -13644,22 +13693,22 @@ class DashboardServerTests(unittest.TestCase):
         # scheduled below the handler.
         self.assertIn("ForceSynchronousImport", scheduled)
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.host.composition.invoke_unity_mcp")
+    @patch("backend.host.composition.load_dashboard_settings")
     def test_setup_outfit_preview_uses_strict_app_preview_lane(
         self,
         mock_load_settings,
         mock_invoke,
     ) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"ok": True, "confirmed": False, "outfitPath": "Avatar/Outfit"}},
         )
 
-        result = dashboard_server.WARDROBE_OUTFIT_WORKFLOWS.preview_setup_outfit(
+        result = composition.WARDROBE_OUTFIT_WORKFLOWS.preview_setup_outfit(
             {"avatarPath": "Avatar", "outfitPath": "Avatar/Outfit", "saveScene": False}
         )
 
@@ -13709,7 +13758,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn('["ready"] = hasSkinnedMesh && avatarHasHumanoidHips', source)
 
     def test_setup_outfit_write_uses_job_polling(self) -> None:
-        source = (Path(__file__).resolve().parents[1] / "dashboard_server.py").read_text(encoding="utf-8")
+        source = (Path(__file__).resolve().parents[1] / "backend/host/composition.py").read_text(encoding="utf-8")
         self.assertNotIn("def setup_outfit_sync", source)
         self.assertNotIn("def wait_for_setup_outfit_job", source)
         self.assertIn("SETUP_OUTFIT_APPROVED_WRITE.wait_for_existing_job", source)
@@ -13719,24 +13768,24 @@ class DashboardServerTests(unittest.TestCase):
             source,
         )
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.host.composition.invoke_unity_mcp")
+    @patch("backend.host.composition.load_dashboard_settings")
     def test_setup_outfit_sync_polls_pending_job_to_completion(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace(unity_mcp_timeout_seconds=30)
         mock_invoke.side_effect = [
-            dashboard_server.McpResult(
+            backend_values.McpResult(
                 exit_code=0,
                 stdout="ok",
                 stderr="",
                 payload={"data": {"ok": True, "pending": True, "status": "pending", "jobId": "job-1"}},
             ),
-            dashboard_server.McpResult(
+            backend_values.McpResult(
                 exit_code=0,
                 stdout="ok",
                 stderr="",
                 payload={"data": {"ok": True, "pending": True, "status": "running", "jobId": "job-1"}},
             ),
-            dashboard_server.McpResult(
+            backend_values.McpResult(
                 exit_code=0,
                 stdout="ok",
                 stderr="",
@@ -13754,7 +13803,7 @@ class DashboardServerTests(unittest.TestCase):
             ),
         ]
 
-        result = dashboard_server.WARDROBE_OUTFIT_APPROVED_WRITES.setup_outfit(
+        result = composition.WARDROBE_OUTFIT_APPROVED_WRITES.setup_outfit(
             {
                 "avatarPath": "Avatar",
                 "outfitPath": "Avatar/Hoodie",
@@ -13771,18 +13820,18 @@ class DashboardServerTests(unittest.TestCase):
             {"jobId": "job-1"},
         ])
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.host.composition.invoke_unity_mcp")
+    @patch("backend.host.composition.load_dashboard_settings")
     def test_setup_outfit_sync_returns_job_error(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace(unity_mcp_timeout_seconds=30)
         mock_invoke.side_effect = [
-            dashboard_server.McpResult(
+            backend_values.McpResult(
                 exit_code=0,
                 stdout="ok",
                 stderr="",
                 payload={"data": {"ok": True, "pending": True, "status": "pending", "jobId": "job-2"}},
             ),
-            dashboard_server.McpResult(
+            backend_values.McpResult(
                 exit_code=0,
                 stdout="ok",
                 stderr="",
@@ -13790,7 +13839,7 @@ class DashboardServerTests(unittest.TestCase):
             ),
         ]
 
-        result = dashboard_server.WARDROBE_OUTFIT_APPROVED_WRITES.setup_outfit(
+        result = composition.WARDROBE_OUTFIT_APPROVED_WRITES.setup_outfit(
             {
                 "avatarPath": "Avatar",
                 "outfitPath": "Avatar/Hoodie",
@@ -13804,18 +13853,18 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(result["error"], "MA failed")
         self.assertEqual(mock_invoke.call_count, 2)
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.host.composition.invoke_unity_mcp")
+    @patch("backend.host.composition.load_dashboard_settings")
     def test_setup_outfit_sync_returns_timeout_for_unfinished_job(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace(unity_mcp_timeout_seconds=30)
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"ok": True, "pending": True, "status": "pending", "jobId": "job-3"}},
         )
 
-        result = dashboard_server.WARDROBE_OUTFIT_APPROVED_WRITES.setup_outfit(
+        result = composition.WARDROBE_OUTFIT_APPROVED_WRITES.setup_outfit(
             {
                 "avatarPath": "Avatar",
                 "outfitPath": "Avatar/Hoodie",
@@ -13838,9 +13887,9 @@ class DashboardServerTests(unittest.TestCase):
         (project / "Packages" / "manifest.json").write_text("{}", encoding="utf-8")
         (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3", encoding="utf-8")
 
-        original_handlers = dict(dashboard_server.AGENT_GATEWAY._write_handlers)
-        original_prepare = dashboard_server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler
-        dashboard_server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = lambda _root: {"ok": True}
+        original_handlers = dict(composition.AGENT_GATEWAY._write_handlers)
+        original_prepare = composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler
+        composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = lambda _root: {"ok": True}
         calls: list[dict] = []
 
         def write_handler(args: dict) -> dict:
@@ -13851,19 +13900,19 @@ class DashboardServerTests(unittest.TestCase):
                     "readback": {"value": target.read_text(encoding="utf-8")}}
 
         try:
-            dashboard_server.AGENT_GATEWAY.approval_transactions.register_write_handler(
+            composition.AGENT_GATEWAY.approval_transactions.register_write_handler(
                 "vrcforge_test_app_write",
                 "Test app write.",
                 "high",
                 write_handler,
             )
-            request = dashboard_server.AGENT_GATEWAY.approval_transactions.create_apply_request({
+            request = composition.AGENT_GATEWAY.approval_transactions.create_apply_request({
                 "target_tool": "vrcforge_test_app_write",
                 "arguments": {"projectRoot": str(project), "name": "value"},
             })
             approval_id = request["approval"]["id"]
 
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 payload = client.post(
                     f"/api/app/agent/approvals/{approval_id}/approve",
                     json={"expectedProjectRoot": str(project)},
@@ -13878,8 +13927,8 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(detail.json()["step"]["result"]["wrote"], "value")
             self.assertEqual(calls, [{"projectRoot": str(project), "name": "value"}])
         finally:
-            dashboard_server.AGENT_GATEWAY._write_handlers = original_handlers
-            dashboard_server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = original_prepare
+            composition.AGENT_GATEWAY._write_handlers = original_handlers
+            composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = original_prepare
 
     def test_app_checkpoint_restore_request_uses_approval_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -13901,34 +13950,34 @@ class DashboardServerTests(unittest.TestCase):
                 proc = subprocess.run(["git", *args], cwd=str(project), capture_output=True, text=True)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
 
-            original_handlers = dict(dashboard_server.AGENT_GATEWAY._write_handlers)
-            original_prepare = dashboard_server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler
-            original_restore_prepare = dashboard_server.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler
-            original_reload = dashboard_server.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler
+            original_handlers = dict(composition.AGENT_GATEWAY._write_handlers)
+            original_prepare = composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler
+            original_restore_prepare = composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler
+            original_reload = composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler
 
             def write_handler(args: dict) -> dict:
                 (Path(args["projectRoot"]) / "Assets" / "generated.txt").write_text("after", encoding="utf-8")
                 return {"ok": True}
 
             try:
-                dashboard_server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = lambda _root: {"ok": True}
-                dashboard_server.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler = lambda _root, *, checkpoint_files: {"ok": True, "scenes": []}
-                dashboard_server.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler = lambda _root, _prepare: {"ok": True}
-                dashboard_server.AGENT_GATEWAY.approval_transactions.register_write_handler(
+                composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = lambda _root: {"ok": True}
+                composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler = lambda _root, *, checkpoint_files: {"ok": True, "scenes": []}
+                composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler = lambda _root, _prepare: {"ok": True}
+                composition.AGENT_GATEWAY.approval_transactions.register_write_handler(
                     "vrcforge_test_checkpoint_write",
                     "Test checkpoint write.",
                     "high",
                     write_handler,
                 )
-                request = dashboard_server.AGENT_GATEWAY.approval_transactions.create_apply_request({
+                request = composition.AGENT_GATEWAY.approval_transactions.create_apply_request({
                     "target_tool": "vrcforge_test_checkpoint_write",
                     "arguments": {"projectRoot": str(project)},
                 })
                 approval_id = request["approval"]["id"]
-                dashboard_server.AGENT_GATEWAY.approval_transactions.approve(approval_id)
-                dashboard_server.AGENT_GATEWAY.approval_transactions.apply_approved({"approval_id": approval_id})
+                composition.AGENT_GATEWAY.approval_transactions.approve(approval_id)
+                composition.AGENT_GATEWAY.approval_transactions.apply_approved({"approval_id": approval_id})
 
-                with TestClient(dashboard_server.app) as client:
+                with TestClient(composition.app) as client:
                     listed = client.get("/api/app/checkpoints", params={"projectRoot": str(project)}).json()
                     checkpoint_id = listed["checkpoints"][0]["id"]
                     preview = client.post(f"/api/app/checkpoints/{checkpoint_id}/preview").json()
@@ -13942,17 +13991,17 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertTrue(preview["ok"])
                 self.assertEqual(restore_request["status"], "pending")
                 self.assertEqual(restore_request["approval"]["targetTool"], "vrcforge_restore_checkpoint")
-                stored_restore = dashboard_server.AGENT_GATEWAY._approvals[restore_approval_id]  # noqa: SLF001 - verify executable approval payload.
+                stored_restore = composition.AGENT_GATEWAY._approvals[restore_approval_id]  # noqa: SLF001 - verify executable approval payload.
                 self.assertEqual(stored_restore["arguments"]["projectRoot"], str(project.resolve()))
                 self.assertEqual(applied["execution"]["status"], "pending", applied)
                 self.assertTrue(applied["execution"]["result"]["restored"])
                 self.assertIn("Read back", applied["execution"]["next"]["instruction"])
                 self.assertFalse((project / "Assets" / "generated.txt").exists())
             finally:
-                dashboard_server.AGENT_GATEWAY._write_handlers = original_handlers
-                dashboard_server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = original_prepare
-                dashboard_server.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler = original_restore_prepare
-                dashboard_server.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler = original_reload
+                composition.AGENT_GATEWAY._write_handlers = original_handlers
+                composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = original_prepare
+                composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler = original_restore_prepare
+                composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler = original_reload
 
     def test_adjustment_checkpoint_timeline_supports_crud_select_apply_and_overwrite(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -13964,14 +14013,14 @@ class DashboardServerTests(unittest.TestCase):
             (project / "Packages" / "manifest.json").write_text("{}", encoding="utf-8")
             (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3", encoding="utf-8")
 
-            original_prepare = dashboard_server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler
-            original_restore_prepare = dashboard_server.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler
-            original_reload = dashboard_server.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler
+            original_prepare = composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler
+            original_restore_prepare = composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler
+            original_reload = composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler
             try:
-                dashboard_server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = lambda _root: {"ok": True}
-                dashboard_server.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler = lambda _root, *, checkpoint_files: {"ok": True, "scenes": []}
-                dashboard_server.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler = lambda _root, _prepare: {"ok": True}
-                with TestClient(dashboard_server.app) as client:
+                composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = lambda _root: {"ok": True}
+                composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler = lambda _root, *, checkpoint_files: {"ok": True, "scenes": []}
+                composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler = lambda _root, _prepare: {"ok": True}
+                with TestClient(composition.app) as client:
                     created = client.post(
                         "/api/app/adjustment-checkpoints",
                         json={
@@ -14029,9 +14078,9 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertEqual(listed_after_delete["count"], 0)
                 self.assertEqual(listed_with_deleted["count"], 1)
             finally:
-                dashboard_server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = original_prepare
-                dashboard_server.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler = original_restore_prepare
-                dashboard_server.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler = original_reload
+                composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = original_prepare
+                composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler = original_restore_prepare
+                composition.AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler = original_reload
 
     def test_face_shader_checkpoint_records_auto_adjustment_timeline_entries(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -14068,12 +14117,12 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(shader["checkpoints"][0]["checkpointId"], "ckpt_shader_auto")
 
     def test_add_outfit_workflow_registered_in_gateway(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        composition.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             payload = client.get("/api/agent/manifest?exposure_layer=execution", headers=headers).json()
 
         tool_names = {tool["name"] for tool in payload["tools"]}
@@ -14082,18 +14131,18 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("vrcforge_add_outfit", tool_names)
         self.assertIn("vrcforge_add_outfit", write_targets)
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.host.composition.invoke_unity_mcp")
+    @patch("backend.host.composition.load_dashboard_settings")
     def _legacy_add_outfit_workflow_preview_matches_apply_order(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"ok": True, "assets": [{"assetPath": "Assets/Outfits/Hoodie.prefab", "guid": "abc", "name": "Hoodie"}]}},
         )
 
-        result = dashboard_server.PREPARED_ADD_OUTFIT_PREVIEW.preview({
+        result = composition.PREPARED_ADD_OUTFIT_PREVIEW.preview({
             "avatarPath": "Avatar",
             "assetQuery": "hoodie",
             "outfitName": "Hoodie",
@@ -14109,41 +14158,41 @@ class DashboardServerTests(unittest.TestCase):
             "vrc_add_wardrobe_outfit",
         ])
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.host.composition.invoke_unity_mcp")
+    @patch("backend.host.composition.load_dashboard_settings")
     def _legacy_add_outfit_workflow_resolves_prefab_and_runs_ordered_steps(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
 
         def fake_invoke(_settings, tool_name, params):
             if tool_name == "vrc_find_assets":
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
                     payload={"data": {"ok": True, "assets": [{"assetPath": "Assets/Outfits/Hoodie.prefab", "guid": "abc", "name": "Hoodie"}]}},
                 )
             if tool_name == "vrc_scan_wardrobe":
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
                     payload={"data": {"ok": True, "wardrobeCount": 1, "wardrobes": [{"parameterName": "Clothes"}]}},
                 )
             if tool_name == "vrc_instantiate_prefab":
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
                     payload={"data": {"ok": True, "gameObjectPath": "Avatar/Hoodie"}},
                 )
             if tool_name == "vrc_setup_outfit":
-                return dashboard_server.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True, "confirmed": True}})
+                return backend_values.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True, "confirmed": True}})
             if tool_name == "vrc_add_wardrobe_outfit":
-                return dashboard_server.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True, "assignedValue": 4}})
+                return backend_values.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True, "assignedValue": 4}})
             raise AssertionError(tool_name)
 
         mock_invoke.side_effect = fake_invoke
-        result = dashboard_server.add_outfit_workflow_sync({
+        result = composition.add_outfit_workflow_sync({
             "avatarPath": "Avatar",
             "assetQuery": "hoodie",
             "outfitName": "Hoodie",
@@ -14163,21 +14212,21 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(wardrobe_params["objectPaths"], ["Avatar/Hoodie"])
         self.assertEqual(wardrobe_params["parameterName"], "Clothes")
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.host.composition.invoke_unity_mcp")
+    @patch("backend.host.composition.load_dashboard_settings")
     def _legacy_add_outfit_workflow_creates_missing_wardrobe_before_binding(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
 
         def fake_invoke(_settings, tool_name, params):
             if tool_name == "vrc_find_assets":
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
                     payload={"data": {"ok": True, "assets": [{"assetPath": "Assets/Outfits/Hoodie.prefab", "guid": "abc", "name": "Hoodie"}]}},
                 )
             if tool_name == "vrc_scan_wardrobe":
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
@@ -14194,27 +14243,27 @@ class DashboardServerTests(unittest.TestCase):
                     },
                 )
             if tool_name in {"vrc_ensure_expression_parameter", "vrc_ensure_animator_state", "vrc_ensure_expression_menu_control"}:
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
                     payload={"data": {"ok": True, "tool": tool_name, "parameterName": params.get("parameterName")}},
                 )
             if tool_name == "vrc_instantiate_prefab":
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
                     payload={"data": {"ok": True, "gameObjectPath": "Avatar/Hoodie"}},
                 )
             if tool_name == "vrc_setup_outfit":
-                return dashboard_server.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True, "confirmed": True}})
+                return backend_values.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True, "confirmed": True}})
             if tool_name == "vrc_add_wardrobe_outfit":
-                return dashboard_server.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True, "assignedValue": 1}})
+                return backend_values.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True, "assignedValue": 1}})
             raise AssertionError(tool_name)
 
         mock_invoke.side_effect = fake_invoke
-        result = dashboard_server.add_outfit_workflow_sync({
+        result = composition.add_outfit_workflow_sync({
             "avatarPath": "Avatar",
             "assetQuery": "hoodie",
             "outfitName": "Hoodie",
@@ -14238,21 +14287,21 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(mock_invoke.call_args_list[4].args[2]["menuPath"], "Wardrobe")
         self.assertEqual(wardrobe_params["parameterName"], "Clothes")
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.host.composition.invoke_unity_mcp")
+    @patch("backend.host.composition.load_dashboard_settings")
     def _legacy_add_outfit_workflow_does_not_auto_use_candidate_wardrobe(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
 
         def fake_invoke(_settings, tool_name, _params):
             if tool_name == "vrc_find_assets":
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
                     payload={"data": {"ok": True, "assets": [{"assetPath": "Assets/Outfits/Hoodie.prefab", "guid": "abc", "name": "Hoodie"}]}},
                 )
             if tool_name == "vrc_scan_wardrobe":
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
@@ -14271,7 +14320,7 @@ class DashboardServerTests(unittest.TestCase):
             raise AssertionError(tool_name)
 
         mock_invoke.side_effect = fake_invoke
-        result = dashboard_server.add_outfit_workflow_sync({
+        result = composition.add_outfit_workflow_sync({
             "avatarPath": "Avatar",
             "assetQuery": "hoodie",
             "outfitName": "Hoodie",
@@ -14285,21 +14334,21 @@ class DashboardServerTests(unittest.TestCase):
             "vrc_scan_wardrobe",
         ])
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.host.composition.invoke_unity_mcp")
+    @patch("backend.host.composition.load_dashboard_settings")
     def _legacy_add_outfit_workflow_allows_explicit_candidate_wardrobe(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
 
         def fake_invoke(_settings, tool_name, params):
             if tool_name == "vrc_find_assets":
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
                     payload={"data": {"ok": True, "assets": [{"assetPath": "Assets/Outfits/Hoodie.prefab", "guid": "abc", "name": "Hoodie"}]}},
                 )
             if tool_name == "vrc_scan_wardrobe":
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
@@ -14316,20 +14365,20 @@ class DashboardServerTests(unittest.TestCase):
                     },
                 )
             if tool_name == "vrc_instantiate_prefab":
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
                     payload={"data": {"ok": True, "gameObjectPath": "Avatar/Hoodie"}},
                 )
             if tool_name == "vrc_setup_outfit":
-                return dashboard_server.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True}})
+                return backend_values.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True}})
             if tool_name == "vrc_add_wardrobe_outfit":
-                return dashboard_server.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True, "assignedValue": 2}})
+                return backend_values.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"ok": True, "assignedValue": 2}})
             raise AssertionError(tool_name)
 
         mock_invoke.side_effect = fake_invoke
-        result = dashboard_server.add_outfit_workflow_sync({
+        result = composition.add_outfit_workflow_sync({
             "avatarPath": "Avatar",
             "assetQuery": "hoodie",
             "outfitName": "Hoodie",
@@ -14506,12 +14555,12 @@ class DashboardServerTests(unittest.TestCase):
         )
 
     def test_component_crud_tools_registered_in_gateway(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        composition.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             payload = client.get("/api/agent/manifest?exposure_layer=execution", headers=headers).json()
 
         tool_names = {tool["name"] for tool in payload["tools"]}
@@ -14523,7 +14572,7 @@ class DashboardServerTests(unittest.TestCase):
             "vrcforge_inspect_skinned_mesh_bone_usage",
             EXTERNAL_MCP_READ_TOOL_BLOCKS["avatar"],
         )
-        external_avatar_tools = dashboard_server.AGENT_GATEWAY.build_external_mcp_tools(
+        external_avatar_tools = composition.AGENT_GATEWAY.build_external_mcp_tools(
             "planning",
             tool_blocks=["avatar"],
         )
@@ -14539,11 +14588,11 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("vrcforge_remove_component", write_targets)
         self.assertIn("vrcforge_set_property", write_targets)
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.editor.invoke_unity_mcp")
+    @patch("backend.unity.editor.load_dashboard_settings")
     def test_get_property_forwards_to_unity_tool(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -14554,7 +14603,7 @@ class DashboardServerTests(unittest.TestCase):
                 "propertyValue": True,
             }},
         )
-        result = dashboard_server.read_component_property_sync({
+        result = unity_editor.read_component_property_sync({
             "game_object_path": "Scene/Avatar/Body",
             "component_type": "SkinnedMeshRenderer",
             "property_path": "enabled",
@@ -14569,43 +14618,43 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(params["maxItems"], 500)
 
     def test_get_property_requires_target_fields(self) -> None:
-        self.assertFalse(dashboard_server.read_component_property_sync({})["ok"])
+        self.assertFalse(unity_editor.read_component_property_sync({})["ok"])
         self.assertFalse(
-            dashboard_server.read_component_property_sync(
+            unity_editor.read_component_property_sync(
                 {"game_object_path": "A", "component_type": "C"}
             )["ok"]
         )
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.editor.invoke_unity_mcp")
+    @patch("backend.unity.editor.load_dashboard_settings")
     def test_get_property_forwards_serialized_leaf_path(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0, stdout="ok", stderr="", payload={"data": {
                 "serializedPropertyPath": "settings.entries.Array.data[2].weight", "propertyValue": 0.5,
             }},
         )
-        result = dashboard_server.read_component_property_sync({
+        result = unity_editor.read_component_property_sync({
             "gameObjectPath": "Root", "componentType": "Example",
             "serializedPropertyPath": "settings.entries.Array.data[2].weight",
         })
         self.assertTrue(result["ok"])
         self.assertEqual(mock_invoke.call_args.args[2]["serializedPropertyPath"], "settings.entries.Array.data[2].weight")
         self.assertNotIn("propertyPath", mock_invoke.call_args.args[2])
-        self.assertFalse(dashboard_server.read_component_property_sync({
+        self.assertFalse(unity_editor.read_component_property_sync({
             "gameObjectPath": "Root", "componentType": "Example", "propertyPath": "weight",
             "serializedPropertyPath": "settings.weight",
         })["ok"])
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.skinning.invoke_unity_mcp")
+    @patch("backend.unity.skinning.load_dashboard_settings")
     def test_inspect_skinned_mesh_bone_usage_forwards_exact_read_arguments(
         self,
         mock_load_settings,
         mock_invoke,
     ) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -14616,7 +14665,7 @@ class DashboardServerTests(unittest.TestCase):
                 "usedBones": [{"index": 19, "influenceCount": 100}],
             }},
         )
-        result = dashboard_server.inspect_skinned_mesh_bone_usage_sync({
+        result = unity_skinning.inspect_skinned_mesh_bone_usage_sync({
             "game_object_path": "Scene/Avatar/Ears",
             "component_index": 1,
             "minimum_weight": 0.00001,
@@ -14632,29 +14681,29 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(mock_invoke.call_args.kwargs["preserve_tool_error"])
 
     def test_inspect_skinned_mesh_bone_usage_rejects_invalid_arguments(self) -> None:
-        self.assertFalse(dashboard_server.inspect_skinned_mesh_bone_usage_sync({})["ok"])
+        self.assertFalse(unity_skinning.inspect_skinned_mesh_bone_usage_sync({})["ok"])
         self.assertFalse(
-            dashboard_server.inspect_skinned_mesh_bone_usage_sync(
+            unity_skinning.inspect_skinned_mesh_bone_usage_sync(
                 {"gameObjectPath": "Avatar/Ears", "componentIndex": -1}
             )["ok"]
         )
         self.assertFalse(
-            dashboard_server.inspect_skinned_mesh_bone_usage_sync(
+            unity_skinning.inspect_skinned_mesh_bone_usage_sync(
                 {"gameObjectPath": "Avatar/Ears", "minimumWeight": 1.1}
             )["ok"]
         )
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_add_component_forwards_with_preview_flag(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"action": "add_component", "preview": True, "componentType": "X"}},
         )
-        result = dashboard_server.add_component_sync({
+        result = unity_scene.add_component_sync({
             "game_object_path": "Scene/Avatar/Outfit",
             "component_type": "nadena.dev.modular_avatar.core.ModularAvatarMergeArmature",
             "preview": True,
@@ -14668,17 +14717,17 @@ class DashboardServerTests(unittest.TestCase):
             "nadena.dev.modular_avatar.core.ModularAvatarMergeArmature",
         )
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_remove_component_forwards_index(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"action": "remove_component"}},
         )
-        result = dashboard_server.remove_component_sync({
+        result = unity_scene.remove_component_sync({
             "gameObjectPath": "Scene/Avatar/Body",
             "componentType": "BoxCollider",
             "componentIndex": 2,
@@ -14688,11 +14737,11 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(tool_name, "vrc_remove_component")
         self.assertEqual(params["componentIndex"], 2)
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_set_property_requires_value_and_forwards(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -14710,14 +14759,14 @@ class DashboardServerTests(unittest.TestCase):
                 }
             },
         )
-        missing = dashboard_server.set_component_property_sync({
+        missing = unity_scene.set_component_property_sync({
             "game_object_path": "Scene/Avatar/Body",
             "component_type": "SkinnedMeshRenderer",
             "property_path": "enabled",
         })
         self.assertFalse(missing["ok"])
         mock_invoke.assert_not_called()
-        result = dashboard_server.set_component_property_sync({
+        result = unity_scene.set_component_property_sync({
             "game_object_path": "Scene/Avatar/Body",
             "component_type": "SkinnedMeshRenderer",
             "property_path": "enabled",
@@ -14733,18 +14782,18 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(result["readback"]["value"], False)
         self.assertEqual(result["readback"]["propertyPath"], "enabled")
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_set_property_forwards_serialized_leaf_and_readback(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0, stdout="ok", stderr="", payload={"data": {
                 "action": "set_property", "gameObjectPath": "Root", "componentType": "Example",
                 "componentIndex": 0, "serializedPropertyPath": "settings.entries.Array.data[2].weight",
                 "newValue": 0.75, "after": 0.75, "scenePath": "Assets/Scene.unity", "persistedReadback": True,
             }},
         )
-        result = dashboard_server.set_component_property_sync({
+        result = unity_scene.set_component_property_sync({
             "gameObjectPath": "Root", "componentType": "Example",
             "serializedPropertyPath": "settings.entries.Array.data[2].weight", "value": 0.75,
         })
@@ -14754,7 +14803,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("propertyPath", args)
         self.assertEqual(result["readback"]["serializedPropertyPath"], "settings.entries.Array.data[2].weight")
         self.assertEqual(result["readback"]["propertyPath"], "settings.entries.Array.data[2].weight")
-        self.assertFalse(dashboard_server.set_component_property_sync({
+        self.assertFalse(unity_scene.set_component_property_sync({
             "gameObjectPath": "Root", "componentType": "Example", "propertyPath": "weight",
             "serializedPropertyPath": "settings.weight", "value": 0.75,
         })["ok"])
@@ -14852,12 +14901,12 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("value =", source)
 
     def test_gameobject_crud_tools_registered_in_gateway(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        composition.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             payload = client.get("/api/agent/manifest?exposure_layer=execution", headers=headers).json()
 
         tool_names = {tool["name"] for tool in payload["tools"]}
@@ -14875,11 +14924,11 @@ class DashboardServerTests(unittest.TestCase):
             self.assertNotIn(write_name, tool_names)
             self.assertIn(write_name, write_targets)
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_get_gameobject_forwards_to_unity_tool(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -14891,7 +14940,7 @@ class DashboardServerTests(unittest.TestCase):
                 "componentCount": 2,
             }},
         )
-        result = dashboard_server.get_gameobject_sync({
+        result = unity_scene.get_gameobject_sync({
             "game_object_path": "Avatar/Body",
         })
         self.assertTrue(result["ok"])
@@ -14900,13 +14949,13 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(params["gameObjectPath"], "Avatar/Body")
 
     def test_get_gameobject_requires_path(self) -> None:
-        self.assertFalse(dashboard_server.get_gameobject_sync({})["ok"])
+        self.assertFalse(unity_scene.get_gameobject_sync({})["ok"])
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_get_gameobject_preserves_structured_not_found_code(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=1,
             stdout="rejected",
             stderr="",
@@ -14921,7 +14970,7 @@ class DashboardServerTests(unittest.TestCase):
             },
         )
 
-        result = dashboard_server.get_gameobject_sync({
+        result = unity_scene.get_gameobject_sync({
             "game_object_path": "Avatar/Missing",
         })
 
@@ -14931,17 +14980,17 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(result["gameObjectPath"], "Avatar/Missing")
         self.assertTrue(mock_invoke.call_args.kwargs["preserve_tool_error"])
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_create_gameobject_forwards_with_preview_flag(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"action": "create_gameobject", "preview": True, "name": "Outfit"}},
         )
-        result = dashboard_server.create_gameobject_sync({
+        result = unity_scene.create_gameobject_sync({
             "name": "Outfit",
             "parent_path": "Avatar",
             "preview": True,
@@ -14953,20 +15002,20 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(params["name"], "Outfit")
         self.assertEqual(params["parentPath"], "Avatar")
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_rename_gameobject_requires_new_name_and_forwards(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"action": "rename_gameobject", "newName": "Hips"}},
         )
-        missing = dashboard_server.rename_gameobject_sync({"game_object_path": "Avatar/Armature/Hip"})
+        missing = unity_scene.rename_gameobject_sync({"game_object_path": "Avatar/Armature/Hip"})
         self.assertFalse(missing["ok"])
         mock_invoke.assert_not_called()
-        result = dashboard_server.rename_gameobject_sync({
+        result = unity_scene.rename_gameobject_sync({
             "game_object_path": "Avatar/Armature/Hip",
             "new_name": "Hips",
         })
@@ -14975,17 +15024,17 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(tool_name, "vrc_rename_gameobject")
         self.assertEqual(params["newName"], "Hips")
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_reparent_gameobject_forwards_world_position_stays(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"action": "reparent_gameobject"}},
         )
-        result = dashboard_server.reparent_gameobject_sync({
+        result = unity_scene.reparent_gameobject_sync({
             "game_object_path": "Avatar/Outfit",
             "new_parent_path": "Avatar/Armature/Hips",
             "world_position_stays": False,
@@ -14996,19 +15045,19 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(params["newParentPath"], "Avatar/Armature/Hips")
         self.assertFalse(params["worldPositionStays"])
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_delete_gameobject_forwards(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"action": "delete_gameobject", "preview": True}},
         )
-        missing = dashboard_server.delete_gameobject_sync({})
+        missing = unity_scene.delete_gameobject_sync({})
         self.assertFalse(missing["ok"])
-        result = dashboard_server.delete_gameobject_sync({
+        result = unity_scene.delete_gameobject_sync({
             "game_object_path": "Avatar/OldOutfit",
             "preview": True,
         })
@@ -15017,20 +15066,20 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(tool_name, "vrc_delete_gameobject")
         self.assertEqual(params["gameObjectPath"], "Avatar/OldOutfit")
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_set_gameobject_active_requires_active_and_forwards(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"action": "set_gameobject_active", "newActive": False}},
         )
-        missing = dashboard_server.set_gameobject_active_sync({"game_object_path": "Avatar/Hat"})
+        missing = unity_scene.set_gameobject_active_sync({"game_object_path": "Avatar/Hat"})
         self.assertFalse(missing["ok"])
         mock_invoke.assert_not_called()
-        result = dashboard_server.set_gameobject_active_sync({
+        result = unity_scene.set_gameobject_active_sync({
             "game_object_path": "Avatar/Hat",
             "active": False,
         })
@@ -15040,9 +15089,9 @@ class DashboardServerTests(unittest.TestCase):
         self.assertIn("active", params)
         self.assertFalse(params["active"])
 
-    @patch("dashboard_server.emit_log")
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.emit_log")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_gameobject_write_rejection_does_not_emit_success_log(
         self,
         mock_load_settings,
@@ -15050,7 +15099,7 @@ class DashboardServerTests(unittest.TestCase):
         mock_emit_log,
     ) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=1,
             stdout="",
             stderr="",
@@ -15069,7 +15118,7 @@ class DashboardServerTests(unittest.TestCase):
             },
         )
 
-        result = dashboard_server.reparent_gameobject_sync({
+        result = unity_scene.reparent_gameobject_sync({
             "game_object_path": "Avatar/Prefab/Child",
             "new_parent_path": "Avatar/Head",
         })
@@ -15087,10 +15136,10 @@ class DashboardServerTests(unittest.TestCase):
             "vrcforge_delete_gameobject",
             "vrcforge_set_gameobject_active",
         ):
-            handler = dashboard_server.AGENT_GATEWAY._write_handlers[name]  # noqa: SLF001 - registration contract.
+            handler = composition.AGENT_GATEWAY._write_handlers[name]  # noqa: SLF001 - registration contract.
             self.assertEqual(handler.verification_profile, "persisted_scene_write_console")
             self.assertIsNone(handler.verification_prepare_handler)
-            self.assertIs(handler.verification_finalize_handler, dashboard_server.finalize_persisted_scene_console_verification)
+            self.assertIs(handler.verification_finalize_handler, checkpoint_io.finalize_persisted_scene_console_verification)
 
     def test_asset_prefab_crud_tool_source_exists(self) -> None:
         editor_dir = Path(__file__).resolve().parents[1] / "Assets" / "VRCForge" / "Editor" / "Generic"
@@ -15121,12 +15170,12 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("new { value =", source)
 
     def test_asset_prefab_tools_registered_in_gateway(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        composition.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             payload = client.get("/api/agent/manifest?exposure_layer=execution", headers=headers).json()
 
         tool_names = {tool["name"] for tool in payload["tools"]}
@@ -15143,17 +15192,17 @@ class DashboardServerTests(unittest.TestCase):
             self.assertNotIn(write_name, tool_names)
             self.assertIn(write_name, write_targets)
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_find_assets_forwards_query_and_type(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"filter": "t:Prefab outfit", "count": 1, "assets": []}},
         )
-        result = dashboard_server.find_assets_sync({
+        result = unity_scene.find_assets_sync({
             "query": "outfit",
             "type_name": "Prefab",
             "folder": "Assets/Outfits",
@@ -15166,15 +15215,15 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(params["folder"], "Assets/Outfits")
 
     def test_get_asset_info_requires_path_or_guid(self) -> None:
-        self.assertFalse(dashboard_server.get_asset_info_sync({})["ok"])
+        self.assertFalse(composition.AGENT_GATEWAY._tools["vrcforge_get_asset_info"].handler({})["ok"])
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.job_status.invoke_unity_mcp")
+    @patch("backend.unity.job_status.load_dashboard_settings")
     def test_unitypackage_import_status_is_read_only_job_poll(
         self, mock_load_settings, mock_invoke
     ) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -15189,7 +15238,7 @@ class DashboardServerTests(unittest.TestCase):
             },
         )
 
-        result = dashboard_server.get_unitypackage_import_status_sync(
+        result = composition.get_unitypackage_import_status_sync(
             {"projectPath": r"C:\Project", "jobId": "A" * 32}
         )
 
@@ -15200,14 +15249,14 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(arguments, {"jobId": "a" * 32})
         self.assertEqual(
             mock_invoke.call_args.kwargs["execution_context"],
-            {"lane": dashboard_server.APP_UNITYPACKAGE_IMPORT_POLL_LANE},
+            {"lane": job_status.APP_UNITYPACKAGE_IMPORT_POLL_LANE},
         )
 
-    @patch("dashboard_server.invoke_unity_mcp")
+    @patch("backend.unity.job_status.invoke_unity_mcp")
     def test_unitypackage_import_status_rejects_invalid_job_before_core(
         self, mock_invoke
     ) -> None:
-        result = dashboard_server.get_unitypackage_import_status_sync(
+        result = composition.get_unitypackage_import_status_sync(
             {"jobId": "not-a-job"}
         )
 
@@ -15217,21 +15266,21 @@ class DashboardServerTests(unittest.TestCase):
         )
         mock_invoke.assert_not_called()
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.job_status.invoke_unity_mcp")
+    @patch("backend.unity.job_status.load_dashboard_settings")
     @patch("execution_target.validate_execution_target")
     def test_setup_outfit_status_uses_read_only_backend_poll_lane(
         self, mock_validate_target, mock_load_settings, mock_invoke
     ) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"ok": True, "status": "pending", "jobId": "b" * 32, "mutationStarted": False}},
         )
 
-        result = dashboard_server.get_setup_outfit_status_sync(
+        result = job_status.get_setup_outfit_status_sync(
             {"projectPath": r"C:\Project", "jobId": "B" * 32, "executionTarget": {"schema": "vrcforge.execution_target.v1"}}
         )
 
@@ -15241,44 +15290,44 @@ class DashboardServerTests(unittest.TestCase):
         _settings, tool_name, arguments = mock_invoke.call_args.args
         self.assertEqual(tool_name, "vrc_setup_outfit")
         self.assertEqual(arguments, {"jobId": "b" * 32})
-        self.assertEqual(mock_invoke.call_args.kwargs["execution_context"], {"lane": dashboard_server.SETUP_OUTFIT_POLL_LANE})
+        self.assertEqual(mock_invoke.call_args.kwargs["execution_context"], {"lane": APP_SETUP_OUTFIT_POLL_LANE})
         self.assertTrue(mock_invoke.call_args.kwargs["preserve_tool_error"])
 
-    @patch("dashboard_server.invoke_unity_mcp")
+    @patch("backend.unity.job_status.invoke_unity_mcp")
     def test_setup_outfit_status_rejects_missing_execution_target_before_core(self, mock_invoke) -> None:
-        result = dashboard_server.get_setup_outfit_status_sync(
+        result = job_status.get_setup_outfit_status_sync(
             {"projectPath": r"C:\Project", "jobId": "a" * 32, "executionTarget": "invalid-not-a-dict"}
         )
         self.assertFalse(result["ok"])
         self.assertEqual(result["errorCode"], "setup_outfit_execution_target_invalid")
         mock_invoke.assert_not_called()
 
-    @patch("dashboard_server.invoke_unity_mcp")
+    @patch("backend.unity.job_status.invoke_unity_mcp")
     def test_setup_outfit_status_rejects_invalid_job_before_target_or_core(self, mock_invoke) -> None:
-        result = dashboard_server.get_setup_outfit_status_sync(
+        result = job_status.get_setup_outfit_status_sync(
             {"projectPath": r"C:\Project", "jobId": "not-a-job", "executionTarget": {}}
         )
         self.assertFalse(result["ok"])
         self.assertEqual(result["errorCode"], "setup_outfit_job_id_invalid")
         mock_invoke.assert_not_called()
 
-    @patch("dashboard_server.invoke_unity_mcp")
+    @patch("backend.unity.job_status.invoke_unity_mcp")
     @patch("execution_target.validate_execution_target", side_effect=RuntimeError("project_root_drifted"))
     def test_setup_outfit_status_rejects_wrong_project_target_before_core(self, _mock_validate, mock_invoke) -> None:
-        result = dashboard_server.get_setup_outfit_status_sync(
+        result = job_status.get_setup_outfit_status_sync(
             {"projectPath": r"C:\Project", "jobId": "a" * 32, "executionTarget": {"schema": "vrcforge.execution_target.v1"}}
         )
         self.assertFalse(result["ok"])
         self.assertEqual(result["errorCode"], "setup_outfit_execution_target_invalid")
         mock_invoke.assert_not_called()
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.build.invoke_unity_mcp")
+    @patch("backend.unity.build.load_dashboard_settings")
     def test_build_test_avatar_starts_exact_local_core_job(
         self, mock_load_settings, mock_invoke
     ) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -15294,7 +15343,7 @@ class DashboardServerTests(unittest.TestCase):
             },
         )
 
-        result = dashboard_server.build_test_avatar_sync(
+        result = build.build_test_avatar_sync(
             {"projectPath": r"C:\Project", "avatarPath": "Scene/Avatar"}
         )
 
@@ -15308,13 +15357,13 @@ class DashboardServerTests(unittest.TestCase):
         )
 
     def test_build_test_avatar_external_write_binds_exact_core_plan(self) -> None:
-        handler = dashboard_server.AGENT_GATEWAY._write_handlers[  # noqa: SLF001
+        handler = composition.AGENT_GATEWAY._write_handlers[  # noqa: SLF001
             "vrcforge_build_test_avatar"
         ]
         self.assertTrue(handler.requires_approved_execution_context)
         self.assertIs(
             handler.approved_execution_plan_builder,
-            dashboard_server.build_test_avatar_execution_plan,
+            build.build_test_avatar_execution_plan,
         )
         self.assertEqual(
             handler.approved_execution_plan_builder(
@@ -15328,8 +15377,8 @@ class DashboardServerTests(unittest.TestCase):
             ],
         )
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.build.invoke_unity_mcp")
+    @patch("backend.unity.build.load_dashboard_settings")
     def test_build_test_status_uses_strict_poll_lane_and_preserves_terminal_facts(
         self, mock_load_settings, mock_invoke
     ) -> None:
@@ -15346,14 +15395,14 @@ class DashboardServerTests(unittest.TestCase):
             "uploadAttempted": False,
             "published": False,
         }
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=1,
             stdout="",
             stderr="",
             payload={"data": terminal},
         )
 
-        result = dashboard_server.get_build_test_status_sync(
+        result = build.get_build_test_status_sync(
             {"projectPath": r"C:\Project", "jobId": "B" * 32}
         )
 
@@ -15367,17 +15416,17 @@ class DashboardServerTests(unittest.TestCase):
             {"lane": "app_build_test_poll"},
         )
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_get_asset_info_forwards(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"assetPath": "Assets/Outfits/Dress.prefab", "isPrefab": True}},
         )
-        result = dashboard_server.get_asset_info_sync({
+        result = composition.AGENT_GATEWAY._tools["vrcforge_get_asset_info"].handler({
             "asset_path": "Assets/Outfits/Dress.prefab",
         })
         self.assertTrue(result["ok"])
@@ -15386,7 +15435,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(params["assetPath"], "Assets/Outfits/Dress.prefab")
 
     def test_instantiate_prefab_requires_asset(self) -> None:
-        result = dashboard_server.instantiate_prefab_sync({})
+        result = import_jobs.instantiate_prefab_sync({})
         self.assertFalse(result["ok"])
         self.assertEqual(result["errorCode"], "prefab_asset_identity_required")
         self.assertEqual(result["failureLayer"], "external_tool_arguments")
@@ -15396,23 +15445,23 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(result["status"], "not_executed")
 
     def test_delete_gameobject_requires_exact_identity(self) -> None:
-        result = dashboard_server.delete_gameobject_sync({})
+        result = unity_scene.delete_gameobject_sync({})
         self.assertFalse(result["ok"])
         self.assertEqual(result["errorCode"], "gameobject_identity_required")
         self.assertFalse(result["mutationStarted"])
         self.assertEqual(result["mutationStarted"], False)
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.scene.invoke_unity_mcp")
+    @patch("backend.unity.scene.load_dashboard_settings")
     def test_delete_gameobject_forwards_global_object_id(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"action": "delete_gameobject", "globalObjectId": "GlobalObjectId_V1-test"}},
         )
-        result = dashboard_server.delete_gameobject_sync({
+        result = unity_scene.delete_gameobject_sync({
             "globalObjectId": "GlobalObjectId_V1-test",
             "preview": True,
         })
@@ -15422,17 +15471,17 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(params["globalObjectId"], "GlobalObjectId_V1-test")
         self.assertTrue(params["preview"])
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.import_jobs.invoke_unity_mcp")
+    @patch("backend.unity.import_jobs.load_dashboard_settings")
     def test_instantiate_prefab_forwards_with_preview(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"action": "instantiate_prefab", "preview": True, "name": "Dress"}},
         )
-        result = dashboard_server.instantiate_prefab_sync({
+        result = import_jobs.instantiate_prefab_sync({
             "asset_path": "Assets/Outfits/Dress.prefab",
             "parent_path": "Avatar",
             "preview": True,
@@ -15448,14 +15497,14 @@ class DashboardServerTests(unittest.TestCase):
         self.assertFalse(result["committed"])
         self.assertEqual(result["commitState"], "not_started")
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.import_jobs.invoke_unity_mcp")
+    @patch("backend.unity.import_jobs.load_dashboard_settings")
     def test_instantiate_prefab_forwards_approval_identity_and_continuation_fields(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0, stdout="ok", stderr="", payload={"data": {"preview": True}}
         )
-        dashboard_server.instantiate_prefab_sync({
+        import_jobs.instantiate_prefab_sync({
             "asset_path": "Packages/vrchat.blackstartx.gesture-manager/GestureManager.prefab",
             "expectedPrefabGuid": "a" * 32,
             "expectedAssetDependencyHash": "b" * 32,
@@ -15476,24 +15525,24 @@ class DashboardServerTests(unittest.TestCase):
         assert params["preview"] is True
 
     def test_unpack_prefab_requires_path(self) -> None:
-        result = dashboard_server.unpack_prefab_sync({})
+        result = import_jobs.unpack_prefab_sync({})
         self.assertFalse(result["ok"])
         self.assertEqual(result["errorCode"], "gameobject_path_required")
         self.assertFalse(result["mutationStarted"])
         self.assertEqual(result["persistenceState"], "not_started")
         self.assertEqual(result["status"], "not_executed")
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.import_jobs.invoke_unity_mcp")
+    @patch("backend.unity.import_jobs.load_dashboard_settings")
     def test_unpack_prefab_forwards_mode(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke.return_value = dashboard_server.McpResult(
+        mock_invoke.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"action": "unpack_prefab", "unpackMode": "completely"}},
         )
-        result = dashboard_server.unpack_prefab_sync({
+        result = import_jobs.unpack_prefab_sync({
             "game_object_path": "Avatar/Dress",
             "mode": "completely",
         })
@@ -15533,7 +15582,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn(f"[{old_brand}", combined)
         self.assertNotIn(f"Assets/{old_brand}", combined)
 
-        self.assertTrue(callable(dashboard_server.install_vrcforge_into_unity_project))
+        self.assertTrue(callable(core_install.install_vrcforge_into_unity_project))
 
     def test_unity_status_uses_project_scoped_core_identity(self) -> None:
         self.status_snapshot_patcher.stop()
@@ -15551,11 +15600,11 @@ class DashboardServerTests(unittest.TestCase):
                 marker.write_text("// probe", encoding="utf-8")
             core_client = Mock()
             core_client.list_tools.return_value = [
-                {"name": name} for name in dashboard_server.REQUIRED_VRCFORGE_UNITY_TOOLS
+                {"name": name} for name in write_contract.REQUIRED_VRCFORGE_UNITY_TOOLS
             ]
             try:
                 with patch("unity_status_service.UnityMcpCoreClient", return_value=core_client) as mock_core:
-                    status = dashboard_server.UNITY_STATUS.build_unity_status_snapshot(
+                    status = composition.UNITY_STATUS.build_unity_status_snapshot(
                         SimpleNamespace(unity_mcp_timeout_seconds=5), project
                     )
             finally:
@@ -15567,7 +15616,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(status["mcpHealth"]["transport"], "vrcforge-mcp-core")
 
     def test_doctor_marks_unity_bridge_checks_repairable(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.get("/api/app/doctor")
 
         self.assertEqual(response.status_code, 200)
@@ -15581,16 +15630,16 @@ class DashboardServerTests(unittest.TestCase):
         command_line = r'"E:\unity\Unity 2022.3.22f1\Editor\Unity.exe" -projectPath "E:\unity\milltina"'
 
         self.assertEqual(
-            dashboard_server.extract_unity_project_path_from_command_line(command_line),
+            workspace_processes.extract_unity_project_path_from_command_line(command_line),
             "E:/unity/milltina",
         )
 
     def test_discover_projects_includes_running_unity_project_path(self) -> None:
-        previous_selected = dashboard_server.DASHBOARD_STATE.selected_project_path
-        previous_status = dashboard_server.CURRENT_UNITY_STATUS
+        previous_selected = workspace_selection.DASHBOARD_STATE.selected_project_path
+        previous_status = workspace_readiness.CURRENT_UNITY_STATUS
         try:
-            dashboard_server.DASHBOARD_STATE.selected_project_path = ""
-            dashboard_server.CURRENT_UNITY_STATUS = {"instances": []}
+            workspace_selection.DASHBOARD_STATE.selected_project_path = ""
+            workspace_readiness.CURRENT_UNITY_STATUS = {"instances": []}
             with tempfile.TemporaryDirectory() as temp_dir:
                 project = Path(temp_dir) / "Running Avatar"
                 (project / "Assets").mkdir(parents=True)
@@ -15605,9 +15654,9 @@ class DashboardServerTests(unittest.TestCase):
                         {"APPDATA": str(empty_catalog), "LOCALAPPDATA": str(empty_catalog)},
                         clear=False,
                     ),
-                    patch("dashboard_server.registered_project_paths", return_value={}),
+                    patch("backend.application.projects.registered_project_paths", return_value={}),
                     patch(
-                        "dashboard_server.list_running_unity_processes",
+                        "backend.workspace.processes.list_running_unity_processes",
                         return_value=[
                             {
                                 "processId": 123,
@@ -15617,14 +15666,15 @@ class DashboardServerTests(unittest.TestCase):
                         ],
                     ),
                 ):
-                    projects = dashboard_server.discover_projects([], include_external=True)
+                    with patch.object(workspace_selection.DASHBOARD_STATE, "project_roots", []):
+                        projects = composition._workspace_project_snapshot()["projects"]
 
             self.assertEqual(len(projects), 1)
-            self.assertEqual(projects[0]["path"], dashboard_server.normalize_path_string(str(project)))
+            self.assertEqual(projects[0]["path"], backend_values.normalize_path_string(str(project)))
             self.assertIn("running-unity", projects[0]["sources"])
         finally:
-            dashboard_server.DASHBOARD_STATE.selected_project_path = previous_selected
-            dashboard_server.CURRENT_UNITY_STATUS = previous_status
+            workspace_selection.DASHBOARD_STATE.selected_project_path = previous_selected
+            workspace_readiness.CURRENT_UNITY_STATUS = previous_status
 
     @unittest.skip("Replaced by Core-only repair tests; external connector repair is removed.")
     def test_repair_unity_mcp_bridge_already_healthy_noop(self) -> None:
@@ -15652,11 +15702,11 @@ class DashboardServerTests(unittest.TestCase):
             }
             with (
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", return_value=healthy),
-                patch("dashboard_server.verify_unity_mcp_execution_connection", return_value=(True, {"tool": "vrc_check_roslyn_status"})),
-                patch("dashboard_server.subprocess.Popen") as mock_popen,
+                patch("backend.workspace.processes.verify_unity_mcp_execution_connection", return_value=(True, {"tool": "vrc_check_roslyn_status"})),
+                patch("backend.host.composition.subprocess.Popen") as mock_popen,
             ):
-                result = dashboard_server.repair_unity_mcp_bridge_sync(
-                    dashboard_server.UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=True)
+                result = composition.DIAGNOSTICS.repair_unity_mcp_bridge_sync(
+                    UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=True)
                 )
 
         self.assertTrue(result["ok"])
@@ -15695,12 +15745,12 @@ class DashboardServerTests(unittest.TestCase):
             }
             with (
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", return_value=healthy_other) as mock_status,
-                patch("dashboard_server.recent_unity_mcp_execution_error", return_value={}),
-                patch("dashboard_server.ensure_unity_mcp_server_running", return_value=False),
-                patch("dashboard_server.verify_unity_mcp_execution_connection") as mock_probe,
+                patch("backend.workspace.processes.recent_unity_mcp_execution_error", return_value={}),
+                patch("backend.host.composition.ensure_unity_mcp_server_running", return_value=False),
+                patch("backend.workspace.processes.verify_unity_mcp_execution_connection") as mock_probe,
             ):
-                result = dashboard_server.repair_unity_mcp_bridge_sync(
-                    dashboard_server.UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=False)
+                result = composition.DIAGNOSTICS.repair_unity_mcp_bridge_sync(
+                    UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=False)
                 )
 
         self.assertFalse(result["ok"])
@@ -15711,14 +15761,14 @@ class DashboardServerTests(unittest.TestCase):
         mock_probe.assert_not_called()
 
     def test_repair_unity_mcp_bridge_returns_busy_when_repair_running(self) -> None:
-        acquired = dashboard_server.UNITY_MCP_REPAIR_LOCK.acquire(blocking=False)
+        acquired = composition.UNITY_MCP_REPAIR_LOCK.acquire(blocking=False)
         self.assertTrue(acquired)
         try:
-            result = dashboard_server.repair_unity_mcp_bridge_sync(
-                dashboard_server.UnityMcpRepairRequest(projectPath=r"C:\Unity\AvatarProject")
+            result = composition.DIAGNOSTICS.repair_unity_mcp_bridge_sync(
+                UnityMcpRepairRequest(projectPath=r"C:\Unity\AvatarProject")
             )
         finally:
-            dashboard_server.UNITY_MCP_REPAIR_LOCK.release()
+            composition.UNITY_MCP_REPAIR_LOCK.release()
 
         self.assertFalse(result["ok"])
         self.assertEqual(result["status"], "busy")
@@ -15750,10 +15800,10 @@ class DashboardServerTests(unittest.TestCase):
             }
             with (
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", return_value=offline),
-                patch("dashboard_server.ensure_unity_mcp_server_running", return_value=True),
-                patch("dashboard_server.wait_for_unity_project_registration", return_value=(False, {"instances": []})),
+                patch("backend.host.composition.ensure_unity_mcp_server_running", return_value=True),
+                patch("backend.workspace.processes.wait_for_unity_project_registration", return_value=(False, {"instances": []})),
                 patch(
-                    "dashboard_server.list_running_unity_processes",
+                    "backend.workspace.processes.list_running_unity_processes",
                     return_value=[
                         {
                             "processId": 123,
@@ -15762,10 +15812,10 @@ class DashboardServerTests(unittest.TestCase):
                         }
                     ],
                 ),
-                patch("dashboard_server.launch_unity_project") as mock_launch,
+                patch("backend.workspace.processes.launch_unity_project") as mock_launch,
             ):
-                result = dashboard_server.repair_unity_mcp_bridge_sync(
-                    dashboard_server.UnityMcpRepairRequest(projectPath=str(project), unityEditorPath=str(editor), allowUnityRelaunch=True)
+                result = composition.DIAGNOSTICS.repair_unity_mcp_bridge_sync(
+                    UnityMcpRepairRequest(projectPath=str(project), unityEditorPath=str(editor), allowUnityRelaunch=True)
                 )
 
         self.assertFalse(result["ok"])
@@ -15776,12 +15826,12 @@ class DashboardServerTests(unittest.TestCase):
     def test_close_unity_project_fails_closed_when_process_evidence_is_unavailable(self) -> None:
         with (
             patch(
-                "dashboard_server.list_running_unity_processes",
-                side_effect=dashboard_server.UnityProcessDiscoveryUnavailable("unavailable"),
+                "backend.workspace.processes.list_running_unity_processes",
+                side_effect=workspace_processes.UnityProcessDiscoveryUnavailable("unavailable"),
             ) as mock_list,
-            patch("dashboard_server.request_windows_process_close") as mock_close,
+            patch("backend.workspace.processes.request_windows_process_close") as mock_close,
         ):
-            ok, message, detail = dashboard_server.close_unity_project_gracefully(
+            ok, message, detail = workspace_processes.close_unity_project_gracefully(
                 Path(r"C:\Unity\AvatarProject"),
                 5,
             )
@@ -15813,14 +15863,14 @@ class DashboardServerTests(unittest.TestCase):
             }
             with (
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", return_value=registered_without_tools),
-                patch("dashboard_server.ensure_unity_mcp_server_running", return_value=True),
-                patch("dashboard_server.wait_for_unity_project_registration", return_value=(True, {"instances": [{"project": project.name}]})),
-                patch("dashboard_server.restart_unity_mcp_server", return_value=False),
-                patch("dashboard_server.recent_unity_mcp_execution_error", return_value={}),
-                patch("dashboard_server.close_unity_project_gracefully") as mock_close,
+                patch("backend.host.composition.ensure_unity_mcp_server_running", return_value=True),
+                patch("backend.workspace.processes.wait_for_unity_project_registration", return_value=(True, {"instances": [{"project": project.name}]})),
+                patch("backend.host.composition.restart_unity_mcp_server", return_value=False),
+                patch("backend.workspace.processes.recent_unity_mcp_execution_error", return_value={}),
+                patch("backend.workspace.processes.close_unity_project_gracefully") as mock_close,
             ):
-                result = dashboard_server.repair_unity_mcp_bridge_sync(
-                    dashboard_server.UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=False, waitSeconds=5)
+                result = composition.DIAGNOSTICS.repair_unity_mcp_bridge_sync(
+                    UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=False, waitSeconds=5)
                 )
 
         self.assertFalse(result["ok"])
@@ -15841,12 +15891,12 @@ class DashboardServerTests(unittest.TestCase):
 
             internal_dir = str(runtime_paths.ROOT_DIR / "backend" / "_internal")
             with (
-                patch.dict(dashboard_server.os.environ, {"PATH": internal_dir + os.pathsep + r"C:\Windows"}),
-                patch("dashboard_server.pyinstaller_internal_dir", return_value=Path(internal_dir)),
-                patch("dashboard_server.set_windows_dll_directory") as mock_set_dll_directory,
-                patch("dashboard_server.subprocess.Popen") as mock_popen,
+                patch.dict(composition.os.environ, {"PATH": internal_dir + os.pathsep + r"C:\Windows"}),
+                patch("backend.workspace.processes.pyinstaller_internal_dir", return_value=Path(internal_dir)),
+                patch("backend.workspace.processes.set_windows_dll_directory") as mock_set_dll_directory,
+                patch("backend.host.composition.subprocess.Popen") as mock_popen,
             ):
-                ok, error = dashboard_server.launch_unity_project(editor, project)
+                ok, error = workspace_processes.launch_unity_project(editor, project)
 
             self.assertTrue(ok)
             self.assertEqual(error, "")
@@ -15864,7 +15914,7 @@ class DashboardServerTests(unittest.TestCase):
             )
             self.assertEqual(options["cwd"], str(editor_dir))
             self.assertEqual(options.get("creationflags"),
-                             getattr(dashboard_server.subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0))
+                             getattr(composition.subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0))
             self.assertNotIn(internal_dir, options["env"]["PATH"])
             self.assertEqual([call.args[0] for call in mock_set_dll_directory.call_args_list], [None, internal_dir])
 
@@ -15880,12 +15930,12 @@ class DashboardServerTests(unittest.TestCase):
                 editor.parent.mkdir(parents=True)
                 editor.touch()
             versions = {old.resolve(): "2022.3.22f1", new.resolve(): "6000.0.67f1"}
-            resolve = dashboard_server.resolve_unity_editor_path_for_repair
+            resolve = workspace_processes.resolve_unity_editor_path_for_repair
             with (
                 patch.dict(os.environ, {"ProgramFiles": str(root), "ProgramFiles(x86)": "", "LOCALAPPDATA": ""}),
-                patch.object(dashboard_server.DASHBOARD_STATE, "unity_editor_path", str(old)),
-                patch("dashboard_server.list_running_unity_processes", return_value=[]),
-                patch("dashboard_server.read_unity_editor_version", side_effect=versions.get),
+                patch.object(workspace_selection.DASHBOARD_STATE, "unity_editor_path", str(old)),
+                patch("backend.workspace.processes.list_running_unity_processes", return_value=[]),
+                patch("backend.workspace.processes.read_unity_editor_version", side_effect=versions.get),
             ):
                 version_file.write_text("m_EditorVersion: 2022.3.22f1\n", encoding="utf-8")
                 self.assertEqual(resolve(project), (old.resolve(), "settings"))
@@ -15911,15 +15961,15 @@ class DashboardServerTests(unittest.TestCase):
             versions = {old.resolve(): "2022.3.22f1", new.resolve(): "6000.0.67f1"}
             with (
                 patch.dict(os.environ, {"ProgramFiles": str(root), "ProgramFiles(x86)": "", "LOCALAPPDATA": ""}),
-                patch.object(dashboard_server.DASHBOARD_STATE, "unity_editor_path", str(old)),
-                patch.object(dashboard_server.DASHBOARD_STATE, "selected_project_path", ""),
-                patch.object(dashboard_server.DASHBOARD_STATE, "unity_instance", ""),
-                patch.object(type(dashboard_server.PROJECT_SNAPSHOT_SELECTION), "persist_selected_project_path", return_value=str(project)),
-                patch("dashboard_server.list_running_unity_processes", return_value=[]),
-                patch("dashboard_server.read_unity_editor_version", side_effect=versions.get),
-                patch("dashboard_server.install_vrcforge_into_unity_project", return_value={"summary": "Installed"}),
-                patch("dashboard_server.launch_unity_subprocess") as launch,
-                TestClient(dashboard_server.app) as client,
+                patch.object(workspace_selection.DASHBOARD_STATE, "unity_editor_path", str(old)),
+                patch.object(workspace_selection.DASHBOARD_STATE, "selected_project_path", ""),
+                patch.object(workspace_selection.DASHBOARD_STATE, "unity_instance", ""),
+                patch.object(type(workspace_selection.PROJECT_SNAPSHOT_SELECTION), "persist_selected_project_path", return_value=str(project)),
+                patch("backend.workspace.processes.list_running_unity_processes", return_value=[]),
+                patch("backend.workspace.processes.read_unity_editor_version", side_effect=versions.get),
+                patch("backend.unity.core_install.install_vrcforge_into_unity_project", return_value={"summary": "Installed"}),
+                patch("backend.workspace.processes.launch_unity_subprocess") as launch,
+                TestClient(composition.app) as client,
             ):
                 response = client.post("/api/projects/open", json={"projectPath": str(project)})
                 self.assertEqual(response.status_code, 200)
@@ -15959,17 +16009,17 @@ class DashboardServerTests(unittest.TestCase):
             (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1\n", encoding="utf-8")
             editor_dir.mkdir()
             editor.write_text("", encoding="utf-8")
-            previous_editor = dashboard_server.DASHBOARD_STATE.unity_editor_path
-            previous_selected = dashboard_server.DASHBOARD_STATE.selected_project_path
-            dashboard_server.DASHBOARD_STATE.unity_editor_path = str(editor)
+            previous_editor = workspace_selection.DASHBOARD_STATE.unity_editor_path
+            previous_selected = workspace_selection.DASHBOARD_STATE.selected_project_path
+            workspace_selection.DASHBOARD_STATE.unity_editor_path = str(editor)
             try:
                 for payload in ({"projectPath": str(project)}, {"project_path": str(project)}):
                     with (
-                        patch("dashboard_server.subprocess.Popen") as mock_popen,
-                        patch("dashboard_server.read_unity_editor_version", return_value="2022.3.22f1"),
-                        patch("dashboard_server.list_running_unity_processes", return_value=[]),
+                        patch("backend.host.composition.subprocess.Popen") as mock_popen,
+                        patch("backend.workspace.processes.read_unity_editor_version", return_value="2022.3.22f1"),
+                        patch("backend.workspace.processes.list_running_unity_processes", return_value=[]),
                     ):
-                        with TestClient(dashboard_server.app) as client:
+                        with TestClient(composition.app) as client:
                             response = client.post("/api/projects/open", json=payload)
                     self.assertEqual(response.status_code, 200)
                     command = mock_popen.call_args.args[0]
@@ -15979,8 +16029,8 @@ class DashboardServerTests(unittest.TestCase):
                     self.assertEqual(mock_popen.call_args.kwargs["cwd"], str(editor_dir))
                     self.assertNotIn(str(runtime_paths.ROOT_DIR / "backend" / "_internal"), mock_popen.call_args.kwargs["env"]["PATH"])
             finally:
-                dashboard_server.DASHBOARD_STATE.unity_editor_path = previous_editor
-                dashboard_server.DASHBOARD_STATE.selected_project_path = previous_selected
+                workspace_selection.DASHBOARD_STATE.unity_editor_path = previous_editor
+                workspace_selection.DASHBOARD_STATE.selected_project_path = previous_selected
 
     def test_agent_opens_exact_project_using_hub_editor_and_reuses_live_process(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -16000,19 +16050,19 @@ class DashboardServerTests(unittest.TestCase):
             running = {"commandLine": f'Unity.exe -projectPath "{project}"', "executablePath": str(editor), "processId": 17}
             sibling = {**running, "commandLine": f'Unity.exe -projectPath "{project} Other"'}
             name = "vrcforge_open_unity_project"
-            handler = dashboard_server.AGENT_GATEWAY._write_handlers[name]
+            handler = composition.AGENT_GATEWAY._write_handlers[name]
             with (
                 patch.dict(os.environ, {"APPDATA": str(root)}),
-                patch.object(dashboard_server.DASHBOARD_STATE, "unity_editor_path", ""),
-                patch("dashboard_server.read_unity_editor_version", side_effect={editor: "2022.3.22f1"}.get),
-                patch("dashboard_server.list_running_unity_processes", side_effect=[[sibling], [sibling, running]]),
-                patch("dashboard_server.launch_unity_subprocess", return_value=SimpleNamespace(pid=17)) as launch,
+                patch.object(workspace_selection.DASHBOARD_STATE, "unity_editor_path", ""),
+                patch("backend.workspace.processes.read_unity_editor_version", side_effect={editor: "2022.3.22f1"}.get),
+                patch("backend.workspace.processes.list_running_unity_processes", side_effect=[[sibling], [sibling, running]]),
+                patch("backend.workspace.processes.launch_unity_subprocess", return_value=SimpleNamespace(pid=17)) as launch,
             ):
                 result = handler.handler({"projectPath": str(project)})
                 self.assertEqual((result["status"], result["processId"]), ("launched", 17))
                 self.assertEqual(handler.handler({"projectPath": str(project)})["status"], "already_open")
                 launch.assert_called_once_with([str(editor), "-projectPath", project.as_posix()], editor, project)
-            catalog = dashboard_server._RuntimePlannerCatalog()
+            catalog = composition.create_runtime_planner_catalog()
             for layer, visible in (("execution", True), ("planning", False)):
                 nodes = catalog.read(layer, project_context_active=True).visible_tools
                 self.assertEqual([(t.name, t.block) for t in nodes if t.runtime_name == name],
@@ -16024,27 +16074,27 @@ class DashboardServerTests(unittest.TestCase):
         repo_root = Path(__file__).resolve().parents[1]
         contract_names = set(_declared_core_commands())
         internal_reads = {"vrc_capture_scan_scope", "vrc_validate_scan_scope"}
-        public_names = set(dashboard_server.VRCFORGE_UNITY_TOOL_REGISTRY)
+        public_names = set(write_contract.VRCFORGE_UNITY_TOOL_REGISTRY)
         self.assertTrue(internal_reads.isdisjoint(public_names))
         self.assertEqual(contract_names, public_names | internal_reads)
         self.assertEqual(public_names, EXPECTED_TOOL_NAMES)
         self.assertEqual(len(contract_names), EXPECTED_TOOL_COUNT + len(internal_reads))
         for name in internal_reads:
-            self.assertNotIn(name, dashboard_server.AGENT_GATEWAY._tools)
-            self.assertNotIn(name, dashboard_server.AGENT_GATEWAY._write_handlers)
+            self.assertNotIn(name, composition.AGENT_GATEWAY._tools)
+            self.assertNotIn(name, composition.AGENT_GATEWAY._write_handlers)
         # Installation completeness is not Agent exposure. User code remains
         # reachable only through the package-verified supervised wrappers.
         for name in ("vrc_list_user_tools", "vrc_invoke_user_tool"):
-            self.assertNotIn(name, dashboard_server.AGENT_GATEWAY._tools)
-            self.assertNotIn(name, dashboard_server.AGENT_GATEWAY._write_handlers)
-        self.assertIn("vrcforge_list_user_unity_tools", dashboard_server.AGENT_GATEWAY._tools)
-        self.assertIn("vrcforge_invoke_user_unity_tool", dashboard_server.AGENT_GATEWAY._write_handlers)
+            self.assertNotIn(name, composition.AGENT_GATEWAY._tools)
+            self.assertNotIn(name, composition.AGENT_GATEWAY._write_handlers)
+        self.assertIn("vrcforge_list_user_unity_tools", composition.AGENT_GATEWAY._tools)
+        self.assertIn("vrcforge_invoke_user_unity_tool", composition.AGENT_GATEWAY._write_handlers)
         legacy_hits = [
             path for path in (repo_root / "Assets" / "VRCForge").rglob("*.cs")
             if "McpForUnityTool" in path.read_text(encoding="utf-8-sig")
         ]
         self.assertEqual(legacy_hits, [])
-        self.assertFalse(hasattr(dashboard_server, "discover_vrcforge_unity_tool_definitions"))
+        self.assertFalse(hasattr(composition, "discover_vrcforge_unity_tool_definitions"))
 
     @unittest.skip("Replaced by Core-only repair tests; external connector repair is removed.")
     def test_repair_unity_mcp_bridge_reregisters_empty_tool_list(self) -> None:
@@ -16113,17 +16163,17 @@ namespace VRCForge.Editor
             }
             with (
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", return_value=registered_without_tools),
-                patch("dashboard_server.ensure_unity_mcp_server_running", return_value=True),
-                patch("dashboard_server.wait_for_unity_project_registration", return_value=(True, {"instances": [{"project": project.name}]})),
-                patch("dashboard_server.wait_for_unity_tools_ready", side_effect=[(False, dashboard_server._unity_repair_status_summary(registered_without_tools)), (True, healthy_summary)]),
-                patch("dashboard_server.post_unity_http_json", return_value=(True, {"ok": True}, "", 200)) as mock_post,
-                patch("dashboard_server.verify_unity_mcp_execution_connection", return_value=(True, {"tool": "vrc_check_roslyn_status"})),
-                patch("dashboard_server.recent_unity_mcp_execution_error", return_value={}),
-                patch("dashboard_server.restart_unity_mcp_server") as mock_restart,
-                patch("dashboard_server.close_unity_project_gracefully") as mock_close,
+                patch("backend.host.composition.ensure_unity_mcp_server_running", return_value=True),
+                patch("backend.workspace.processes.wait_for_unity_project_registration", return_value=(True, {"instances": [{"project": project.name}]})),
+                patch("backend.host.composition.DIAGNOSTICS.wait_for_unity_tools_ready", side_effect=[(False, composition.DIAGNOSTICS._unity_repair_status_summary(registered_without_tools)), (True, healthy_summary)]),
+                patch("backend.host.composition.post_unity_http_json", return_value=(True, {"ok": True}, "", 200)) as mock_post,
+                patch("backend.workspace.processes.verify_unity_mcp_execution_connection", return_value=(True, {"tool": "vrc_check_roslyn_status"})),
+                patch("backend.workspace.processes.recent_unity_mcp_execution_error", return_value={}),
+                patch("backend.host.composition.restart_unity_mcp_server") as mock_restart,
+                patch("backend.workspace.processes.close_unity_project_gracefully") as mock_close,
             ):
-                result = dashboard_server.repair_unity_mcp_bridge_sync(
-                    dashboard_server.UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=False, waitSeconds=5)
+                result = composition.DIAGNOSTICS.repair_unity_mcp_bridge_sync(
+                    UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=False, waitSeconds=5)
                 )
 
         self.assertTrue(result["ok"])
@@ -16133,13 +16183,13 @@ namespace VRCForge.Editor
         self.assertEqual(mock_post.call_args.args[2]["project_id"], "abc123")
         self.assertEqual(
             [tool["name"] for tool in mock_post.call_args.args[2]["tools"]],
-            list(dashboard_server.VRCFORGE_UNITY_TOOL_REGISTRY),
+            list(write_contract.VRCFORGE_UNITY_TOOL_REGISTRY),
         )
         mock_restart.assert_not_called()
         mock_close.assert_not_called()
 
     def test_unity_repair_tools_message_distinguishes_execution_disconnect(self) -> None:
-        message = dashboard_server.unity_repair_tools_message(
+        message = workspace_processes.unity_repair_tools_message(
             {
                 "unityInstanceRegistered": True,
                 "totalTools": 0,
@@ -16151,7 +16201,7 @@ namespace VRCForge.Editor
         self.assertIn("execution connection", message)
 
     def test_unity_repair_tools_message_preserves_editor_reload_blocker(self) -> None:
-        message = dashboard_server.unity_repair_tools_message({
+        message = workspace_processes.unity_repair_tools_message({
             "unityInstanceRegistered": True,
             "selectedInstanceMatched": True,
             "coreVersionMatched": True,
@@ -16192,22 +16242,22 @@ namespace VRCForge.Editor
             }
             with (
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", return_value=registered_without_tools),
-                patch("dashboard_server.ensure_unity_mcp_server_running", return_value=True),
+                patch("backend.host.composition.ensure_unity_mcp_server_running", return_value=True),
                 patch(
-                    "dashboard_server.wait_for_unity_project_registration",
+                    "backend.workspace.processes.wait_for_unity_project_registration",
                     side_effect=[
                         (True, {"instances": [{"project": project.name}]}),
                         (True, {"instances": [{"project": project.name}]}),
                     ],
                 ),
-            patch("dashboard_server.wait_for_unity_tools_ready", side_effect=[(False, dashboard_server._unity_repair_status_summary(registered_without_tools)), (True, healthy_summary)]),
-            patch("dashboard_server.restart_unity_mcp_server", return_value=True) as mock_restart,
-            patch("dashboard_server.verify_unity_mcp_execution_connection", return_value=(True, {"tool": "vrc_check_roslyn_status"})),
-            patch("dashboard_server.recent_unity_mcp_execution_error", return_value={}),
-            patch("dashboard_server.close_unity_project_gracefully") as mock_close,
+            patch("backend.host.composition.DIAGNOSTICS.wait_for_unity_tools_ready", side_effect=[(False, composition.DIAGNOSTICS._unity_repair_status_summary(registered_without_tools)), (True, healthy_summary)]),
+            patch("backend.host.composition.restart_unity_mcp_server", return_value=True) as mock_restart,
+            patch("backend.workspace.processes.verify_unity_mcp_execution_connection", return_value=(True, {"tool": "vrc_check_roslyn_status"})),
+            patch("backend.workspace.processes.recent_unity_mcp_execution_error", return_value={}),
+            patch("backend.workspace.processes.close_unity_project_gracefully") as mock_close,
         ):
-                result = dashboard_server.repair_unity_mcp_bridge_sync(
-                    dashboard_server.UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=False, waitSeconds=5)
+                result = composition.DIAGNOSTICS.repair_unity_mcp_bridge_sync(
+                    UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=False, waitSeconds=5)
                 )
 
         self.assertTrue(result["ok"])
@@ -16256,20 +16306,20 @@ namespace VRCForge.Editor
             }
             with (
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", side_effect=[offline, healthy]),
-                patch("dashboard_server.ensure_unity_mcp_server_running", return_value=True),
+                patch("backend.host.composition.ensure_unity_mcp_server_running", return_value=True),
                 patch(
-                    "dashboard_server.wait_for_unity_project_registration",
+                    "backend.workspace.processes.wait_for_unity_project_registration",
                     side_effect=[
                         (False, {"instances": []}),
                         (True, {"instances": [{"project": project.name, "hash": "abc123"}]}),
                     ],
                 ) as mock_wait,
-                patch("dashboard_server.verify_unity_mcp_execution_connection", return_value=(True, {"tool": "vrc_check_roslyn_status"})),
-                patch("dashboard_server.close_unity_project_gracefully", return_value=(True, "Unity closed cleanly.", {})) as mock_close,
-                patch("dashboard_server.launch_unity_project", return_value=(True, "")) as mock_launch,
+                patch("backend.workspace.processes.verify_unity_mcp_execution_connection", return_value=(True, {"tool": "vrc_check_roslyn_status"})),
+                patch("backend.workspace.processes.close_unity_project_gracefully", return_value=(True, "Unity closed cleanly.", {})) as mock_close,
+                patch("backend.workspace.processes.launch_unity_project", return_value=(True, "")) as mock_launch,
             ):
-                result = dashboard_server.repair_unity_mcp_bridge_sync(
-                    dashboard_server.UnityMcpRepairRequest(projectPath=str(project), unityEditorPath=str(editor), allowUnityRelaunch=True)
+                result = composition.DIAGNOSTICS.repair_unity_mcp_bridge_sync(
+                    UnityMcpRepairRequest(projectPath=str(project), unityEditorPath=str(editor), allowUnityRelaunch=True)
                 )
 
         self.assertTrue(result["ok"])
@@ -16344,24 +16394,24 @@ namespace VRCForge.Editor
                 return status_snapshots.pop(0)
 
             with (
-                patch("dashboard_server.load_dashboard_settings", return_value=settings),
+                patch("backend.host.composition.DIAGNOSTICS.load_settings", return_value=settings),
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", side_effect=fake_status_snapshot),
-                patch("dashboard_server.ensure_unity_mcp_server_running", return_value=True),
+                patch("backend.host.composition.ensure_unity_mcp_server_running", return_value=True),
                 patch(
-                    "dashboard_server.wait_for_unity_project_registration",
+                    "backend.workspace.processes.wait_for_unity_project_registration",
                     side_effect=[
                         (False, {"instances": []}),
                         (True, {"instances": [{"project": project.name, "hash": "abc123"}]}),
                     ],
                 ),
-                patch("dashboard_server.verify_unity_mcp_execution_connection", return_value=(True, {"tool": "vrc_check_roslyn_status"})),
-                patch("dashboard_server.recent_unity_mcp_execution_error", return_value={}),
-                patch("dashboard_server.close_unity_project_gracefully", return_value=(True, "Unity closed cleanly.", {})),
-                patch("dashboard_server.launch_unity_project", return_value=(True, "")),
-                patch("dashboard_server.time.sleep"),
+                patch("backend.workspace.processes.verify_unity_mcp_execution_connection", return_value=(True, {"tool": "vrc_check_roslyn_status"})),
+                patch("backend.workspace.processes.recent_unity_mcp_execution_error", return_value={}),
+                patch("backend.workspace.processes.close_unity_project_gracefully", return_value=(True, "Unity closed cleanly.", {})),
+                patch("backend.workspace.processes.launch_unity_project", return_value=(True, "")),
+                patch("backend.host.composition.time.sleep"),
             ):
-                result = dashboard_server.repair_unity_mcp_bridge_sync(
-                    dashboard_server.UnityMcpRepairRequest(
+                result = composition.DIAGNOSTICS.repair_unity_mcp_bridge_sync(
+                    UnityMcpRepairRequest(
                         projectPath=str(project),
                         unityEditorPath=str(editor),
                         allowUnityRelaunch=True,
@@ -16413,24 +16463,24 @@ namespace VRCForge.Editor
             }
 
             with (
-                patch("dashboard_server.load_dashboard_settings", return_value=settings),
+                patch("backend.host.composition.DIAGNOSTICS.load_settings", return_value=settings),
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", return_value=offline),
-                patch("dashboard_server.ensure_unity_mcp_server_running", return_value=True),
+                patch("backend.host.composition.ensure_unity_mcp_server_running", return_value=True),
                 patch(
-                    "dashboard_server.wait_for_unity_project_registration",
+                    "backend.workspace.processes.wait_for_unity_project_registration",
                     side_effect=[
                         (False, {"instances": []}),
                         (True, {"instances": [{"project": project.name, "hash": "abc123"}]}),
                     ],
                 ),
-                patch("dashboard_server.wait_for_unity_tools_ready", return_value=(False, registered_without_tools)) as mock_wait_tools,
-                patch("dashboard_server.register_vrcforge_unity_tools_from_project", return_value=(False, {"error": "no tools"})),
-                patch("dashboard_server.recent_unity_mcp_execution_error", return_value={}),
-                patch("dashboard_server.close_unity_project_gracefully", return_value=(True, "Unity closed cleanly.", {})),
-                patch("dashboard_server.launch_unity_project", return_value=(True, "")),
+                patch("backend.host.composition.DIAGNOSTICS.wait_for_unity_tools_ready", return_value=(False, registered_without_tools)) as mock_wait_tools,
+                patch("backend.host.composition.register_vrcforge_unity_tools_from_project", return_value=(False, {"error": "no tools"})),
+                patch("backend.workspace.processes.recent_unity_mcp_execution_error", return_value={}),
+                patch("backend.workspace.processes.close_unity_project_gracefully", return_value=(True, "Unity closed cleanly.", {})),
+                patch("backend.workspace.processes.launch_unity_project", return_value=(True, "")),
             ):
-                result = dashboard_server.repair_unity_mcp_bridge_sync(
-                    dashboard_server.UnityMcpRepairRequest(
+                result = composition.DIAGNOSTICS.repair_unity_mcp_bridge_sync(
+                    UnityMcpRepairRequest(
                         projectPath=str(project),
                         unityEditorPath=str(editor),
                         allowUnityRelaunch=True,
@@ -16469,7 +16519,7 @@ namespace VRCForge.Editor
         self.assertIn("Play Mode with Gesture Manager is recommended", source)
 
     def test_health_returns_defaults_and_state(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.get("/api/health")
             self.assertEqual(response.status_code, 200)
 
@@ -16735,7 +16785,7 @@ namespace VRCForge.Editor
             root.mkdir(parents=True)
             (root / "chat-projects.json").write_text(json.dumps({"projectPaths": [str(project)]}), encoding="utf-8")
 
-            payload = dashboard_server.cleanup_user_data_root(root)
+            payload = host_cli.cleanup_user_data_root(root)
 
             self.assertTrue(payload["ok"])
             self.assertTrue(payload["rootRemoved"])
@@ -16746,10 +16796,10 @@ namespace VRCForge.Editor
     def test_cleanup_user_data_root_rejects_unrelated_paths(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             with self.assertRaisesRegex(RuntimeError, "outside the VRCForge agentic-app"):
-                dashboard_server.cleanup_user_data_root(Path(temp_dir) / "not-vrcforge")
+                host_cli.cleanup_user_data_root(Path(temp_dir) / "not-vrcforge")
 
     def test_project_install_request_accepts_camel_case_project_path(self) -> None:
-        request = dashboard_server.ProjectInstallRequest(projectPath="C:/AvatarProject")
+        request = ProjectInstallRequest(projectPath="C:/AvatarProject")
         self.assertEqual(request.project_path, "C:/AvatarProject")
 
     def test_core_only_launcher_bootstrap_keeps_backend_runtime_separate(self) -> None:
@@ -16792,7 +16842,7 @@ namespace VRCForge.Editor
             (project / "Packages" / "manifest.json").write_text('{"dependencies":{}}\n', encoding="utf-8")
             (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1\n", encoding="utf-8")
 
-            payload = dashboard_server.install_vrcforge_into_unity_project(project)
+            payload = core_install.install_vrcforge_into_unity_project(project)
 
             self.assertIn(".vrcforge", payload["backupRoot"])
             self.assertTrue((project / "Assets" / "VRCForge").is_dir())
@@ -16818,7 +16868,7 @@ namespace VRCForge.Editor
             (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1\n", encoding="utf-8")
 
             with self.assertRaisesRegex(RuntimeError, "manifest root is not an object"):
-                dashboard_server.install_vrcforge_into_unity_project(project)
+                core_install.install_vrcforge_into_unity_project(project)
 
             self.assertTrue((project / "Assets" / "VRCAutoRig" / "legacy.txt").is_file())
             self.assertFalse((project / "Assets" / "VRCForge").exists())
@@ -16826,7 +16876,7 @@ namespace VRCForge.Editor
             self.assertEqual((project / "Packages" / "manifest.json").read_text(encoding="utf-8"), "[]")
 
     def test_recent_log_snapshot_keeps_only_last_five_days(self) -> None:
-        dashboard_server.RECENT_LOGS.clear()
+        composition.DASHBOARD_LOGS.manager.recent_entries.clear()
         old_entry = {
             "timestamp": (datetime.now(timezone.utc) - timedelta(days=6)).isoformat(),
             "level": "info",
@@ -16841,15 +16891,15 @@ namespace VRCForge.Editor
             "message": "fresh",
             "data": {},
         }
-        dashboard_server.RECENT_LOGS.extend([old_entry, fresh_entry])
+        composition.DASHBOARD_LOGS.manager.recent_entries.extend([old_entry, fresh_entry])
 
-        self.assertEqual(dashboard_server.recent_log_snapshot(), [fresh_entry])
+        self.assertEqual(composition.DASHBOARD_LOGS.recent_log_snapshot(), [fresh_entry])
 
     def test_unified_log_cleanup_removes_stale_time_named_file(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
-            privacy = dashboard_server.DiagnosticPrivacy(temp_path / "config")
-            manager = dashboard_server.DiagnosticLogManager(
+            privacy = composition.DiagnosticPrivacy(temp_path / "config")
+            manager = composition.DiagnosticLogManager(
                 temp_path / "logs",
                 temp_path / "config" / "diagnostics.json",
                 privacy,
@@ -16866,8 +16916,8 @@ namespace VRCForge.Editor
     def test_unified_log_cleanup_removes_known_legacy_raw_logs_only(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
-            privacy = dashboard_server.DiagnosticPrivacy(temp_path / "config")
-            manager = dashboard_server.DiagnosticLogManager(
+            privacy = composition.DiagnosticPrivacy(temp_path / "config")
+            manager = composition.DiagnosticLogManager(
                 temp_path / "logs",
                 temp_path / "config" / "diagnostics.json",
                 privacy,
@@ -16886,19 +16936,19 @@ namespace VRCForge.Editor
     def test_reference_image_context_supports_optional_source_and_target_images(self) -> None:
         data_url = "data:image/png;base64,aW1hZ2U="
         with tempfile.TemporaryDirectory() as temp_dir:
-            original_artifacts_dir = dashboard_server.ARTIFACTS_DIR
-            original_dashboard_artifacts_dir = dashboard_server.DASHBOARD_ARTIFACTS_DIR
+            original_artifacts_dir = composition.ARTIFACTS_DIR
+            original_dashboard_artifacts_dir = unity_results.DASHBOARD_ARTIFACTS_DIR
             temp_artifacts = Path(temp_dir) / "artifacts"
-            dashboard_server.ARTIFACTS_DIR = temp_artifacts
-            dashboard_server.DASHBOARD_ARTIFACTS_DIR = temp_artifacts / "dashboard"
+            composition.ARTIFACTS_DIR = temp_artifacts
+            unity_results.DASHBOARD_ARTIFACTS_DIR = temp_artifacts / "dashboard"
             try:
-                request = dashboard_server.DashboardRequest(
+                request = DashboardRequest(
                     instruction="match target",
                     source_reference_image_data_urls=[data_url],
                     target_reference_image_data_urls=[data_url, data_url],
                 )
 
-                context = dashboard_server.build_reference_image_context(request)
+                context = vision_audit.build_reference_image_context(request)
 
                 self.assertIsNotNone(context)
                 self.assertEqual(context["count"], 3)
@@ -16909,11 +16959,11 @@ namespace VRCForge.Editor
                 self.assertIn("原图", context["imageLabels"][0])
                 self.assertIn("目标参考图", context["imageLabels"][1])
             finally:
-                dashboard_server.ARTIFACTS_DIR = original_artifacts_dir
-                dashboard_server.DASHBOARD_ARTIFACTS_DIR = original_dashboard_artifacts_dir
+                composition.ARTIFACTS_DIR = original_artifacts_dir
+                unity_results.DASHBOARD_ARTIFACTS_DIR = original_dashboard_artifacts_dir
 
     def test_extract_tool_result_payload_does_not_parse_legacy_stdout(self) -> None:
-        result = dashboard_server.McpResult(
+        result = backend_values.McpResult(
             exit_code=0,
             stdout=(
                 "objectPath: Avatar/Hood\n"
@@ -16927,13 +16977,13 @@ namespace VRCForge.Editor
             payload=[0],
         )
 
-        payload = dashboard_server.extract_tool_result_payload(result)
+        payload = backend_values.extract_tool_result_payload(result)
 
         self.assertEqual(payload, [0])
 
     def test_extract_tool_result_payload_unwraps_mcp_2026_structured_content(self) -> None:
         editor_state = {"isCompiling": True, "writeInProgress": False, "writeQueued": True}
-        result = dashboard_server.McpResult(
+        result = backend_values.McpResult(
             exit_code=0,
             stdout="",
             stderr="",
@@ -16951,7 +17001,7 @@ namespace VRCForge.Editor
             },
         )
 
-        payload = dashboard_server.extract_tool_result_payload(result)
+        payload = backend_values.extract_tool_result_payload(result)
 
         self.assertEqual(
             payload,
@@ -16964,7 +17014,7 @@ namespace VRCForge.Editor
         )
 
     def test_extract_tool_result_payload_preserves_structured_failure_facts(self) -> None:
-        result = dashboard_server.McpResult(
+        result = backend_values.McpResult(
             exit_code=1,
             stdout="",
             stderr="",
@@ -16984,7 +17034,7 @@ namespace VRCForge.Editor
             },
         )
 
-        payload = dashboard_server.extract_tool_result_payload(result)
+        payload = backend_values.extract_tool_result_payload(result)
 
         self.assertEqual(payload["ok"], False)
         self.assertEqual(payload["code"], "Set active failed: exact reason.")
@@ -16992,7 +17042,7 @@ namespace VRCForge.Editor
         self.assertEqual(payload["commitState"], "not_started")
 
     def test_checkpoint_result_preserves_nonrecoverable_unity_rejection(self) -> None:
-        result = dashboard_server.McpResult(
+        result = backend_values.McpResult(
             exit_code=1,
             stdout="",
             stderr="",
@@ -17011,7 +17061,7 @@ namespace VRCForge.Editor
             },
         )
 
-        normalized = dashboard_server.normalize_unity_checkpoint_result(
+        normalized = approved_writes.normalize_unity_checkpoint_result(
             result,
             Path("C:/UnityProject"),
         )
@@ -17023,7 +17073,7 @@ namespace VRCForge.Editor
         self.assertIn("Save every open scene", normalized["error"])
 
     def test_checkpoint_result_explains_managed_peer_rejection(self) -> None:
-        result = dashboard_server.McpResult(
+        result = backend_values.McpResult(
             exit_code=1,
             stdout="",
             stderr="",
@@ -17036,7 +17086,7 @@ namespace VRCForge.Editor
             },
         )
 
-        normalized = dashboard_server.normalize_unity_checkpoint_result(
+        normalized = approved_writes.normalize_unity_checkpoint_result(
             result,
             Path("C:/UnityProject"),
         )
@@ -17052,16 +17102,16 @@ namespace VRCForge.Editor
 
         source_root_config = (runtime_paths.ROOT_DIR / "config.json").resolve()
 
-        self.assertNotEqual(dashboard_server.CONFIG_PATH.resolve(), source_root_config)
-        self.assertNotEqual(dashboard_server.CONFIG_PATH.resolve().parent, runtime_paths.ROOT_DIR.resolve())
-        self.assertEqual(dashboard_server.CONFIG_PATH.resolve().parent, runtime_paths.CONFIG_DIR.resolve())
+        self.assertNotEqual(composition.CONFIG_PATH.resolve(), source_root_config)
+        self.assertNotEqual(composition.CONFIG_PATH.resolve().parent, runtime_paths.ROOT_DIR.resolve())
+        self.assertEqual(composition.CONFIG_PATH.resolve().parent, runtime_paths.CONFIG_DIR.resolve())
 
     def test_api_config_endpoint_persists_and_returns_effective_provider(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             config_path = Path(temp_dir) / "config.json"
             owner = isolated_provider_configuration_service(config_path)
             config = owner.resolve_api_request(
-                dashboard_server.ApiConfigRequest(
+                ApiConfigRequest(
                     provider="anthropic",
                     api_key="anthropic-secret",
                     base_url="https://ignored.example.com",
@@ -17152,7 +17202,7 @@ namespace VRCForge.Editor
                 Path(temp_dir) / "config.json"
             )
             config = configuration.resolve_api_request(
-                dashboard_server.ApiConfigRequest(
+                ApiConfigRequest(
                     provider="gemini",
                     api_key="draft-secret",
                     base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
@@ -17173,7 +17223,7 @@ namespace VRCForge.Editor
                 Path(temp_dir) / "config.json"
             )
             config = configuration.resolve_api_request(
-                dashboard_server.ApiConfigRequest(
+                ApiConfigRequest(
                     provider="openai",
                     api_key="",
                     base_url="https://api.openai.com/v1",
@@ -17192,7 +17242,7 @@ namespace VRCForge.Editor
                 Path(temp_dir) / "config.json"
             )
             config = configuration.resolve_api_request(
-                dashboard_server.ApiConfigRequest(
+                ApiConfigRequest(
                     provider="ollama",
                     api_key="",
                     base_url="http://127.0.0.1:11434/v1",
@@ -17204,8 +17254,8 @@ namespace VRCForge.Editor
         self.assertEqual(config.provider, "ollama")
         self.assertEqual(models[0]["id"], "llama3.2")
 
-    @patch("dashboard_server.export_blendshapes")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.tuning.export_blendshapes")
+    @patch("backend.unity.tuning.load_dashboard_settings")
     def test_scene_avatar_scan_endpoint_returns_vrchat_avatars_from_export(
         self,
         mock_load_settings,
@@ -17237,7 +17287,7 @@ namespace VRCForge.Editor
             ],
         }
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post("/api/scene/avatars", json={"unity_host": "127.0.0.1", "unity_port": 8080})
 
         self.assertEqual(response.status_code, 200)
@@ -17246,9 +17296,9 @@ namespace VRCForge.Editor
         self.assertEqual(payload["avatars"][0]["avatarName"], "HeroAvatar")
         self.assertEqual(payload["avatars"][0]["blendshapeCount"], 2)
 
-    @patch("dashboard_server.load_dashboard_export_payload")
-    @patch("dashboard_server.load_dashboard_settings")
-    @patch("dashboard_server.invoke_unity_mcp")
+    @patch("backend.unity.results.load_dashboard_export_payload")
+    @patch("backend.unity.tuning.load_dashboard_settings")
+    @patch("backend.unity.tuning.invoke_unity_mcp")
     def test_manual_blendshape_apply_uses_direct_unity_tool(
         self,
         mock_invoke_unity_mcp,
@@ -17275,7 +17325,7 @@ namespace VRCForge.Editor
             "test-export",
             False,
         )
-        mock_invoke_unity_mcp.return_value = dashboard_server.McpResult(
+        mock_invoke_unity_mcp.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -17283,11 +17333,11 @@ namespace VRCForge.Editor
         )
 
         with patch.object(
-            type(dashboard_server.AGENT_GATEWAY.approval_transactions),
+            type(composition.AGENT_GATEWAY.approval_transactions),
             "create_apply_request",
             return_value={"ok": True, "approval": {"id": "approval_blendshape", "targetTool": "vrcforge_apply_blendshapes"}},
         ) as create_request:
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.post(
                     "/api/blendshapes/apply",
                     json={
@@ -17311,11 +17361,11 @@ namespace VRCForge.Editor
         self.assertEqual(create_request.call_args.args[0]["target_tool"], "vrcforge_apply_blendshapes")
         self.assertEqual(create_request.call_args.args[0]["arguments"]["adjustments"][0]["target_weight"], 42.0)
 
-    @patch("dashboard_server.verify_live_blendshape_changes")
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
-    @patch("dashboard_server.load_dashboard_export_payload")
-    @patch("dashboard_server.create_blendshape_plan")
+    @patch("backend.unity.tuning.verify_live_blendshape_changes")
+    @patch("backend.unity.tuning.invoke_unity_mcp")
+    @patch("backend.unity.tuning.load_dashboard_settings")
+    @patch("backend.unity.results.load_dashboard_export_payload")
+    @patch("backend.unity.tuning.create_blendshape_plan")
     def test_pipeline_run_live_queues_approval_without_direct_apply(
         self,
         mock_create_blendshape_plan,
@@ -17361,7 +17411,7 @@ namespace VRCForge.Editor
                 )
             ],
         )
-        mock_invoke_unity_mcp.return_value = dashboard_server.McpResult(
+        mock_invoke_unity_mcp.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -17379,11 +17429,11 @@ namespace VRCForge.Editor
         ]
 
         with patch.object(
-            type(dashboard_server.AGENT_GATEWAY.approval_transactions),
+            type(composition.AGENT_GATEWAY.approval_transactions),
             "create_apply_request",
             return_value={"ok": True, "approval": {"id": "approval_pipeline", "targetTool": "vrcforge_run_face_tuning"}},
         ):
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.post(
                     "/api/pipeline/run",
                     json={
@@ -17401,9 +17451,9 @@ namespace VRCForge.Editor
         self.assertEqual(payload["approvalId"], "approval_pipeline")
         mock_invoke_unity_mcp.assert_not_called()
 
-    @patch("dashboard_server.load_dashboard_settings")
-    @patch("dashboard_server.load_dashboard_export_payload")
-    @patch("dashboard_server.create_blendshape_plan")
+    @patch("backend.unity.tuning.load_dashboard_settings")
+    @patch("backend.unity.results.load_dashboard_export_payload")
+    @patch("backend.unity.tuning.create_blendshape_plan")
     def test_pipeline_plan_saves_history_and_excludes_locked_blendshapes(
         self,
         mock_create_blendshape_plan,
@@ -17437,8 +17487,8 @@ namespace VRCForge.Editor
             "test-export",
             True,
         )
-        dashboard_server.save_tuning_store(
-            dashboard_server.TUNING_LOCKS_PATH,
+        tuning.save_tuning_store(
+            tuning.TUNING_LOCKS_PATH,
             {
                 "type": "blendshape_tuning_locks",
                 "version": "0.1",
@@ -17474,7 +17524,7 @@ namespace VRCForge.Editor
 
         mock_create_blendshape_plan.side_effect = create_plan_side_effect
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post(
                 "/api/pipeline/plan",
                 json={
@@ -17494,12 +17544,12 @@ namespace VRCForge.Editor
         self.assertFalse(payload["historyRecord"]["applied"])
         self.assertEqual(payload["historyRecord"]["changes"][0]["blendshape"], "eye_morph_narrow")
 
-        history = dashboard_server.AVATAR_TUNING_STORES.load_history()
+        history = tuning.AVATAR_TUNING_STORES.load_history()
         self.assertEqual(len(history["records"]), 1)
         self.assertEqual(history["records"][0]["locked_blendshapes"][0]["blendshapeName"], "Smile")
 
-    @patch("dashboard_server.load_dashboard_settings")
-    @patch("dashboard_server.load_dashboard_export_payload")
+    @patch("backend.unity.tuning.load_dashboard_settings")
+    @patch("backend.unity.results.load_dashboard_export_payload")
     def test_preset_apply_uses_saved_after_values_without_delta_stacking(
         self,
         mock_load_dashboard_export_payload,
@@ -17525,8 +17575,8 @@ namespace VRCForge.Editor
             "test-export",
             True,
         )
-        dashboard_server.save_tuning_store(
-            dashboard_server.TUNING_HISTORY_PATH,
+        tuning.save_tuning_store(
+            tuning.TUNING_HISTORY_PATH,
             {
                 "type": "blendshape_tuning_history",
                 "version": "0.1",
@@ -17557,7 +17607,7 @@ namespace VRCForge.Editor
             },
         )
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             create_response = client.post(
                 "/api/tuning/presets",
                 json={"history_id": "hist_test", "name": "soft_smile_face", "tags": ["mouth"]},
@@ -17582,7 +17632,7 @@ namespace VRCForge.Editor
 
     def test_avatar_tuning_local_store_routes_preserve_exact_error_mapping(self) -> None:
         prepare_error = (
-            dashboard_server.AVATAR_TUNING_PREPARED._ports.make_prepare_error(
+            composition.AVATAR_TUNING_PREPARED._ports.make_prepare_error(
                 "cannot approve",
                 409,
             )
@@ -17620,7 +17670,7 @@ namespace VRCForge.Editor
             ),
         )
         with TestClient(
-            dashboard_server.app,
+            composition.app,
             raise_server_exceptions=False,
         ) as client:
             for http_method, path, payload in broad_400_cases + validation_400_cases:
@@ -17628,7 +17678,7 @@ namespace VRCForge.Editor
                     response = getattr(client, http_method)(path, json=payload)
                     self.assertEqual(response.status_code, 400)
 
-            dashboard_server.TUNING_PRESETS_PATH.write_text(
+            tuning.TUNING_PRESETS_PATH.write_text(
                 "not-json",
                 encoding="utf-8",
             )
@@ -17637,7 +17687,7 @@ namespace VRCForge.Editor
             )
             self.assertEqual(corrupt_preset_response.status_code, 500)
 
-            dashboard_server.TUNING_LOCKS_PATH.write_text(
+            tuning.TUNING_LOCKS_PATH.write_text(
                 "not-json",
                 encoding="utf-8",
             )
@@ -17647,8 +17697,8 @@ namespace VRCForge.Editor
             )
             self.assertEqual(corrupt_locks_response.status_code, 500)
 
-    @patch("dashboard_server.load_dashboard_settings")
-    @patch("dashboard_server.load_dashboard_export_payload")
+    @patch("backend.unity.tuning.load_dashboard_settings")
+    @patch("backend.unity.results.load_dashboard_export_payload")
     def test_preset_apply_skips_locked_and_missing_blendshapes_without_crash(
         self,
         mock_load_dashboard_export_payload,
@@ -17674,8 +17724,8 @@ namespace VRCForge.Editor
             "test-export",
             True,
         )
-        dashboard_server.save_tuning_store(
-            dashboard_server.TUNING_PRESETS_PATH,
+        tuning.save_tuning_store(
+            tuning.TUNING_PRESETS_PATH,
             {
                 "type": "blendshape_tuning_presets",
                 "version": "0.1",
@@ -17702,8 +17752,8 @@ namespace VRCForge.Editor
                 ],
             },
         )
-        dashboard_server.save_tuning_store(
-            dashboard_server.TUNING_LOCKS_PATH,
+        tuning.save_tuning_store(
+            tuning.TUNING_LOCKS_PATH,
             {
                 "type": "blendshape_tuning_locks",
                 "version": "0.1",
@@ -17715,7 +17765,7 @@ namespace VRCForge.Editor
             },
         )
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post(
                 "/api/tuning/presets/preset_test/apply",
                 json={
@@ -17739,7 +17789,7 @@ namespace VRCForge.Editor
             {"id": "a_new", "avatar_path": "AvatarA"},
         ]
 
-        trimmed = dashboard_server.trim_presets_for_avatar(presets, 2)
+        trimmed = tuning.trim_presets_for_avatar(presets, 2)
 
         self.assertEqual([item["id"] for item in trimmed], ["a_mid", "a_new", "b_keep"])
 
@@ -17749,7 +17799,7 @@ namespace VRCForge.Editor
             {"rendererPath": "Avatar/Face", "blendshapeName": "MouthSmile"},
         ]
 
-        selected = dashboard_server.validate_ai_lock_selection(
+        selected = tuning.validate_ai_lock_selection(
             {
                 "selected": [
                     {"rendererPath": "Avatar/Face", "blendshapeName": "EyeSmile_L"},
@@ -17762,8 +17812,8 @@ namespace VRCForge.Editor
 
         self.assertEqual(selected, [{"rendererPath": "Avatar/Face", "blendshapeName": "EyeSmile_L"}])
 
-    @patch("dashboard_server.request_llm_plan")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.tuning.request_llm_plan")
+    @patch("backend.unity.tuning.load_dashboard_settings")
     def test_ai_lock_selection_endpoint_returns_model_selected_blendshapes(
         self,
         mock_load_settings,
@@ -17781,7 +17831,7 @@ namespace VRCForge.Editor
             }
         )
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post(
                 "/api/tuning/locks/ai-select",
                 json={
@@ -17805,7 +17855,7 @@ namespace VRCForge.Editor
         self.assertIn("解锁眼睛", mock_request_llm_plan.call_args.args[1])
 
     def test_shader_plan_validation_rejects_arbitrary_shader_property_names(self) -> None:
-        validation = dashboard_server.validate_shader_material_tuning_plan(
+        validation = unity_shaders.validate_shader_material_tuning_plan(
             plan={
                 "type": "material_tuning_plan",
                 "version": "0.2",
@@ -17826,7 +17876,7 @@ namespace VRCForge.Editor
         self.assertIn("Real shader property names", validation["skippedChanges"][0]["warning"])
 
     def test_shader_plan_validation_clamps_and_skips_unsupported_targets(self) -> None:
-        validation = dashboard_server.validate_shader_material_tuning_plan(
+        validation = unity_shaders.validate_shader_material_tuning_plan(
             plan={
                 "type": "material_tuning_plan",
                 "version": "0.2",
@@ -17859,7 +17909,7 @@ namespace VRCForge.Editor
             }
         )
 
-        validation = dashboard_server.validate_shader_material_tuning_plan(
+        validation = unity_shaders.validate_shader_material_tuning_plan(
             plan={
                 "type": "material_tuning_plan",
                 "version": "0.2",
@@ -17883,9 +17933,9 @@ namespace VRCForge.Editor
         duplicate["category"] = "hair"
         inventory["materials"] = [first, duplicate, inventory["materials"][1]]
 
-        self.assertIn("mat_unsupported", dashboard_server.build_shader_material_index(inventory))
-        self.assertNotIn("mat_skin", dashboard_server.build_shader_material_index(inventory))
-        validation = dashboard_server.validate_shader_material_tuning_plan(
+        self.assertIn("mat_unsupported", unity_shaders.build_shader_material_index(inventory))
+        self.assertNotIn("mat_skin", unity_shaders.build_shader_material_index(inventory))
+        validation = unity_shaders.validate_shader_material_tuning_plan(
             plan={
                 "changes": [
                     {"material_id": "mat_skin", "semantic_property": "smoothness", "after": 0.5},
@@ -17895,7 +17945,7 @@ namespace VRCForge.Editor
         )
         self.assertIn("Ambiguous material_id", validation["skippedChanges"][0]["warning"])
 
-        dashboard_server.apply_shader_category_overrides(inventory, {"mat_skin": "eyes"})
+        unity_shaders.apply_shader_category_overrides(inventory, {"mat_skin": "eyes"})
         self.assertEqual([item["category"] for item in inventory["materials"][:2]], ["skin", "hair"])
 
     def test_unity_shader_adapter_source_keeps_poiyomi_and_generic_fallback(self) -> None:
@@ -17999,10 +18049,11 @@ namespace VRCForge.Editor
     def test_avatar_encryption_public_repo_keeps_only_connector_boundary(self) -> None:
         self.assertFalse(Path("Assets/VRCForge/Editor/AvatarEncryptionTool.cs").exists())
         self.assertFalse(Path("Assets/VRCForge/Runtime/AvatarEncryption/VRCForgeAvatarEncryptionRestore.shader").exists())
-        source = Path("dashboard_server.py").read_text(encoding="utf-8-sig")
+        source = Path("backend/unity/protection.py").read_text(encoding="utf-8")
         self.assertIn("VRCFORGE_AVATAR_ENCRYPTION_ADDON_URL", source)
         self.assertIn("vrcforge_avatar_encryption_addon_apply", source)
         self.assertIn("vrcforge_avatar_encryption_addon_remove", source)
+        source += Path("backend/host/composition.py").read_text(encoding="utf-8-sig")
         self.assertNotIn("vrc_apply_avatar_encryption", source)
         self.assertNotIn("vrc_remove_avatar_encryption", source)
 
@@ -18025,23 +18076,23 @@ namespace VRCForge.Editor
         self.assertIn("vrcforge.path_to_skill.v1", source)
 
     def test_agent_mcp_stdio_supports_no_start_flag(self) -> None:
-        args = dashboard_server.parse_args(["--agent-mcp-stdio", "--no-start"])
+        args = host_cli.parse_args(["--agent-mcp-stdio", "--no-start"])
 
         self.assertTrue(args.agent_mcp_stdio)
         self.assertTrue(args.no_start)
         self.assertFalse(args.start_runtime)
 
     def test_agent_mcp_stdio_start_runtime_is_explicit_opt_in(self) -> None:
-        default_args = dashboard_server.parse_args(["--agent-mcp-stdio"])
-        start_args = dashboard_server.parse_args(["--agent-mcp-stdio", "--start-runtime"])
+        default_args = host_cli.parse_args(["--agent-mcp-stdio"])
+        start_args = host_cli.parse_args(["--agent-mcp-stdio", "--start-runtime"])
 
         self.assertTrue(default_args.agent_mcp_stdio)
         self.assertFalse(default_args.start_runtime)
         self.assertTrue(start_args.start_runtime)
 
     def test_agent_mcp_stdio_protocol_profile_is_explicit(self) -> None:
-        defaults = dashboard_server.parse_args(["--agent-mcp-stdio"])
-        standard = dashboard_server.parse_args(
+        defaults = host_cli.parse_args(["--agent-mcp-stdio"])
+        standard = host_cli.parse_args(
             ["--agent-mcp-stdio", "--protocol-profile", "mcp-1x", "--exposure-layer", "planning"]
         )
 
@@ -18052,33 +18103,33 @@ namespace VRCForge.Editor
         self.assertEqual(standard.exposure_layer, "planning")
 
     def test_deepseek_harness_connector_action_is_accepted_by_api_model(self) -> None:
-        request = dashboard_server.ExternalAgentConnectorActionRequest.model_validate(
+        request = ExternalAgentConnectorActionRequest.model_validate(
             {"client": "deepseekHarness"}
         )
 
         self.assertEqual(request.client, "deepseekHarness")
 
     def test_agent_mcp_stdio_main_does_not_reconcile_sub_agent_tasks(self) -> None:
-        args = dashboard_server.parse_args(["--agent-mcp-stdio", "--preflight", "--no-start"])
+        args = host_cli.parse_args(["--agent-mcp-stdio", "--preflight", "--no-start"])
         reconcile_sub_agents = Mock(side_effect=AssertionError("stdio mode must not reconcile backend-owned tasks"))
         with (
-            patch("dashboard_server.parse_args", return_value=args),
+            patch("backend.host.cli.parse_args", return_value=args),
             patch.object(
-                dashboard_server,
+                composition,
                 "SUB_AGENT_COLLABORATION",
                 SimpleNamespace(reconcile_startup=reconcile_sub_agents),
             ),
             patch("tools.vrcforge_agent_mcp_stdio.VRCForgeBridge") as bridge_class,
             patch("tools.vrcforge_agent_mcp_stdio.configure_utf8_stdio") as configure_utf8_stdio,
             patch.object(
-                dashboard_server.BACKEND_OWNER_LEASE,
+                host_lifecycle.BACKEND_OWNER_LEASE,
                 "acquire",
                 side_effect=AssertionError("stdio mode must not acquire the backend owner lease"),
             ) as acquire_owner,
             patch("builtins.print"),
         ):
             bridge_class.return_value.preflight.return_value = {"ok": True}
-            result = dashboard_server.main()
+            result = composition.main()
 
         self.assertEqual(result, 0)
         configure_utf8_stdio.assert_called_once_with()
@@ -18086,23 +18137,23 @@ namespace VRCForge.Editor
         acquire_owner.assert_not_called()
 
     def test_cli_main_does_not_reconcile_sub_agent_tasks(self) -> None:
-        args = dashboard_server.parse_args(["--cli", "skill", "list"])
+        args = host_cli.parse_args(["--cli", "skill", "list"])
         reconcile_sub_agents = Mock(side_effect=AssertionError("CLI mode must not reconcile backend-owned tasks"))
         with (
-            patch("dashboard_server.parse_args", return_value=args),
+            patch("backend.host.cli.parse_args", return_value=args),
             patch.object(
-                dashboard_server,
+                composition,
                 "SUB_AGENT_COLLABORATION",
                 SimpleNamespace(reconcile_startup=reconcile_sub_agents),
             ),
             patch("tools.vrcforge_cli.main", return_value=0) as cli_main,
             patch.object(
-                dashboard_server.BACKEND_OWNER_LEASE,
+                host_lifecycle.BACKEND_OWNER_LEASE,
                 "acquire",
                 side_effect=AssertionError("CLI mode must not acquire the backend owner lease"),
             ) as acquire_owner,
         ):
-            result = dashboard_server.main()
+            result = composition.main()
 
         self.assertEqual(result, 0)
         cli_main.assert_called_once_with(["skill", "list"])
@@ -18110,45 +18161,45 @@ namespace VRCForge.Editor
         acquire_owner.assert_not_called()
 
     def test_backend_main_refuses_an_occupied_bind_target_before_taking_owner(self) -> None:
-        args = dashboard_server.parse_args([])
+        args = host_cli.parse_args([])
         lease = Mock()
         with (
-            patch("dashboard_server.parse_args", return_value=args),
-            patch("dashboard_server.backend_bind_target_occupied", return_value=True),
-            patch("dashboard_server.BACKEND_OWNER_LEASE", lease),
-            patch("dashboard_server.run_owned_uvicorn_server") as run_server,
+            patch("backend.host.cli.parse_args", return_value=args),
+            patch("backend.host.cli.backend_bind_target_occupied", return_value=True),
+            patch("backend.host.lifecycle.BACKEND_OWNER_LEASE", lease),
+            patch("backend.host.server.run_owned_uvicorn_server") as run_server,
             patch("builtins.print"),
         ):
-            result = dashboard_server.main()
+            result = composition.main()
 
         self.assertEqual(result, 1)
         lease.acquire.assert_not_called()
         run_server.assert_not_called()
 
     def test_backend_bind_target_probe_detects_a_live_listener(self) -> None:
-        listener = dashboard_server.socket.socket(dashboard_server.socket.AF_INET, dashboard_server.socket.SOCK_STREAM)
+        listener = host_cli.socket.socket(host_cli.socket.AF_INET, host_cli.socket.SOCK_STREAM)
         try:
             listener.bind(("127.0.0.1", 0))
             listener.listen(1)
             port = int(listener.getsockname()[1])
-            self.assertTrue(dashboard_server.backend_bind_target_occupied("127.0.0.1", port))
+            self.assertTrue(host_cli.backend_bind_target_occupied("127.0.0.1", port))
         finally:
             listener.close()
-        self.assertFalse(dashboard_server.backend_bind_target_occupied("127.0.0.1", port))
+        self.assertFalse(host_cli.backend_bind_target_occupied("127.0.0.1", port))
 
     def test_backend_main_refuses_a_second_owner_without_starting_uvicorn(self) -> None:
-        args = dashboard_server.parse_args([])
+        args = host_cli.parse_args([])
         lease = Mock()
         lease.acquire.return_value = False
         lease.path = Path("backend-owner.lock")
         with (
-            patch("dashboard_server.parse_args", return_value=args),
-            patch("dashboard_server.backend_bind_target_occupied", return_value=False),
-            patch("dashboard_server.BACKEND_OWNER_LEASE", lease),
-            patch("dashboard_server.run_owned_uvicorn_server") as run_server,
+            patch("backend.host.cli.parse_args", return_value=args),
+            patch("backend.host.cli.backend_bind_target_occupied", return_value=False),
+            patch("backend.host.lifecycle.BACKEND_OWNER_LEASE", lease),
+            patch("backend.host.server.run_owned_uvicorn_server") as run_server,
             patch("builtins.print"),
         ):
-            result = dashboard_server.main()
+            result = composition.main()
 
         self.assertEqual(result, 1)
         lease.acquire.assert_called_once_with()
@@ -18156,7 +18207,7 @@ namespace VRCForge.Editor
         run_server.assert_not_called()
 
     def test_backend_main_keeps_process_owner_with_active_daemon_after_uvicorn_returns(self) -> None:
-        args = dashboard_server.parse_args([])
+        args = host_cli.parse_args([])
         lease = Mock()
         lease.acquire.return_value = True
         stop_worker = threading.Event()
@@ -18164,17 +18215,17 @@ namespace VRCForge.Editor
         worker.start()
         try:
             with (
-                patch("dashboard_server.parse_args", return_value=args),
-                patch("dashboard_server.backend_bind_target_occupied", return_value=False),
-                patch("dashboard_server.BACKEND_OWNER_LEASE", lease),
-                patch.object(dashboard_server.AGENT_GATEWAY._scan_results, "reconcile_orphaned_mutations", return_value={"ok": True}) as reconcile,
-                patch("dashboard_server.run_owned_uvicorn_server") as run_server,
+                patch("backend.host.cli.parse_args", return_value=args),
+                patch("backend.host.cli.backend_bind_target_occupied", return_value=False),
+                patch("backend.host.lifecycle.BACKEND_OWNER_LEASE", lease),
+                patch.object(composition.AGENT_GATEWAY.tool_results.scan_store, "reconcile_orphaned_mutations", return_value={"ok": True}) as reconcile,
+                patch("backend.host.server.run_owned_uvicorn_server") as run_server,
             ):
-                result = dashboard_server.main()
+                result = composition.main()
 
             self.assertEqual(result, 0)
             self.assertTrue(worker.is_alive())
-            run_server.assert_called_once_with(args.host, args.port)
+            run_server.assert_called_once_with(composition.app, args.host, args.port)
             reconcile.assert_called_once_with()
             lease.release.assert_not_called()
         finally:
@@ -18182,29 +18233,29 @@ namespace VRCForge.Editor
             worker.join(timeout=2)
 
     def test_backend_main_releases_owner_when_scan_reconcile_fails(self) -> None:
-        args = dashboard_server.parse_args([])
+        args = host_cli.parse_args([])
         lease = Mock()
         lease.acquire.return_value = True
         with (
-            patch("dashboard_server.parse_args", return_value=args),
-            patch("dashboard_server.backend_bind_target_occupied", return_value=False),
-            patch("dashboard_server.BACKEND_OWNER_LEASE", lease),
+            patch("backend.host.cli.parse_args", return_value=args),
+            patch("backend.host.cli.backend_bind_target_occupied", return_value=False),
+            patch("backend.host.lifecycle.BACKEND_OWNER_LEASE", lease),
             patch.object(
-                dashboard_server.AGENT_GATEWAY._scan_results,
+                composition.AGENT_GATEWAY.tool_results.scan_store,
                 "reconcile_orphaned_mutations",
                 side_effect=RuntimeError("reconcile failed"),
             ),
-            patch("dashboard_server.run_owned_uvicorn_server") as run_server,
+            patch("backend.host.server.run_owned_uvicorn_server") as run_server,
             patch("builtins.print"),
         ):
-            result = dashboard_server.main()
+            result = composition.main()
 
         self.assertEqual(result, 1)
         lease.release.assert_called_once_with()
         run_server.assert_not_called()
 
     def test_shader_plan_validation_respects_locked_materials_and_properties(self) -> None:
-        validation = dashboard_server.validate_shader_material_tuning_plan(
+        validation = unity_shaders.validate_shader_material_tuning_plan(
             plan={
                 "type": "material_tuning_plan",
                 "version": "0.2",
@@ -18221,9 +18272,9 @@ namespace VRCForge.Editor
         self.assertEqual([item["semantic_property"] for item in validation["validatedChanges"]], ["base_color"])
         self.assertEqual(validation["skippedChanges"][0]["warning"], "Semantic property is locked: smoothness")
 
-    @patch("dashboard_server.apply_shader_material_tuning_direct")
-    @patch("dashboard_server.scan_shader_materials_direct")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.shaders.apply_shader_material_tuning_direct")
+    @patch("backend.unity.shaders.scan_shader_materials_direct")
+    @patch("backend.host.composition.load_dashboard_settings")
     def test_shader_preset_apply_uses_saved_after_values(
         self,
         mock_load_settings,
@@ -18248,8 +18299,8 @@ namespace VRCForge.Editor
             }
 
         mock_apply_shader_material_tuning_direct.side_effect = apply_side_effect
-        dashboard_server.save_tuning_store(
-            dashboard_server.SHADER_TUNING_PRESETS_PATH,
+        tuning.save_tuning_store(
+            unity_shaders.SHADER_TUNING_PRESETS_PATH,
             {
                 "type": "shader_tuning_presets",
                 "version": "0.2",
@@ -18276,11 +18327,11 @@ namespace VRCForge.Editor
         )
 
         with patch.object(
-            type(dashboard_server.AGENT_GATEWAY.approval_transactions),
+            type(composition.AGENT_GATEWAY.approval_transactions),
             "create_apply_request",
             return_value={"ok": True, "approval": {"id": "approval_shader_preset", "targetTool": "vrcforge_apply_shader_tuning_preset"}},
         ):
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.post(
                     "/api/shader/presets/shader_preset_test/apply",
                     json={"avatar": "Scene/HeroAvatar", "source_mode": "unity_live_export"},
@@ -18299,13 +18350,13 @@ namespace VRCForge.Editor
             return {"ok": True}
 
         with patch.object(
-            type(dashboard_server.AGENT_GATEWAY.approval_transactions),
+            type(composition.AGENT_GATEWAY.approval_transactions),
             "create_apply_request",
             return_value={"ok": True, "approval": {"id": "approval_test"}},
         ):
-            result = dashboard_server.request_supervised_unity_write(
+            result = composition.REQUEST_SUPERVISED_WRITE(
                 "vrcforge_apply_shader_tuning",
-                dashboard_server.ShaderMaterialApplyRequest(
+                ShaderMaterialApplyRequest(
                     avatar_path="Scene/HeroAvatar",
                     inventory=make_shader_inventory(),
                     changes=[{"material_id": "mat_skin", "semantic_property": "smoothness", "after": 0.8}],
@@ -18318,25 +18369,25 @@ namespace VRCForge.Editor
         self.assertEqual(result["status"], "pending_approval")
 
     def test_vpm_install_handler_uses_sealed_external_process_lane_not_unity_core(self) -> None:
-        self.assertNotIn("vrcforge_install_vpm_package", dashboard_server.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS)
-        handler = dashboard_server.AGENT_GATEWAY._write_handlers[  # noqa: SLF001 - registry contract.
+        self.assertNotIn("vrcforge_install_vpm_package", write_contract.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS)
+        handler = composition.AGENT_GATEWAY._write_handlers[  # noqa: SLF001 - registry contract.
             "vrcforge_install_vpm_package"
         ]
         self.assertFalse(handler.requires_approved_execution_context)
         self.assertIs(
             handler.request_preparer,
-            dashboard_server.PACKAGE_INSTALL_APPROVED_WRITE.prepare,
+            composition.PACKAGE_INSTALL_APPROVED_WRITE.prepare,
         )
 
     def test_safe_backup_is_approval_bound_to_one_canonical_core_call(self) -> None:
-        self.assertNotIn("vrcforge_create_safe_backup", dashboard_server.AGENT_GATEWAY._tools)  # noqa: SLF001 - manifest boundary.
-        self.assertIn("vrcforge_create_safe_backup", dashboard_server.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS)
-        handler = dashboard_server.AGENT_GATEWAY._write_handlers[  # noqa: SLF001 - registry contract.
+        self.assertNotIn("vrcforge_create_safe_backup", composition.AGENT_GATEWAY._tools)  # noqa: SLF001 - manifest boundary.
+        self.assertIn("vrcforge_create_safe_backup", write_contract.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS)
+        handler = composition.AGENT_GATEWAY._write_handlers[  # noqa: SLF001 - registry contract.
             "vrcforge_create_safe_backup"
         ]
         self.assertTrue(handler.requires_approved_execution_context)
-        self.assertIs(handler.checkpoint_prepare_handler, dashboard_server.prepare_authoritative_unity_checkpoint_sync)
-        self.assertIs(handler.approved_execution_plan_builder, dashboard_server.build_safe_backup_execution_plan)
+        self.assertIs(handler.checkpoint_prepare_handler, checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync)
+        self.assertIs(handler.approved_execution_plan_builder, backup.build_safe_backup_execution_plan)
 
         arguments = {
             "avatarPath": "Scene/HeroAvatar",
@@ -18352,30 +18403,30 @@ namespace VRCForge.Editor
                 "refreshAssets": False,
             },
         )
-        self.assertEqual(dashboard_server.build_safe_backup_execution_plan(arguments), [expected_call])
-        self.assertEqual(dashboard_server.build_safe_backup_core_request(arguments), expected_call[1])
+        self.assertEqual(backup.build_safe_backup_execution_plan(arguments), [expected_call])
+        self.assertEqual(backup.build_safe_backup_core_request(arguments), expected_call[1])
 
     def test_safe_backup_rejects_caller_selected_backup_root(self) -> None:
         for key in ("backupRoot", "backup_root"):
             with self.assertRaisesRegex(ValueError, "Custom backupRoot"):
-                dashboard_server.build_safe_backup_core_request({key: "Assets/UnsafeBackups"})
+                backup.build_safe_backup_core_request({key: "Assets/UnsafeBackups"})
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.backup.invoke_unity_mcp")
+    @patch("backend.unity.backup.load_dashboard_settings")
     def test_safe_backup_restore_preview_uses_app_preview_lane(
         self,
         mock_load_settings,
         mock_invoke_unity_mcp,
     ) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke_unity_mcp.return_value = dashboard_server.McpResult(
+        mock_invoke_unity_mcp.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"confirmed": False, "planned": []}},
         )
 
-        result = dashboard_server.preview_safe_backup_restore_sync({"backupId": "vrcforge_backup_test"})
+        result = backup.preview_safe_backup_restore_sync({"backupId": "vrcforge_backup_test"})
 
         self.assertTrue(result["ok"])
         _settings, tool_name, arguments = mock_invoke_unity_mcp.call_args.args
@@ -18383,15 +18434,15 @@ namespace VRCForge.Editor
         self.assertTrue(arguments["preview"])
         self.assertEqual(mock_invoke_unity_mcp.call_args.kwargs["execution_context"], {"lane": "app_preview"})
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.outfits.invoke_unity_mcp")
+    @patch("backend.host.composition.load_dashboard_settings")
     def test_clothes_scan_reads_avatar_menu_and_parameters(
         self,
         mock_load_settings,
         mock_invoke_unity_mcp,
     ) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke_unity_mcp.return_value = dashboard_server.McpResult(
+        mock_invoke_unity_mcp.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -18411,7 +18462,7 @@ namespace VRCForge.Editor
             },
         )
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post("/api/clothes/scan", json={"avatar_path": "Scene/HeroAvatar"})
 
         self.assertEqual(response.status_code, 200)
@@ -18423,22 +18474,22 @@ namespace VRCForge.Editor
         self.assertEqual(params["avatarPath"], "Scene/HeroAvatar")
         self.assertEqual(params["outputPath"], "")
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.outfits.invoke_unity_mcp")
+    @patch("backend.unity.parameters.load_dashboard_settings")
     def test_parameter_scan_uses_direct_unity_tool(
         self,
         mock_load_settings,
         mock_invoke_unity_mcp,
     ) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke_unity_mcp.return_value = dashboard_server.McpResult(
+        mock_invoke_unity_mcp.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
             payload={"data": {"boolCount": 2, "intCount": 1, "floatCount": 3, "suggestions": []}},
         )
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post("/api/parameters/scan", json={"avatar_path": "Scene/HeroAvatar"})
 
         self.assertEqual(response.status_code, 200)
@@ -18447,11 +18498,11 @@ namespace VRCForge.Editor
         self.assertEqual(tool_name, "vrc_scan_avatar_parameters")
         self.assertEqual(params["outputPath"], "")
 
-    @patch("agent_approval_transactions.AgentApprovalTransactionService.create_apply_request")
+    @patch("backend.approval.transactions.AgentApprovalTransactionService.create_apply_request")
     def test_vision_capture_requests_approved_scene_view_write(self, mock_create_apply_request) -> None:
         mock_create_apply_request.return_value = {"ok": True, "status": "pending", "approvalId": "approval_capture"}
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post("/api/vision/capture", json={"avatar_path": "Scene/HeroAvatar"})
 
         self.assertEqual(response.status_code, 200)
@@ -18460,15 +18511,15 @@ namespace VRCForge.Editor
         self.assertEqual(payload["target_tool"], "vrcforge_capture_screenshot")
         self.assertEqual(payload["arguments"]["avatarPath"], "Scene/HeroAvatar")
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.shaders.invoke_unity_mcp")
+    @patch("backend.unity.capture.load_dashboard_settings")
     def test_vision_capture_status_uses_scene_capture_status_mode(
         self,
         mock_load_settings,
         mock_invoke_unity_mcp,
     ) -> None:
         mock_load_settings.return_value = SimpleNamespace()
-        mock_invoke_unity_mcp.return_value = dashboard_server.McpResult(
+        mock_invoke_unity_mcp.return_value = backend_values.McpResult(
             exit_code=0,
             stdout="ok",
             stderr="",
@@ -18482,7 +18533,7 @@ namespace VRCForge.Editor
             },
         )
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post(
                 "/api/vision/capture-status",
                 json={"requirePlayMode": True, "captureMode": "scene_view"},
@@ -18498,8 +18549,8 @@ namespace VRCForge.Editor
         self.assertTrue(params["requirePlayMode"])
         self.assertEqual(params["captureMode"], "scene_view")
 
-    @patch("dashboard_server.load_dashboard_export_payload")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.results.load_dashboard_export_payload")
+    @patch("backend.unity.tuning.load_dashboard_settings")
     def test_avatar_blendshape_list_is_limited_to_face_scope(
         self,
         mock_load_settings,
@@ -18531,7 +18582,7 @@ namespace VRCForge.Editor
             False,
         )
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post(
                 "/api/avatar/blendshapes",
                 json={
@@ -18574,12 +18625,12 @@ namespace VRCForge.Editor
                 marker.parent.mkdir(parents=True, exist_ok=True)
                 marker.write_text("// test", encoding="utf-8")
 
-            original_selected = dashboard_server.DASHBOARD_STATE.selected_project_path
-            dashboard_server.DASHBOARD_STATE.selected_project_path = dashboard_server.normalize_path_string(str(project_dir))
+            original_selected = workspace_selection.DASHBOARD_STATE.selected_project_path
+            workspace_selection.DASHBOARD_STATE.selected_project_path = backend_values.normalize_path_string(str(project_dir))
             try:
-                projects = dashboard_server.discover_projects([root])
+                projects = workspace_projects.discover_projects([root])
             finally:
-                dashboard_server.DASHBOARD_STATE.selected_project_path = original_selected
+                workspace_selection.DASHBOARD_STATE.selected_project_path = original_selected
 
             self.assertEqual(len(projects), 1)
             self.assertEqual(projects[0]["name"], "Sample Avatar Project")
@@ -18590,10 +18641,10 @@ namespace VRCForge.Editor
 
     def test_project_snapshot_refresh_updates_cache_for_fast_bootstrap(self) -> None:
         originals = {
-            "roots": list(dashboard_server.DASHBOARD_STATE.project_roots),
-            "selected": dashboard_server.DASHBOARD_STATE.selected_project_path,
-            "service": dashboard_server.PROJECT_SNAPSHOT_SELECTION,
-            "unity_status": dashboard_server.CURRENT_UNITY_STATUS,
+            "roots": list(workspace_selection.DASHBOARD_STATE.project_roots),
+            "selected": workspace_selection.DASHBOARD_STATE.selected_project_path,
+            "service": workspace_selection.PROJECT_SNAPSHOT_SELECTION,
+            "unity_status": workspace_readiness.CURRENT_UNITY_STATUS,
         }
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -18607,8 +18658,8 @@ namespace VRCForge.Editor
                 "m_EditorVersion: 2022.3.22f1\n",
                 encoding="utf-8",
             )
-            dashboard_server.DASHBOARD_STATE.project_roots = [root]
-            dashboard_server.DASHBOARD_STATE.selected_project_path = dashboard_server.normalize_path_string(str(project_dir))
+            workspace_selection.DASHBOARD_STATE.project_roots = [root]
+            workspace_selection.DASHBOARD_STATE.selected_project_path = backend_values.normalize_path_string(str(project_dir))
             service = isolated_project_snapshot_service(cache_path=root / "project-cache.json")
             service._cache = {
                 "selectedProjectPath": "",
@@ -18616,14 +18667,14 @@ namespace VRCForge.Editor
                 "projects": [
                     {
                         "name": "Removed Project",
-                        "path": dashboard_server.normalize_path_string(str(stale_project)),
+                        "path": backend_values.normalize_path_string(str(stale_project)),
                         "sources": ["cached-test"],
                     }
                 ],
             }
             service._cache_loaded = True
-            dashboard_server.PROJECT_SNAPSHOT_SELECTION = service
-            dashboard_server.CURRENT_UNITY_STATUS = {"instances": []}
+            workspace_selection.PROJECT_SNAPSHOT_SELECTION = service
+            workspace_readiness.CURRENT_UNITY_STATUS = {"instances": []}
             try:
                 with (
                     patch.dict(
@@ -18631,11 +18682,11 @@ namespace VRCForge.Editor
                         {"APPDATA": str(root / "empty-catalog"), "LOCALAPPDATA": str(root / "empty-catalog")},
                         clear=False,
                     ),
-                    patch("dashboard_server.discover_running_unity_projects", return_value=[]),
-                    patch("dashboard_server.registered_project_paths", return_value={}),
+                    patch("backend.workspace.processes.discover_running_unity_projects", return_value=[]),
+                    patch("backend.application.projects.registered_project_paths", return_value={}),
                 ):
-                    refreshed = dashboard_server.PROJECT_SNAPSHOT_SELECTION.refresh_project_snapshot_cache_sync()
-                    cached = dashboard_server.PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False)
+                    refreshed = workspace_selection.PROJECT_SNAPSHOT_SELECTION.refresh_project_snapshot_cache_sync()
+                    cached = workspace_selection.PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False)
 
                 self.assertEqual(refreshed["scan"]["status"], "ready")
                 self.assertFalse(refreshed["scan"]["refreshing"])
@@ -18649,10 +18700,10 @@ namespace VRCForge.Editor
                 self.assertEqual(cached["scan"]["removedProjects"][0]["name"], "Removed Project")
                 self.assertTrue(service.cache_path.is_file())
             finally:
-                dashboard_server.DASHBOARD_STATE.project_roots = originals["roots"]
-                dashboard_server.DASHBOARD_STATE.selected_project_path = originals["selected"]
-                dashboard_server.PROJECT_SNAPSHOT_SELECTION = originals["service"]
-                dashboard_server.CURRENT_UNITY_STATUS = originals["unity_status"]
+                workspace_selection.DASHBOARD_STATE.project_roots = originals["roots"]
+                workspace_selection.DASHBOARD_STATE.selected_project_path = originals["selected"]
+                workspace_selection.PROJECT_SNAPSHOT_SELECTION = originals["service"]
+                workspace_readiness.CURRENT_UNITY_STATUS = originals["unity_status"]
 
     def test_discover_projects_merges_active_mcp_instance_by_name(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -18666,8 +18717,8 @@ namespace VRCForge.Editor
                 "m_EditorVersion: 2022.3.22f1\n",
                 encoding="utf-8",
             )
-            original_status = dashboard_server.CURRENT_UNITY_STATUS
-            dashboard_server.CURRENT_UNITY_STATUS = {
+            original_status = workspace_readiness.CURRENT_UNITY_STATUS
+            workspace_readiness.CURRENT_UNITY_STATUS = {
                 "instances": [
                     {
                         "project": "milltina",
@@ -18686,14 +18737,15 @@ namespace VRCForge.Editor
                     os.environ,
                     {"APPDATA": str(root / "empty-catalog"), "LOCALAPPDATA": str(root / "empty-catalog")},
                     clear=False,
-                ), patch("dashboard_server.discover_running_unity_projects", return_value=[]):
-                    projects = dashboard_server.discover_projects([root], include_external=True)
+                ), patch("backend.workspace.processes.discover_running_unity_projects", return_value=[]):
+                    with patch.object(workspace_selection.DASHBOARD_STATE, "project_roots", [root]):
+                        projects = composition._workspace_project_snapshot()["projects"]
             finally:
-                dashboard_server.CURRENT_UNITY_STATUS = original_status
+                workspace_readiness.CURRENT_UNITY_STATUS = original_status
 
             milltina = [project for project in projects if project["name"] == "milltina"]
             self.assertEqual(len(milltina), 1)
-            self.assertEqual(milltina[0]["path"], dashboard_server.normalize_path_string(str(project_dir)))
+            self.assertEqual(milltina[0]["path"], backend_values.normalize_path_string(str(project_dir)))
             self.assertTrue(milltina[0]["activeMcp"])
             self.assertEqual(milltina[0]["cliInstanceId"], "project-scoped")
 
@@ -18724,16 +18776,17 @@ namespace VRCForge.Editor
                 encoding="utf-8",
             )
 
-            with patch.object(dashboard_server.DASHBOARD_STATE, "selected_project_path", ""), patch.object(
-                dashboard_server, "CURRENT_UNITY_STATUS", {"instances": []}
+            with patch.object(workspace_selection.DASHBOARD_STATE, "selected_project_path", ""), patch.object(
+                workspace_readiness, "CURRENT_UNITY_STATUS", {"instances": []}
             ), patch.dict(
                 os.environ,
                 {"APPDATA": str(roaming_app_data), "LOCALAPPDATA": str(local_app_data)},
                 clear=False,
-            ), patch("dashboard_server.registered_project_paths", return_value={}), patch(
-                "dashboard_server.discover_running_unity_projects", return_value=[]
+            ), patch("backend.application.projects.registered_project_paths", return_value={}), patch(
+                "backend.workspace.processes.discover_running_unity_projects", return_value=[]
             ):
-                projects = dashboard_server.discover_projects([], include_external=True)
+                with patch.object(workspace_selection.DASHBOARD_STATE, "project_roots", []):
+                    projects = composition._workspace_project_snapshot()["projects"]
 
             self.assertEqual(len(projects), 1)
             self.assertEqual(projects[0]["name"], "Avatar Project")
@@ -18741,12 +18794,12 @@ namespace VRCForge.Editor
             self.assertEqual(projects[0]["editorVersion"], "2022.3.22f1")
 
             self.assertEqual(
-                dashboard_server.PROJECT_CATALOG_DISCOVERY.discover_projects_from_settings_files([vcc_settings]),
-                [dashboard_server.normalize_path_string(str(project_dir))],
+                workspace_projects.PROJECT_CATALOG_DISCOVERY.discover_projects_from_settings_files([vcc_settings]),
+                [backend_values.normalize_path_string(str(project_dir))],
             )
             self.assertEqual(
-                dashboard_server.PROJECT_CATALOG_DISCOVERY.discover_projects_from_settings_files([alcom_settings]),
-                [dashboard_server.normalize_path_string(str(project_dir))],
+                workspace_projects.PROJECT_CATALOG_DISCOVERY.discover_projects_from_settings_files([alcom_settings]),
+                [backend_values.normalize_path_string(str(project_dir))],
             )
 
     def test_has_unity_mcp_dependency_accepts_bundled_core_with_utf8_bom_manifest(self) -> None:
@@ -18769,29 +18822,29 @@ namespace VRCForge.Editor
                 marker.parent.mkdir(parents=True, exist_ok=True)
                 marker.write_text("// test", encoding="utf-8")
 
-            self.assertTrue(dashboard_server.has_unity_mcp_dependency(manifest_path))
+            self.assertTrue(workspace_projects.has_unity_mcp_dependency(manifest_path))
 
     def test_to_artifact_url_maps_local_artifacts_path(self) -> None:
-        path = str((dashboard_server.ARTIFACTS_DIR / "dashboard" / "latest" / "vision_capture.png").resolve())
-        url = dashboard_server.to_artifact_url(path)
+        path = str((composition.ARTIFACTS_DIR / "dashboard" / "latest" / "vision_capture.png").resolve())
+        url = composition.APP_AUTH.to_artifact_url(path, unity_results.DASHBOARD_ARTIFACTS_DIR)
         self.assertTrue(url.startswith("/artifacts/latest/vision_capture.png?"))
         self.assertIn("artifact_expires=", url)
         self.assertIn("artifact_sig=", url)
 
     def test_optimizer_proof_index_detail_and_screenshot_are_read_only(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
-            original_artifacts_dir = dashboard_server.ARTIFACTS_DIR
-            original_workflows = dashboard_server.OPTIMIZATION
+            original_artifacts_dir = composition.ARTIFACTS_DIR
+            original_workflows = composition.OPTIMIZATION
             temp_artifacts = Path(temp_dir) / "artifacts"
-            dashboard_server.ARTIFACTS_DIR = temp_artifacts
+            composition.ARTIFACTS_DIR = temp_artifacts
             proofs = OptimizerProofStore(
                 OptimizerProofStorePorts(
                     artifact_root=temp_artifacts,
-                    to_artifact_url=dashboard_server.to_artifact_url,
-                    to_runtime_artifact_url=dashboard_server.to_runtime_artifact_url,
+                    to_artifact_url=lambda path: composition.APP_AUTH.to_artifact_url(path, unity_results.DASHBOARD_ARTIFACTS_DIR),
+                    to_runtime_artifact_url=lambda path: composition.APP_AUTH.to_runtime_artifact_url(path, composition.ARTIFACTS_DIR),
                 )
             )
-            dashboard_server.OPTIMIZATION = OptimizationWorkflowService(
+            composition.OPTIMIZATION = OptimizationWorkflowService(
                 replace(original_workflows._ports, proofs=proofs)
             )
             proof_root = temp_artifacts / "optimizer-apply-smoke"
@@ -18844,7 +18897,7 @@ namespace VRCForge.Editor
                 encoding="utf-8",
             )
             try:
-                with TestClient(dashboard_server.app) as client:
+                with TestClient(composition.app) as client:
                     index_response = client.get("/api/app/optimization/proofs")
                     detail_response = client.get(f"/api/app/optimization/proofs/{run_id}")
                     screenshot_response = client.get(f"/api/app/optimization/proofs/{run_id}/screenshots/before")
@@ -18867,24 +18920,24 @@ namespace VRCForge.Editor
                 self.assertEqual(screenshot_response.status_code, 200)
                 self.assertEqual(screenshot_response.content, b"proof image")
             finally:
-                dashboard_server.OPTIMIZATION = original_workflows
-                dashboard_server.ARTIFACTS_DIR = original_artifacts_dir
+                composition.OPTIMIZATION = original_workflows
+                composition.ARTIFACTS_DIR = original_artifacts_dir
 
     def test_optimizer_proof_screenshot_rejects_paths_outside_artifacts(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
-            original_artifacts_dir = dashboard_server.ARTIFACTS_DIR
-            original_workflows = dashboard_server.OPTIMIZATION
+            original_artifacts_dir = composition.ARTIFACTS_DIR
+            original_workflows = composition.OPTIMIZATION
             temp_path = Path(temp_dir)
             temp_artifacts = temp_path / "artifacts"
-            dashboard_server.ARTIFACTS_DIR = temp_artifacts
+            composition.ARTIFACTS_DIR = temp_artifacts
             proofs = OptimizerProofStore(
                 OptimizerProofStorePorts(
                     artifact_root=temp_artifacts,
-                    to_artifact_url=dashboard_server.to_artifact_url,
-                    to_runtime_artifact_url=dashboard_server.to_runtime_artifact_url,
+                    to_artifact_url=lambda path: composition.APP_AUTH.to_artifact_url(path, unity_results.DASHBOARD_ARTIFACTS_DIR),
+                    to_runtime_artifact_url=lambda path: composition.APP_AUTH.to_runtime_artifact_url(path, composition.ARTIFACTS_DIR),
                 )
             )
-            dashboard_server.OPTIMIZATION = OptimizationWorkflowService(
+            composition.OPTIMIZATION = OptimizationWorkflowService(
                 replace(original_workflows._ports, proofs=proofs)
             )
             proof_root = temp_artifacts / "optimizer-apply-smoke"
@@ -18907,13 +18960,13 @@ namespace VRCForge.Editor
                 encoding="utf-8",
             )
             try:
-                with TestClient(dashboard_server.app) as client:
+                with TestClient(composition.app) as client:
                     response = client.get(f"/api/app/optimization/proofs/{run_id}/screenshots/before")
 
                 self.assertEqual(response.status_code, 403)
             finally:
-                dashboard_server.OPTIMIZATION = original_workflows
-                dashboard_server.ARTIFACTS_DIR = original_artifacts_dir
+                composition.OPTIMIZATION = original_workflows
+                composition.ARTIFACTS_DIR = original_artifacts_dir
 
     # ------------------------------------------------------------------
     # /api/clothes/apply-fx (dry_run=True — no Unity needed)
@@ -18927,7 +18980,7 @@ namespace VRCForge.Editor
                 "animationClipName": "FX_Jacket_Toggle",
             }
         ]
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post(
                 "/api/clothes/apply-fx",
                 json={"avatar_path": "MyAvatar", "items": items, "dry_run": True},
@@ -18941,7 +18994,7 @@ namespace VRCForge.Editor
         self.assertIn("Cloth_Jacket", payload["applyPayload"])
 
     def test_apply_clothing_fx_dry_run_no_items_raises_400(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post(
                 "/api/clothes/apply-fx",
                 json={"avatar_path": "MyAvatar", "items": [], "dry_run": True},
@@ -18951,24 +19004,24 @@ namespace VRCForge.Editor
     def test_apply_clothing_fx_registry_uses_only_the_typed_approved_owner(
         self,
     ) -> None:
-        registration = dashboard_server.AGENT_GATEWAY._write_handlers[
+        registration = composition.AGENT_GATEWAY._write_handlers[
             "vrcforge_apply_clothing_fx"
         ]
         handler = registration.handler
-        ports = dashboard_server.CLOTHING_FX_APPROVED_WRITE._ports
+        ports = composition.CLOTHING_FX_APPROVED_WRITE._ports
 
         self.assertIs(
             handler,
-            dashboard_server.WARDROBE_OUTFIT_APPROVED_WRITES.apply_clothing_fx,
+            composition.WARDROBE_OUTFIT_APPROVED_WRITES.apply_clothing_fx,
         )
-        self.assertIs(handler.__self__, dashboard_server.CLOTHING_FX_APPROVED_WRITE)
+        self.assertIs(handler.__self__, composition.CLOTHING_FX_APPROVED_WRITE)
         self.assertEqual(handler.__func__.__name__, "execute")
-        self.assertIs(ports.apply_approved, dashboard_server.apply_clothing_fx_direct)
-        self.assertIs(ports.preview.__self__, dashboard_server.CLOTHING_FX_READ)
+        self.assertIs(ports.apply_approved, outfits.apply_clothing_fx_direct)
+        self.assertIs(ports.preview.__self__, composition.CLOTHING_FX_READ)
         self.assertEqual(ports.preview.__func__.__name__, "preview_apply_clothing_fx")
         self.assertIs(
             ports.build_apply_preview,
-            dashboard_server.build_clothes_fx_apply_preview,
+            outfits.build_clothes_fx_apply_preview,
         )
         self.assertIsInstance(
             ports.parse_request(
@@ -18978,42 +19031,42 @@ namespace VRCForge.Editor
                     "dry_run": False,
                 }
             ),
-            dashboard_server.ClothingApplyFxRequest,
+            composition.ClothingApplyFxRequest,
         )
         self.assertTrue(registration.requires_approved_execution_context)
         self.assertIs(
             registration.checkpoint_prepare_handler,
-            dashboard_server.prepare_authoritative_unity_checkpoint_sync,
+            checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync,
         )
         self.assertIs(
             registration.request_preparer,
-            dashboard_server.prepare_avatar_scoped_tuning_write_request,
+            supervised_writes.prepare_avatar_scoped_tuning_write_request,
         )
 
     def test_registered_clothing_fx_live_uses_fixed_lower_port_once(self) -> None:
         settings = SimpleNamespace()
         items = [{"displayName": "Jacket", "parameterName": "Cloth_Jacket"}]
-        transport = dashboard_server.McpResult(
+        transport = backend_values.McpResult(
             exit_code=0,
             stdout="",
             stderr="",
             payload={"createdCount": 1},
         )
-        handler = dashboard_server.AGENT_GATEWAY._write_handlers[
+        handler = composition.AGENT_GATEWAY._write_handlers[
             "vrcforge_apply_clothing_fx"
         ].handler
 
         with (
             patch(
-                "dashboard_server.load_dashboard_settings",
+                "backend.host.composition.load_dashboard_settings",
                 return_value=settings,
             ) as load_settings,
             patch(
-                "dashboard_server.invoke_unity_mcp",
+                "backend.unity.outfits.invoke_unity_mcp",
                 return_value=transport,
             ) as invoke,
             patch.object(
-                dashboard_server.DIAGNOSTIC_LOGGER,
+                composition.DASHBOARD_LOGS.manager,
                 "emit",
                 return_value=None,
             ) as log,
@@ -19032,7 +19085,7 @@ namespace VRCForge.Editor
                 "ok": True,
                 "avatarPath": "MyAvatar",
                 "dryRun": False,
-                "applyPayload": dashboard_server.build_clothes_fx_apply_preview(
+                "applyPayload": outfits.build_clothes_fx_apply_preview(
                     "MyAvatar",
                     items,
                 ),
@@ -19052,8 +19105,8 @@ namespace VRCForge.Editor
         self,
     ) -> None:
         calls: list[tuple] = []
-        production_ports = dashboard_server.CLOTHING_FX_APPROVED_WRITE._ports
-        local_owner = dashboard_server.ClothingFxApprovedWriteService(
+        production_ports = composition.CLOTHING_FX_APPROVED_WRITE._ports
+        local_owner = composition.ClothingFxApprovedWriteService(
             replace(
                 production_ports,
                 preview=lambda request: calls.append(("preview", request)) or {},
@@ -19085,7 +19138,7 @@ namespace VRCForge.Editor
         self.assertFalse(payload["dryRun"])
         self.assertEqual([call[0] for call in calls], ["settings", "build", "apply", "log"])
         self.assertEqual(calls[2][1:], ("settings", "MyAvatar", arguments["items"]))
-        registration = dashboard_server.AGENT_GATEWAY._write_handlers[
+        registration = composition.AGENT_GATEWAY._write_handlers[
             "vrcforge_apply_clothing_fx"
         ]
         with self.assertRaisesRegex(ValueError, "dry_run=false"):
@@ -19093,8 +19146,8 @@ namespace VRCForge.Editor
 
     def test_clothing_fx_production_parser_fails_before_all_effect_ports(self) -> None:
         calls: list[str] = []
-        production_ports = dashboard_server.CLOTHING_FX_APPROVED_WRITE._ports
-        local_owner = dashboard_server.ClothingFxApprovedWriteService(
+        production_ports = composition.CLOTHING_FX_APPROVED_WRITE._ports
+        local_owner = composition.ClothingFxApprovedWriteService(
             replace(
                 production_ports,
                 preview=lambda _request: calls.append("preview") or {},
@@ -19118,10 +19171,10 @@ namespace VRCForge.Editor
 
     def test_registered_clothing_fx_handler_dry_run_never_calls_unity(self) -> None:
         settings = SimpleNamespace()
-        handler = dashboard_server.AGENT_GATEWAY._write_handlers[
+        handler = composition.AGENT_GATEWAY._write_handlers[
             "vrcforge_apply_clothing_fx"
         ].handler
-        with patch("dashboard_server.load_dashboard_settings", return_value=settings):
+        with patch("backend.host.composition.load_dashboard_settings", return_value=settings):
             payload = handler(
                 {
                     "avatarPath": "MyAvatar",
@@ -19137,11 +19190,11 @@ namespace VRCForge.Editor
     def test_registered_clothing_fx_handler_prefers_snake_dry_run_on_conflict(
         self,
     ) -> None:
-        handler = dashboard_server.AGENT_GATEWAY._write_handlers[
+        handler = composition.AGENT_GATEWAY._write_handlers[
             "vrcforge_apply_clothing_fx"
         ].handler
         with patch(
-            "dashboard_server.load_dashboard_settings",
+            "backend.host.composition.load_dashboard_settings",
             return_value=SimpleNamespace(),
         ):
             payload = handler(
@@ -19159,7 +19212,7 @@ namespace VRCForge.Editor
     # /api/parameters/apply-optimization (dry_run=True)
     # ------------------------------------------------------------------
     def test_parameter_suggestion_reconciliation_rejects_multi_state_menu_int(self) -> None:
-        parameters = {
+        parameter_payload = {
             "suggestionCount": 1,
             "suggestions": [
                 {
@@ -19185,8 +19238,8 @@ namespace VRCForge.Editor
             ]
         }
 
-        result = dashboard_server.reconcile_parameter_optimization_suggestions_with_controls(
-            parameters,
+        result = parameters.reconcile_parameter_optimization_suggestions_with_controls(
+            parameter_payload,
             controls,
         )
 
@@ -19202,7 +19255,7 @@ namespace VRCForge.Editor
             "suggestedType": "Bool",
             "reason": "heuristic",
         }
-        parameters = {"suggestionCount": 1, "suggestions": [suggestion]}
+        parameter_payload = {"suggestionCount": 1, "suggestions": [suggestion]}
         controls = {
             "items": [
                 {
@@ -19213,8 +19266,8 @@ namespace VRCForge.Editor
             ]
         }
 
-        result = dashboard_server.reconcile_parameter_optimization_suggestions_with_controls(
-            parameters,
+        result = parameters.reconcile_parameter_optimization_suggestions_with_controls(
+            parameter_payload,
             controls,
         )
 
@@ -19226,7 +19279,7 @@ namespace VRCForge.Editor
         suggestions = [
             {"name": "IsWearing", "currentType": "Int", "suggestedType": "Bool", "reason": "heuristic"},
         ]
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post(
                 "/api/parameters/apply-optimization",
                 json={"avatar_path": "MyAvatar", "suggestions": suggestions, "dry_run": True},
@@ -19243,7 +19296,7 @@ namespace VRCForge.Editor
         self.assertIn("IsWearing", payload["applyPayload"])
 
     def test_apply_parameter_optimization_no_suggestions_raises_400(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post(
                 "/api/parameters/apply-optimization",
                 json={"avatar_path": "MyAvatar", "suggestions": [], "dry_run": True},
@@ -19251,7 +19304,7 @@ namespace VRCForge.Editor
         self.assertEqual(response.status_code, 400)
 
     def test_parameter_rollback_preview_accepts_scanner_parameter_names(self) -> None:
-        preview = dashboard_server.build_parameter_rollback_preview(
+        preview = parameters.build_parameter_rollback_preview(
             "MyAvatar",
             {
                 "parameterNames": [
@@ -19274,19 +19327,19 @@ namespace VRCForge.Editor
         suggestions = [
             {"name": "IsWearing", "currentType": "Int", "suggestedType": "Bool", "reason": "heuristic"},
         ]
-        original_snapshot_dir = dashboard_server.PARAMETER_SNAPSHOT_DIR
-        original_latest_snapshot = dashboard_server.DASHBOARD_RUNTIME.latest_parameter_snapshot_path
+        original_snapshot_dir = parameters.PARAMETER_SNAPSHOT_DIR
+        original_latest_snapshot = tuning.DASHBOARD_RUNTIME.latest_parameter_snapshot_path
 
         with tempfile.TemporaryDirectory() as temp_dir:
-            dashboard_server.PARAMETER_SNAPSHOT_DIR = Path(temp_dir) / "parameter_snapshots"
-            dashboard_server.DASHBOARD_RUNTIME.latest_parameter_snapshot_path = ""
+            parameters.PARAMETER_SNAPSHOT_DIR = Path(temp_dir) / "parameter_snapshots"
+            tuning.DASHBOARD_RUNTIME.latest_parameter_snapshot_path = ""
 
             calls: list[str] = []
 
             def invoke_side_effect(_settings, tool_name, _params):
                 calls.append(tool_name)
                 if tool_name == "vrc_scan_avatar_parameters":
-                    return dashboard_server.McpResult(
+                    return backend_values.McpResult(
                         exit_code=0,
                         stdout="ok",
                         stderr="",
@@ -19307,7 +19360,7 @@ namespace VRCForge.Editor
                             }
                         },
                     )
-                return dashboard_server.McpResult(
+                return backend_values.McpResult(
                     exit_code=0,
                     stdout="ok",
                     stderr="",
@@ -19315,16 +19368,16 @@ namespace VRCForge.Editor
                 )
 
             try:
-                with patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()), patch(
-                    "dashboard_server.invoke_unity_mcp",
+                with patch("backend.unity.parameters.load_dashboard_settings", return_value=SimpleNamespace()), patch(
+                    "backend.unity.outfits.invoke_unity_mcp",
                     side_effect=invoke_side_effect,
                 ):
                     with patch.object(
-                        type(dashboard_server.AGENT_GATEWAY.approval_transactions),
+                        type(composition.AGENT_GATEWAY.approval_transactions),
                         "create_apply_request",
                         return_value={"ok": True, "approval": {"id": "approval_parameters", "targetTool": "vrcforge_apply_parameter_optimization"}},
                     ):
-                        with TestClient(dashboard_server.app) as client:
+                        with TestClient(composition.app) as client:
                             response = client.post(
                                 "/api/parameters/apply-optimization",
                                 json={"avatar_path": "MyAvatar", "suggestions": suggestions, "dry_run": False},
@@ -19336,17 +19389,17 @@ namespace VRCForge.Editor
                 self.assertEqual(payload["approvalId"], "approval_parameters")
                 self.assertEqual(calls, [])
             finally:
-                dashboard_server.PARAMETER_SNAPSHOT_DIR = original_snapshot_dir
-                dashboard_server.DASHBOARD_RUNTIME.latest_parameter_snapshot_path = original_latest_snapshot
+                parameters.PARAMETER_SNAPSHOT_DIR = original_snapshot_dir
+                tuning.DASHBOARD_RUNTIME.latest_parameter_snapshot_path = original_latest_snapshot
 
     def test_parameter_rollback_restores_explicit_snapshot(self) -> None:
-        original_snapshot_dir = dashboard_server.PARAMETER_SNAPSHOT_DIR
-        original_latest_snapshot = dashboard_server.DASHBOARD_RUNTIME.latest_parameter_snapshot_path
+        original_snapshot_dir = parameters.PARAMETER_SNAPSHOT_DIR
+        original_latest_snapshot = tuning.DASHBOARD_RUNTIME.latest_parameter_snapshot_path
 
         with tempfile.TemporaryDirectory() as temp_dir:
-            dashboard_server.PARAMETER_SNAPSHOT_DIR = Path(temp_dir) / "parameter_snapshots"
-            dashboard_server.PARAMETER_SNAPSHOT_DIR.mkdir(parents=True)
-            snapshot_path = dashboard_server.PARAMETER_SNAPSHOT_DIR / "snapshot.json"
+            parameters.PARAMETER_SNAPSHOT_DIR = Path(temp_dir) / "parameter_snapshots"
+            parameters.PARAMETER_SNAPSHOT_DIR.mkdir(parents=True)
+            snapshot_path = parameters.PARAMETER_SNAPSHOT_DIR / "snapshot.json"
             snapshot_path.write_text(
                 json.dumps(
                     {
@@ -19368,9 +19421,9 @@ namespace VRCForge.Editor
             )
 
             try:
-                with patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()), patch(
-                    "dashboard_server.invoke_unity_mcp",
-                    return_value=dashboard_server.McpResult(
+                with patch("backend.unity.parameters.load_dashboard_settings", return_value=SimpleNamespace()), patch(
+                    "backend.unity.parameters.invoke_unity_mcp",
+                    return_value=backend_values.McpResult(
                         exit_code=0,
                         stdout="ok",
                         stderr="",
@@ -19378,11 +19431,11 @@ namespace VRCForge.Editor
                     ),
                 ) as mock_invoke:
                     with patch.object(
-                        type(dashboard_server.AGENT_GATEWAY.approval_transactions),
+                        type(composition.AGENT_GATEWAY.approval_transactions),
                         "create_apply_request",
                         return_value={"ok": True, "approval": {"id": "approval_rollback", "targetTool": "vrcforge_rollback_parameters"}},
                     ):
-                        with TestClient(dashboard_server.app) as client:
+                        with TestClient(composition.app) as client:
                             response = client.post(
                                 "/api/parameters/rollback",
                                 json={"avatar_path": "MyAvatar", "snapshot_path": str(snapshot_path)},
@@ -19394,16 +19447,16 @@ namespace VRCForge.Editor
                 self.assertEqual(payload["approvalId"], "approval_rollback")
                 mock_invoke.assert_not_called()
             finally:
-                dashboard_server.PARAMETER_SNAPSHOT_DIR = original_snapshot_dir
-                dashboard_server.DASHBOARD_RUNTIME.latest_parameter_snapshot_path = original_latest_snapshot
+                parameters.PARAMETER_SNAPSHOT_DIR = original_snapshot_dir
+                tuning.DASHBOARD_RUNTIME.latest_parameter_snapshot_path = original_latest_snapshot
 
     # ------------------------------------------------------------------
     # /api/vision/capture-multi (needs Unity — verify endpoint exists + 503)
     # ------------------------------------------------------------------
-    @patch("agent_approval_transactions.AgentApprovalTransactionService.create_apply_request")
+    @patch("backend.approval.transactions.AgentApprovalTransactionService.create_apply_request")
     def test_capture_multi_endpoint_requests_approval(self, mock_create_apply_request) -> None:
         mock_create_apply_request.return_value = {"ok": True, "status": "pending", "approvalId": "approval_multi_capture"}
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post(
                 "/api/vision/capture-multi",
                 json={"angles": ["front", "back"], "width": 512, "height": 512},
@@ -19417,15 +19470,15 @@ namespace VRCForge.Editor
     # /api/vision/audit-multi — validates multi-path logic
     # ------------------------------------------------------------------
     def test_audit_multi_requires_image_paths(self) -> None:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post("/api/vision/audit-multi", json={"image_paths": []})
         self.assertEqual(response.status_code, 400)
 
     def test_audit_multi_rejects_unmanaged_paths_before_provider(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            with patch("dashboard_server.run_provider_vision_audit_bytes") as mock_audit:
-                with TestClient(dashboard_server.app) as client:
+            with patch("backend.unity.vision_audit.run_provider_vision_audit_bytes") as mock_audit:
+                with TestClient(composition.app) as client:
                     response = client.post(
                         "/api/vision/audit-multi",
                         json={
@@ -19444,12 +19497,12 @@ namespace VRCForge.Editor
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir) / "latest"
             root.mkdir()
-            authority = dashboard_server.ManagedVisualCaptureAuthority(root)
+            authority = composition.ManagedVisualCaptureAuthority(root)
             front = root / "front.png"
             back = root / "back.png"
             front.write_bytes(b"front")
             back.write_bytes(b"back")
-            completed_audit = dashboard_server.normalize_vision_audit_payload(
+            completed_audit = vision_audit.normalize_vision_audit_payload(
                 {
                     "status": "pass",
                     "summary": "No visible clipping.",
@@ -19458,14 +19511,14 @@ namespace VRCForge.Editor
                 }
             )
             with patch.object(
-                dashboard_server,
+                vision_audit,
                 "MANAGED_VISUAL_CAPTURE_AUTHORITY",
                 authority,
             ), patch(
-                "dashboard_server.run_provider_vision_audit_bytes",
+                "backend.unity.vision_audit.run_provider_vision_audit_bytes",
                 side_effect=[dict(completed_audit), dict(completed_audit)],
-            ) as mock_audit, patch("dashboard_server.save_vision_audit_artifact") as mock_save:
-                with TestClient(dashboard_server.app) as client:
+            ) as mock_audit, patch("backend.unity.vision_audit.save_vision_audit_artifact") as mock_save:
+                with TestClient(composition.app) as client:
                     response = client.post(
                         "/api/vision/audit-multi",
                         json={
@@ -19489,12 +19542,12 @@ namespace VRCForge.Editor
         with tempfile.TemporaryDirectory() as temp_dir:
             managed = Path(temp_dir) / "latest"
             managed.mkdir()
-            authority = dashboard_server.ManagedVisualCaptureAuthority(managed)
+            authority = composition.ManagedVisualCaptureAuthority(managed)
             image = managed / "front.png"
             image.write_bytes(b"front")
             invalid_results = (
                 RuntimeError("provider unavailable"),
-                dashboard_server.normalize_vision_audit_payload(
+                vision_audit.normalize_vision_audit_payload(
                     {
                         "status": "unknown",
                         "summary": "Uncertain.",
@@ -19502,7 +19555,7 @@ namespace VRCForge.Editor
                         "annotations": [],
                     }
                 ),
-                dashboard_server.normalize_vision_audit_payload(
+                vision_audit.normalize_vision_audit_payload(
                     {
                         "status": "pass",
                         "summary": "Missing required arrays.",
@@ -19511,16 +19564,16 @@ namespace VRCForge.Editor
             )
             for invalid_result in invalid_results:
                 with self.subTest(invalid_result=type(invalid_result).__name__), patch.object(
-                    dashboard_server,
+                    vision_audit,
                     "MANAGED_VISUAL_CAPTURE_AUTHORITY",
                     authority,
                 ), patch(
-                    "dashboard_server.run_provider_vision_audit_bytes",
+                    "backend.unity.vision_audit.run_provider_vision_audit_bytes",
                     side_effect=invalid_result if isinstance(invalid_result, Exception) else None,
                     return_value=invalid_result if isinstance(invalid_result, dict) else None,
                 ):
-                    payload = dashboard_server.audit_avatar_multi_screenshot_sync(
-                        dashboard_server.VisionAuditMultiRequest(
+                    payload = vision_audit.audit_avatar_multi_screenshot_sync(
+                        VisionAuditMultiRequest(
                             imagePaths=[str(image)],
                             angles=["front"],
                         )
@@ -19530,16 +19583,16 @@ namespace VRCForge.Editor
                 self.assertFalse(payload["coverageComplete"])
 
     def test_audit_multi_requires_exact_unique_angle_and_image_coverage(self) -> None:
-        request_schema = dashboard_server.VisionAuditMultiRequest.model_json_schema()
+        request_schema = VisionAuditMultiRequest.model_json_schema()
         self.assertEqual(set(request_schema["properties"]), {"imagePaths", "angles"})
-        agent_schema = dashboard_server.ManagedVisionAuditMultiRequest.model_json_schema()
+        agent_schema = ManagedVisionAuditMultiRequest.model_json_schema()
         self.assertEqual(set(agent_schema["properties"]), {"captureReceipt", "verificationQuestion"})
         self.assertEqual(agent_schema["required"], ["captureReceipt"])
         with self.assertRaises(ValidationError):
-            dashboard_server.ManagedVisionAuditMultiRequest(
+            ManagedVisionAuditMultiRequest(
                 imagePaths=["private.png"], angles=["front"]
             )
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             mismatch = client.post(
                 "/api/vision/audit-multi",
                 json={"imagePaths": ["front.png", "back.png"], "angles": ["front"]},
@@ -19557,17 +19610,17 @@ namespace VRCForge.Editor
             root.mkdir()
             front = root / "vision_front.png"
             back = root / "vision_back.png"
-            authority = dashboard_server.ManagedVisualCaptureAuthority(root)
+            authority = composition.ManagedVisualCaptureAuthority(root)
             frame = b"same-frozen-frame"
             front.write_bytes(frame)
             back.write_bytes(frame)
             with patch.object(
-                dashboard_server,
+                vision_audit,
                 "MANAGED_VISUAL_CAPTURE_AUTHORITY",
                 authority,
-            ), patch("dashboard_server.run_provider_vision_audit_bytes") as mock_audit:
-                payload = dashboard_server.audit_avatar_multi_screenshot_sync(
-                    dashboard_server.VisionAuditMultiRequest(
+            ), patch("backend.unity.vision_audit.run_provider_vision_audit_bytes") as mock_audit:
+                payload = vision_audit.audit_avatar_multi_screenshot_sync(
+                    VisionAuditMultiRequest(
                         imagePaths=[str(front), str(back)],
                         angles=["front", "back"],
                     )
@@ -19584,12 +19637,12 @@ namespace VRCForge.Editor
         mock_audit.assert_not_called()
 
     def test_multi_vision_audit_agent_tool_is_internal_to_the_runtime_loop(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
+        composition.AGENT_GATEWAY.external_config.save_config(config)
         headers = {"Authorization": f"Bearer {config.token}"}
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             manifest = client.get(
                 "/api/agent/manifest?exposure_layer=planning",
                 headers=headers,
@@ -19616,7 +19669,7 @@ namespace VRCForge.Editor
             back = managed / "vision_back.png"
             front.write_bytes(b"front")
             back.write_bytes(b"back")
-            authority = dashboard_server.ManagedVisualCaptureAuthority(managed)
+            authority = composition.ManagedVisualCaptureAuthority(managed)
             binding = {
                 "taskId": "task-1",
                 "sessionId": "session-1",
@@ -19630,19 +19683,19 @@ namespace VRCForge.Editor
                 ],
                 binding=binding,
             )
-            completed_audit = dashboard_server.normalize_vision_audit_payload(
+            completed_audit = vision_audit.normalize_vision_audit_payload(
                 {"status": "pass", "summary": "clear", "issues": [], "annotations": []}
             )
             with patch.object(
-                dashboard_server,
+                vision_audit,
                 "MANAGED_VISUAL_CAPTURE_AUTHORITY",
                 authority,
             ), patch(
-                "dashboard_server.run_provider_vision_audit_bytes",
+                "backend.unity.vision_audit.run_provider_vision_audit_bytes",
                 side_effect=[dict(completed_audit), dict(completed_audit)],
             ) as mock_audit:
-                payload = dashboard_server.audit_managed_avatar_multi_screenshot_sync(
-                    dashboard_server.ManagedVisionAuditMultiRequest(
+                payload = vision_audit.audit_managed_avatar_multi_screenshot_sync(
+                    ManagedVisionAuditMultiRequest(
                         captureReceipt=issued["captureReceipt"]
                     ),
                     task_binding=binding,
@@ -19663,7 +19716,7 @@ namespace VRCForge.Editor
             back = managed / "vision_back.png"
             front.write_bytes(b"same-frozen-frame")
             back.write_bytes(b"same-frozen-frame")
-            authority = dashboard_server.ManagedVisualCaptureAuthority(managed)
+            authority = composition.ManagedVisualCaptureAuthority(managed)
             binding = {
                 "taskId": "task-duplicate-frames",
                 "sessionId": "session-duplicate-frames",
@@ -19678,14 +19731,14 @@ namespace VRCForge.Editor
                 binding=binding,
             )
             with patch.object(
-                dashboard_server,
+                vision_audit,
                 "MANAGED_VISUAL_CAPTURE_AUTHORITY",
                 authority,
             ), patch(
-                "dashboard_server.run_provider_vision_audit_bytes",
+                "backend.unity.vision_audit.run_provider_vision_audit_bytes",
             ) as mock_audit:
-                payload = dashboard_server.audit_managed_avatar_multi_screenshot_sync(
-                    dashboard_server.ManagedVisionAuditMultiRequest(
+                payload = vision_audit.audit_managed_avatar_multi_screenshot_sync(
+                    ManagedVisionAuditMultiRequest(
                         captureReceipt=issued["captureReceipt"]
                     ),
                     task_binding=binding,
@@ -19710,12 +19763,12 @@ namespace VRCForge.Editor
         mock_audit.assert_not_called()
 
     def test_external_agent_cannot_call_the_task_internal_multi_vision_tool(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
-        with patch("dashboard_server.run_provider_vision_audit_bytes") as mock_audit:
+        composition.AGENT_GATEWAY.external_config.save_config(config)
+        with patch("backend.unity.vision_audit.run_provider_vision_audit_bytes") as mock_audit:
             with self.assertRaisesRegex(AgentGatewayError, "Unknown or unavailable"):
-                dashboard_server.AGENT_GATEWAY.call_tool(
+                composition.AGENT_GATEWAY.tool_calls.call_tool(
                     "vrcforge_vision_audit_multi",
                     {"imagePaths": ["D:/private.png"], "angles": ["front"]},
                 )
@@ -19734,13 +19787,13 @@ namespace VRCForge.Editor
             }},
         })
         with patch(
-            "dashboard_server.load_dashboard_settings",
+            "backend.unity.job_status.load_dashboard_settings",
             return_value=settings,
         ), patch(
-            "dashboard_server.invoke_unity_mcp",
+            "backend.unity.job_status.invoke_unity_mcp",
             return_value=core_result,
         ) as invoke:
-            dashboard_server.read_agent_compile_errors(
+            job_status.read_agent_compile_errors(
                 {
                     "maxErrors": 200,
                     "includeConsoleFallback": True,
@@ -19755,18 +19808,18 @@ namespace VRCForge.Editor
 
     def test_external_core_read_request_binds_current_app_project_selection(self) -> None:
         current_project = r"C:\Unity\CurrentProject"
-        previous_project = dashboard_server.DASHBOARD_STATE.selected_project_path
-        dashboard_server.DASHBOARD_STATE.selected_project_path = current_project
+        previous_project = workspace_selection.DASHBOARD_STATE.selected_project_path
+        workspace_selection.DASHBOARD_STATE.selected_project_path = current_project
         try:
-            request = dashboard_server.build_agent_connection_request({})
-            root_request = dashboard_server.build_agent_connection_request(
+            request = workspace_connection.build_agent_connection_request({})
+            root_request = workspace_connection.build_agent_connection_request(
                 {"projectRoot": r"C:\Unity\RootProject"}
             )
-            explicit_request = dashboard_server.build_agent_connection_request(
+            explicit_request = workspace_connection.build_agent_connection_request(
                 {"projectPath": r"C:\Unity\ExplicitProject", "projectRoot": r"C:\Unity\IgnoredRoot"}
             )
         finally:
-            dashboard_server.DASHBOARD_STATE.selected_project_path = previous_project
+            workspace_selection.DASHBOARD_STATE.selected_project_path = previous_project
         self.assertEqual(request.project_path, current_project)
         self.assertEqual(root_request.project_path, r"C:\Unity\RootProject")
         self.assertEqual(explicit_request.project_path, r"C:\Unity\ExplicitProject")
@@ -19777,7 +19830,7 @@ namespace VRCForge.Editor
             managed.mkdir()
             image = managed / "vision_front.png"
             image.write_bytes(b"original")
-            authority = dashboard_server.ManagedVisualCaptureAuthority(managed)
+            authority = composition.ManagedVisualCaptureAuthority(managed)
             binding = {
                 "taskId": "task-1",
                 "sessionId": "session-1",
@@ -19793,20 +19846,20 @@ namespace VRCForge.Editor
             def audit_bytes(image_bytes, **_kwargs):
                 image.write_bytes(b"replacement")
                 observed.append(image_bytes)
-                return dashboard_server.normalize_vision_audit_payload(
+                return vision_audit.normalize_vision_audit_payload(
                     {"status": "pass", "summary": "clear", "issues": [], "annotations": []}
                 )
 
             with patch.object(
-                dashboard_server,
+                vision_audit,
                 "MANAGED_VISUAL_CAPTURE_AUTHORITY",
                 authority,
             ), patch(
-                "dashboard_server.run_provider_vision_audit_bytes",
+                "backend.unity.vision_audit.run_provider_vision_audit_bytes",
                 side_effect=audit_bytes,
             ):
-                payload = dashboard_server.audit_managed_avatar_multi_screenshot_sync(
-                    dashboard_server.ManagedVisionAuditMultiRequest(
+                payload = vision_audit.audit_managed_avatar_multi_screenshot_sync(
+                    ManagedVisionAuditMultiRequest(
                         captureReceipt=issued["captureReceipt"]
                     ),
                     task_binding=binding,
@@ -19822,7 +19875,7 @@ namespace VRCForge.Editor
             managed.mkdir()
             image = managed / "vision_front.png"
             image.write_bytes(b"original")
-            authority = dashboard_server.ManagedVisualCaptureAuthority(managed)
+            authority = composition.ManagedVisualCaptureAuthority(managed)
             binding = {
                 "taskId": "task-1",
                 "sessionId": "session-1",
@@ -19833,7 +19886,7 @@ namespace VRCForge.Editor
                 [{"imagePath": str(image), "angle": "front"}],
                 binding=binding,
             )
-            provider_error = dashboard_server.VisionProviderRequestError(
+            provider_error = vision_audit.VisionProviderRequestError(
                 {
                     "status": "error",
                     "provider": "deepseek",
@@ -19847,15 +19900,15 @@ namespace VRCForge.Editor
                 }
             )
             with patch.object(
-                dashboard_server,
+                vision_audit,
                 "MANAGED_VISUAL_CAPTURE_AUTHORITY",
                 authority,
             ), patch(
-                "dashboard_server.run_provider_vision_audit_bytes",
+                "backend.unity.vision_audit.run_provider_vision_audit_bytes",
                 side_effect=provider_error,
             ):
-                payload = dashboard_server.audit_managed_avatar_multi_screenshot_sync(
-                    dashboard_server.ManagedVisionAuditMultiRequest(
+                payload = vision_audit.audit_managed_avatar_multi_screenshot_sync(
+                    ManagedVisionAuditMultiRequest(
                         captureReceipt=issued["captureReceipt"]
                     ),
                     task_binding=binding,
@@ -19880,7 +19933,7 @@ namespace VRCForge.Editor
             managed.mkdir()
             image = managed / "vision_front.png"
             image.write_bytes(b"original")
-            authority = dashboard_server.ManagedVisualCaptureAuthority(managed)
+            authority = composition.ManagedVisualCaptureAuthority(managed)
             binding = {
                 "taskId": "task-1",
                 "sessionId": "session-1",
@@ -19891,7 +19944,7 @@ namespace VRCForge.Editor
                 [{"imagePath": str(image), "angle": "front"}],
                 binding=binding,
             )
-            provider_error = dashboard_server.VisionProviderRequestError(
+            provider_error = vision_audit.VisionProviderRequestError(
                 {
                     "status": "error",
                     "provider": "deepseek",
@@ -19905,15 +19958,15 @@ namespace VRCForge.Editor
                 }
             )
             with patch.object(
-                dashboard_server,
+                vision_audit,
                 "MANAGED_VISUAL_CAPTURE_AUTHORITY",
                 authority,
             ), patch(
-                "dashboard_server.run_provider_vision_audit_bytes",
+                "backend.unity.vision_audit.run_provider_vision_audit_bytes",
                 side_effect=provider_error,
             ):
-                payload = dashboard_server.audit_managed_avatar_multi_screenshot_sync(
-                    dashboard_server.ManagedVisionAuditMultiRequest(
+                payload = vision_audit.audit_managed_avatar_multi_screenshot_sync(
+                    ManagedVisionAuditMultiRequest(
                         captureReceipt=issued["captureReceipt"]
                     ),
                     task_binding=binding,
@@ -19973,14 +20026,14 @@ namespace VRCForge.Editor
             "managedVisualCaptureActionIds": ["action-capture-1"],
         }
         with patch.object(
-            dashboard_server.AGENT_GATEWAY,
+            composition.AGENT_GATEWAY.turns.scope,
             "consume_runtime_task_link",
             return_value=(seed, "session-1"),
         ), patch(
-            "dashboard_server.audit_managed_avatar_multi_screenshot_sync",
+            "backend.unity.vision_audit.audit_managed_avatar_multi_screenshot_sync",
             return_value={"ok": True},
         ) as audit:
-            payload = dashboard_server.audit_managed_avatar_multi_screenshot_for_agent(
+            payload = composition.audit_managed_avatar_multi_screenshot_for_agent(
                 {"captureReceipt": "receipt-1"}
             )
 
@@ -19995,11 +20048,11 @@ namespace VRCForge.Editor
         )
 
     def test_agent_single_vision_tool_cannot_supply_local_path(self) -> None:
-        config = dashboard_server.AGENT_GATEWAY.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.enabled = True
-        dashboard_server.AGENT_GATEWAY.save_config(config)
-        with patch("dashboard_server.run_provider_vision_audit_bytes") as mock_audit:
-            payload = dashboard_server.AGENT_GATEWAY.call_tool(
+        composition.AGENT_GATEWAY.external_config.save_config(config)
+        with patch("backend.unity.vision_audit.run_provider_vision_audit_bytes") as mock_audit:
+            payload = composition.AGENT_GATEWAY.tool_calls.call_tool(
                 "vrcforge_vision_audit",
                 {"image_path": "D:/private.png"},
             )
@@ -20008,7 +20061,7 @@ namespace VRCForge.Editor
         mock_audit.assert_not_called()
 
     def test_normalize_vision_audit_payload_keeps_position_annotations(self) -> None:
-        payload = dashboard_server.normalize_vision_audit_payload(
+        payload = vision_audit.normalize_vision_audit_payload(
             {
                 "status": "clipping",
                 "summary": "Hair clips through hood",
@@ -20045,11 +20098,11 @@ namespace VRCForge.Editor
             "source": "main",
         }
         with patch.object(
-            dashboard_server.PROVIDER_VISION,
+            vision_audit.PROVIDER_VISION,
             "analyze_prompt",
             return_value=analyzed,
         ) as analyze:
-            payload = dashboard_server.run_provider_vision_audit_bytes(
+            payload = vision_audit.run_provider_vision_audit_bytes(
                 b"verified-image",
                 mime_type="image/png",
                 image_name="front.png",
@@ -20081,12 +20134,12 @@ namespace VRCForge.Editor
             "error": "HTTP 400 images are not supported",
         }
         with patch.object(
-            dashboard_server.PROVIDER_VISION,
+            vision_audit.PROVIDER_VISION,
             "analyze_prompt",
             return_value=rejected,
         ):
-            with self.assertRaises(dashboard_server.VisionProviderRequestError) as raised:
-                dashboard_server.run_provider_vision_audit_bytes(b"verified-image")
+            with self.assertRaises(vision_audit.VisionProviderRequestError) as raised:
+                vision_audit.run_provider_vision_audit_bytes(b"verified-image")
 
         self.assertEqual(raised.exception.details["provider"], "deepseek")
         self.assertEqual(raised.exception.details["model"], "deepseek-chat")
@@ -20094,7 +20147,7 @@ namespace VRCForge.Editor
         self.assertEqual(raised.exception.details["errorType"], "provider_rejected")
         self.assertFalse(raised.exception.details["retainImages"])
     def test_normalize_vision_box_accepts_gemini_1000_scale(self) -> None:
-        box = dashboard_server.normalize_vision_box({"x_min": 100, "y_min": 200, "x_max": 500, "y_max": 650})
+        box = vision_audit.normalize_vision_box({"x_min": 100, "y_min": 200, "x_max": 500, "y_max": 650})
         self.assertIsNotNone(box)
         self.assertAlmostEqual(box["x"], 0.1)
         self.assertAlmostEqual(box["y"], 0.2)
@@ -20106,19 +20159,19 @@ namespace VRCForge.Editor
     # ------------------------------------------------------------------
     def test_build_clothes_fx_apply_preview_contains_key_tokens(self) -> None:
         items = [{"displayName": "Hat", "parameterName": "Cloth_Hat", "sampleObjectPath": "Avatar/Hat", "animationClipName": "FX_Hat_Toggle"}]
-        preview = dashboard_server.build_clothes_fx_apply_preview("Avatar", items)
+        preview = outfits.build_clothes_fx_apply_preview("Avatar", items)
         self.assertIn("vrc_apply_clothing_fx", preview)
         self.assertIn("Cloth_Hat", preview)
         self.assertIn("Avatar/Hat", preview)
 
     def test_build_parameter_apply_optimization_preview_contains_key_tokens(self) -> None:
         suggestions = [{"name": "IsWearing"}]
-        preview = dashboard_server.build_parameter_apply_optimization_preview("Avatar", suggestions)
+        preview = parameters.build_parameter_apply_optimization_preview("Avatar", suggestions)
         self.assertIn("vrc_apply_parameter_optimization", preview)
         self.assertIn("IsWearing", preview)
 
     def test_build_parameter_rollback_preview_contains_key_tokens(self) -> None:
-        rollback_preview = dashboard_server.build_parameter_rollback_preview(
+        rollback_preview = parameters.build_parameter_rollback_preview(
             "Avatar",
             {
                 "parameters": [
@@ -20136,9 +20189,9 @@ namespace VRCForge.Editor
         self.assertIn("IsWearing", rollback_preview)
         self.assertIn("networkSynced", rollback_preview)
 
-    @patch("dashboard_server.export_blendshapes")
+    @patch("backend.unity.tuning.export_blendshapes")
     def test_verify_live_blendshape_changes_reports_actual_weight(self, mock_export_blendshapes) -> None:
-        selected_avatar = dashboard_server.SelectedAvatar(
+        selected_avatar = tuning.SelectedAvatar(
             avatar_name="HeroAvatar",
             avatar_path="Scene/HeroAvatar",
             scene_name="Scene",
@@ -20159,7 +20212,7 @@ namespace VRCForge.Editor
             ]
         }
 
-        verified = dashboard_server.verify_live_blendshape_changes(
+        verified = tuning.verify_live_blendshape_changes(
             SimpleNamespace(),
             selected_avatar,
             [
@@ -20189,7 +20242,7 @@ namespace VRCForge.Editor
             (source / "Dress.prefab").write_text("%YAML prefab", encoding="utf-8")
             (source / "body.png").write_bytes(b"secret texture bytes")
 
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.post(
                     "/api/app/outfit-imports/request",
                     json={"packagePath": str(source), "projectPath": str(project)},
@@ -20310,7 +20363,7 @@ class MaterialMagentaValidationTests(unittest.TestCase):
             ]
         )
 
-        dashboard_server._material_validation(findings, result)
+        validation._material_validation(findings, result)
 
         magenta = [item for item in findings if item.get("severity") == "Error"]
         self.assertEqual(len(magenta), 1)
@@ -20326,7 +20379,7 @@ class MaterialMagentaValidationTests(unittest.TestCase):
             [{"material_id": "m_ok", "renderer_path": "Body", "shader_name": "Poiyomi/Toon"}]
         )
 
-        dashboard_server._material_validation(findings, result)
+        validation._material_validation(findings, result)
 
         self.assertFalse([item for item in findings if item.get("severity") == "Error"])
         self.assertTrue([item for item in findings if item.get("severity") == "Info"])
@@ -20349,19 +20402,19 @@ def test_app_harness_journey_routes_return_only_process_authenticated_safe_field
             return safe_journey
 
     monkeypatch.setattr(
-        dashboard_server,
-        "_execute_app_agent_runtime_message",
+        composition.APP_TURNS,
+        "execute",
         AsyncMock(return_value={**runtime_payload, "harnessJourneyReceipt": receipt}),
     )
-    monkeypatch.setattr(dashboard_server, "AGENT_HARNESS_JOURNEY_RECEIPTS", Authority())
+    monkeypatch.setattr(composition.TURN_COMPLETION, "authority", Authority())
 
     issued = asyncio.run(
-        dashboard_server.issue_agent_harness_journey(
-            dashboard_server.AgentRuntimeMessageRequest(message="run the explicit journey")
+        turn_routes.issue_agent_harness_journey(
+            AgentRuntimeMessageRequest(message="run the explicit journey")
         )
     )
-    verified = dashboard_server.verify_agent_harness_journey(
-        dashboard_server.AgentHarnessJourneyReceiptRequest(receipt=receipt)
+    verified = turn_routes.verify_agent_harness_journey(
+        AgentHarnessJourneyReceiptRequest(receipt=receipt)
     )
 
     assert issued == {"ok": True, "receipt": receipt}
@@ -20380,9 +20433,9 @@ def test_terminal_runtime_payload_can_attach_one_authenticated_journey_receipt(
             assert supplied is payload
             return receipt
 
-    monkeypatch.setattr(dashboard_server, "AGENT_HARNESS_JOURNEY_RECEIPTS", Authority())
+    monkeypatch.setattr(composition.TURN_COMPLETION, "authority", Authority())
 
-    attached = dashboard_server.attach_agent_harness_journey_receipt(payload)
+    attached = composition.TURN_COMPLETION.attach(payload)
 
     assert attached == {**payload, "harnessJourneyReceipt": receipt}
     assert payload == {"ok": True, "turnId": "turn-1"}
@@ -20420,9 +20473,9 @@ def test_approval_terminal_journey_receipt_is_durable_for_exact_task_polling(
             self.events.append(event)
 
     ledger = Ledger()
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "_runtime_run_ledger", ledger)
+    monkeypatch.setattr(composition.TURN_COMPLETION, "runs", ledger)
 
-    projected = dashboard_server.persist_runtime_turn_journey_receipt(payload)
+    projected = composition.TURN_COMPLETION.persist(payload)
     bootstrap = {
         "runtimeContinuations": [ledger.events[-1]["continuationEvent"]]
     }
@@ -20472,14 +20525,14 @@ def test_terminal_task_still_broadcasts_when_journey_receipt_persistence_fails(
             return []
 
     broadcasts: list[tuple[str, object]] = []
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "_runtime_run_ledger", BrokenLedger())
+    monkeypatch.setattr(composition.TURN_COMPLETION, "runs", BrokenLedger())
     monkeypatch.setattr(
-        dashboard_server.EVENT_BUS,
+        composition.EVENT_BUS,
         "broadcast_from_sync",
         lambda event_type, event_payload: broadcasts.append((event_type, event_payload)),
     )
 
-    dashboard_server.broadcast_runtime_turn_completed(payload)
+    composition.TURN_COMPLETION.publish(payload)
 
     runtime_broadcasts = [
         (event_type, event_payload)

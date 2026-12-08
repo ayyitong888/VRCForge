@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from agent_gateway import AgentGateway, AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
+from backend.host.gateway import AgentGateway
 from agent_question_service import AgentQuestionServiceError
 from execution_target import EXECUTION_TARGET_SCHEMA, canonical_namespace
 from tests.execution_target_fixtures import project_identity
@@ -33,9 +34,9 @@ def _target(root: Path) -> dict[str, object]:
 
 def _gateway(tmp_path: Path) -> AgentGateway:
     gateway = AgentGateway(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     _register_call_user(gateway)
     return gateway
 
@@ -45,7 +46,7 @@ def _register_call_user(gateway: AgentGateway) -> None:
         "vrcforge_call_user",
         "when-to-use: request human visual acceptance. when-NOT-to-use: routine checks.",
         "plan/preview",
-        gateway.call_user,
+        gateway.continuations.call_user,
         effect="session",
     )
 
@@ -60,7 +61,7 @@ def test_call_user_rejects_incomplete_handoff_before_persisting(tmp_path, field,
     else:
         arguments[field] = invalid
     with pytest.raises(AgentQuestionServiceError, match=field):
-        gateway.call_user(arguments)
+        gateway.continuations.call_user(arguments)
     assert not gateway.questions.log_path.exists()
 
 
@@ -76,7 +77,7 @@ def test_blocking_call_user_persists_waiting_boundary_and_replays_exact_handoff(
             "action": "skill", "skill_tool": "vrcforge_call_user", "skill_params": arguments,
             "reply": "I opened the setup window.",
         })})
-    response = gateway.runtime_message({
+    response = gateway.turns.run_turn({
         "message": "Set up the fixture.", "sessionId": "setup",
         "clientTurnId": "setup-turn", "projectPath": str(tmp_path),
     })
@@ -99,7 +100,7 @@ def test_blocking_call_user_persists_waiting_boundary_and_replays_exact_handoff(
     event = restarted.runtime_runs.read_events()[-1]
     assert event["event"] == "runtime_turn_waiting_user" and event["status"] == "blocked"
     assert "completedAt" not in event
-    replay = restarted.get_runtime_session("setup", client_turn_id="setup-turn")["response"]
+    replay = restarted.continuations.get_runtime_session("setup", client_turn_id="setup-turn")["response"]
     assert replay["status"] == "blocked" and replay["plan"]["businessStatus"] == status
     assert "completedAt" not in replay
 
@@ -121,8 +122,8 @@ def test_external_call_user_is_visible_and_uses_project_root_from_execution_targ
     }), encoding="utf-8")
     target["editor"] = {"unityPid": os.getpid(), "processStartTime": start, "coreInstanceId": "core-1"}
     target["namespace"] = canonical_namespace(target)
-    with gateway.resource_context("external:trusted-chat"):
-        result = gateway.call_external_mcp_tool(
+    with gateway.resources.resource_context("external:trusted-chat"):
+        result = gateway.external_tools.call_external_mcp_tool(
             "vrcforge_call_user",
             {
                 "kind": "visual_checkpoint",
@@ -145,9 +146,9 @@ def test_external_call_user_rejects_unbound_or_forged_scope(tmp_path: Path) -> N
     gateway = _gateway(tmp_path)
     project = tmp_path / "UnboundProject"
     project.mkdir()
-    with gateway.resource_context("external:unbound-chat"):
+    with gateway.resources.resource_context("external:unbound-chat"):
         with pytest.raises(AgentGatewayError, match="authenticated project binding"):
-            gateway.call_external_mcp_tool(
+            gateway.external_tools.call_external_mcp_tool(
                 "vrcforge_call_user",
                 {"question": "Cannot claim this project", "projectRoot": str(project), **HANDOFF},
             )
@@ -157,9 +158,9 @@ def test_external_call_user_uses_existing_non_unity_project_binding(tmp_path: Pa
     gateway = _gateway(tmp_path)
     project = tmp_path / "ChatProject"
     project.mkdir()
-    gateway._register_runtime_project_scope(str(project))
-    with gateway.resource_context("external:chat-only"):
-        result = gateway.call_external_mcp_tool(
+    gateway.workspace_guard.register_runtime_project_scope(str(project))
+    with gateway.resources.resource_context("external:chat-only"):
+        result = gateway.external_tools.call_external_mcp_tool(
             "vrcforge_call_user",
             {"question": "Need a human visual check", "projectRoot": str(project), **HANDOFF},
         )
@@ -172,9 +173,9 @@ def test_external_call_user_rejects_missing_handoff_when_scope_is_valid(tmp_path
     gateway = _gateway(tmp_path)
     project = tmp_path / "ChatProject"
     project.mkdir()
-    gateway._register_runtime_project_scope(str(project))
-    with gateway.resource_context("external:chat-only"):
-        result = gateway.call_external_mcp_tool(
+    gateway.workspace_guard.register_runtime_project_scope(str(project))
+    with gateway.resources.resource_context("external:chat-only"):
+        result = gateway.external_tools.call_external_mcp_tool(
             "vrcforge_call_user", {"question": "Need a human check", "projectRoot": str(project)},
         )
     assert (result["status"], result["reason"], result["errorCode"]) == (

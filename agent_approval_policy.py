@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from agent_gateway import AgentGatewayError, AgentWriteHandler, normalize_risk_level
+from backend.common.values import normalize_risk_level
+from backend.tools.contracts import AgentGatewayError, AgentWriteHandler
+
 
 
 CHECKPOINT_RESTORE_MANUAL_APPROVAL_REASON = (

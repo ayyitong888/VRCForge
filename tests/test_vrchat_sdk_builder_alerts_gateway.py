@@ -1,12 +1,11 @@
+from backend.unity import build
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import dashboard_server
-from agent_gateway import (
-    EXTERNAL_MCP_READ_TOOL_BLOCKS,
-    EXTERNAL_MCP_WRITE_TOOL_BLOCKS,
-    UNITY_READ_TOOL_INPUT_SCHEMAS,
-)
+from backend.common import values as backend_values
+from backend.host import composition
+from external_mcp_tool_blocks import EXTERNAL_MCP_READ_TOOL_BLOCKS, EXTERNAL_MCP_WRITE_TOOL_BLOCKS
+from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 from internal_tool_blocks import internal_tool_block_for_name
 
 
@@ -19,7 +18,7 @@ def test_sdk_builder_alert_reader_is_one_shared_lazy_diagnostics_tool() -> None:
         TOOL_NAME not in tools
         for tools in EXTERNAL_MCP_WRITE_TOOL_BLOCKS.values()
     )
-    assert dashboard_server.AGENT_GATEWAY.external_mcp_tool_block_for_name(
+    assert composition.AGENT_GATEWAY.external_catalog.external_mcp_tool_block_for_name(
         TOOL_NAME, write=False
     ) == "diagnostics"
     assert internal_tool_block_for_name(TOOL_NAME, "unity") == "diagnostics_build/build_runtime"
@@ -29,8 +28,8 @@ def test_sdk_builder_alert_reader_is_one_shared_lazy_diagnostics_tool() -> None:
     assert schema["additionalProperties"] is False
 
 
-@patch("dashboard_server.invoke_unity_mcp")
-@patch("dashboard_server.load_dashboard_settings")
+@patch("backend.unity.build.invoke_unity_mcp")
+@patch("backend.unity.build.load_dashboard_settings")
 def test_sdk_builder_alert_reader_forwards_core_result_unchanged(
     mock_load_settings,
     mock_invoke,
@@ -51,14 +50,14 @@ def test_sdk_builder_alert_reader_forwards_core_result_unchanged(
         "mutationStarted": False,
         "writeOccurred": False,
     }
-    mock_invoke.return_value = dashboard_server.McpResult(
+    mock_invoke.return_value = backend_values.McpResult(
         exit_code=0,
         stdout="ok",
         stderr="",
         payload={"data": core_result},
     )
 
-    result = dashboard_server.read_vrchat_sdk_builder_alerts_sync(
+    result = build.read_vrchat_sdk_builder_alerts_sync(
         {"projectPath": "D:/Project", "avatarPath": "Scene/FinalAvatar"}
     )
 
@@ -69,9 +68,9 @@ def test_sdk_builder_alert_reader_forwards_core_result_unchanged(
 
 
 def test_sdk_builder_alert_reader_rejects_missing_avatar_before_core_routing() -> None:
-    with patch("dashboard_server.invoke_unity_mcp") as invoke:
+    with patch("backend.unity.build.invoke_unity_mcp") as invoke:
         try:
-            dashboard_server.read_vrchat_sdk_builder_alerts_sync(
+            build.read_vrchat_sdk_builder_alerts_sync(
                 {"projectPath": "D:/Project"}
             )
         except RuntimeError as exc:

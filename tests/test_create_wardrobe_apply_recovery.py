@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from wardrobe_outfit_workflow_service import (
     CreateWardrobeApprovedWritePorts,
     CreateWardrobeApprovedWriteService,
@@ -14,9 +14,9 @@ from wardrobe_outfit_workflow_service import (
 
 def _gateway(tmp_path: Path) -> AgentGateway:
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     return gateway
 
 

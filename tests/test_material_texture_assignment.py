@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+from backend.unity import write_contract
 from copy import deepcopy
 from pathlib import Path
 
 import pytest
 
-import dashboard_server
+from backend.host import composition
 import unity_mcp_tool_contract
-from agent_gateway import (
+from unity_tool_schema_projection import (
     canonical_unity_read_tool_input_schema,
     canonical_unity_write_tool_input_schema,
 )
@@ -182,12 +183,12 @@ def test_apply_rejects_unverified_or_drifted_persistence(mutator) -> None:
 
 def test_material_texture_tool_is_shared_supervised_and_execution_only() -> None:
     name = "vrcforge_set_material_texture"
-    gateway = dashboard_server.AGENT_GATEWAY
+    gateway = composition.AGENT_GATEWAY
     handler = gateway._write_handlers[name]
 
     assert handler.pre_write_checkpoint_required is True
     assert handler.requires_approved_execution_context is True
-    assert gateway.external_mcp_tool_block_for_name(name, write=True) == "materials"
+    assert gateway.external_catalog.external_mcp_tool_block_for_name(name, write=True) == "materials"
     schema = canonical_unity_write_tool_input_schema(name)
     assert schema["additionalProperties"] is False
     assert schema["required"] == ["projectPath"]
@@ -201,13 +202,13 @@ def test_material_texture_tool_is_shared_supervised_and_execution_only() -> None
     assert preview_schema == {**schema, "properties": {key: value for key, value in schema["properties"].items()
                                                       if key != "checkpointChoice"}}
 
-    planning = dashboard_server._RuntimePlannerCatalog().read("planning")
-    execution = dashboard_server._RuntimePlannerCatalog().read("execution")
+    planning = composition.create_runtime_planner_catalog().read("planning")
+    execution = composition.create_runtime_planner_catalog().read("execution")
     assert name not in {tool.runtime_name for tool in planning.visible_tools}
     tool = next(item for item in execution.visible_tools if item.runtime_name == name)
     assert tool.block == "appearance/textures_visual_properties"
     assert "vrcforge_preview_material_texture_assignment" in gateway._tools
-    assert "vrc_set_material_texture" in dashboard_server.REQUIRED_VRCFORGE_UNITY_TOOLS
+    assert "vrc_set_material_texture" in write_contract.REQUIRED_VRCFORGE_UNITY_TOOLS
     contract = (Path(__file__).resolve().parents[1] / "Assets/VRCForge/Editor/MCP/VRCForgeMcpToolContract.cs").read_text(encoding="utf-8")
     assert f'ToolContractVersion = "{unity_mcp_tool_contract.TOOL_CONTRACT_VERSION}"' in contract
     assert unity_mcp_tool_contract.EXPECTED_TOOL_COUNT == len(unity_mcp_tool_contract.EXPECTED_TOOL_NAMES)

@@ -1,21 +1,23 @@
 from __future__ import annotations
 
+from backend.unity import observation
 from types import SimpleNamespace
 import pytest
 
-import dashboard_server
-from agent_approval_transactions import _gesture_manager_entry_is_pending
+from backend.common import values as backend_values
+from backend.host import composition
+from backend.approval.transactions import _gesture_manager_entry_is_pending
 
 
 def test_gesture_status_keeps_spaced_and_plain_avatar_bindings_distinct(monkeypatch):
     paths = ["Scene/Avatar ", "Scene/Avatar"]
     calls = []
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda *_: SimpleNamespace())
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda settings, tool, arguments, **kwargs:
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda *_: SimpleNamespace())
+    monkeypatch.setattr(observation, "invoke_unity_mcp", lambda settings, tool, arguments, **kwargs:
         calls.append(arguments) or {"gestureManager": {"managers": [{"avatarPath": path} for path in paths]}})
-    monkeypatch.setattr(dashboard_server, "extract_tool_result_payload", lambda value: value)
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
     for path in paths:
-        result = dashboard_server.gesture_manager_status_sync({"avatarPath": path})
+        result = observation.gesture_manager_status_sync({"avatarPath": path})
         assert calls[-1]["avatarPath"] == path
         assert result["managerCount"] == 1
         assert result["managers"][0]["avatarPath"] == path
@@ -23,7 +25,7 @@ def test_gesture_status_keeps_spaced_and_plain_avatar_bindings_distinct(monkeypa
 
 @pytest.mark.parametrize("manager_path", ["Scene/Avatar ", "Scene/Avatar"])
 def test_pending_recovery_requires_exact_spaced_avatar_path(manager_path):
-    from agent_approval_transactions import AgentApprovalTransactionService
+    from backend.approval.transactions import AgentApprovalTransactionService
     reads = []
     owner = SimpleNamespace(
         _project_lock_key=lambda value: value,
@@ -43,7 +45,7 @@ def test_gesture_manager_status_forwards_bounded_parameter_selection(monkeypatch
 
     def invoke(_settings, tool_name: str, arguments: dict, **kwargs):
         calls.append((tool_name, arguments, kwargs))
-        return dashboard_server.McpResult(
+        return backend_values.McpResult(
             exit_code=0,
             stdout="",
             stderr="",
@@ -68,10 +70,10 @@ def test_gesture_manager_status_forwards_bounded_parameter_selection(monkeypatch
             },
         )
 
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(observation, "invoke_unity_mcp", invoke)
 
-    result = dashboard_server.gesture_manager_status_sync(
+    result = observation.gesture_manager_status_sync(
         {
             "projectPath": "D:/Project",
             "avatarPath": "Scene/FinalAvatar",
@@ -106,8 +108,8 @@ def test_gesture_manager_status_rejects_non_array_parameter_names_before_routing
         invoked = True
         raise AssertionError("Unity must not be called for invalid external arguments")
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
-    result = dashboard_server.gesture_manager_status_sync({"parameterNames": "VelocityZ"})
+    monkeypatch.setattr(observation, "invoke_unity_mcp", invoke)
+    result = observation.gesture_manager_status_sync({"parameterNames": "VelocityZ"})
 
     assert result["ok"] is False
     assert result["errorCode"] == "gesture_manager_parameter_names_invalid"
@@ -122,7 +124,7 @@ def test_gesture_manager_enter_play_mode_routes_one_exact_core_atom(monkeypatch)
 
     def invoke(_settings, tool_name: str, arguments: dict, **kwargs):
         calls.append((tool_name, arguments, kwargs))
-        return dashboard_server.McpResult(
+        return backend_values.McpResult(
             exit_code=0,
             stdout="",
             stderr="",
@@ -138,10 +140,10 @@ def test_gesture_manager_enter_play_mode_routes_one_exact_core_atom(monkeypatch)
             },
         )
 
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(observation, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(observation, "invoke_unity_mcp", invoke)
 
-    result = dashboard_server.gesture_manager_enter_play_mode_sync(
+    result = observation.gesture_manager_enter_play_mode_sync(
         {"projectPath": "D:/Project", "avatarPath": "Scene/FinalAvatar"}
     )
 
@@ -199,7 +201,7 @@ def test_gesture_manager_pending_real_mcp_envelope_keeps_scheduled_commit_state(
 @pytest.mark.parametrize("avatar_path", ["Scene/FinalAvatar", "Scene/FinalAvatar "])
 def test_gesture_manager_enter_play_mode_finalizer_returns_only_connection_identity(monkeypatch, avatar_path) -> None:
     monkeypatch.setattr(
-        dashboard_server,
+        observation,
         "gesture_manager_status_sync",
         lambda _arguments: {
             "ok": True,
@@ -220,7 +222,7 @@ def test_gesture_manager_enter_play_mode_finalizer_returns_only_connection_ident
         },
     )
 
-    result = dashboard_server.gesture_manager_enter_play_mode_finalize(
+    result = observation.gesture_manager_enter_play_mode_finalize(
         {"projectPath": "D:/Project", "avatarPath": avatar_path},
         {},
         {"ok": True, "avatarPath": avatar_path},
@@ -254,7 +256,7 @@ def test_gesture_manager_enter_play_mode_finalizer_returns_only_connection_ident
 
 def test_gesture_manager_enter_play_mode_finalizer_preserves_exact_connection_failure(monkeypatch) -> None:
     monkeypatch.setattr(
-        dashboard_server,
+        observation,
         "gesture_manager_status_sync",
         lambda _arguments: {
             "ok": True,
@@ -265,7 +267,7 @@ def test_gesture_manager_enter_play_mode_finalizer_preserves_exact_connection_fa
         },
     )
 
-    result = dashboard_server.gesture_manager_enter_play_mode_finalize(
+    result = observation.gesture_manager_enter_play_mode_finalize(
         {"projectPath": "D:/Project", "avatarPath": "Scene/FinalAvatar"},
         {},
         {"ok": True, "avatarPath": "Scene/FinalAvatar"},

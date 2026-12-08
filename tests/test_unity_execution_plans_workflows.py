@@ -1,8 +1,11 @@
+from backend.unity import write_contract
+from unity_execution_plans_scene import build_ensure_animator_state_request, build_ensure_expression_menu_control_request, build_ensure_expression_parameter_request
+from backend.unity import backup
 import random
 
 import pytest
 
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 import unity_execution_plans_workflows as workflow_plans
 from unity_execution_plans_workflows import build_workflow_execution_plan
 from wardrobe_outfit_workflow_service import (
@@ -249,7 +252,7 @@ def test_create_wardrobe_freezes_the_three_exact_core_calls() -> None:
 
 
 def test_create_wardrobe_is_workflow_only_not_a_generic_core_write() -> None:
-    assert "vrc_create_wardrobe" not in dashboard.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
+    assert "vrc_create_wardrobe" not in write_contract.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
     assert [name for name, _ in build_workflow_execution_plan(
         "vrcforge_create_wardrobe", {"avatarPath": "Avatar", "parameterName": "Clothes"}
     )] == [
@@ -569,9 +572,9 @@ def test_create_wardrobe_plan_has_shared_builder_parity_and_passes_preview_false
     params = {"avatarPath": "Avatar", "parameterName": "Clothes", "writeDefaults": "no"}
     expected = build_create_wardrobe_core_calls(params, False)
     rebuilt = [
-        dashboard.build_ensure_expression_parameter_request(expected[0][1], False),
-        dashboard.build_ensure_animator_state_request(expected[1][1], False),
-        dashboard.build_ensure_expression_menu_control_request(expected[2][1], False),
+        build_ensure_expression_parameter_request(expected[0][1], False),
+        build_ensure_animator_state_request(expected[1][1], False),
+        build_ensure_expression_menu_control_request(expected[2][1], False),
     ]
     assert build_workflow_execution_plan("vrcforge_create_wardrobe", params) == expected
     assert len(expected) == 3
@@ -1035,7 +1038,7 @@ def test_restore_plan_preserves_existing_python_truthiness() -> None:
         "allowOverwriteChanged": "false",
     }
     assert build_workflow_execution_plan("vrcforge_restore_safe_backup", params) == [
-        ("vrc_restore_safe_backup", dashboard.build_safe_backup_restore_request(params, True))
+        ("vrc_restore_safe_backup", backup.build_safe_backup_restore_request(params, True))
     ]
 
 

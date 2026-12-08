@@ -8,8 +8,8 @@ from typing import Any
 
 import pytest
 
-from provider_configuration_service import ProviderApiConfig
-from provider_model_catalog_service import (
+from backend.providers.configuration_service import ProviderApiConfig
+from backend.providers.model_catalog_service import (
     ProviderModelCatalogPolicyPorts,
     ProviderModelCatalogSdkPorts,
     ProviderModelCatalogService,
@@ -78,7 +78,7 @@ def _config(provider: str, *, api_key: str = "safe-key") -> ProviderApiConfig:
 
 
 def test_catalog_owner_has_no_dashboard_host_or_implementation_facade() -> None:
-    source = Path("provider_model_catalog_service.py").read_text(encoding="utf-8")
+    source = Path("backend/providers/model_catalog_service.py").read_text(encoding="utf-8")
     assert "_host" not in source
     assert "__getattr__" not in source
     assert "_impl_" not in source

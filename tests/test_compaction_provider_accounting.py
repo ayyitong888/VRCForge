@@ -1,3 +1,10 @@
+from tests.compaction_fixture import make_compactor
+from tests.runtime_model_fixture import make_runtime_model
+from backend.providers.errors import RuntimePlannerProviderCancelledError
+from backend.providers.errors import RuntimePlannerProviderTimeoutError
+import vrchat_blendshape_agent as model_sdk
+from agent_runtime_session_state import RuntimeTurnSignals
+from backend.context import budget as context_budget
 from copy import deepcopy
 from types import SimpleNamespace
 import json
@@ -5,9 +12,9 @@ import time
 
 import pytest
 
-import dashboard_server as dashboard
-from agent_gateway import AgentGateway
-from runtime_planner_service import RuntimePlannerService, PlannerModelResult
+from backend.host import composition as dashboard
+from backend.host.gateway import AgentGateway
+from backend.agent.contracts import PlannerModelResult
 from test_runtime_planner_dashboard_wiring import fixture_config
 from test_dashboard_server import bind_test_runtime_planner
 
@@ -18,14 +25,14 @@ USAGE = {"exact": True, "inputTokens": 100, "outputTokens": 10, "cacheReadTokens
 def test_compaction_usage_accumulates_without_changing_main_request_window():
     from test_native_context_compaction import fixture
     usage = {}
-    RuntimePlannerService.record_context_usage(None, usage, "main request", [{"text": "history"}], USAGE)
+    context_budget.record_context_usage(usage, "main request", [{"text": "history"}], USAGE)
     before = deepcopy(usage)
     _, planner, _, _ = fixture()
-    with planner.bind_turn({}):
-        guard_before = planner.native_context_guard({"messages": []}, context_usage=usage)
-    RuntimePlannerService.record_context_usage(None, usage, "summary page", [], USAGE,
+    with planner.turn_scope.bind({}):
+        guard_before = context_budget.native_context_guard(planner.turn_scope.metadata, planner.work_context_budget, {"messages": []}, context_usage=usage)
+    context_budget.record_context_usage(usage, "summary page", [], USAGE,
                                                 update_window=False, phase="compaction")
-    RuntimePlannerService.record_context_usage(None, usage, "failed page", [], {},
+    context_budget.record_context_usage(usage, "failed page", [], {},
                                                 update_window=False, phase="compaction")
     assert usage["requestCount"] == 3 and usage["inputTokens"] == 200
     assert usage["cacheReadTokens"] == 80 and usage["cacheUsageComplete"] is False
@@ -42,8 +49,8 @@ def test_compaction_usage_accumulates_without_changing_main_request_window():
     for key in before:
         if key.startswith(("last", "peak", "sentHistory")):
             assert usage[key] == before[key]
-    with planner.bind_turn({}):
-        assert planner.native_context_guard({"messages": []}, context_usage=usage) == guard_before
+    with planner.turn_scope.bind({}):
+        assert context_budget.native_context_guard(planner.turn_scope.metadata, planner.work_context_budget, {"messages": []}, context_usage=usage) == guard_before
 
 
 def test_old_aggregate_usage_is_marked_phase_incomplete():
@@ -54,7 +61,7 @@ def test_old_aggregate_usage_is_marked_phase_incomplete():
         "totalTokens": 220,
         "exact": True,
     }
-    RuntimePlannerService.record_context_usage(None, usage, "new request", [], USAGE)
+    context_budget.record_context_usage(usage, "new request", [], USAGE)
     assert usage["requestCount"] == 3
     assert usage["usageByPhaseComplete"] is False
     assert usage["usageByPhaseCoveredRequestCount"] == 1
@@ -62,29 +69,29 @@ def test_old_aggregate_usage_is_marked_phase_incomplete():
 
 def test_phase_cache_write_explicit_zero_is_preserved():
     usage = {}
-    RuntimePlannerService.record_context_usage(
-        None, usage, "zero cache write", [], {**USAGE, "cacheWriteTokens": 0}
+    context_budget.record_context_usage(
+        usage, "zero cache write", [], {**USAGE, "cacheWriteTokens": 0}
     )
     assert usage["usageByPhase"]["planner"]["cacheWriteTokens"] == 0
 
 
 def test_cache_write_accumulates_and_keeps_independent_coverage():
     usage = {}
-    RuntimePlannerService.record_context_usage(
-        None, usage, "known write", [], {**USAGE, "cacheWriteTokens": 8}
+    context_budget.record_context_usage(
+        usage, "known write", [], {**USAGE, "cacheWriteTokens": 8}
     )
     assert usage["cacheWriteTokens"] == 8
     assert usage["cacheWriteUsageRequestCount"] == 1
     assert usage["cacheWriteUsageComplete"] is True
     assert usage["usageByPhase"]["planner"]["cacheWriteTokens"] == 8
 
-    RuntimePlannerService.record_context_usage(None, usage, "missing write", [], {})
+    context_budget.record_context_usage(usage, "missing write", [], {})
     assert usage["cacheWriteTokens"] == 8
     assert usage["cacheWriteUsageRequestCount"] == 1
     assert usage["cacheWriteUsageComplete"] is False
 
-    RuntimePlannerService.record_context_usage(
-        None, usage, "explicit zero write", [], {**USAGE, "cacheWriteTokens": 0}
+    context_budget.record_context_usage(
+        usage, "explicit zero write", [], {**USAGE, "cacheWriteTokens": 0}
     )
     assert usage["cacheWriteTokens"] == 8
     assert usage["cacheWriteUsageRequestCount"] == 2
@@ -93,10 +100,10 @@ def test_cache_write_accumulates_and_keeps_independent_coverage():
 
 
 def model_fixture(monkeypatch, request):
-    model = dashboard._RuntimePlannerModel(SimpleNamespace(current_config=fixture_config))
+    model = make_runtime_model(SimpleNamespace(current_config=fixture_config))
     monkeypatch.setattr(dashboard.PROVIDER_TEXT_PROBE, "probe_settings", lambda _: SimpleNamespace())
-    monkeypatch.setattr(dashboard, "request_llm_plan_with_metadata", request)
-    monkeypatch.setattr(model, "_runtime_cancel_requested", lambda _: False)
+    monkeypatch.setattr(model_sdk, "request_llm_plan_with_metadata", request)
+    monkeypatch.setattr(RuntimeTurnSignals, "cancelled", lambda _: False)
     return model
 
 
@@ -109,7 +116,7 @@ def test_compactor_records_each_page_and_failed_attempt_without_forwarding_priva
             raise RuntimeError("HTTP 503 temporary")
         return PlannerModelResult("Safe summary", usage=USAGE)
     model = model_fixture(monkeypatch, request)
-    compactor = dashboard._RuntimePlannerCompactor(SimpleNamespace(current_config=fixture_config), model)
+    compactor = make_compactor(SimpleNamespace(current_config=fixture_config), model, dashboard.AGENT_GATEWAY)
     result = compactor.compact(({"role": "user", "text": "字" * 3000},), {
         "targetTokens": 2000, "realContextLimit": 6000, "_recordUsage": lambda prompt, usage: receipts.append((prompt, usage))})
     assert len(receipts) == len(calls) == result["providerAttempts"] == 3
@@ -127,14 +134,14 @@ def test_compaction_absolute_deadline_stops_active_worker_and_later_pages(monkey
         assert cancel_event.wait(1), "whole-compaction deadline must cancel the worker"
         raise RuntimeError("transport closed")
     model = model_fixture(monkeypatch, request)
-    compactor = dashboard._RuntimePlannerCompactor(SimpleNamespace(current_config=fixture_config), model)
-    compactor._TOTAL_TIMEOUT_SECONDS = 0.05
+    compactor = make_compactor(SimpleNamespace(current_config=fixture_config), model, dashboard.AGENT_GATEWAY)
+    compactor.summary._TOTAL_TIMEOUT_SECONDS = 0.05
     result = compactor.compact(({"role": "user", "text": "字" * 3000},), {
         "targetTokens": 2000, "realContextLimit": 6000, "_recordUsage": lambda p, u: receipts.append(u)})
     assert len(calls) == len(receipts) == 2
     assert result["fallbackReason"] == "compaction_deadline"
     assert result["completeness"]["summarizerInputComplete"] is False
-    assert model.active_call_count() == 0
+    assert model.workers.active_call_count() == 0
 
 
 def test_cancel_after_receipt_preserves_known_usage(monkeypatch):
@@ -143,19 +150,19 @@ def test_cancel_after_receipt_preserves_known_usage(monkeypatch):
         finished.append(True)
         return PlannerModelResult("Safe summary", usage=USAGE)
     model = model_fixture(monkeypatch, request)
-    monkeypatch.setattr(model, "_runtime_cancel_requested", lambda _: bool(finished))
-    with pytest.raises(dashboard.RuntimePlannerProviderCancelledError):
-        model.plan("fixture", _deadline=time.monotonic() + 1, _usage_callback=receipts.append)
+    monkeypatch.setattr(RuntimeTurnSignals, "cancelled", lambda _: bool(finished))
+    with pytest.raises(RuntimePlannerProviderCancelledError):
+        model.prepare().plan("fixture", _deadline=time.monotonic() + 1, _usage_callback=receipts.append)
     assert receipts == [USAGE]
 
 
 def test_expired_deadline_does_not_admit_or_charge_a_provider_attempt(monkeypatch):
     receipts = []
     model = model_fixture(monkeypatch, lambda *_a, **_k: pytest.fail("expired call was admitted"))
-    with pytest.raises(dashboard.RuntimePlannerProviderTimeoutError) as raised:
-        model.plan("fixture", _deadline=time.monotonic() - 1, _usage_callback=receipts.append)
+    with pytest.raises(RuntimePlannerProviderTimeoutError) as raised:
+        model.prepare().plan("fixture", _deadline=time.monotonic() - 1, _usage_callback=receipts.append)
     assert raised.value.phase == "compaction"
-    assert receipts == [] and model.active_call_count() == 0
+    assert receipts == [] and model.workers.active_call_count() == 0
 
 
 def test_gateway_cancel_restores_window_but_keeps_compaction_cost(tmp_path):
@@ -166,11 +173,11 @@ def test_gateway_cancel_restores_window_but_keeps_compaction_cost(tmp_path):
                 "usage": {"exact": True, "inputTokens": 18000, "outputTokens": 10, "cacheReadTokens": 0}}
     def compact(history, metadata):
         metadata["_recordUsage"]("page", USAGE)
-        gateway.request_runtime_cancel({"sessionId": "billing-cancel", "clientTurnId": "billing-ui", "reason": "test"})
+        gateway.turns.cancellation.request_runtime_cancel({"sessionId": "billing-cancel", "clientTurnId": "billing-ui", "reason": "test"})
         return {"summary": "Safe compact summary", "providerAttempts": 1,
                 "completeness": {"summarizerInputComplete": True}, "summaryDigest": "test-digest"}
     bind_test_runtime_planner(gateway, plan, compact=compact)
-    response = gateway.runtime_message({"message": "continue", "sessionId": "billing-cancel", "clientTurnId": "billing-ui",
+    response = gateway.turns.run_turn({"message": "continue", "sessionId": "billing-cancel", "clientTurnId": "billing-ui",
         "history": [{"role": "user", "text": "original"}, {"role": "agent", "text": "older reply"},
                     {"role": "user", "text": "Recent first input"}, {"role": "agent", "text": "Recent first reply"},
                     {"role": "user", "text": "Recent second input"}, {"role": "agent", "text": "Recent second reply"}],
@@ -195,7 +202,7 @@ def test_compaction_calibration_uses_paired_receipt_and_is_scoped_to_model_proto
     model = model_fixture(monkeypatch, request)
     config = fixture_config()
     turn = SimpleNamespace(current_config=lambda: config)
-    compactor = dashboard._RuntimePlannerCompactor(turn, model)
+    compactor = make_compactor(turn, model, dashboard.AGENT_GATEWAY)
     history = tuple({"role": "user", "text": "historical observation " * 100} for _ in range(30))
     metadata = {"targetTokens": 1000, "realContextLimit": 10000, "inputMode": "native"}
     first = compactor.compact(history, metadata)

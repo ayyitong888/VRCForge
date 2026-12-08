@@ -1,9 +1,11 @@
+from backend.context import assembly as context_assembly
+from backend.context import observations
 import json
 import pytest
 
 from diagnostic_privacy import DiagnosticPrivacy
 from planner_structured_tool_evidence import project_structured_tool_evidence
-from runtime_planner_service import sanitize_planner_observation_text
+from backend.context.observations import sanitize_planner_observation_text
 
 
 def project(result, **kwargs):
@@ -47,11 +49,11 @@ def test_bounded_projection_keeps_real_empties_and_marks_omitted_values():
 
 
 def test_runtime_observation_keeps_namespace_identity_and_export_redacts_secrets(tmp_path):
-    from runtime_planner_service import RuntimePlannerService
+    from backend.agent.planner import RuntimePlannerService
 
-    planner = RuntimePlannerService.__new__(RuntimePlannerService)
+    planner = RuntimePlannerService(catalog=None, desktop=None)
     namespace = "vrcforge:/C:/Projects/UnityProject"
-    observation = planner._llm_loop_step_observation({
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, planner.projection, {
         "tool": "vrcforge_unity_bind_execution_target",
         "kind": "skill",
         "status": "executed",
@@ -62,7 +64,7 @@ def test_runtime_observation_keeps_namespace_identity_and_export_redacts_secrets
     assert evidence["data"]["executionTarget"]["namespace"] == namespace
 
     secret_namespace = "vrcforge:/D:/FixtureProjects/AvatarProject?token=SECRET_NAMESPACE_TOKEN"
-    secret_observation = planner._llm_loop_step_observation({
+    secret_observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, planner.projection, {
         "tool": "vrcforge_unity_bind_execution_target",
         "kind": "skill",
         "status": "executed",
@@ -176,12 +178,12 @@ def test_domain_evidence_filters_private_and_raw_fields_at_every_depth():
     ("vrcforge_scan_animation_bindings", {"ok": True, "clips": [{"asset_path": "Assets/FX.anim", "bindings": [{"propertyName": "blendShape.Smile"}]}], "readHints": "Follow paging.nextRequest."}, "blendShape.Smile"),
 ])
 def test_runtime_observation_appends_intact_domain_evidence(tool, result, expected):
-    from runtime_planner_service import RuntimePlannerService
+    from backend.agent.planner import RuntimePlannerService
     from agent_tool_result_contract import normalize_agent_tool_result
 
-    planner = RuntimePlannerService.__new__(RuntimePlannerService)
+    planner = RuntimePlannerService(catalog=None, desktop=None)
     result["privateDump"] = "must-not-cross-domain-boundary"
-    observation = planner._llm_loop_step_observation({
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, planner.projection, {
         "tool": tool, "kind": "skill", "status": "executed", "result": result,
         "outcome": normalize_agent_tool_result(result, fallback_summary="Read completed.", write=False),
     })
@@ -198,10 +200,10 @@ def test_runtime_observation_appends_intact_domain_evidence(tool, result, expect
 
 
 def test_domain_append_does_not_shorten_existing_canonical_recovery_evidence():
-    from runtime_planner_service import RuntimePlannerService
+    from backend.agent.planner import RuntimePlannerService
 
-    planner = RuntimePlannerService.__new__(RuntimePlannerService)
-    observation = planner._llm_loop_step_observation({
+    planner = RuntimePlannerService(catalog=None, desktop=None)
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, planner.projection, {
         "tool": "vrcforge_set_material_texture", "kind": "write", "status": "failed",
         "result": {"materials": [{"material_id": "mat-1"}]},
         "outcome": {"status": "failed", "failureCause": {"message": "context " * 230},

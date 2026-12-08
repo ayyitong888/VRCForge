@@ -138,7 +138,7 @@ def test_standalone_press_reports_actual_button_without_claiming_checkpoint(cont
 
 @pytest.mark.parametrize("execution_mode", ["roslyn_full_auto", "approval"])
 def test_standalone_reload_uses_generic_approval_without_core_binding(context, monkeypatch, tmp_path, execution_mode):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     project, windows, click, _source, lookup = context
     windows[0]["controls"][1]["text"] = "Reload"
@@ -148,11 +148,11 @@ def test_standalone_reload_uses_generic_approval_without_core_binding(context, m
     arguments.pop("sourceApprovalId")
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = execution_mode
     config.roslyn_risk_acknowledged = execution_mode == "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     monkeypatch.setattr(
         UnityMcpCoreClient, "call_tool",
         lambda *_args, **_kwargs: pytest.fail("A native Reload modal must not bind a Core target"),
@@ -165,9 +165,9 @@ def test_standalone_reload_uses_generic_approval_without_core_binding(context, m
             params, preview, source_approval_lookup=lookup),
         pre_write_checkpoint_required=False,
     )
-    gateway.register_external_mcp_unity_tool("vrcforge_handle_unity_editor_dialog", "project")
+    gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_handle_unity_editor_dialog", "project")
 
-    result = gateway.call_external_mcp_tool("vrcforge_handle_unity_editor_dialog", arguments)
+    result = gateway.external_tools.call_external_mcp_tool("vrcforge_handle_unity_editor_dialog", arguments)
 
     if execution_mode == "roslyn_full_auto":
         assert result["status"] == "done"
@@ -268,7 +268,8 @@ def test_dismiss_does_not_close_owned_custom_editor_window(context):
 
 def test_external_mcp_dismiss_uses_native_lane_without_core(context, monkeypatch, tmp_path):
     import jsonschema
-    from agent_gateway import AgentGateway, canonical_unity_write_tool_input_schema
+    from backend.host.gateway import AgentGateway
+    from unity_tool_schema_projection import canonical_unity_write_tool_input_schema
     project, windows, click, _source, lookup = context
     for folder in ("Assets", "Packages", "ProjectSettings"):
         (project / folder).mkdir(exist_ok=True)
@@ -276,11 +277,11 @@ def test_external_mcp_dismiss_uses_native_lane_without_core(context, monkeypatch
     args["action"] = "dismiss"
     jsonschema.validate(args, canonical_unity_write_tool_input_schema("vrcforge_handle_unity_editor_dialog"))
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "roslyn_full_auto"
     config.roslyn_risk_acknowledged = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     monkeypatch.setattr(UnityMcpCoreClient, "call_tool", lambda *a, **kw: pytest.fail("Modal dismissal must not call Core"))
     close = Mock(side_effect=lambda *_args: windows.clear())
     monkeypatch.setattr(tools.native, "post_native_dialog_close", close)
@@ -288,8 +289,8 @@ def test_external_mcp_dismiss_uses_native_lane_without_core(context, monkeypatch
         "vrcforge_handle_unity_editor_dialog", "Dismiss exact native dialog.", "high",
         tools.handle_unity_editor_dialog, request_preparer=tools.prepare_unity_editor_dialog_action,
         pre_write_checkpoint_required=False)
-    gateway.register_external_mcp_unity_tool("vrcforge_handle_unity_editor_dialog", "project")
-    result = gateway.call_external_mcp_tool("vrcforge_handle_unity_editor_dialog", args)
+    gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_handle_unity_editor_dialog", "project")
+    result = gateway.external_tools.call_external_mcp_tool("vrcforge_handle_unity_editor_dialog", args)
     assert result["status"] == "done", result
     close.assert_called_once_with(4242, 101)
     click.assert_not_called()

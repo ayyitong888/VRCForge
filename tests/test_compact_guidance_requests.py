@@ -1,3 +1,5 @@
+from backend.context import assembly as context_assembly
+from backend.context import instructions as context_instructions
 import json
 
 import pytest
@@ -6,7 +8,7 @@ from agent_handoff_guidance import guidance_continuation
 from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX, native_runtime_observation
 from agent_tool_result_reader import bind_tool_result_context, read_tool_result, retain_model_information
 from context_compaction import MODEL_HANDOFF_PREFIX, compact_context
-from runtime_planner_service import sanitize_planner_observation_text
+from backend.context.observations import sanitize_planner_observation_text
 from tests.test_native_context_compaction import fixture, plan
 from tests.test_native_model_handoff import _request
 from tests.test_native_narrative_paging import _NarrativeCompactor
@@ -45,12 +47,12 @@ def test_delivered_guidance_is_scoped_to_compact_and_recoverable_on_demand(mode)
         "ok": True, **arguments, "version": "1.2.0", "content": body,
     }}
     if mode in {"paged", "full_owner_text"}:
-        complete = planner.complete_model_information(step)
+        complete = context_assembly.complete_model_information(planner.projection, step)
         step.update(retain_model_information("s", "current", "", step, {"text": complete}, sanitize_planner_observation_text))
-    _settle(state, tool, "read-guide", arguments, planner.native_result_observation(step))
+    _settle(state, tool, "read-guide", arguments, planner.projection.observe_result(step))
     if mode == "full":
         other = {**arguments, "file": "references/second.md"}
-        _settle(state, tool, "read-other", other, planner.native_result_observation(
+        _settle(state, tool, "read-other", other, planner.projection.observe_result(
             {**step, "result": {**step["result"], **other}}))
     if mode == "paged":
         page_args = step["modelInformationRead"]["page"]["nextRequest"]["arguments"]
@@ -58,7 +60,7 @@ def test_delivered_guidance_is_scoped_to_compact_and_recoverable_on_demand(mode)
             page = read_tool_result(page_args, sanitize=sanitize_planner_observation_text)
         assert page["hasMore"]
         for call_id in ("page-two", "page-two-again"):
-            _settle(state, "vrcforge_read_tool_result", call_id, page_args, planner.native_result_observation({
+            _settle(state, "vrcforge_read_tool_result", call_id, page_args, planner.projection.observe_result({
                 "tool": "vrcforge_read_tool_result", "status": "executed", "result": page}))
     # This decision was made after those tool results reached the normal request.
     settings = _native_chat_settings()
@@ -71,8 +73,8 @@ def test_delivered_guidance_is_scoped_to_compact_and_recoverable_on_demand(mode)
         sent = json.dumps(all_receipts, ensure_ascii=False)
         assert followup in sent and unseen not in sent
     state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": "I will align the anchors next."})
-    with planner.bind_turn({}):
-        planner.maybe_compact_native_context(_request(planner, turn.snapshot()), turn, force=True)
+    with planner.turn_scope.bind({}):
+        planner.native_compaction.compact(_request(planner, turn.snapshot()), turn, force=True)
     assert turn.compaction["applied"]
     compact_messages = [build_openai_compatible_request_payload(settings, prompt)["messages"][-1]["content"]
                         for prompt in compactor.prompts]
@@ -132,7 +134,7 @@ def test_delivered_guidance_is_scoped_to_compact_and_recoverable_on_demand(mode)
             args = result.get("nextRequest", {}).get("arguments")
     assert marker in recovered
     args, result = readback
-    _settle(state, "vrcforge_read_tool_result", "reopen", args, planner.native_result_observation({
+    _settle(state, "vrcforge_read_tool_result", "reopen", args, planner.projection.observe_result({
         "tool": "vrcforge_read_tool_result", "status": "executed", "result": result}))
     plan(planner, turn)
     reopened = next(row for row in _messages(model.requests[-1]) if row.get("tool_call_id") == "reopen")
@@ -147,12 +149,12 @@ def test_successive_compacts_use_actual_live_skill_body_and_inherit_recovery(fre
     args = {"name": "anchor-guide", "file": "references/anchors.md"}
     original = "Compare the marked anchors in the original receipt."
     step = {"tool": tool, "index": 0, "status": "executed", "result": {"ok": True, **args, "content": original}}
-    _settle(state, tool, "read-original", args, planner.native_result_observation(step))
+    _settle(state, tool, "read-original", args, planner.projection.observe_result(step))
     state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": "Checking anchors."})
 
     def compact_and_resume():
-        with planner.bind_turn({}):
-            planner.maybe_compact_native_context(_request(planner, turn.snapshot()), turn, force=True)
+        with planner.turn_scope.bind({}):
+            planner.native_compaction.compact(_request(planner, turn.snapshot()), turn, force=True)
         assert turn.compaction["applied"], turn.compaction
         plan(planner, turn)
         messages = _messages(model.requests[-1])
@@ -165,14 +167,14 @@ def test_successive_compacts_use_actual_live_skill_body_and_inherit_recovery(fre
     if fresh != "absent":
         # This read will be archived by the second compact. The later read of
         # the same file has a different call ID and stays in the provider tail.
-        _settle(state, tool, "archived-again", args, planner.native_result_observation(step))
+        _settle(state, tool, "archived-again", args, planner.projection.observe_result(step))
         fresh_text = "Newly delivered anchor details."
         step["result"]["content"] = fresh_text
         if fresh == "first_page":
             step["result"]["content"] += " more details" * 8000
             step.update(retain_model_information("s", "current", "", step,
-                        {"text": planner.complete_model_information(step)}, sanitize_planner_observation_text))
-        _settle(state, tool, "read-fresh", args, planner.native_result_observation(step))
+                        {"text": context_assembly.complete_model_information(planner.projection, step)}, sanitize_planner_observation_text))
+        _settle(state, tool, "read-fresh", args, planner.projection.observe_result(step))
     messages, second = compact_and_resume()
     [inherited] = second["archivedGuidanceReads"]
     assert inherited["version"] is None
@@ -200,12 +202,12 @@ def test_compaction_exports_a_concrete_missing_step_with_exact_reader():
     tool = "vrcforge_read_installed_skill"
     args = {"name": "anchor-guide", "file": "references/anchors.md"}
     body = "Compare the marked anchors in the original baseline. " * 650
-    _settle(state, tool, "read-original", args, planner.native_result_observation({
+    _settle(state, tool, "read-original", args, planner.projection.observe_result({
         "tool": tool, "status": "executed", "result": {"ok": True, **args, "content": body},
     }))
     state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": "Reviewing anchors."})
-    with planner.bind_turn({}):
-        planner.maybe_compact_native_context(_request(planner, turn.snapshot()), turn, force=True)
+    with planner.turn_scope.bind({}):
+        planner.native_compaction.compact(_request(planner, turn.snapshot()), turn, force=True)
     snapshot = turn.snapshot()
     context = next(json.loads(row["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
                    for row in snapshot["messages"] if "archivedGuidanceReads" in str(row.get("content")))
@@ -220,8 +222,8 @@ def test_compaction_exports_a_concrete_missing_step_with_exact_reader():
     state.append_native_assistant("s", binding="b", message={
         "role": "assistant", "content": "Earlier anchor observations. " * 150,
     })
-    with planner.bind_turn({}):
-        planner.maybe_compact_native_context(_request(planner, turn.snapshot()), turn, force=True)
+    with planner.turn_scope.bind({}):
+        planner.native_compaction.compact(_request(planner, turn.snapshot()), turn, force=True)
     assert turn.compaction["applied"], json.dumps(turn.compaction)
     plan(planner, turn)
     messages = _messages(model.requests[-1])
@@ -240,7 +242,7 @@ def test_compaction_exports_a_concrete_missing_step_with_exact_reader():
             if "textOffset" not in args:
                 assert result["hasMore"]
             _settle(state, "vrcforge_read_tool_result", f"recovered-{result['textOffset']}", args,
-                    planner.native_result_observation({"tool": "vrcforge_read_tool_result", "status": "executed", "result": result}))
+                    planner.projection.observe_result({"tool": "vrcforge_read_tool_result", "status": "executed", "result": result}))
             plan(planner, turn)
             context = next(row["content"] for row in _messages(model.requests[-1]) if "archivedGuidanceReads" in str(row.get("content")))
             pending = json.loads(context[context.index("{"):]).get("guidanceRecovery")
@@ -262,7 +264,7 @@ def test_native_provider_history_suppresses_legacy_reread_only_in_generated_bloc
         native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(old_snapshot)),
         {"role": "user", "content": old_line},
     ]
-    projected = planner._project_provider_history(history)
+    projected = context_instructions.project_provider_history(planner.turn_scope.metadata, history)
     assert projected[0]["content"] == MODEL_HANDOFF_PREFIX + fact + after
     assert json.loads(projected[1]["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):]) == {"archivedGuidanceReads": [locator]}
     assert projected[2]["content"] == old_line

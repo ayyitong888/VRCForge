@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-import agent_gateway
+import unity_read_input_schemas
+import unity_write_input_schemas
 import unity_shared_input_schemas
 
 
@@ -28,7 +29,8 @@ CHANGED_SCHEMA_EXAMPLES = {
 @pytest.mark.parametrize("name,expected", BASELINE_SHA256.items())
 def test_shared_schema_has_one_owner_and_preserves_its_contract(name: str, expected: str) -> None:
     value = getattr(unity_shared_input_schemas, name)
-    assert getattr(agent_gateway, name) is value
+    assert getattr(unity_read_input_schemas, name) is value
+    assert getattr(unity_write_input_schemas, name) is value
     if name in CHANGED_SCHEMA_EXAMPLES:
         from jsonschema import Draft202012Validator
         validator = Draft202012Validator(value)

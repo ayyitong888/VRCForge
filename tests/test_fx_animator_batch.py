@@ -1,3 +1,4 @@
+from backend.unity import animation
 from types import SimpleNamespace
 import jsonschema
 import pytest
@@ -43,9 +44,9 @@ def test_schema_supports_exact_layer_deletion_batch():
 @pytest.mark.parametrize("preview", [True, False])
 def test_handler_and_plan_forward_exact_edits(monkeypatch, preview):
     calls=[]
-    monkeypatch.setattr(dashboard_server,"load_dashboard_settings",lambda _:SimpleNamespace())
-    monkeypatch.setattr(dashboard_server,"invoke_unity_mcp",lambda settings,tool,args,**kwargs:calls.append((tool,args)) or SimpleNamespace(payload={"ok":True}))
-    assert dashboard_server.manage_fx_animator_sync(batch(),preview=preview)["ok"] is True
+    monkeypatch.setattr(animation,"load_dashboard_settings",lambda _:SimpleNamespace())
+    monkeypatch.setattr(animation,"invoke_unity_mcp",lambda settings,tool,args,**kwargs:calls.append((tool,args)) or SimpleNamespace(payload={"ok":True}))
+    assert animation.manage_fx_animator_sync(batch(),preview=preview)["ok"] is True
     plan=build_scene_execution_plan("vrcforge_manage_fx_animator",batch())
     assert len(plan)==1 and calls==[(plan[0][0],{**plan[0][1],"preview":preview})]
     assert calls[0][1]["edits"]==batch()["edits"]
@@ -57,7 +58,7 @@ def test_single_and_batch_fields_are_exclusive(extra):
 
 
 def test_single_without_action_still_rejects():
-    assert dashboard_server.manage_fx_animator_sync({"controllerPath":"Assets/FX.controller"})["ok"] is False
+    assert animation.manage_fx_animator_sync({"controllerPath":"Assets/FX.controller"})["ok"] is False
 
 
 def test_optional_interruption_source_is_schema_and_plan_forwarded():

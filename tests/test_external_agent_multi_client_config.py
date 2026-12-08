@@ -5,16 +5,22 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 import connector_action_status
+import vrcforge_runtime_paths as runtime_paths
+from backend.application.external_agent import ExternalAgentConnections
+from backend.external.connectors import ExternalConnectors
+from backend.transport.http.connectors import build_app_connectors_router
 from connector_action_status import ConnectorActionStatusStore
 
 
 @pytest.fixture
 def controller(tmp_path: Path, monkeypatch):
-    import dashboard_server as app
+    from backend.host import composition as app
     import external_agent_connector_installer as installer
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     root = tmp_path / "app"
     (root / "tools").mkdir(parents=True)
@@ -25,13 +31,16 @@ def controller(tmp_path: Path, monkeypatch):
     generic.write_text(json.dumps({"mcpServers": {"other": {"command": "keep"}}}), encoding="utf-8")
     codex = tmp_path / "config.toml"
     codex.write_text('[mcp_servers.other]\ncommand = "keep"\n', encoding="utf-8")
-    monkeypatch.setattr(app.runtime_paths, "ROOT_DIR", root)
-    monkeypatch.setattr(app, "AGENT_GATEWAY", AgentGateway(tmp_path / "profile" / "config.json", tmp_path / "audit"))
-    monkeypatch.setattr(app, "CONNECTOR_ACTION_STATUS", ConnectorActionStatusStore())
-    monkeypatch.setattr(app, "safe_agent_health", lambda: {})
-    monkeypatch.setattr(app, "safe_agent_manifest", lambda: {})
-    monkeypatch.setattr(app, "summarize_external_agent_audit", lambda: [])
-    monkeypatch.setattr(app, "emit_log", lambda *_args: None)
+    monkeypatch.setattr(runtime_paths, "ROOT_DIR", root)
+    gateway = AgentGateway(tmp_path / "profile" / "config.json", tmp_path / "audit")
+    connections = ExternalAgentConnections(
+        connectors=ExternalConnectors(gateway.external_config, gateway.skills),
+        workspace=app.WORKSPACE, checkpoint_recovery=gateway.checkpoint_recovery,
+        audit=gateway.audit, logs=app.DASHBOARD_LOGS,
+    )
+    monkeypatch.setattr(connections.workspace, "safe_agent_health", lambda: {})
+    monkeypatch.setattr(connections.workspace, "safe_agent_manifest", lambda: {})
+    monkeypatch.setattr(connections.logs, "emit_log", lambda *_args: None)
     monkeypatch.setattr(installer, "codex_config_path", lambda: codex)
     monkeypatch.setattr(installer, "claude_cowork_config_path", lambda: tmp_path / "cowork.json")
     monkeypatch.setattr(installer, "deepseek_harness_config_path", lambda: tmp_path / "cordis.patch.yml")
@@ -44,19 +53,22 @@ def controller(tmp_path: Path, monkeypatch):
         "transcriptTail": [{"token": "private authentication data"}],
     })
 
-    def action(client, verb="install", path=None, selected_project=None):
-        request = app.ExternalAgentConnectorActionRequest(
-            client=client, projectPath=str(selected_project or project),
-            configPath=str(path) if path else None,
-        )
-        handler = app.app_install_external_agent_connector if verb == "install" else app.app_uninstall_external_agent_connector
-        return handler(request)
+    transport = FastAPI()
+    transport.include_router(build_app_connectors_router(connections))
+    with TestClient(transport) as client:
+        def action(name, verb="install", path=None, selected_project=None):
+            response = client.post(f"/api/app/external-agent/connectors/{verb}", json={
+                "client": name, "projectPath": str(selected_project or project),
+                "configPath": str(path) if path else None,
+            })
+            response.raise_for_status()
+            return response.json()
 
-    return app, action, project, generic, codex
+        yield connections, action, project, generic, codex
 
 
 def test_public_controller_installs_two_clients_and_removes_only_one(controller):
-    app, action, project, generic, codex = controller
+    connections, action, project, generic, codex = controller
     first = action("codexApp")
     assert first["clients"]["codexApp"]["installed"]
     second = action("generic", path=generic)
@@ -77,7 +89,7 @@ def test_public_controller_installs_two_clients_and_removes_only_one(controller)
 
 
 def test_failed_second_client_preserves_first_config_and_proof(controller, tmp_path):
-    app, action, project, generic, codex = controller
+    connections, action, project, generic, codex = controller
     action("codexCli")
     before = codex.read_bytes()
     broken = tmp_path / "broken.json"
@@ -93,7 +105,7 @@ def test_failed_second_client_preserves_first_config_and_proof(controller, tmp_p
 
 
 def test_alias_uninstall_invalidates_app_and_cli_proof(controller):
-    app, action, project, generic, codex = controller
+    connections, action, project, generic, codex = controller
     action("codexApp")
     removed = action("codexCli", "uninstall")
     for name in ("codexApp", "codexCli"):
@@ -103,31 +115,31 @@ def test_alias_uninstall_invalidates_app_and_cli_proof(controller):
 
 
 def test_actions_are_scoped_to_project_config_and_profile_and_file_hash(controller, tmp_path):
-    app, action, project, generic, codex = controller
+    connections, action, project, generic, codex = controller
     action("generic", path=generic)
     other = tmp_path / "other.json"
-    assert "generic" not in app.external_agent_status_sync(str(project), str(other))["connectorActions"]
+    assert "generic" not in connections.external_agent_status_sync(str(project), str(other))["connectorActions"]
     other_project = tmp_path / "other-project"
     other_project.mkdir()
-    assert app.external_agent_status_sync(str(other_project), str(generic))["connectorActions"] == {}
-    previous = app.AGENT_GATEWAY.config_path
-    app.AGENT_GATEWAY.config_path = tmp_path / "other-profile.json"
-    assert app.external_agent_status_sync(str(project), str(generic))["connectorActions"] == {}
-    app.AGENT_GATEWAY.config_path = previous
+    assert connections.external_agent_status_sync(str(other_project), str(generic))["connectorActions"] == {}
+    previous = connections.connectors.config.path
+    connections.connectors.config.path = tmp_path / "other-profile.json"
+    assert connections.external_agent_status_sync(str(project), str(generic))["connectorActions"] == {}
+    connections.connectors.config.path = previous
     generic.write_text(generic.read_text() + "\n", encoding="utf-8")
-    assert "generic" not in app.external_agent_status_sync(str(project), str(generic))["connectorActions"]
+    assert "generic" not in connections.external_agent_status_sync(str(project), str(generic))["connectorActions"]
 
 
 def test_selftest_expires_and_restart_has_no_proof(controller, monkeypatch):
-    app, action, project, generic, codex = controller
+    connections, action, project, generic, codex = controller
     installed = action("codexApp")
     expiry = installed["connectorActions"]["codexApp"]["verificationExpiresAt"]
     monkeypatch.setattr(connector_action_status.time, "time", lambda: expiry + 1)
-    status = app.external_agent_status_sync(str(project))
+    status = connections.external_agent_status_sync(str(project))
     assert status["clients"]["codexApp"]["installed"]
     assert "handshake" not in status["connectorActions"]["codexApp"]
-    app.CONNECTOR_ACTION_STATUS = ConnectorActionStatusStore()
-    assert app.external_agent_status_sync(str(project))["connectorActions"] == {}
+    connections.action_status = ConnectorActionStatusStore()
+    assert connections.external_agent_status_sync(str(project))["connectorActions"] == {}
 
 
 @pytest.fixture
@@ -163,12 +175,12 @@ def test_client_configs_pin_active_gateway_profile_without_credentials(controlle
     import subprocess
     import sys
 
-    app, action, project, generic, codex = controller
+    connections, action, project, generic, codex = controller
     if packaged:
-        backend = app.runtime_paths.ROOT_DIR / "backend" / "vrcforge_backend.exe"
+        backend = runtime_paths.ROOT_DIR / "backend" / "vrcforge_backend.exe"
         backend.parent.mkdir()
         backend.write_bytes(b"fixture executable")
-    active = app.AGENT_GATEWAY.config_path.resolve()
+    active = connections.connectors.config.path.resolve()
     active.parent.mkdir(parents=True, exist_ok=True)
     active.write_text(json.dumps({"token": "active-profile-fixture"}), encoding="utf-8")
     default = tmp_path / "default-local-app-data" / "VRCForge" / "agentic-app" / "config" / "agent_gateway.json"
@@ -178,7 +190,7 @@ def test_client_configs_pin_active_gateway_profile_without_credentials(controlle
     action("generic", path=generic)
     configs = [tomllib.loads(codex.read_text())["mcp_servers"]["vrcforge"],
                json.loads(generic.read_text())["mcpServers"]["vrcforge"]]
-    bundle = app.connector_bundle_sync()["clientConfigs"]
+    bundle = connections.connectors.connector_bundle_sync()["clientConfigs"]
     configs.extend(bundle[name]["config"]["mcpServers"]["vrcforge"]
                    for name in ("claudeCodeStdio", "claudeCowork", "generic"))
     configs.append(bundle["codexStdio"]["config"]["mcp_servers"]["vrcforge"])

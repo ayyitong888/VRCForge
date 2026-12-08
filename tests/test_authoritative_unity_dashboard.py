@@ -1,13 +1,18 @@
 from __future__ import annotations
+from backend.unity import write_contract
+from backend.unity import write_previews
+from backend.unity import approved_writes, backup, checkpoint_footprint
 
+from backend.unity import asset_previews
 from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-import dashboard_server
-from agent_gateway import AgentGateway
+from backend.common import values as backend_values
+from backend.host import composition
+from backend.host.gateway import AgentGateway
 from atomic_reference_rename import TOOL_NAME as ATOMIC_REFERENCE_RENAME_TOOL_NAME
 from parameter_bit_packing import TOOL_NAME as PARAMETER_BIT_PACKING_TOOL_NAME
 from material_shader_assignment import TOOL_NAME as MATERIAL_SHADER_ASSIGNMENT_TOOL_NAME
@@ -242,7 +247,7 @@ def _component_feature_payload(project: Path) -> dict:
                 "preserveWorldTransform": False,
             },
             _duplicate_payload,
-            lambda values: dashboard_server.preview_scene_object_copy_sync(values, DUPLICATE_TOOL_NAME),
+            lambda values: write_previews.preview_scene_object_copy_sync(values, DUPLICATE_TOOL_NAME),
             "expectedDestinationPath",
         ),
         (
@@ -253,7 +258,7 @@ def _component_feature_payload(project: Path) -> dict:
                 "prefabAssetPath": "Assets/VRCForgeGenerated/Prefabs/Accessory.prefab",
             },
             _prefab_payload,
-            lambda values: dashboard_server.preview_scene_object_copy_sync(values, PREFAB_TOOL_NAME),
+            lambda values: write_previews.preview_scene_object_copy_sync(values, PREFAB_TOOL_NAME),
             "expectedStagingRootGuid",
         ),
     ],
@@ -269,7 +274,7 @@ def test_scene_plan_and_approval_use_one_authoritative_mapping(
     project = tmp_path / "Project"
     (project / "Assets").mkdir(parents=True)
     request = {"projectPath": str(project), **params}
-    result = dashboard_server.McpResult(
+    result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
@@ -277,12 +282,12 @@ def test_scene_plan_and_approval_use_one_authoritative_mapping(
     )
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=result) as invoke,
+        patch("backend.unity.asset_previews.load_dashboard_settings"),
+        patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=result) as invoke,
     ):
         plan = plan_call(deepcopy(request))
         wrapper = build_scene_wrapper(deepcopy(request), tool_name)
-        prepared, approval = dashboard_server.prepare_unity_mcp_write_request(
+        prepared, approval = approved_writes.prepare_unity_mcp_write_request(
             wrapper,
             {"spoofed": True},
         )
@@ -312,7 +317,7 @@ def test_texture_plan_and_approval_use_one_authoritative_mapping(tmp_path: Path)
         "crunch": True,
         "quality": 82,
     }
-    result = dashboard_server.McpResult(
+    result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
@@ -320,11 +325,11 @@ def test_texture_plan_and_approval_use_one_authoritative_mapping(tmp_path: Path)
     )
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=result) as invoke,
+        patch("backend.unity.asset_previews.load_dashboard_settings"),
+        patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=result) as invoke,
     ):
-        plan = dashboard_server.preview_texture_import_settings_sync(deepcopy(params))
-        prepared, approval = dashboard_server.prepare_unity_mcp_write_request(
+        plan = write_previews.preview_texture_import_settings_sync(deepcopy(params))
+        prepared, approval = approved_writes.prepare_unity_mcp_write_request(
             build_texture_wrapper(deepcopy(params)),
             {"spoofed": True},
         )
@@ -355,7 +360,7 @@ def test_constraint_plan_and_approval_use_one_authoritative_mapping(tmp_path: Pa
         "componentIndex": 0,
         "sources": [{"sourcePath": "Avatar/SourceA", "weight": 0.25}],
     }
-    result = dashboard_server.McpResult(
+    result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
@@ -363,11 +368,11 @@ def test_constraint_plan_and_approval_use_one_authoritative_mapping(tmp_path: Pa
     )
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=result) as invoke,
+        patch("backend.unity.asset_previews.load_dashboard_settings"),
+        patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=result) as invoke,
     ):
-        plan = dashboard_server.preview_constraint_sources_sync(deepcopy(params))
-        prepared, approval = dashboard_server.prepare_unity_mcp_write_request(
+        plan = write_previews.preview_constraint_sources_sync(deepcopy(params))
+        prepared, approval = approved_writes.prepare_unity_mcp_write_request(
             build_constraint_wrapper(deepcopy(params)),
             {"spoofed": True},
         )
@@ -406,7 +411,7 @@ def test_component_feature_plan_and_approval_use_one_authoritative_mapping(
         "saved": True,
         "globalParameter": "Wardrobe_Hat",
     }
-    result = dashboard_server.McpResult(
+    result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
@@ -414,11 +419,11 @@ def test_component_feature_plan_and_approval_use_one_authoritative_mapping(
     )
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=result) as invoke,
+        patch("backend.unity.asset_previews.load_dashboard_settings"),
+        patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=result) as invoke,
     ):
-        plan = dashboard_server.preview_component_feature_sync(deepcopy(params))
-        prepared, approval = dashboard_server.prepare_unity_mcp_write_request(
+        plan = write_previews.preview_component_feature_sync(deepcopy(params))
+        prepared, approval = approved_writes.prepare_unity_mcp_write_request(
             build_component_feature_wrapper(deepcopy(params)),
             {"spoofed": True},
         )
@@ -447,8 +452,8 @@ def test_component_feature_plan_and_approval_use_one_authoritative_mapping(
 
 
 def test_new_write_protocols_are_required_allowlisted_and_registered() -> None:
-    assert dashboard_server.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST.issubset(
-        dashboard_server.REQUIRED_VRCFORGE_UNITY_TOOLS
+    assert write_contract.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST.issubset(
+        write_contract.REQUIRED_VRCFORGE_UNITY_TOOLS
     )
 
 
@@ -457,12 +462,12 @@ def test_duplicate_scene_object_external_failure_reports_unknown_commit_state() 
         "toolName": "vrc_duplicate_scene_object",
         "arguments": {"sourceScenePath": "Assets/A.unity", "sourceObjectPath": "Avatar/Body"},
     }
-    failed = dashboard_server.McpResult(exit_code=1, stdout="", stderr="Unity disconnected", payload=None)
+    failed = backend_values.McpResult(exit_code=1, stdout="", stderr="Unity disconnected", payload=None)
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=failed),
+        patch("backend.unity.asset_previews.load_dashboard_settings"),
+        patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=failed),
     ):
-        result = dashboard_server.duplicate_scene_object_sync(params)
+        result = asset_previews.duplicate_scene_object_sync(params)
 
     assert result["ok"] is False
     assert result["failureLayer"] == "unity_mcp_transport"
@@ -478,16 +483,16 @@ def test_duplicate_scene_object_plan_claim_rejection_is_confirmed_no_write() -> 
         "toolName": "vrc_duplicate_scene_object",
         "arguments": {"sourceScenePath": "Assets/A.unity", "sourceObjectPath": "Avatar/Body"},
     }
-    failure = dashboard_server.UnityMcpError(
+    failure = composition.UnityMcpError(
         "Approved Unity execution arguments do not match the frozen plan.",
         cause_code="approved_execution_claim_rejected",
         core_tool="vrc_duplicate_scene_object",
     )
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", side_effect=failure),
+        patch("backend.unity.asset_previews.load_dashboard_settings"),
+        patch("backend.unity.asset_previews.invoke_unity_mcp", side_effect=failure),
     ):
-        result = dashboard_server.duplicate_scene_object_sync(params)
+        result = asset_previews.duplicate_scene_object_sync(params)
 
     assert result["ok"] is False
     assert result["failureLayer"] == "gateway_execution_plan"
@@ -511,8 +516,8 @@ def test_duplicate_preview_preserves_managed_peer_error_state(tmp_path: Path) ->
         "targetName": "BodyCopy",
     }
     with patch(
-        "dashboard_server.invoke_unity_mcp",
-        return_value=dashboard_server.McpResult(
+        "backend.unity.asset_previews.invoke_unity_mcp",
+        return_value=backend_values.McpResult(
             exit_code=1,
             stdout="",
             stderr="",
@@ -530,7 +535,7 @@ def test_duplicate_preview_preserves_managed_peer_error_state(tmp_path: Path) ->
             },
         ),
     ):
-        result = dashboard_server.preview_scene_object_copy_sync(params, DUPLICATE_TOOL_NAME)
+        result = write_previews.preview_scene_object_copy_sync(params, DUPLICATE_TOOL_NAME)
 
     assert result["ok"] is False
     assert result["failureLayer"] == "unity_core_preview"
@@ -550,8 +555,8 @@ def test_duplicate_preview_preserves_managed_peer_error_state(tmp_path: Path) ->
         PARAMETER_BIT_PACKING_TOOL_NAME,
         ATOMIC_REFERENCE_RENAME_TOOL_NAME,
     ):
-        assert tool_name in dashboard_server.REQUIRED_VRCFORGE_UNITY_TOOLS
-        assert tool_name in dashboard_server.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
+        assert tool_name in write_contract.REQUIRED_VRCFORGE_UNITY_TOOLS
+        assert tool_name in write_contract.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
     for plan_tool in (
         "vrcforge_preview_scene_object_duplicate",
         "vrcforge_preview_scene_object_prefab",
@@ -561,36 +566,36 @@ def test_duplicate_preview_preserves_managed_peer_error_state(tmp_path: Path) ->
         "vrcforge_preview_parameter_bit_packing",
         "vrcforge_preview_atomic_reference_rename",
     ):
-        assert plan_tool in dashboard_server.AGENT_GATEWAY._tools
+        assert plan_tool in composition.AGENT_GATEWAY._tools
 
-    texture_handler = dashboard_server.AGENT_GATEWAY._write_handlers[
+    texture_handler = composition.AGENT_GATEWAY._write_handlers[
         "vrcforge_set_texture_import_settings"
     ]
     assert texture_handler.risk_level == "medium"
     assert (
         texture_handler.request_preparer
-        is dashboard_server.prepare_texture_import_settings_request
+        is write_previews.prepare_texture_import_settings_request
     )
-    assert texture_handler.handler is dashboard_server.unity_mcp_write_sync
+    assert texture_handler.handler is approved_writes.unity_mcp_write_sync
     assert texture_handler.requires_approved_execution_context is True
     assert (
         texture_handler.approved_execution_plan_builder
-        is dashboard_server.build_unity_mcp_write_execution_plan
+        is approved_writes.build_unity_mcp_write_execution_plan
     )
 
-    component_handler = dashboard_server.AGENT_GATEWAY._write_handlers[
+    component_handler = composition.AGENT_GATEWAY._write_handlers[
         "vrcforge_create_component_feature"
     ]
     assert component_handler.risk_level == "medium"
     assert (
         component_handler.request_preparer
-        is dashboard_server.prepare_component_feature_request
+        is write_previews.prepare_component_feature_request
     )
-    assert component_handler.handler is dashboard_server.unity_mcp_write_sync
+    assert component_handler.handler is approved_writes.unity_mcp_write_sync
     assert component_handler.requires_approved_execution_context is True
     assert (
         component_handler.approved_execution_plan_builder
-        is dashboard_server.build_unity_mcp_write_execution_plan
+        is approved_writes.build_unity_mcp_write_execution_plan
     )
     description = component_handler.description.lower()
     assert "vrcfury" in description
@@ -598,24 +603,24 @@ def test_duplicate_preview_preserves_managed_peer_error_state(tmp_path: Path) ->
     assert "when not to use" in description
     assert "negative example" in description
 
-    write_handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_unity_mcp_write"]
-    assert write_handler.manual_approval_resolver is dashboard_server.unity_mcp_manual_approval_reason
+    write_handler = composition.AGENT_GATEWAY._write_handlers["vrcforge_unity_mcp_write"]
+    assert write_handler.manual_approval_resolver is approved_writes.unity_mcp_manual_approval_reason
     assert (
         write_handler.checkpoint_prepare_handler
-        is dashboard_server.prepare_authoritative_unity_checkpoint_sync
+        is checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync
     )
     managed_artifact_targets = {
         "vrcforge_capture_screenshot",
         "vrcforge_capture_multi_screenshot",
     }
-    for target_name in dashboard_server.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS:
-        target = dashboard_server.AGENT_GATEWAY._write_handlers[target_name]
+    for target_name in write_contract.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS:
+        target = composition.AGENT_GATEWAY._write_handlers[target_name]
         if target_name in managed_artifact_targets:
             assert target.checkpoint_prepare_handler is None
         else:
             assert (
                 target.checkpoint_prepare_handler
-                is dashboard_server.prepare_authoritative_unity_checkpoint_sync
+                is checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync
             )
     for nested_tool in (PARAMETER_BIT_PACKING_TOOL_NAME, ATOMIC_REFERENCE_RENAME_TOOL_NAME):
         assert write_handler.manual_approval_resolver({"toolName": nested_tool}, {})
@@ -656,7 +661,7 @@ def test_duplicate_preview_preserves_managed_peer_error_state(tmp_path: Path) ->
             [
                 (
                     "vrc_restore_safe_backup",
-                    dashboard_server.build_safe_backup_restore_request(
+                    backup.build_safe_backup_restore_request(
                         {"backupId": "backup-1", "assetPaths": ["Assets/Avatar.prefab"]},
                         True,
                     ),
@@ -670,7 +675,7 @@ def test_core_write_handlers_are_approval_gated_with_exact_frozen_plans(
     arguments: dict[str, object],
     expected_plan: list[tuple[str, dict[str, object]]],
 ) -> None:
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers[target_name]
+    handler = composition.AGENT_GATEWAY._write_handlers[target_name]
     assert handler.requires_approved_execution_context is True
     assert handler.approved_execution_plan_builder is not None
     assert handler.approved_execution_plan_builder(arguments) == expected_plan
@@ -693,14 +698,14 @@ def test_tuning_dry_runs_cannot_be_frozen_as_approved_core_plans(
     target_name: str,
     arguments: dict[str, object],
 ) -> None:
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers[target_name]
+    handler = composition.AGENT_GATEWAY._write_handlers[target_name]
     assert handler.approved_execution_plan_builder is not None
     with pytest.raises(ValueError, match="dry_run=false"):
         handler.approved_execution_plan_builder(arguments)
 
 
 def test_strict_apply_exposes_only_the_canonical_validated_receipt() -> None:
-    transport = dashboard_server.McpResult(
+    transport = backend_values.McpResult(
         exit_code=0,
         stdout="untrusted transport text",
         stderr="untrusted transport error",
@@ -710,14 +715,14 @@ def test_strict_apply_exposes_only_the_canonical_validated_receipt() -> None:
         },
     )
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=transport),
+        patch("backend.unity.approved_writes.load_dashboard_settings"),
+        patch("backend.unity.approved_writes.invoke_unity_mcp", return_value=transport),
         patch(
-            "dashboard_server.validate_authoritative_unity_write_result",
+            "backend.unity.approved_writes.validate_authoritative_unity_write_result",
             return_value={"schema": "canonical.inner.v1"},
         ) as validate,
     ):
-        result = dashboard_server.unity_mcp_write_sync(
+        result = approved_writes.unity_mcp_write_sync(
             {
                 "projectPath": "D:/Project",
                 "toolName": PARAMETER_BIT_PACKING_TOOL_NAME,
@@ -740,18 +745,18 @@ def test_strict_apply_exposes_only_the_canonical_validated_receipt() -> None:
 
 
 def test_strict_apply_transport_failure_does_not_expose_raw_output() -> None:
-    transport = dashboard_server.McpResult(
+    transport = backend_values.McpResult(
         exit_code=7,
         stdout="stdout diagnostic token=fixture-secret-stdout",
         stderr="stderr diagnostic password=fixture-secret-stderr",
         payload={"secret": "secret payload must not cross"},
     )
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=transport),
-        patch("dashboard_server.validate_authoritative_unity_write_result") as validate,
+        patch("backend.unity.approved_writes.load_dashboard_settings"),
+        patch("backend.unity.approved_writes.invoke_unity_mcp", return_value=transport),
+        patch("backend.unity.approved_writes.validate_authoritative_unity_write_result") as validate,
     ):
-        result = dashboard_server.unity_mcp_write_sync(
+        result = approved_writes.unity_mcp_write_sync(
             {
                 "projectPath": "D:/Project",
                 "toolName": PARAMETER_BIT_PACKING_TOOL_NAME,
@@ -811,12 +816,12 @@ def test_strict_checkpoint_revalidates_canonical_state_without_saving(
     }
     with (
         patch(
-            "dashboard_server.prepare_unity_mcp_write_request",
+            "backend.unity.approved_writes.prepare_unity_mcp_write_request",
             return_value=(deepcopy(approved), {"schema": "refreshed.v1"}),
         ) as reprepare,
-        patch("dashboard_server.prepare_unity_checkpoint_sync") as save_prepare,
+        patch("backend.unity.checkpoint_io.prepare_unity_checkpoint_sync") as save_prepare,
     ):
-        result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(
+        result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
             project.resolve(),
             apply_arguments,
         )
@@ -854,12 +859,12 @@ def test_checkpoint_uses_the_approved_scope_without_refreshing_arguments(tmp_pat
     changed["arguments"]["expectedPreviewDigest"] = "b" * 64
     with (
         patch(
-            "dashboard_server.prepare_unity_mcp_write_request",
+            "backend.unity.approved_writes.prepare_unity_mcp_write_request",
             return_value=(changed, {"schema": "refreshed.v1"}),
         ),
-        patch("dashboard_server.prepare_unity_checkpoint_sync") as save_prepare,
+        patch("backend.unity.checkpoint_io.prepare_unity_checkpoint_sync") as save_prepare,
     ):
-        result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(
+        result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
             project.resolve(),
             deepcopy(approved),
         )
@@ -875,10 +880,10 @@ def test_unproven_unity_write_scope_blocks_before_checkpoint_prepare(tmp_path: P
     (project / "Assets").mkdir(parents=True)
     expected = {"ok": True, "mode": "save_existing_state"}
     with patch(
-        "dashboard_server.prepare_unity_checkpoint_sync",
+        "backend.unity.checkpoint_io.prepare_unity_checkpoint_sync",
         return_value=expected,
     ) as save_prepare:
-        result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(
+        result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
             project.resolve(),
             {
                 "projectPath": str(project.resolve()),
@@ -910,14 +915,14 @@ def test_generic_parameter_request_respects_selected_permission_mode(
         "high",
         lambda arguments: executed.append(arguments) or {"ok": True},
         request_preparer=lambda arguments, preview: (arguments, preview),
-        manual_approval_resolver=dashboard_server.unity_mcp_manual_approval_reason,
+        manual_approval_resolver=approved_writes.unity_mcp_manual_approval_reason,
     )
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = execution_mode
     config.roslyn_risk_acknowledged = execution_mode == "roslyn_full_auto"
     config.allow_roslyn_advanced = execution_mode == "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     project = tmp_path / "UnityProject"
     for marker in ("Assets", "Packages", "ProjectSettings"):
         (project / marker).mkdir(parents=True, exist_ok=True)

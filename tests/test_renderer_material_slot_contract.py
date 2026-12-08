@@ -193,7 +193,7 @@ def test_gateway_accepts_verified_noop_and_rejects_forged_change_facts():
 
 
 def test_authoritative_already_satisfied_request_returns_without_approval_or_dispatch(tmp_path):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     service = gateway.approval_transactions

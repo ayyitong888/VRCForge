@@ -1,3 +1,7 @@
+from tests.app_turn_fixture import bind_app_turns, bind_tool_blocks
+from backend.transport.http import turns as turn_routes
+from backend.context.observations import RuntimePlannerDesktopObservation
+from backend.tools import scoped_catalog
 import asyncio
 import os
 import re
@@ -6,11 +10,12 @@ from threading import Event, Thread
 
 import pytest
 
-import dashboard_server as dashboard
-from agent_browser_service import BrowserService, _SENSITIVE_NAVIGATION
-from agent_gateway import AgentGateway, AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
+from backend.host import composition as dashboard
+from backend.desktop.browser_service import BrowserService, _SENSITIVE_NAVIGATION
+from backend.host.gateway import AgentGateway
 from dashboard_api_models import AgentQuestionAnswerRequest, AgentRuntimeMessageRequest
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, runtime_state
 
 
@@ -29,9 +34,9 @@ def test_ordinary_navigation_filter_allows_docs_and_catalog_links():
 
 def test_background_context_does_not_inherit_foreground_full_permission(tmp_path, monkeypatch):
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.execution_mode = "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     monkeypatch.setattr(gateway.desktop.browser, "execute", lambda *_, **__: pytest.fail("Unexpected browser dispatch"))
     with gateway.desktop.runtime_turn_context(
         {"sessionId": "session", "clientTurnId": "turn"}, browser_available=True,
@@ -104,19 +109,22 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
         completed.set()
 
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit", runtime_turn_completed=on_complete)
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "roslyn_full_auto" if full_permission else "approval"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     gateway.desktop.browser = BrowserService(headless=True)
     monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
+    bind_app_turns(monkeypatch, dashboard, gateway)
+    monkeypatch.setattr(dashboard.QUESTION_ANSWERS, "questions", gateway.questions)
     dashboard.register_agent_gateway_tools()
-    monkeypatch.setattr(dashboard, "_RUNTIME_PROFILED_TOOL_REGISTRY", dashboard._build_runtime_profiled_tool_registry())
+    registry = scoped_catalog.build_runtime_profiled_tool_registry(*gateway.external_catalog.registered_definitions())
+    monkeypatch.setattr(dashboard, "_RUNTIME_PROFILED_TOOL_REGISTRY", registry)
 
-    catalog = dashboard._RuntimePlannerCatalog()
+    catalog = dashboard.create_runtime_planner_catalog()
     assert not any(tool.runtime_name == "vrcforge_browser" for tool in catalog.read("execution").routable_tools)
     with pytest.raises(AgentGatewayError, match="unavailable"):
-        gateway.call_tool("vrcforge_browser", {"operation": "read"})
+        gateway.tool_calls.call_tool("vrcforge_browser", {"operation": "read"})
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Page) as server:
         worker = Thread(target=server.serve_forever, daemon=True)
@@ -207,8 +215,9 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
                 reply_after_denial if decision in ("deny_open", "stop_open") else reply_from_receipt,
             ])
             gateway.bind_runtime_planner(RuntimePlannerService(
-                catalog=catalog, desktop=dashboard._RuntimePlannerDesktopObservation(), model=model, turn=NativeTurn(),
+                catalog=catalog, desktop=RuntimePlannerDesktopObservation(dashboard.AGENT_GATEWAY.desktop.desktop_action_observation), model=model, turn=NativeTurn(),
             ))
+            bind_tool_blocks(monkeypatch, dashboard, gateway)
             request = AgentRuntimeMessageRequest.model_validate({
                 "message": (f"请打开 {url} 并查看说明" if decision in ("natural_age", "approve", "full_zh")
                             else f"在 {url} 查看说明" if decision in ("deny", "full")
@@ -218,7 +227,7 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
                             + "Read the author instructions from the test page."),
                 "session_id": "browser-session", "clientTurnId": "browser-turn",
             })
-            initial = asyncio.run(dashboard.app_agent_runtime_message(request))
+            initial = asyncio.run(turn_routes.app_agent_runtime_message(request))
             if decision == "full_sensitive":
                 question, = gateway.questions.list(session_id="browser-session")["questions"]
                 assert visited.is_set() and not unexpected_logout.is_set()
@@ -234,11 +243,11 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
             assert question["header"] == "Open a website"
             assert url.rstrip("/") in question["question"] and not visited.is_set()
             if decision == "stop_open":
-                gateway.request_runtime_cancel({"sessionId": "browser-session", "clientTurnId": "browser-turn"})
+                gateway.turns.cancellation.request_runtime_cancel({"sessionId": "browser-session", "clientTurnId": "browser-turn"})
                 assert not gateway.questions.list(session_id="browser-session")["questions"]
                 assert not visited.is_set()
                 return
-            asyncio.run(dashboard.app_answer_agent_question(question["questionId"], AgentQuestionAnswerRequest.model_validate({
+            asyncio.run(dashboard.question_routes.app_answer_agent_question(question["questionId"], AgentQuestionAnswerRequest.model_validate({
                 "sessionId": "browser-session", "selectedOptionId": "deny" if decision == "deny_open" else "approve",
             })))
             assert completed.wait(10), "The site decision did not resume the browser task"
@@ -284,7 +293,7 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
                 answer = {"selectedOptionId": decision}
             else:
                 answer = {"selectedOptionId": "approve"}
-            asyncio.run(dashboard.app_answer_agent_question(question["questionId"], AgentQuestionAnswerRequest.model_validate({
+            asyncio.run(dashboard.question_routes.app_answer_agent_question(question["questionId"], AgentQuestionAnswerRequest.model_validate({
                 "sessionId": "browser-session", **answer,
             })))
             assert completed.wait(10), "The user answer did not resume the browser task"
@@ -293,7 +302,7 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
             assert rendered.is_set() is (decision != "deny")
             assert not gateway.desktop.browser.can_resume("browser-session", "another-turn", continuations[-1]["clientTurnId"])
         finally:
-            gateway.shutdown_runtime_continuations(3)
+            gateway.continuations.shutdown_runtime_continuations(3)
             gateway.desktop.browser.close()
             server.shutdown()
             worker.join(timeout=3)

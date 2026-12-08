@@ -1,3 +1,7 @@
+from backend.agent import retry as agent_retry
+from backend.agent import responses as planner_responses
+from backend.context import assembly as context_assembly
+from backend.context import observations
 import json
 import os
 import re
@@ -7,18 +11,16 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend.desktop.shell import runtime_shell_owner
 from agent_tool_result_reader import (
     bind_tool_result_context,
     eligible_result,
     read_tool_result,
     retain_model_information,
 )
-from runtime_planner_service import (
-    PlannerCatalogSnapshot,
-    PlannerTool,
-    RuntimePlannerService,
-    sanitize_planner_observation_text,
-)
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
+from backend.agent.planner import RuntimePlannerService
+from backend.context.observations import sanitize_planner_observation_text
 
 
 @pytest.mark.parametrize("native", [False, True], ids=["legacy", "native"])
@@ -40,11 +42,11 @@ def test_owned_shell_process_output_reaches_model_and_retained_pages(native: boo
         result.update(lineOffset=1, nextLineOffset=20, lineCount=35, cursor=len(output))
     step = {"index": 0, "kind": "skill", "tool": "vrcforge_shell_process", "status": "executed",
             "actionId": "audit-action", "result": result, "outcome": {"status": "completed"}}
-    complete = planner.complete_model_information(step, native_contract=native)
+    complete = context_assembly.complete_model_information(planner.projection, step, native_contract=native)
     step.update(retain_model_information("audit-owner", "audit-turn", "", step, {"text": complete},
                                          sanitize_planner_observation_text))
-    observation = (planner.native_result_observation(step)["observation"] if native
-                   else planner._llm_loop_step_observation(step))
+    observation = (planner.projection.observe_result(step)["observation"] if native
+                   else observations.llm_loop_step_observation(context_assembly.complete_model_information, planner.projection, step))
     assert marker in observation
     assert "modelInformationContinuation=" in observation
     assert "PRIVATE_CONTROL_TOKEN" not in complete
@@ -82,7 +84,7 @@ def test_owned_shell_process_output_reaches_model_and_retained_pages(native: boo
 
 
 def test_running_process_reads_settle_without_reusing_a_write_receipt(tmp_path, monkeypatch):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop
     from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, finish
 
@@ -90,12 +92,12 @@ def test_running_process_reads_settle_without_reusing_a_write_receipt(tmp_path, 
     marker = "owned running process output"
     session = "shell-parent"
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     gateway.register_tool(tool, "When to use: inspect an owned process. When NOT to use: start a process.",
                           "supervised-write", gateway.control_shell_tool, write=True)
-    owner = gateway._runtime_shell_owner("origin", "origin-client", session)
+    owner = runtime_shell_owner("origin", "origin-client", session)
     supervisor = gateway.shell._sessions
     started = supervisor.execute(
         command="fixture", argv=[sys.executable, "-I", "-c",
@@ -111,7 +113,7 @@ def test_running_process_reads_settle_without_reusing_a_write_receipt(tmp_path, 
             assert time.monotonic() < deadline
             time.sleep(0.02)
         waits = []
-        monkeypatch.setattr(gateway, "_wait_for_provider_retry", lambda seconds, **_: waits.append(seconds) or True)
+        monkeypatch.setattr(agent_retry, "wait_for_provider_retry", lambda seconds, **_: waits.append(seconds) or True)
         submit = {"action": "submit", "sessionId": started["sessionId"], "data": "continue"}
         model = NativeModel([call("submit", tool, submit), call("poll-1", tool, poll),
                              call("poll-2", tool, poll), call("log", tool, log), finish])
@@ -119,7 +121,7 @@ def test_running_process_reads_settle_without_reusing_a_write_receipt(tmp_path, 
             catalog=_TestRuntimePlannerCatalog(gateway), desktop=_TestRuntimePlannerDesktop(gateway),
             model=model, turn=NativeTurn(),
         ))
-        response = gateway.runtime_message({
+        response = gateway.turns.run_turn({
             "message": "Read the current shell process output.", "sessionId": session,
             "clientTurnId": "read-output", "projectRoot": str(tmp_path), "projectType": "general",
             "_projectContextActive": False, "maxAgenticTurns": 5,
@@ -153,7 +155,7 @@ def test_harness_finishes_yielded_foreground_shell_after_independent_work(
     gateway.register_tool(tool, "When to use: control an existing process. When NOT to use: start one.",
                           "supervised-write", gateway.control_shell_tool, write=True)
     try:
-        response = gateway.runtime_message({"message": "Run the check, read the file, and wait for completion.",
+        response = gateway.turns.run_turn({"message": "Run the check, read the file, and wait for completion.",
             "sessionId": "shell-inline", "clientTurnId": "single-turn", "projectRoot": str(tmp_path),
             "projectType": "general", "_projectContextActive": False, "maxAgenticTurns": 7})
         assert response["plan"]["nextStep"] == ("tool_failed" if exit_code else "done"), response["plan"]
@@ -195,7 +197,7 @@ def test_poll_correction_requests_existing_tool_block_before_invocation(native):
     if native:
         control = PlannerTool("vrcforge_runtime_action", "", "control", effect="session")
         receipt = call("wrong-poll", control.name, payload)
-        admission, rejected = planner._native_action_payload(receipt, [control, loader], catalog=catalog)
+        admission, rejected = planner_responses.native_action_payload(receipt, [control, loader], catalog=catalog)
         assert admission is None
         guidance = rejected["summary"]
     else:

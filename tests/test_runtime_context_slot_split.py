@@ -16,7 +16,7 @@ from pathlib import Path
 
 from agent_runtime_session_state import AgentRuntimeSessionState
 from native_request_composition import build_native_request_composition
-from runtime_planner_service import generated_message_digest
+from native_request_composition import generated_message_digest
 
 from tests.test_native_runtime_gateway import setup_gateway, run
 
@@ -41,8 +41,8 @@ def test_stable_slot_is_injected_once_across_attachment_turns(tmp_path: Path) ->
         {"role": "assistant", "content": "one"},
         {"role": "assistant", "content": "two"},
     ])
-    gateway.set_memory_preferences_provider(lambda: {"memoryEnabled": True, "crossSessionEnabled": True})
-    gateway.create_agent_memory({
+    gateway.memory_access.bind_preferences(lambda: {"memoryEnabled": True, "crossSessionEnabled": True})
+    gateway.memory_access.create({
         "text": "use layer composite examples", "scope": "user",
     })
     run(gateway, tmp_path, message="first", clientTurnId="slot-1", attachments=[_attachment("a.txt")])
@@ -66,12 +66,12 @@ def test_stable_slot_resends_when_memory_changes(tmp_path: Path) -> None:
         {"role": "assistant", "content": "two"},
     ])
     prefs = {"memoryEnabled": True, "crossSessionEnabled": True}
-    gateway.set_memory_preferences_provider(lambda: prefs)
-    gateway.create_agent_memory({
+    gateway.memory_access.bind_preferences(lambda: prefs)
+    gateway.memory_access.create({
         "text": "first memory entry", "scope": "user",
     })
     run(gateway, tmp_path, message="first", clientTurnId="slot-1")
-    gateway.create_agent_memory({
+    gateway.memory_access.create({
         "text": "second memory entry", "scope": "user",
     })
     run(gateway, tmp_path, message="second", clientTurnId="slot-2")

@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Mapping
 
 from pydantic import BaseModel, Field, ValidationError
+from backend.common.values import extract_json_block, McpResult
 from model_provider_adapters import normalize_provider_api_type, validate_provider_api_key
 from provider_endpoint_policy import endpoint_for_protocol, normalize_provider_endpoint
 from provider_protocol_negotiation import (
@@ -149,14 +150,6 @@ class Settings:
     llm_api_type: str | None = None
     unity_project_path: str = ""
     chatgpt_fast_mode: bool = False
-
-
-@dataclass
-class McpResult:
-    exit_code: int
-    stdout: str
-    stderr: str
-    payload: Any | None
 
 
 @dataclass
@@ -4836,34 +4829,6 @@ def summarize_unity_mcp_core_rejection(payload: Any | None) -> str:
     structured = payload.get("structuredContent")
     code = str(structured.get("code") or "").strip() if isinstance(structured, dict) else ""
     return code if re.fullmatch(r"[a-z][a-z0-9_]{0,79}", code) else ""
-
-
-def try_parse_json(text: str) -> Any | None:
-    candidate = extract_json_block(text)
-    if not candidate:
-        return None
-
-    try:
-        return json.loads(candidate)
-    except json.JSONDecodeError:
-        return None
-
-
-def extract_json_block(text: str) -> str:
-    stripped = text.strip()
-    if not stripped:
-        return ""
-
-    for start in range(len(stripped)):
-        if stripped[start] not in "{[":
-            continue
-        try:
-            _, end = json.JSONDecoder().raw_decode(stripped[start:])
-            return stripped[start:start + end]
-        except json.JSONDecodeError:
-            continue
-
-    return ""
 
 
 def render_summary(

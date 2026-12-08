@@ -1,6 +1,9 @@
+from backend.unity import checkpoint_io
 from copy import copy
 import pytest
-import dashboard_server as server
+from backend.common import values as backend_values
+from backend.host import composition as server
+import backend.unity.import_jobs as import_jobs
 from agent_completion_verifier import UnityConsoleCompletionVerifier
 from test_console_baseline_provenance import snapshot
 from test_external_mcp_apply_recovery import _gateway, _project
@@ -21,7 +24,7 @@ def test_registered_project_refresh_creates_checkpoint_before_dispatch(tmp_path,
         assert checkpoint_files is None
         order.append('prepare_full_project')
         return {'ok': True, 'projectPath': str(root)}
-    monkeypatch.setattr(server, 'prepare_unity_checkpoint_sync', prepare)
+    monkeypatch.setattr(checkpoint_io, 'prepare_unity_checkpoint_sync', prepare)
     reads = [snapshot(), snapshot(), snapshot()]
     monkeypatch.setattr(server, 'UNITY_CONSOLE_COMPLETION_VERIFIER', UnityConsoleCompletionVerifier(
         lambda _: reads.pop(0), timeout_seconds=2, sleep=lambda _: None))
@@ -52,7 +55,7 @@ def item():
     ({'reimportAssets':None},True),
 ])
 def test_registered_policy_follows_actual_operation(changes,checkpoint):
-    from agent_approval_transactions import _requires_pre_write_checkpoint
+    from backend.approval.transactions import _requires_pre_write_checkpoint
     args={'projectPath':'D:/Project','reimportAssets':[item()],**changes}
     assert _requires_pre_write_checkpoint(server.AGENT_GATEWAY._write_handlers[NAME],args) is checkpoint
 
@@ -84,12 +87,12 @@ def test_production_registration_approval_execute_pure_reimport_never_checkpoint
 def test_registered_reimport_disconnected_external_call_rejected(tmp_path):
     gateway=_gateway(tmp_path);project=_project(tmp_path)
     gateway._write_handlers[NAME]=copy(server.AGENT_GATEWAY._write_handlers[NAME])
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = False
-    gateway.save_config(config)
-    from agent_gateway import AgentGatewayError
+    gateway.external_config.save_config(config)
+    from backend.tools.contracts import AgentGatewayError
     with pytest.raises(AgentGatewayError, match="Gateway is disabled"):
-        gateway.call_external_mcp_tool(NAME, {'projectPath': str(project), 'reimportAssets': [item()]})
+        gateway.external_tools.call_external_mcp_tool(NAME, {'projectPath': str(project), 'reimportAssets': [item()]})
 
 
 
@@ -103,22 +106,22 @@ def test_default_refresh_no_longer_saves_assets_in_core():
 @pytest.mark.parametrize('capability,allowed', [(None,False),(True,False),(False,True)])
 def test_default_refresh_checks_loaded_core_semantics_before_dispatch(monkeypatch,capability,allowed):
     from types import SimpleNamespace
-    from agent_gateway import AgentGatewayError
+    from backend.tools.contracts import AgentGatewayError
     settings=SimpleNamespace(unity_project_path='D:/Project',unity_mcp_timeout_seconds=30)
-    monkeypatch.setattr(server,'load_dashboard_settings',lambda _:settings)
-    monkeypatch.setattr(server,'build_agent_connection_request',lambda p:p)
+    monkeypatch.setattr(import_jobs,'load_dashboard_settings',lambda _:settings)
+    monkeypatch.setattr(import_jobs,'build_agent_connection_request',lambda p:p)
     class Client:
         def __init__(self,*a,**k):pass
         def core_info(self):return {} if capability is None else {'assetDatabaseRefreshSavesDirtyAssets':capability}
-    monkeypatch.setattr(server,'UnityMcpCoreClient',Client)
+    monkeypatch.setattr(import_jobs,'UnityMcpCoreClient',Client)
     calls=[]
-    monkeypatch.setattr(server,'invoke_unity_mcp',lambda *a:calls.append(a) or {'ok':True})
-    monkeypatch.setattr(server,'extract_tool_result_payload',lambda p:p)
-    monkeypatch.setattr(server,'poll_unity_async_job_sync',lambda *a,**k:{'status':'running'})
+    monkeypatch.setattr(import_jobs,'invoke_unity_mcp',lambda *a:calls.append(a) or {'ok':True})
+    monkeypatch.setattr(backend_values,'extract_tool_result_payload',lambda p:p)
+    monkeypatch.setattr(import_jobs,'poll_unity_async_job_sync',lambda *a,**k:{'status':'running'})
     if allowed:
-        server.refresh_asset_database_sync({'projectPath':'D:/Project'})
+        import_jobs.refresh_asset_database_sync({'projectPath':'D:/Project'})
         assert len(calls)==1
     else:
         with pytest.raises(AgentGatewayError,match='non-saving refresh'):
-            server.refresh_asset_database_sync({'projectPath':'D:/Project'})
+            import_jobs.refresh_asset_database_sync({'projectPath':'D:/Project'})
         assert calls==[]

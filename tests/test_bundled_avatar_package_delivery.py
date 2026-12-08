@@ -1,18 +1,20 @@
 from __future__ import annotations
 
+from backend.host.settings import configure_paths
 import json
 import importlib.util
 import os
 import shutil
 import zipfile
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import pytest
 
 import bundled_skill_delivery as delivery
-from agent_gateway import parse_skill_markdown
-from agent_gateway import AgentGatewayConfig
+from backend.skills.catalog import parse_skill_markdown, runtime_skill_package_audit_context
+from backend.external.config import AgentGatewayConfig
 from external_installed_skill_registry import ExternalInstalledSkillRegistryService
 from skill_packages import SkillPackageService
 
@@ -25,22 +27,22 @@ SOURCES = [*sorted(path for path in (ROOT / "artifacts/skills").glob("vrcforge-a
 
 @pytest.fixture
 def profile(tmp_path, monkeypatch):
-    import dashboard_server as app
+    from backend.host import composition as app
 
     gateway = app.AGENT_GATEWAY
-    previous = gateway.config_path, gateway.audit_dir
-    gateway.configure_paths(tmp_path / "config/agent_gateway.json", tmp_path / "audit")
-    gateway.save_config(AgentGatewayConfig(enabled=True))
+    previous = gateway.external_config.path, gateway.audit_dir
+    configure_paths(gateway, tmp_path / "config/agent_gateway.json", tmp_path / "audit")
+    gateway.external_config.save_config(AgentGatewayConfig(enabled=True))
     service = SkillPackageService(tmp_path / "skill-packages", vrcforge_version="1.10.3")
-    ports = app.SKILL_PACKAGE_PROJECTION._ports
-    monkeypatch.setattr(app.SKILL_PACKAGE_PROJECTION, "_ports", replace(ports, installed_package_candidates=service.projection_candidates))
+    ports = app.SKILL_PACKAGES.projection._ports
+    monkeypatch.setattr(app.SKILL_PACKAGES.projection, "_ports", replace(ports, installed_package_candidates=service.projection_candidates))
     resources = tmp_path / "application-resources"
     resources.mkdir()
     monkeypatch.setattr(delivery, "bundled_packages_dir", lambda: resources)
     try:
         yield app, gateway, service, resources
     finally:
-        gateway.configure_paths(*previous)
+        configure_paths(gateway, *previous)
 
 
 def publish(service, resources, sources, key=None):
@@ -59,7 +61,7 @@ def publish(service, resources, sources, key=None):
 
 def deliver(app, gateway, service):
     with app.SKILL_PACKAGE_WRITE_LOCK, gateway.skills.write_lock:
-        return delivery.deliver_bundled_packages(service, app.SKILL_PACKAGE_PROJECTION)
+        return delivery.deliver_bundled_packages(service, app.SKILL_PACKAGES.projection)
 
 
 def test_ten_real_packages_start_disabled_and_share_internal_external_activation(profile):
@@ -100,7 +102,7 @@ def test_builder_projects_shared_rules_and_external_read_can_load_them(profile, 
     for row in index["packages"]:
         skill_name = next(item["name"] for item in external.list_installed_skills({"includeDisabled": True})["skills"]
                           if item.get("packageId") == row["id"])
-        app.SKILL_PACKAGE_CONTROLLER.set_enabled({"id": row["id"], "enabled": True})
+        app.SKILL_PACKAGES.controller.set_enabled({"id": row["id"], "enabled": True})
         listed = external.read_installed_skill({"name": skill_name})
         if row["id"] == "community.vrcforge-avatar-slime":
             assert "references/common-avatar-rules.md" not in listed["supportFiles"]
@@ -214,13 +216,17 @@ def assert_ten_package_activation(app, gateway, service, rows):
         with pytest.raises(Exception, match="unavailable or disabled"):
             external.read_installed_skill({"name": skill["name"]})
         # The existing UI toggle path owns activation and governance checks.
-        app.SKILL_PACKAGE_CONTROLLER.set_enabled({"id": row["id"], "enabled": True})
+        app.SKILL_PACKAGES.controller.set_enabled({"id": row["id"], "enabled": True})
         read = external.read_installed_skill({"name": skill["name"]})
         assert read["instructions"]
         for relative in read["supportFiles"]:
             assert external.read_installed_skill({"name": skill["name"], "file": relative})["ok"]
         runtime = gateway.skills.prepare_runtime_skill(
-            skill["name"], gateway.ensure_config(), gateway._runtime_skill_package_audit_context_locked,
+            skill["name"], gateway.external_config.ensure_config(),
+            partial(
+                runtime_skill_package_audit_context, user_skills_dir=gateway.skills.user_skills_dir,
+                package_store=gateway.instructions.path.parent / "skill-packages",
+            ),
         )
         assert runtime is not None and runtime.loaded, runtime
         assert runtime.skill["instructions"] == read["instructions"]
@@ -238,7 +244,7 @@ def test_signed_upgrade_keeps_switch_and_existing_signer(profile, tmp_path, enab
     service.trust_signer(key.fingerprint, reason="temporary replay signer")
     row = publish(service, resources, [source], key)[0]
     assert deliver(app, gateway, service)[0]["status"] == "imported"
-    app.SKILL_PACKAGE_CONTROLLER.set_enabled({"id": row["id"], "enabled": enabled})
+    app.SKILL_PACKAGES.controller.set_enabled({"id": row["id"], "enabled": enabled})
     manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
     manifest["version"] = "1.0.99"
     (source / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -267,7 +273,7 @@ def test_upgrade_read_installed_skill_exposes_new_package_body(profile, tmp_path
     service.trust_signer(key.fingerprint, reason="temporary upgrade replay signer")
     old_row = publish(service, resources, [source], key)[0]
     assert deliver(app, gateway, service)[0]["status"] == "imported"
-    app.SKILL_PACKAGE_CONTROLLER.set_enabled({"id": old_row["id"], "enabled": True})
+    app.SKILL_PACKAGES.controller.set_enabled({"id": old_row["id"], "enabled": True})
 
     manifest["version"] = "1.0.5"
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

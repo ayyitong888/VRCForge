@@ -1,55 +1,51 @@
-import ast
-from datetime import datetime, timezone
 import json
-import os
-from pathlib import Path
-import secrets
-from types import SimpleNamespace
-from typing import Any
 import zipfile
-import tempfile
+
+from fastapi.testclient import TestClient
+
+from dashboard_api_models import SupportBundleRequest
+from backend.host import composition as dashboard
+from diagnostic_privacy import DiagnosticPrivacy
 
 
-def functions(scope, *names):
-    path = Path(__file__).parents[1] / "dashboard_server.py"
-    nodes = [n for n in ast.parse(path.read_text(encoding="utf-8")).body if isinstance(n, ast.FunctionDef) and n.name in names]
-    assert len(nodes) == len(names)
-    for node in nodes:
-        node.decorator_list = []
-    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), scope)
-
-
-def doctor_scope():
+def doctor_snapshot(monkeypatch):
     data = {"ok": True, "schema": "vrcforge.restore_failure_doctor.v1", "recoveries": [{
-        "id": "incident-fixture", "diagnostics": [{"phase": "prepare_restore", "exceptionType": "ValueError", "message": "redacted failure", "requestId": "restore-request-1"}]}]}
-    scope = {"Any": Any, "DOCTOR_READINESS_REPORT": SimpleNamespace(build_app_doctor_report=lambda: {"ok": True}),
-             "data_root_status_payload": lambda: {},
-             "AGENT_GATEWAY": SimpleNamespace(checkpoint_recovery=SimpleNamespace(doctor_restore_diagnostics=lambda params: data, list_checkpoints=lambda params: []), approval_transactions=SimpleNamespace(recent_audit_logs=lambda **kwargs: []))}
-    functions(scope, "read_agentic_app_doctor")
-    return scope, data
+        "id": "incident-fixture", "diagnostics": [{
+            "phase": "prepare_restore", "exceptionType": "ValueError",
+            "message": "redacted failure", "requestId": "restore-request-1",
+        }],
+    }]}
+    diagnostics = dashboard.DIAGNOSTICS
+    monkeypatch.setattr(type(diagnostics.readiness_report), "build_app_doctor_report", lambda self: {"ok": True})
+    monkeypatch.setattr(type(diagnostics.checkpoints), "doctor_restore_diagnostics", lambda self, params: data)
+    monkeypatch.setattr(diagnostics, "data_root_status", lambda _: {})
+    return data
 
 
-def test_actual_doctor_route_includes_redacted_restore_diagnostics():
-    scope, data = doctor_scope()
-    assert scope["read_agentic_app_doctor"]()["restoreFailureDiagnostics"] == data
+def test_actual_doctor_route_includes_redacted_restore_diagnostics(monkeypatch):
+    data = doctor_snapshot(monkeypatch)
+    client = TestClient(dashboard.app, client=("127.0.0.1", 59999))
+    response = client.get("/api/app/doctor")
+    assert response.status_code == 200
+    assert response.json()["restoreFailureDiagnostics"] == data
 
 
-def test_actual_support_bundle_exports_doctor_failure_phase_type_request_id(tmp_path):
-    scope, data = doctor_scope()
-    scope.update({"SupportBundleRequest": SimpleNamespace, "SUPPORT_BUNDLE_DIR": tmp_path,
-        "datetime": datetime, "timezone": timezone, "secrets": secrets, "os": os,
-        "tempfile": tempfile, "zipfile": zipfile, "Path": Path,
-        "app": SimpleNamespace(version="fixture"), "runtime_paths": SimpleNamespace(PORTABLE_MODE=True),
-        "DIAGNOSTIC_LOGGER": SimpleNamespace(log_level="info", tail_lines=lambda limit: []),
-        "debug_logging_enabled": lambda: False,
-        "build_agentic_app_bootstrap_payload": lambda **kwargs: {},
-        "diagnostics_state": lambda: {}, "safety_posture_state": lambda: {},
-        "SUB_AGENT_COLLABORATION": SimpleNamespace(recent_events=lambda **kwargs: [], list_tasks=lambda **kwargs: []),
-        "write_support_bundle_member": lambda bundle, name, value, *args: bundle.writestr(name, json.dumps(value)),
-        "write_support_bundle_text_member": lambda bundle, name, value: bundle.writestr(name, ""),
-        "emit_log": lambda *args: None, "to_artifact_url": lambda value: value})
-    functions(scope, "build_support_bundle")
-    result = scope["build_support_bundle"](SimpleNamespace(log_limit=10, include_full_paths=False))
+def test_actual_support_bundle_exports_doctor_failure_phase_type_request_id(tmp_path, monkeypatch):
+    data = doctor_snapshot(monkeypatch)
+    diagnostics = dashboard.DIAGNOSTICS
+    monkeypatch.setattr(diagnostics.archive, "directory", tmp_path)
+    monkeypatch.setattr(diagnostics.archive, "privacy", DiagnosticPrivacy(tmp_path))
+    monkeypatch.setattr(diagnostics, "build_bootstrap", lambda **_: {})
+    monkeypatch.setattr(type(diagnostics.checkpoints), "list_checkpoints", lambda self, params: [])
+    monkeypatch.setattr(diagnostics, "recent_audit_logs", lambda **_: [])
+    monkeypatch.setattr(type(diagnostics.subagents), "recent_events", lambda self, **_: [])
+    monkeypatch.setattr(type(diagnostics.subagents), "list_tasks", lambda self, **_: [])
+    monkeypatch.setattr(diagnostics.settings, "diagnostics_state", lambda: {"safetyPosture": {}})
+    monkeypatch.setattr(diagnostics.settings, "safety_posture_state", lambda: {})
+    monkeypatch.setattr(diagnostics.logs.manager, "tail_lines", lambda _: [])
+    monkeypatch.setattr(diagnostics.logs, "emit_log", lambda *_: None)
+    monkeypatch.setattr(diagnostics, "artifact_url", lambda path: path)
+    result = diagnostics.build_support_bundle(SupportBundleRequest(logLimit=10))
     with zipfile.ZipFile(result["bundlePath"]) as archive:
         doctor = json.loads(archive.read("doctor.json"))
     assert doctor["restoreFailureDiagnostics"] == data

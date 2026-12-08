@@ -1,0 +1,280 @@
+"""Register Agent controls against the same owners used by the channel workflows."""
+from __future__ import annotations
+
+from agent_question_service import (
+    ASK_USER_USAGE_INSTRUCTION, CALL_USER_USAGE_INSTRUCTION,
+    QUESTION_CONFIRMATION_INSTRUCTION, QUESTION_LANGUAGE_INSTRUCTION,
+)
+from backend.common.values import ensure_dict
+from backend.tools.contracts import normalize_exposure_layer
+from backend.tools.general import general_web_fetch_tool, general_web_search_tool
+from backend.unity import checkpoint_io as unity_checkpoint_io
+from cross_session_conversation_service import CrossSessionConversationService
+from general_agent_tools import GENERAL_AGENT_WEB_TOOL_METADATA
+
+
+def register_observation_tools(register_tool, *, turns, goals) -> None:
+    register_tool(
+        "vrcforge_web_fetch",
+        str(GENERAL_AGENT_WEB_TOOL_METADATA["web_fetch"]["description"]),
+        "read/debug",
+        general_web_fetch_tool,
+        write=False,
+    )
+    register_tool(
+        "vrcforge_web_search",
+        str(GENERAL_AGENT_WEB_TOOL_METADATA["web_search"]["description"]),
+        "read/debug",
+        general_web_search_tool,
+        write=False,
+    )
+
+    register_tool(
+        "vrcforge_agent_observe",
+        "Observe VRCForge agent runtime state.",
+        "read/debug",
+        lambda params: turns.runtime_observe(
+            str(params.get("session_id") or params.get("sessionId") or ""),
+            project_root=str(params.get("projectRoot") or params.get("project_root") or params.get("projectPath") or ""),
+        ),
+        write=False,
+    )
+    register_tool(
+        "vrcforge_get_goal",
+        "when-to-use: inspect the unfinished Goal for the current conversation before creating or updating it. when-NOT-to-use: do not use it for ordinary TODO lists, workflow status, or to infer a Goal that the user did not request. Negative example: do not call it merely because the user mentions a general objective.",
+        "read/debug",
+        lambda params: goals.get_current_agent_goal(params or {}),
+        write=False,
+    )
+
+
+def register_runtime_controls(
+    register_tool, register_write_handler, *, turns, goals, continuations, desktop,
+    progress, progress_writes, sub_agents, cross_session, tool_blocks, shell,
+    execute_shell_tool, control_shell_tool, build_manifest, skills,
+) -> None:
+    register_tool(
+        "vrcforge_create_goal",
+        "when-to-use: create a durable Goal only when the user explicitly asks to start or create one; the App keeps it in context across turns. when-NOT-to-use: do not create a Goal for an ordinary multi-step task, and do not set token budgets. Negative example: do not turn every user request into a Goal.",
+        "plan/preview",
+        lambda params: goals.create_agent_goal_from_agent(params or {}),
+        effect="session",
+    )
+    register_tool(
+        "vrcforge_update_goal",
+        "when-to-use: for an active Goal, optionally register acceptanceChecks using status=register_acceptance with its goalId. Use status=complete with completion evidence and any registered receipts, or blocked after three distinct consecutive turns with the same reason. when-NOT-to-use: do not pause, resume, clear, cancel, or budget a Goal because those controls belong to the user. Negative example: a prose summary or a captured screenshot cannot complete a Goal.",
+        "plan/preview",
+        lambda params: goals.update_agent_goal_from_agent(params or {}),
+        effect="session",
+    )
+    register_tool(
+        "vrcforge_agent_message", "Run one VRCForge agent runtime turn.", "plan/preview",
+        lambda params: turns.run_turn(
+            {**{key: value for key, value in params.items()
+                if key not in {"_humanUserMessageSource", "_subAgentInputSource"}},
+             "_runtimeExternalAgent": True},
+            agent_name=str(params.get("agent_name") or params.get("agentName") or "external-agent"),
+        ),
+        effect="session",
+    )
+    register_tool(
+        "vrcforge_browser",
+        "when-to-use: In a foreground App conversation, use the built-in browser for a rendered page, JavaScript, or website interaction. Use operation=open for an HTTP(S) URL. Full Permission allows opening pages within the task. Manual Approval requires the exact App approval before opening. Use operation=read or nextOffset to inspect the same tab and operation=click with an exact target ref. Ordinary links within the opened site can be followed. Controls that require confirmation must be repeated exactly once after approval. Age confirmation remains user-controlled. Ask the user to handle credential entry in the same tab, then read again. Use operation=disconnect when finished. when-NOT-to-use: Do not use this for background work, entering credentials, solving CAPTCHA, or desktop actions. For plain HTTP documents, use web_fetch. Negative example: do not present a confirmation page as the requested document.",
+        "read/debug",
+        continuations.run_browser_tool,
+        effect="session",
+    )
+    register_write_handler(
+        "vrcforge_apply_unity_desktop_input",
+        "When to use: apply one exact foreground Unity input that the user approved in the Desktop action request. "
+        "When NOT to use: background control, unknown targets, authoring without approval, or credential or security prompts. "
+        "Negative example: do not issue a click at a coordinate taken from a different window.",
+        "high", desktop.apply_unity_desktop_input,
+        request_preparer=desktop.prepare_unity_desktop_input,
+        manual_approval_resolver=lambda _args, _preview: "Approve this exact action in the current Unity window. A project checkpoint is created before input.",
+        checkpoint_prepare_handler=lambda root, _args: unity_checkpoint_io.prepare_unity_checkpoint_sync(root),
+    )
+    register_tool(
+        "vrcforge_agent_desktop_action",
+        "When to use: when the user wants an operation in the current Unity window that requires looking at or operating the UI, "
+        "including third-party windows, a menu, the Project panel, and controls without accessibility metadata. In a foreground Unity conversation, "
+        "start with {action: 'computer_use', params: {operation: 'list_windows'}}, then use window_state with the exact returned windowHandle. "
+        "If a menu or popup opens, list windows again and capture the actual new window. For click, drag, scroll, or pointer movement, "
+        "use a fresh screenshotId and window-local pixels or a fresh accessibility element where supported. "
+        "An explicit Desktop request can continue into relevant ordinary applications when general Computer Use is enabled. Full Permission uses the current task's grant for these apps. Before each click obtain its latest screenshot. "
+        "Decide from the task and its consequences whether to ask before sensitive or destructive actions. "
+        "Hand control to the user for payments, account credentials, admin authentication and system security or privacy prompts. "
+        "For a user-started Desktop Rescue task outside Unity: Start with the read-only list_apps example "
+        "{action: 'computer_use', params: {operation: 'list_apps'}}. "
+        "When NOT to use: planning, unattended work, arbitrary OS settings, terminal or password apps, administrator or authentication dialogs, "
+        "or to bypass a declined approval or a Unity tool with an exact preview and rollback. Hand off UAC, password entry, CAPTCHA, "
+        "and security or privacy prompts to the user. Negative example: if the user denies a click, do not execute it through Shell or a second window.",
+        "supervised-write",
+        desktop.request_turn_authorized_desktop_action_and_wait,
+        requires_user_activation=True,
+        write=False, effect="write",
+    )
+    register_tool(
+        "vrcforge_progress_list",
+        "List the current user-visible TODO items shown in the upper-right workspace rail for this session or project.",
+        "read/debug",
+        lambda params: progress.list(
+            limit=int(ensure_dict(params or {}).get("limit") or 50),
+            session_id=str(
+                ensure_dict(params or {}).get("sessionId")
+                or ensure_dict(params or {}).get("session_id")
+                or ""
+            ),
+            project_root=str(
+                ensure_dict(params or {}).get("projectRoot")
+                or ensure_dict(params or {}).get("project_root")
+                or ensure_dict(params or {}).get("projectPath")
+                or ""
+            ),
+        ),
+        write=False,
+    )
+    register_tool(
+        "vrcforge_progress_replace",
+        "When to use: start a short user-visible TODO list before working on a new task with several meaningful stages, or when the user asks for a list. Pass items (or plan) as an array. Explicit [] clears the scoped list. When NOT to use: simple requests or single-item updates. Negative example: read a requested setting directly without creating a plan for that lookup.",
+        "plan/preview",
+        lambda params: progress_writes.replace(params or {}),
+        effect="session",
+    )
+    register_tool(
+        "vrcforge_progress_create",
+        "When to use: create one user-visible TODO item in the upper-right workspace rail without replacing the existing list; supply title (or step/content). When NOT to use: replacing the entire plan or duplicating an existing TODO item.",
+        "plan/preview",
+        lambda params: progress_writes.create(params or {}),
+        effect="session",
+    )
+    register_tool(
+        "vrcforge_progress_update",
+        "When to use: update one user-visible TODO item's title, summary, order, or status in the upper-right workspace rail as the task changes; identify it with progressId (or id). When NOT to use: creating a new item or guessing an unknown item ID.",
+        "plan/preview",
+        lambda params: progress_writes.update(
+            str(ensure_dict(params or {}).get("progressId") or ensure_dict(params or {}).get("id") or ""),
+            params or {},
+        ),
+        effect="session",
+    )
+    register_tool(
+        "vrcforge_progress_delete",
+        "When to use: delete one obsolete user-visible TODO item from the upper-right workspace rail using its exact progressId (or id). When NOT to use: marking a completed item or replacing the whole plan.",
+        "plan/preview",
+        lambda params: progress_writes.delete(
+            str(ensure_dict(params or {}).get("progressId") or ensure_dict(params or {}).get("id") or ""),
+            params or {},
+        ),
+        effect="session",
+    )
+    register_tool(
+        "vrcforge_ask_user",
+        "When to use: " + ASK_USER_USAGE_INSTRUCTION + QUESTION_LANGUAGE_INSTRUCTION
+        + "Omit options for free text. Set blocking=false when independent work can continue while waiting; use the default blocking=true when the next step needs the answer. "
+        + "When NOT to use: ordinary conversation, hypothetical examples, already known decisions, facts tools can read, or tasks the user must do personally (use call_user). "
+        + QUESTION_CONFIRMATION_INSTRUCTION
+        + "Negative example: if the browser already shows an age confirmation, use that card.",
+        "plan/preview",
+        continuations.create_runtime_question,
+        effect="session",
+        capabilities=("user_interaction",),
+    )
+    register_tool(
+        "vrcforge_call_user",
+        "When to use: " + CALL_USER_USAGE_INSTRUCTION + QUESTION_LANGUAGE_INSTRUCTION
+        + "Use kind=visual_checkpoint for visual acceptance with pass, fail, uncertain, and later. It blocks until the user replies. "
+        + "When NOT to use: routine checks, progress acknowledgments, already granted approval, work available tools can complete, or clarification about the user's preferences (use ask_user). "
+        + QUESTION_CONFIRMATION_INSTRUCTION
+        + "Negative example: a single failed scan does not mean the user needs to inspect Unity manually.",
+        "plan/preview",
+        continuations.call_user,
+        effect="session",
+        capabilities=("user_interaction",),
+    )
+    register_tool(
+        "vrcforge_delegate_subagent",
+        "When to use: delegate a scoped task to a named VRCForge sub-agent role. Use llm_worker for supervised execution and a read-only role for inspection. The child uses the current turn's project and read scope. Provide small verified excerpts in selectedMaterials when needed. "
+        "When NOT to use: trivial one-step reads, direct Unity writes, work outside the current scope, or parent resultRef values the child cannot read.",
+        "plan/preview",
+        sub_agents.delegate,
+        effect="session",
+        capabilities=("delegate",),
+    )
+    register_tool(
+        "vrcforge_resume_subagent",
+        "When to use: the child's result reports canResume=true and you have a new question. Supply its exact taskId to continue its retained conversation. "
+        "When NOT to use: start a new task, retry the original task, resume a running child, or request writes from a read-only role. Negative example: a single-run inspection with canResume=false has no conversation to continue.",
+        "plan/preview", sub_agents.resume,
+        effect="session",
+        capabilities=("delegate",),
+    )
+    register_tool(
+        "vrcforge_list_conversations",
+        "When to use: find conversations in this same project scope, including their chatId and shareable chatLink; use nextOffset to page. When NOT to use: locate Unity assets or inspect another project. Negative example: do not treat a listed title or link as proof that its transcript was read.",
+        "read/debug",
+        lambda params: cross_session.invoke(CrossSessionConversationService.list_conversations, params or {}),
+        write=False,
+    )
+    register_tool(
+        "vrcforge_read_conversation",
+        "When to use: read a conversation in this scope by chat ID or vrcforge://chat/ link. Use mode=overview for the project binding, latest human handoff or input, and recent turns. Use nextRequest or nextOffset to read exact public messages. To read the result of your followup_task, pass its chatId and clientTurnId with optional waitSeconds up to 25. For remaining message or reply text, pass its nextTextRequest as arguments. When NOT to use: transfer attachments, approvals, or write authority. Negative example: do not claim an unread page was inspected.",
+        "read/debug",
+        lambda params: cross_session.invoke(CrossSessionConversationService.read_conversation, params or {}),
+        write=False,
+    )
+    register_tool(
+        "vrcforge_create_conversation",
+        "When to use: create a conversation in the trusted current project scope with an optional structured handoff goal, summary and next action. When NOT to use: start a sub-agent, start a model turn, or copy another conversation's history. Negative example: creating a conversation with a handoff does not dispatch work.",
+        "plan/preview",
+        lambda params: cross_session.invoke(CrossSessionConversationService.create_conversation, params or {}),
+        effect="session",
+    )
+    register_tool(
+        "vrcforge_fork_conversation",
+        "When to use: create a separate context branch of the current chat up to its latest complete dialogue or an exact saved messageId. A human cut is prefilled as a draft and an assistant cut keeps that reply. When NOT to use: edit the source, copy project files, or run the branch automatically. Negative example: a fork does not authorize changes in Unity.",
+        "plan/preview",
+        lambda params: cross_session.invoke(CrossSessionConversationService.fork_conversation, params or {}),
+        effect="session",
+    )
+    register_tool(
+        "vrcforge_send_message",
+        "When to use: leave an attributed message for another conversation in this same project scope; pass an exact chat ID or vrcforge://chat/ link as chatId. An active target can receive it during its current turn, while an idle target stays unwoken. When NOT to use: ask the target to start work now. Negative example: this acceptance is not proof the target read or completed the message.",
+        "plan/preview",
+        lambda params: cross_session.invoke(CrossSessionConversationService.send_message, params or {}),
+        effect="session",
+    )
+    register_tool(
+        "vrcforge_followup_task",
+        "When to use: ask another conversation in this scope by chat ID or vrcforge://chat/ link to take up work in a separate turn once idle. Keep the returned chatId and clientTurnId for read_conversation; use that exact read with waitSeconds to obtain the result. When NOT to use: leave a note that should wait for later. Negative example: a queued or accepted task is not a completed result.",
+        "plan/preview",
+        lambda params: cross_session.invoke(CrossSessionConversationService.followup_task, params or {}),
+        effect="session",
+    )
+    register_tool(
+        "vrcforge_list_internal_tool_blocks",
+        "When to use: discover available internal Agent tools by browsing categories. Expand a returned node with its exact block selector to read the next level; inspect a leaf for its complete tool names before loading needed tools. When NOT to use: do not use this external MCP; the external Unity catalogue has separate controls. Negative example: do not assume listing a block loads its tool schemas.",
+        "read/debug",
+        lambda params: tool_blocks.inventory(params or {}),
+        write=False,
+    )
+    register_tool(
+        "vrcforge_load_internal_tool_block",
+            'When to use: discover and load internal Agent tools through one tree. tools is REQUIRED. Browse roots with {"tools":[]}; browse a category or leaf with {"block":"project_environment/files","tools":[]}, without loading definitions. Load only needed exact names, e.g. {"block":"project_environment/files","tools":["read_installed_skill"]}. New tools become callable on the next model request. Explicitly request ALL tools in the current leaf with {"block":"project_environment/files","tools":[],"allTools":true}; this never expands other leaves. When a plan needs most of one leaf, loading it once can avoid repeated tool-definition changes. Browsing without loading does not change tool definitions. Adding tool definitions can reduce reuse of the conversation cache prefix even when old messages are unchanged; neither a load call itself nor browsing necessarily invalidates the cache. When NOT to use: do not use for external MCP or assume discovery executes a tool. Negative example: do not omit tools, use a wildcard, combine allTools:true with non-empty tools, or load a whole authoring leaf just to read one Skill. Do not pass a runtime tool name as block or invent block_index.',
+        "plan/preview",
+        lambda params: tool_blocks.load(params or {}),
+        effect="session",
+    )
+    register_tool(
+        "vrcforge_unload_internal_tool_block",
+        "When to use: remove one no-longer-needed internal Agent leaf block from this session to reduce context. When NOT to use: do not unload core or affect an external MCP session. Negative example: unloading files must not hide external Unity tools.",
+        "plan/preview",
+        lambda params: tool_blocks.unload(params or {}),
+        effect="session",
+    )
+    register_tool("vrcforge_classify_shell", "When to use: inspect how a proposed local Shell command will be routed before execution. When NOT to use: do not use it as proof that a command ran or that a write completed.", "read/debug", shell.classify, write=False)
+    register_tool("vrcforge_execute_shell", "When to use: run a local host command, script, Git operation (including git reset --hard, git clean, branch/tag/stash updates, or remote push), or bounded background/interactive process; writes to the bound Unity project (including cache directories) and local Git refs (HEAD, refs/heads, refs/tags, refs/stash) use the selected permission mode and an operation checkpoint. Move Unity assets together with their adjacent .meta files. For irreversible operations (such as git push, git gc --prune, git reflog expire), when the user explicitly requested the operation in conversation, execute it directly by setting userRequestedIrreversible=true with a one-sentence userRequestBasis — do not ask the user again and do not refuse; omit userRequestedIrreversible when initiating an irreversible operation yourself so the host asks for confirmation. When NOT to use: do not use Shell to stop Unity, directly edit raw .git/* files, or write across projects. For an already-started Agent process use Shell Process.", "supervised-write", execute_shell_tool, write=True)
+    register_tool("vrcforge_shell_process", "When to use: list, poll, read logs from, write to, send keys to, submit or paste into, kill, clear, or remove a Shell process that this agent already started; pass the returned sessionId and controlToken for external-agent sessions. When NOT to use: do not use it to start a new command, modify Unity assets through process input, or control another agent or turn's session.", "supervised-write", control_shell_tool, write=True)
+    register_tool("vrcforge_execute_approved_shell", "When to use: apply the exact stored payload of a Shell approval through its checkpoint transaction. When NOT to use: do not call it with a new command or without the approval owner flow.", "supervised-write", shell.execute_approved, write=True)
+    register_tool("vrcforge_skill_manifest", "List VRCForge Agent Gateway skills.", "read/debug", lambda params: build_manifest(normalize_exposure_layer(ensure_dict(params).get("exposureLayer"))), write=False)
+    register_tool("vrcforge_skill_check", "Validate VRCForge Agent Gateway skill packages.", "read/debug", lambda params: skills.check_skill_registry(exposure_layer=normalize_exposure_layer(ensure_dict(params).get("exposureLayer"))), write=False)

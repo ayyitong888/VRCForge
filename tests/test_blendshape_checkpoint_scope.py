@@ -1,8 +1,10 @@
+from backend.unity import checkpoint_footprint, checkpoint_io
 from pathlib import Path
 import copy
 
 import pytest
 
+from backend.unity import editor as unity_editor
 from prepared_unity_execution import build_prepared_execution_plan, install_prepared_calls
 from unity_blendshape_checkpoint import prepare_blendshape_checkpoint
 
@@ -229,11 +231,11 @@ def test_dashboard_checkpoint_uses_direct_target_and_private_component_owner(mon
         captured["prepare"] = (root, kwargs)
         return {"ok": True}
 
-    monkeypatch.setattr(dashboard_server, "list_execution_targets_sync", discover)
-    monkeypatch.setattr(dashboard_server, "read_component_property_sync", inspect_owner)
-    monkeypatch.setattr(dashboard_server, "prepare_unity_checkpoint_sync", prepare)
+    monkeypatch.setattr(unity_editor, "list_execution_targets_sync", discover)
+    monkeypatch.setattr(unity_editor, "read_component_property_sync", inspect_owner)
+    monkeypatch.setattr(checkpoint_io, "prepare_unity_checkpoint_sync", prepare)
     request = {**ARGUMENTS, "_checkpointTargetTool": "vrcforge_apply_blendshapes"}
-    result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(ROOT, request)
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(ROOT, request)
     assert result["ok"] is True
     assert captured["owner"]["executionTarget"]["scope"] == "component"
     assert captured["owner"]["executionTarget"]["component"]["globalObjectId"] == "component-guid"

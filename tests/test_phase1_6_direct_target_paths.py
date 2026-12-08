@@ -1,8 +1,8 @@
 from __future__ import annotations
+from unity_execution_plans_scene import build_scene_execution_plan
 
 import base64
 import copy
-from dataclasses import replace
 import hashlib
 from pathlib import Path
 from typing import Any
@@ -10,8 +10,11 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-import dashboard_server
-from agent_gateway import AgentGateway, create_agent_mcp_app
+from backend.unity import editor as unity_editor
+from backend.unity import scene as unity_scene
+from backend.host import composition
+from backend.host.gateway import AgentGateway
+from external_mcp_approval import create_agent_mcp_app
 from agent_mcp_2026 import PROTOCOL_VERSION
 from tests.test_phase1_5_core_client import _PersistentFakeCore
 from tests.test_unity_mcp_core_client import (
@@ -131,10 +134,10 @@ def _register_direct_property_tools(
     checkpoints_created: list[dict[str, Any]],
 ) -> None:
     def _get_property(params: dict[str, Any]) -> dict[str, Any]:
-        return dashboard_server.read_component_property_sync(params)
+        return unity_editor.read_component_property_sync(params)
 
     def _set_property(params: dict[str, Any]) -> dict[str, Any]:
-        return dashboard_server.set_component_property_sync(params)
+        return unity_scene.set_component_property_sync(params)
 
     def _prepare_checkpoint(project_root: Path, arguments: dict[str, Any]) -> dict[str, Any]:
         from unity_component_checkpoint import prepare_component_property_checkpoint
@@ -152,12 +155,12 @@ def _register_direct_property_tools(
         return prepare_component_property_checkpoint(
             project_root,
             arguments,
-            build_plan=dashboard_server.build_scene_execution_plan,
+            build_plan=build_scene_execution_plan,
             inspect_owner=_get_property,
             prepare=fake_prepare,
         )
 
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
     gateway.register_tool(
         "vrcforge_get_property",
         "When to use: Read a component property by path or GlobalObjectId. When NOT to use: Modifying a property.",
@@ -171,12 +174,12 @@ def _register_direct_property_tools(
         "medium",
         _set_property,
         checkpoint_prepare_handler=_prepare_checkpoint,
-        approved_execution_plan_builder=lambda args: dashboard_server.build_scene_execution_plan("vrcforge_set_property", args),
+        approved_execution_plan_builder=lambda args: build_scene_execution_plan("vrcforge_set_property", args),
         requires_approved_execution_context=True,
     )
-    gateway.approval_transactions._ports = replace(
-        gateway.approval_transactions._ports,
-        is_unity_project_root=lambda root: str(root) in fake_cores or Path(root).is_dir(),
+    monkeypatch.setattr(
+        "backend.approval.transactions.is_unity_project_root",
+        lambda root: str(root) in fake_cores or Path(root).is_dir(),
     )
 
 
@@ -263,10 +266,10 @@ def test_direct_read_write_reload_100_objects_and_connected_project_selection(
 
     try:
         gateway = AgentGateway(tmp_path / "gw1" / "gateway.json", tmp_path / "gw1" / "audit")
-        cfg = gateway.ensure_config()
+        cfg = gateway.external_config.ensure_config()
         cfg.enabled = True
         cfg.permission_mode = "approve_every_write"
-        gateway.save_config(cfg)
+        gateway.external_config.save_config(cfg)
         _register_direct_property_tools(gateway, monkeypatch=monkeypatch, fake_cores=fake_cores, checkpoints_created=checkpoints_created)
 
         with _new_mcp_client(gateway) as client:
@@ -368,9 +371,9 @@ def test_direct_read_write_reload_100_objects_and_connected_project_selection(
         desc_a["instanceId"] = token_a["instance"]
         _write_descriptor(desc_path_a, desc_a, core_a.port)
         restarted_gw = AgentGateway(tmp_path / "gw2" / "gateway.json", tmp_path / "gw2" / "audit")
-        cfg2 = restarted_gw.ensure_config()
+        cfg2 = restarted_gw.external_config.ensure_config()
         cfg2.enabled = True
-        restarted_gw.save_config(cfg2)
+        restarted_gw.external_config.save_config(cfg2)
         _register_direct_property_tools(restarted_gw, monkeypatch=monkeypatch, fake_cores=fake_cores, checkpoints_created=checkpoints_created)
 
         with _new_mcp_client(restarted_gw) as client2:

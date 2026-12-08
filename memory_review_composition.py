@@ -7,15 +7,18 @@ runtime coordinator, and FastAPI-facing host into one explicit graph.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Mapping, Protocol
+from typing import Any, Awaitable, Callable, Mapping
 
 from agent_memory_store import AgentMemoryStore
 from background_goal_runtime import ProviderPreflightCache, RuntimeLaneBudget
 from memory_consolidation import MemoryConsolidationService
 from memory_consolidation_sources import MemoryScope
-from memory_review_dashboard_adapter import MemoryReviewDashboardAdapter, MemoryReviewSourceCommitLock
+from backend.sessions.source_commit import SourceCommit
+from memory_review_dashboard_adapter import MemoryReviewDashboardAdapter
 from memory_review_host import MemoryReviewHost, MemoryReviewProviderContext, MemoryReviewSourceInventory
 from memory_review_runtime import MemoryReviewIdleGate, MemoryReviewRuntimeCoordinator
 
@@ -24,22 +27,14 @@ Broadcast = Callable[[str, Any], Awaitable[None]]
 ProviderCall = Callable[[Any, Mapping[str, Any], int], Mapping[str, Any]]
 
 
-class LockPort(Protocol):
-    """The narrow lock capability shared by the existing durable stores."""
-
-    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool: ...
-
-    def release(self) -> None: ...
-
-
 @dataclass(frozen=True, slots=True)
 class MemoryReviewCompositionPorts:
     """Typed dependencies supplied by the dashboard composition root."""
 
     accepted_memory_store: AgentMemoryStore
     review_root: Callable[[], Path]
-    shared_state_lock: LockPort
-    audit_append_lock: LockPort
+    shared_state_lock: AbstractContextManager
+    audit_append_lock: AbstractContextManager
     list_memory: Callable[[int, str], dict[str, Any]]
     acquire_background_project_read: Callable[[str], bool]
     release_background_project_read: Callable[[str], bool]
@@ -51,8 +46,7 @@ class MemoryReviewCompositionPorts:
     broadcast: Broadcast
     emit_warning: Callable[[str], None]
     provider_call: ProviderCall
-    chat_lock: LockPort
-    sub_agent_source_commit_lock: Callable[[], LockPort]
+    sub_agent_source_commit_lock: Callable[[], AbstractContextManager]
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,7 +57,7 @@ class MemoryReviewComposition:
     adapter: MemoryReviewDashboardAdapter
     runtime: MemoryReviewRuntimeCoordinator
     idle_gate: MemoryReviewIdleGate
-    source_commit_lock: MemoryReviewSourceCommitLock
+    source_commit: Callable[[], AbstractContextManager[None]]
     host: MemoryReviewHost
     broadcast: Broadcast
 
@@ -135,13 +129,13 @@ def build_memory_review_composition(ports: MemoryReviewCompositionPorts) -> Memo
         )
 
     runtime = ports.build_runtime(ports.lane_budget, ports.preflight, on_changed)
-    source_commit_lock = MemoryReviewSourceCommitLock(
-        service.transaction_lock,
-        ports.shared_state_lock,
-        ports.chat_lock,
-        ports.sub_agent_source_commit_lock(),
-        ports.audit_append_lock,
-    )
+    prefix = SourceCommit(adapter.chat_lock, service.transaction_lock)
+    task_sources = ports.sub_agent_source_commit_lock()
+
+    @contextmanager
+    def source_commit() -> Iterator[None]:
+        with prefix.hold(), task_sources, ports.audit_append_lock:
+            yield
 
     def resolve_scope(scope: str = "", project_root: str = "") -> tuple[MemoryScope, str]:
         return adapter.resolve_scope(
@@ -173,7 +167,7 @@ def build_memory_review_composition(ports: MemoryReviewCompositionPorts) -> Memo
         acquire_background_lease=ports.acquire_background_project_read,
         release_background_lease=ports.release_background_project_read,
         on_bounded_warning=bounded_warning,
-        source_commit_lock=source_commit_lock,
+        source_commit=source_commit,
         idle_gate=idle_gate,
     )
     ports.lane_budget.set_interactive_acquire_callback(idle_gate.signal_activity)
@@ -182,7 +176,7 @@ def build_memory_review_composition(ports: MemoryReviewCompositionPorts) -> Memo
         adapter=adapter,
         runtime=runtime,
         idle_gate=idle_gate,
-        source_commit_lock=source_commit_lock,
+        source_commit=source_commit,
         host=host,
         broadcast=ports.broadcast,
     )

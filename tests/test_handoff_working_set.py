@@ -7,7 +7,7 @@ from agent_native_handoff_blocks import NATIVE_MACHINE_HANDOFF_ID, fit_handoff_p
 from agent_runtime_session_state import native_model_history
 from agent_tool_result_reader import bind_tool_result_context, read_tool_result
 from context_compaction import MODEL_HANDOFF_PREFIX
-from runtime_planner_service import sanitize_planner_observation_text
+from backend.context.observations import sanitize_planner_observation_text
 
 
 def _task(text, status, **extra):

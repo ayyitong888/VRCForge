@@ -5,24 +5,25 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agent_gateway import AgentGateway
+from backend.unity import editor as unity_editor
+from backend.host.gateway import AgentGateway
 
 
 def test_component_recovery_reads_the_core_property_value(monkeypatch, tmp_path):
-    import dashboard_server as server
+    from backend.host import composition as server
 
     hint = {"gameObjectPath": "Avatar/Tail", "componentType": "UnityEngine.SkinnedMeshRenderer",
             "componentIndex": 0, "propertyPath": "enabled", "value": False}
     recovery = {"projectRoot": str(tmp_path), "targetTool": "vrcforge_set_property", "readbackHint": hint}
     monkeypatch.setattr(type(server.UNITY_STATUS), "build_unity_status_snapshot", lambda self, **_: {"connected": True})
     receipt = {"ok": True, "propertyPath": "enabled", "propertyValue": False, "valueIncomplete": False}
-    monkeypatch.setattr(server, "read_component_property_sync", lambda _: receipt)
-    assert server._probe_interrupted_apply_recovery_readback(recovery)["status"] == "done"
+    monkeypatch.setattr(unity_editor, "read_component_property_sync", lambda _: receipt)
+    assert server.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(recovery)["status"] == "done"
     receipt["propertyValue"] = True
-    assert server._probe_interrupted_apply_recovery_readback(recovery)["status"] == "unknown"
+    assert server.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(recovery)["status"] == "unknown"
     receipt.pop("propertyValue")
     hint["value"] = None
-    assert server._probe_interrupted_apply_recovery_readback(recovery)["status"] == "unknown"
+    assert server.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(recovery)["status"] == "unknown"
 
 
 def create_unity_project(root: Path) -> Path:

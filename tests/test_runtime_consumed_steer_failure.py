@@ -1,4 +1,5 @@
 """Confirmed steer receipts survive an unexpected terminal runtime failure."""
+from backend.agent import loop as turn_loop
 import json
 import os
 from pathlib import Path
@@ -6,14 +7,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_runtime_native_turn import NativeRuntimeTurn
 
 
 def _native(gateway, sid="receipt-session", cid="receipt-client", callback=None):
     gateway.runtime_sessions.begin_turn(session_id=sid, turn_id="receipt-turn", client_turn_id=cid)
     return NativeRuntimeTurn(
-        gateway.runtime_sessions, SimpleNamespace(native_result_observation=lambda item, **_kw: item), sid, "receipt-turn",
+        gateway.runtime_sessions, lambda item, **_kw: item, sid, "receipt-turn",
         "offline-binding", "original task", [], None, None, None, client_turn_id=cid,
         on_steer_consumed=callback,
     )
@@ -76,7 +77,7 @@ def test_live_delta_receipt_is_published_before_the_next_model_request(tmp_path)
 
     gateway, _, _ = setup_gateway(tmp_path, [first_request, second_request])
     holder["gateway"] = gateway
-    gateway._runtime_status_changed = events.append
+    gateway.turns._runtime_status_changed = events.append
     result = run(gateway, tmp_path)
     assert result["consumedSteerInputIds"] == ["live-confirmed"]
 
@@ -121,14 +122,14 @@ def test_live_steer_binds_attachments_to_its_own_provider_input(tmp_path, steer_
         return {"role": "assistant", "content": "Final response"}
 
     gateway, _, _ = setup_gateway(tmp_path, [first_request, second_request])
-    gateway._vision_profile_enabled = lambda: False
+    gateway.turns._vision_profile_enabled = lambda: False
     result = run(gateway, tmp_path, message=shared_message, attachments=[{
         "id": "initial", "name": "initial.png", "type": "image/png", "size": 7,
         "payloadKind": "data_url", "dataUrl": initial_image,
     }])
     assert result["consumedSteerInputIds"] == ["steer-with-attachments"]
-    with gateway.runtime_planner.bind_turn({}):
-        binding = gateway.runtime_planner.native_conversation_binding(str(tmp_path))
+    with gateway.turns.runtime_planner.turn_scope.bind({}):
+        binding = gateway.turns.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
     snapshot = gateway.runtime_sessions.native_conversation("native-session", binding=binding)
     assert all(isinstance(item.get("content"), (str, type(None))) for item in snapshot["messages"])
     assert "data:image/" not in json.dumps(snapshot)
@@ -155,9 +156,9 @@ def test_original_unexpected_failure_preserves_exact_confirmed_ids_and_replay(tm
         if raw.get("replayInputIds"):
             receipt_ids = raw["replayInputIds"]
     published = []
-    monkeypatch.setattr(gateway, "_runtime_turn_completed", published.append)
+    monkeypatch.setattr(gateway.turns, "_runtime_turn_completed", published.append)
 
-    def body(params, **_kwargs):
+    def body(_engine, params, **_kwargs):
         native = _native(gateway)
         params.update(_runtimeTurnStarted=True, _resolvedRuntimeSessionId="receipt-session",
                       _resolvedRuntimeTurnId="receipt-turn", _resolvedRuntimeClientTurnId="receipt-client")
@@ -168,9 +169,9 @@ def test_original_unexpected_failure_preserves_exact_confirmed_ids_and_replay(tm
                                               input_id="late-unconsumed", message="same input text")
         raise AttributeError(error_message)
 
-    monkeypatch.setattr(gateway, "_runtime_message_impl_body", body)
+    monkeypatch.setattr(turn_loop, "run_turn_body", body)
     with pytest.raises(AttributeError, match="bound_target_snapshot"):
-        gateway._runtime_message_impl({"message": "ordinary task"})
+        gateway.turns.execute({"message": "ordinary task"})
     terminal = next(row for row in reversed(gateway._runtime_run_ledger.read_events(limit=20))
                     if row.get("event") == "runtime_turn_completed")
     event = terminal["continuationEvent"]
@@ -180,7 +181,7 @@ def test_original_unexpected_failure_preserves_exact_confirmed_ids_and_replay(tm
     assert terminal["error"]["type"] == "AttributeError"
     assert terminal["error"]["message"] == error_message
     assert published == [event]
-    turn = gateway.get_runtime_session("receipt-session")["session"]["turns"][-1]
+    turn = gateway.continuations.get_runtime_session("receipt-session")["session"]["turns"][-1]
     assert turn["consumedSteerInputIds"] == receipt_ids
     assert turn["error"]["message"] == error_message
     assert "late-unconsumed" not in event["consumedSteerInputIds"]

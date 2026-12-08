@@ -1,16 +1,17 @@
+from backend.host.settings import configure_paths
 import pytest
 
-import dashboard_server
-from agent_gateway import AgentGatewayConfig
+from backend.host import composition
+from backend.external.config import AgentGatewayConfig
 from tools import vrcforge_agent_mcp_stdio as stdio
 
 
 @pytest.mark.parametrize("layer", ["planning", "execution"])
 def test_standard_router_loads_runtime_observation_in_gm_leaf(tmp_path, monkeypatch, layer):
-    gateway = dashboard_server.AGENT_GATEWAY
-    old_config, old_audit = gateway.config_path, gateway.audit_dir
-    gateway.configure_paths(tmp_path / "config.json", tmp_path / "audit")
-    gateway.save_config(AgentGatewayConfig(enabled=True, require_token=False,
+    gateway = composition.AGENT_GATEWAY
+    old_config, old_audit = gateway.external_config.path, gateway.audit_dir
+    configure_paths(gateway, tmp_path / "config.json", tmp_path / "audit")
+    gateway.external_config.save_config(AgentGatewayConfig(enabled=True, require_token=False,
                                          execution_mode="full"))
 
     class Bridge:
@@ -21,7 +22,7 @@ def test_standard_router_loads_runtime_observation_in_gm_leaf(tmp_path, monkeypa
             return {"tools": gateway.build_external_mcp_tools(layer, tool_blocks=tool_blocks)}
 
         def call_tool(self, name, arguments, **kwargs):
-            return gateway.call_external_mcp_tool(name, arguments)
+            return gateway.external_tools.call_external_mcp_tool(name, arguments)
 
     captured = {}
     monkeypatch.setattr(stdio, "run_standard_stdio_loop", lambda router: captured.update(router=router))
@@ -48,4 +49,4 @@ def test_standard_router_loads_runtime_observation_in_gm_leaf(tmp_path, monkeypa
         assert "jobId" in catalogue[status]["inputSchema"]["properties"]
         assert not result.get("nextCursor")
     finally:
-        gateway.configure_paths(old_config, old_audit)
+        configure_paths(gateway, old_config, old_audit)

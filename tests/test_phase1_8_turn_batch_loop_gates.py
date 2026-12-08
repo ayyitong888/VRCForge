@@ -1,4 +1,6 @@
 from __future__ import annotations
+from tests.app_turn_fixture import bind_manual_compaction
+from backend.compaction import native as native_compaction
 
 import json
 import subprocess
@@ -8,12 +10,13 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
-import dashboard_server as dashboard
-import runtime_planner_service
-from agent_gateway import AgentGateway
+from backend.agent import retry as agent_retry
+from backend.host import composition as dashboard
+from backend.host.gateway import AgentGateway
 from agent_task_loop import TASK_LOOP_SCHEMA
 from context_compaction import compact_context
-from runtime_planner_service import PlannerTurnMetadata, RuntimePlannerService
+from backend.agent.contracts import PlannerTurnMetadata
+from backend.agent.planner import RuntimePlannerService
 from tests.test_native_context_guard import _Catalog, _Desktop, _NativeModel, _Turn
 
 
@@ -57,9 +60,13 @@ def test_compaction_at_85_keeps_pending_approval_and_manual_compaction_available
         global_instructions=lambda: "",
     )
     gateway.bind_runtime_planner(planner)
-    monkeypatch.setattr(dashboard, "RUNTIME_PLANNER", planner)
+    bind_manual_compaction(monkeypatch, dashboard.turn_routes.manual_compaction, gateway)
     monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(runtime_planner_service, "fit_handoff_post_context", lambda summary, blocks, fit_limit, _m: (summary, blocks, fit_limit + 1))
+    monkeypatch.setattr(dashboard.APPROVAL_DECISIONS, "transactions", gateway.approval_transactions)
+    monkeypatch.setattr(dashboard.APPROVAL_DECISIONS, "continuations", gateway.continuations)
+    monkeypatch.setattr(dashboard.APPROVAL_DECISIONS, "goals", gateway.goal)
+    monkeypatch.setattr(dashboard.APPROVAL_DECISIONS, "runs", gateway.runtime_runs)
+    monkeypatch.setattr(native_compaction, "fit_handoff_post_context", lambda summary, blocks, fit_limit, _m: (summary, blocks, fit_limit + 1))
 
     session_id = "sess-ro-lock"
     gateway.approval_transactions.register_write_handler("vrcforge_test_ro_write", "Write", "high", lambda _a: {"status": "done"})
@@ -82,8 +89,8 @@ def test_compaction_at_85_keeps_pending_approval_and_manual_compaction_available
     )
     approval_id = created["approval"]["id"]
 
-    with planner.bind_turn({}):
-        binding = planner.native_conversation_binding(str(project))
+    with planner.turn_scope.bind({}):
+        binding = planner.turn_scope.native_conversation_binding(str(project))
     state = gateway.runtime_sessions
     for idx, msg in enumerate(("Start goal", "Old context", "Recent reply")):
         state.begin_native_turn(session_id, binding=binding, turn_id=f"t-{idx}", message=msg)
@@ -110,9 +117,13 @@ def test_compaction_at_85_keeps_pending_approval_and_manual_compaction_available
         "expected_project_root": str(project), "global_only": False,
     })
     assert approval.status_code == 200 and approval.json()["ok"], approval.text
-    with planner.bind_turn({}):
-        manual = gateway.compact_native_session(session_id, str(project), trigger="manual", phase="standalone",
-                                                record_provider_usage=lambda _usage: None)
+    with planner.turn_scope.bind({}):
+        manual = planner.native_compaction.compact_session(
+            session_id, str(project), trigger="manual", phase="standalone",
+            binding=gateway.turns._scoped_history_binding(session_id, str(project)),
+            state=gateway.runtime_sessions, progress=gateway.progress, projection=planner.projection,
+            global_instructions=planner._global_instructions, record_provider_usage=lambda _usage: None,
+        )
     assert manual["ok"] is True and manual["pressure"] is True
     session_read = client.get(f"/api/app/agent/session/{session_id}")
     assert session_read.status_code == 200 and "sessionReadOnly" not in session_read.json()["session"]
@@ -179,8 +190,8 @@ def test_unread_pagination_reminds_once_and_stays_in_tool_state_on_direct_reply(
             "nextStep": "done",
         }
 
-    with patch.object(gateway.runtime_planner, "plan_agent_turn", side_effect=fake_plan):
-        out = gateway.runtime_message({"message": "List items", "session_id": "sess-paged", "clientTurnId": "turn-paged"})
+    with patch.object(gateway.turns.runtime_planner, "plan_agent_turn", side_effect=fake_plan):
+        out = gateway.turns.run_turn({"message": "List items", "session_id": "sess-paged", "clientTurnId": "turn-paged"})
 
     assert len(planner_calls) == 3
     reminders = [item for item in planner_calls[2] if item.get("tool") == "runtime_pagination_reminder"]
@@ -237,9 +248,9 @@ def test_five_call_batch_with_invalid_second_call_executes_other_four(tmp_path: 
 
 def test_todo_marked_completed_without_digest_or_completion_checks(tmp_path: Path) -> None:
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    created = gateway.create_agent_progress({"title": "Check shader", "status": "in_progress", "sessionId": "sess-todo"})
+    created = gateway.progress_writes.create({"title": "Check shader", "status": "in_progress", "sessionId": "sess-todo"})
     assert created["progress"]["status"] == "in_progress"
-    updated = gateway.update_agent_progress(created["progress"]["progressId"], {"status": "completed", "sessionId": "sess-todo"})
+    updated = gateway.progress_writes.update(created["progress"]["progressId"], {"status": "completed", "sessionId": "sess-todo"})
     assert updated["progress"]["status"] == "completed"
 
 
@@ -252,7 +263,7 @@ def test_polling_import_20_times_not_flagged_as_loop(tmp_path: Path, monkeypatch
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     _bind_test_planner(gateway)
-    monkeypatch.setattr(gateway, "_wait_for_provider_retry", lambda *_a, **_kw: True)
+    monkeypatch.setattr(agent_retry, "wait_for_provider_retry", lambda *_a, **_kw: True)
     poll_count = 0
 
     def poll_handler(_params: dict) -> dict:
@@ -289,8 +300,8 @@ def test_polling_import_20_times_not_flagged_as_loop(tmp_path: Path, monkeypatch
             }
         return {"planner": "llm", "summary": "Done polling", "reply": "Finished", "continueLoop": False, "nextStep": "done"}
 
-    with patch.object(gateway.runtime_planner, "plan_agent_turn", side_effect=fake_plan):
-        out = gateway.runtime_message({"message": "Poll job", "session_id": "sess-poll20", "clientTurnId": "turn-poll20"})
+    with patch.object(gateway.turns.runtime_planner, "plan_agent_turn", side_effect=fake_plan):
+        out = gateway.turns.run_turn({"message": "Poll job", "session_id": "sess-poll20", "clientTurnId": "turn-poll20"})
 
     assert poll_count == 20
     assert not any(reminders_seen)
@@ -323,8 +334,8 @@ def test_same_read_6_times_reminds_at_3_and_stops_at_6(tmp_path: Path) -> None:
             "nextStep": "call_skill",
         }
 
-    with patch.object(gateway.runtime_planner, "plan_agent_turn", side_effect=fake_plan):
-        out = gateway.runtime_message({"message": "Keep reading", "session_id": "sess-loop6", "clientTurnId": "turn-loop6"})
+    with patch.object(gateway.turns.runtime_planner, "plan_agent_turn", side_effect=fake_plan):
+        out = gateway.turns.run_turn({"message": "Keep reading", "session_id": "sess-loop6", "clientTurnId": "turn-loop6"})
 
     assert loop_flags == [False, False, False, True, False, False]
     assert out["plan"]["nextStep"] == "loop_suppressed"

@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from agent_shell_process_supervisor import ShellSessionPorts
+from backend.desktop.agent_shell_process_supervisor import ShellSessionPorts
 from agent_shell_service import AgentShellError, AgentShellPorts, AgentShellService
 from test_agent_shell_service import FakeProcessOwner, approved_payload, service
 

@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import agent_approval_transactions as transactions
+import backend.approval.transactions as transactions
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE = ROOT / "Assets/VRCForge/Editor/GestureManagerRuntimeTool.cs"

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from execution_target import canonical_namespace, validate_execution_target
 from tests.execution_target_fixtures import project_identity
 

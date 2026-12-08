@@ -1,6 +1,7 @@
 """Focused rules for turn-local consecutive repeat guard without SHA-256 or cycle hashing."""
 import pytest
 
+from backend.agent import retry as agent_retry
 from agent_general_no_progress import LOOP_REMINDER, ToolLoopProgress
 
 
@@ -91,7 +92,7 @@ def test_marked_poll_uses_wait_interval_without_loop_count(tmp_path, monkeypatch
     ])
     gateway._tools["vrcforge_read_text_file"].polling = True
     waits = []
-    monkeypatch.setattr(gateway, "_wait_for_provider_retry", lambda seconds, **_: waits.append(seconds) or True)
+    monkeypatch.setattr(agent_retry, "wait_for_provider_retry", lambda seconds, **_: waits.append(seconds) or True)
     result = run(gateway, tmp_path, maxAgenticTurns=10)
     assert result["plan"]["nextStep"] == "done"
     assert len(model.requests) == 9 and len(invoked) == 8
@@ -103,7 +104,7 @@ def test_marked_poll_reports_expired_wait_before_model_selects_another_read(tmp_
     import json
     import time
     from types import SimpleNamespace
-    import agent_gateway
+    from backend.agent import loop as turn_loop
     from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
 
     def choose_alternate(request):
@@ -118,7 +119,7 @@ def test_marked_poll_reports_expired_wait_before_model_selects_another_read(tmp_
         finish,
     ])
     clock = [0.0]
-    monkeypatch.setattr(agent_gateway, "time", SimpleNamespace(
+    monkeypatch.setattr(turn_loop, "time", SimpleNamespace(
         monotonic=lambda: clock[0], perf_counter=time.perf_counter, sleep=time.sleep,
     ))
     tool = gateway._tools["vrcforge_read_text_file"]
@@ -168,7 +169,7 @@ def test_core_observation_receipt_reaches_model_before_next_queued_call(tmp_path
         "schema": "vrcforge.core_upgrade_status.v1", "ok": True, "ready": False,
         "status": "waiting_for_core_read", "toolExecutionStatus": "ok", "nextAction": target,
     }, await_observation=lambda read, wait: await_core_upgrade_snapshot(read, wait, timeout=1, clock=lambda: clock[0]), write=False)
-    monkeypatch.setattr(gateway, "_wait_for_provider_retry", wait)
+    monkeypatch.setattr(agent_retry, "wait_for_provider_retry", wait)
     response = run(gateway, tmp_path)
     assert [item["path"] for item in invoked] == ["alternate.txt"]
     assert len(model.requests) == 3
@@ -234,8 +235,8 @@ def test_gateway_connectivity_compares_business_facts_without_discarding_elapsed
                 "skillTool": diagnostics.NETWORK_TOOL, "skillParams": {},
                 "continueLoop": True, "nextStep": "call_skill",
             }] * 7 + [{"planner": "llm", "summary": "Connectivity checked.", "reply": "The API responded.", "nextStep": "done"}])
-            monkeypatch.setattr(gateway.runtime_planner, "native_conversation_binding", lambda _root: "")
-            monkeypatch.setattr(gateway.runtime_planner, "plan_agent_turn", lambda *_args, **_kwargs: next(plans).copy())
+            monkeypatch.setattr(gateway.turns.runtime_planner.turn_scope, "native_conversation_binding", lambda _root: "")
+            monkeypatch.setattr(gateway.turns.runtime_planner, "plan_agent_turn", lambda *_args, **_kwargs: next(plans).copy())
         diagnostics.register_host_diagnostic_tools(gateway)
         result = run(gateway, project, maxAgenticTurns=9, message="Check VRChat API connectivity.")
         receipts = [step["result"] for step in result["steps"] if step.get("tool") == diagnostics.NETWORK_TOOL]

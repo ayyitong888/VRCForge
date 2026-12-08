@@ -1,4 +1,6 @@
 from __future__ import annotations
+from backend.context import assembly as context_assembly
+from backend.context import observations
 
 from contextlib import contextmanager
 import json
@@ -7,16 +9,16 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
 
-import dashboard_server
+from backend.common.redaction import redact_runtime_tool_result, redact_sensitive
+from backend.host import composition
 import pytest
 
-from agent_gateway import AgentGateway, redact_runtime_tool_result, redact_sensitive
-from agent_runtime_run_ledger import AgentRuntimeRunLedger
+from backend.host.gateway import AgentGateway
+from backend.sessions.runs import AgentRuntimeRunLedger
 from agent_runtime_skill_executor import (
     AgentRuntimeSkillExecutor, AgentRuntimeSkillExecutorPorts, checkpoint_restore_absence_paths,
 )
 from agent_tool_result_contract import normalize_agent_tool_result
-from runtime_planner_service import RuntimePlannerService
 from tool_effect import ToolEffect
 
 
@@ -105,12 +107,12 @@ def test_gateway_and_subagents_share_one_least_authority_runtime_skill_owner(tmp
     assert not hasattr(gateway, "_execute_runtime_skill")
     assert not hasattr(gateway, "_execute_skill_package")
     assert not hasattr(gateway, "_execute_skill_entrypoint")
-    handler = dashboard_server.SUB_AGENT_COLLABORATION._registry.handlers["project_index_review"]
+    handler = composition.SUB_AGENT_COLLABORATION._registry.handlers["project_index_review"]
     from sub_agent_collaboration_service import SubAgentExecutionPorts
     ports, = (cell.cell_contents for cell in handler.__closure__ if isinstance(cell.cell_contents, SubAgentExecutionPorts))
-    assert ports.execute == dashboard_server.AGENT_GATEWAY.runtime_skills.execute
+    assert ports.execute == composition.AGENT_GATEWAY.runtime_skills.execute
     assert not hasattr(ports, "request_runtime_cancel")
-    assert dashboard_server.SUB_AGENT_COLLABORATION._registry._cancel_child_runtime == dashboard_server.AGENT_GATEWAY.request_runtime_cancel
+    assert composition.SUB_AGENT_COLLABORATION._registry._cancel_child_runtime == composition.AGENT_GATEWAY.turns.cancellation.request_runtime_cancel
     assert {field.name for field in fields(AgentRuntimeSkillExecutorPorts)} == {
         "ensure_config",
         "tool_for_name",
@@ -282,8 +284,8 @@ def test_runtime_result_preserves_executable_arguments_and_directory_cursor(tmp_
     for index in range(61):
         (project / f"entry-{index:03}.zip").write_text("fixture", encoding="utf-8")
 
-    registered = dashboard_server.AGENT_GATEWAY._tools["vrcforge_list_directory"]
-    assert dashboard_server.AGENT_GATEWAY._runtime_skill_executor._ports.redact_runtime_result is redact_runtime_tool_result
+    registered = composition.AGENT_GATEWAY._tools["vrcforge_list_directory"]
+    assert composition.AGENT_GATEWAY._runtime_skill_executor._ports.redact_runtime_result is redact_runtime_tool_result
     tool = FakeTool(name=registered.name, handler=registered.handler)
     executor, _events = make_executor(tools={tool.name: tool})
     allowed_roots = [str(project.resolve()), str(other_root.resolve())]
@@ -334,8 +336,8 @@ def test_runtime_result_preserves_executable_arguments_and_directory_cursor(tmp_
         fallback_summary="directory page",
         write=False,
     )
-    observation = RuntimePlannerService._llm_loop_step_observation(
-        object.__new__(RuntimePlannerService),
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information,
+        None,
         {"tool": tool.name, "status": executed["status"], "actionId": "synthetic", "result": runtime_page, "outcome": outcome},
     )
     evidence = json.loads(observation.split("; readEvidence=", 1)[1])

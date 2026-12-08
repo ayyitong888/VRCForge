@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_mcp_2026 import Mcp2026Router, PROTOCOL_VERSION, create_asgi_app
 from agent_mcp_standard import McpStandardRouter, LATEST_PROTOCOL_VERSION
 from external_tool_result_contract import DELETED_STATUS_FIELDS, build_external_tool_error, external_write_failure_view

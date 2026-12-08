@@ -1,7 +1,8 @@
 import pytest
 
 from agent_runtime_input import RuntimeInputSource
-from context_compaction import _normalize_entries, _Redactor
+from context_compaction import _normalize_entries
+from backend.sessions.history_format import _Redactor
 from cross_session_conversation_service import CrossSessionConversationService
 from general_agent_tools import read_text_file
 from tests.test_native_runtime_gateway import call, finish, setup_gateway
@@ -51,12 +52,12 @@ def test_only_actual_human_input_grants_scope_and_is_retained_as_user(tmp_path, 
             continuation = {"source": "approval_finished" if source == "approval" else "question_answered"}
             if source == "question-wrapper":
                 continuation.update({"context": {"objective": "Earlier task"}, "questionId": "fixture-question"})
-            with gateway.runtime_planner.bind_turn(params):
-                gateway._runtime_message_impl(params, task_continuation=continuation)
+            with gateway.turns.runtime_planner.turn_scope.bind(params):
+                gateway.turns.execute(params, task_continuation=continuation)
         else:
-            gateway.runtime_message(params, agent_name="external-agent" if source == "external" else "desktop-agent")
+            gateway.turns.run_turn(params, agent_name="external-agent" if source == "external" else "desktop-agent")
     finally:
-        gateway.shutdown_runtime_continuations(0)
+        gateway.continuations.shutdown_runtime_continuations(0)
     stored = gateway.runtime_sessions._native_conversations["session"]
     snapshot = gateway.runtime_sessions.native_conversation("session", binding=stored["binding"])
     retained = snapshot["humanUserMessageIndices"]
@@ -89,7 +90,7 @@ def test_live_steer_marks_runtime_context_without_losing_the_real_answer(tmp_pat
                 message=runtime_text, authenticated_answer=actual_answer,
             )
         else:
-            submitted = gateway.submit_runtime_steer({
+            submitted = gateway.turns.steering.submit_runtime_steer({
                 "sessionId": "session", "targetClientTurnId": "turn",
                 "clientTurnId": input_id, "message": runtime_text,
             })
@@ -98,7 +99,7 @@ def test_live_steer_marks_runtime_context_without_losing_the_real_answer(tmp_pat
 
     gateway, model, reads = setup_gateway(tmp_path, [first_proposal, finish])
     try:
-        gateway.runtime_message({
+        gateway.turns.run_turn({
             "message": "Begin.", "sessionId": "session", "clientTurnId": "turn",
             "projectRoot": str(tmp_path), "_humanUserMessageSource": {
                 "source": "app_user_message", "message": "Begin.", "sessionId": "session",
@@ -106,7 +107,7 @@ def test_live_steer_marks_runtime_context_without_losing_the_real_answer(tmp_pat
             },
         })
     finally:
-        gateway.shutdown_runtime_continuations(0)
+        gateway.continuations.shutdown_runtime_continuations(0)
 
     assert not reads
     source = RuntimeInputSource.RUNTIME if question else RuntimeInputSource.AGENT_RELAY

@@ -1,9 +1,12 @@
 """Approved plans and actual prefab callbacks must carry identical identity guards."""
+
 import copy
 
 import pytest
 
-import dashboard_server as server
+from backend.common import values as backend_values
+import backend.unity.import_jobs as import_jobs
+from backend.host import composition as server
 from approved_unity_execution import ApprovedUnityExecutionClaimError, create_approved_unity_execution_plan
 
 
@@ -32,11 +35,11 @@ def bound_call(tmp_path, monkeypatch, target, parameters, *, mutate=None):
         sent.append((tool, copy.deepcopy(request)))
         claim.complete()
         return {"ok": True}
-    monkeypatch.setattr(server, "load_dashboard_settings", lambda value: value)
-    monkeypatch.setattr(server, "build_agent_connection_request", lambda value: value)
-    monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
-    monkeypatch.setattr(server, "extract_tool_result_payload", lambda value: value)
-    monkeypatch.setattr(server, "emit_log", lambda *args: None)
+    monkeypatch.setattr(import_jobs, "load_dashboard_settings", lambda value: value)
+    monkeypatch.setattr(import_jobs, "build_agent_connection_request", lambda value: value)
+    monkeypatch.setattr(import_jobs, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(import_jobs, "emit_log", lambda *args: None)
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda value: value)
     actual = copy.deepcopy(parameters)
     if mutate:
         mutate(actual)

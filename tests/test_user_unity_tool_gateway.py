@@ -1,14 +1,21 @@
+from backend.context import assembly as context_assembly
+from backend.context import observations
+from backend.host import register_writes
+from backend.workspace import connection
+from backend.transport.http.skills import build_package_router
+from backend.unity import checkpoint_footprint
+from backend.unity import core_install, import_jobs
 from types import SimpleNamespace
 from dataclasses import replace
 from unittest.mock import Mock
 import json
 
 import pytest
-import dashboard_server as dashboard
+from backend.common.values import McpResult
+from backend.host import composition as dashboard
 from skill_packages import PackageDisabledError, PackageSecurityError
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from user_unity_tool_gateway import execution_plan, invoke_user_tool, list_user_tools
-from vrchat_blendshape_agent import McpResult
 from approved_unity_execution import current_approved_unity_execution
 from user_unity_tool_service import UserUnityToolService
 
@@ -31,13 +38,13 @@ def test_install_registration_uses_application_store_and_requires_manual_approva
         "project": "project",
         "files": [{"target": {"targetRelativePath": "Assets/VRCForgeUserTools/user.test/Editor/Tool.cs"}, "sha256": "source-digest"}],
     })))
-    monkeypatch.setattr(dashboard, "skill_package_service", lambda: package_store)
-    monkeypatch.setattr(dashboard, "UserUnityToolService", factory)
+    monkeypatch.setattr(dashboard.SKILL_PACKAGES, "skill_package_service", lambda: package_store)
+    monkeypatch.setattr(register_writes, "UserUnityToolService", factory)
     handler = dashboard.AGENT_GATEWAY._write_handlers["vrcforge_install_user_unity_tools"]
     args, preview = handler.request_preparer({"packageId": "user.test", "projectPath": "project", "preparedPlan": {"forged": True}}, None)
     factory.assert_called_once_with(
         package_store,
-        core_tree_identity=dashboard._unity_core_tree_identity,
+        core_tree_identity=core_install._unity_core_tree_identity,
         official_tool_names=factory.call_args.kwargs["official_tool_names"],
     )
     official_names = factory.call_args.kwargs["official_tool_names"]()
@@ -58,7 +65,7 @@ def test_install_registration_uses_application_store_and_requires_manual_approva
     assert handler.approved_execution_plan_builder({**args, "resolvePackages": True}) == [
         ("vrc_refresh_asset_database", {"projectPath": "project", "resolvePackages": False, "packageResolveTimeoutSeconds": 120})
     ]
-    assert handler.checkpoint_prepare_handler is dashboard.prepare_authoritative_unity_checkpoint_sync
+    assert handler.checkpoint_prepare_handler is checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync
 
 
 def test_catalog_uses_compiled_core_state_and_current_governance():
@@ -89,7 +96,7 @@ def test_unknown_package_filter_does_not_claim_the_project_catalog_is_empty():
     assert result["totalPackageCount"] == 1
     assert result["packageIdFilter"] == "project-scoped"
     assert "Omit packageId" in result["summary"]
-    observation = dashboard.AGENT_GATEWAY.runtime_planner.native_result_observation({
+    observation = dashboard.AGENT_GATEWAY.turns.runtime_planner.projection.observe_result({
         "tool": "vrcforge_list_user_unity_tools", "status": "executed",
         "result": result, "outcome": {"status": "ok"},
     })["observation"]
@@ -118,10 +125,10 @@ def test_package_enablement_owner_survives_model_observation_projection():
     result = list_user_tools({"projectPath": "project"}, UserUnityToolService(packages), core)
     step = {"tool": "vrcforge_list_user_unity_tools", "status": "executed",
             "result": result, "outcome": {"status": "ok"}}
-    planner = dashboard.AGENT_GATEWAY.runtime_planner
+    planner = dashboard.AGENT_GATEWAY.turns.runtime_planner
     for observation in (
-        planner.native_result_observation(step)["observation"],
-        planner._llm_loop_step_observation(step),
+        planner.projection.observe_result(step)["observation"],
+        observations.llm_loop_step_observation(context_assembly.complete_model_information, planner.projection, step),
     ):
         data, _ = json.JSONDecoder().raw_decode(observation.split("structuredEvidence=", 1)[1])
         package = data["data"]["tools"][0]
@@ -136,13 +143,13 @@ def test_empty_catalog_exposes_real_disk_baseline_for_authoring(tmp_path):
     root.mkdir(parents=True)
     source = root / "Official.cs"
     source.write_text("// original", encoding="utf-8")
-    service = UserUnityToolService(_verified_store(), core_tree_identity=dashboard._unity_core_tree_identity)
+    service = UserUnityToolService(_verified_store(), core_tree_identity=core_install._unity_core_tree_identity)
     core = Mock(return_value={"tools": []})
     first = list_user_tools({"projectPath": str(tmp_path)}, service, core)
     baseline = first["repairBaseline"]
     assert baseline == {
         "available": True, "scope": "disk_source_tree", "sourcePath": "Assets/VRCForge",
-        "coreSourceTreeSha256": dashboard._unity_core_tree_identity(root)["sha256"],
+        "coreSourceTreeSha256": core_install._unity_core_tree_identity(root)["sha256"],
         "loadedImplementationVerified": False,
     }
     service.validate_repair_baseline([baseline], tmp_path)
@@ -174,10 +181,11 @@ def test_disabled_package_cannot_invoke_and_dispatch_plan_is_exact():
     assert execution_plan(arguments) == [("vrc_invoke_user_tool", {k: arguments[k] for k in ("packageId", "packageDigest", "toolId", "arguments")})]
 
 
-def test_install_route_only_queues_supervised_write(monkeypatch):
+def test_install_route_only_queues_supervised_write():
     queue = Mock(return_value={"ok": True, "status": "pending_approval"})
-    monkeypatch.setattr(dashboard, "request_supervised_unity_write", queue)
-    result = dashboard.app_install_unity_user_tools("user.test", {"projectPath": "project", "packageId": "wrong"})
+    router = build_package_router(dashboard.SKILL_PACKAGES, request_write=queue)
+    install = next(route.endpoint for route in router.routes if route.name == "app_install_unity_user_tools")
+    result = install("user.test", {"projectPath": "project", "packageId": "wrong"})
     assert result["status"] == "pending_approval"
     assert queue.call_args.args == ("vrcforge_install_user_unity_tools", {"projectPath": "project", "packageId": "user.test"})
 
@@ -189,12 +197,12 @@ def test_install_route_only_queues_supervised_write(monkeypatch):
 ])
 def test_registered_user_tool_invocation_serializes_real_mcp_result_losslessly(monkeypatch, structured):
     package_store = _verified_store()
-    monkeypatch.setattr(dashboard, "skill_package_service", lambda: package_store)
+    monkeypatch.setattr(dashboard.SKILL_PACKAGES, "skill_package_service", lambda: package_store)
     envelope = {"structuredContent": structured, "isError": structured["success"] is False, "content": []}
     core_result = McpResult(exit_code=0, stdout="", stderr="", payload=envelope)
     core = Mock(return_value=core_result)
-    monkeypatch.setattr(dashboard, "invoke_unity_mcp", core)
-    monkeypatch.setattr(dashboard, "load_dashboard_settings", lambda _request: object())
+    monkeypatch.setattr(register_writes, "invoke_unity_mcp", core)
+    monkeypatch.setattr(connection, "load_dashboard_settings", lambda _request, *, api_config: object())
     handler = dashboard.AGENT_GATEWAY._write_handlers["vrcforge_invoke_user_unity_tool"]
     result = handler.handler({"packageId": "user.test", "packageDigest": "digest", "toolId": "user.echo", "arguments": {}, "projectPath": "project"})
     persisted = json.loads(json.dumps(result))
@@ -224,9 +232,9 @@ def test_registered_user_tool_result_reaches_actual_internal_approval_outcome(tm
         calls.append(tool)
         return McpResult(exit_code=0, stdout="", stderr="", payload=envelope)
 
-    monkeypatch.setattr(dashboard, "skill_package_service", lambda: package_store)
-    monkeypatch.setattr(dashboard, "load_dashboard_settings", lambda _request: object())
-    monkeypatch.setattr(dashboard, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(dashboard.SKILL_PACKAGES, "skill_package_service", lambda: package_store)
+    monkeypatch.setattr(connection, "load_dashboard_settings", lambda _request, *, api_config: object())
+    monkeypatch.setattr(register_writes, "invoke_unity_mcp", invoke)
     monkeypatch.setattr(type(service), "_create_pre_write_checkpoint", lambda *_args: {
         "ok": True, "id": "user-result-checkpoint", "projectRoot": str(tmp_path),
     })
@@ -248,11 +256,11 @@ def test_registered_user_tool_result_reaches_actual_internal_approval_outcome(tm
 
 def _installation_gateway(tmp_path, events):
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "roslyn_full_auto"
     config.roslyn_risk_acknowledged = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     target = "vrcforge_install_user_unity_tools"
 
     def installed(args):
@@ -329,15 +337,15 @@ def test_install_dispatches_frozen_pure_refresh_after_persisting_verified_files(
     (project / "Packages").mkdir()
     (project / "ProjectSettings").mkdir()
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "roslyn_full_auto"
     config.roslyn_risk_acknowledged = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     name = "vrcforge_install_user_unity_tools"
     gateway._write_handlers[name] = replace(dashboard.AGENT_GATEWAY._write_handlers[name],
         checkpoint_prepare_handler=lambda _project, _args: {"ok": True})
-    monkeypatch.setattr(dashboard, "skill_package_service", lambda: service.package_service)
+    monkeypatch.setattr(dashboard.SKILL_PACKAGES, "skill_package_service", lambda: service.package_service)
     source = project / "Assets/VRCForgeUserTools/com.example.tool/Editor/Tool.cs"
     calls = []
 
@@ -353,7 +361,7 @@ def test_install_dispatches_frozen_pure_refresh_after_persisting_verified_files(
         return ({"ok": True, "status": "done"} if outcome == "clean" else
                 {"ok": False, "status": "failed", "verification": {"compile": {"errors": [{"message": "CS1002"}]}}})
 
-    monkeypatch.setattr(dashboard, "refresh_asset_database_sync", refresh)
+    monkeypatch.setattr(import_jobs, "refresh_asset_database_sync", refresh)
     result = gateway.approval_transactions.create_apply_request({"targetTool": name,
         "arguments": {"packageId": "com.example.tool", "projectPath": str(project)}})
 

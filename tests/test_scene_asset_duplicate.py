@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import unity_read_input_schemas
+import unity_tool_schema_projection
+import unity_write_input_schemas
 import json
 from pathlib import Path
 
 import pytest
 
-import agent_gateway
 import authoritative_unity_writes
-import dashboard_server
+from backend.host import composition
 from scene_asset_duplicate import (
     APPROVAL_SCHEMA,
     OPERATION,
@@ -239,11 +241,10 @@ def test_core_uses_asset_database_single_open_exact_readback_and_owned_rollback(
 def test_core_contract_gateway_and_package_manifest_register_scene_duplicate() -> None:
     root = Path(__file__).resolve().parents[1]
     from unity_core_test_source import tool_metadata
-    dashboard = (root / "dashboard_server.py").read_text(encoding="utf-8")
     # Schema definitions have leaf owners; verify the actual Gateway exports.
     gateway = json.dumps({
-        "read": agent_gateway.UNITY_READ_TOOL_INPUT_SCHEMAS,
-        "write": agent_gateway.EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS,
+        "read": unity_read_input_schemas.UNITY_READ_TOOL_INPUT_SCHEMAS,
+        "write": unity_write_input_schemas.EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS,
     })
     manifest = (root / "packaging/unitypackage_guid_manifest.json").read_text(
         encoding="utf-8"
@@ -256,15 +257,15 @@ def test_core_contract_gateway_and_package_manifest_register_scene_duplicate() -
     assert len(commands) == EXPECTED_TOOL_COUNT + len(internal_reads)
     assert commands["vrc_duplicate_scene_asset"] == ("VRCForge.Editor.SceneAssetDuplicateTool", "RequiresApproval")
     assert tool_metadata("PreviewMode", "VRCForgePreviewMode")["vrc_duplicate_scene_asset"] == "Explicit"
-    assert '"vrcforge_preview_scene_asset_duplicate"' in dashboard
-    assert '"vrcforge_duplicate_scene_asset"' in dashboard
+    assert "vrcforge_preview_scene_asset_duplicate" in composition.AGENT_GATEWAY._tools
+    assert "vrcforge_duplicate_scene_asset" in composition.AGENT_GATEWAY._write_handlers
     assert '"vrcforge_preview_scene_asset_duplicate"' in gateway
     assert '"vrcforge_duplicate_scene_asset"' in gateway
     assert '"Assets/VRCForge/Editor/SceneAssetDuplicateTool.cs"' in manifest
 
 
 def test_external_handler_binds_exact_core_execution_plan() -> None:
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers[  # noqa: SLF001
+    handler = composition.AGENT_GATEWAY._write_handlers[  # noqa: SLF001
         "vrcforge_duplicate_scene_asset"
     ]
     canonical, _approval = bind_authoritative_preview(wrapper(), preview_payload())
@@ -315,7 +316,7 @@ def test_authoritative_write_registry_replaces_caller_binding_with_live_preview(
 
 
 def test_preview_and_write_share_one_closed_public_input_schema() -> None:
-    write_schema = agent_gateway.EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS[
+    write_schema = unity_write_input_schemas.EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS[
         "vrcforge_duplicate_scene_asset"
     ]
 
@@ -325,7 +326,7 @@ def test_preview_and_write_share_one_closed_public_input_schema() -> None:
         "sourceScenePath",
         "destinationScenePath",
     ]
-    preview_schema = agent_gateway.canonical_unity_read_tool_input_schema(
+    preview_schema = unity_tool_schema_projection.canonical_unity_read_tool_input_schema(
         "vrcforge_preview_scene_asset_duplicate"
     )
     assert preview_schema["additionalProperties"] is False
@@ -335,7 +336,7 @@ def test_preview_and_write_share_one_closed_public_input_schema() -> None:
         "destinationScenePath",
     ]
     assert "executionTarget" not in preview_schema["properties"]
-    canonical_write_schema = agent_gateway.canonical_unity_write_tool_input_schema(
+    canonical_write_schema = unity_tool_schema_projection.canonical_unity_write_tool_input_schema(
         "vrcforge_duplicate_scene_asset"
     )
     write_properties = dict(canonical_write_schema["properties"])

@@ -1,10 +1,12 @@
+from backend.context import assembly as context_assembly
+from backend.context import observations
 from copy import deepcopy
 import json
 
 import pytest
 
 from agent_tool_result_reader import TOOL_NAME, bind_tool_result_context, read_tool_result, result_continuation
-from runtime_planner_service import RuntimePlannerService, sanitize_planner_observation_text as sanitize
+from backend.context.observations import sanitize_planner_observation_text as sanitize
 
 
 def material_step(count=36, offset=0):
@@ -30,7 +32,7 @@ def material_step(count=36, offset=0):
 def test_hidden_first_36_rows_start_at_zero_and_exact_hint_covers_entire_index(native):
     step, rows = material_step()
     original = deepcopy(step)
-    observation = RuntimePlannerService._llm_loop_step_observation(None, step, native_contract=native)
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, None, step, native_contract=native)
     summary, _ = json.JSONDecoder().raw_decode(observation.split("scanSummary=", 1)[1])
     continuation = json.loads(observation.split("resultContinuation=", 1)[1])
     assert "index" not in summary["fields"]
@@ -54,7 +56,7 @@ def test_inline_page_continues_after_actual_visible_rows(count, offset):
     step, _ = material_step(count, offset)
     step["result"].pop("nextRequest")
     step["result"]["paging"].pop("nextRequest")
-    observation = RuntimePlannerService._llm_loop_step_observation(None, step)
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, None, step)
     summary, _ = json.JSONDecoder().raw_decode(observation.split("scanSummary=", 1)[1])
     continuation = json.loads(observation.split("resultContinuation=", 1)[1])
     assert summary["inlineComplete"] is True
@@ -109,7 +111,7 @@ def test_hidden_nonzero_source_page_also_starts_at_zero():
 def test_complete_evidence_projection_keeps_cursor_after_delivered_rows():
     step, _ = material_step()
     before = deepcopy(step)
-    observation = RuntimePlannerService.complete_model_information(None, step, native_contract=True)
+    observation = context_assembly.complete_model_information(None, step, native_contract=True)
     evidence, _ = json.JSONDecoder().raw_decode(observation.split("structuredEvidence=", 1)[1])
     continuation = json.loads(observation.split("resultContinuation=", 1)[1])
     assert len(evidence["data"]["index"]) == 36

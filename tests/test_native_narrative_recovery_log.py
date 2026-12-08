@@ -1,12 +1,14 @@
+from tests.compaction_fixture import make_compactor
+from backend.providers.errors import RuntimePlannerProviderTimeoutError
 from hashlib import sha256
 import json
 from types import SimpleNamespace
 
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 import pytest
 
-from agent_gateway import AgentGateway
-from context_compaction import normalize_compaction_recovery
+from backend.host.gateway import AgentGateway
+from backend.sessions.history_format import normalize_compaction_recovery
 
 
 WARNING = "恢复日志读取异常，待确认写入记录可能不完整"
@@ -31,8 +33,8 @@ def compaction(tmp_path, monkeypatch):
                 raise reply
             return SimpleNamespace(text=reply)
 
-        compactor = dashboard._RuntimePlannerCompactor(SimpleNamespace(current_config=lambda: config),
-                                                        SimpleNamespace(plan=plan))
+        compactor = make_compactor(SimpleNamespace(current_config=lambda: config),
+                                                        SimpleNamespace(plan=plan), gateway)
         result = compactor.compact(({"role": "assistant", "text": "First step complete."},), {
             "handoff": True,
             "_nativeNarrative": True,
@@ -53,7 +55,7 @@ def test_recovery_log_skips_corrupt_json_and_invalid_utf8_lines(compaction):
     record = {"sessionId": "owner", "projectRoot": project, "status": "applying", "targetTool": "create_fx"}
     recovery = gateway.checkpoint_recovery
     before = recovery._append_apply_recovery_entry({**record, "id": "before-corruption"})
-    with gateway.apply_recovery_log_path.open("ab") as handle:
+    with gateway.checkpoint_recovery.apply_recovery_log_path.open("ab") as handle:
         handle.write(b"{broken-json\n\xff\xfe\n")
         handle.write((json.dumps({**before, "status": {}}) + "\n").encode())
     recovery._append_apply_recovery_entry({**record, "id": "after-corruption"})
@@ -68,7 +70,7 @@ def test_recovery_log_skips_corrupt_json_and_invalid_utf8_lines(compaction):
 @pytest.mark.parametrize("damage", ["unreadable", "invalid-encoding"])
 def test_unreadable_recovery_log_does_not_block_native_compaction(compaction, damage):
     gateway, _, run = compaction
-    path = gateway.apply_recovery_log_path
+    path = gateway.checkpoint_recovery.apply_recovery_log_path
     if damage == "unreadable":
         path.mkdir(parents=True)
     else:
@@ -89,7 +91,7 @@ def test_missing_recovery_log_keeps_native_compaction_quiet(compaction):
 def test_dashboard_deadline_on_optional_rewrite_preserves_the_first_summary(compaction):
     _, _, run = compaction
     original = SUMMARY + "\n" + "A " * 16_000
-    result, _ = run((original, dashboard.RuntimePlannerProviderTimeoutError("compaction", 300)))
+    result, _ = run((original, RuntimePlannerProviderTimeoutError("compaction", 300)))
 
     assert result["summary"].startswith(SUMMARY)
     assert result["recovery"]["summary"] == original.strip()

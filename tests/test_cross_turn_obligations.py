@@ -150,7 +150,7 @@ def test_gateway_carries_failed_write_into_next_turn(tmp_path: Path) -> None:
     _set_mode(gateway, "full_auto")
     session = "carry-session"
 
-    first = gateway.runtime_message({
+    first = gateway.turns.run_turn({
         "message": "替换贴图", "sessionId": session, "clientTurnId": "carry-1",
         "projectRoot": str(tmp_path), "maxAgenticTurns": 5,
     })
@@ -158,7 +158,7 @@ def test_gateway_carries_failed_write_into_next_turn(tmp_path: Path) -> None:
     carried = gateway._runtime_session_state.pending_obligations(session)  # noqa: SLF001
     assert carried and carried[0]["kind"] == "write" and carried[0]["tool"] == "fixture_write"
 
-    second = gateway.runtime_message({
+    second = gateway.turns.run_turn({
         "message": "继续", "sessionId": session, "clientTurnId": "carry-2",
         "projectRoot": str(tmp_path), "maxAgenticTurns": 5,
     })
@@ -166,7 +166,7 @@ def test_gateway_carries_failed_write_into_next_turn(tmp_path: Path) -> None:
     assert str(second_plan.get("nextStep")) == "done"
     assert gateway._runtime_session_state.pending_obligations(session) == []  # noqa: SLF001
 
-    third = gateway.runtime_message({
+    third = gateway.turns.run_turn({
         "message": "重试写入", "sessionId": session, "clientTurnId": "carry-3",
         "projectRoot": str(tmp_path), "maxAgenticTurns": 5,
     })

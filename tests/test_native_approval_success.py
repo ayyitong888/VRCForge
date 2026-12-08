@@ -1,12 +1,14 @@
 from __future__ import annotations
+from backend.compaction.storage import recovery_path
 
 import json
 from pathlib import Path
 
 import pytest
 
-from agent_gateway import AgentGatewayError
 from tests.test_native_runtime_gateway import call, finish, setup_gateway
+
+from backend.tools.contracts import AgentGatewayError
 
 
 def _project(root: Path) -> Path:
@@ -75,7 +77,7 @@ def test_native_pending_write_approval_apply_resume_readback_and_final_evidence(
         ],
     )
 
-    first = gateway.runtime_message(
+    first = gateway.turns.run_turn(
         {
             "message": "write fixture",
             "sessionId": "native-approval-session",
@@ -101,7 +103,7 @@ def test_native_pending_write_approval_apply_resume_readback_and_final_evidence(
     assert applied["result"]["readback"] == {"text": "hello"}
     assert len(handler_calls) == 1
 
-    resumed = gateway.resume_runtime_task_after_approval(approval, applied)
+    resumed = gateway.continuations.resume_runtime_task_after_approval(approval, applied)
     assert resumed is not None
     assert resumed["plan"]["nextStep"] == "done"
     snapshot = next(iter(gateway._runtime_session_state._native_conversations.values()))
@@ -124,14 +126,14 @@ def test_native_pending_write_approval_apply_resume_readback_and_final_evidence(
 
 @pytest.mark.parametrize("commit_recovers", [False, True])
 def test_inline_frozen_approval_is_admitted_once_through_resume(tmp_path, monkeypatch, commit_recovers):
-    import context_compaction
-    from agent_native_history_store import recovery_identity
+    from backend.sessions import history_format
+    from backend.sessions.history_format import recovery_identity
     from tests.test_native_history_storage import recovery_record
 
     project = _project(tmp_path)
     gateway, model, writes, _ = _setup_write(project, [*_write_replies(project), finish])
     session = "legacy-frozen"
-    first = gateway.runtime_message({
+    first = gateway.turns.run_turn({
         "message": "write fixture", "sessionId": session, "clientTurnId": "original",
         "projectRoot": str(project), "maxAgenticTurns": 5,
     })
@@ -153,7 +155,7 @@ def test_inline_frozen_approval_is_admitted_once_through_resume(tmp_path, monkey
     before = state.native_conversation(session, binding=binding)
     durable_path = store._path(session, binding)
     durable_before = durable_path.read_bytes()
-    target = store._recovery_path(session, recovery)
+    target = recovery_path(store.directory, session, recovery)
     write_atomic = store._write_atomic
     attempts = 0
 
@@ -165,7 +167,7 @@ def test_inline_frozen_approval_is_admitted_once_through_resume(tmp_path, monkey
                 raise PermissionError("recovery file is read-only")
         return write_atomic(path, data)
 
-    normalize = context_compaction.normalize_compaction_recovery
+    normalize = history_format.normalize_compaction_recovery
     identity = recovery_identity(recovery)
     admissions = 0
 
@@ -176,9 +178,9 @@ def test_inline_frozen_approval_is_admitted_once_through_resume(tmp_path, monkey
         return normalize(value)
 
     monkeypatch.setattr(store, "_write_atomic", write)
-    monkeypatch.setattr(context_compaction, "normalize_compaction_recovery", count)
+    monkeypatch.setattr(history_format, "normalize_compaction_recovery", count)
     if commit_recovers:
-        resumed = gateway.resume_runtime_task_after_approval(approval, applied)
+        resumed = gateway.continuations.resume_runtime_task_after_approval(approval, applied)
         assert resumed["plan"]["nextStep"] == "done"
         saved = state.native_conversation(session, binding=binding)
         assert saved == store.load(session, binding)["native"]
@@ -188,7 +190,7 @@ def test_inline_frozen_approval_is_admitted_once_through_resume(tmp_path, monkey
         assert sum(m.get("tool_call_id") == "write" for m in saved["messages"]) == 1
     else:
         with pytest.raises(PermissionError, match="recovery file is read-only"):
-            gateway.resume_runtime_task_after_approval(approval, applied)
+            gateway.continuations.resume_runtime_task_after_approval(approval, applied)
         assert not target.exists()
         assert state.native_conversation(session, binding=binding) == before
         assert durable_path.read_bytes() == durable_before
@@ -207,7 +209,7 @@ def test_large_native_pending_approval_uses_durable_history_reference(tmp_path: 
         {"role": "assistant", "content": "history-" + ("x" * 50_000)}
         for _ in range(92)
     ]
-    first = gateway.runtime_message(
+    first = gateway.turns.run_turn(
         {
             "message": "write fixture",
             "sessionId": "native-large-approval-session",
@@ -240,7 +242,7 @@ def test_large_native_pending_approval_uses_durable_history_reference(tmp_path: 
     assert "_nativeConversation" not in restored["taskContext"]
     restarted.approval_transactions.approve(approval_id)
     applied = restarted.approval_transactions.apply_approved({"approval_id": approval_id})
-    resumed = restarted.resume_runtime_task_after_approval(restored, applied)
+    resumed = restarted.continuations.resume_runtime_task_after_approval(restored, applied)
     assert resumed is not None and resumed["plan"]["nextStep"] == "done"
     assert len(handler_calls) == 0 and len(restarted_calls) == 1
 
@@ -254,7 +256,7 @@ def test_native_revision_preserves_same_call_rejection_without_reexecuting_handl
             {"role": "assistant", "content": "The proposed write was rejected."},
         ],
     )
-    gateway.runtime_message(
+    gateway.turns.run_turn(
         {
             "message": "write fixture",
             "sessionId": "native-revision-session",
@@ -268,7 +270,7 @@ def test_native_revision_preserves_same_call_rejection_without_reexecuting_handl
     revision = gateway.approval_transactions.request_approval_revision(
         approval_id, reason="Use a different target."
     )
-    resumed = gateway.resume_runtime_task_after_approval(
+    resumed = gateway.continuations.resume_runtime_task_after_approval(
         approval, revision, revision_requested=True
     )
 
@@ -290,7 +292,7 @@ def test_native_revision_preserves_same_call_rejection_without_reexecuting_handl
 def test_native_approval_freeze_isolated_from_later_same_session_history(tmp_path: Path) -> None:
     project = _project(tmp_path)
     original, _model, _calls, _ = _setup_write(project, _write_replies(project))
-    initial = original.runtime_message({
+    initial = original.turns.run_turn({
         "message": "write fixture", "sessionId": "native-freeze-session",
         "clientTurnId": "before-freeze", "projectRoot": str(project), "maxAgenticTurns": 5,
     })
@@ -305,7 +307,7 @@ def test_native_approval_freeze_isolated_from_later_same_session_history(tmp_pat
     restarted.approval_transactions.approve(approval_id)
     applied = restarted.approval_transactions.apply_approved({"approval_id": approval_id})
     with pytest.raises(AgentGatewayError, match="already been settled|earlier user turn|pending"):
-        restarted.resume_runtime_task_after_approval(restored, applied)
+        restarted.continuations.resume_runtime_task_after_approval(restored, applied)
     assert len(calls) == 1
     assert resumed_model.requests == []
     native_files = list((project / "audit" / "native-history").glob("*.json"))
@@ -315,7 +317,7 @@ def test_native_approval_freeze_isolated_from_later_same_session_history(tmp_pat
 def test_native_pending_restart_approve_executes_once_and_resumes_from_durable_snapshot(tmp_path: Path) -> None:
     project = _project(tmp_path)
     original, original_model, original_calls, _ = _setup_write(project, _write_replies(project))
-    initial = original.runtime_message({
+    initial = original.turns.run_turn({
         "message": "write fixture",
         "sessionId": "native-restart-success",
         "clientTurnId": "before-restart",
@@ -345,7 +347,7 @@ def test_native_pending_restart_approve_executes_once_and_resumes_from_durable_s
     assert applied["result"]["readback"] == {"text": "hello"}
     assert len(restarted_calls) == 1 and original_calls == []
 
-    resumed = restarted.resume_runtime_task_after_approval(restored, applied)
+    resumed = restarted.continuations.resume_runtime_task_after_approval(restored, applied)
     assert resumed is not None and resumed["plan"]["nextStep"] == "done"
     assert len(original_model.requests) == 2
     assert len(resumed_model.requests) == 1
@@ -373,7 +375,7 @@ def test_native_pending_restart_approve_executes_once_and_resumes_from_durable_s
     ]
     assert "private-fixture-replay" not in json.dumps(resumed)
     # Repeated delivery of the same terminal approval cannot execute or sample again.
-    assert restarted.resume_runtime_task_after_approval(restored, applied) is None
+    assert restarted.continuations.resume_runtime_task_after_approval(restored, applied) is None
     assert (project / "Assets" / "out.txt").read_bytes() == b"hello"
     assert len(restarted_calls) == 1 and len(resumed_model.requests) == 1
 
@@ -383,7 +385,7 @@ def test_native_auto_approved_write_returns_its_checkpoint_inline(tmp_path: Path
     project = _project(tmp_path)
     gateway, _model, writes, _ = _setup_write(project, [*_write_replies(project), finish])
     _set_mode(gateway, "roslyn_full_auto")
-    result = gateway.runtime_message({
+    result = gateway.turns.run_turn({
         "message": "write fixture",
         "sessionId": "native-auto-checkpoint",
         "clientTurnId": "auto-checkpoint-turn",

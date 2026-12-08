@@ -15,6 +15,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, Callable
 
+from backend.tasks.subagents import RUNNING_STATUSES, SubAgentTaskReads
+from backend.common.values import public_runtime_payload
+from sub_agent_roles import DEFAULT_SUB_AGENT_ROLE, SubAgentRole
 from agent_command_safety import normalize_filesystem_path
 from agent_runtime_input import child_task_source
 from agent_subagent_runtime import (
@@ -31,20 +34,15 @@ from ledger_archive import (
     record_timestamp,
 )
 from runtime_error_schema import runtime_error, runtime_error_from_exception
-from runtime_planner_service import public_runtime_payload
 
 
 SUB_AGENT_SCHEMA = "vrcforge.sub_agent_task.v2"
-SUB_AGENT_LIST_SCHEMA = "vrcforge.sub_agent_tasks.v2"
 SUB_AGENT_LOG_SCHEMA = "vrcforge.sub_agent_lifecycle.v2"
 SUB_AGENT_RESULT_SCHEMA = "vrcforge.sub_agent_result.v1"
 _RECOVERY_CHECKPOINT_SCHEMA = "vrcforge.sub_agent_recovery.v1"
 _RECOVERY_BOUNDARY_BYTES = 64
 logger = logging.getLogger(__name__)
 SUB_AGENT_MAX_CONCURRENT_HARD_LIMIT = 5
-DEFAULT_SUB_AGENT_ROLE = "llm_readonly"
-
-_RUNNING_STATUSES = {"queued", "running", "cancelling"}
 _WORKER_WAIT_STATES = {"waiting_for_approval", "waiting_for_continuation"}
 _RETRYABLE_STATUSES = {"completed", "paused", "failed", "cancelled", "interrupted"}
 _PARENT_CONTINUATION_TERMINAL_STATUSES = _RETRYABLE_STATUSES
@@ -58,20 +56,6 @@ MAX_SUB_AGENT_TIMEOUT_SECONDS = 3600.0
 _MERGE_DECISIONS = {"adopted", "dismissed"}
 
 SubAgentHandler = Callable[[dict[str, Any], threading.Event], dict[str, Any]]
-
-
-@dataclass
-class SubAgentRole:
-    id: str
-    title: str
-    description: str
-    tool_profile: str = "read-only"
-    read_only: bool = True
-    handler: str = "skill"
-    model: str = ""
-    system_prompt: str = ""
-    max_steps: int | None = None
-    tools: tuple[str, ...] | None = None
 
 
 @dataclass
@@ -140,7 +124,7 @@ class SubAgentTask:
         return {"provider": self.provider, "model": self.model, "thinkingLevel": self.thinking_level}
 
 
-class SubAgentTaskRegistry:
+class SubAgentTaskRegistry(SubAgentTaskReads):
     """Durable sub-agent lifecycle registry.
 
     Lifecycle transitions are appended before the in-memory projection changes.
@@ -334,7 +318,7 @@ class SubAgentTaskRegistry:
             for task_id in workers:
                 task = self._tasks.get(task_id)
                 cancel_event = self._cancel_events.get(task_id)
-                if task is not None and task.status in _RUNNING_STATUSES:
+                if task is not None and task.status in RUNNING_STATUSES:
                     cancel_requested.append(task_id)
                     if not task.cancel_requested or task.status != "cancelling":
                         next_task = copy.deepcopy(task)
@@ -389,53 +373,6 @@ class SubAgentTaskRegistry:
     def list_roles(self) -> list[dict[str, Any]]:
         return [self._serialize_role(role) for role in self.roles.values()]
 
-    def list_tasks(
-        self,
-        include_events: bool = False,
-        limit: int = 50,
-        *,
-        parent_chat_id: str | None = None,
-        include_archived: bool = False,
-    ) -> dict[str, Any]:
-        with self._lock:
-            task_map: dict[str, SubAgentTask] = dict(self._tasks)
-            if include_archived:
-                archived_tasks, _archived_events = self._load_archived_tasks_locked()
-                for task_id, archived_task in archived_tasks.items():
-                    task_map.setdefault(task_id, archived_task)
-            tasks = sorted(task_map.values(), key=lambda item: item.created_at, reverse=True)
-            page_size = max(1, min(int(limit), 200))
-            if parent_chat_id is None:
-                tasks = tasks[:page_size]
-            else:
-                scoped = [task for task in tasks if task.parent_chat_id == parent_chat_id]
-                # Keep work that still needs attention reachable after the history page fills.
-                tasks = scoped[:page_size] + [
-                    task for task in scoped[page_size:]
-                    if task.status in _RUNNING_STATUSES
-                    or task.parent_continuation_status in {"pending", "dispatching"}
-                    or (task.status in {"completed", "failed", "paused"}
-                        and not task.merge_decision and not task.parent_continuation_status)
-                ]
-            payloads = [self._serialize_task(task) for task in tasks]
-            if include_events and payloads:
-                events_by_task: dict[str, list[dict[str, Any]]] = {task.id: [] for task in tasks}
-                for event in self.recent_events(limit=500):
-                    task_id = event.get("taskId")
-                    if isinstance(task_id, str) and task_id in events_by_task:
-                        events_by_task[task_id].append(event)
-                for payload in payloads:
-                    payload["events"] = events_by_task[payload["id"]]
-            return {
-                "ok": True,
-                "schema": SUB_AGENT_LIST_SCHEMA,
-                "tasks": payloads,
-                "count": len(tasks),
-                "roles": self.list_roles(),
-                "maxConcurrent": self.max_concurrent,
-                "runningCount": self._running_count_locked(),
-            }
-
     def active_parent_task_ids(
         self,
         parent_session_id: str,
@@ -449,7 +386,7 @@ class SubAgentTaskRegistry:
             active_ids = []
             for task in self._tasks.values():
                 if task.parent_session_id != parent_session_id or (
-                    task.status not in (_RUNNING_STATUSES | _WORKER_WAIT_STATES) and task.parent_continuation_status != "pending"
+                    task.status not in (RUNNING_STATUSES | _WORKER_WAIT_STATES) and task.parent_continuation_status != "pending"
                 ):
                     continue
                 seed = task.params.get("_taskSeed")
@@ -466,26 +403,13 @@ class SubAgentTaskRegistry:
             for task in self._tasks.values():
                 if task.parent_session_id != session_id or not isinstance(task.params.get("_taskSeed"), dict):
                     continue
-                if task.status in _RUNNING_STATUSES or task.parent_continuation_status == "dispatching":
+                if task.status in RUNNING_STATUSES or task.parent_continuation_status == "dispatching":
                     return True
                 if task.parent_continuation_status == "pending":
                     batch = self._parent_batch_locked(task)
                     if not batch or batch[-1].parent_continuation_status not in {"delivered", "interrupted"}:
                         return True
             return False
-
-    def get_task(self, task_id: str, include_events: bool = True) -> dict[str, Any]:
-        with self._lock:
-            task = self._tasks.get(task_id)
-            if task:
-                return {"ok": True, "task": self._serialize_task(task, include_events=include_events)}
-            archived_task, archived_events = self._load_archived_task_locked(task_id, include_events=include_events)
-            if not archived_task:
-                return {"ok": False, "error": "sub-agent task was not found."}
-            payload = self._serialize_task(archived_task, include_events=False)
-            if include_events:
-                payload["events"] = archived_events
-            return {"ok": True, "task": payload}
 
     @staticmethod
     def _entry_timestamp(record: Any) -> datetime | None:
@@ -560,7 +484,7 @@ class SubAgentTaskRegistry:
             protected_task_ids: set[str] = set()
             for task in self._tasks.values():
                 if (
-                    task.status in (_RUNNING_STATUSES | _WORKER_WAIT_STATES)
+                    task.status in (RUNNING_STATUSES | _WORKER_WAIT_STATES)
                     or task.parent_continuation_status not in {"", "delivered", "cancelled"}
                     or task.handoff_status == "pending"
                 ):
@@ -790,7 +714,7 @@ class SubAgentTaskRegistry:
             if not task:
                 return {"ok": False, "error": "sub-agent task was not found."}
             waiting = task.status in _WORKER_WAIT_STATES
-            if not waiting and task.status not in _RUNNING_STATUSES:
+            if not waiting and task.status not in RUNNING_STATUSES:
                 if task.parent_continuation_status == "pending" and not task.cancel_requested:
                     next_task = copy.deepcopy(task)
                     next_task.cancel_requested = True
@@ -1273,14 +1197,14 @@ class SubAgentTaskRegistry:
             with self._lock:
                 finish_lifecycle()
                 current = self._tasks.get(task_id)
-                if current and current.status in _RUNNING_STATUSES:
+                if current and current.status in RUNNING_STATUSES:
                     self._commit_cancelled_locked(current, str(exc))
             return
         except Exception as exc:  # noqa: BLE001 - task failures should be visible to users.
             with self._lock:
                 finish_lifecycle()
                 current = self._tasks.get(task_id)
-                if not current or current.status not in _RUNNING_STATUSES:
+                if not current or current.status not in RUNNING_STATUSES:
                     return
                 is_watchdog_timeout = isinstance(exc, TimeoutError)
                 if not is_watchdog_timeout and (
@@ -1309,7 +1233,7 @@ class SubAgentTaskRegistry:
         with self._lock:
             finish_lifecycle()
             current = self._tasks.get(task_id)
-            if not current or current.status not in _RUNNING_STATUSES:
+            if not current or current.status not in RUNNING_STATUSES:
                 return
             if current.cancel_requested or cancel_event.is_set() or current.status == "cancelling":
                 self._commit_cancelled_locked(current, "Sub-agent task was cancelled.")
@@ -1905,7 +1829,7 @@ class SubAgentTaskRegistry:
         """Finish the terminal projection when a crash followed sidecar replace."""
 
         for task in list(self._tasks.values()):
-            if task.status not in _RUNNING_STATUSES:
+            if task.status not in RUNNING_STATUSES:
                 continue
             try:
                 result, summary = self._load_result_sidecar_locked(task.id)

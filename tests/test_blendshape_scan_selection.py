@@ -2,7 +2,8 @@
 from types import SimpleNamespace
 import jsonschema
 import pytest
-import dashboard_server as server
+from backend.host import composition as server
+import backend.unity.tuning as tuning
 from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 
 TOOL='vrcforge_scan_blendshapes'
@@ -16,12 +17,12 @@ def scan(monkeypatch):
     export={'generatedAtUtc':'fixture-time','summary':{'rendererCount':4,'blendshapeCount':5},
         'avatars':[{'avatarPath':PATH,'avatarName':'Avatar','renderers':renderers}]}
     selected=SimpleNamespace(avatar_name='Avatar',avatar_path=PATH)
-    monkeypatch.setattr(server,'load_dashboard_settings',lambda request:SimpleNamespace())
-    monkeypatch.setattr(server,'load_dashboard_export_payload',lambda settings,request:(export,'unit-test',False))
-    monkeypatch.setattr(server,'resolve_avatar_selection',lambda payload,avatar:selected)
-    monkeypatch.setattr(server,'remember_loaded_avatar',lambda *args:None)
-    monkeypatch.setattr(server,'serialize_selected_avatar',lambda avatar:{'avatarPath':PATH,'rendererCount':4,'blendshapeCount':5})
-    monkeypatch.setattr(server,'is_face_related_blendshape',lambda renderer,shape:renderer['rendererName']=='Face')
+    monkeypatch.setattr(tuning,'load_dashboard_settings',lambda request:SimpleNamespace())
+    monkeypatch.setattr(tuning.unity_results,'load_dashboard_export_payload',lambda settings,request:(export,'unit-test',False))
+    monkeypatch.setattr(tuning,'resolve_avatar_selection',lambda payload,avatar:selected)
+    monkeypatch.setattr(tuning,'remember_loaded_avatar',lambda *args:None)
+    monkeypatch.setattr(tuning,'serialize_selected_avatar',lambda avatar:{'avatarPath':PATH,'rendererCount':4,'blendshapeCount':5})
+    monkeypatch.setattr(tuning,'is_face_related_blendshape',lambda renderer,shape:renderer['rendererName']=='Face')
     def invoke(**params):
         jsonschema.validate(params,UNITY_READ_TOOL_INPUT_SCHEMAS[TOOL])
         return server.AGENT_GATEWAY._tools[TOOL].handler(params)

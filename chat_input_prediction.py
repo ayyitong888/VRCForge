@@ -6,7 +6,6 @@ import asyncio
 import json
 import os
 import re
-import time
 from collections.abc import Callable
 from dataclasses import replace
 from functools import lru_cache
@@ -15,12 +14,10 @@ from ssl import SSLContext
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from provider_configuration_service import ProviderApiConfig, ProviderConfigurationService
+from backend.providers.configuration_service import ProviderApiConfig, ProviderConfigurationService
 from provider_endpoint_policy import endpoint_for_protocol, normalize_provider_endpoint
-from runtime_error_schema import runtime_error
 from vrchat_blendshape_agent import (
     Settings,
     build_anthropic_request_payload,
@@ -217,98 +214,35 @@ async def request_prediction_text(
         return str(result.choices[0].message.content or "")
 
 
-def build_input_prediction_router(
+async def generate(
+    body: PredictInput,
     configuration: ProviderConfigurationService,
     settings_factory: Callable[[ProviderApiConfig], Settings],
     resolve_vertex: Callable[[str], tuple[str, str]],
-    cached_catalog_efforts: Callable[[ProviderApiConfig], list[str] | None] = lambda _: None,
-) -> APIRouter:
-    router = APIRouter()
-    active: dict[UUID, asyncio.Task[str | None]] = {}
-    cancelled: dict[UUID, float] = {}
-
-    @router.post("/api/app/chat/input-prediction/validate", include_in_schema=False)
-    def validate_prediction_model(body: PredictionModelSelection) -> dict[str, str]:
-        current = configuration.current_api_config()
-        if body.provider != current.provider:
-            raise HTTPException(status_code=409, detail=runtime_error(
-                "prediction_provider_changed", message="The saved provider changed. Reopen model settings and try again.",
-            ))
-        model = body.model.strip()
-        if model:
-            try:
-                normalize_provider_api_type(current.provider, model, current.api_type)
-            except ValueError as exc:
-                protocol = current.api_type.replace("_", " ").title() if current.api_type else "provider default"
-                raise HTTPException(status_code=400, detail=runtime_error(
-                    "prediction_model_incompatible",
-                    message=f"Input prediction model '{model}' is incompatible with the saved protocol ({protocol}). {exc}",
-                )) from exc
-        return {"model": model}
-
-    def expire_cancelled() -> None:
-        now = time.monotonic()
-        while cancelled and next(iter(cancelled.values())) <= now:
-            del cancelled[next(iter(cancelled))]
-
-    async def generate(body: PredictInput) -> str | None:
-        # Only the renderer's human-text projection and last public reply are
-        # sent to this model. Do not read or mutate Agent memory or chat storage.
-        messages = [message for message in body.recent_user_messages if message.strip()][-20:]
-        if not body.assistant_tail.strip():
-            return None
-        prompt = json.dumps(
-            {"recent_user_messages": messages, "assistant_tail": body.assistant_tail},
-            ensure_ascii=False,
-        )
-        try:
-            with configuration.bind_runtime_config(
-                provider=body.provider, model=body.model, inherit_reasoning=False,
-            ) as config:
-                requested = body.reasoning_effort.strip()
-                effort = await prediction_reasoning_effort(config, cached_catalog_efforts, requested)
-                if effort is None:
-                    return None
-                config = replace(config, thinking_level=effort)
-                raw = await request_prediction_text(
-                    config, settings_factory(config), prompt, resolve_vertex, explicit_reasoning=bool(requested),
-                )
-                return parse_suggestion(raw)
-        except Exception:
-            # Prediction is opportunistic and never creates an error chat turn.
-            return None
-
-    async def wait_for_disconnect(request: Request) -> None:
-        while (await request.receive())["type"] != "http.disconnect":
-            pass
-
-    @router.post("/api/app/chat/input-prediction", include_in_schema=False)
-    async def predict(body: PredictInput, request: Request) -> dict[str, str | None]:
-        expire_cancelled()
-        if body.request_id in cancelled or body.request_id in active:
-            return {"suggestion": None}
-        task = asyncio.create_task(generate(body))
-        active[body.request_id] = task
-        disconnected = asyncio.create_task(wait_for_disconnect(request))
-        try:
-            done, _ = await asyncio.wait({task, disconnected}, timeout=PREDICTION_TIMEOUT, return_when=asyncio.FIRST_COMPLETED)
-            suggestion = task.result() if task in done and disconnected not in done and not task.cancelled() else None
-            return {"suggestion": suggestion}
-        finally:
-            task.cancel()
-            disconnected.cancel()
-            await asyncio.gather(task, disconnected, return_exceptions=True)
-            active.pop(body.request_id, None)
-
-    @router.post("/api/app/chat/input-prediction/cancel", include_in_schema=False)
-    async def cancel(body: CancelPrediction) -> dict[str, bool]:
-        expire_cancelled()
-        # The two IPC requests can arrive in either order.
-        if body.request_id not in cancelled:
-            cancelled[body.request_id] = time.monotonic() + PREDICTION_TIMEOUT
-        task = active.get(body.request_id)
-        if task is not None:
-            task.cancel()
-        return {"ok": True}
-
-    return router
+    cached_catalog_efforts: Callable[[ProviderApiConfig], list[str] | None],
+) -> str | None:
+    # Only the renderer's human-text projection and last public reply are
+    # sent to this model. Do not read or mutate Agent memory or chat storage.
+    messages = [message for message in body.recent_user_messages if message.strip()][-20:]
+    if not body.assistant_tail.strip():
+        return None
+    prompt = json.dumps(
+        {"recent_user_messages": messages, "assistant_tail": body.assistant_tail},
+        ensure_ascii=False,
+    )
+    try:
+        with configuration.bind_runtime_config(
+            provider=body.provider, model=body.model, inherit_reasoning=False,
+        ) as config:
+            requested = body.reasoning_effort.strip()
+            effort = await prediction_reasoning_effort(config, cached_catalog_efforts, requested)
+            if effort is None:
+                return None
+            config = replace(config, thinking_level=effort)
+            raw = await request_prediction_text(
+                config, settings_factory(config), prompt, resolve_vertex, explicit_reasoning=bool(requested),
+            )
+            return parse_suggestion(raw)
+    except Exception:
+        # Prediction is opportunistic and never creates an error chat turn.
+        return None

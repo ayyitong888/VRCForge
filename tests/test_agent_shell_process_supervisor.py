@@ -7,10 +7,12 @@ from pathlib import Path
 
 import pytest
 
-import agent_shell_pty_worker as shell_pty_worker
-import agent_shell_process_supervisor as shell_process_module
-from agent_gateway import AgentGateway, AgentGatewayError
-from agent_shell_process_supervisor import (
+from backend.desktop.shell import runtime_shell_owner
+from backend.tools.contracts import AgentGatewayError
+from backend.desktop import agent_shell_pty_worker as shell_pty_worker
+from backend.desktop import agent_shell_process_supervisor as shell_process_module
+from backend.host.gateway import AgentGateway
+from backend.desktop.agent_shell_process_supervisor import (
     ShellProcessSupervisor,
     ShellSessionError,
     ShellSessionPorts,
@@ -401,7 +403,7 @@ def test_pty_incremental_decoder_preserves_split_unicode() -> None:
 
 
 def test_runtime_shell_owner_is_lossless_for_surrogates_and_long_external_agents() -> None:
-    assert AgentGateway._runtime_shell_owner("turn", "", "\ud800") != AgentGateway._runtime_shell_owner(
+    assert runtime_shell_owner("turn", "", "\ud800") != runtime_shell_owner(
         "turn", "", "\ud801"
     )
     left = shell_process_module.normalize_shell_owner("agent:" + ("x" * 300) + "a")
@@ -454,7 +456,7 @@ def test_background_completion_emits_one_bounded_runtime_event(tmp_path: Path) -
         argv=["fixture.exe"],
         cwd=tmp_path,
         environment={"PATH": "fixture"},
-        owner_id=AgentGateway._runtime_shell_owner("turn-a", "client-a", "chat-a"),
+        owner_id=runtime_shell_owner("turn-a", "client-a", "chat-a"),
         background=True,
         yield_ms=0,
         timeout_seconds=0,
@@ -699,7 +701,7 @@ def test_gateway_injects_the_exact_session_process_owner(tmp_path: Path) -> None
     assert polled["session"]["sessionId"] == result["sessionId"]
     with pytest.raises(AgentGatewayError, match="not found"):
         gateway.shell.process({"action": "poll", "sessionId": result["sessionId"]})
-    cancelled = gateway.request_runtime_cancel({"sessionId": "chat-a", "reason": "fixture-stop"})
+    cancelled = gateway.turns.cancellation.request_runtime_cancel({"sessionId": "chat-a", "reason": "fixture-stop"})
     assert cancelled["cancelledShellSessionIds"] == [result["sessionId"]]
     gateway.shell.shutdown(grace_seconds=0.1)
 
@@ -715,7 +717,7 @@ def test_client_turn_only_stop_resolves_backend_turn_and_cancels_shell(tmp_path:
             create_job_owner=FakeJobOwner,
         ),
     )
-    owner = gateway._runtime_shell_owner("backend-turn-a", "client-turn-a", "chat-a")
+    owner = runtime_shell_owner("backend-turn-a", "client-turn-a", "chat-a")
     started = gateway.shell.execute(
         {
             "command": "fixture",
@@ -733,7 +735,7 @@ def test_client_turn_only_stop_resolves_backend_turn_and_cancels_shell(tmp_path:
         }
     )
 
-    cancelled = gateway.request_runtime_cancel(
+    cancelled = gateway.turns.cancellation.request_runtime_cancel(
         {"clientTurnId": "client-turn-a", "reason": "fixture-stop"}
     )
 
@@ -753,9 +755,9 @@ def test_gateway_ignores_forged_process_owner_fields(tmp_path: Path) -> None:
             create_job_owner=FakeJobOwner,
         ),
     )
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     gateway.register_tool(
         "fixture_shell_execute",
         "Execute a fixture host process.",
@@ -771,25 +773,25 @@ def test_gateway_ignores_forged_process_owner_fields(tmp_path: Path) -> None:
         write=True,
     )
 
-    started = gateway.call_tool(
+    started = gateway.tool_calls.call_tool(
         "fixture_shell_execute",
         {"command": "fixture", "background": True},
         agent_name="agent-a",
     )["result"]
     assert started["status"] == "running"
-    forged = gateway.call_tool(
+    forged = gateway.tool_calls.call_tool(
         "fixture_shell_process",
         {"action": "list", "runtimeSessionId": "agent:agent-a"},
         agent_name="agent-b",
     )["result"]
     assert forged["count"] == 0
-    owned = gateway.call_tool(
+    owned = gateway.tool_calls.call_tool(
         "fixture_shell_process",
         {"action": "list"},
         agent_name="agent-a",
     )["result"]
     assert owned["count"] == 1
-    forged_control = gateway.call_tool(
+    forged_control = gateway.tool_calls.call_tool(
         "fixture_shell_process",
         {"action": "poll", "sessionId": started["sessionId"]},
         agent_name="agent-a",
@@ -797,7 +799,7 @@ def test_gateway_ignores_forged_process_owner_fields(tmp_path: Path) -> None:
     assert forged_control["status"] == "not_executed", forged_control
     assert "not found" in forged_control["outcome"]["why"]
     assert process.writes == []
-    controlled = gateway.call_tool(
+    controlled = gateway.tool_calls.call_tool(
         "fixture_shell_process",
         {
             "action": "poll",
@@ -807,7 +809,7 @@ def test_gateway_ignores_forged_process_owner_fields(tmp_path: Path) -> None:
         agent_name="agent-a",
     )
     assert controlled["result"]["session"]["sessionId"] == started["sessionId"]
-    written = gateway.call_tool(
+    written = gateway.tool_calls.call_tool(
         "fixture_shell_process",
         {
             "action": "write",
@@ -819,7 +821,7 @@ def test_gateway_ignores_forged_process_owner_fields(tmp_path: Path) -> None:
     )
     assert written["result"]["ok"] is True
     assert process.writes == ["echo fixture"]
-    audit_text = gateway.audit_log_path.read_text(encoding="utf-8")
+    audit_text = gateway.audit.path.read_text(encoding="utf-8")
     assert started["controlToken"] not in audit_text
     gateway.shell.shutdown(grace_seconds=0.1)
 
@@ -836,10 +838,10 @@ def test_runtime_session_can_control_prior_turn_but_cancel_remains_turn_exact(tm
             create_job_owner=lambda: job_queue.pop(0),
         )
     )
-    owner_a = AgentGateway._runtime_shell_owner("turn-a", "", "chat-a")
-    owner_b = AgentGateway._runtime_shell_owner("turn-b", "", "chat-a")
-    owner_c = AgentGateway._runtime_shell_owner("turn-c", "", "chat-a")
-    other_chat = AgentGateway._runtime_shell_owner("turn-c", "", "chat-b")
+    owner_a = runtime_shell_owner("turn-a", "", "chat-a")
+    owner_b = runtime_shell_owner("turn-b", "", "chat-a")
+    owner_c = runtime_shell_owner("turn-c", "", "chat-a")
+    other_chat = runtime_shell_owner("turn-c", "", "chat-b")
     first = supervisor.execute(
         command="first",
         argv=["first.exe"],
@@ -881,10 +883,10 @@ def test_runtime_session_can_control_prior_turn_but_cancel_remains_turn_exact(tm
 
 
 def test_runtime_owner_encoding_rejects_delimiter_and_long_prefix_collisions() -> None:
-    ordinary = AgentGateway._runtime_shell_owner("turn-a", "", "chat")
-    delimiter = AgentGateway._runtime_shell_owner("turn-b", "", "chat|origin:forged")
-    long_a = AgentGateway._runtime_shell_owner("turn-a", "", "x" * 300 + "a")
-    long_b = AgentGateway._runtime_shell_owner("turn-b", "", "x" * 300 + "b")
+    ordinary = runtime_shell_owner("turn-a", "", "chat")
+    delimiter = runtime_shell_owner("turn-b", "", "chat|origin:forged")
+    long_a = runtime_shell_owner("turn-a", "", "x" * 300 + "a")
+    long_b = runtime_shell_owner("turn-b", "", "x" * 300 + "b")
 
     assert ordinary.split("|origin:", 1)[0] != delimiter.split("|origin:", 1)[0]
     assert long_a.split("|origin:", 1)[0] != long_b.split("|origin:", 1)[0]

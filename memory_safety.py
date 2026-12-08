@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
+from context_compaction import redact_context_text
+
+
+MAX_SOURCE_TEXT_CHARS = 2_000
+_URL_PATTERN = re.compile(r"(?i)\bhttps?://[^\s<>\"']+")
+_WHITESPACE_PATTERN = re.compile(r"[\t\f\v ]+")
 
 _INSTRUCTION_SENSITIVE_PATTERNS = tuple(
     re.compile(pattern, re.IGNORECASE | re.DOTALL)
@@ -59,4 +66,47 @@ def memory_text_is_instruction_sensitive(value: Any, *, allow_workflow_actions: 
             or (not allow_workflow_actions and _ACTION_REQUEST.search(text) is not None))
 
 
-__all__ = ["memory_text_is_instruction_sensitive"]
+def _redact_url(match: re.Match[str]) -> str:
+    raw = match.group(0)
+    trailing = ""
+    while raw and raw[-1] in ".,;:!?)]}" and not raw.endswith("/[REDACTED_URL]"):
+        trailing = raw[-1] + trailing
+        raw = raw[:-1]
+    try:
+        parsed = urlsplit(raw)
+        hostname = parsed.hostname or ""
+        if not hostname:
+            return "[REDACTED_URL]" + trailing
+        port = parsed.port
+    except (TypeError, ValueError):
+        return "[REDACTED_URL]" + trailing
+    host = hostname.casefold()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    if port is not None:
+        host = f"{host}:{port}"
+    # Only the scheme and host are useful diagnostic context. User info,
+    # path, query, and fragment may all carry private material.
+    return f"{parsed.scheme.casefold()}://{host}/[REDACTED_URL]" + trailing
+
+
+def redact_memory_text(value: Any, *, limit: int | None = MAX_SOURCE_TEXT_CHARS,
+                       preserve_paths: bool = False) -> tuple[str, dict[str, int]]:
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
+        raise ValueError("limit must be a positive integer or None")
+    raw = str(value or "")
+    url_count = len(_URL_PATTERN.findall(raw))
+    text = _URL_PATTERN.sub(_redact_url, raw)
+    text, report = redact_context_text(text, preserve_paths=preserve_paths)
+    text = text.replace("\x00", "")
+    if not preserve_paths:
+        text = "\n".join(_WHITESPACE_PATTERN.sub(" ", line).strip() for line in text.splitlines())
+        text = "\n".join(line for line in text.splitlines() if line).strip()
+    if limit is not None and len(text) > limit:
+        text = text[: max(0, limit - 1)].rstrip() + "…"
+    report["urls"] = url_count
+    report["total"] = int(report.get("total", 0)) + url_count
+    return text, report
+
+
+__all__ = ["MAX_SOURCE_TEXT_CHARS", "memory_text_is_instruction_sensitive", "redact_memory_text"]

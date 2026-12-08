@@ -4,13 +4,13 @@ from pathlib import Path
 
 import pytest
 
-import agent_checkpoint_recovery
-from agent_gateway import AgentGateway
+import backend.approval.recovery
+from backend.host.gateway import AgentGateway
 
 
 def _gateway(tmp_path: Path, execution_mode: str) -> AgentGateway:
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = execution_mode
     config.roslyn_risk_acknowledged = execution_mode in {
@@ -18,7 +18,7 @@ def _gateway(tmp_path: Path, execution_mode: str) -> AgentGateway:
         "full_auto",
         "full_permission",
     }
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     return gateway
 
 
@@ -61,10 +61,10 @@ def test_external_full_permission_executes_local_unity_writes_without_confirmati
             "The handler normally requires user confirmation."
         ),
     )
-    gateway.register_external_mcp_unity_tool(tool_name, "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(tool_name, "avatar")
 
     arguments = _local_edit(tool_name, tmp_path)
-    result = gateway.call_external_mcp_tool(tool_name, arguments)
+    result = gateway.external_tools.call_external_mcp_tool(tool_name, arguments)
 
     assert result["status"] == "pending"
     assert "confirmation" not in result
@@ -94,12 +94,12 @@ def test_external_write_promotes_nested_core_receipt_facts(tmp_path: Path) -> No
             },
         },
     )
-    gateway.register_external_mcp_unity_tool(
+    gateway.external_catalog.register_external_mcp_unity_tool(
         "vrcforge_nested_receipt_write",
         "avatar",
     )
 
-    result = gateway.call_external_mcp_tool(
+    result = gateway.external_tools.call_external_mcp_tool(
         "vrcforge_nested_receipt_write",
         {"value": 2},
     )
@@ -134,10 +134,10 @@ def test_external_other_modes_preserve_high_risk_user_confirmation(
         "high",
         lambda arguments: executed.append(arguments) or {"ok": True},
     )
-    gateway.register_external_mcp_unity_tool(tool_name, "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(tool_name, "avatar")
 
     arguments = _local_edit(tool_name, tmp_path)
-    result = gateway.call_external_mcp_tool(tool_name, arguments)
+    result = gateway.external_tools.call_external_mcp_tool(tool_name, arguments)
 
     assert result["status"] == "awaiting_approval"
     assert result["confirmation"]["targetTool"] == tool_name
@@ -169,7 +169,7 @@ def test_checkpoint_restore_and_irreversible_upload_always_require_confirmation(
         "high",
         lambda arguments: executed.append(arguments) or {"ok": True},
     )
-    gateway.register_external_mcp_unity_tool(tool_name, "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(tool_name, "avatar")
 
     arguments = {"checkpointId": "checkpoint-probe", "preview": False}
     if tool_name == "vrcforge_build_and_upload_avatar":
@@ -180,7 +180,7 @@ def test_checkpoint_restore_and_irreversible_upload_always_require_confirmation(
             "expectedAvatarGlobalObjectId": "avatar-fixture", "expectedCurrentPipelineId": "avtr_fixture",
             "expectedSdkUserId": "usr_fixture", "expectedPlatform": "StandaloneWindows64",
         }
-    result = gateway.call_external_mcp_tool(tool_name, arguments)
+    result = gateway.external_tools.call_external_mcp_tool(tool_name, arguments)
 
     auto_in_full_permission = (
         tool_name == "vrcforge_build_and_upload_avatar"
@@ -199,7 +199,7 @@ def test_checkpoint_restore_and_irreversible_upload_always_require_confirmation(
 def test_external_full_permission_cannot_claim_an_incident_restore(monkeypatch, tmp_path: Path) -> None:
     recovery = {"id": "recovery-bound", "checkpointId": "checkpoint-bound", "status": "needs_recovery"}
     monkeypatch.setattr(
-        agent_checkpoint_recovery.AgentCheckpointRecoveryService,
+        backend.approval.recovery.AgentCheckpointRecoveryService,
         "_active_apply_recoveries",
         lambda _service: [recovery],
     )
@@ -211,15 +211,15 @@ def test_external_full_permission_cannot_claim_an_incident_restore(monkeypatch, 
         "high",
         lambda arguments: executed.append(arguments) or {"ok": True},
     )
-    gateway.register_external_mcp_unity_tool("vrcforge_restore_checkpoint", "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_restore_checkpoint", "avatar")
 
-    unbound = gateway.call_external_mcp_tool(
+    unbound = gateway.external_tools.call_external_mcp_tool(
         "vrcforge_restore_checkpoint", {"checkpointId": "other-checkpoint", "preview": False}
     )
     assert unbound["status"] == "awaiting_approval"
     assert executed == []
 
-    bound = gateway.call_external_mcp_tool(
+    bound = gateway.external_tools.call_external_mcp_tool(
         "vrcforge_restore_checkpoint",
         {
             "checkpointId": "checkpoint-bound",
@@ -229,13 +229,13 @@ def test_external_full_permission_cannot_claim_an_incident_restore(monkeypatch, 
     )
     assert bound["status"] == "not_executed"
     assert executed == []
-    bound = gateway.call_external_mcp_tool(
+    bound = gateway.external_tools.call_external_mcp_tool(
         "vrcforge_restore_checkpoint", {"checkpointId": "checkpoint-bound", "preview": False},
     )
     assert bound["status"] == "awaiting_approval"
     assert executed == []
 
-    mismatched_id = gateway.call_external_mcp_tool(
+    mismatched_id = gateway.external_tools.call_external_mcp_tool(
         "vrcforge_restore_checkpoint",
         {"checkpointId": "checkpoint-bound", "recoveryId": "wrong-recovery", "preview": False},
     )
@@ -262,11 +262,11 @@ def test_full_permission_keeps_all_rollback_tools_manual(
         "high",
         lambda arguments: executed.append(arguments) or {"ok": True},
     )
-    gateway.register_external_mcp_unity_tool(tool_name, "project")
+    gateway.external_catalog.register_external_mcp_unity_tool(tool_name, "project")
 
     arguments = ({"projectPath": str(tmp_path), "snapshot_path": "snapshot.json"}
                  if tool_name == "vrcforge_rollback_parameters" else {"receiptId": "rollback-fixture"})
-    result = gateway.call_external_mcp_tool(tool_name, arguments)
+    result = gateway.external_tools.call_external_mcp_tool(tool_name, arguments)
 
     assert result["status"] == "awaiting_approval"
     assert executed == []

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.host.settings import configure_paths
 import ast
 import tempfile
 import threading
@@ -10,8 +11,11 @@ from unittest.mock import patch
 
 import pytest
 
+from backend.tools.contracts import AgentGatewayError
 import agent_skill_registry
-from agent_gateway import AgentGateway, AgentGatewayConfig, AgentGatewayError, render_skill_markdown
+from backend.host.gateway import AgentGateway
+from backend.external.config import AgentGatewayConfig
+from backend.skills.catalog import render_skill_markdown
 from agent_skill_registry import (
     AgentSkillRegistryPorts,
     AgentSkillRegistryService,
@@ -118,7 +122,7 @@ def test_dynamic_config_path_and_exact_lock_are_preserved() -> None:
         lock = gateway.skills.write_lock
         assert gateway.skills.user_skills_dir == Path(first_dir) / "skills"
 
-        gateway.configure_paths(Path(second_dir) / "config" / "agent_gateway.json", Path(second_dir) / "audit")
+        configure_paths(gateway, Path(second_dir) / "config" / "agent_gateway.json", Path(second_dir) / "audit")
 
         assert gateway.skills.user_skills_dir == Path(second_dir) / "skills"
         assert gateway.skills.write_lock is lock
@@ -665,7 +669,7 @@ def test_planning_registry_and_check_contract_are_preserved() -> None:
 
 
 def test_gateway_old_facades_and_host_proxy_are_gone() -> None:
-    gateway_tree = ast.parse((REPO_ROOT / "agent_gateway.py").read_text(encoding="utf-8-sig"))
+    gateway_tree = ast.parse((REPO_ROOT / "backend/host/gateway.py").read_text(encoding="utf-8-sig"))
     gateway_class = next(
         node
         for node in gateway_tree.body

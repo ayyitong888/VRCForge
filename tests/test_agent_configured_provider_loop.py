@@ -1,5 +1,6 @@
 """Configured Provider -> real protocol -> bounded Agent loop integration proof."""
 
+from backend.host.settings import configure_paths
 import json
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -7,9 +8,9 @@ from threading import RLock, Thread
 from typing import Iterator
 from unittest.mock import patch
 
-import dashboard_server
+from backend.host import composition
 from agent_task_loop import canonical_action_id
-from provider_configuration_service import ProviderConfigurationPersistencePorts, ProviderConfigurationService
+from backend.providers.configuration_service import ProviderConfigurationPersistencePorts, ProviderConfigurationService
 
 
 def _configured_service(path, base_url: str, api_type: str = "chat_completions") -> ProviderConfigurationService:
@@ -39,30 +40,30 @@ def _configured_service(path, base_url: str, api_type: str = "chat_completions")
     )
     return ProviderConfigurationService(
         persistence,
-        dashboard_server.PROVIDER_CONFIGURATION._policy,
+        composition.PROVIDER_CONFIGURATION._policy,
         RLock(),
     )
 
 
 @contextmanager
 def _isolated_gateway(tmp_path) -> Iterator[object]:
-    gateway = dashboard_server.AGENT_GATEWAY
-    old_paths = (gateway.config_path, gateway.audit_dir)
-    was_accepting = bool(getattr(dashboard_server._RUNTIME_PLANNER_MODEL, "_accepting", False))
-    continuations_running = gateway._runtime_continuation_accepting
-    gateway.configure_paths(tmp_path / "gateway-config.json", tmp_path / "gateway-audit")
+    gateway = composition.AGENT_GATEWAY
+    old_paths = (gateway.external_config.path, gateway.audit_dir)
+    was_accepting = bool(getattr(composition._RUNTIME_PLANNER_MODEL.workers, "_accepting", False))
+    continuations_running = gateway.turns._runtime_continuation_accepting
+    configure_paths(gateway, tmp_path / "gateway-config.json", tmp_path / "gateway-audit")
     if not continuations_running:
-        gateway.start_runtime_continuations()
+        gateway.continuations.start_runtime_continuations()
     if not was_accepting:
-        dashboard_server._RUNTIME_PLANNER_MODEL.start()
+        composition._RUNTIME_PLANNER_MODEL.workers.start()
     try:
         yield gateway
     finally:
         if not continuations_running:
-            gateway.shutdown_runtime_continuations()
+            gateway.continuations.shutdown_runtime_continuations()
         if not was_accepting:
-            dashboard_server._RUNTIME_PLANNER_MODEL.shutdown(timeout_seconds=1.0)
-        gateway.configure_paths(*old_paths)
+            composition._RUNTIME_PLANNER_MODEL.workers.shutdown(timeout_seconds=1.0)
+        configure_paths(gateway, *old_paths)
 
 
 @contextmanager
@@ -271,12 +272,12 @@ def test_persisted_provider_shape_drives_real_multiturn_loop_to_finish(tmp_path)
             }
 
         with _isolated_gateway(tmp_path) as gateway:
-            with patch.object(dashboard_server, "PROVIDER_CONFIGURATION", configured_service), patch.object(
-                gateway, "_runtime_status_changed", side_effect=lambda event: usage_snapshots.append(event)
+            with patch.object(composition._RUNTIME_PLANNER_TURN, "configuration", configured_service), patch.object(
+                gateway.turns, "_runtime_status_changed", side_effect=lambda event: usage_snapshots.append(event)
             ), patch.object(
                 type(gateway.runtime_skills), "execute", autospec=True, side_effect=execute_skill
             ):
-                result = gateway.runtime_message(
+                result = gateway.turns.run_turn(
                     {
                         "message": "Inspect the configured runtime and finish when both checks are complete.",
                         "provider": "custom",
@@ -328,8 +329,8 @@ def test_real_provider_protocol_failure_cannot_finish_as_success(tmp_path) -> No
         configured_service = _configured_service(tmp_path / "provider-config.json", base_url)
 
         with _isolated_gateway(tmp_path) as gateway:
-            with patch.object(dashboard_server, "PROVIDER_CONFIGURATION", configured_service):
-                result = gateway.runtime_message(
+            with patch.object(composition._RUNTIME_PLANNER_TURN, "configuration", configured_service):
+                result = gateway.turns.run_turn(
                     {
                         "message": "Use the configured provider.",
                         "provider": "custom",
@@ -358,8 +359,8 @@ def _run_non_chat_protocol_loop(tmp_path, api_type: str, protocol_name: str) -> 
             return {"ok": True, "tool": tool, "status": "executed", "result": {"ok": True, "marker": tool}, "outcome": {"status": "ok", "summary": tool + " completed", "verification": {"state": "not_required", "checks": []}}}
 
         with _isolated_gateway(tmp_path) as gateway:
-            with patch.object(dashboard_server, "PROVIDER_CONFIGURATION", configured_service), patch.object(type(gateway.runtime_skills), "execute", autospec=True, side_effect=execute_skill):
-                result = gateway.runtime_message({"message": f"Run the {protocol_name} configured provider loop.", "provider": "custom", "model": "loop-model", "session_id": f"{api_type}-session", "client_turn_id": f"{api_type}-turn", "maxAgenticTurns": 3})
+            with patch.object(composition._RUNTIME_PLANNER_TURN, "configuration", configured_service), patch.object(type(gateway.runtime_skills), "execute", autospec=True, side_effect=execute_skill):
+                result = gateway.turns.run_turn({"message": f"Run the {protocol_name} configured provider loop.", "provider": "custom", "model": "loop-model", "session_id": f"{api_type}-session", "client_turn_id": f"{api_type}-turn", "maxAgenticTurns": 3})
     return result, records
 
 

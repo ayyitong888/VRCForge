@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from provider_configuration_service import ProviderApiConfig
+from backend.providers.configuration_service import ProviderApiConfig
 from provider_test_integration_service import (
     ProviderProbePolicyPorts,
     ProviderProbeSdkPorts,

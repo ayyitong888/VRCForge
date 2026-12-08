@@ -51,7 +51,7 @@ def test_custom_file_id_mapping_is_not_certified_as_broken_unity_reference(tmp_p
 
 
 def test_offline_yaml_tool_uses_registered_schema_without_live_unity_binding(tmp_path):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from external_mcp_tool_blocks import EXTERNAL_MCP_READ_TOOL_BLOCKS
     from internal_tool_blocks import INTERNAL_GENERAL_TOOL_NAMES
     from unity_tool_schema_projection import canonical_unity_read_tool_input_schema

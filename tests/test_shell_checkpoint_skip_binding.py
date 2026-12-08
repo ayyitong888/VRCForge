@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from agent_gateway import AgentGateway
-from agent_approval_transactions import AgentApprovalTransactionService
+from backend.host.gateway import AgentGateway
+from backend.approval.transactions import AgentApprovalTransactionService
 from agent_task_loop import TASK_LOOP_SCHEMA
 from checkpoint_user_policy import bind_user_checkpoint_skip, checkpoint_skip_matches
 
@@ -70,8 +70,8 @@ def _shell_request(gateway, project, *, grant="valid", change_requested_argument
 
 def _gateway(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
-    gateway.save_config(config)
+    config = gateway.external_config.ensure_config()
+    gateway.external_config.save_config(config)
     project = tmp_path / "SyntheticUnityProject"
     for folder in ("Assets", "ProjectSettings", "Packages"):
         (project / folder).mkdir(parents=True)
@@ -125,7 +125,7 @@ def test_registered_shell_approval_consumes_matching_checkpoint_skip(tmp_path, m
     assert bound_policy["targetTool"] == "vrcforge_shell_execute"
     audit_rows = [
         json.loads(line)
-        for line in gateway.audit_log_path.read_text(encoding="utf-8").splitlines()
+        for line in gateway.audit.path.read_text(encoding="utf-8").splitlines()
     ]
     assert sum(row.get("event") == "approval_checkpoint_skipped_by_user" for row in audit_rows) == 1
     assert len(shell_calls) == 1
@@ -180,6 +180,6 @@ def test_registered_shell_approval_keeps_checkpoint_for_unbound_grants(
     assert result["approval"]["taskContext"].get("checkpointSkipApplied") is not True
     audit_rows = [
         json.loads(line)
-        for line in gateway.audit_log_path.read_text(encoding="utf-8").splitlines()
+        for line in gateway.audit.path.read_text(encoding="utf-8").splitlines()
     ]
     assert not any(row.get("event") == "approval_checkpoint_skipped_by_user" for row in audit_rows)

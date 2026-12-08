@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import dashboard_server as ds
-from agent_gateway import AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
+from backend.host import composition as ds
 from doctor_service import DoctorRule, DoctorService, DoctorServiceError
 from tests.test_phase1_7_interrupted_recovery_settlement import _make_gateway
 
@@ -19,7 +19,7 @@ def test_agent_doctor_report_tool_returns_report_with_optional_project_scope(tmp
         return {"ok": True, "schema": "vrcforge.doctor.v1", "checks": [], "projectPath": projectPath}
 
     monkeypatch.setattr(ds, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(ds, "read_agentic_app_doctor", fake_read_doctor)
+    monkeypatch.setattr(ds.DIAGNOSTICS, "read_agentic_app_doctor", fake_read_doctor)
     ds.register_agent_gateway_tools()
 
     tool = gateway._tools["vrcforge_doctor_report"]
@@ -52,7 +52,7 @@ def test_agent_doctor_safe_fix_tool_runs_safe_mode_and_respects_approval_modes(t
     service.register_rule(DoctorRule("checkpoint.backend", "Rollback", "Checkpoint backend", detect, repair))
 
     monkeypatch.setattr(ds, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(ds, "app_doctor_service", lambda: service)
+    monkeypatch.setattr(ds.DIAGNOSTICS, "doctor_service", lambda: service)
     ds.register_agent_gateway_tools()
 
     policy = gateway.approval_transactions._write_handler_rollback_policy(gateway._write_handlers["vrcforge_doctor_safe_fix"])
@@ -60,21 +60,21 @@ def test_agent_doctor_safe_fix_tool_runs_safe_mode_and_respects_approval_modes(t
     assert policy["preWriteCheckpointRequired"] is False
 
     with pytest.raises(AgentGatewayError) as missing_id:
-        ds.doctor_safe_fix_for_agent_sync({})
+        ds.DIAGNOSTICS.doctor_safe_fix_for_agent_sync({})
     assert missing_id.value.status_code == 400
 
     with pytest.raises(AgentGatewayError) as force_denied:
-        ds.doctor_safe_fix_for_agent_sync({"checkId": "checkpoint.backend", "mode": "force"})
+        ds.DIAGNOSTICS.doctor_safe_fix_for_agent_sync({"checkId": "checkpoint.backend", "mode": "force"})
     assert force_denied.value.status_code == 400
 
     with pytest.raises(AgentGatewayError) as readonly_check:
-        ds.doctor_safe_fix_for_agent_sync({"checkId": "security.bind_auth"})
+        ds.DIAGNOSTICS.doctor_safe_fix_for_agent_sync({"checkId": "security.bind_auth"})
     assert readonly_check.value.status_code == 409
 
     # In manual approval mode, requesting safe fix creates a pending approval first.
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.execution_mode = "approval"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     pending = gateway.approval_transactions.create_apply_request(
         {
             "target_tool": "vrcforge_doctor_safe_fix",
@@ -88,7 +88,7 @@ def test_agent_doctor_safe_fix_tool_runs_safe_mode_and_respects_approval_modes(t
 
     # In Full Permission mode, the Agent runs the bounded safe repair without manual click-through.
     config.execution_mode = "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     auto_req = gateway.approval_transactions.create_apply_request(
         {
             "target_tool": "vrcforge_doctor_safe_fix",

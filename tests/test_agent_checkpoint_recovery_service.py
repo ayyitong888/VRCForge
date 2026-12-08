@@ -13,9 +13,10 @@ from pathlib import Path
 
 import pytest
 
-import agent_checkpoint_recovery
-from agent_checkpoint_recovery import AgentCheckpointRecoveryService
-from agent_gateway import APPLY_RECOVERY_SCHEMA, AgentGateway
+import backend.approval.recovery
+from backend.approval.recovery import AgentCheckpointRecoveryService
+from backend.approval.recovery_values import APPLY_RECOVERY_SCHEMA
+from backend.host.gateway import AgentGateway
 
 
 REPO_ROOT = Path(__file__).parents[1]
@@ -447,10 +448,10 @@ def test_local_state_checkpoint_rejects_linked_root_and_nested_path_before_resto
         assert checkpoint["ok"] is True
         skill_file.write_text("after\n", encoding="utf-8")
 
-        real_link_check = agent_checkpoint_recovery._path_is_link_like
+        real_link_check = backend.approval.recovery._path_is_link_like
         linked_root = gateway.skills.user_skills_dir
         monkeypatch.setattr(
-            agent_checkpoint_recovery,
+            backend.approval.recovery,
             "_path_is_link_like",
             lambda path, _linked_root=linked_root, _real_link_check=real_link_check: (
                 Path(path) == _linked_root or _real_link_check(path)
@@ -467,7 +468,7 @@ def test_local_state_checkpoint_rejects_linked_root_and_nested_path_before_resto
         assert "regular directory" in restored["error"]
         assert skill_file.read_text(encoding="utf-8") == "after\n"
 
-    monkeypatch.setattr(agent_checkpoint_recovery, "_path_is_link_like", real_link_check)
+    monkeypatch.setattr(backend.approval.recovery, "_path_is_link_like", real_link_check)
     with tempfile.TemporaryDirectory() as temp_dir:
         root = Path(temp_dir)
         monkeypatch.setenv("VRCFORGE_USER_DATA_DIR", str(root / "user-data"))
@@ -475,9 +476,9 @@ def test_local_state_checkpoint_rejects_linked_root_and_nested_path_before_resto
         nested = gateway.skills.user_skills_dir / "linked-child"
         nested.mkdir(parents=True)
         (nested / "outside.txt").write_text("outside\n", encoding="utf-8")
-        real_link_check = agent_checkpoint_recovery._path_is_link_like
+        real_link_check = backend.approval.recovery._path_is_link_like
         monkeypatch.setattr(
-            agent_checkpoint_recovery,
+            backend.approval.recovery,
             "_path_is_link_like",
             lambda path, _nested=nested, _real_link_check=real_link_check: (
                 Path(path) == _nested or _real_link_check(path)
@@ -526,7 +527,7 @@ def test_local_state_staging_failure_does_not_change_live_roots(
         )
         _preview_local_state_changes_direct(gateway, checkpoint)
 
-        copy_stream = agent_checkpoint_recovery.shutil.copyfileobj
+        copy_stream = backend.approval.recovery.shutil.copyfileobj
         def fail_stage_copy(source: object, destination: object, *args, **kwargs: object) -> None:
             if not isinstance(source, zipfile.ZipExtFile):
                 return copy_stream(source, destination, *args, **kwargs)
@@ -534,7 +535,7 @@ def test_local_state_staging_failure_does_not_change_live_roots(
             raise OSError("injected local state staging failure")
 
         monkeypatch.setattr(
-            agent_checkpoint_recovery.shutil,
+            backend.approval.recovery.shutil,
             "copyfileobj",
             fail_stage_copy,
         )
@@ -576,7 +577,7 @@ def test_second_local_state_root_publish_failure_rolls_back_both_roots(
             "second-publish-failure",
         )
         _preview_local_state_changes_direct(gateway, checkpoint)
-        real_replace = agent_checkpoint_recovery.os.replace
+        real_replace = backend.approval.recovery.os.replace
 
         def fail_second_publish(source: os.PathLike[str], destination: os.PathLike[str]) -> None:
             source_path = Path(source)
@@ -588,7 +589,7 @@ def test_second_local_state_root_publish_failure_rolls_back_both_roots(
                 raise OSError("injected second local state publish failure")
             real_replace(source, destination)
 
-        monkeypatch.setattr(agent_checkpoint_recovery.os, "replace", fail_second_publish)
+        monkeypatch.setattr(backend.approval.recovery.os, "replace", fail_second_publish)
 
         result = gateway.checkpoint_recovery._restore_local_state_checkpoint(checkpoint)
 
@@ -607,7 +608,7 @@ def test_local_state_rollback_failure_preserves_named_backup_recovery_path(
             "rollback-failure",
         )
         _preview_local_state_changes_direct(gateway, checkpoint)
-        real_replace = agent_checkpoint_recovery.os.replace
+        real_replace = backend.approval.recovery.os.replace
         publish_failed = False
 
         def fail_publish_and_first_rollback(
@@ -632,7 +633,7 @@ def test_local_state_rollback_failure_preserves_named_backup_recovery_path(
             real_replace(source, destination)
 
         monkeypatch.setattr(
-            agent_checkpoint_recovery.os,
+            backend.approval.recovery.os,
             "replace",
             fail_publish_and_first_rollback,
         )
@@ -857,9 +858,9 @@ def test_checkpoint_recovery_hooks_remain_late_bound_after_construction() -> Non
 
 
 def test_checkpoint_recovery_owner_retires_gateway_facades_and_impl_names() -> None:
-    gateway_class = _class_definition(REPO_ROOT / "agent_gateway.py", "AgentGateway")
+    gateway_class = _class_definition(REPO_ROOT / "backend/host/gateway.py", "AgentGateway")
     service_class = _class_definition(
-        REPO_ROOT / "agent_checkpoint_recovery.py",
+        REPO_ROOT / "backend/approval/recovery.py",
         "AgentCheckpointRecoveryService",
     )
     gateway_methods = {
@@ -926,7 +927,7 @@ def test_checkpoint_archive_for_another_project_and_list_run_during_capture(tmp_
     sync_release = threading.Event()
     first_thread = None
     archive_write = zipfile.ZipFile.write
-    fsync = agent_checkpoint_recovery.flush_and_fsync
+    fsync = backend.approval.recovery.flush_and_fsync
 
     def pause_first_archive(archive, filename, *args, **kwargs):
         nonlocal first_thread
@@ -943,7 +944,7 @@ def test_checkpoint_archive_for_another_project_and_list_run_during_capture(tmp_
         return fsync(handle)
 
     monkeypatch.setattr(zipfile.ZipFile, "write", pause_first_archive)
-    monkeypatch.setattr(agent_checkpoint_recovery, "flush_and_fsync", pause_first_checkpoint_commit)
+    monkeypatch.setattr(backend.approval.recovery, "flush_and_fsync", pause_first_checkpoint_commit)
     create = gateway.approval_transactions.create_manual_project_checkpoint
     with ThreadPoolExecutor(max_workers=3) as workers:
         creating_first = workers.submit(create, {"projectPath": str(roots[0])})

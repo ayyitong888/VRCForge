@@ -1,4 +1,6 @@
 """Exact durable public timeline readback, independent of global ledger churn."""
+from dashboard_api_models import AgentRuntimeMessageRequest
+from backend.transport.http import turns as turn_routes
 
 import asyncio
 import json
@@ -192,7 +194,7 @@ def test_terminal_state_survives_later_cancel_and_has_exact_public_continuation(
 
 @pytest.mark.parametrize("terminal_status", ["completed", "awaiting_question"])
 def test_app_broadcast_reuses_persisted_terminal_without_mutating_response(tmp_path, monkeypatch, terminal_status):
-    import dashboard_server
+    from backend.host import composition
     ledger, _ = make_ledger(tmp_path)
     identity = {"sessionId": "session", "turnId": "turn", "clientTurnId": "client"}
     memory = {"id": "mem-language", "text": "Use Japanese for the release notes."}
@@ -205,14 +207,14 @@ def test_app_broadcast_reuses_persisted_terminal_without_mutating_response(tmp_p
     published = []
     async def broadcast(name, payload):
         published.append((name, payload))
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", SimpleNamespace(
-        runtime_message=lambda *_args, **_kwargs: response, runtime_runs=ledger,
-        approval_transactions=SimpleNamespace(list_approvals=lambda: [])))
-    monkeypatch.setattr(dashboard_server, "EVENT_BUS", SimpleNamespace(broadcast=broadcast))
-    monkeypatch.setattr(dashboard_server, "TELEGRAM_SERVICE", SimpleNamespace(notify_foreground_result=lambda _: None))
-    monkeypatch.setattr(dashboard_server, "attach_agent_harness_journey_receipt", lambda value: value)
-    returned = asyncio.run(dashboard_server.app_agent_runtime_message(
-        dashboard_server.AgentRuntimeMessageRequest(message="Finish", session_id="session", client_turn_id="client")))
+    monkeypatch.setattr(composition.APP_TURNS, "engine", SimpleNamespace(run_turn=lambda *_args, **_kwargs: response))
+    monkeypatch.setattr(composition.APP_TURNS, "runs", ledger)
+    monkeypatch.setattr(composition.APP_TURNS, "approvals", SimpleNamespace(list_approvals=lambda: []))
+    monkeypatch.setattr(composition.APP_TURNS, "events", SimpleNamespace(broadcast=broadcast))
+    monkeypatch.setattr(composition.APP_TURNS, "notify_foreground", lambda _: None)
+    monkeypatch.setattr(composition.TURN_COMPLETION, "attach", lambda value: value)
+    returned = asyncio.run(turn_routes.app_agent_runtime_message(
+        AgentRuntimeMessageRequest(message="Finish", session_id="session", client_turn_id="client")))
     event = next(payload for name, payload in published if name == "agentRuntimeTurn")
     if terminal_status == "completed":
         assert event.get("memoryUsage") == [memory]
@@ -224,25 +226,25 @@ def test_app_broadcast_reuses_persisted_terminal_without_mutating_response(tmp_p
 
 
 def test_authenticated_app_route_uses_exact_ledger_readback(tmp_path, monkeypatch):
-    import dashboard_server
+    from backend.host import composition
     ledger, _ = make_ledger(tmp_path)
     add_timeline(ledger, 0)
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", SimpleNamespace(runtime_runs=ledger))
-    assert dashboard_server.app_agent_runtime_timeline(sessionId="session", clientTurnId="client")["events"][0]["sequence"] == 0
-    assert any(route.path == "/api/app/agent/runs/timeline" for route in dashboard_server.app.routes)
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", SimpleNamespace(runtime_runs=ledger))
+    route = next(route for route in composition.app.routes if route.path == "/api/app/agent/runs/timeline")
+    assert route.endpoint(sessionId="session", clientTurnId="client")["events"][0]["sequence"] == 0
 
 
 def test_timeline_route_inherits_existing_app_auth(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
-    import dashboard_server
+    from backend.host import composition
     ledger, _ = make_ledger(tmp_path)
     add_timeline(ledger, 0)
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", SimpleNamespace(runtime_runs=ledger))
-    monkeypatch.setattr(dashboard_server, "APP_AUTH_REQUIRED", True)
-    monkeypatch.setattr(dashboard_server, "APP_SESSION_TOKEN", "fixture-session-token")
-    monkeypatch.setattr(dashboard_server, "record_debug_interaction", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", SimpleNamespace(runtime_runs=ledger))
+    monkeypatch.setattr(composition.APP_AUTH, "required", True)
+    monkeypatch.setattr(composition.APP_AUTH, "session_token", "fixture-session-token")
+    monkeypatch.setattr(composition.DASHBOARD_LOGS, "record_debug_interaction", lambda *_args, **_kwargs: None)
     # No lifespan context: the request must not bootstrap any live services.
-    client = TestClient(dashboard_server.app, client=("127.0.0.1", 51000))
+    client = TestClient(composition.app, client=("127.0.0.1", 51000))
     url = "/api/app/agent/runs/timeline?sessionId=session&clientTurnId=client"
     assert client.get(url).status_code == 401
     authorized = client.get(url, headers={"Authorization": "Bearer fixture-session-token"})

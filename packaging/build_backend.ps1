@@ -12,6 +12,13 @@ $resolvedOutputDir = if ([System.IO.Path]::IsPathRooted($OutputDir)) {
 } else {
     Join-Path $repoRoot $OutputDir
 }
+$resolvedOutputDir = [System.IO.Path]::GetFullPath($resolvedOutputDir).TrimEnd('\', '/')
+$sourcePackage = Join-Path $repoRoot "backend"
+if ($resolvedOutputDir -eq $sourcePackage -or
+    $resolvedOutputDir.StartsWith("$sourcePackage\", [StringComparison]::OrdinalIgnoreCase) -or
+    $sourcePackage.StartsWith("$resolvedOutputDir\", [StringComparison]::OrdinalIgnoreCase)) {
+    throw "The build output must be separate from the backend source package."
+}
 
 $pyinstaller = Get-Command pyinstaller -ErrorAction SilentlyContinue
 if (-not $pyinstaller) {
@@ -84,16 +91,14 @@ foreach ($package in $bundledAvatarIndex.packages) {
     --onedir `
     --debug noarchive `
     --name vrcforge_backend `
-    --hidden-import agent_approval_transactions `
-    --hidden-import agent_checkpoint_recovery `
+    --collect-submodules backend `
     --hidden-import agent_handoff_guidance `
     --hidden-import agent_receipt_facts `
     --hidden-import agent_skill_registry `
-    --hidden-import agent_shell_pty_worker `
+    --hidden-import backend.desktop.agent_shell_pty_worker `
     --hidden-import chat_display_projection `
     --hidden-import desktop_ocr `
     --hidden-import external_mcp_approval `
-    --hidden-import external_mcp_gateway_catalog `
     --hidden-import external_mcp_http `
     --hidden-import external_mcp_stdio_catalog `
     --hidden-import shell_operation_checkpoint `
@@ -170,12 +175,12 @@ foreach ($relativePath in $requiredWinPtyFiles) {
 # Keep runtime modules inspectable as ordinary onedir files. PyInstaller's
 # noarchive mode does not enable verbose imports or the debug bootloader.
 $requiredRuntimeModules = @(
-    'agent_approval_transactions', 'agent_checkpoint_recovery',
+    'backend.approval.transactions', 'backend.approval.recovery',
     'unity_read_input_schemas', 'unity_shared_input_schemas',
-    'unity_write_input_schemas', 'runtime_observation'
+    'unity_write_input_schemas', 'runtime_observation', 'backend.transport.ws'
 )
 foreach ($module in $requiredRuntimeModules) {
-    $relativePath = "_internal\$module.pyc"
+    $relativePath = Join-Path "_internal" ($module.Replace('.', '\') + '.pyc')
     if (-not (Test-Path -LiteralPath (Join-Path $sourceOutputDir $relativePath))) {
         throw "PyInstaller did not collect required runtime module: $relativePath"
     }

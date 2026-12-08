@@ -6,22 +6,22 @@ import os
 import subprocess
 import sys
 
-import agent_gateway
+from backend.host import gateway as gateway_host
 
 
 def test_stdio_gateway_skips_resource_registry_construction(tmp_path, monkeypatch):
     def fail_if_constructed(*_args, **_kwargs):
         raise AssertionError("STDIO startup must not construct McpResourceRegistry")
 
-    monkeypatch.setattr(agent_gateway, "McpResourceRegistry", fail_if_constructed)
+    monkeypatch.setattr(gateway_host, "McpResourceRegistry", fail_if_constructed)
 
-    gateway = agent_gateway.AgentGateway(
+    gateway = gateway_host.AgentGateway(
         Path(tmp_path) / "config.json",
         Path(tmp_path) / "audit",
         load_mcp_resources=False,
     )
 
-    assert gateway._mcp_resources is None
+    assert gateway.resources.registry is None
 
 
 def test_stdio_preflight_entrypoint_skips_registry_load(tmp_path):

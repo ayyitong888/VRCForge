@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+
+from dataclasses import replace
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -11,8 +14,13 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-import dashboard_server as dashboard
-from agent_gateway import AgentGateway
+from backend.application.capture import request_supervised_vision_capture
+from backend.transport.http.vision import build_vision_http_router
+from backend.unity import capture, shaders
+from backend.common import values as backend_values
+from backend.host import composition as dashboard
+import backend.unity.results as unity_results
+from backend.host.gateway import AgentGateway
 from prepared_unity_execution import prepared_call
 
 
@@ -21,14 +29,18 @@ def app_capture_client(tmp_path, monkeypatch):
     """Use production routes, service, transactions and preparers; never execute Core."""
     production_handlers = dashboard.AGENT_GATEWAY._write_handlers
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "approval"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     for name in ("vrcforge_capture_screenshot", "vrcforge_capture_multi_screenshot"):
         gateway._write_handlers[name] = production_handlers[name]
-    monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(dashboard, "DASHBOARD_ARTIFACTS_DIR", tmp_path / "artifacts")
+    service = dashboard.SHADER_VISION_PROTECTION
+    request_capture = partial(request_supervised_vision_capture, approvals=gateway.approval_transactions)
+    monkeypatch.setattr(service, "_vision", replace(
+        service._vision, request_supervised_capture=request_capture, request_supervised_multi_capture=request_capture,
+    ))
+    monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path / "artifacts")
 
     def unexpected_core(*_args, **_kwargs):
         pytest.fail("Capture approval creation must not execute Unity")
@@ -36,9 +48,7 @@ def app_capture_client(tmp_path, monkeypatch):
     monkeypatch.setattr(dashboard, "invoke_unity_mcp", unexpected_core)
     # Mount the production endpoint functions without unrelated desktop auth/lifespan.
     app = FastAPI()
-    app.add_api_route("/api/vision/capture", dashboard.capture_avatar_screenshot, methods=["POST"])
-    app.add_api_route("/api/vision/capture-multi", dashboard.capture_avatar_multi_screenshot, methods=["POST"])
-    app.add_api_route("/api/vision/capture-status", dashboard.read_vision_capture_status, methods=["POST"])
+    app.include_router(build_vision_http_router(lambda: service))
     with TestClient(app, raise_server_exceptions=False) as client:
         yield client, gateway
 
@@ -132,13 +142,13 @@ def test_app_multi_capture_preserves_aliases_and_both_angles(app_capture_client)
 def test_app_capture_status_preserves_aliases_without_approval(app_capture_client, monkeypatch):
     client, gateway = app_capture_client
     seen = []
-    monkeypatch.setattr(dashboard, "load_dashboard_settings", lambda request: SimpleNamespace())
+    monkeypatch.setattr(capture, "load_dashboard_settings", lambda request: SimpleNamespace())
 
     def core_status(_settings, tool, arguments):
         seen.append((tool, arguments))
-        return dashboard.McpResult(exit_code=0, stdout="", stderr="", payload={"data": {"statusOnly": True}})
+        return backend_values.McpResult(exit_code=0, stdout="", stderr="", payload={"data": {"statusOnly": True}})
 
-    monkeypatch.setattr(dashboard, "invoke_unity_mcp", core_status)
+    monkeypatch.setattr(shaders, "invoke_unity_mcp", core_status)
     response = client.post("/api/vision/capture-status", json={
         "projectPath": "E:/Unity/AvatarProject", "requirePlayMode": True, "captureMode": "game_view",
     })

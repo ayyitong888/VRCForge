@@ -7,13 +7,12 @@ from collections.abc import Mapping
 from urllib.parse import urlsplit
 
 from atomic_file_replace import iter_jsonl_generations
-from agent_question_service import AgentQuestionServiceError
+from backend.tasks.progress import _step_refs, _unsuccessful, _use_attribution
 from agent_runtime_input import chat_input_source, legacy_goal_input_ids
 from execution_target import project_root_key
-from external_tool_result_contract import INCOMPLETE_OPERATION_STATES, is_mcp_error_status, receipt_operation_status
 from memory_consolidation_sources import project_observation, project_scope_key
 from memory_review_host import yield_project_scan_if_requested
-from mcp_resource_registry import McpResourceError
+from backend.external.resource_contract import McpResourceError
 from agent_investigation_context import compact_investigation
 
 
@@ -40,40 +39,10 @@ def _append(items, value):
         items.append(value)
 
 
-def _unsuccessful(receipt):
-    if receipt.get("failure"):
-        return True
-    for data in (receipt, receipt.get("outcome"), receipt.get("result")):
-        if isinstance(data, Mapping):
-            status = data.get("status")
-            if (data.get("ok") is False or data.get("error") or data.get("isError") is True
-                    or is_mcp_error_status(status) or status in INCOMPLETE_OPERATION_STATES
-                    or status in {"blocked", "pending", "running", "queued"}
-                    or (status and receipt_operation_status(data, write=True) == "awaiting_approval")):
-                return True
-    return False
-
-
-def _use_attribution(use, experiences, work_refs, actions, observations):
-    action = actions.get(use.get("actionRef"))
-    observation = observations.get(use.get("observationRef"))
-    if action is not None:
-        outcome = action.get("outcome")
-        outcome = outcome if isinstance(outcome, Mapping) else {}
-        use["actionStatus"] = outcome.get("status") or action.get("status") or ("failed" if _unsuccessful(action) else "unknown")
-    if observation is not None:
-        use["observationStatus"] = observation.get("resolution") or observation.get("status") or "unknown"
-    linked = use.get("workItemRef") in work_refs and use.get("experienceId") in experiences
-    if linked and ((action is not None and observation is not None) or use.get("attribution") == "attributed"):
-        use["attribution"] = "attributed"
-    else:
-        use["attribution"] = "unresolved"
-
-
 def attribute_uses(gateway, investigation, project, work_item, actions, observations):
     """Resolve any available references without rewriting the reported outcome."""
     try:
-        experiences = {row["memoryId"] for row in gateway.agent_memory_store.list_diagnostic_records(project)}
+        experiences = {row["memoryId"] for row in gateway.memory.store.list_diagnostic_records(project)}
     except (OSError, ValueError):
         experiences = set()
     for use in investigation["useOutcomes"]:
@@ -81,72 +50,11 @@ def attribute_uses(gateway, investigation, project, work_item, actions, observat
         _use_attribution(use, experiences, {work_item}, actions, observations)
 
 
-def cited_todo_steps(gateway, params, progress_id=""):
-    """Resolve immutable receipt references before the progress writer takes its lock."""
-    params = params or {}
-    updates = params.get("items") or params.get("plan") or [params]
-    cited = {use[key] for update in updates if isinstance(update, Mapping) and isinstance(update.get("investigation"), Mapping)
-             for use in (update["investigation"].get("useOutcomes") or ()) if isinstance(use, Mapping)
-             for key in ("actionRef", "observationRef") if isinstance(use.get(key), str)}
-    if not cited:
-        return []
-    previous = gateway._find_agent_progress(progress_id, params) if progress_id else {}
-    session = params.get("sessionId") or params.get("session_id") or previous.get("sessionId") or ""
-    project = params.get("projectRoot") or params.get("projectPath") or params.get("project_root") or previous.get("projectRoot") or ""
-    loop = gateway._runtime_skill_scope.get()
-    steps = ([s for s in loop.historical_steps() if s["actionId"] in cited]
-             if loop and loop.session_id == session and _same_project(loop.project_root, project) else [])
-    if not session:
-        return steps
-    needles = tuple(json.dumps(ref, ensure_ascii=False) for ref in cited)
-    try:
-        for row in gateway.runtime_runs._exact_run_events(session, "", contains=needles, translate_io_error=False):
-            if _same_project(row.get("projectRoot"), project):
-                steps.extend(step for step in row.get("steps", ()) if not step.get("historical") and cited.intersection(_step_refs(step)))
-    except OSError:
-        # Cited evidence may be unavailable while the underlying work item changes.
-        pass
-    return steps
-
-
-def _step_refs(step):
-    return {step.get("actionId"), step.get("receiptId"), step.get("operationResource"),
-            (step.get("resultRead") or {}).get("resultRef"), (step.get("modelInformationRead") or {}).get("resultRef")} - {None}
-
-
-def attribute_todo_uses(gateway, investigation, project, session, item, steps, previous):
-    links, feedback = set(), set()
-    def link(summary):
-        links.update(summary.get("deliveryRefs", ()))
-        links.add((summary.get("lastAttempt") or {}).get("actionRef"))
-        feedback.update(summary.get("feedbackRefs", ()))
-    link(investigation)
-    link(previous.get("investigation") or {})
-    links.update((previous.get("completionEvidence") or {}).values())
-    feedback.update(previous.get("pendingVisualReviewIds") or [])
-    actions, observations = {}, {}
-    for step in steps:
-        action = step.get("actionId")
-        refs = _step_refs(step)
-        if action and not refs.isdisjoint(links):
-            actions[action] = step
-            observations.update(dict.fromkeys(refs, step))
-    for use in investigation["useOutcomes"]:
-        ref = use.get("observationRef")
-        if ref and ref not in observations and ref in feedback:
-            try:
-                question = gateway.questions.get_scoped(ref, session_id=session, project_root=project)
-            except (AgentQuestionServiceError, OSError):
-                continue
-            if question.get("status") == "answered" and (not question.get("reviewedTodoIds") or item in question["reviewedTodoIds"]):
-                observations[ref] = question
-    attribute_uses(gateway, investigation, project, item, actions, observations)
-
-
-def _receipt(gateway, step, action, ref):
+def _receipt(step, action, ref, *, lookup_tool, is_write_tool):
     tool = step.get("tool", "")
-    registered = gateway._tools.get(tool)
-    effect = "write" if tool in gateway._write_handlers else registered.effective_effect.value if registered else "unknown"
+    registered = lookup_tool(tool)
+    writes = is_write_tool(tool)
+    effect = "write" if writes else registered.effective_effect.value if registered else "unknown"
     result = step.get("result")
     deliveries = []
     while isinstance(result, dict):
@@ -162,7 +70,7 @@ def _receipt(gateway, step, action, ref):
             break
         result = nested
     observation = project_observation(result)
-    return {"actionId": action, "resultRef": ref, "tool": tool if registered or tool in gateway._write_handlers else "", "effect": effect, "status": step.get("status", ""),
+    return {"actionId": action, "resultRef": ref, "tool": tool if registered or writes else "", "effect": effect, "status": step.get("status", ""),
             **({"deliveryRefs": deliveries} if deliveries else {}),
             "observation": observation, **({"failure": True} if _unsuccessful(step) else {})}
 
@@ -255,9 +163,9 @@ def _touch(work, row, journal):
     revisions[journal] = (row["id"], revisions.get(journal, ("", 0))[1] + 1)
 
 
-def _internal(gateway, project, chats, experiences):
+def _internal(project, chats, experiences, *, progress, questions_store, runtime_runs, lookup_tool, is_write_tool):
     active = {}
-    for event in _rows(gateway.agent_progress_log_path):
+    for event in _rows(progress.log_path):
         if not _same_project(event.get("projectRoot"), project) or not (session := event.get("sessionId")):
             continue
         group = active.setdefault(session, {})
@@ -294,7 +202,7 @@ def _internal(gateway, project, chats, experiences):
     if not by_session:
         return [], True
     questions = {}
-    for row in _rows(gateway.questions._persistence.log_path):
+    for row in _rows(questions_store.log_path):
         if not _same_project(row.get("projectRoot"), project) or row.get("sessionId") not in by_session:
             continue
         qid = row.get("questionId")
@@ -317,7 +225,7 @@ def _internal(gateway, project, chats, experiences):
                 _touch(work, row, "questions")
     consumed_inputs = {session: set() for session in by_session}
     linked_inputs = {session: set().union(*(work["feedbackRefs"] for work in works)) for session, works in by_session.items()}
-    for event in _rows(gateway.runtime_runs.log_path):
+    for event in _rows(runtime_runs.log_path):
         if event.get("sessionId") not in by_session or not _same_project(event.get("projectRoot"), project):
             continue
         session = event["sessionId"]
@@ -330,7 +238,7 @@ def _internal(gateway, project, chats, experiences):
             for work in by_session[event["sessionId"]]:
                 if work["links"].isdisjoint((action, result_ref, step.get("receiptId"))):
                     continue
-                receipt = _receipt(gateway, step, action, result_ref)
+                receipt = _receipt(step, action, result_ref, lookup_tool=lookup_tool, is_write_tool=is_write_tool)
                 receipt["aliases"] = sorted(ref for ref in _step_refs(step) if isinstance(ref, str))
                 _append(work["receipts"], receipt)
                 _append(work["sources"], result_ref)
@@ -367,8 +275,7 @@ def _internal(gateway, project, chats, experiences):
             all(work["sourceId"] for work in active))
 
 
-def _external(gateway, project, experiences):
-    registry = gateway._mcp_resources
+def _external(registry, project, experiences):
     if registry is None:
         raise McpResourceError("Resource inventory unavailable.")
     records = []
@@ -433,16 +340,25 @@ def _external(gateway, project, experiences):
     return records
 
 
-def collect_investigation_records(gateway, project_root, chats=()):
+def collect_investigation_records(
+    project_root, chats=(), *, list_diagnostics, progress, questions_store, runtime_runs,
+    lookup_tool, is_write_tool, resources,
+):
+    experiences = {row["memoryId"] for row in list_diagnostics(project_root)}
     records, complete = [], set()
-    experiences = {row["memoryId"] for row in gateway.agent_memory_store.list_diagnostic_records(project_root)}
-    for producer, collect in (("internal", _internal), ("external", _external)):
-        try:
-            rows, available = (collect(gateway, project_root, chats, experiences) if producer == "internal"
-                               else (collect(gateway, project_root, experiences), True))
-            records.extend(rows)
-        except (OSError, ValueError, sqlite3.Error):
-            continue
+    try:
+        rows, available = _internal(
+            project_root, chats, experiences, progress=progress, questions_store=questions_store,
+            runtime_runs=runtime_runs, lookup_tool=lookup_tool, is_write_tool=is_write_tool,
+        )
+        records.extend(rows)
         if available:
-            complete.add(producer)
+            complete.add("internal")
+    except (OSError, ValueError, sqlite3.Error):
+        pass
+    try:
+        records.extend(_external(resources.registry, project_root, experiences))
+        complete.add("external")
+    except (OSError, ValueError, sqlite3.Error):
+        pass
     return records, complete

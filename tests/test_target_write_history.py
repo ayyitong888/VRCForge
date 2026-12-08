@@ -71,20 +71,20 @@ def test_gateway_does_not_expire_unmet_write_after_more_continuations(tmp_path):
         "target": {"materialPath": "Assets/Body.mat"},
     }])
     for index in range(5):
-        result = gateway.runtime_message({"message": "continue", "sessionId": "s",
+        result = gateway.turns.run_turn({"message": "continue", "sessionId": "s",
                                           "clientTurnId": f"next-{index}", "maxAgenticTurns": 3})
         assert result["plan"]["nextStep"] != "done"
     obligations = gateway._runtime_session_state.pending_obligations("s")
     assert obligations and obligations[0]["generation"] == 7
-    done_result = gateway.runtime_message({"message": "finish", "sessionId": "s",
+    done_result = gateway.turns.run_turn({"message": "finish", "sessionId": "s",
                                            "clientTurnId": "next-done", "maxAgenticTurns": 2})
     assert done_result["plan"]["nextStep"] == "done"
     assert gateway._runtime_session_state.pending_obligations("s") == []
 
 
 def test_approval_preview_and_reviewer_receive_only_same_session_target_failures(tmp_path):
-    from agent_gateway import AgentGateway
-    from approval_auto_review import review_auto_approval
+    from backend.host.gateway import AgentGateway
+    from backend.approval.review import review_auto_approval
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     service = gateway.approval_transactions

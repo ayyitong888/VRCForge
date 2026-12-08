@@ -1,4 +1,6 @@
 from __future__ import annotations
+import external_mcp_tool_blocks
+from backend.unity import approved_writes
 
 import json
 from pathlib import Path
@@ -6,10 +8,11 @@ from unittest.mock import patch
 
 import pytest
 
-import agent_gateway
-import dashboard_server
+from backend.common import values as backend_values
+from backend.tools import contracts as tool_contracts
+from backend.host import composition
 from authoritative_unity_writes import prepare_authoritative_unity_write
-from agent_approval_transactions import _explicit_write_preconditions, _verify_prepared_write_preconditions
+from backend.approval.transactions import _explicit_write_preconditions, _verify_prepared_write_preconditions
 from external_tool_result_contract import build_external_tool_error
 from test_unity_mcp_core_policy import _declared_core_commands
 from unity_mcp_tool_contract import EXPECTED_TOOL_COUNT, EXPECTED_TOOL_NAMES
@@ -191,9 +194,9 @@ def test_copy_accepts_flat_preview_project_path_and_keeps_other_projects_rejecte
     _verify_prepared_write_preconditions(_explicit_write_preconditions(request), prepared)
 
     request["expectedProjectPath"] = (tmp_path / "Other project").as_posix()
-    with patch("dashboard_server._invoke_authoritative_unity_preview", return_value=payload):
-        with pytest.raises(agent_gateway.AgentGatewayError, match="expectedProjectPath") as rejected:
-            dashboard_server.prepare_unity_mcp_write_request(request, None)
+    with patch("backend.unity.asset_previews._invoke_authoritative_unity_preview", return_value=payload):
+        with pytest.raises(tool_contracts.AgentGatewayError, match="expectedProjectPath") as rejected:
+            approved_writes.prepare_unity_mcp_write_request(request, None)
     error = build_external_tool_error(operation_kind="write", exception=rejected.value)
     assert error["status"] == "not_executed"
     assert error["toolRoutingStarted"] is False
@@ -291,11 +294,10 @@ def test_invalid_apply_receipts_fail_closed(mutation: str) -> None:
 
 def test_core_and_external_registry_include_only_the_atomic_copy_surface() -> None:
     root = Path(__file__).resolve().parents[1]
-    dashboard = (root / "dashboard_server.py").read_text(encoding="utf-8")
     # Verify actual block membership after its definitions move to a leaf owner.
     gateway = json.dumps({
         block: sorted(names)
-        for block, names in agent_gateway.EXTERNAL_MCP_READ_TOOL_BLOCKS.items()
+        for block, names in external_mcp_tool_blocks.EXTERNAL_MCP_READ_TOOL_BLOCKS.items()
     })
     tool = (root / "Assets/VRCForge/Editor/Generic/DuplicateProjectAssetTool.cs").read_text(encoding="utf-8")
 
@@ -306,7 +308,7 @@ def test_core_and_external_registry_include_only_the_atomic_copy_surface() -> No
     assert len(commands) == EXPECTED_TOOL_COUNT + len(internal_reads)
     assert commands[TOOL_NAME] == ("VRCForge.Editor.DuplicateProjectAssetTool", "RequiresApproval")
     assert "PreviewMode = VRCForgePreviewMode.Explicit" in tool
-    assert '"vrcforge_duplicate_project_asset"' in dashboard
+    assert "vrcforge_duplicate_project_asset" in composition.AGENT_GATEWAY._write_handlers
     assert '"vrcforge_preview_project_asset_duplicate"' in gateway
     assert "AssetDatabase.CopyAsset" in tool
     assert "AssetDatabase.MoveAsset" not in tool
@@ -317,7 +319,7 @@ def test_core_and_external_registry_include_only_the_atomic_copy_surface() -> No
 
 
 def test_external_copy_handler_binds_the_exact_core_execution_plan() -> None:
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers[  # noqa: SLF001
+    handler = composition.AGENT_GATEWAY._write_handlers[  # noqa: SLF001
         "vrcforge_duplicate_project_asset"
     ]
     canonical, _approval = bind_authoritative_preview(wrapper(), preview_payload())
@@ -330,19 +332,19 @@ def test_external_copy_handler_binds_the_exact_core_execution_plan() -> None:
 
 
 def test_validated_copy_receipt_reaches_external_transaction_verification() -> None:
-    from agent_approval_transactions import _domain_write_receipt
+    from backend.approval.transactions import _domain_write_receipt
 
     canonical, _approval = bind_authoritative_preview(wrapper(), preview_payload())
     payload = apply_payload(canonical)
     payload["after"] = dict(payload["target"])
-    transport = dashboard_server.McpResult(
+    transport = backend_values.McpResult(
         exit_code=0, stdout="", stderr="", payload={"data": payload}
     )
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=transport),
+        patch("backend.unity.approved_writes.load_dashboard_settings"),
+        patch("backend.unity.approved_writes.invoke_unity_mcp", return_value=transport),
     ):
-        result = dashboard_server.unity_mcp_write_sync(canonical)
+        result = approved_writes.unity_mcp_write_sync(canonical)
 
     assert result["ok"] is True
     receipt = _domain_write_receipt(result)
@@ -394,17 +396,17 @@ def test_strict_project_asset_copy_preserves_structured_core_failure() -> None:
             },
         },
     }
-    transport = dashboard_server.McpResult(
+    transport = backend_values.McpResult(
         exit_code=1,
         stdout="untrusted transport text",
         stderr="",
         payload=failure,
     )
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=transport) as invoke,
+        patch("backend.unity.approved_writes.load_dashboard_settings"),
+        patch("backend.unity.approved_writes.invoke_unity_mcp", return_value=transport) as invoke,
     ):
-        result = dashboard_server.unity_mcp_write_sync(
+        result = approved_writes.unity_mcp_write_sync(
             {
                 "projectPath": "D:/Project",
                 "toolName": TOOL_NAME,
@@ -641,10 +643,10 @@ def test_classified_folder_apply_verifies_exact_created_chain():
 
 
 def test_asset_copy_and_checkpoint_tool_descriptions_match_actual_modes():
-    copy_description = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_duplicate_project_asset"].description
+    copy_description = composition.AGENT_GATEWAY._write_handlers["vrcforge_duplicate_project_asset"].description
     assert "Single-copy mode may preview and create missing destination parent folders" in copy_description
     assert "Batch copies (1..128) require existing destination parent folders" in copy_description
-    checkpoint_description = dashboard_server.AGENT_GATEWAY._tools["vrcforge_list_checkpoints"].description
+    checkpoint_description = composition.AGENT_GATEWAY._tools["vrcforge_list_checkpoints"].description
     assert "git checkpoints" not in checkpoint_description.lower()
     assert "project-file archives" in checkpoint_description
     assert "local-state archives" in checkpoint_description

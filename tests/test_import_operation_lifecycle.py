@@ -1,4 +1,5 @@
 """Operation-owned inputs outlive asynchronous polling and process memory."""
+
 import copy
 import json
 import zipfile
@@ -7,7 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import dashboard_server as server
+from backend.common import values as backend_values
+from backend.host import composition as server
 from tests.test_prepared_outfit_import_writes import _project, _prepare, _approved, _pending_import
 from tests.test_unity_import_recovery import receipt
 
@@ -54,7 +56,7 @@ def test_nested_source_is_retained_until_verified_completion(tmp_path, monkeypat
     monkeypatch.setattr(server, "load_dashboard_settings", lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
     def invoke(_settings, tool, arguments, **kw):
         if tool == "vrc_refresh_asset_database":
-            return server.McpResult(0, "", "", {"ok": failure != "refresh", "error": "refresh failed"})
+            return backend_values.McpResult(0, "", "", {"ok": failure != "refresh", "error": "refresh failed"})
         if "unityPackagePath" in arguments and not arguments.get("jobId"):
             if failure == "start":
                 raise RuntimeError("transport disconnected after dispatch")
@@ -163,7 +165,7 @@ def test_nested_recovery_revalidates_original_seal_and_releases_only_verified_ow
 
 @pytest.mark.parametrize("case", ["settled", "active", "drift", "rename", "consumer_pending"])
 def test_finished_import_releases_only_its_exact_owned_temp_package(receipt, case):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     journal, path = _install_journal(receipt, nested=True, outfit_temp=True)
     foreign = receipt.package.with_name("original-user.unitypackage")
@@ -190,8 +192,8 @@ def test_finished_import_releases_only_its_exact_owned_temp_package(receipt, cas
 
 
 def test_attachment_recovery_survives_new_gateway_without_live_approval_memory(receipt, monkeypatch):
-    import agent_approval_transactions as transactions
-    from agent_gateway import AgentGateway
+    import backend.approval.transactions as transactions
+    from backend.host.gateway import AgentGateway
     from tests.test_unity_import_recovery import verify
     _install_journal(receipt, nested=True)
     verify(receipt)
@@ -214,8 +216,8 @@ def test_attachment_recovery_survives_new_gateway_without_live_approval_memory(r
 @pytest.mark.parametrize("disk_failure", [None, "initial", "owned_receipt"])
 def test_host_journals_full_seal_before_dispatch_and_fails_closed_on_storage_error(tmp_path, monkeypatch, disk_failure):
     from contextlib import nullcontext
-    import agent_approval_transactions as transactions
-    from agent_gateway import AgentGateway
+    import backend.approval.transactions as transactions
+    from backend.host.gateway import AgentGateway
     from approved_unity_execution import build_approved_unity_execution_plan
     from prepared_unity_execution import build_prepared_execution_plan, PREPARED_UNITY_EXECUTION_ARGUMENT_KEY
     from unity_import_recovery import load_import_operation_journal, import_operation_journal_path

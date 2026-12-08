@@ -6,7 +6,8 @@ from pathlib import Path
 
 import httpx
 
-from agent_gateway import AgentGateway, create_agent_mcp_app
+from backend.host.gateway import AgentGateway
+from external_mcp_approval import create_agent_mcp_app
 from agent_mcp_2026 import PROTOCOL_VERSION
 from agent_tool_result_contract import normalize_agent_tool_result
 from external_tool_result_contract import build_external_tool_error
@@ -50,9 +51,9 @@ def _gateway(tmp_path: Path) -> AgentGateway:
         tmp_path / "config" / "agent_gateway.json",
         tmp_path / "audit",
     )
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     return gateway
 
 
@@ -254,19 +255,19 @@ def test_internal_agent_and_external_mcp_2026_keep_identical_canonical_results(
         synthetic_handler,
         write=False,
     )
-    gateway.register_external_mcp_unity_tool(TOOL_NAME, "diagnostics")
+    gateway.external_catalog.register_external_mcp_unity_tool(TOOL_NAME, "diagnostics")
     app = create_agent_mcp_app(gateway)
 
     results: dict[str, tuple[dict[str, object], dict[str, object]]] = {}
     for case, raw_payload in payloads.items():
-        internal = gateway.call_tool(
+        internal = gateway.tool_calls.call_tool(
             TOOL_NAME,
             {"case": case},
             agent_name="internal-runtime",
         )
         external = _mcp_2026_tool_call(
             app,
-            token=gateway.ensure_config().token,
+            token=gateway.external_config.ensure_config().token,
             arguments={"case": case},
         )
 

@@ -2,7 +2,7 @@ import json
 
 from diagnostic_privacy import DiagnosticPrivacy
 from planner_structured_tool_evidence import project_structured_tool_evidence
-from runtime_planner_service import sanitize_planner_observation_text
+from backend.context.observations import sanitize_planner_observation_text
 
 
 def project(result, **kwargs):

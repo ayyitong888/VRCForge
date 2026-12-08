@@ -23,12 +23,14 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
+from backend.external.resource_contract import (
+    McpResourceError, RESOURCE_MIME_TYPE, resource_base_uri, scoped_base_uri,
+)
 from backend_owner_lease import BackendOwnerLease
 from execution_target import project_root_key
 
 
 RESOURCE_SCHEMA = "vrcforge.resource.v1"
-RESOURCE_MIME_TYPE = "application/vnd.vrcforge.resource+json"
 RESOURCE_PAGING_DESCRIPTION = (
     "Large arrays: append vrcforge.pointer, vrcforge.offset and vrcforge.limit (1–128); "
     "pages return nextPageUri."
@@ -110,24 +112,6 @@ def _revision_uri(base_uri: str, revision: int, epoch: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query, doseq=True), parts.fragment))
 
 
-def _base_uri(uri: str) -> str:
-    parts = urlsplit(uri)
-    query = parse_qs(parts.query, keep_blank_values=True)
-    query.pop("revision", None)
-    query.pop("store", None)
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query, doseq=True), parts.fragment))
-
-
-def scoped_base_uri(base_uri: str, context_id: str | None) -> str:
-    """Partition current context; this is not an authentication credential."""
-    if context_id is None:
-        return base_uri
-    if not isinstance(context_id, str) or not context_id:
-        raise McpResourceError("context_id must be a non-empty string")
-    parts = urlsplit(base_uri)
-    query = parse_qs(parts.query, keep_blank_values=True)
-    query["context"] = [context_id]
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query, doseq=True), parts.fragment))
 
 
 _PROJECT_QUERY_KEY = "projectStore"
@@ -162,9 +146,6 @@ def _uri_store_key(uri: str) -> str:
         raise McpResourceError("Resource URI has an invalid project store")
     return keys[0]
 
-
-class McpResourceError(ValueError):
-    pass
 
 
 class McpResourceRegistry:
@@ -531,7 +512,7 @@ class McpResourceRegistry:
             if stores is not None and stores != [connection.execute("SELECT epoch FROM metadata").fetchone()[0]]:
                 raise McpResourceError("Resource store is retired or unknown; explicitly recapture with a read Tool")
             if "revision" not in query:
-                row = connection.execute("SELECT r.payload FROM latest l JOIN records r ON r.uri=l.uri WHERE l.base_uri=?", (_base_uri(uri),)).fetchone()
+                row = connection.execute("SELECT r.payload FROM latest l JOIN records r ON r.uri=l.uri WHERE l.base_uri=?", (resource_base_uri(uri),)).fetchone()
             else:
                 row = connection.execute("SELECT payload FROM records WHERE uri=?", (uri,)).fetchone()
             if row is None:
@@ -592,7 +573,7 @@ class McpResourceRegistry:
             if context_id is not None and selected.get("resourceType") != "tool_catalog" and selected.get("contextId") != context_id:
                 raise McpResourceError("Resource reference belongs to a different context; historical reads remain available")
             if expected_type == "session_identity_lock":
-                latest = connection.execute("SELECT uri FROM latest WHERE base_uri=?", (_base_uri(uri),)).fetchone()
+                latest = connection.execute("SELECT uri FROM latest WHERE base_uri=?", (resource_base_uri(uri),)).fetchone()
                 if latest is None or latest[0] != uri:
                     raise McpResourceError("Session Identity Lock revision is no longer current")
         if expected_type and selected.get("resourceType") != expected_type:

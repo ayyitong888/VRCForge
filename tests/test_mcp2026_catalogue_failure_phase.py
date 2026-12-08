@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import pytest
 
+from backend.tools.contracts import AgentGatewayError
 from agent_mcp_2026 import Mcp2026Router, PROTOCOL_VERSION
 from agent_mcp_standard import McpStandardRouter
-from agent_gateway import AgentGatewayError
 
 
 def _request(name: str) -> dict:

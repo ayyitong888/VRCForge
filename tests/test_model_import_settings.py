@@ -1,17 +1,21 @@
 from __future__ import annotations
+from backend.unity import write_contract
+from backend.unity import write_previews
+from backend.unity import checkpoint_footprint
 
 from copy import deepcopy
 from pathlib import Path
 
 import pytest
 
-import dashboard_server
+from backend.host import composition
 from authoritative_unity_writes import (
     AUTHORITATIVE_UNITY_WRITE_TOOLS,
     authoritative_unity_write_has_strict_result,
     prepare_authoritative_unity_write,
 )
-from agent_gateway import EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS, UNITY_READ_TOOL_INPUT_SCHEMAS
+from unity_write_input_schemas import EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS
+from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 from model_import_settings import (
     APPROVAL_PREVIEW_SCHEMA,
     RESULT_SCHEMA,
@@ -129,7 +133,7 @@ def test_authoritative_workflow_invokes_preview_then_returns_approved_apply() ->
 
 
 def test_approved_checkpoint_archives_only_the_exact_model_and_meta() -> None:
-    prepared = dashboard_server.prepare_authoritative_unity_checkpoint_sync(
+    prepared = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         Path(PROJECT_PATH),
         {"_checkpointTargetTool": "vrcforge_set_model_import_settings",
          "arguments": {"modelAssetPath": ASSET_PATH}},
@@ -143,10 +147,10 @@ def test_model_import_settings_has_shared_preview_apply_schema_and_supervised_re
     apply_schema = EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_set_model_import_settings"]
     assert preview_schema is apply_schema
     assert preview_schema["required"] == ["projectPath", "modelAssetPath", "isReadable"]
-    assert dashboard_server.MODEL_IMPORT_SETTINGS_TOOL in dashboard_server.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
-    assert "vrcforge_set_model_import_settings" in dashboard_server.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_set_model_import_settings"]
-    assert handler.request_preparer is dashboard_server.prepare_model_import_settings_request
+    assert TOOL_NAME in write_contract.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
+    assert "vrcforge_set_model_import_settings" in write_contract.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
+    handler = composition.AGENT_GATEWAY._write_handlers["vrcforge_set_model_import_settings"]
+    assert handler.request_preparer is write_previews.prepare_model_import_settings_request
     assert handler.requires_approved_execution_context is True
 
 

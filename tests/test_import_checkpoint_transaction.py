@@ -3,7 +3,7 @@ from copy import deepcopy
 from pathlib import Path
 import zipfile
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from execution_target import canonical_namespace
 from tests.execution_target_fixtures import project_identity
 from prepared_loose_outfit_import import execute_loose_outfit_import

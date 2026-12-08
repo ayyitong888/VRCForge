@@ -1,3 +1,6 @@
+from backend.context import budget as context_budget
+from backend.context import prompt as prompt_projection
+from backend.context import selection as tool_selection
 from copy import deepcopy
 from functools import lru_cache
 import json
@@ -13,7 +16,9 @@ from agent_runtime_session_state import (
 from agent_runtime_input import RuntimeInputSource
 from agent_scan_result_policy import SCAN_RESULT_CONTINUATION_POLICY_V2 as SCAN_RESULT_CONTINUATION_POLICY, is_scan_result_policy_message
 from agent_output_truncation import CONTINUE_MESSAGE
-from runtime_planner_service import PlannerTurnMetadata, RuntimePlannerService, estimate_runtime_context_tokens
+from backend.agent.contracts import PlannerTurnMetadata
+from backend.agent.planner import RuntimePlannerService
+from backend.context.budget import estimate_runtime_context_tokens
 from tests.test_native_context_guard import _Catalog, _Desktop, _NativeModel, _Turn
 
 
@@ -70,12 +75,12 @@ def fixture(compactor=None, *, prior=True, current="Continue checking", limit=_D
             state.append_native_assistant("s", binding="b", message={
                 "role": "assistant", "content": latest_reply if sequence == 2 else "Recent assistant reply 1",
             })
-    turn = NativeRuntimeTurn(state, planner, "s", "current", "b", current, [], None, None, None, client_turn_id="ui-current")
+    turn = NativeRuntimeTurn(state, planner.projection.observe_result, "s", "current", "b", current, [], None, None, None, client_turn_id="ui-current")
     return state, planner, model, turn
 
 
 def plan(planner, turn, usage=None):
-    with planner.bind_turn({}):
+    with planner.turn_scope.bind({}):
         return planner.plan_agent_turn("Continue checking", {}, {}, native_turn=turn, context_usage=usage)
 
 
@@ -120,9 +125,9 @@ def test_unknown_native_window_compacts_without_claiming_a_provider_limit(force,
     state, planner, model, turn = fixture(compactor, limit=None, old_context_repeats=5000 if force else 70_000)
     if force:
         plan(planner, turn)
-        with planner.bind_turn({}):
+        with planner.turn_scope.bind({}):
             request = model.requests[-1]
-            updated, _ = planner.maybe_compact_native_context(request, turn, force=True)
+            updated, _ = planner.native_compaction.compact(request, turn, force=True)
         assert updated != request
     else:
         plan(planner, turn)
@@ -135,7 +140,7 @@ def test_unknown_native_window_compacts_without_claiming_a_provider_limit(force,
                for row in model.requests[-1]["messages"])
     if not force:
         assert turn.compaction["afterTokens"] < 64_000
-        next_turn = NativeRuntimeTurn(state, planner, "s", "next", "b", "Continue checking", [], None, None, None,
+        next_turn = NativeRuntimeTurn(state, planner.projection.observe_result, "s", "next", "b", "Continue checking", [], None, None, None,
                                       client_turn_id="ui-next")
         plan(planner, next_turn)
         assert len(compactor.calls) == 1
@@ -152,9 +157,9 @@ def test_native_narrative_keeps_the_answer_with_its_preceding_acceptance_request
     assert turn.compaction["applied"] is True
     [exchange] = runtime_contexts(model.requests[-1], "recentUserExchange")
     assert (exchange["assistant"], exchange["user"]) == (question, "通过")
-    with planner.bind_turn({}):
+    with planner.turn_scope.bind({}):
         messages = [*turn.messages(), model.requests[-1]["messages"][-1]]
-        updated, _ = planner.maybe_compact_native_context({"messages": messages}, turn, force=True)
+        updated, _ = planner.native_compaction.compact({"messages": messages}, turn, force=True)
     assert turn.compaction["applied"] is True
     assert runtime_contexts(updated, "recentUserExchange") == [exchange]
 
@@ -167,7 +172,7 @@ def test_compaction_rehydrates_only_the_active_tool_selections():
     def send():
         params = {"_internalToolBlocks": sorted(state.internal_tool_blocks("s")),
                   "_internalToolSelections": state.internal_tool_selections("s")}
-        with planner.bind_turn({}):
+        with planner.turn_scope.bind({}):
             result = planner.plan_agent_turn("Continue checking", params, {}, native_turn=turn)
         assert model.requests, result
         return model.requests[-1]
@@ -185,7 +190,7 @@ def test_compaction_rehydrates_only_the_active_tool_selections():
 @pytest.mark.parametrize("input_ready", [True, False])
 def test_mid_turn_compaction_keeps_only_a_coordinate_ready_window_anchor(input_ready):
     state, planner, model, turn = fixture(Compactor())
-    receipt = planner.native_result_observation({
+    receipt = planner.projection.observe_result({
         "tool": "vrcforge_agent_desktop_action", "status": "executed",
         "result": {"ok": True, "result": {"operation": "window_state", "screenshot": {
             "operation": "screenshot", "windowHandle": 314, "id": "current.png", "inputReady": input_ready,
@@ -208,7 +213,7 @@ def test_native_compaction_after_dispatched_tool_applies_summary():
     state, planner, model, turn = fixture(Compactor())
     from internal_tool_blocks import canonical_tool_tree
     turn.freeze_tool_block_ids(["core", *(row["id"] for row in canonical_tool_tree()["roots"])])
-    turn.freeze_binding_tool_definition(planner._binding_tool_definition(True))
+    turn.freeze_binding_tool_definition(tool_selection.binding_tool_definition(True))
     turn.admit({"role": "assistant", "content": None, "tool_calls": [{
         "id": "dispatched-read", "type": "function",
         "function": {"name": "read", "arguments": "{}"},
@@ -287,7 +292,7 @@ def test_active_program_task_survives_compaction_and_restore_without_claiming_hu
     store = NativeHistoryStore(tmp_path)
     state, planner, model, _ = fixture(compactor, store=store)
     task = "Delegated from the parent agent"
-    turn = NativeRuntimeTurn(state, planner, "s", "delegated", "b", task, [], None, None, None,
+    turn = NativeRuntimeTurn(state, planner.projection.observe_result, "s", "delegated", "b", task, [], None, None, None,
                              input_source=RuntimeInputSource.PARENT_AGENT)
     state.append_native_user("s", binding="b", message="User steer is authoritative", input_id="steer-note",
                              attachments=[{"name": "actual-user-note.txt", "type": "text/plain", "payloadKind": "metadata"}])
@@ -325,7 +330,7 @@ def test_bound_session_receives_queue_only_relay_once_per_delivery_after_restart
     note = "The same text can arrive in two distinct deliveries."
     first = {"role": "runtime", "authorRole": "agent_relay", "clientTurnId": "agent-forward-parent-first", "text": note}
     second = {**first, "clientTurnId": "agent-forward-parent-second"}
-    turn = NativeRuntimeTurn(state, planner, "s", "opens-note", "b", "Read my notes", [], None, None, None,
+    turn = NativeRuntimeTurn(state, planner.projection.observe_result, "s", "opens-note", "b", "Read my notes", [], None, None, None,
                              initial_history=[first, first, second])
     content = RuntimeInputSource.AGENT_RELAY.model_text(note)
     plan(planner, turn)
@@ -350,9 +355,9 @@ def test_bound_session_receives_queue_only_relay_once_per_delivery_after_restart
 def test_child_materials_are_read_as_quoted_data_on_both_planner_paths():
     _state, planner, model, turn = fixture(prior=False, limit=100_000)
     observe = {"turn": {"childSelectedMaterials": [{"name": "selected package evidence"}]}}
-    with planner.bind_turn({}):
+    with planner.turn_scope.bind({}):
         planner.plan_agent_turn("Continue checking", {}, observe, native_turn=turn)
-        legacy_prompt = planner._build_llm_plan_prompt("Continue checking", [], observe=observe)
+        legacy_prompt = prompt_projection.build_llm_plan_prompt(planner.projection, "Continue checking", [], observe=observe)
 
     request = model.requests[-1]
     material_messages = [m for m in request["messages"] if "selected package evidence" in str(m.get("content"))]
@@ -366,11 +371,11 @@ def test_child_materials_are_read_as_quoted_data_on_both_planner_paths():
 def test_host_attachment_prompt_does_not_claim_human_text_or_lose_the_image():
     state, planner, model, _ = fixture(prior=False, limit=100_000)
     placeholder = "Please see the attached answer to the previous question."
-    turn = NativeRuntimeTurn(state, planner, "s", "attachment-answer", "b", placeholder,
+    turn = NativeRuntimeTurn(state, planner.projection.observe_result, "s", "attachment-answer", "b", placeholder,
                              [], None, None, None, input_source=RuntimeInputSource.RUNTIME)
     image = "data:image/png;base64,AAAA"
     observe = {"turn": {"directImageInput": True, "attachments": [{"dataUrl": image}]}}
-    with planner.bind_turn({}):
+    with planner.turn_scope.bind({}):
         result = planner.plan_agent_turn(placeholder, {}, observe, native_turn=turn)
 
     assert result["nextStep"] == "done"
@@ -393,8 +398,8 @@ def test_native_guard_excludes_inline_image_bytes_from_measurement():
             "image_url": {"url": "data:image/png;base64," + "A" * 100_000},
         }],
     }]}
-    with planner.bind_turn({}):
-        guard = planner.native_context_guard(request)
+    with planner.turn_scope.bind({}):
+        guard = context_budget.native_context_guard(planner.turn_scope.metadata, planner.work_context_budget, request)
     assert guard is not None
     assert guard["requestTokens"] < 200
 
@@ -404,7 +409,7 @@ def test_native_image_becomes_recoverable_pointer_without_entering_summary():
     state, planner, model, _turn = fixture(compactor)
     image = {"name": "screenshot.png", "dataUrl": "data:image/png;base64," + "A" * 100_000,
              "vaultPayloadHash": "a" * 64}
-    turn = NativeRuntimeTurn(state, planner, "s", "image", "b", "Continue checking", [], None, None, None,
+    turn = NativeRuntimeTurn(state, planner.projection.observe_result, "s", "image", "b", "Continue checking", [], None, None, None,
                              client_turn_id="image-user", attachments=[image])
     observe = {
         "turn": {
@@ -412,7 +417,7 @@ def test_native_image_becomes_recoverable_pointer_without_entering_summary():
             "attachments": [image],
         },
     }
-    with planner.bind_turn({}):
+    with planner.turn_scope.bind({}):
         result = planner.plan_agent_turn(
             "Continue checking", {}, observe, native_turn=turn,
         )
@@ -437,14 +442,14 @@ def test_native_image_without_compaction_reports_text_only_measurement():
             "attachments": [{"dataUrl": "data:image/png;base64," + "A" * 100_000}],
         },
     }
-    with planner.bind_turn({}):
+    with planner.turn_scope.bind({}):
         result = planner.plan_agent_turn("Continue checking", {}, observe, native_turn=turn, context_usage=usage)
-        guard = planner.native_context_guard(model.requests[0])
+        guard = context_budget.native_context_guard(planner.turn_scope.metadata, planner.work_context_budget, model.requests[0])
     assert result["nextStep"] == "done"
     assert turn.compaction is None
     _plain_state, plain_planner, _plain_model, plain_turn = fixture(prior=False, limit=500_000)
     plain_usage = {}
-    with plain_planner.bind_turn({}):
+    with plain_planner.turn_scope.bind({}):
         plain_planner.plan_agent_turn("Continue checking", {}, {}, native_turn=plain_turn, context_usage=plain_usage)
     assert abs(usage["lastPromptEstimatedTokens"] - plain_usage["lastPromptEstimatedTokens"]) < 200
     assert usage["lastPromptCharacterCount"] < plain_usage["lastPromptCharacterCount"] + 500
@@ -469,7 +474,7 @@ def test_native_image_without_compaction_reports_text_only_measurement():
 def test_native_text_prompt_measurement_still_counts_serialized_request():
     _state, planner, _model, turn = fixture(prior=False, limit=500_000)
     usage = {}
-    with planner.bind_turn({}):
+    with planner.turn_scope.bind({}):
         result = planner.plan_agent_turn("Continue checking", {}, {}, native_turn=turn, context_usage=usage)
     assert result["nextStep"] == "done"
     assert usage["lastPromptEstimatedTokens"] > 0
@@ -492,7 +497,7 @@ def test_native_image_survives_followup_tool_round_without_compaction():
             "attachments": [{"dataUrl": "data:image/png;base64," + "A" * 1_000}],
         },
     }
-    with planner.bind_turn({}):
+    with planner.turn_scope.bind({}):
         result = planner.plan_agent_turn("Continue checking", {}, observe, native_turn=turn)
     assert result["nextStep"] == "done"
     assert turn.compaction is None
@@ -504,19 +509,19 @@ def test_native_image_survives_followup_tool_round_without_compaction():
     )
 
 
-def test_native_compaction_restores_exact_prefix_policy_once_without_touching_suffix():
+def test_native_compaction_restores_exact_prefix_policy_once_without_touching_suffix(monkeypatch):
     compactor = Compactor(summary="Old work. " + SCAN_RESULT_CONTINUATION_POLICY)
     state, planner, model, turn = fixture(compactor, prior_policy=True, limit=12_000)
     before = state.native_conversation("s", binding="b")
     suffix = [item["content"] for item in before["messages"] if item["role"] == "user"]
     measured = []
     measured_tools = []
-    native_guard = planner.native_context_guard
-    def capture_measurement(request, **kwargs):
+    native_guard = context_budget.native_context_guard
+    def capture_measurement(metadata, work_budget, request, **kwargs):
         measured.append(deepcopy(request["messages"]))
         measured_tools.append(deepcopy(request.get("tools")))
-        return native_guard(request, **kwargs)
-    planner.native_context_guard = capture_measurement
+        return native_guard(metadata, work_budget, request, **kwargs)
+    monkeypatch.setattr(context_budget, "native_context_guard", capture_measurement)
 
     result = plan(planner, turn)
 
@@ -569,7 +574,7 @@ def test_persisted_policy_survives_store_restart_and_compaction_without_new_scan
     restarted_store = NativeHistoryStore(tmp_path / "native-history")
     restarted = AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(threading.RLock(), restarted_store))
     resumed_turn = NativeRuntimeTurn(
-        restarted, planner, "s", "current", "b", "Continue checking", [], None, None, None,
+        restarted, planner.projection.observe_result, "s", "current", "b", "Continue checking", [], None, None, None,
         client_turn_id="ui-current",
     )
 
@@ -689,8 +694,8 @@ def test_native_current_turn_overflow_keeps_exact_history_without_compactor_call
     # native transaction snapshot, not a partially initialized fixture.
     from internal_tool_blocks import canonical_tool_tree
     turn.freeze_tool_block_ids(["core", *(row["id"] for row in canonical_tool_tree()["roots"])])
-    turn.freeze_binding_tool_definition(planner._binding_tool_definition(True))
-    with planner.bind_turn({}):
+    turn.freeze_binding_tool_definition(tool_selection.binding_tool_definition(True))
+    with planner.turn_scope.bind({}):
         result = planner.plan_agent_turn(original, {}, {}, native_turn=turn)
     assert not compactor.calls and len(model.requests) == 1
     assert result["nextStep"] == "done"
@@ -717,7 +722,7 @@ def test_native_cas_race_rebuilds_history_before_send_without_replay():
         state.append_native_user("s", binding="b", message="concurrent update")
 
     compactor.hook = race_update
-    with planner.bind_turn({}):
+    with planner.turn_scope.bind({}):
         result = planner.plan_agent_turn(
             "Continue checking", {}, {}, native_turn=turn,
         )

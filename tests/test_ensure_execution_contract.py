@@ -1,9 +1,10 @@
 """Core-preview footprint, approved plan and actual ensure call share one contract."""
+from unity_execution_plans_scene import build_ensure_animator_state_request, build_ensure_expression_parameter_request
 from copy import deepcopy
 
 import pytest
 
-import dashboard_server as server
+from backend.host import composition as server
 import vrchat_blendshape_agent as agent
 from approved_unity_execution import bind_approved_unity_execution, create_approved_unity_execution_plan
 from test_approved_unity_execution import _context, _descriptor, _settings
@@ -71,18 +72,18 @@ def test_animator_optional_time_fields_match_execution_normalization(extra):
     from unity_execution_plans_scene import build_scene_execution_plan
     arguments = {**CASES[2][1], **extra, "expectedCheckpointAssetPaths": CASES[2][2]}
     calls = build_scene_execution_plan("vrcforge_ensure_animator_state", arguments)
-    assert calls == [("vrc_ensure_animator_state", server.build_ensure_animator_state_request(arguments, False))]
+    assert calls == [("vrc_ensure_animator_state", build_ensure_animator_state_request(arguments, False))]
 
 
 def test_checkpoint_scope_adds_the_exact_expected_path_to_frozen_request():
-    request = server.build_ensure_expression_parameter_request(FIXTURE_REQUEST, False)
-    scoped = server.build_ensure_expression_parameter_request({**FIXTURE_REQUEST, "expectedCheckpointAssetPaths": [PARAMETER_PATH]}, False)
+    request = build_ensure_expression_parameter_request(FIXTURE_REQUEST, False)
+    scoped = build_ensure_expression_parameter_request({**FIXTURE_REQUEST, "expectedCheckpointAssetPaths": [PARAMETER_PATH]}, False)
     assert scoped == {**request, "expectedCheckpointAssetPaths": [PARAMETER_PATH]}
 
 
 @pytest.mark.parametrize("prior_call", [False, True])
 def test_preroute_rejection_recovery_uses_operation_facts(tmp_path, prior_call):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from test_agent_gateway_apply_lifecycle import create_project, approved_write
     from unity_mcp_core_client import _record_unity_mcp_core_call_audit
     project = create_project(tmp_path)

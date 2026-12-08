@@ -4,7 +4,7 @@ import pytest
 
 from agent_handoff_package_preflight import native_package_preflight_evidence, native_package_preflight_record
 from agent_handoff_sources import package_preflight_edits
-from runtime_planner_service import native_handoff_retained_evidence
+from backend.compaction.handoff import native_handoff_retained_evidence
 
 
 def test_damaged_legacy_inspection_is_recoverable_in_a_later_model_request():

@@ -7,7 +7,7 @@ from typing import Any
 
 
 def callback():
-    source = Path(os.environ.get("VRCFORGE_CALLBACK_SOURCE", Path(__file__).parents[1] / "dashboard_server.py"))
+    source = Path(os.environ.get("VRCFORGE_CALLBACK_SOURCE", Path(__file__).parents[1] / "backend/unity/checkpoint_io.py"))
     tree = ast.parse(source.read_text(encoding="utf-8"))
     function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "prepare_unity_checkpoint_restore_sync")
     calls = []

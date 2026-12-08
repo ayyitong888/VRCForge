@@ -1,22 +1,26 @@
 """Production checkpoint preparation/archiver seams; no Unity Editor or project opened."""
+from backend.unity import checkpoint_io
+
+from backend.unity import animation
 import zipfile
 from dataclasses import replace
 from pathlib import Path
 import pytest
 from test_agent_checkpoint_recovery_service import _gateway
+import backend.approval.transactions as approval_transactions
 
 MENU='vrcforge_manage_expression_menu'
 ASSET='Assets/Menu.asset'
 
 def _prepare(monkeypatch,root,*,action='update',extra=None,plan_changes=None):
-    import dashboard_server as server
+    from backend.host import composition as server
     plan={'action':action,'targetMenuExists':True,'targetMenuAssetPath':ASSET,'checkpointAssetPaths':[ASSET],'newMenuAssetPaths':[]}
     plan.update(plan_changes or {})
-    monkeypatch.setattr(server,'manage_expression_menu_sync',lambda *a,**kw:{'ok':True,'plan':plan})
+    monkeypatch.setattr(animation,'manage_expression_menu_sync',lambda *a,**kw:{'ok':True,'plan':plan})
     def prepare(root, asset_paths, *, checkpoint_files):
         assert checkpoint_files == asset_paths == plan['checkpointAssetPaths']
         return {'ok':True,'assetBaseline':[{'assetPath':ASSET,'assetGuid':'a'*32,'serializedState':{}}]}
-    monkeypatch.setattr(server,'prepare_unity_checkpoint_sync',prepare)
+    monkeypatch.setattr(checkpoint_io,'prepare_unity_checkpoint_sync',prepare)
     handler=server.AGENT_GATEWAY._write_handlers[MENU]
     return handler.checkpoint_prepare_handler(root,{'_checkpointTargetTool':MENU,'action':action,**(extra or {})})
 
@@ -48,7 +52,7 @@ def test_actual_checkpoint_archiver_consumes_only_valid_dedicated_scope(tmp_path
     for path in (ASSET,ASSET+'.meta','Assets/Unrelated.asset','Assets/Unrelated.asset.meta'):(root/path).write_text(path,encoding='utf-8')
     gateway=_gateway(tmp_path/'app');service=gateway.approval_transactions
     service.register_write_handler(MENU,'menu','low',lambda _:None,checkpoint_prepare_handler=lambda *a:{'ok':True,'archiveAssetPaths':offer,'archiveScopeReason':'existing_menu_asset_only'})
-    service._ports=replace(service._ports,run_git=lambda *a,**kw:{'ok':False,'returncode':1,'stdout':'','error':'no repository'})
+    monkeypatch.setattr(approval_transactions, "run_git", lambda *a,**kw:{'ok':False,'returncode':1,'stdout':'','error':'no repository'})
     checkpoint=service._create_pre_write_checkpoint({'id':'approval','targetTool':MENU},{'projectPath':str(root),'archiveFiles':[ASSET]})
     assert checkpoint['ok'] is True
     with zipfile.ZipFile(checkpoint['archivePath']) as archive: names=set(archive.namelist())

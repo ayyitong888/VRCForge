@@ -4,7 +4,9 @@ from pathlib import Path
 
 import pytest
 
-import dashboard_server as dashboard
+from backend.unity import editor as unity_editor, optimization, scene as unity_scene
+from backend.common import values as backend_values
+from backend.host import composition as dashboard
 from prepared_unity_execution import (
     PREPARED_UNITY_EXECUTION_ARGUMENT_KEY,
     build_prepared_execution_plan,
@@ -57,12 +59,12 @@ def test_optimizer_preparer_freezes_existing_nonzero_index(monkeypatch, tmp_path
     project = _project(tmp_path)
     components = _components()
     monkeypatch.setattr(
-        dashboard,
+        unity_scene,
         "get_gameobject_sync",
         lambda _params: {"ok": True, "components": components},
     )
 
-    prepared, _preview = dashboard.prepare_configure_optimizer_component_request(_params(project), {})
+    prepared, _preview = optimization.prepare_configure_optimizer_component_request(_params(project), {})
     calls = build_prepared_execution_plan(prepared)
 
     assert calls
@@ -73,12 +75,12 @@ def test_optimizer_preparer_freezes_existing_nonzero_index(monkeypatch, tmp_path
 def test_optimizer_preparer_allows_one_bounded_marker_component_add(monkeypatch, tmp_path: Path) -> None:
     project = _project(tmp_path)
     monkeypatch.setattr(
-        dashboard,
+        unity_scene,
         "get_gameobject_sync",
         lambda _params: {"ok": True, "components": [{"type": "Transform"}]},
     )
 
-    prepared, _preview = dashboard.prepare_configure_optimizer_component_request(
+    prepared, _preview = optimization.prepare_configure_optimizer_component_request(
         _aao_marker_params(project),
         {},
     )
@@ -98,7 +100,7 @@ def test_optimizer_preparer_allows_one_bounded_marker_component_add(monkeypatch,
 def test_optimizer_preparer_accepts_live_core_string_component_inventory(monkeypatch, tmp_path: Path) -> None:
     project = _project(tmp_path)
     monkeypatch.setattr(
-        dashboard,
+        unity_scene,
         "get_gameobject_sync",
         lambda _params: {
             "ok": True,
@@ -111,7 +113,7 @@ def test_optimizer_preparer_accepts_live_core_string_component_inventory(monkeyp
         },
     )
 
-    prepared, _preview = dashboard.prepare_configure_optimizer_component_request(
+    prepared, _preview = optimization.prepare_configure_optimizer_component_request(
         _aao_marker_params(project),
         {},
     )
@@ -133,13 +135,13 @@ def test_optimizer_execution_rejects_reordered_components_before_write(monkeypat
     initial = _components()
     current = list(reversed(initial))
     calls: list[tuple[str, dict[str, object]]] = []
-    monkeypatch.setattr(dashboard, "get_gameobject_sync", lambda _params: {"ok": True, "components": initial})
-    prepared, _ = dashboard.prepare_configure_optimizer_component_request(_params(project), {})
-    monkeypatch.setattr(dashboard, "get_gameobject_sync", lambda _params: {"ok": True, "components": current})
-    monkeypatch.setattr(dashboard, "invoke_unity_mcp", lambda *_args, **_kwargs: calls.append((_args[1], _args[2])) )
+    monkeypatch.setattr(unity_scene, "get_gameobject_sync", lambda _params: {"ok": True, "components": initial})
+    prepared, _ = optimization.prepare_configure_optimizer_component_request(_params(project), {})
+    monkeypatch.setattr(unity_scene, "get_gameobject_sync", lambda _params: {"ok": True, "components": current})
+    monkeypatch.setattr(optimization, "invoke_unity_mcp", lambda *_args, **_kwargs: calls.append((_args[1], _args[2])) )
 
     with pytest.raises(RuntimeError, match="layout drifted"):
-        dashboard.configure_optimizer_component_sync(prepared)
+        optimization.configure_optimizer_component_sync(prepared)
     assert calls == []
 
 
@@ -147,16 +149,16 @@ def test_optimizer_execution_stops_after_core_failure(monkeypatch, tmp_path: Pat
     project = _project(tmp_path)
     components = _components()
     invoked: list[str] = []
-    monkeypatch.setattr(dashboard, "get_gameobject_sync", lambda _params: {"ok": True, "components": components})
-    prepared, _ = dashboard.prepare_configure_optimizer_component_request(_params(project), {})
+    monkeypatch.setattr(unity_scene, "get_gameobject_sync", lambda _params: {"ok": True, "components": components})
+    prepared, _ = optimization.prepare_configure_optimizer_component_request(_params(project), {})
 
     def fail_first(_settings, tool_name, _arguments):
         invoked.append(tool_name)
         raise dashboard.UnityMcpError("Core rejected write")
 
-    monkeypatch.setattr(dashboard, "invoke_unity_mcp", fail_first)
+    monkeypatch.setattr(optimization, "invoke_unity_mcp", fail_first)
     with pytest.raises(dashboard.UnityMcpError):
-        dashboard.configure_optimizer_component_sync(prepared)
+        optimization.configure_optimizer_component_sync(prepared)
     assert invoked == ["vrc_set_property"]
 
 
@@ -165,23 +167,23 @@ def test_optimizer_preparer_rejects_reserved_injection(tmp_path: Path) -> None:
     arguments = _params(project)
     arguments[PREPARED_UNITY_EXECUTION_ARGUMENT_KEY] = {}
     with pytest.raises(RuntimeError, match="reserved"):
-        dashboard.prepare_configure_optimizer_component_request(arguments, {})
+        optimization.prepare_configure_optimizer_component_request(arguments, {})
 
 
 def test_optimizer_execution_rejects_readback_drift(monkeypatch, tmp_path: Path) -> None:
     project = _project(tmp_path)
     components = _components()
-    monkeypatch.setattr(dashboard, "get_gameobject_sync", lambda _params: {"ok": True, "components": components})
-    prepared, _ = dashboard.prepare_configure_optimizer_component_request(_params(project), {})
+    monkeypatch.setattr(unity_scene, "get_gameobject_sync", lambda _params: {"ok": True, "components": components})
+    prepared, _ = optimization.prepare_configure_optimizer_component_request(_params(project), {})
     monkeypatch.setattr(
-        dashboard,
+        optimization,
         "invoke_unity_mcp",
-        lambda _settings, _tool, arguments: dashboard.McpResult(0, "", "", {"newValue": arguments["value"]}),
+        lambda _settings, _tool, arguments: backend_values.McpResult(0, "", "", {"newValue": arguments["value"]}),
     )
     monkeypatch.setattr(
-        dashboard,
+        unity_editor,
         "read_component_property_sync",
         lambda _params: {"ok": True, "propertyValue": "different"},
     )
     with pytest.raises(RuntimeError, match="readback drifted"):
-        dashboard.configure_optimizer_component_sync(prepared)
+        optimization.configure_optimizer_component_sync(prepared)

@@ -8,7 +8,9 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from agent_gateway import AgentGateway, AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
+from backend.memory.evidence import validated_memory_evidence_for_applied_write
+from backend.host.gateway import AgentGateway
 
 
 def create_unity_project(root: Path, name: str = "UnityProject") -> Path:
@@ -201,7 +203,7 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
             self.assertFalse(applied["result"]["readback"]["active"])
             applied_event = next(
                 event
-                for event in reversed(gateway.approval_transactions.recent_audit_logs(limit=20))
+                for event in reversed(gateway.audit.recent_audit_logs(limit=20))
                 if event.get("event") == "approval_applied"
             )
             evidence = applied_event["memoryEvidence"]
@@ -213,7 +215,7 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
             self.assertRegex(evidence["objectRef"], r"^[0-9a-f]{16}$")
             self.assertIn(evidence["objectRef"], evidence["summary"])
 
-            same_object = gateway._validated_memory_evidence_for_applied_write(
+            same_object = validated_memory_evidence_for_applied_write(
                 {
                     "id": "appr_same",
                     "targetTool": "vrcforge_set_gameobject_active",
@@ -231,7 +233,7 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
                     "newActive": True,
                 },
             )
-            other_object = gateway._validated_memory_evidence_for_applied_write(
+            other_object = validated_memory_evidence_for_applied_write(
                 {
                     "id": "appr_other",
                     "targetTool": "vrcforge_set_gameobject_active",
@@ -255,7 +257,7 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
             self.assertNotEqual(same_object["summary"], evidence["summary"])
             self.assertNotEqual(other_object["objectRef"], evidence["objectRef"])
             self.assertIsNone(
-                gateway._validated_memory_evidence_for_applied_write(
+                validated_memory_evidence_for_applied_write(
                     {
                         "id": "appr_missing",
                         "targetTool": "vrcforge_set_gameobject_active",
@@ -282,7 +284,7 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
             self.assertEqual(generic["status"], "pending")
             generic_event = next(
                 event
-                for event in reversed(gateway.approval_transactions.recent_audit_logs(limit=20))
+                for event in reversed(gateway.audit.recent_audit_logs(limit=20))
                 if event.get("event") == "approval_applied"
                 and event.get("approval", {}).get("id") == generic_id
             )
@@ -681,7 +683,7 @@ def test_stop_wakes_queued_session_before_scan_releases(tmp_path):
         queued = pool.submit(service.apply_approved, {"approvalId": aid})
         try:
             assert yielded.wait(3)
-            gateway.request_runtime_cancel({"sessionId": "owner", "clientTurnId": "turn"})
+            gateway.turns.cancellation.request_runtime_cancel({"sessionId": "owner", "clientTurnId": "turn"})
             assert queued.result(timeout=2)["status"] == "not_executed"
             assert not calls
         finally:

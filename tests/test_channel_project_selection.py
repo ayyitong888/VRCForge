@@ -1,3 +1,4 @@
+from backend.tools import scoped_catalog
 import asyncio
 from pathlib import Path
 import json
@@ -15,7 +16,7 @@ class G:
     def request_runtime_project_selection(self,p,cb): return cb({"sessionId":"s","chatId":"c","clientTurnId":"t","projectRoot":"","requestText":"pick"})
 
 def test_register_and_scope():
-    g=G(); seen=[]; register_channel_project_selection(g,lambda scope: seen.append(scope) or {"status":"needs_user_action"})
+    g=G(); seen=[]; register_channel_project_selection(g.register_tool,g.request_runtime_project_selection,lambda scope: seen.append(scope) or {"status":"needs_user_action"})
     assert TOOL_NAME in g.tools
     assert g.tools[TOOL_NAME][1]=="plan/preview"
     assert g.tools[TOOL_NAME][2]({"ok":True})["status"]=="needs_user_action"
@@ -23,7 +24,8 @@ def test_register_and_scope():
 
 
 def test_real_gateway_registration_trusted_scope_and_external_rejection(tmp_path):
-    from agent_gateway import AgentGateway, _RUNTIME_TASK_LINK_AUTHORITY
+    from backend.host.gateway import AgentGateway
+    from backend.agent.turn_scope import _RUNTIME_TASK_LINK_AUTHORITY
 
     seen = []
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit",
@@ -32,11 +34,11 @@ def test_real_gateway_registration_trusted_scope_and_external_rejection(tmp_path
             "outcome": {"kind": "project_selection"},
         })
     assert TOOL_NAME in gateway._tools
-    assert any(item.get("name") == TOOL_NAME for item in gateway.build_tool_registry()["tools"])
-    from agent_gateway import AgentGatewayError
-    gateway.config_path.parent.mkdir(parents=True, exist_ok=True)
-    gateway.config_path.write_text(json.dumps({"enabled": True, "require_token": False}), encoding="utf-8")
-    external = gateway.call_tool(TOOL_NAME, {"sessionId": "forged", "chatId": "chat", "clientTurnId": "turn"})
+    assert any(item.get("name") == TOOL_NAME for item in gateway.registry_projection.build_tool_registry()["tools"])
+    from backend.tools.contracts import AgentGatewayError
+    gateway.external_config.path.parent.mkdir(parents=True, exist_ok=True)
+    gateway.external_config.path.write_text(json.dumps({"enabled": True, "require_token": False}), encoding="utf-8")
+    external = gateway.tool_calls.call_tool(TOOL_NAME, {"sessionId": "forged", "chatId": "chat", "clientTurnId": "turn"})
     assert external["status"] == "failed" and external["errorCode"] == "runtime_scope_untrusted"
     assert not seen
     result = gateway._tools[TOOL_NAME].handler({
@@ -54,9 +56,10 @@ def test_real_gateway_registration_trusted_scope_and_external_rejection(tmp_path
 def _native_gateway(tmp_path, monkeypatch, callback, model_arguments=None):
     """Use the App's real catalog and runtime, replacing only the provider port."""
     import copy
-    import dashboard_server as host
-    from agent_gateway import AgentGateway
-    from runtime_planner_service import PlannerModelResult, PlannerTurnMetadata, RuntimePlannerService
+    from backend.host import composition as host
+    from backend.host.gateway import AgentGateway
+    from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
+    from backend.agent.planner import RuntimePlannerService
     from tests.test_runtime_planner_service import FakeDesktop, FakeTurn, native_tool_call
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit",
@@ -65,10 +68,11 @@ def _native_gateway(tmp_path, monkeypatch, callback, model_arguments=None):
     def unexpected_shell(_params):
         raise AssertionError("project selection must not execute a shell")
     gateway.register_tool("vrcforge_execute_shell", "Test-only shell sentinel.", "read/debug", unexpected_shell, write=False)
-    gateway.config_path.write_text(json.dumps({"enabled": True, "require_token": False}), encoding="utf-8")
+    gateway.external_config.path.write_text(json.dumps({"enabled": True, "require_token": False}), encoding="utf-8")
     monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(host, "_RUNTIME_PROFILED_TOOL_REGISTRY", host._build_runtime_profiled_tool_registry())
-    catalog = host._RuntimePlannerCatalog()
+    registry = scoped_catalog.build_runtime_profiled_tool_registry(*gateway.external_catalog.registered_definitions())
+    monkeypatch.setattr(host, "_RUNTIME_PROFILED_TOOL_REGISTRY", registry)
+    catalog = host.create_runtime_planner_catalog()
     from channel_project_selection import bind_channel_project_selection
     with bind_channel_project_selection():
         selection = next(tool for tool in catalog.read("planning", project_context_active=False).visible_tools
@@ -107,7 +111,7 @@ def _channel_message(gateway, params):
     async def dispatch():
         # Mirror the App async wrapper -> to_thread context propagation boundary.
         with bind_channel_project_selection():
-            return await asyncio.to_thread(gateway.runtime_message, {
+            return await asyncio.to_thread(gateway.turns.run_turn, {
                 **params, "_projectContextActive": bool(params.get("projectRoot")),
             })
 
@@ -172,12 +176,12 @@ def test_native_general_runtime_requests_selection_and_releases_turn_for_continu
 
         async def message(params):
             with bind_channel_project_selection():
-                return await asyncio.to_thread(gateway.runtime_message, {
+                return await asyncio.to_thread(gateway.turns.run_turn, {
                     **params, "_projectContextActive": bool(params.get("projectRoot")),
                 })
 
-        runtime = DashboardChannelRuntime(message=message, steer=gateway.submit_runtime_steer,
-                                          cancel=gateway.request_runtime_cancel,
+        runtime = DashboardChannelRuntime(message=message, steer=gateway.turns.steering.submit_runtime_steer,
+                                          cancel=gateway.turns.cancellation.request_runtime_cancel,
                                           current_config=lambda: {}, agent_name="test-channel", stop_reason="test stop")
         store = CASStore()
         original_items = copy.deepcopy(store.chats[0]["items"])
@@ -221,7 +225,7 @@ def test_native_project_selection_failure_is_not_a_pending_question(tmp_path, mo
     result = _channel_message(gateway, {"message": "Inspect my avatar project", "sessionId": "runtime-session",
                                       "chatId": "chat-session", "clientTurnId": "failed-selection",
                                       "projectRoot": "", "maxAgenticTurns": 2})
-    from agent_gateway import find_current_pending_question
+    from backend.tasks.questions import find_current_pending_question
     assert not find_current_pending_question(result["steps"])
     step = next(step for step in result["steps"] if step.get("tool") == TOOL_NAME)
     assert step["outcome"]["status"] == "failed"
@@ -253,12 +257,12 @@ def test_native_project_selection_does_not_accept_model_owned_scope(tmp_path, mo
 
 @pytest.mark.parametrize("layer", ["planning", "execution"])
 def test_project_selection_catalog_requires_channel_scope_and_no_selected_project(tmp_path, monkeypatch, layer):
-    import dashboard_server as host
+    from backend.host import composition as host
     from channel_project_selection import bind_channel_project_selection, channel_project_selection_available
 
     _native_gateway(tmp_path, monkeypatch, lambda scope: {"status": "needs_user_action"})
     assert channel_project_selection_available() is False
-    catalog = host._RuntimePlannerCatalog()
+    catalog = host.create_runtime_planner_catalog()
     def names(active):
         snapshot = catalog.read(layer, project_context_active=active)
         return {tool.runtime_name for tool in (*snapshot.visible_tools, *snapshot.routable_tools)}
@@ -277,7 +281,7 @@ def test_native_project_selection_invalid_callback_does_not_park(tmp_path, monke
     result = _channel_message(gateway, {"message": "Inspect project", "sessionId": "runtime-session",
                                        "chatId": "real-chat", "clientTurnId": "invalid-callback",
                                        "projectRoot": "", "maxAgenticTurns": 2})
-    from agent_gateway import find_current_pending_question
+    from backend.tasks.questions import find_current_pending_question
     assert not find_current_pending_question(result["steps"])
     step = next(step for step in result["steps"] if step.get("tool") == TOOL_NAME)
     assert step["outcome"]["status"] == "failed"

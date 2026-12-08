@@ -1,10 +1,14 @@
+from functools import partial
 from types import SimpleNamespace
 from hashlib import sha256
 
 import pytest
 
-import dashboard_server as server
+from backend.common import values as backend_values
+from backend.reflection.scheduler import memory_review_background_blocker
+from backend.host import composition as server
 from apply_recovery_recheck import probe_recovery_recheck
+from fastapi.testclient import TestClient
 from tests.test_phase1_7_interrupted_recovery_settlement import _make_gateway, _make_project
 
 
@@ -108,11 +112,19 @@ def test_app_route_persists_each_recheck_without_rewriting_scene_save_history(tm
     recovery = {**recovery_record(project), "status": historical_status}
     owner._append_apply_recovery_entry(recovery)
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(server, "BACKEND_OWNER_LEASE", SimpleNamespace(owned=True))
-    monkeypatch.setattr(server, "RUNTIME_LANE_BUDGET", SimpleNamespace(snapshot=lambda: {"interactive": 0}))
-    monkeypatch.setattr(server, "build_agent_connection_request", lambda params: params)
-    monkeypatch.setattr(server, "load_dashboard_settings", lambda params: params)
-    monkeypatch.setattr(server, "extract_tool_result_payload", lambda result: result.payload["data"])
+    blocker = partial(
+        memory_review_background_blocker,
+        backend_owner_lease=SimpleNamespace(owned=True),
+        approval_transactions=gateway.approval_transactions, checkpoint_recovery=owner,
+        desktop=gateway.desktop, runtime_lane_budget=SimpleNamespace(snapshot=lambda: {"interactive": 0}),
+        runtime_sessions=gateway.runtime_sessions,
+    )
+    monkeypatch.setattr("backend.application.recoveries.build_agent_connection_request", lambda params: params)
+    bindings = server.RECHECK_INTERRUPTED_APPLY_RECOVERY.keywords
+    monkeypatch.setitem(bindings, "load_settings", lambda params: params)
+    monkeypatch.setitem(bindings, "approval_transactions", gateway.approval_transactions)
+    monkeypatch.setitem(bindings, "read_archive", owner.read_recheck_archive_scope)
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: result.payload["data"])
     calls = []
     asset_dirty = True
 
@@ -123,13 +135,19 @@ def test_app_route_persists_each_recheck_without_rewriting_scene_save_history(tm
                   else asset(ATTACHMENT, ATTACHMENT_GUID, dirty=asset_dirty))
         return SimpleNamespace(exit_code=0, payload={"data": answer})
 
-    monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
-    first = server.app_recheck_interrupted_apply_recovery(recovery["id"])
+    monkeypatch.setattr("backend.application.recoveries.invoke_unity_mcp", invoke)
+    client = TestClient(server.app)
+    def recheck():
+        response = client.post(f"/api/app/recoveries/{recovery['id']}/recheck")
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    first = recheck()
     assert first["settled"] is False and first["recheck"]["status"] == "unverified"
     assert owner._active_apply_recoveries()[0]["lastRecheck"] == first["recheck"]
-    assert server.memory_review_background_blocker() == "active_project_recovery"
+    assert blocker() == "active_project_recovery"
     asset_dirty = False
-    second = server.app_recheck_interrupted_apply_recovery(recovery["id"])
+    second = recheck()
     assert second["settled"] is False and second["recheck"]["status"] == "verified"
     assert len(calls) == 4
     row = owner._active_apply_recoveries()[0]
@@ -138,17 +156,17 @@ def test_app_route_persists_each_recheck_without_rewriting_scene_save_history(tm
     assert row["status"] == historical_status and row["error"] == recovery["error"]
     assert row["unverifiedTargets"] == recovery["unverifiedTargets"]
     assert row["lastRecheck"] == second["recheck"] and row["needsUserAttention"] is False
-    assert server.memory_review_background_blocker() == ""
+    assert blocker() == ""
     assert len([entry for entry in owner._iter_apply_recovery_entries() if "lastRecheck" in entry]) == 2
 
     owner.dismiss_apply_recovery_reminder(recovery["id"])
     asset_dirty = True
-    third = server.app_recheck_interrupted_apply_recovery(recovery["id"])
+    third = recheck()
     assert third["recheck"]["status"] == "unverified"
     row = owner._active_apply_recoveries()[0]
     assert row["reminderDismissed"] is True and row["needsUserAttention"] is False
     assert row["status"] == historical_status and row["error"] == recovery["error"]
-    assert server.memory_review_background_blocker() == "active_project_recovery"
+    assert blocker() == "active_project_recovery"
 
 
 def test_recheck_does_not_reopen_record_changed_during_probe(tmp_path):
@@ -199,9 +217,12 @@ def test_agent_recheck_tool_is_read_only_and_settles_verified_recovery(tmp_path,
     server.register_agent_gateway_tools()
     tool = gateway._tools["vrcforge_recheck_interrupted_apply_recovery"]
     assert tool.write is False and tool.effect == "read"
-    monkeypatch.setattr(server, "build_agent_connection_request", lambda params: params)
-    monkeypatch.setattr(server, "load_dashboard_settings", lambda params: params)
-    monkeypatch.setattr(server, "extract_tool_result_payload", lambda result: result.payload["data"])
+    monkeypatch.setattr("backend.application.recoveries.build_agent_connection_request", lambda params: params)
+    bindings = server.RECHECK_INTERRUPTED_APPLY_RECOVERY.keywords
+    monkeypatch.setitem(bindings, "load_settings", lambda params: params)
+    monkeypatch.setitem(bindings, "approval_transactions", gateway.approval_transactions)
+    monkeypatch.setitem(bindings, "read_archive", owner.read_recheck_archive_scope)
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: result.payload["data"])
     readback_asset = {
         "ok": True,
         "assetPath": asset_path,
@@ -218,8 +239,7 @@ def test_agent_recheck_tool_is_read_only_and_settles_verified_recovery(tmp_path,
         },
     }
     monkeypatch.setattr(
-        server,
-        "invoke_unity_mcp",
+        "backend.application.recoveries.invoke_unity_mcp",
         lambda *_args, **_kwargs: SimpleNamespace(exit_code=0, payload={"data": readback_asset}),
     )
     result = tool.handler({"recoveryId": recovery["id"]})

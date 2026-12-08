@@ -1,3 +1,6 @@
+from backend.sessions import project_index as chat_project_index
+from backend.sessions import transcripts
+
 from copy import deepcopy
 import json
 
@@ -25,12 +28,12 @@ def test_lifecycle_events_survive_actual_chat_storage_write_and_read(tmp_path, m
     import dashboard_server as server
     from dashboard_api_models import ChatTranscriptsRequest
 
-    monkeypatch.setattr(server, "chat_transcripts_path", lambda: tmp_path / "chats.json")
-    monkeypatch.setattr(server, "chat_project_index_path", lambda: tmp_path / "projects.json")
+    monkeypatch.setattr(chat_project_index, "chat_transcripts_path", lambda: tmp_path / "chats.json")
+    monkeypatch.setattr(chat_project_index, "chat_project_index_path", lambda: tmp_path / "projects.json")
     chat = lifecycle_chat()
     chat["items"][1]["event"]["payload"]["dispatchBatchId"] = "ab" * 12
     assert is_valid_chat_record(chat)
-    result, _, _ = server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
+    result, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
     assert result["ok"] is True
     saved = json.loads((tmp_path / "chats.json").read_text(encoding="utf-8"))["chats"]
     assert saved == [chat]
@@ -41,8 +44,8 @@ def test_question_answer_item_survives_actual_chat_storage_write(tmp_path, monke
     import dashboard_server as server
     from dashboard_api_models import ChatTranscriptsRequest
 
-    monkeypatch.setattr(server, "chat_transcripts_path", lambda: tmp_path / "chats.json")
-    monkeypatch.setattr(server, "chat_project_index_path", lambda: tmp_path / "projects.json")
+    monkeypatch.setattr(chat_project_index, "chat_transcripts_path", lambda: tmp_path / "chats.json")
+    monkeypatch.setattr(chat_project_index, "chat_project_index_path", lambda: tmp_path / "projects.json")
     chat = {
         "id": "question-answer-chat",
         "items": [{
@@ -70,7 +73,7 @@ def test_question_answer_item_survives_actual_chat_storage_write(tmp_path, monke
         }],
     }
     assert is_valid_chat_record(chat)
-    result, _, _ = server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
+    result, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
     assert result["ok"] is True
     saved = json.loads((tmp_path / "chats.json").read_text(encoding="utf-8"))["chats"]
     assert saved == [chat]
@@ -80,8 +83,8 @@ def test_generated_title_and_generic_runtime_failure_reply_survive_chat_storage(
     import dashboard_server as server
     from dashboard_api_models import ChatTranscriptsRequest
 
-    monkeypatch.setattr(server, "chat_transcripts_path", lambda: tmp_path / "chats.json")
-    monkeypatch.setattr(server, "chat_project_index_path", lambda: tmp_path / "projects.json")
+    monkeypatch.setattr(chat_project_index, "chat_transcripts_path", lambda: tmp_path / "chats.json")
+    monkeypatch.setattr(chat_project_index, "chat_project_index_path", lambda: tmp_path / "projects.json")
     generic_failure = {
         "ok": False,
         "status": "failed",
@@ -115,7 +118,7 @@ def test_generated_title_and_generic_runtime_failure_reply_survive_chat_storage(
         ],
     }
 
-    saved, _, _ = server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
+    saved, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
 
     assert saved["ok"] is True
     stored = json.loads((tmp_path / "chats.json").read_text(encoding="utf-8"))["chats"]
@@ -129,9 +132,9 @@ def test_explicit_test_chat_marker_survives_project_scoped_storage_and_snapshot(
 
     project = tmp_path / "AvatarProject"
     project.mkdir()
-    monkeypatch.setattr(server, "chat_transcripts_path", lambda: tmp_path / "chats.json")
-    monkeypatch.setattr(server, "chat_project_index_path", lambda: tmp_path / "projects.json")
-    monkeypatch.setattr(server, "project_chat_transcripts_path", lambda _path: project / ".vrcforge" / "chat-transcripts.json")
+    monkeypatch.setattr(chat_project_index, "chat_transcripts_path", lambda: tmp_path / "chats.json")
+    monkeypatch.setattr(chat_project_index, "chat_project_index_path", lambda: tmp_path / "projects.json")
+    monkeypatch.setattr(chat_project_index, "project_chat_transcripts_path", lambda _path: project / ".vrcforge" / "chat-transcripts.json")
     chat = {
         "id": "acceptance-chat",
         "title": "Natural wardrobe request",
@@ -140,7 +143,7 @@ def test_explicit_test_chat_marker_survives_project_scoped_storage_and_snapshot(
         "items": [{"id": "user-1", "type": "user", "text": "Please help me organize this avatar wardrobe."}],
     }
     assert is_valid_chat_record(chat)
-    result, _, _ = server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
+    result, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
     assert result["ok"] is True
     saved = json.loads((project / ".vrcforge" / "chat-transcripts.json").read_text(encoding="utf-8"))["chats"]
     assert saved == [chat]
@@ -183,8 +186,8 @@ def test_rejected_approval_terminal_response_is_persistable(tmp_path, monkeypatc
     import dashboard_server as server
     from dashboard_api_models import ChatTranscriptsRequest
 
-    monkeypatch.setattr(server, "chat_transcripts_path", lambda: tmp_path / "chats.json")
-    monkeypatch.setattr(server, "chat_project_index_path", lambda: tmp_path / "projects.json")
+    monkeypatch.setattr(chat_project_index, "chat_transcripts_path", lambda: tmp_path / "chats.json")
+    monkeypatch.setattr(chat_project_index, "chat_project_index_path", lambda: tmp_path / "projects.json")
     chat = {
         "id": "approval-rejected-chat",
         "sessionId": "session-approval-rejected",
@@ -205,5 +208,5 @@ def test_rejected_approval_terminal_response_is_persistable(tmp_path, monkeypatc
         }],
     }
     assert is_valid_chat_record(chat)
-    result, _, _ = server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
+    result, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
     assert result["ok"] is True

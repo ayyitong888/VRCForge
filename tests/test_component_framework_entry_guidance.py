@@ -1,7 +1,7 @@
 """Both agent lanes guide plugin configuration toward existing dedicated tools."""
-import dashboard_server as server
+from backend.host import composition as server
 from agent_builtin_skill_catalog import BUILTIN_SKILL_GROUPS
-from runtime_planner_service import planner_tool_usage_description
+from backend.context.observations import planner_tool_usage_description
 from tool_usage_contract import tool_usage_description
 
 

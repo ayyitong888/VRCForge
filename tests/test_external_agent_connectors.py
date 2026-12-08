@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from external_agent_connectors import (
+from backend.external.connectors_service import (
     DEFAULT_MCP_URL,
     DEFAULT_SERVER_NAME,
     DEFAULT_SMOKE_SCRIPT,

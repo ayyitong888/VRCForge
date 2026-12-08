@@ -214,11 +214,11 @@ def test_registered_web_fetch_wrapper_preserves_image_and_text_summaries():
     from pdf_document_reader import pdf_options
 
     # Compile only this registered handler, without importing/starting the server.
-    source = Path("dashboard_server.py").read_text(encoding="utf-8-sig")
+    source = Path("backend/tools/general.py").read_text(encoding="utf-8-sig")
     function = next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.FunctionDef) and node.name == "general_web_fetch_tool")
     namespace = {"Any": Any, "general_params": lambda params: dict(params),
                  "bounded_int": lambda value, *_: int(value), "pdf_options": pdf_options}
-    exec(compile(ast.Module(body=[function], type_ignores=[]), "dashboard_server.py:web_fetch_handler", "exec"), namespace)
+    exec(compile(ast.Module(body=[function], type_ignores=[]), "backend/tools/general.py:web_fetch_handler", "exec"), namespace)
     for response in [FakeResponse(_jpeg(), headers={"content-type": "image/jpg"}), FakeResponse(b"plain original text", headers={"content-type": "text/plain"})]:
         client = FakeClient(response)
         namespace["general_web_fetch"] = lambda url, **kwargs: web_fetch(url, client=client, **kwargs)

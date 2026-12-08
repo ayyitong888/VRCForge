@@ -1,6 +1,8 @@
 """Tests for Commit 2 of 四 · 3: dirty/untitled in-memory scene writes and live-memory reads."""
 from __future__ import annotations
+from backend.unity import checkpoint_footprint
 
+from backend.unity import editor as unity_editor
 import copy
 import json
 from pathlib import Path
@@ -10,10 +12,11 @@ import pytest
 
 import agent_progress_evidence
 import agent_task_loop
-import dashboard_server
+from backend.unity import scene as unity_scene
+from backend.host import composition
 import execution_target
-from agent_approval_transactions import _domain_write_receipt
-from agent_gateway import AgentGateway
+from backend.approval.transactions import _domain_write_receipt
+from backend.host.gateway import AgentGateway
 from agent_tool_result_contract import native_success_receipt, normalize_agent_tool_result
 from authoritative_unity_writes import validated_unity_write_receipt_fields
 from component_feature_write import (
@@ -163,11 +166,11 @@ def test_execution_target_and_checkpoints_support_dirty_and_untitled_scenes(
 
     untitled_obj = _untitled_target(tmp_path, scope="object")
     monkeypatch.setattr(
-        dashboard_server,
+        unity_editor,
         "list_execution_targets_sync",
         lambda _query: {"ok": True, "targets": [copy.deepcopy(untitled_obj)]},
     )
-    toggle_cp = dashboard_server.prepare_authoritative_unity_checkpoint_sync(
+    toggle_cp = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         tmp_path,
         {
             "_checkpointTargetTool": "vrcforge_toggle_scene_object",
@@ -179,7 +182,7 @@ def test_execution_target_and_checkpoints_support_dirty_and_untitled_scenes(
     assert toggle_cp["ok"] is True, toggle_cp
     assert toggle_cp["archiveAssetPaths"] == []
 
-    canvas_cp = dashboard_server.prepare_authoritative_unity_checkpoint_sync(
+    canvas_cp = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         tmp_path,
         {
             "_checkpointTargetTool": "vrcforge_add_component",
@@ -693,15 +696,15 @@ def test_point2_all_three_read_tools_prefer_unity_live_memory_when_open(
     assert offline_yaml_result["ok"] is False  # fell back to broken disk YAML
 
     # 2. vrcforge_get_asset_info (includeText / textSearch)
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _req: SimpleNamespace(unity_mcp_timeout_seconds=10))
+    monkeypatch.setattr(unity_scene, "load_dashboard_settings", lambda _req: SimpleNamespace(unity_mcp_timeout_seconds=10))
     seen_requests: list[tuple[str, dict]] = []
 
     def fake_invoke(_settings, tool, req):
         seen_requests.append((tool, dict(req)))
         return SimpleNamespace(payload={"ok": True, "assetPath": "Assets/Main.unity", "guid": "1" * 32, **live_payload})
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", fake_invoke)
-    info_live = dashboard_server.get_asset_info_sync(
+    monkeypatch.setattr(unity_scene, "invoke_unity_mcp", fake_invoke)
+    info_live = composition.AGENT_GATEWAY._tools["vrcforge_get_asset_info"].handler(
         {
             "projectPath": str(project),
             "assetPath": "Assets/Main.unity",
@@ -720,19 +723,19 @@ def test_point2_all_three_read_tools_prefer_unity_live_memory_when_open(
     assert info_live["text"]["textSearch"]["matches"]
 
     monkeypatch.setattr(
-        dashboard_server,
+        unity_scene,
         "invoke_unity_mcp",
         lambda _s, _t, _r: SimpleNamespace(payload={"ok": True, "assetPath": "Assets/Main.unity", "guid": "1" * 32, "isOpenInEditor": False}),
     )
-    info_disk = dashboard_server.get_asset_info_sync(
+    info_disk = composition.AGENT_GATEWAY._tools["vrcforge_get_asset_info"].handler(
         {"projectPath": str(project), "assetPath": "Assets/Main.unity", "includeText": True}
     )
     assert info_disk.get("source") != "unity_live_memory"
     assert "stale_broken_disk_yaml" in info_disk["text"]["text"]
 
     # 3. vrcforge_read_text_file
-    read_handler = dashboard_server.AGENT_GATEWAY._tools["vrcforge_read_text_file"].handler
-    monkeypatch.setattr(dashboard_server, "_inspect_open_unity_asset_in_memory", lambda _root, _rel: live_payload)
+    read_handler = composition.AGENT_GATEWAY._tools["vrcforge_read_text_file"].handler
+    monkeypatch.setattr(unity_scene, "_inspect_open_unity_asset_in_memory", lambda _root, _rel: live_payload)
     read_live = read_handler(
         {
             "projectPath": str(project),
@@ -749,7 +752,7 @@ def test_point2_all_three_read_tools_prefer_unity_live_memory_when_open(
     assert read_live["isOpenDirtyInEditor"] is True
     assert "LiveAvatarRoot" in read_live["text"]
 
-    monkeypatch.setattr(dashboard_server, "_inspect_open_unity_asset_in_memory", lambda _root, _rel: None)
+    monkeypatch.setattr(unity_scene, "_inspect_open_unity_asset_in_memory", lambda _root, _rel: None)
     read_disk = read_handler(
         {
             "projectPath": str(project),

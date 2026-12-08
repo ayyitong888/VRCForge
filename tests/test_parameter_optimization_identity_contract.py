@@ -6,6 +6,9 @@ import subprocess
 import pytest
 
 import dashboard_server
+import backend.unity.parameters as parameters
+import backend.unity.outfits as outfits
+import backend.unity.tuning as tuning
 from dashboard_api_models import ParameterApplyOptimizationRequest
 
 
@@ -22,22 +25,22 @@ def _request() -> ParameterApplyOptimizationRequest:
 
 
 def _stub_dependencies(monkeypatch: pytest.MonkeyPatch, payload: dict) -> None:
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda request: object())
-    monkeypatch.setattr(dashboard_server.DASHBOARD_RUNTIME, "current_avatar_path", "Robot")
-    monkeypatch.setattr(dashboard_server, "scan_avatar_parameters_direct", lambda settings, avatar: {"parameters": []})
+    monkeypatch.setattr(parameters, "load_dashboard_settings", lambda request: object())
+    monkeypatch.setattr(tuning.DASHBOARD_RUNTIME, "current_avatar_path", "Robot")
+    monkeypatch.setattr(outfits, "scan_avatar_parameters_direct", lambda settings, avatar, **_kwargs: {"parameters": []})
     monkeypatch.setattr(
-        dashboard_server,
+        parameters,
         "save_parameter_snapshot_payload",
         lambda snapshot, avatar: {"snapshotPath": "probe", "snapshotUrl": "probe"},
     )
-    monkeypatch.setattr(dashboard_server, "apply_parameter_optimization_direct", lambda settings, avatar, suggestions: payload)
-    monkeypatch.setattr(dashboard_server, "emit_log", lambda *args, **kwargs: None)
+    monkeypatch.setattr(parameters, "apply_parameter_optimization_direct", lambda settings, avatar, suggestions: payload)
+    monkeypatch.setattr(parameters, "emit_log", lambda *args, **kwargs: None)
 
 
 def test_handler_returns_core_applied_count_after_a_real_success(monkeypatch: pytest.MonkeyPatch) -> None:
     _stub_dependencies(monkeypatch, {"ok": True, "appliedCount": 1, "applied": [{"name": "Mood"}]})
 
-    result = dashboard_server.apply_parameter_optimization_sync(_request())
+    result = parameters.apply_parameter_optimization_sync(_request())
 
     assert result["ok"] is True
     assert result["appliedCount"] == 1
@@ -48,17 +51,17 @@ def test_handler_rejects_core_zero_applied_instead_of_claiming_requested_count(m
     _stub_dependencies(monkeypatch, {"ok": True, "appliedCount": 0, "applied": []})
 
     with pytest.raises(Exception, match="appliedCount mismatch"):
-        dashboard_server.apply_parameter_optimization_sync(_request())
+        parameters.apply_parameter_optimization_sync(_request())
 
 
 def test_handler_rejects_nested_core_failure_and_invalid_count(monkeypatch: pytest.MonkeyPatch) -> None:
     _stub_dependencies(monkeypatch, {"ok": True, "result": {"ok": False, "error": "nested rejection"}, "appliedCount": 1})
     with pytest.raises(Exception, match="nested rejection"):
-        dashboard_server.apply_parameter_optimization_sync(_request())
+        parameters.apply_parameter_optimization_sync(_request())
 
     _stub_dependencies(monkeypatch, {"ok": True, "appliedCount": "1", "applied": []})
     with pytest.raises(Exception, match="valid appliedCount"):
-        dashboard_server.apply_parameter_optimization_sync(_request())
+        parameters.apply_parameter_optimization_sync(_request())
 
 
 def test_csharp_parameter_identity_is_exact_and_validated_before_mutation() -> None:

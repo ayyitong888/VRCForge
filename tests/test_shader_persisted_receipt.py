@@ -1,7 +1,7 @@
 """Receipt validation regressions; no claim of executing Unity persistence."""
 import copy
 import pytest
-from dashboard_server import require_shader_apply_readback
+from backend.unity.shaders import require_shader_apply_readback
 
 
 def receipt(rows):

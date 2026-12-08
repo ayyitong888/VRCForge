@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from approval_auto_review import (
+from backend.approval.review import (
     review_auto_approval,
 )
 

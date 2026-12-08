@@ -1,38 +1,42 @@
 from __future__ import annotations
+from backend.context import prompt as legacy_prompt
+from backend.context.observations import RuntimePlannerDesktopObservation
 
+from backend.host.settings import configure_paths
 import json
 from types import SimpleNamespace
 
 import pytest
 
-from agent_gateway import AgentGatewayConfig, summarize_skill_registry
+from backend.external.config import AgentGatewayConfig
+from backend.skills.catalog import summarize_skill_registry
 from agent_task_loop import AgentTaskLoop
 from bundled_skill_delivery import SKILL_NAME, deliver_bundled_guide
-from runtime_planner_service import (
-    PlannerCatalogSnapshot, PlannerModelResult, PlannerSkill, PlannerTool, RuntimePlannerService,
-)
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerSkill, PlannerTool
+from backend.agent.contracts import PlannerModelResult
+from backend.agent.planner import RuntimePlannerService
 
 
 @pytest.fixture
 def installed_guide(tmp_path):
-    import dashboard_server as app
+    from backend.host import composition as app
     gateway = app.AGENT_GATEWAY
-    previous = gateway.config_path, gateway.audit_dir
-    gateway.configure_paths(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
-    gateway.save_config(AgentGatewayConfig(enabled=True, execution_mode="approval"))
+    previous = gateway.external_config.path, gateway.audit_dir
+    configure_paths(gateway, tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
+    gateway.external_config.save_config(AgentGatewayConfig(enabled=True, execution_mode="approval"))
     with app.SKILL_PACKAGE_WRITE_LOCK, gateway.skills.write_lock:
-        deliver_bundled_guide(app.SKILL_PACKAGE_PROJECTION, gateway.skills.user_skills_dir, version="1.8.1")
+        deliver_bundled_guide(app.SKILL_PACKAGES.projection, gateway.skills.user_skills_dir, version="1.8.1")
     try:
         yield app, gateway
     finally:
-        gateway.configure_paths(*previous)
+        configure_paths(gateway, *previous)
 
 
 def test_general_planning_provider_receives_compact_guide_metadata(installed_guide):
     app, gateway = installed_guide
     prompts = []
     planner = RuntimePlannerService(
-        catalog=app._RuntimePlannerCatalog(), desktop=app._RuntimePlannerDesktopObservation(),
+        catalog=app.create_runtime_planner_catalog(), desktop=RuntimePlannerDesktopObservation(app.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=SimpleNamespace(plan=lambda prompt: (prompts.append(prompt) or PlannerModelResult('{"action":"reply","reply":"fixture"}'))),
     )
     planner.plan_agent_turn(
@@ -45,7 +49,7 @@ def test_general_planning_provider_receives_compact_guide_metadata(installed_gui
     assert "project_environment/files" in prompts[0]
     assert '{"block":"project_environment/files","tools":["read_installed_skill"]}' in prompts[0]
     assert "# Purpose and triggering" not in prompts[0]  # Full instructions stay lazy.
-    snapshot = app._RuntimePlannerCatalog().read("planning", project_context_active=False)
+    snapshot = app.create_runtime_planner_catalog().read("planning", project_context_active=False)
     names = {tool.runtime_name for tool in snapshot.visible_tools}
     assert {"vrcforge_list_installed_skills", "vrcforge_read_installed_skill"} <= names
     assert "vrcforge_register_project" not in names
@@ -62,7 +66,7 @@ def test_actual_skill_reader_content_reaches_next_provider_turn(installed_guide,
     assert len(content) > 600
     prompts = []
     planner = RuntimePlannerService(
-        catalog=app._RuntimePlannerCatalog(), desktop=app._RuntimePlannerDesktopObservation(),
+        catalog=app.create_runtime_planner_catalog(), desktop=RuntimePlannerDesktopObservation(app.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=SimpleNamespace(plan=lambda prompt: (prompts.append(prompt) or PlannerModelResult('{"action":"reply","reply":"fixture"}'))),
     )
     planner.plan_agent_turn(
@@ -75,7 +79,7 @@ def test_actual_skill_reader_content_reaches_next_provider_turn(installed_guide,
     assert content.splitlines()[-1] in prompts[0]
     assert "SkillReadPolicy=" in prompts[0]
 
-    wire_output = json.dumps(planner.native_result_observation(
+    wire_output = json.dumps(planner.projection.observe_result(
         {"tool": "vrcforge_read_installed_skill", "status": "executed", "result": read["result"]},
     ), ensure_ascii=False)
     native = json.loads(wire_output)
@@ -89,7 +93,7 @@ def test_loaded_real_guide_explicit_exit_restores_task_scope_not_user_permission
     app, gateway = installed_guide
     loaded = gateway.runtime_skills.execute(SKILL_NAME, {}, "test")
     assert loaded["status"] == "loaded"
-    audit_before = gateway.audit_log_path.read_text(encoding="utf-8")
+    audit_before = gateway.audit.path.read_text(encoding="utf-8")
     assert "runtime_skill_package_loaded" in audit_before and SKILL_NAME in audit_before
     loop = AgentTaskLoop("Repair Core then inspect wardrobe")
     loop.activate_skill_policy(name=SKILL_NAME,
@@ -97,15 +101,15 @@ def test_loaded_real_guide_explicit_exit_restores_task_scope_not_user_permission
     assert loop.skill_policy_block_reason("vrcforge_install_unity_core") == ""
     assert loop.skill_policy_block_reason("vrcforge_scan_wardrobe") == "skill_tool_not_allowed"
     assert loop.skill_policy_block_reason("vrcforge_exit_skill") == ""
-    before = gateway.ensure_config()
-    with gateway._bind_runtime_skill_scope(loop):
+    before = gateway.external_config.ensure_config()
+    with gateway.turns.scope._bind_runtime_skill_scope(loop):
         result = gateway.runtime_skills.execute("vrcforge_exit_skill", {"name": SKILL_NAME, "reason": "Return to the original wardrobe task."}, "test")
     assert result["status"] == "executed", result
     assert result["result"]["completionVerified"] is False
     assert loop.skill_policy_block_reason("vrcforge_scan_wardrobe") == ""
     assert not loop.approval_seed().get("skillPolicy")
-    assert gateway.ensure_config() == before
-    audit_after = gateway.audit_log_path.read_text(encoding="utf-8")
+    assert gateway.external_config.ensure_config() == before
+    audit_after = gateway.audit.path.read_text(encoding="utf-8")
     assert audit_after.startswith(audit_before)
     assert "vrcforge_exit_skill" in audit_after
     # Caller-supplied names/session IDs cannot acquire another turn's loop.
@@ -125,7 +129,7 @@ def test_disabled_unavailable_and_model_hidden_skills_are_not_advertised():
         ),
     )
     planner = RuntimePlannerService(catalog=SimpleNamespace(read=lambda *_args, **_kwargs: catalog), desktop=SimpleNamespace())
-    prompt = planner._build_llm_plan_prompt("Help", [], internal_tool_blocks=["core"])
+    prompt = legacy_prompt.build_llm_plan_prompt(planner.projection, "Help", [], internal_tool_blocks=["core"])
     assert "visible-guide" in prompt
     assert all(name not in prompt for name in ("disabled-guide", "invalid-guide", "manual-only-guide"))
 
@@ -133,7 +137,7 @@ def test_disabled_unavailable_and_model_hidden_skills_are_not_advertised():
 def test_readable_metadata_does_not_enable_general_mode_package_execution(installed_guide):
     app, _gateway = installed_guide
     planner = RuntimePlannerService(
-        catalog=app._RuntimePlannerCatalog(), desktop=app._RuntimePlannerDesktopObservation(),
+        catalog=app.create_runtime_planner_catalog(), desktop=RuntimePlannerDesktopObservation(app.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=SimpleNamespace(plan=lambda _prompt: PlannerModelResult(
             '{"action":"skill","skill_tool":"vrcforge-first-run-guide","skill_params":{}}'
         )),
@@ -154,7 +158,7 @@ def test_shared_skill_runtime_names_route_through_registered_internal_alias(inst
     assert read["status"] == "executed"
     prompts = []
     planner = RuntimePlannerService(
-        catalog=app._RuntimePlannerCatalog(), desktop=app._RuntimePlannerDesktopObservation(),
+        catalog=app.create_runtime_planner_catalog(), desktop=RuntimePlannerDesktopObservation(app.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=SimpleNamespace(plan=lambda prompt: (prompts.append(prompt) or PlannerModelResult(json.dumps({
             "action": "skill", "skill_tool": name, "skill_params": arguments,
         })))),
@@ -207,7 +211,7 @@ def test_activated_bundled_guide_allows_its_readonly_discovery_and_support_reads
         ("vrcforge_read_installed_skill", {"name": SKILL_NAME, "file": "references/repair-guide.md"}),
     ):
         planner = RuntimePlannerService(
-            catalog=app._RuntimePlannerCatalog(), desktop=app._RuntimePlannerDesktopObservation(),
+            catalog=app.create_runtime_planner_catalog(), desktop=RuntimePlannerDesktopObservation(app.AGENT_GATEWAY.desktop.desktop_action_observation),
             model=SimpleNamespace(plan=lambda _prompt: PlannerModelResult(json.dumps({
                 "action": "skill", "skill_tool": name, "skill_params": arguments,
             }))),

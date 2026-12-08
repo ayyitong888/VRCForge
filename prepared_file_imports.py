@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import hashlib
 import os
-import stat
 from contextlib import contextmanager
 from contextvars import ContextVar
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from backend.common.paths import stat_identity
 from windows_import_handles import secure_cleanup_owned, secure_copy_create_new
 
 
@@ -35,33 +35,9 @@ def prepared_source_read_scope() -> Iterator[None]:
         _VERIFIED_SOURCES.reset(token)
 
 
-def _stat_identity(path: Path, *, kind: str) -> dict[str, Any]:
-    try:
-        metadata = path.stat()
-    except OSError as exc:
-        raise ValueError(f"{kind} is unavailable: {path}") from exc
-    attributes = int(getattr(metadata, "st_file_attributes", 0) or 0)
-    if kind.endswith("directory") and not stat.S_ISDIR(metadata.st_mode):
-        raise ValueError(f"{kind} is not a directory: {path}")
-    if kind.endswith("file") and not stat.S_ISREG(metadata.st_mode):
-        raise ValueError(f"{kind} is not a regular file: {path}")
-    identity = {
-        "path": os.path.abspath(path),
-        "device": int(metadata.st_dev),
-        "inode": int(metadata.st_ino),
-        "attributes": attributes,
-    }
-    # A directory's mtime changes when a sibling is created.  Its object
-    # identity, not its mutable listing timestamp, is the approval boundary.
-    if kind.endswith("file"):
-        identity["size"] = int(metadata.st_size)
-        identity["mtimeNs"] = int(metadata.st_mtime_ns)
-    return identity
-
-
 def capture_regular_file(path: Path, *, label: str) -> tuple[dict[str, Any], str]:
     """Capture a regular-file identity and content hash within one handle scope."""
-    path_identity = _stat_identity(path, kind=f"{label} file")
+    path_identity = stat_identity(path, kind=f"{label} file")
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         opened = os.fstat(handle.fileno())
@@ -85,13 +61,13 @@ def capture_regular_file(path: Path, *, label: str) -> tuple[dict[str, Any], str
             or int(closed_over.st_mtime_ns) != identity["mtimeNs"]
         ):
             raise ValueError(f"{label} changed while it was read.")
-    if _stat_identity(path, kind=f"{label} file") != identity:
+    if stat_identity(path, kind=f"{label} file") != identity:
         raise ValueError(f"{label} path identity changed while it was read.")
     return identity, digest.hexdigest()
 
 
 def capture_file_identity(path: Path, *, label: str) -> dict[str, Any]:
-    return _stat_identity(path, kind=f"{label} file")
+    return stat_identity(path, kind=f"{label} file")
 
 
 def _source_metadata_matches(actual: dict[str, Any], approved: dict[str, Any], digest: str) -> bool:
@@ -147,7 +123,7 @@ def verify_regular_file(
 
 
 def capture_directory(path: Path, *, label: str) -> dict[str, Any]:
-    return _stat_identity(path, kind=f"{label} directory")
+    return stat_identity(path, kind=f"{label} directory")
 
 
 def verify_directory(identity: dict[str, Any], *, label: str) -> Path:
@@ -392,7 +368,7 @@ def cleanup_owned_import(target: Path | None, ownership: dict[str, Any]) -> str:
                     errors.append(f"target cleanup refused foreign replacement: {target}")
                 elif isinstance(expected_digest, str) and expected_digest and current_digest != expected_digest:
                     errors.append(f"target cleanup refused modified owned output: {target}")
-                elif _stable_identity(_stat_identity(target, kind="Owned import target file")) != _stable_identity(target_identity):
+                elif _stable_identity(stat_identity(target, kind="Owned import target file")) != _stable_identity(target_identity):
                     errors.append(f"target cleanup refused raced replacement: {target}")
                 else:
                     target.unlink()

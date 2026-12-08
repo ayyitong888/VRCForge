@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import dashboard_server
+import backend.unity.tuning as tuning
 
 
 def _export_payload() -> dict:
@@ -30,8 +31,8 @@ def test_postwrite_verification_accepts_serialized_selected_avatar() -> None:
         }
     ]
 
-    with patch.object(dashboard_server, "export_blendshapes", return_value=_export_payload()):
-        verified = dashboard_server.verify_live_blendshape_changes(
+    with patch.object(tuning, "export_blendshapes", return_value=_export_payload()):
+        verified = tuning.verify_live_blendshape_changes(
             SimpleNamespace(),
             {
                 "avatarName": "HeroAvatar",
@@ -47,8 +48,8 @@ def test_postwrite_verification_accepts_serialized_selected_avatar() -> None:
 
 
 def test_postwrite_verification_rejects_missing_serialized_avatar_path() -> None:
-    with patch.object(dashboard_server, "export_blendshapes", return_value=_export_payload()):
-        verified = dashboard_server.verify_live_blendshape_changes(
+    with patch.object(tuning, "export_blendshapes", return_value=_export_payload()):
+        verified = tuning.verify_live_blendshape_changes(
             SimpleNamespace(),
             {"avatarName": "HeroAvatar"},
             [

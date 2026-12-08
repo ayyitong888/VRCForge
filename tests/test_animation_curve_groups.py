@@ -1,3 +1,4 @@
+from backend.unity import animation
 import copy
 import json
 import os
@@ -7,6 +8,7 @@ from unittest.mock import Mock
 import jsonschema
 import pytest
 
+from backend.common import values as backend_values
 import dashboard_server as server
 from animation_curve_input import expand_animation_curve_sets
 from approved_unity_execution import build_approved_unity_execution_plan
@@ -66,11 +68,11 @@ def test_public_preview_write_and_approved_plan_share_exact_expansion(monkeypatc
                    EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS[TOOL]):
         jsonschema.validate(value, schema)
     invocation = Mock(return_value={"ok": True})
-    monkeypatch.setattr(server, "load_dashboard_settings", lambda _: object())
-    monkeypatch.setattr(server, "invoke_unity_mcp", invocation)
-    monkeypatch.setattr(server, "extract_tool_result_payload", lambda result: result)
-    assert server.write_animation_curve_sync(value, preview=preview) == {"ok": True}
-    expected = server._avatar_primitive_request(flatten(value), preview=preview)
+    monkeypatch.setattr(animation, "load_dashboard_settings", lambda _: object())
+    monkeypatch.setattr(animation, "invoke_unity_mcp", invocation)
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: result)
+    assert animation.write_animation_curve_sync(value, preview=preview) == {"ok": True}
+    expected = animation._avatar_primitive_request(flatten(value), preview=preview)
     assert invocation.call_args.args[1:] == ("vrc_write_animation_curve", expected)
     group_plan = build_scene_execution_plan(TOOL, value)
     flat_plan = build_scene_execution_plan(TOOL, flatten(value))
@@ -104,9 +106,9 @@ def test_malformed_groups_reject_before_transport_and_approval(monkeypatch, grou
     value = request("single")
     value["curves"] = [group]
     invocation = Mock()
-    monkeypatch.setattr(server, "invoke_unity_mcp", invocation)
+    monkeypatch.setattr(animation, "invoke_unity_mcp", invocation)
     with pytest.raises((ValueError, jsonschema.ValidationError)):
-        server.write_animation_curve_sync(value, preview=True)
+        animation.write_animation_curve_sync(value, preview=True)
     invocation.assert_not_called()
     with pytest.raises((ValueError, jsonschema.ValidationError)):
         build_scene_execution_plan(TOOL, value)
@@ -119,10 +121,10 @@ def test_expanded_budgets_apply_before_transport(monkeypatch, limit):
     if limit == "256":
         group["bindingPaths"] = [f"Renderer{i}" for i in range(129)]
         invocation = Mock(return_value={"ok": True})
-        monkeypatch.setattr(server, "load_dashboard_settings", lambda _: object())
-        monkeypatch.setattr(server, "invoke_unity_mcp", invocation)
-        monkeypatch.setattr(server, "extract_tool_result_payload", lambda result: result)
-        assert server.write_animation_curve_sync(value, preview=True) == {"ok": True}
+        monkeypatch.setattr(animation, "load_dashboard_settings", lambda _: object())
+        monkeypatch.setattr(animation, "invoke_unity_mcp", invocation)
+        monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: result)
+        assert animation.write_animation_curve_sync(value, preview=True) == {"ok": True}
         assert invocation.call_args.args[2]["curves"] == flatten(value)["curves"]
         assert build_scene_execution_plan(TOOL, value) == build_scene_execution_plan(TOOL, flatten(value))
         return
@@ -131,10 +133,10 @@ def test_expanded_budgets_apply_before_transport(monkeypatch, limit):
     else:
         group["bindingPaths"] = ["x" * 140000, "y" * 140000]
     invocation = Mock(return_value={"ok": True})
-    monkeypatch.setattr(server, "load_dashboard_settings", lambda _: object())
-    monkeypatch.setattr(server, "invoke_unity_mcp", invocation)
-    monkeypatch.setattr(server, "extract_tool_result_payload", lambda result: result)
-    assert server.write_animation_curve_sync(value, preview=True)["ok"]
+    monkeypatch.setattr(animation, "load_dashboard_settings", lambda _: object())
+    monkeypatch.setattr(animation, "invoke_unity_mcp", invocation)
+    monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: result)
+    assert animation.write_animation_curve_sync(value, preview=True)["ok"]
     assert invocation.call_args.args[2]["curves"] == flatten(value)["curves"]
     assert build_scene_execution_plan(TOOL, value) == build_scene_execution_plan(TOOL, flatten(value))
 

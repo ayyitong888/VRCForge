@@ -1,4 +1,5 @@
 """Scalar writes retain their checks within a bounded, single transport attempt."""
+from backend.unity import approved_writes
 from types import SimpleNamespace
 
 import pytest
@@ -16,9 +17,9 @@ import dashboard_server as dashboard
 ])
 def test_scalar_write_budget_preserves_other_modes_and_never_replays_timeout(monkeypatch, tool_name, arguments, configured, expected):
     settings = SimpleNamespace(unity_mcp_timeout_seconds=configured)
-    monkeypatch.setattr(dashboard, "load_dashboard_settings", lambda _: settings)
-    monkeypatch.setattr(dashboard, "build_agent_connection_request", lambda value: value)
-    monkeypatch.setattr(dashboard, "authoritative_unity_write_has_strict_result", lambda _: True)
+    monkeypatch.setattr(approved_writes, "load_dashboard_settings", lambda _: settings)
+    monkeypatch.setattr(approved_writes, "build_agent_connection_request", lambda value: value)
+    monkeypatch.setattr(approved_writes, "authoritative_unity_write_has_strict_result", lambda _: True)
     calls = []
     failure = TimeoutError("Core response unknown after single dispatch")
 
@@ -26,9 +27,9 @@ def test_scalar_write_budget_preserves_other_modes_and_never_replays_timeout(mon
         calls.append((actual_settings.unity_mcp_timeout_seconds, actual_tool, actual_args, kwargs))
         raise failure
 
-    monkeypatch.setattr(dashboard, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(approved_writes, "invoke_unity_mcp", invoke)
     with pytest.raises(TimeoutError) as raised:
-        dashboard.unity_mcp_write_sync({"toolName": tool_name, "arguments": arguments})
+        approved_writes.unity_mcp_write_sync({"toolName": tool_name, "arguments": arguments})
     assert raised.value is failure
     assert calls == [(expected, tool_name, arguments, {"preserve_tool_error": True})]
     assert settings.unity_mcp_timeout_seconds == configured

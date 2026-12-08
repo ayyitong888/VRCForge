@@ -1,10 +1,12 @@
+from backend.context import assembly as context_assembly
+from backend.context import observations
 import json
 from copy import deepcopy
 
 import pytest
 
 from agent_tool_result_reader import scan_result_summary
-from runtime_planner_service import RuntimePlannerService, sanitize_planner_observation_text as sanitize
+from backend.context.observations import sanitize_planner_observation_text as sanitize
 
 
 def step(result):
@@ -29,7 +31,7 @@ def test_model_scan_summary_keeps_merged_parameter_budget_at_the_top(total, coun
     if not has_snapshot:
         scan_step.pop("scanSnapshot")
 
-    observation = RuntimePlannerService.native_result_observation(None, scan_step)["observation"]
+    observation = observations.native_result_observation(context_assembly.complete_model_information, None, scan_step)["observation"]
     summary, _ = json.JSONDecoder().raw_decode(observation.split("scanSummary=", 1)[1])
     assert summary["mergedParameterTotalBitUsage"] == total
     assert summary["mergedParameterLimitBits"] == 256
@@ -81,7 +83,7 @@ def test_large_collection_preserves_exact_paging_control_and_reference():
     assert summary["fields"]["nextRequest"] == source["nextRequest"]
     assert summary["fields"]["readHints"] == source["readHints"]
     assert len(json.dumps(summary, ensure_ascii=False, separators=(",", ":"))) <= 6000
-    observation = RuntimePlannerService._llm_loop_step_observation(None, s)
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, None, s)
     assert s["resultRead"]["resultRef"] in observation
     assert '"nextOffset":36' in observation
 
@@ -92,9 +94,9 @@ def test_inline_projection_keeps_redaction_and_never_calls_missing_public_data_c
     summary = scan_result_summary(step(source), sanitize)
     rendered = json.dumps(summary)
     assert "secret-marker" not in rendered
-    from dashboard_server import redact_support_payload
+    from backend.host.composition import DIAGNOSTICS
     assert summary["fields"]["materials"] == [{"name": "Face", "assetPath": source["materials"][0]["assetPath"]}]
-    assert "C:/secret/outside" not in str(redact_support_payload(summary))
+    assert "C:/secret/outside" not in str(DIAGNOSTICS.archive.redact_support_payload(summary))
     assert summary["detailsOmitted"] is False
     assert summary["inlineComplete"] is True
 
@@ -128,7 +130,7 @@ def test_source_continuation_never_exposes_secret_or_redacted_argument():
         else:
             assert summary["pagingControlsIncomplete"] is False
             assert summary["fields"]["nextRequest"] == source["nextRequest"]
-        from dashboard_server import redact_support_payload
-        exported = json.dumps(redact_support_payload(summary))
+        from backend.host.composition import DIAGNOSTICS
+        exported = json.dumps(DIAGNOSTICS.archive.redact_support_payload(summary))
         assert "secret-marker" not in json.dumps(summary)
         assert "C:/private" not in exported

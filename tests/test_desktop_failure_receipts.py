@@ -1,8 +1,10 @@
+from backend.context.observations import RuntimePlannerDesktopObservation
+from backend.tools import scoped_catalog
 from types import SimpleNamespace
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_task_loop import AgentTaskLoop
 from desktop_executor import DesktopExecutorError
 from desktop_worker import EmbeddedDesktopWorker
@@ -21,9 +23,9 @@ DESKTOP_TOOL = "vrcforge_agent_desktop_action"
 ])
 def test_desktop_worker_receipt_reaches_runtime_contract(tmp_path, operation, mutation, step_mutation, retryable, status):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.execution_mode = "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
     class Controller:
         def execute(self, _action, _cancelled):
@@ -74,15 +76,16 @@ def test_preflight_rejection_does_not_block_later_success_or_become_success_evid
 
 
 def test_gateway_recovers_after_desktop_preflight_failure(tmp_path, monkeypatch):
-    import dashboard_server
-    from runtime_planner_service import RuntimePlannerService
+    from backend.host import composition
+    from backend.agent.planner import RuntimePlannerService
     from tests.test_desktop_turn_identity import foreground_unity_turn
     from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, finish
 
     gateway, turn = foreground_unity_turn(tmp_path, monkeypatch)
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    dashboard_server.register_agent_gateway_tools()
-    monkeypatch.setattr(dashboard_server, "_RUNTIME_PROFILED_TOOL_REGISTRY", dashboard_server._build_runtime_profiled_tool_registry())
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    composition.register_agent_gateway_tools()
+    registry = scoped_catalog.build_runtime_profiled_tool_registry(*gateway.external_catalog.registered_definitions())
+    monkeypatch.setattr(composition, "_RUNTIME_PROFILED_TOOL_REGISTRY", registry)
 
     def dispatch(request, **_scope):
         if request["params"]["operation"] == "focus_window":
@@ -99,10 +102,10 @@ def test_gateway_recovers_after_desktop_preflight_failure(tmp_path, monkeypatch)
         finish,
     ])
     gateway.bind_runtime_planner(RuntimePlannerService(
-        catalog=dashboard_server._RuntimePlannerCatalog(), desktop=dashboard_server._RuntimePlannerDesktopObservation(),
+        catalog=composition.create_runtime_planner_catalog(), desktop=RuntimePlannerDesktopObservation(composition.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=model, turn=NativeTurn(),
     ))
-    result = gateway.runtime_message({**turn, "message": "Identify the current Unity window."}, desktop_foreground=True)
+    result = gateway.turns.run_turn({**turn, "message": "Identify the current Unity window."}, desktop_foreground=True)
     assert len(model.requests) == 3, result["plan"]
     failure = result["steps"][0]["outcome"]
     assert failure["status"] == "failed"

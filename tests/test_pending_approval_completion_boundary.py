@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-import dashboard_server
+from backend.common import values as backend_values
 from approved_unity_execution import current_approved_unity_execution
 @pytest.fixture
 def loop_harness():
@@ -62,10 +62,10 @@ def test_real_pending_approval_outlives_an_older_shell_failure(loop_harness) -> 
         },
     }
 
-    with patch.object(gateway.runtime_planner, "plan_agent_turn", side_effect=plans), patch.object(
+    with patch.object(gateway.turns.runtime_planner, "plan_agent_turn", side_effect=plans), patch.object(
         gateway.shell, "execute", return_value=denied
-    ), patch("dashboard_server.invoke_unity_mcp") as invoke_unity:
-        result = gateway.runtime_message(
+    ), patch("backend.unity.scene.invoke_unity_mcp") as invoke_unity:
+        result = gateway.turns.run_turn(
             {
                 "message": "Inspect the project, then create PendingBoundaryProbe.",
                 "projectPath": str(project),
@@ -96,7 +96,7 @@ def test_real_pending_approval_outlives_an_older_shell_failure(loop_harness) -> 
     )
     assert invoke_unity.call_count == 0
 
-    applied_result = dashboard_server.McpResult(
+    applied_result = backend_values.McpResult(
         exit_code=0,
         stdout="ok",
         stderr="",
@@ -117,12 +117,12 @@ def test_real_pending_approval_outlives_an_older_shell_failure(loop_harness) -> 
         claim.complete()
         return applied_result
 
-    with patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()), patch(
-        "dashboard_server.invoke_unity_mcp", side_effect=invoke_with_bound_execution
+    with patch("backend.unity.scene.load_dashboard_settings", return_value=SimpleNamespace()), patch(
+        "backend.unity.scene.invoke_unity_mcp", side_effect=invoke_with_bound_execution
     ) as resumed_invoke:
         gateway.approval_transactions.approve(approval_id)
         applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-        continuation = gateway.resume_runtime_task_after_approval(approval, applied)
+        continuation = gateway.continuations.resume_runtime_task_after_approval(approval, applied)
 
     assert applied["status"] == "done" and applied["approval"]["status"] == "applied"
     assert continuation["resumedApprovalId"] == approval_id
@@ -134,7 +134,7 @@ def test_real_pending_approval_outlives_an_older_shell_failure(loop_harness) -> 
     )
 
     with patch.object(
-        gateway.runtime_planner,
+        gateway.turns.runtime_planner,
         "plan_agent_turn",
         return_value={
             "planner": "llm",
@@ -143,6 +143,6 @@ def test_real_pending_approval_outlives_an_older_shell_failure(loop_harness) -> 
             "nextStep": "done",
         },
     ):
-        duplicate = gateway.resume_runtime_task_after_approval(approval, applied)
+        duplicate = gateway.continuations.resume_runtime_task_after_approval(approval, applied)
     assert resumed_invoke.call_count == 1
     assert duplicate is None

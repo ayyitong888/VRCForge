@@ -14,8 +14,8 @@ from model_provider_adapters import (
     provider_model_descriptor,
     validate_provider_api_key,
 )
-from provider_configuration_service import ProviderApiConfig
-from provider_model_catalog_service import (
+from backend.providers.configuration_service import ProviderApiConfig
+from backend.providers.model_catalog_service import (
     ProviderModelCatalogPolicyPorts,
     ProviderModelCatalogService,
     default_provider_model_catalog_sdk_ports,

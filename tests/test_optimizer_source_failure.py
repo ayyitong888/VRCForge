@@ -1,7 +1,7 @@
 """Registered optimization handlers must retain scanner failure semantics."""
 from dataclasses import replace
 import pytest
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 
 CASES = [
     ('inventory', 'parameters'), ('menu_map', 'menu'),

@@ -3,6 +3,8 @@
 These strings fit the existing page budget. Offset/limit remain collection-item
 coordinates; they must not silently become character coordinates for strings.
 """
+from backend.context import assembly as context_assembly
+from backend.context import observations
 import json
 
 import pytest
@@ -10,7 +12,7 @@ import pytest
 from agent_tool_result_reader import (
     MAX_PAGE_CHARS, bind_tool_result_context, read_tool_result, result_continuation, page_next_request_arguments,
 )
-from runtime_planner_service import sanitize_planner_observation_text
+from backend.context.observations import sanitize_planner_observation_text
 
 
 def retained_step(description):
@@ -134,11 +136,10 @@ def test_text_continuation_rejects_forged_progress_and_preserves_identity_rules(
 
 
 def test_long_text_continuation_survives_planner_observation():
-    from runtime_planner_service import RuntimePlannerService
     step = retained_step('D' * (MAX_PAGE_CHARS * 2))
     with bind_tool_result_context("owner", "turn", "project", [step]):
         page = read(step)
-    observation = RuntimePlannerService._llm_loop_step_observation(None, {
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, None, {
         'tool': 'vrcforge_read_tool_result', 'result': page,
     })
     projected = json.loads(observation.split('; retainedResultPage=', 1)[1])

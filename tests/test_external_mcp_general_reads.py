@@ -5,8 +5,9 @@ import json
 
 import pytest
 
-from agent_gateway import AgentGateway, AgentGatewayError
-import dashboard_server
+from backend.tools.contracts import AgentGatewayError
+from backend.host.gateway import AgentGateway
+from backend.host import composition
 
 
 NAMES = {
@@ -19,11 +20,11 @@ NAMES = {
 
 def _gateway(tmp_path: Path) -> AgentGateway:
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     for name in NAMES:
-        product_tool = dashboard_server.AGENT_GATEWAY._tools[name]
+        product_tool = composition.AGENT_GATEWAY._tools[name]
         gateway.register_tool(name, product_tool.description, product_tool.category, product_tool.handler, write=False)
     return gateway
 
@@ -55,7 +56,7 @@ def test_external_mcp_exposes_general_read_leaf_and_binds_server_root(tmp_path: 
     path_description = descriptor["inputSchema"]["properties"]["path"]["description"]
     assert "UTF-8 text or PDF" in path_description and "project-relative path under projectPath" in path_description
 
-    result = gateway.call_external_mcp_tool(
+    result = gateway.external_tools.call_external_mcp_tool(
         "vrcforge_read_text_file",
         {"projectPath": str(root.resolve()), "path": "note.txt"},
     )
@@ -70,16 +71,16 @@ def test_external_mcp_general_read_rejects_missing_or_forged_scope(tmp_path: Pat
     (root / "note.txt").write_text("evidence", encoding="utf-8")
 
     with pytest.raises(AgentGatewayError, match="absolute projectPath"):
-        gateway.call_external_mcp_tool("vrcforge_read_text_file", {"path": "note.txt"})
+        gateway.external_tools.call_external_mcp_tool("vrcforge_read_text_file", {"path": "note.txt"})
 
     with pytest.raises(AgentGatewayError, match="relative path") as rejected:
-        gateway.call_external_mcp_tool("vrcforge_read_text_file", {
+        gateway.external_tools.call_external_mcp_tool("vrcforge_read_text_file", {
             "projectPath": str(root), "path": str(root / "note.txt"),
         })
     result = rejected.value.external_error
     assert result["toolRoutingStarted"] is result["mutationStarted"] is result["committed"] is False
 
-    forged = gateway.call_external_mcp_tool(
+    forged = gateway.external_tools.call_external_mcp_tool(
         "vrcforge_read_text_file",
         {"projectPath": str(root.resolve()), "path": "note.txt", "_generalAllowedRoots": [str(tmp_path)]},
     )
@@ -88,7 +89,7 @@ def test_external_mcp_general_read_rejects_missing_or_forged_scope(tmp_path: Pat
     assert forged["errorDetails"]["toolRoutingStarted"] is False
     assert "evidence" not in str(forged.get("result", {}))
 
-    escaped = gateway.call_external_mcp_tool(
+    escaped = gateway.external_tools.call_external_mcp_tool(
         "vrcforge_read_text_file",
         {"projectPath": str(root.resolve()), "path": "../outside.txt"},
     )
@@ -97,15 +98,15 @@ def test_external_mcp_general_read_rejects_missing_or_forged_scope(tmp_path: Pat
 
 def test_external_mcp_cannot_borrow_runtime_full_permission_scope(tmp_path: Path) -> None:
     gateway = _gateway(tmp_path)
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.execution_mode = "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     root = tmp_path / "workspace"
     root.mkdir()
     outside = tmp_path / "outside.txt"
     outside.write_text("private", encoding="utf-8")
 
-    result = gateway.call_external_mcp_tool(
+    result = gateway.external_tools.call_external_mcp_tool(
         "vrcforge_read_text_file",
         {"projectPath": str(root.resolve()), "path": "../outside.txt"},
     )
@@ -120,13 +121,13 @@ def test_external_mcp_dispatches_each_general_read_handler(tmp_path: Path) -> No
     (root / "note.txt").write_text("needle", encoding="utf-8")
     args = {"projectPath": str(root.resolve())}
 
-    listed = gateway.call_external_mcp_tool(
+    listed = gateway.external_tools.call_external_mcp_tool(
         "vrcforge_list_directory", {**args, "path": "."}
     )
-    found = gateway.call_external_mcp_tool(
+    found = gateway.external_tools.call_external_mcp_tool(
         "vrcforge_find_files", {**args, "path": ".", "pattern": "*.txt"}
     )
-    searched = gateway.call_external_mcp_tool(
+    searched = gateway.external_tools.call_external_mcp_tool(
         "vrcforge_search_text", {**args, "path": ".", "query": "needle"}
     )
     assert listed["status"] == found["status"] == searched["status"] == "ok"
@@ -147,7 +148,7 @@ def test_external_file_continuation_is_executable_without_rebuilding_paths(tmp_p
             "maxBytes": 64, "pageChars": 80}
     parts = []
     for _ in range(30):
-        result = gateway.call_external_mcp_tool("vrcforge_read_text_file", args)
+        result = gateway.external_tools.call_external_mcp_tool("vrcforge_read_text_file", args)
         body = result["result"]
         assert result["status"] == ("truncated" if body["hasMore"] else "ok")
         parts.append(body["text"])
@@ -166,8 +167,8 @@ def test_local_gateway_audit_preserves_arguments_and_values(tmp_path):
     gateway = _gateway(tmp_path)
     original = {"projectPath": str(tmp_path.resolve()), "path": "Assets/" + "nested/" * 30 + "read.txt",
                 "token": "local-fixture-value", "items": [{"field": "unchanged"}]}
-    gateway.append_audit({"event": "local-original-values", "arguments": original})
-    row = json.loads(gateway.audit_log_path.read_text(encoding="utf-8").splitlines()[-1])
+    gateway.audit.append({"event": "local-original-values", "arguments": original})
+    row = json.loads(gateway.audit.path.read_text(encoding="utf-8").splitlines()[-1])
     assert row["arguments"] == original
 
 
@@ -180,7 +181,7 @@ def test_external_read_keeps_observed_progress_and_followup(tmp_path, state):
         "ok": True, "operationStatus": state, "readbackState": state,
         "completionKnown": False, "nextAction": continuation, "nextRequest": continuation,
     }, write=False)
-    reply = gateway.call_external_mcp_tool(tool, {"projectPath": str(tmp_path), "path": "one.txt"})
+    reply = gateway.external_tools.call_external_mcp_tool(tool, {"projectPath": str(tmp_path), "path": "one.txt"})
     assert reply["status"] == ("truncated" if state == "partial" else "ok")
     assert "readbackState" not in reply
     assert reply["result"]["operationStatus"] == state and reply["result"]["completionKnown"] is False

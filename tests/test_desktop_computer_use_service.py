@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.host.settings import configure_paths
 import json
 import os
 import threading
@@ -9,7 +10,8 @@ from unittest.mock import patch
 
 import pytest
 
-from agent_gateway import AgentGateway, AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
+from backend.host.gateway import AgentGateway
 from desktop_executor import DesktopActionCancelled, DesktopExecutorError
 from desktop_worker import DesktopActionBrokerError
 
@@ -105,7 +107,7 @@ def test_desktop_application_consent(tmp_path, choice):
     assert owner.application_allowed(action, app) == (choice in {"once", "always"})
     assert not owner.application_allowed(action, r"C:\Other\Editor.exe")
     assert owner.application_allowed({**action, "turnId": "next"}, app) == (choice == "always")
-    reopened = AgentGateway(gateway.config_path, tmp_path / "audit")
+    reopened = AgentGateway(gateway.external_config.path, tmp_path / "audit")
     assert reopened.desktop.application_allowed(action, app) == (choice == "always")
     if choice == "always":
         owner.remove_application(app)
@@ -118,9 +120,9 @@ def test_desktop_application_consent(tmp_path, choice):
 )
 def test_full_permission_skips_app_consent_only_for_the_bound_unity_editor(tmp_path, mode, unity_bound, requires_prompt):
     gateway = _enabled_gateway(tmp_path)
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.execution_mode = mode
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     owner = gateway.desktop
     app = r"C:\Fixture\Unity.exe"
     prompts = []
@@ -140,7 +142,7 @@ def test_full_permission_skips_app_consent_only_for_the_bound_unity_editor(tmp_p
     else:
         owner.authorize_application(action, app, lambda: False)
         assert not prompts
-    assert gateway.ensure_config().computer_use_apps == []
+    assert gateway.external_config.ensure_config().computer_use_apps == []
 
 
 def test_decision_returns_before_worker_consumes_prompt(tmp_path):
@@ -254,10 +256,10 @@ def test_stop_ends_wait_and_removes_application_prompt(tmp_path, direct_stop):
 
 def _enabled_gateway(root: Path) -> AgentGateway:
     gateway = AgentGateway(root / "config" / "gateway.json", root / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.developer_options_enabled = True
     config.computer_use_enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     return gateway
 
 
@@ -359,7 +361,7 @@ def test_configure_paths_rebinds_owner_and_clears_transient_authority(tmp_path: 
     assert owner._computer_use_turn_grants  # noqa: SLF001
 
     next_audit = tmp_path / "rebound" / "audit"
-    gateway.configure_paths(tmp_path / "rebound" / "gateway.json", next_audit)
+    configure_paths(gateway, tmp_path / "rebound" / "gateway.json", next_audit)
 
     assert owner.audit_dir == next_audit
     assert owner.capture_dir == next_audit / "desktop-captures"
@@ -470,9 +472,9 @@ def test_stop_blocked_keeps_bridge_authority_until_threads_are_owned_down(
 
 def test_root_modules_expose_no_second_desktop_owner() -> None:
     root = Path(__file__).resolve().parents[1]
-    dashboard_source = (root / "dashboard_server.py").read_text(encoding="utf-8")
+    dashboard_source = (root / "backend/host/composition.py").read_text(encoding="utf-8")
     worker_source = (root / "desktop_worker.py").read_text(encoding="utf-8")
-    gateway_source = (root / "agent_gateway.py").read_text(encoding="utf-8")
+    gateway_source = (root / "backend/host/gateway.py").read_text(encoding="utf-8")
 
     assert "DESKTOP_EXECUTOR" not in dashboard_source
     assert "DESKTOP_CAPTURE_DIR" not in dashboard_source

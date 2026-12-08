@@ -71,7 +71,7 @@ def test_question_handoffs_filter_credentials_without_rewriting_local_source(tmp
 
 @pytest.mark.parametrize("kind", ["decision", "visual_checkpoint"])
 def test_answer_reaches_production_planner_model_port_without_credentials(tmp_path, kind):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from tests.test_dashboard_server import bind_test_runtime_planner
 
     prompts = []
@@ -80,7 +80,7 @@ def test_answer_reaches_production_planner_model_port_without_credentials(tmp_pa
     gateway.register_tool(
         "vrcforge_ask_user",
         "when-to-use: request a fixture answer. when-NOT-to-use: do not modify assets.",
-        "plan/preview", gateway.create_runtime_question,
+        "plan/preview", gateway.continuations.create_runtime_question,
         effect="session",
     )
 
@@ -93,7 +93,7 @@ def test_answer_reaches_production_planner_model_port_without_credentials(tmp_pa
         return {"text": json.dumps({"action": "reply", "reply": "Answer received."})}
 
     bind_test_runtime_planner(gateway, model)
-    first = gateway.runtime_message({"message": "Ask where the material is.", "sessionId": "wire-fixture",
+    first = gateway.turns.run_turn({"message": "Ask where the material is.", "sessionId": "wire-fixture",
                                      "clientTurnId": "wire-client", "projectRoot": str(tmp_path)})
     assert first["plan"]["nextStep"] == "needs_user_action"
     question = gateway.questions.list(session_id="wire-fixture")["questions"][0]
@@ -109,4 +109,4 @@ def test_answer_reaches_production_planner_model_port_without_credentials(tmp_pa
         assert "E:/Packages/Creator/CityNoir" in resumed_input
         assert "tokenCount=512" in resumed_input
     finally:
-        assert gateway.shutdown_runtime_continuations(10)["ok"]
+        assert gateway.continuations.shutdown_runtime_continuations(10)["ok"]

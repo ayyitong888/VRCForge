@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+from backend.workspace import readiness as workspace_readiness
 import ast
 from pathlib import Path
 from dataclasses import replace
 from typing import Any
 from fastapi.testclient import TestClient
 
-import dashboard_server
+from backend.workspace import selection as workspace_selection
+from backend.unity import validation
+from backend.host import composition
+from backend.workspace import processes as workspace_processes
 from doctor_readiness_report_service import DoctorReadinessReportPorts, DoctorReadinessReportService
 
 
@@ -84,7 +88,7 @@ def _ports(*, calls: list[dict[str, Any]]) -> DoctorReadinessReportPorts:
 
 def test_doctor_readiness_service_has_frozen_ports_and_no_root_facade() -> None:
     source = (ROOT / "doctor_readiness_report_service.py").read_text(encoding="utf-8")
-    dashboard_source = (ROOT / "dashboard_server.py").read_text(encoding="utf-8")
+    dashboard_source = (ROOT / "backend/host/composition.py").read_text(encoding="utf-8")
     service = next(node for node in ast.parse(source).body if isinstance(node, ast.ClassDef) and node.name == "DoctorReadinessReportService")
     methods = {node.name for node in service.body if isinstance(node, ast.FunctionDef) and node.name != "__init__"}
     assert methods == {"build_app_doctor_report"}
@@ -133,11 +137,11 @@ def test_doctor_readiness_service_projects_existing_schema_from_fake_ports() -> 
 
 
 def test_dashboard_constructs_doctor_report_service_with_frozen_ports() -> None:
-    assert isinstance(dashboard_server.DOCTOR_READINESS_REPORT, DoctorReadinessReportService)
+    assert isinstance(composition.DOCTOR_READINESS_REPORT, DoctorReadinessReportService)
 
 
 def test_doctor_projects_scoped_connection_and_registered_checks(tmp_path, monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
 
     selected = str(tmp_path / "UnityB" / "Avatar")
     conversation = str(tmp_path / "UnityA" / "Avatar")
@@ -148,8 +152,8 @@ def test_doctor_projects_scoped_connection_and_registered_checks(tmp_path, monke
         (project / "ProjectSettings").mkdir()
         (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1", encoding="utf-8")
 
-    monkeypatch.setattr(server.DASHBOARD_STATE, "selected_project_path", selected)
-    monkeypatch.setattr(server, "CURRENT_UNITY_STATUS", {
+    monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", selected)
+    monkeypatch.setattr(workspace_readiness, "CURRENT_UNITY_STATUS", {
         "projectPath": selected,
         "connected": True,
         "unityInstanceRegistered": True,
@@ -186,21 +190,21 @@ def test_doctor_projects_scoped_connection_and_registered_checks(tmp_path, monke
     assert relative.json()["restoreFailureDiagnostics"] == response.json()["restoreFailureDiagnostics"]
     assert [entry["id"] for entry in temporary.json()["restoreFailureDiagnostics"]["recoveries"]] == ["temporary"]
     assert scoped_projects == [Path(conversation), Path("UnityA/Avatar")]
-    assert server.DASHBOARD_STATE.selected_project_path == selected
+    assert workspace_selection.DASHBOARD_STATE.selected_project_path == selected
 
 
 def test_doctor_fix_keeps_legacy_relative_scope_and_explicit_projectless_scope(tmp_path, monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
 
-    monkeypatch.setattr(server.DASHBOARD_STATE, "selected_project_path", str(tmp_path / "OtherAvatar"))
-    monkeypatch.setattr(server, "build_doctor_service_context", lambda project: {"selected_project_path": project})
+    monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", str(tmp_path / "OtherAvatar"))
+    monkeypatch.setattr(server.DIAGNOSTICS, "build_doctor_service_context", lambda project: {"selected_project_path": project})
     repair_paths = []
 
     def repair(request):
         repair_paths.append(request.project_path)
         return {"status": "healthy", "changed": False, "phases": []}
 
-    monkeypatch.setattr(server, "repair_unity_mcp_bridge_sync", repair)
+    monkeypatch.setattr(server.DIAGNOSTICS, "repair_unity_mcp_bridge_sync", repair)
     client = TestClient(server.app, client=("127.0.0.1", 59999))
     path = "/api/app/doctor/fix/unity.mcp.bridge"
     relative = client.post(path, json={"mode": "safe", "projectPath": "Legacy/Avatar"})
@@ -220,7 +224,7 @@ def test_doctor_repair_resolves_a_valid_relative_root_before_unity_changes_worki
     (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
 
-    assert dashboard_server.resolve_unity_mcp_repair_project("Legacy/Avatar") == project
+    assert workspace_processes.resolve_unity_mcp_repair_project("Legacy/Avatar") == project
 
 
 def test_provider_test_uses_configuration_owner_without_claiming_test_success():
@@ -307,7 +311,7 @@ def test_optional_unreadable_package_is_not_reported_installed_or_missing(tmp_pa
     package = tmp_path / "Packages" / "com.vrcfury.vrcfury"
     package.mkdir(parents=True)
     (package / "package.json").write_text("{")
-    result = dashboard_server._package_doctor_check(
+    result = composition.DIAGNOSTICS._package_doctor_check(
         "package.vrcfury", "VRCFury", tmp_path, ["com.vrcfury.vrcfury"], "", "", optional=True,
     )
     assert result["status"] == "unknown"
@@ -321,12 +325,12 @@ def test_vpm_version_conflict_is_visible_in_doctor_and_avatar_validation(tmp_pat
     package.mkdir(parents=True)
     (package / "package.json").write_text(json.dumps({"name": package_id, "version": "1.0.0"}))
     (package.parent / "vpm-manifest.json").write_text(json.dumps({"locked": {package_id: {"version": "1.1.0"}}}))
-    check = dashboard_server._package_doctor_check("package.vrcfury", "VRCFury", tmp_path, [package_id], "", "", optional=True)
+    check = composition.DIAGNOSTICS._package_doctor_check("package.vrcfury", "VRCFury", tmp_path, [package_id], "", "", optional=True)
     assert check["status"] == "warning"
     assert "1.0.0" in check["message"] and "1.1.0" in check["message"]
 
     findings = []
-    dashboard_server._dependency_validation(findings, {"ok": True, "payload": {
+    validation._dependency_validation(findings, {"ok": True, "payload": {
         "projectConfigured": True, "projectReadable": True, "packages": {
             "vrchat_sdk": {"status": "unknown", "installed": True, "message": "SDK version differs from the lock."},
             "vrcfury": check["detail"],

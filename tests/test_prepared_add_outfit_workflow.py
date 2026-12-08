@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from backend.unity import backup
+from backend.unity import checkpoint_footprint
+
 import ast
 import copy
 from pathlib import Path
@@ -7,8 +10,13 @@ from types import SimpleNamespace
 
 import pytest
 
-import dashboard_server
-from agent_gateway import AgentGateway
+from backend.workspace import selection as workspace_selection
+from backend.common import values as backend_values
+from backend.host import composition
+import backend.unity.outfits as outfits
+import backend.unity.scene as scene
+import backend.unity.inspection as unity_inspection
+from backend.host.gateway import AgentGateway
 from prepared_unity_execution import (
     PREPARED_UNITY_EXECUTION_ARGUMENT_KEY,
     build_prepared_execution_plan,
@@ -25,6 +33,16 @@ WARDROBE_FINGERPRINT = "c" * 64
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _patch_outfit_core(monkeypatch, invoke):
+    for module in (composition, outfits, scene, unity_inspection, backup):
+        monkeypatch.setattr(module, "invoke_unity_mcp", invoke)
+
+
+def _patch_outfit_settings(monkeypatch, load_settings):
+    for module in (composition, scene, unity_inspection, backup):
+        monkeypatch.setattr(module, "load_dashboard_settings", load_settings)
+
+
 def _project(tmp_path: Path) -> Path:
     project = tmp_path / "Project"
     (project / "Assets").mkdir(parents=True)
@@ -33,8 +51,8 @@ def _project(tmp_path: Path) -> Path:
     return project
 
 
-def _mcp(payload: dict) -> dashboard_server.McpResult:
-    return dashboard_server.McpResult(0, "", "", {"data": payload})
+def _mcp(payload: dict) -> backend_values.McpResult:
+    return backend_values.McpResult(0, "", "", {"data": payload})
 
 
 def _read_mock(project: Path, state: dict[str, bool], write_calls: list[tuple[str, dict]]):
@@ -168,8 +186,8 @@ def test_add_outfit_preparer_freezes_exact_calls_and_executor_checks_readback(tm
     project = _project(tmp_path)
     state = {"created": False, "wardrobe_added": False, "target_drift": False}
     write_calls: list[tuple[str, dict]] = []
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", _read_mock(project, state, write_calls))
+    _patch_outfit_settings(monkeypatch, lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    _patch_outfit_core(monkeypatch, _read_mock(project, state, write_calls))
     arguments = {
         "projectPath": str(project),
         "avatarPath": "Avatar",
@@ -178,7 +196,7 @@ def test_add_outfit_preparer_freezes_exact_calls_and_executor_checks_readback(tm
         "parameterName": "Clothes",
     }
 
-    prepared, preview = dashboard_server.PREPARED_ADD_OUTFIT_PREPARER.prepare(arguments, None)
+    prepared, preview = composition.PREPARED_ADD_OUTFIT_PREPARER.prepare(arguments, None)
     calls = build_prepared_execution_plan(prepared)
 
     assert preview["ok"] is True
@@ -195,7 +213,7 @@ def test_add_outfit_preparer_freezes_exact_calls_and_executor_checks_readback(tm
     assert calls[-1][1]["expectedAssignedValue"] == 3
     assert "expectedWardrobeFingerprint" not in calls[-1][1]
 
-    result = dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
+    result = composition.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
 
     assert result["ok"] is True
     assert result["outfitPath"] == "Avatar/Hoodie"
@@ -222,17 +240,9 @@ def test_add_outfit_does_not_claim_persistence_when_setup_did_not_save_scene(
         "target_drift": False,
         "setup_scene_saved": False,
     }
-    monkeypatch.setattr(
-        dashboard_server,
-        "load_dashboard_settings",
-        lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30),
-    )
-    monkeypatch.setattr(
-        dashboard_server,
-        "invoke_unity_mcp",
-        _read_mock(project, state, []),
-    )
-    prepared, _preview = dashboard_server.PREPARED_ADD_OUTFIT_PREPARER.prepare(
+    _patch_outfit_settings(monkeypatch, lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    _patch_outfit_core(monkeypatch, _read_mock(project, state, []))
+    prepared, _preview = composition.PREPARED_ADD_OUTFIT_PREPARER.prepare(
         {
             "projectPath": str(project),
             "avatarPath": "Avatar",
@@ -243,7 +253,7 @@ def test_add_outfit_does_not_claim_persistence_when_setup_did_not_save_scene(
     )
 
     assert "readFactsSha256" not in prepared_evidence(prepared)
-    result = dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
+    result = composition.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
 
     assert result["ok"] is True
     assert result["verified"] is True
@@ -259,43 +269,35 @@ def test_add_outfit_receipt_completes_internal_and_external_transactions(
 ) -> None:
     project = _project(tmp_path)
     state = {"created": False, "wardrobe_added": False, "target_drift": False}
-    monkeypatch.setattr(
-        dashboard_server,
-        "load_dashboard_settings",
-        lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30),
-    )
-    monkeypatch.setattr(
-        dashboard_server,
-        "invoke_unity_mcp",
-        _read_mock(project, state, []),
-    )
-    prepared, _preview = dashboard_server.PREPARED_ADD_OUTFIT_PREPARER.prepare(
+    _patch_outfit_settings(monkeypatch, lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    _patch_outfit_core(monkeypatch, _read_mock(project, state, []))
+    prepared, _preview = composition.PREPARED_ADD_OUTFIT_PREPARER.prepare(
         {"projectPath": str(project), "avatarPath": "Avatar", "assetPath": "Assets/Outfits/Hoodie.prefab"},
         None,
     )
 
     gateway = AgentGateway(tmp_path / "app" / "config.json", tmp_path / "app" / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     service = gateway.approval_transactions
     service.checkpoint_prepare_handler = lambda _root, **_kwargs: {"ok": True}
     service.register_write_handler(
         "vrcforge_add_outfit",
         "Install the fixture outfit.",
         "high",
-        lambda _arguments: dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared),
+        lambda _arguments: composition.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared),
         external_mcp_capability="fixture_add_outfit_v1",
         pre_write_checkpoint_required=True,
     )
     arguments = {"projectPath": str(project), "avatarPath": "Avatar", "assetPath": "Assets/Outfits/Hoodie.prefab"}
 
     if external:
-        gateway.register_external_mcp_unity_tool(
+        gateway.external_catalog.register_external_mcp_unity_tool(
             "vrcforge_add_outfit", "integrations/modular-avatar"
         )
-        proposal = gateway.call_external_mcp_tool("vrcforge_add_outfit", arguments)
-        result = gateway.call_external_mcp_tool(
+        proposal = gateway.external_tools.call_external_mcp_tool("vrcforge_add_outfit", arguments)
+        result = gateway.external_tools.call_external_mcp_tool(
             "vrcforge_add_outfit",
             {
                 **arguments,
@@ -330,43 +332,35 @@ def test_add_outfit_transaction_keeps_missing_object_and_core_failure_failed(
         "target_drift": False,
         failure: True,
     }
-    monkeypatch.setattr(
-        dashboard_server,
-        "load_dashboard_settings",
-        lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30),
-    )
-    monkeypatch.setattr(
-        dashboard_server,
-        "invoke_unity_mcp",
-        _read_mock(project, state, []),
-    )
-    prepared, _preview = dashboard_server.PREPARED_ADD_OUTFIT_PREPARER.prepare(
+    _patch_outfit_settings(monkeypatch, lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    _patch_outfit_core(monkeypatch, _read_mock(project, state, []))
+    prepared, _preview = composition.PREPARED_ADD_OUTFIT_PREPARER.prepare(
         {"projectPath": str(project), "avatarPath": "Avatar", "assetPath": "Assets/Outfits/Hoodie.prefab"},
         None,
     )
 
     gateway = AgentGateway(tmp_path / "app" / "config.json", tmp_path / "app" / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     service = gateway.approval_transactions
     service.checkpoint_prepare_handler = lambda _root, **_kwargs: {"ok": True}
     service.register_write_handler(
         "vrcforge_add_outfit",
         "Install the fixture outfit.",
         "high",
-        lambda _arguments: dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared),
+        lambda _arguments: composition.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared),
         external_mcp_capability="fixture_add_outfit_v1",
         pre_write_checkpoint_required=True,
     )
     arguments = {"projectPath": str(project), "avatarPath": "Avatar", "assetPath": "Assets/Outfits/Hoodie.prefab"}
 
     if external:
-        gateway.register_external_mcp_unity_tool(
+        gateway.external_catalog.register_external_mcp_unity_tool(
             "vrcforge_add_outfit", "integrations/modular-avatar"
         )
-        proposal = gateway.call_external_mcp_tool("vrcforge_add_outfit", arguments)
-        result = gateway.call_external_mcp_tool(
+        proposal = gateway.external_tools.call_external_mcp_tool("vrcforge_add_outfit", arguments)
+        result = gateway.external_tools.call_external_mcp_tool(
             "vrcforge_add_outfit",
             {
                 **arguments,
@@ -394,15 +388,15 @@ def test_add_outfit_target_drift_stops_before_any_write(tmp_path: Path, monkeypa
     project = _project(tmp_path)
     state = {"created": False, "wardrobe_added": False, "target_drift": False}
     write_calls: list[tuple[str, dict]] = []
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", _read_mock(project, state, write_calls))
-    prepared, _preview = dashboard_server.PREPARED_ADD_OUTFIT_PREPARER.prepare({
+    _patch_outfit_settings(monkeypatch, lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    _patch_outfit_core(monkeypatch, _read_mock(project, state, write_calls))
+    prepared, _preview = composition.PREPARED_ADD_OUTFIT_PREPARER.prepare({
         "projectPath": str(project), "avatarPath": "Avatar", "assetPath": "Assets/Outfits/Hoodie.prefab", "outfitName": "Hoodie",
     }, None)
     state["target_drift"] = True
 
     with pytest.raises(Exception, match="target already exists"):
-        dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
+        composition.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
     assert write_calls == []
 
 
@@ -417,9 +411,9 @@ def test_missing_verified_wardrobe_requires_separate_approval(tmp_path: Path, mo
             return _mcp({"ok": True, "fingerprint": WARDROBE_FINGERPRINT, "wardrobes": [], "wardrobeCandidates": [{"parameterName": "MaybeClothes"}]})
         return invoke(settings, tool, arguments, **kwargs)
 
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", no_wardrobe)
-    result = dashboard_server.PREPARED_ADD_OUTFIT_PREVIEW.preview({
+    _patch_outfit_settings(monkeypatch, lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    _patch_outfit_core(monkeypatch, no_wardrobe)
+    result = composition.PREPARED_ADD_OUTFIT_PREVIEW.preview({
         "projectPath": str(project), "avatarPath": "Avatar", "assetPath": "Assets/Outfits/Hoodie.prefab", "outfitName": "Hoodie",
     })
     assert result["ok"] is False
@@ -431,17 +425,17 @@ def test_missing_verified_wardrobe_requires_separate_approval(tmp_path: Path, mo
 
 
 def test_add_outfit_handler_requires_prepared_one_use_context() -> None:
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_add_outfit"]  # noqa: SLF001
-    assert handler.handler.__self__ is dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE
+    handler = composition.AGENT_GATEWAY._write_handlers["vrcforge_add_outfit"]  # noqa: SLF001
+    assert handler.handler.__self__ is composition.PREPARED_ADD_OUTFIT_APPROVED_WRITE
     assert handler.handler.__func__ is type(
-        dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE
+        composition.PREPARED_ADD_OUTFIT_APPROVED_WRITE
     ).execute
-    assert handler.request_preparer.__self__ is dashboard_server.PREPARED_ADD_OUTFIT_PREPARER
+    assert handler.request_preparer.__self__ is composition.PREPARED_ADD_OUTFIT_PREPARER
     assert handler.request_preparer.__func__ is type(
-        dashboard_server.PREPARED_ADD_OUTFIT_PREPARER
+        composition.PREPARED_ADD_OUTFIT_PREPARER
     ).prepare
     assert handler.requires_approved_execution_context is True
-    assert handler.approved_execution_plan_builder is dashboard_server.build_prepared_execution_plan
+    assert handler.approved_execution_plan_builder is build_prepared_execution_plan
 
 
 def test_first_outfit_install_without_binding_does_not_require_a_strict_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -454,16 +448,16 @@ def test_first_outfit_install_without_binding_does_not_require_a_strict_scan(tmp
         assert tool != "vrc_scan_wardrobe", "Installation without binding must not depend on strict recognition"
         return invoke(settings, tool, arguments, **kwargs)
 
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", skeleton_only)
-    prepared, preview = dashboard_server.PREPARED_ADD_OUTFIT_PREPARER.prepare({
+    _patch_outfit_settings(monkeypatch, lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    _patch_outfit_core(monkeypatch, skeleton_only)
+    prepared, preview = composition.PREPARED_ADD_OUTFIT_PREPARER.prepare({
         "projectPath": str(project), "avatarPath": "Avatar",
         "assetPath": "Assets/Outfits/Hoodie.prefab", "outfitName": "Hoodie",
         "manageWardrobe": False, "setupOutfit": False,
     }, None)
     assert preview["ok"] is True
     assert [tool for tool, _ in build_prepared_execution_plan(prepared)] == ["vrc_instantiate_prefab"]
-    result = dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
+    result = composition.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
     assert result["ok"] is True
     assert [tool for tool, _ in write_calls] == ["vrc_instantiate_prefab"]
     assert state["created"] is True and state["wardrobe_added"] is False
@@ -483,7 +477,7 @@ def test_prepared_add_outfit_accepts_core_success_receipt_without_gateway_ok_ali
         if tool == "vrc_instantiate_prefab":
             payload = copy.deepcopy(result.payload["data"])
             assert payload.pop("ok") is True
-            return dashboard_server.McpResult(
+            return backend_values.McpResult(
                 0,
                 "",
                 "",
@@ -497,13 +491,9 @@ def test_prepared_add_outfit_accepts_core_success_receipt_without_gateway_ok_ali
             )
         return result
 
-    monkeypatch.setattr(
-        dashboard_server,
-        "load_dashboard_settings",
-        lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30),
-    )
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", core_success_without_ok)
-    prepared, preview = dashboard_server.PREPARED_ADD_OUTFIT_PREPARER.prepare(
+    _patch_outfit_settings(monkeypatch, lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    _patch_outfit_core(monkeypatch, core_success_without_ok)
+    prepared, preview = composition.PREPARED_ADD_OUTFIT_PREPARER.prepare(
         {
             "projectPath": str(project),
             "avatarPath": "Avatar",
@@ -516,7 +506,7 @@ def test_prepared_add_outfit_accepts_core_success_receipt_without_gateway_ok_ali
     )
 
     assert preview["ok"] is True
-    result = dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
+    result = composition.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
 
     assert result["ok"] is True
     assert [tool for tool, _arguments in write_calls] == ["vrc_instantiate_prefab"]
@@ -536,7 +526,7 @@ def test_prepared_add_outfit_rejects_explicit_core_failure_even_with_domain_payl
         if tool == "vrc_instantiate_prefab":
             payload = copy.deepcopy(result.payload["data"])
             payload["ok"] = False
-            return dashboard_server.McpResult(
+            return backend_values.McpResult(
                 0,
                 "",
                 "",
@@ -550,13 +540,9 @@ def test_prepared_add_outfit_rejects_explicit_core_failure_even_with_domain_payl
             )
         return result
 
-    monkeypatch.setattr(
-        dashboard_server,
-        "load_dashboard_settings",
-        lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30),
-    )
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", core_failure_with_payload)
-    prepared, preview = dashboard_server.PREPARED_ADD_OUTFIT_PREPARER.prepare(
+    _patch_outfit_settings(monkeypatch, lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    _patch_outfit_core(monkeypatch, core_failure_with_payload)
+    prepared, preview = composition.PREPARED_ADD_OUTFIT_PREPARER.prepare(
         {
             "projectPath": str(project),
             "avatarPath": "Avatar",
@@ -569,7 +555,7 @@ def test_prepared_add_outfit_rejects_explicit_core_failure_even_with_domain_payl
     )
 
     assert preview["ok"] is True
-    result = dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
+    result = composition.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
 
     assert result["ok"] is False
     assert result["committed"] is True
@@ -584,15 +570,15 @@ def test_prepared_core_payload_maps_structured_failure_without_domain_ok(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def failed_core(_settings, _tool: str, _arguments: dict, **_kwargs):
-        return dashboard_server.McpResult(
+        return backend_values.McpResult(
             0,
             "",
             "",
             {"structuredContent": {"success": False, "data": {"error": "failed"}}},
         )
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", failed_core)
-    payload = dashboard_server._prepared_add_outfit_core_payload(  # noqa: SLF001
+    _patch_outfit_core(monkeypatch, failed_core)
+    payload = outfits._prepared_add_outfit_core_payload(  # noqa: SLF001
         SimpleNamespace(), "vrc_instantiate_prefab", {}, "test failure"
     )
 
@@ -604,7 +590,7 @@ def test_prepared_core_payload_preserves_domain_ok_false_on_structured_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def domain_failure(_settings, _tool: str, _arguments: dict, **_kwargs):
-        return dashboard_server.McpResult(
+        return backend_values.McpResult(
             0,
             "",
             "",
@@ -616,8 +602,8 @@ def test_prepared_core_payload_preserves_domain_ok_false_on_structured_success(
             },
         )
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", domain_failure)
-    payload = dashboard_server._prepared_add_outfit_core_payload(  # noqa: SLF001
+    _patch_outfit_core(monkeypatch, domain_failure)
+    payload = outfits._prepared_add_outfit_core_payload(  # noqa: SLF001
         SimpleNamespace(), "vrc_instantiate_prefab", {}, "test domain failure"
     )
 
@@ -627,8 +613,8 @@ def test_prepared_core_payload_preserves_domain_ok_false_on_structured_success(
 def test_add_outfit_rejects_caller_supplied_continuation_nonce(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     project = _project(tmp_path)
     state = {"created": False, "wardrobe_added": False, "target_drift": False}
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", _read_mock(project, state, []))
-    prepared, _ = dashboard_server.PREPARED_ADD_OUTFIT_PREPARER.prepare({
+    _patch_outfit_core(monkeypatch, _read_mock(project, state, []))
+    prepared, _ = composition.PREPARED_ADD_OUTFIT_PREPARER.prepare({
         "projectPath": str(project), "avatarPath": "Avatar", "assetPath": "Assets/Outfits/Hoodie.prefab",
         "__vrcforgeAddOutfitContinuationNonce": "ignored"}, None)
     assert all("approvedObjectReceiptNonce" not in row for _, row in build_prepared_execution_plan(prepared))
@@ -638,9 +624,9 @@ def test_add_outfit_optional_unpack_freezes_one_nonce_and_exact_order(tmp_path: 
     project = _project(tmp_path)
     state = {"created": False, "wardrobe_added": False, "target_drift": False}
     write_calls: list[tuple[str, dict]] = []
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", _read_mock(project, state, write_calls))
-    prepared, _preview = dashboard_server.PREPARED_ADD_OUTFIT_PREPARER.prepare({
+    _patch_outfit_settings(monkeypatch, lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    _patch_outfit_core(monkeypatch, _read_mock(project, state, write_calls))
+    prepared, _preview = composition.PREPARED_ADD_OUTFIT_PREPARER.prepare({
         "projectPath": str(project),
         "avatarPath": "Avatar",
         "assetPath": "Assets/Outfits/Hoodie.prefab",
@@ -654,7 +640,7 @@ def test_add_outfit_optional_unpack_freezes_one_nonce_and_exact_order(tmp_path: 
     ]
     assert all(row["targetGlobalObjectId"] == "" for _,row in calls[1:])
 
-    result = dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
+    result = composition.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
     assert result["ok"] is True
     assert [tool for tool, _arguments in write_calls] == [tool for tool, _arguments in calls]
 
@@ -671,13 +657,13 @@ def test_setup_continuation_rejection_stops_wardrobe_and_requires_recovery(tmp_p
             return _mcp({"ok": False, "error": "Approval-bound object continuation order drifted."})
         return base_invoke(settings, tool, arguments, **kwargs)
 
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", reject_setup)
-    prepared, _preview = dashboard_server.PREPARED_ADD_OUTFIT_PREPARER.prepare({
+    _patch_outfit_settings(monkeypatch, lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    _patch_outfit_core(monkeypatch, reject_setup)
+    prepared, _preview = composition.PREPARED_ADD_OUTFIT_PREPARER.prepare({
         "projectPath": str(project), "avatarPath": "Avatar", "assetPath": "Assets/Outfits/Hoodie.prefab", "outfitName": "Hoodie",
     }, None)
 
-    result = dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
+    result = composition.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
     assert result["ok"] is False
     assert result["committed"] is True
     assert result["commitState"] == "partial"
@@ -708,13 +694,9 @@ def test_add_outfit_all_step_combinations_freeze_one_server_nonce_without_empty_
     project = _project(tmp_path)
     state = {"created": False, "wardrobe_added": False, "target_drift": False}
     write_calls: list[tuple[str, dict]] = []
-    monkeypatch.setattr(
-        dashboard_server,
-        "invoke_unity_mcp",
-        _read_mock(project, state, write_calls),
-    )
+    _patch_outfit_core(monkeypatch, _read_mock(project, state, write_calls))
 
-    prepared, _preview = dashboard_server.PREPARED_ADD_OUTFIT_PREPARER.prepare(
+    prepared, _preview = composition.PREPARED_ADD_OUTFIT_PREPARER.prepare(
         {
             "projectPath": str(project),
             "avatarPath": "Avatar",
@@ -749,12 +731,12 @@ def test_add_outfit_preparer_rejects_reserved_prepared_execution_key_before_read
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        dashboard_server.PREPARED_ADD_OUTFIT_STATE,
+        composition.PREPARED_ADD_OUTFIT_STATE,
         "build",
         lambda _arguments: pytest.fail("reserved key must fail before state reads"),
     )
     with pytest.raises(RuntimeError, match="reserved prepared Unity execution key"):
-        dashboard_server.PREPARED_ADD_OUTFIT_PREPARER.prepare(
+        composition.PREPARED_ADD_OUTFIT_PREPARER.prepare(
             {PREPARED_UNITY_EXECUTION_ARGUMENT_KEY: {}},
             None,
         )
@@ -770,13 +752,9 @@ def test_add_outfit_first_write_failures_require_recovery_with_no_completed_step
     state = {"created": False, "wardrobe_added": False, "target_drift": False}
     write_calls: list[tuple[str, dict]] = []
     base = _read_mock(project, state, write_calls)
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", base)
-    monkeypatch.setattr(
-        dashboard_server,
-        "load_dashboard_settings",
-        lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30),
-    )
-    prepared, _preview = dashboard_server.PREPARED_ADD_OUTFIT_PREPARER.prepare(
+    _patch_outfit_core(monkeypatch, base)
+    _patch_outfit_settings(monkeypatch, lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    prepared, _preview = composition.PREPARED_ADD_OUTFIT_PREPARER.prepare(
         {
             "projectPath": str(project),
             "avatarPath": "Avatar",
@@ -802,8 +780,8 @@ def test_add_outfit_first_write_failures_require_recovery_with_no_completed_step
         payload["prefabGuid"] = "e" * 32
         return _mcp(payload)
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", fail_first)
-    result = dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
+    _patch_outfit_core(monkeypatch, fail_first)
+    result = composition.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
 
     assert result["ok"] is False
     assert result["committed"] is (True if failure == "receipt" else None)
@@ -835,13 +813,9 @@ def test_add_outfit_receipt_and_final_readback_drift_always_requires_recovery(
     state = {"created": False, "wardrobe_added": False, "target_drift": False}
     write_calls: list[tuple[str, dict]] = []
     base = _read_mock(project, state, write_calls)
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", base)
-    monkeypatch.setattr(
-        dashboard_server,
-        "load_dashboard_settings",
-        lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30),
-    )
-    prepared, _preview = dashboard_server.PREPARED_ADD_OUTFIT_PREPARER.prepare(
+    _patch_outfit_core(monkeypatch, base)
+    _patch_outfit_settings(monkeypatch, lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    prepared, _preview = composition.PREPARED_ADD_OUTFIT_PREPARER.prepare(
         {
             "projectPath": str(project),
             "avatarPath": "Avatar",
@@ -888,8 +862,8 @@ def test_add_outfit_receipt_and_final_readback_drift_always_requires_recovery(
             payload["wardrobes"] = []
         return _mcp(payload)
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", drift_one)
-    result = dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
+    _patch_outfit_core(monkeypatch, drift_one)
+    result = composition.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
 
     assert result["ok"] is False
     assert result["committed"] is True
@@ -924,13 +898,13 @@ def test_add_outfit_query_only_uses_selected_project_without_writes(
             )
         return base(settings, tool, arguments, **kwargs)
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", query_read)
+    _patch_outfit_core(monkeypatch, query_read)
     monkeypatch.setattr(
-        dashboard_server.DASHBOARD_STATE,
+        workspace_selection.DASHBOARD_STATE,
         "selected_project_path",
         str(project),
     )
-    result = dashboard_server.PREPARED_ADD_OUTFIT_PREVIEW.preview(
+    result = composition.PREPARED_ADD_OUTFIT_PREVIEW.preview(
         {
             "avatarPath": "Avatar",
             "assetQuery": "hoodie",
@@ -975,9 +949,9 @@ def test_add_outfit_setup_poll_uses_approved_settings_empty_overrides_and_peer_l
             connection_marker=object(),
         )
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", observe)
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", settings_factory)
-    prepared, _preview = dashboard_server.PREPARED_ADD_OUTFIT_PREPARER.prepare(
+    _patch_outfit_core(monkeypatch, observe)
+    _patch_outfit_settings(monkeypatch, settings_factory)
+    prepared, _preview = composition.PREPARED_ADD_OUTFIT_PREPARER.prepare(
         {
             "projectPath": str(project),
             "avatarPath": "Avatar",
@@ -987,7 +961,7 @@ def test_add_outfit_setup_poll_uses_approved_settings_empty_overrides_and_peer_l
         },
         None,
     )
-    result = dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
+    result = composition.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
 
     assert result["ok"] is True
     assert len(setup_calls) == 2
@@ -1021,7 +995,7 @@ def test_add_outfit_owner_ports_are_narrow_and_registry_keeps_checkpoint_contrac
         "PreparedAddOutfitApprovedWriteService",
     }.issubset(class_names)
     assert set(
-        dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE._ports.__dataclass_fields__
+        composition.PREPARED_ADD_OUTFIT_APPROVED_WRITE._ports.__dataclass_fields__
     ) == {
         "state_builder",
         "digest",
@@ -1039,12 +1013,12 @@ def test_add_outfit_owner_ports_are_narrow_and_registry_keeps_checkpoint_contrac
         "map_error",
         "handled_errors",
     }
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_add_outfit"]  # noqa: SLF001
-    assert handler.handler.__self__ is dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE
-    assert handler.request_preparer.__self__ is dashboard_server.PREPARED_ADD_OUTFIT_PREPARER
+    handler = composition.AGENT_GATEWAY._write_handlers["vrcforge_add_outfit"]  # noqa: SLF001
+    assert handler.handler.__self__ is composition.PREPARED_ADD_OUTFIT_APPROVED_WRITE
+    assert handler.request_preparer.__self__ is composition.PREPARED_ADD_OUTFIT_PREPARER
     assert handler.requires_approved_execution_context is True
-    assert handler.checkpoint_prepare_handler is dashboard_server.prepare_authoritative_unity_checkpoint_sync
-    assert handler.approved_execution_plan_builder is dashboard_server.build_prepared_execution_plan
+    assert handler.checkpoint_prepare_handler is checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync
+    assert handler.approved_execution_plan_builder is build_prepared_execution_plan
     with pytest.raises(ValueError, match="needs runtime readback"):
         build_workflow_execution_plan("vrcforge_add_outfit", {})
 
@@ -1064,12 +1038,12 @@ def test_real_handler_resumes_after_instantiate_using_verified_object(tmp_path, 
             claim.complete()
             return payload
         return transport(settings, tool, args, **kwargs)
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
-    prepared, _ = dashboard_server.PREPARED_ADD_OUTFIT_PREPARER.prepare({
+    _patch_outfit_settings(monkeypatch, lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    _patch_outfit_core(monkeypatch, invoke)
+    prepared, _ = composition.PREPARED_ADD_OUTFIT_PREPARER.prepare({
         "projectPath": str(project), "assetPath": "Assets/Outfits/Hoodie.prefab", "avatarPath": "Avatar",
         "unpackPrefab": False, "manageWardrobe": False}, None)
-    handler = dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE
+    handler = composition.PREPARED_ADD_OUTFIT_APPROVED_WRITE
     state["interrupt"] = True
     first = handler.execute(prepared)
     assert [step["tool"] for step in first["steps"]] == ["vrc_instantiate_prefab"]
@@ -1095,11 +1069,11 @@ def test_handler_resumes_a_started_setup_job_by_polling(tmp_path, monkeypatch):
         if tool == "vrc_setup_outfit" and args.get("jobId") and not state.get("resume"):
             raise RuntimeError("poll disconnected")
         return invoke(settings, tool, args, **kw)
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", interrupted)
-    prepared, _ = dashboard_server.PREPARED_ADD_OUTFIT_PREPARER.prepare({"projectPath": str(project),
+    _patch_outfit_settings(monkeypatch, lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    _patch_outfit_core(monkeypatch, interrupted)
+    prepared, _ = composition.PREPARED_ADD_OUTFIT_PREPARER.prepare({"projectPath": str(project),
         "assetPath": "Assets/Outfits/Hoodie.prefab", "avatarPath": "Avatar", "manageWardrobe": False}, None)
-    handler = dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE
+    handler = composition.PREPARED_ADD_OUTFIT_APPROVED_WRITE
     failed = handler.execute(prepared)
     assert failed["pendingSetup"]["jobId"]
     from approved_unity_execution import create_approved_unity_execution_plan, bind_approved_unity_execution

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-import dashboard_server
+from backend.host import composition
 import vrcforge_runtime_paths as runtime_paths
 from external_agent_connector_installer import install_connector
 
@@ -25,13 +25,13 @@ def test_generic_connector_status_query_is_scoped_to_config_path(tmp_path: Path)
     managed = tmp_path / "managed.json"
     conflicting = tmp_path / "conflicting.json"
     install_connector("generic", root_dir=root, config_path=str(managed), run_self_test=False,
-                      gateway_config_path=dashboard_server.AGENT_GATEWAY.config_path)
+                      gateway_config_path=composition.AGENT_GATEWAY.external_config.path)
     conflicting.write_text(
         json.dumps({"mcpServers": {"vrcforge": {"command": "user-owned"}}}),
         encoding="utf-8",
     )
 
-    with patch.object(runtime_paths, "ROOT_DIR", root), TestClient(dashboard_server.app) as client:
+    with patch.object(runtime_paths, "ROOT_DIR", root), TestClient(composition.app) as client:
         managed_response = client.get(
             "/api/app/external-agent/connectors",
             params={"configPath": str(managed)},

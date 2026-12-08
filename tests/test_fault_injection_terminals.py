@@ -10,6 +10,8 @@ failures, tool crash, context overflow, and no-progress loops. For each:
 """
 from __future__ import annotations
 
+from backend.transport.ws import DashboardEventBus
+
 import json
 from pathlib import Path
 
@@ -53,14 +55,14 @@ def test_generic_provider_failure_lands_failed_terminal_and_conversation_continu
             self.requests.append(request)
             if self.failing:
                 _provider_crash()
-            from runtime_planner_service import PlannerModelResult
+            from backend.agent.contracts import PlannerModelResult
             receipt = self.replies.pop(0)
             return PlannerModelResult("", assistant_message=receipt,
                                       finish_reason="tool_calls" if receipt.get("tool_calls") else "stop")
 
     gateway, model, _invoked = _write_gateway_for_mode(tmp_path, [])
-    gateway._runtime_planner._model = FailingModel()  # noqa: SLF001
-    model = gateway._runtime_planner._model  # noqa: SLF001
+    gateway.turns._runtime_planner._model = FailingModel()  # noqa: SLF001
+    model = gateway.turns._runtime_planner._model  # noqa: SLF001
     _set_mode(gateway, "full_auto")
 
     # A repeated settle of the same provider terminal must not append a second
@@ -172,10 +174,10 @@ def test_context_overflow_lands_terminal_and_next_message_compacts_or_continues(
     from tests.test_native_permission_modes import _write_gateway_for_mode
 
     gateway, model, _invoked = _write_gateway_for_mode(tmp_path, [])
-    from runtime_planner_service import PlannerTurnMetadata
+    from backend.agent.contracts import PlannerTurnMetadata
     from tests.test_native_context_guard import _Turn
 
-    gateway.runtime_planner._turn = _Turn(PlannerTurnMetadata(
+    gateway.turns.runtime_planner.turn_scope.binding = _Turn(PlannerTurnMetadata(
         native_binding="fixture-provider-model-route", verified_context_limit=4_000,
     ))
     first = run(gateway, tmp_path, message="Long preserved user instruction. " * 4_000)
@@ -224,10 +226,10 @@ def test_no_progress_loop_lands_terminal(tmp_path: Path) -> None:
                         "verification": {"state": "not_required", "checks": []}},
         }
 
-    with patch.object(gateway.runtime_planner, "plan_agent_turn", side_effect=plan_next), patch.object(
+    with patch.object(gateway.turns.runtime_planner, "plan_agent_turn", side_effect=plan_next), patch.object(
         type(gateway.runtime_skills), "execute", autospec=True, side_effect=execute_skill
     ):
-        result = gateway.runtime_message({
+        result = gateway.turns.run_turn({
             "message": "Inspect this project repeatedly.", "projectRoot": str(project),
             "session_id": "fault-no-progress-session", "client_turn_id": "fault-no-progress-turn",
             "_projectContextActive": True,
@@ -242,7 +244,7 @@ def test_no_progress_loop_lands_terminal(tmp_path: Path) -> None:
             "role": "assistant", "content": "The next turn can continue.",
         }
     ])
-    continued = gateway.runtime_message({
+    continued = gateway.turns.run_turn({
         "message": "Continue after the stopped loop.", "projectRoot": str(project),
         "session_id": "fault-no-progress-session", "client_turn_id": "fault-no-progress-turn-2",
         "_projectContextActive": True,
@@ -280,10 +282,10 @@ def test_identical_successful_calls_trip_the_general_no_progress_guard(tmp_path:
                         "verification": {"state": "not_required", "checks": []}},
         }
 
-    with patch.object(gateway.runtime_planner, "plan_agent_turn", side_effect=plan_next), patch.object(
+    with patch.object(gateway.turns.runtime_planner, "plan_agent_turn", side_effect=plan_next), patch.object(
         type(gateway.runtime_skills), "execute", autospec=True, side_effect=execute_skill
     ):
-        result = gateway.runtime_message({
+        result = gateway.turns.run_turn({
             "message": "Fetch repeatedly.", "projectRoot": str(project),
             "session_id": "fault-identical-call-session", "client_turn_id": "fault-identical-call-turn",
             "_projectContextActive": True,
@@ -303,8 +305,8 @@ def test_crashed_native_pending_normalizes_for_next_request(tmp_path: Path) -> N
     binding_params = {
         "sessionId": session_id, "clientTurnId": "crashed-turn", "projectRoot": str(tmp_path),
     }
-    with crashed_gateway.runtime_planner.bind_turn(binding_params):
-        binding = crashed_gateway.runtime_planner.native_conversation_binding(str(tmp_path))
+    with crashed_gateway.turns.runtime_planner.turn_scope.bind(binding_params):
+        binding = crashed_gateway.turns.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
     state = crashed_gateway.runtime_sessions
     state.begin_native_turn(session_id, binding=binding, turn_id="t0", message="改模中")
     snapshot = state.native_conversation(session_id, binding=binding)
@@ -336,12 +338,12 @@ def test_crashed_native_pending_normalizes_for_next_request(tmp_path: Path) -> N
 
 def test_websocket_drop_does_not_block_turn_settlement(tmp_path: Path) -> None:
     """A dead dashboard client cannot hold settlement or the following turn."""
-    import dashboard_server
+    from backend.host import composition
     import asyncio
     from tests.test_native_runtime_gateway import call, run
     from tests.test_native_permission_modes import _write_gateway_for_mode
 
-    bus = dashboard_server.DashboardEventBus()
+    bus = DashboardEventBus(composition.DASHBOARD_LOGS.write_socket_warning)
 
     class DeadClient:
         async def send_json(self, _message):

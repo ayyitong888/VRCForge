@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+from backend.unity import animation
+
 import json
 from copy import deepcopy
 from pathlib import Path
 
+from backend.common import values as backend_values
 import dashboard_server
 from agent_tool_result_reader import bind_tool_result_context, read_tool_result
 from agent_write_verification_summary import bounded_write_verification_summary
-from runtime_planner_service import sanitize_planner_observation_text
+from backend.context.observations import sanitize_planner_observation_text
 from tests.test_native_runtime_gateway import call, finish, setup_gateway
 
 
@@ -21,13 +24,13 @@ def _receipt() -> dict:
 def test_fx_producer_projects_persisted_scalar_and_never_requested_scalar(monkeypatch):
     receipt = _receipt()
     seen = []
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: {})
+    monkeypatch.setattr(animation, "load_dashboard_settings", lambda _request: {})
 
     def invoke(_settings, _tool, request, **_kwargs):
         seen.append(request)
-        return dashboard_server.McpResult(0, "", "", deepcopy(receipt))
+        return backend_values.McpResult(0, "", "", deepcopy(receipt))
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(animation, "invoke_unity_mcp", invoke)
     request = {
         "controllerPath": "Assets/Fixture/FX.controller",
         "action": "update_state",
@@ -36,12 +39,12 @@ def test_fx_producer_projects_persisted_scalar_and_never_requested_scalar(monkey
         "speed": 999.0,
     }
 
-    payload = dashboard_server.manage_fx_animator_sync(request)
+    payload = animation.manage_fx_animator_sync(request)
     assert payload["writeVerification"]["readback"]["target"]["speed"] == 0.75
     assert payload["writeVerification"]["readback"]["target"]["speed"] != request["speed"]
     assert seen and seen[0]["speed"] == 999.0
 
-    preview = dashboard_server.manage_fx_animator_sync(request, preview=True)
+    preview = animation.manage_fx_animator_sync(request, preview=True)
     assert "writeVerification" not in preview
 
 
@@ -82,7 +85,7 @@ def test_native_approval_resume_exposes_bounded_verification_and_reader_pointer(
         "vrcforge_manage_fx_animator", "Apply one approved FX update.", "high", handler,
     )
 
-    first = gateway.runtime_message({
+    first = gateway.turns.run_turn({
         "message": "Update Left Hand Fist speed to 0.75",
         "sessionId": "fx-verification-session", "clientTurnId": "fx-verification-turn",
         "projectRoot": str(tmp_path), "maxAgenticTurns": 5,
@@ -98,7 +101,7 @@ def test_native_approval_resume_exposes_bounded_verification_and_reader_pointer(
     assert "writeVerification" in json.dumps(applied)
     assert len(calls) == 1
 
-    resumed = gateway.resume_runtime_task_after_approval(approval, applied)
+    resumed = gateway.continuations.resume_runtime_task_after_approval(approval, applied)
     assert resumed["plan"]["nextStep"] == "done"
     assert len(calls) == 1
     resumed_request = model.requests[-1]

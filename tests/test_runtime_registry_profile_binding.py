@@ -1,6 +1,6 @@
 import pytest
 
-from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
 from tests.test_native_runtime_gateway import call, run, setup_gateway
 from tests.test_runtime_planner_service import FakeCatalog
 
@@ -15,7 +15,7 @@ def test_registry_uses_runtime_profile_and_layer_despite_model_arguments(tmp_pat
                           lambda params: received.append(dict(params)) or {"ok": True, "tools": []}, write=False)
     tool = PlannerTool("tool_registry", "Inspect registry.", "read/debug",
                        runtime_name="vrcforge_tool_registry", write=False)
-    gateway.runtime_planner._catalog = FakeCatalog(planning=PlannerCatalogSnapshot(
+    gateway.turns.runtime_planner._catalog = FakeCatalog(planning=PlannerCatalogSnapshot(
         visible_tools=(tool,), routable_tools=(tool,),
     ))
     run(gateway, tmp_path, planMode=True, _projectContextActive=project_active, maxAgenticTurns=1)

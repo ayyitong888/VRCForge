@@ -1,11 +1,16 @@
+from tests.runtime_model_fixture import make_runtime_model
+from backend.providers.errors import RuntimePlannerProviderCancelledError
+from backend.providers.errors import RuntimePlannerProviderTimeoutError
+import vrchat_blendshape_agent as model_sdk
+from agent_runtime_session_state import RuntimeTurnSignals
 from dataclasses import replace
 from threading import Event
 from types import SimpleNamespace
 
 import pytest
 
-import dashboard_server as dashboard
-from provider_configuration_service import ProviderApiConfig
+from backend.host import composition as dashboard
+from backend.providers.configuration_service import ProviderApiConfig
 from provider_test_integration_service import ProviderTextProbeRunner, ProviderProbeSdkPorts
 from tests.test_provider_test_integration_service import _probe_policy
 
@@ -27,12 +32,12 @@ def test_review_uses_independent_tool_free_responses_request(monkeypatch, lightw
     )
     probe = ProviderTextProbeRunner(_probe_policy(observed), sdk)
     monkeypatch.setattr(dashboard, "PROVIDER_TEXT_PROBE", probe)
-    monkeypatch.setattr(dashboard, "request_llm_plan_with_metadata", lambda *_a, **_k: pytest.fail("planner transport used"))
-    model = dashboard._RuntimePlannerModel(
+    monkeypatch.setattr(model_sdk, "request_llm_plan_with_metadata", lambda *_a, **_k: pytest.fail("planner transport used"))
+    model = make_runtime_model(
         SimpleNamespace(current_config=config),
         review_config=(lambda current: replace(current, model="fixture-luna")) if lightweight else None,
     )
-    result = model.review("Review only this frozen approval.")
+    result = model.prepare().review("Review only this frozen approval.")
     assert result.text == '{"decision":"allow_auto"}'
     assert observed["key"] == "private-review-key"
     request = vars(observed["request"])
@@ -46,7 +51,7 @@ def test_review_uses_independent_tool_free_responses_request(monkeypatch, lightw
     assert not {"tools", "native_tools", "messages", "native_messages"} & request.keys()
     assert "private-review-key" not in str(request)
     assert isinstance(request["cancel_event"], Event)
-    assert model.active_call_count() == 0
+    assert model.workers.active_call_count() == 0
 
 
 @pytest.mark.parametrize("protocol", ["chat_completions", "messages", "generate_content"])
@@ -82,12 +87,12 @@ def test_review_overall_deadline_cancels_tracked_worker(monkeypatch):
         raise RuntimeError("cancelled transport")
     monkeypatch.setattr(dashboard, "PROVIDER_TEXT_PROBE", SimpleNamespace(
         probe=probe, probe_settings=lambda _: SimpleNamespace()))
-    model = dashboard._RuntimePlannerModel(SimpleNamespace(current_config=config))
-    model._REVIEW_TIMEOUT_SECONDS = 0.02
-    with pytest.raises(dashboard.RuntimePlannerProviderTimeoutError, match="overall"):
-        model.review("review")
+    model = make_runtime_model(SimpleNamespace(current_config=config))
+    model.workers._REVIEW_TIMEOUT_SECONDS = 0.02
+    with pytest.raises(RuntimePlannerProviderTimeoutError, match="overall"):
+        model.prepare().review("review")
     assert cancelled.wait(1)
-    assert model.shutdown(1)["ok"]
+    assert model.workers.shutdown(1)["ok"]
 
 
 def test_review_stop_cancels_tracked_worker(monkeypatch):
@@ -98,11 +103,11 @@ def test_review_stop_cancels_tracked_worker(monkeypatch):
         return '{"decision":"allow_auto"}'
     monkeypatch.setattr(dashboard, "PROVIDER_TEXT_PROBE", SimpleNamespace(
         probe=probe, probe_settings=lambda _: SimpleNamespace()))
-    model = dashboard._RuntimePlannerModel(SimpleNamespace(current_config=config))
-    monkeypatch.setattr(model, "_runtime_cancel_requested", lambda _: started.is_set())
-    with pytest.raises(dashboard.RuntimePlannerProviderCancelledError):
-        model.review("review")
-    assert model.shutdown(1)["ok"]
+    model = make_runtime_model(SimpleNamespace(current_config=config))
+    monkeypatch.setattr(RuntimeTurnSignals, "cancelled", lambda _: started.is_set())
+    with pytest.raises(RuntimePlannerProviderCancelledError):
+        model.prepare().review("review")
+    assert model.workers.shutdown(1)["ok"]
 
 
 @pytest.mark.parametrize("protocol", ["chat_completions", "messages", "generate_content", "responses"])

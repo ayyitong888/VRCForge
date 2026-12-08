@@ -1,13 +1,14 @@
 """Production registry schema contracts; no live tool execution."""
+from backend.tools import scoped_catalog
 import pytest
 from jsonschema import Draft202012Validator
 
-from agent_gateway import _external_project_input_schema
+from backend.external.gateway_catalog import _external_project_input_schema
 
 NAMES = 'diagnose_package_install_errors export_interrupted_apply_incident_bundle list_checkpoints package_manager_status scan_modular_avatar scan_vrcfury unity_status unity_tools core_upgrade_status create_project install_unity_core project_catalog_registration_status project_create_plan register_project register_project_catalog restore_unity_core rollback_project_catalog_registration rollback_project_lifecycle scan_project_index select_project'.split()
 @pytest.fixture(scope='module')
 def catalog():
-    import dashboard_server as d
+    from backend.host import composition as d
     return d.AGENT_GATEWAY, {t['name']:t for t in d.AGENT_GATEWAY.build_external_mcp_tools('execution', tool_blocks=['*'])}
 
 @pytest.mark.parametrize('suffix', NAMES)
@@ -16,7 +17,7 @@ def test_registered_public_parameters_and_parity(catalog, suffix):
     name='vrcforge_'+suffix
     schema=tools[name]['inputSchema']
     assert set(schema['properties'])-{'promptSkillProvenance','executionTarget'}
-    internal = gateway.shared_agent_tool_descriptor(name, write=name in gateway._write_handlers)['inputSchema']
+    internal = gateway.external_catalog.shared_agent_tool_descriptor(name, write=name in gateway._write_handlers)['inputSchema']
     assert schema == _external_project_input_schema(name, internal)
     assert not {'settings_path','unity_host','unity_port','unity_instance','api_key','model'} & schema['properties'].keys()
     Draft202012Validator.check_schema(schema)
@@ -60,7 +61,7 @@ def test_application_project_writes_preserve_registered_identity_policy(catalog)
 
 
 def test_projectless_setup_block_exposes_only_host_lifecycle_tools():
-    import dashboard_server as dashboard
+    from backend.host import composition as dashboard
 
     block = "project_environment/assets_packages"
     params = {
@@ -74,23 +75,23 @@ def test_projectless_setup_block_exposes_only_host_lifecycle_tools():
     def leaf_names(layer):
         return {
             leaf["name"]
-            for leaf in dashboard._internal_tool_block_leaves(layer, project_context_active=False)
+            for leaf in scoped_catalog.internal_tool_block_leaves(dashboard.AGENT_GATEWAY.turns.runtime_planner.catalog_view.read(layer, project_context_active=False))
             if leaf["block"] == block and leaf["name"].startswith("unity_")
         }
 
     assert leaf_names("planning") == reads
     assert leaf_names("execution") == reads | writes
-    assert not dashboard.load_internal_tool_block({
+    assert not dashboard.INTERNAL_TOOL_BLOCKS.load({
         **params, "exposureLayer": "planning", "tools": ["unity_create_project"],
     })["ok"]
-    assert not dashboard.load_internal_tool_block({
+    assert not dashboard.INTERNAL_TOOL_BLOCKS.load({
         **params, "exposureLayer": "execution", "tools": ["unity_open_project"],
     })["ok"]
     try:
-        result = dashboard.load_internal_tool_block({
+        result = dashboard.INTERNAL_TOOL_BLOCKS.load({
             **params, "exposureLayer": "execution", "tools": sorted(reads | writes),
         })
         assert result["status"] == "loaded"
         assert set(result["selectedTools"]) == reads | writes
     finally:
-        dashboard.unload_internal_tool_block(params)
+        dashboard.INTERNAL_TOOL_BLOCKS.unload(params)

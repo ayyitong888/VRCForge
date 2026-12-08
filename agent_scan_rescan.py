@@ -248,7 +248,7 @@ class ScanRescanVerifier:
             if digest == business_digest(step["result"]):
                 return {"reuse": True, "verification": "observable_result"}
             from agent_tool_result_reader import result_continuation
-            from runtime_planner_service import sanitize_planner_observation_text
+            from backend.context.observations import sanitize_planner_observation_text
             replacement = {"index": step.get("index", 0), "actionId": "rescan-" + uuid.uuid4().hex,
                            "tool": step["tool"], "status": "ok", "result": fresh}
             replacement["resultRead"] = result_continuation(session, turn, project, replacement, sanitize_planner_observation_text)

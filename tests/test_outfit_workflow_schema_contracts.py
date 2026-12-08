@@ -2,12 +2,12 @@
 import pytest
 from jsonschema import Draft202012Validator
 
-from agent_gateway import _external_project_input_schema
+from backend.external.gateway_catalog import _external_project_input_schema
 from tests.mcp_schema_assertions import assert_preview_matches_write_inputs
 
 @pytest.fixture(scope='module')
 def catalog():
-    import dashboard_server as d
+    from backend.host import composition as d
     return d.AGENT_GATEWAY, {t['name']:t for t in d.AGENT_GATEWAY.build_external_mcp_tools('execution',tool_blocks=['*'])}
 
 @pytest.mark.parametrize('suffix',['setup_outfit','preview_setup_outfit','add_outfit','preview_add_outfit'])
@@ -15,7 +15,7 @@ def test_public_outfit_fields_and_internal_parity(catalog,suffix):
     gateway,tools=catalog;name='vrcforge_'+suffix
     schema=tools[name]['inputSchema']
     assert 'outfitPath' in schema['properties'] if 'setup' in suffix else 'assetPath' in schema['properties']
-    internal = gateway.shared_agent_tool_descriptor(name, write=name in gateway._write_handlers)['inputSchema']
+    internal = gateway.external_catalog.shared_agent_tool_descriptor(name, write=name in gateway._write_handlers)['inputSchema']
     assert schema == _external_project_input_schema(name, internal)
     assert not any(k.startswith('__') for k in schema['properties'])
     Draft202012Validator.check_schema(schema)

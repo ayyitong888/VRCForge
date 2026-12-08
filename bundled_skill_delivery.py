@@ -14,9 +14,9 @@ import os
 from pathlib import Path
 from typing import Any
 
-from agent_gateway import PROJECTED_SKILL_STATE_NAME
+from backend.skills.catalog import PROJECTED_SKILL_STATE_NAME
 
-from skill_package_projection import (
+from backend.skills.package_projection import (
     PROJECTION_DIGEST_DOMAIN, PROJECTION_MAX_ENTRIES, PROJECTION_MAX_FILE_BYTES,
     PROJECTION_MAX_TOTAL_BYTES, SkillPackageProjectionService,
 )

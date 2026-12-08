@@ -1,13 +1,15 @@
 """Recovery evidence must survive the actual native/provider request boundary."""
+from backend.context import assembly as context_assembly
+from backend.context import observations
 from copy import deepcopy
 import json
 from types import SimpleNamespace
 
 import pytest
 
-from dashboard_server import redact_support_payload
+from backend.host.composition import DIAGNOSTICS
 from agent_runtime_native_turn import NativeRuntimeTurn
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from tests.test_native_runtime_gateway import setup_gateway
 from vrchat_blendshape_agent import build_openai_compatible_request_payload
 
@@ -25,9 +27,9 @@ TAIL = "RECOVERY_INSTRUCTION_END_SENTINEL"
 ])
 def test_complete_recovery_reaches_native_provider_payload(tmp_path, outcome):
     gateway, model, _ = setup_gateway(tmp_path, [{"role": "assistant", "content": "Recorded."}])
-    planner = gateway.runtime_planner
+    planner = gateway.turns.runtime_planner
     loop = []
-    owner = NativeRuntimeTurn(gateway.runtime_sessions, planner, "integrity", "turn", "offline",
+    owner = NativeRuntimeTurn(gateway.runtime_sessions, planner.projection.observe_result, "integrity", "turn", "offline",
                               "Audit", loop, None, None, None)
     step = {"kind": "skill", "tool": "runtime_completion_gate", "status": "failed",
             "actionId": "recovery-action", "result": None, "outcome": deepcopy(outcome)}
@@ -45,7 +47,7 @@ def test_complete_recovery_reaches_native_provider_payload(tmp_path, outcome):
         llm_model="fixture", llm_provider="custom", gemini_thinking_level="", llm_max_output_tokens=None),
         "", native_messages=[{"role": "system", "content": request["instructions"]}, *request["messages"]],
         native_tools=request["tools"])
-    assert TAIL in planner.native_result_observation(step)["observation"]
+    assert TAIL in planner.projection.observe_result(step)["observation"]
     assert TAIL in json.dumps(owner.messages())
     assert TAIL in json.dumps(payload)
 
@@ -55,14 +57,14 @@ def test_complete_canonical_json_keeps_redaction_and_typed_facts():
         "credential": "Bearer secret-value-1234567890", "path": "C:\\private\\avatar.asset",
         "quoted": "line with \"quotes\"\nand newline", "password": "private-value"},
         "committed": False, "mutationStarted": False, "nextAction": TAIL}
-    planner = RuntimePlannerService.__new__(RuntimePlannerService)
-    observation = planner._llm_loop_step_observation({"tool": "runtime_completion_gate",
+    planner = RuntimePlannerService(catalog=None, desktop=None)
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, planner.projection, {"tool": "runtime_completion_gate",
         "kind": "skill", "status": "failed", "result": None, "outcome": outcome})
     canonical, _ = json.JSONDecoder().raw_decode(observation.split("canonicalOutcome=", 1)[1])
     assert canonical["nextAction"] == TAIL
     assert canonical["committed"] is False and canonical["mutationStarted"] is False
     assert canonical["observed"]["quoted"] == outcome["observed"]["quoted"]
-    exported = redact_support_payload(canonical)
+    exported = DIAGNOSTICS.archive.redact_support_payload(canonical)
     assert exported["observed"]["credential"] == exported["observed"]["password"] == "[REDACTED]"
     assert exported["observed"]["path"].startswith("path_")
     assert exported["observed"]["quoted"] == outcome["observed"]["quoted"]
@@ -77,12 +79,12 @@ def test_complete_canonical_json_keeps_redaction_and_typed_facts():
     SimpleNamespace(detail="Bearer object-secret-1234567890", path="C:\\private\\avatar.asset"),
 ])
 def test_canonical_nonstandard_json_values_still_pass_through_redaction(value):
-    planner = RuntimePlannerService.__new__(RuntimePlannerService)
-    observation = planner._llm_loop_step_observation({"tool": "runtime_completion_gate",
+    planner = RuntimePlannerService(catalog=None, desktop=None)
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, planner.projection, {"tool": "runtime_completion_gate",
         "result": None, "outcome": {"status": "failed", "observed": value}})
     canonical, _ = json.JSONDecoder().raw_decode(observation.split("canonicalOutcome=", 1)[1])
     assert canonical["status"] == "failed"
-    exported = json.dumps(redact_support_payload(canonical))
+    exported = json.dumps(DIAGNOSTICS.archive.redact_support_payload(canonical))
     assert "nested-secret" not in exported and "object-secret" not in exported
     assert "private-tuple-value" not in exported
     assert "[REDACTED]" in exported

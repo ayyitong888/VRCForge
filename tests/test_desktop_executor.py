@@ -1,5 +1,8 @@
 from __future__ import annotations
+from backend.context import assembly as context_assembly
+from backend.context import observations
 
+from backend.host.settings import configure_paths
 import io
 import struct
 import subprocess
@@ -8,7 +11,6 @@ import sys
 import time
 import unittest
 from contextlib import ExitStack
-from copy import copy
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -16,13 +18,16 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from agent_gateway import AgentGateway, AgentGatewayError, desktop_screenshot_attachment
+from backend.tools.contracts import AgentGatewayError
+from backend.host.gateway import AgentGateway
+from backend.desktop.images import desktop_screenshot_attachment
+from desktop_computer_use_service import DesktopComputerUseService
 from desktop_apps import WindowsAppCatalog
 from desktop_executor import DesktopActionCancelled, DesktopExecutorError, WindowsDesktopController
 from desktop_operations import canonical_desktop_params
 from desktop_uia import DesktopUiaCancelled, DesktopUiaError, WindowsUiaAdapter
 from desktop_worker import EmbeddedDesktopWorker
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 
 
 class FakeDesktopController:
@@ -279,9 +284,9 @@ class DesktopExecutorTests(unittest.TestCase):
 
     def test_gateway_canonicalizes_desktop_aliases_before_permission_classification(self) -> None:
         for operation in ("press", "press_key", "type", "invoke", "set_element_value", "perform_secondary_action"):
-            self.assertTrue(AgentGateway._desktop_action_is_interactive({"operation": operation}))  # noqa: SLF001
-        self.assertTrue(AgentGateway._desktop_action_is_replay_safe({"operation": "get_window_state"}))  # noqa: SLF001
-        self.assertFalse(AgentGateway._desktop_action_is_replay_safe({"operation": "drag_pointer"}))  # noqa: SLF001
+            self.assertTrue(DesktopComputerUseService.desktop_action_is_interactive({"operation": operation}))
+        self.assertTrue(DesktopComputerUseService.desktop_action_is_replay_safe({"operation": "get_window_state"}))
+        self.assertFalse(DesktopComputerUseService.desktop_action_is_replay_safe({"operation": "drag_pointer"}))
 
     def test_window2_parameter_shape_is_normalized_once(self) -> None:
         normalized = canonical_desktop_params(
@@ -718,17 +723,17 @@ class DesktopExecutorTests(unittest.TestCase):
                 seen.extend(images)
                 return {"status": "analyzed", "text": "A settings window is visible."}
 
-            gateway.vision_analyze_fn = analyze
+            gateway.turns.vision_analyze_fn = analyze
             for screenshot_path in (path, png_path):
                 result = {"status": "completed", "result": {"operation": "screenshot", "artifactPath": str(screenshot_path), "width": 2, "height": 2}}
-                vision = gateway._desktop_action_vision_analysis("inspect settings", result)  # noqa: SLF001
+                vision = gateway.desktop.desktop_action_vision_analysis("inspect settings", result)
                 self.assertEqual(vision["status"], "analyzed")
                 self.assertTrue(seen[-1]["dataUrl"].startswith("data:image/png;base64,"))
-            planner = object.__new__(RuntimePlannerService)
+            planner = RuntimePlannerService(catalog=None, desktop=None)
             planner._desktop = SimpleNamespace(  # type: ignore[attr-defined]  # noqa: SLF001
                 summarize_action_result=gateway.desktop.desktop_action_observation
             )
-            observation = planner._llm_loop_step_observation(  # noqa: SLF001
+            observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, planner.projection,   # noqa: SLF001
                 {"tool": "vrcforge_agent_desktop_action", "result": result, "desktopVision": vision}
             )
 
@@ -737,28 +742,25 @@ class DesktopExecutorTests(unittest.TestCase):
         self.assertIn("A settings window is visible", observation)
 
     def _app_screenshot_fixture(self, temp_dir: str, core_capture, *, execution_mode: str = "approval"):
-        import dashboard_server
+        from backend.host import composition
         import vrchat_blendshape_agent
         from fastapi.testclient import TestClient
 
         root = Path(temp_dir)
-        gateway = AgentGateway(root / "config.json", root / "audit")
-        config = gateway.ensure_config()
+        gateway = composition.AGENT_GATEWAY
+        patches = ExitStack()
+        patches.callback(configure_paths, gateway, gateway.external_config.path, gateway.audit_dir)
+        configure_paths(gateway, root / "config.json", root / "audit")
+        config = gateway.external_config.ensure_config()
         config.enabled = False
         config.execution_mode = execution_mode
         config.roslyn_risk_acknowledged = execution_mode == "roslyn_full_auto"
-        gateway.save_config(config)
-        production = dashboard_server.AGENT_GATEWAY
-        gateway._write_handlers["vrcforge_capture_screenshot"] = copy(  # noqa: SLF001
-            production._write_handlers["vrcforge_capture_screenshot"]  # noqa: SLF001
-        )
+        gateway.external_config.save_config(config)
         token = "fixture-app-session-token"
-        patches = ExitStack()
-        patches.enter_context(patch.object(dashboard_server, "AGENT_GATEWAY", gateway))
-        patches.enter_context(patch.object(dashboard_server, "APP_AUTH_REQUIRED", True))
-        patches.enter_context(patch.object(dashboard_server, "APP_SESSION_TOKEN", token))
+        patches.enter_context(patch.object(composition.APP_AUTH, "required", True))
+        patches.enter_context(patch.object(composition.APP_AUTH, "session_token", token))
         patches.enter_context(patch.object(vrchat_blendshape_agent, "UnityMcpCoreClient", core_capture))
-        client = TestClient(dashboard_server.app)
+        client = TestClient(composition.app)
         patches.callback(client.close)
         return gateway, client, token, patches
 
@@ -857,7 +859,7 @@ class DesktopExecutorTests(unittest.TestCase):
                 with Image.open(io.BytesIO(image.content)) as captured_image:
                     self.assertEqual(captured_image.getpixel((0, 0)), (12, 34, 56))
                 with self.assertRaisesRegex(AgentGatewayError, "Gateway is disabled"):
-                    gateway.call_tool("vrcforge_capture_screenshot", {"projectPath": project_path})
+                    gateway.tool_calls.call_tool("vrcforge_capture_screenshot", {"projectPath": project_path})
             finally:
                 patches.close()
 
@@ -1030,12 +1032,12 @@ class DesktopExecutorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config.json", root / "audit")
-            config = gateway.ensure_config()
+            config = gateway.external_config.ensure_config()
             config.enabled = True
             config.execution_mode = "auto"
             config.developer_options_enabled = True
             config.computer_use_enabled = True
-            gateway.save_config(config)
+            gateway.external_config.save_config(config)
             gateway.register_tool(
                 "vrcforge_agent_desktop_action",
                 "test desktop action",
@@ -1060,7 +1062,7 @@ class DesktopExecutorTests(unittest.TestCase):
                 with gateway.desktop.runtime_turn_context({
                     **scope, "_computerUseRequested": True, "_computerUseGrantId": grant["grantId"],
                 }):
-                    outcome = gateway.call_tool(
+                    outcome = gateway.tool_calls.call_tool(
                         "vrcforge_agent_desktop_action",
                         {
                             "action": "computer_use",
@@ -1073,9 +1075,9 @@ class DesktopExecutorTests(unittest.TestCase):
                 result = outcome["result"]
             finally:
                 worker.stop()
-            action_log = gateway.desktop_action_log_path.read_text(encoding="utf-8")
-            bridge_log = gateway.desktop_bridge_log_path.read_text(encoding="utf-8")
-            tool_audit_log = gateway.audit_log_path.read_text(encoding="utf-8")
+            action_log = gateway.desktop.desktop_action_log_path.read_text(encoding="utf-8")
+            bridge_log = gateway.desktop.desktop_bridge_log_path.read_text(encoding="utf-8")
+            tool_audit_log = gateway.audit.path.read_text(encoding="utf-8")
 
         self.assertEqual(result["status"], "completed")
         self.assertNotIn(secret_text, action_log)

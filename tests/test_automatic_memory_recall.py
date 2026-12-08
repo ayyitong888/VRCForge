@@ -1,14 +1,15 @@
+from backend.context import assembly as context_assembly
 import json
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_memory_tools import register_memory_tools
 from agent_native_history_store import project_native_binding
 from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX, native_runtime_observation
 from automatic_memory_pipeline import AutomaticMemoryPipeline, STORE_SCHEMA
 from context_compaction import project_memory_evidence
-from runtime_planner_service import PlannerModelResult
+from backend.agent.contracts import PlannerModelResult
 from tests.test_automatic_memory_pipeline import source, run
 from tests.test_native_runtime_gateway import call, run as run_native, setup_gateway
 from tests.test_runtime_planner_service import FakeModel, service
@@ -21,7 +22,7 @@ def test_fresh_session_gets_project_source_locator_without_its_conversation_summ
     project.mkdir()
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     enabled = {"memoryEnabled": True, "crossSessionEnabled": True}
-    gateway.set_memory_preferences_provider(lambda: enabled)
+    gateway.memory_access.bind_preferences(lambda: enabled)
     pipeline = AutomaticMemoryPipeline(gateway.audit_dir / "memory-review" / "automatic-memory.json")
     evidence = source(project)
     def invoke(payload):
@@ -30,22 +31,22 @@ def test_fresh_session_gets_project_source_locator_without_its_conversation_summ
         return {"summary": "Keep the fitted wardrobe; validation remains unfinished.",
                 "sourceIds": [evidence.source_id], "usage": {}}
     run(pipeline, [evidence], invoke)
-    observed = gateway.runtime_observe("fresh-independent-session", str(project))
+    observed = gateway.turns.runtime_observe("fresh-independent-session", str(project))
     assert observed["session"]["turnCount"] == 0
     assert observed["session"]["restoredFromTranscript"] is False
     assert observed["automaticMemory"]["sources"] == [{"chatId": evidence.source_id}]
-    prompt = service()._message_with_runtime_context("Continue", observed)
+    prompt = context_assembly.message_with_runtime_context(service().projection, "Continue", observed)
     assert "validation remains unfinished" not in prompt
     assert "Source chatId: " + evidence.source_id in prompt
     assert "Source detail" not in prompt
-    assert gateway.runtime_observe("other", str(tmp_path / "other"))["automaticMemory"]["summary"] == ""
+    assert gateway.turns.runtime_observe("other", str(tmp_path / "other"))["automaticMemory"]["summary"] == ""
     enabled["crossSessionEnabled"] = False
-    assert gateway.runtime_observe("disabled", str(project))["automaticMemory"]["summary"] == ""
+    assert gateway.turns.runtime_observe("disabled", str(project))["automaticMemory"]["summary"] == ""
 
 
 def test_user_summary_recalled_with_real_chat_source_and_project_scope_isolated(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    gateway.set_memory_preferences_provider(lambda: {"memoryEnabled": True, "crossSessionEnabled": True})
+    gateway.memory_access.bind_preferences(lambda: {"memoryEnabled": True, "crossSessionEnabled": True})
     pipeline = AutomaticMemoryPipeline(gateway.audit_dir / "memory-review" / "automatic-memory.json")
     project = tmp_path / "project"
     project.mkdir()
@@ -73,19 +74,19 @@ def test_user_summary_recalled_with_real_chat_source_and_project_scope_isolated(
         "summary": "Project wardrobe remains unfinished.",
         **({"sourceIds": [evidence.source_id]} if payload["phase"] == "consolidate" else {}),
     })
-    general = gateway.runtime_observe("new-general-session", "")
+    general = gateway.turns.runtime_observe("new-general-session", "")
     assert "Prefer concise answers" in general["automaticMemory"]["summary"]
     assert "Project wardrobe" not in general["automaticMemory"]["summary"]
     assert general["automaticMemory"]["sources"] == [{"chatId": "general-chat-real-id"}]
     assert general["session"]["turnCount"] == 0
-    prompt = service()._message_with_runtime_context("Help", general)
+    prompt = context_assembly.message_with_runtime_context(service().projection, "Help", general)
     assert "Source chatId: general-chat-real-id" in prompt
     assert sources[0].source_id not in prompt
-    scoped = gateway.runtime_observe("new-project-session", str(project))["automaticMemory"]
+    scoped = gateway.turns.runtime_observe("new-project-session", str(project))["automaticMemory"]
     assert "Prefer concise answers" in scoped["summary"]
     assert "Project wardrobe" not in scoped["summary"]
     assert scoped["sources"] == [{"chatId": evidence.source_id}]
-    other = gateway.runtime_observe("other-project-session", str(tmp_path / "other"))["automaticMemory"]
+    other = gateway.turns.runtime_observe("other-project-session", str(tmp_path / "other"))["automaticMemory"]
     assert "Project wardrobe" not in other["summary"]
     assert other["sources"] == []
 
@@ -116,7 +117,7 @@ def test_native_reply_attributes_only_current_cited_memories(tmp_path, scope):
         }),
     ])
     preferences = {"memoryEnabled": True, "crossSessionEnabled": True}
-    gateway.set_memory_preferences_provider(lambda: preferences)
+    gateway.memory_access.bind_preferences(lambda: preferences)
     pipeline = AutomaticMemoryPipeline(gateway.audit_dir / "memory-review" / "automatic-memory.json")
     evidence = source(tmp_path)
     user_scope = MemoryScope("user", "user")
@@ -137,11 +138,11 @@ def test_native_reply_attributes_only_current_cited_memories(tmp_path, scope):
         "summary": "Verify the wardrobe.",
         **({"sourceIds": [evidence.source_id]} if payload["phase"] == "consolidate" else {}),
     })
-    selected["explicit"] = gateway.create_agent_memory({
+    selected["explicit"] = gateway.memory_access.create({
         "text": "Prefer bullet lists.", "scope": "user",
     })["memory"]
-    gateway.create_agent_memory({"text": "Unused preference.", "scope": "user"})
-    raw = gateway.runtime_observe("preflight", project_root)["automaticMemory"]["items"]
+    gateway.memory_access.create({"text": "Unused preference.", "scope": "user"})
+    raw = gateway.turns.runtime_observe("preflight", project_root)["automaticMemory"]["items"]
     selected["automatic"] = raw[-1]
     assert selected["automatic"]["scope"] == "user"
     assert selected["automatic"]["source"] == "automatic_summary"
@@ -167,14 +168,14 @@ def test_native_reply_attributes_only_current_cited_memories(tmp_path, scope):
     assert result["memoryUsage"] == expected
     assert result["plan"]["reply"] == "A concise answer."
     assert "memoryUsage" not in result["plan"]
-    assert gateway.get_runtime_session("memory-session", client_turn_id="memory-3")["response"]["memoryUsage"] == expected
+    assert gateway.continuations.get_runtime_session("memory-session", client_turn_id="memory-3")["response"]["memoryUsage"] == expected
     preferences["crossSessionEnabled"] = False
     assert "memoryUsage" not in turn(4)
     assert len(model.requests) == 4
 
 
 def test_native_reply_cites_an_older_memory_from_a_successful_list_receipt(tmp_path, monkeypatch):
-    import dashboard_server
+    from backend.host import composition
 
     older = {}
 
@@ -190,12 +191,12 @@ def test_native_reply_cites_an_older_memory_from_a_successful_list_receipt(tmp_p
         call("list-memory", "list_memory", {"query": "cerulean"}), answer,
     ])
     register_memory_tools(gateway, lambda _ids: None)
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(gateway.runtime_planner, "_catalog", dashboard_server._RuntimePlannerCatalog())
-    older.update(gateway.create_agent_memory({"text": "My palette is cerulean.", "scope": "user"})["memory"])
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(gateway.turns.runtime_planner, "_catalog", composition.create_runtime_planner_catalog())
+    older.update(gateway.memory_access.create({"text": "My palette is cerulean.", "scope": "user"})["memory"])
     for index in range(12):
-        gateway.create_agent_memory({"text": f"Newer preference {index}.", "scope": "user"})
-    response = gateway.runtime_message({"message": "Recall my palette.", "sessionId": "listed-memory-session"})
+        gateway.memory_access.create({"text": f"Newer preference {index}.", "scope": "user"})
+    response = gateway.turns.run_turn({"message": "Recall my palette.", "sessionId": "listed-memory-session"})
     assert len(model.requests) == 2
     assert older["memoryId"] not in json.dumps(model.requests[0]["messages"])
     assert response.get("memoryUsage") == [{"id": older["memoryId"], "text": older["text"]}], response["plan"]
@@ -224,7 +225,7 @@ def test_old_project_memory_is_filtered_at_load_and_final_native_request(tmp_pat
         {"role": "assistant", "content": "I will continue the current inspection."},
         {"role": "assistant", "content": "I will continue the original costume."},
     ])
-    gateway.set_memory_preferences_provider(lambda: {"memoryEnabled": True, "crossSessionEnabled": True})
+    gateway.memory_access.bind_preferences(lambda: {"memoryEnabled": True, "crossSessionEnabled": True})
     item = source(tmp_path, original_choice)
     pipeline = AutomaticMemoryPipeline(gateway.audit_dir / "memory-review" / "automatic-memory.json")
     pipeline.path.parent.mkdir(parents=True)
@@ -233,7 +234,7 @@ def test_old_project_memory_is_filtered_at_load_and_final_native_request(tmp_pat
         "sources": {item.source_id: {**item.reference(), "summary": old_summary}},
     }}}).encode()
     pipeline.path.write_bytes(raw_store)
-    gateway.create_agent_memory({"scope": "project", "projectRoot": str(tmp_path), "kind": "fact", "text": old_summary})
+    gateway.memory_access.create({"scope": "project", "projectRoot": str(tmp_path), "kind": "fact", "text": old_summary})
     proof = project_memory_evidence([
         {"tool": "vrcforge_get_asset_info", "receiptId": "asset", "outcome": {"status": "ok"},
          "result": {"ok": True, "assetPath": path, "isPrefab": True}},
@@ -242,7 +243,7 @@ def test_old_project_memory_is_filtered_at_load_and_final_native_request(tmp_pat
                        "requiredPath": "Assets/Common/Material.mat"}}},
     ])
     handles = [{key: row[key] for key in ("kind", "key", "receiptId")} for row in proof]
-    assert len(gateway.agent_memory_store.admit_project_memories(str(tmp_path), handles, proof)) == 2
+    assert len(gateway.memory.store.admit_project_memories(str(tmp_path), handles, proof)) == 2
 
     run_native(gateway, tmp_path, sessionId="source-task", clientTurnId="a1", message=original_choice)
     run_native(gateway, tmp_path, sessionId="fresh-task", clientTurnId="c1", message="The arms disappeared.")

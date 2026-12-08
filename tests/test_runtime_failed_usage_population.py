@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.context import budget as context_budget
 
 import json
 
@@ -7,7 +8,8 @@ import pytest
 from agent_runtime_native_turn import NativeRuntimeTurn
 from tests.native_planner_fixture import NativePlannerFixture
 from tests.test_agent_runtime_session_state import make_state
-from runtime_planner_service import PlannerCatalogSnapshot, PlannerModelResult, PlannerTool
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
+from backend.agent.contracts import PlannerModelResult
 from tests.test_runtime_planner_service import FakeCatalog, FakeModel, NativeModel, native_call, native_tool_call, service
 
 
@@ -23,7 +25,7 @@ USAGE = {
 def _seeded_context() -> dict[str, object]:
     context: dict[str, object] = {}
     planner = service(model=FakeModel(PlannerModelResult(json.dumps({"action": "reply", "reply": "ok"}, ensure_ascii=False))))
-    planner.record_context_usage(context, "seed", [], USAGE)
+    context_budget.record_context_usage(context, "seed", [], USAGE)
     return context
 
 
@@ -96,7 +98,7 @@ def test_queued_native_receipt_does_not_count_as_provider_attempt():
     planner = service(model=model, catalog=catalog)
     state, _ = make_state()
     loop_state = []
-    native = NativeRuntimeTurn(state, planner, "session", "turn", "binding", "continue",
+    native = NativeRuntimeTurn(state, planner.projection.observe_result, "session", "turn", "binding", "continue",
                                loop_state, None, None, None)
     params = {"_internalToolBlocks": ["files"], "_internalToolSelections": {"files": ["read_file"]}}
     first = planner.plan_agent_turn("continue", params, {}, context_usage=context, native_turn=native)

@@ -1,3 +1,6 @@
+from backend.compaction import native as native_compaction
+from backend.context import budget as context_budget
+from backend.context import native as native_context
 import json
 from pathlib import PureWindowsPath
 
@@ -66,7 +69,7 @@ def _pair(state, index, *, wait=False):
 
 
 def _request(planner, snapshot, observe=None):
-    return planner._build_native_plan_request(snapshot["messages"], observe=observe or {}, exposure_layer="execution",
+    return native_context.build_native_plan_request(planner.projection, snapshot["messages"], observe=observe or {}, exposure_layer="execution",
         project_context_active=False, project_path="", internal_tool_blocks=(),
         global_instructions="ORIGINAL_AGENT_RULES", project_instructions="EXACT_PROJECT_AGENTS")[0]
 
@@ -83,9 +86,9 @@ def test_manual_native_handoff_orders_user_graph_and_exact_pending_approval_afte
     approval_call_id = _pair(state, 8, wait=True)
     before = turn.snapshot()
     pending_start = next(i for i, item in enumerate(before["messages"]) if any(call["id"] == approval_call_id for call in item.get("tool_calls", [])))
-    with planner.bind_turn({}):
+    with planner.turn_scope.bind({}):
         request = _request(planner, before, {"activeTodo": [{"id": "task1", "content": "TODO_EXACT_CONTENT", "status": "in_progress"}]})
-        candidate, _ = planner.maybe_compact_native_context(request, turn, force=True, preserve_pending=True, has_todo=True)
+        candidate, _ = planner.native_compaction.compact(request, turn, force=True, preserve_pending=True, has_todo=True)
     assert turn.compaction["applied"] is True
     assert not model.requests
     after = turn.snapshot()
@@ -131,8 +134,8 @@ def test_long_active_turn_retains_all_user_texts_and_last_public_reply():
     for index in range(8):
         _pair(state, index)
     before = turn.snapshot()
-    with planner.bind_turn({}):
-        planner.maybe_compact_native_context(_request(planner, before), turn, force=True)
+    with planner.turn_scope.bind({}):
+        planner.native_compaction.compact(_request(planner, before), turn, force=True)
     assert turn.compaction["applied"] is True
     after = turn.snapshot()
     assert [row["content"] for row in after["messages"] if row.get("handoffUser")] == [
@@ -220,7 +223,7 @@ def test_failed_later_page_cannot_install_partial_handoff():
 
 
 def test_retained_success_is_evidence_for_handoff_reconciliation_without_quoting_tail():
-    from runtime_planner_service import native_handoff_retained_evidence
+    from backend.compaction.handoff import native_handoff_retained_evidence
     private_path = str(PureWindowsPath("C:/", "Users", "Private Name", "Material.zip"))
     tail = [
         {"role": "assistant", "tool_calls": [{"id": "recent-callback", "function": {"name": "call_tool", "arguments": json.dumps({
@@ -377,8 +380,8 @@ def test_verbatim_assistant_reply_is_never_cut_to_force_fit():
         _pair(state, index)
     state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": "EXACT_LARGE_REPLY " * 5000})
     before = turn.snapshot()
-    with planner.bind_turn({}):
-        _, guard = planner.maybe_compact_native_context(_request(planner, before), turn, force=True)
+    with planner.turn_scope.bind({}):
+        _, guard = planner.native_compaction.compact(_request(planner, before), turn, force=True)
     assert guard["blocked"] is True
     assert turn.compaction["applied"] is True and turn.compaction["blocked"] is True
     assert turn.compaction["failureClass"] == "still_over_threshold"
@@ -400,7 +403,6 @@ def test_verbatim_assistant_reply_is_never_cut_to_force_fit():
 def test_successful_native_compaction_at_or_above_trigger_pauses_without_locking(tmp_path, monkeypatch, exact_trigger):
     import threading
 
-    import runtime_planner_service
     from agent_native_history_store import NativeHistoryStore
     from agent_runtime_native_turn import NativeRuntimeTurn
     from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts
@@ -412,15 +414,15 @@ def test_successful_native_compaction_at_or_above_trigger_pauses_without_locking
     def measured_at_trigger(summary, blocks, fit_limit, _measure):
         return summary, blocks, fit_limit + (1 if exact_trigger else 401)
 
-    monkeypatch.setattr(runtime_planner_service, "fit_handoff_post_context", measured_at_trigger)
+    monkeypatch.setattr(native_compaction, "fit_handoff_post_context", measured_at_trigger)
     for index in range(3):
         _pair(state, index)
-    with planner.bind_turn({}):
+    with planner.turn_scope.bind({}):
         request = _request(planner, turn.snapshot())
         compactor.summary = json.dumps({"schema": HANDOFF_GRAPH_SCHEMA, "nodes": {
             "active": _node("task", "Review the pending task", "pending"),
         }, "edges": []})
-        planner.maybe_compact_native_context(request, turn, force=True)
+        planner.native_compaction.compact(request, turn, force=True)
         pressure = turn.compaction
         assert pressure["applied"] and not pressure["blocked"]
         assert pressure["triggerTokens"] <= pressure["afterTokens"] < pressure["hardLimitTokens"]
@@ -438,16 +440,16 @@ def test_successful_native_compaction_at_or_above_trigger_pauses_without_locking
     assert not store._read_only_path("s").exists()
     assert restored.native_conversation("s", binding="b")["compactionPressureLimit"] == 16_000
 
-    resumed = NativeRuntimeTurn(restored, planner, "s", "current", "b", "", [], None, None, None, compaction_only=True)
-    real_guard = planner.native_context_guard
+    resumed = NativeRuntimeTurn(restored, planner.projection.observe_result, "s", "current", "b", "", [], None, None, None, compaction_only=True)
+    real_guard = context_budget.native_context_guard
 
     measured = 14_000
 
-    def at_pressure(request, **kwargs):
-        guard = real_guard(request, **kwargs)
+    def at_pressure(metadata, work_budget, request, **kwargs):
+        guard = real_guard(metadata, work_budget, request, **kwargs)
         return {**guard, "beforeTokens": measured, "blocked": measured >= guard["hardLimitTokens"]}
 
-    monkeypatch.setattr(planner, "native_context_guard", at_pressure)
+    monkeypatch.setattr(context_budget, "native_context_guard", at_pressure)
     resumed.allow_pressure_send = True
     assert plan(planner, resumed)["nextStep"] == "done"
     resumed.allow_pressure_send = False
@@ -479,8 +481,8 @@ def test_native_budget_folds_completed_branch_only_when_needed(tmp_path, detail_
     state, planner, _, turn = fixture(Compactor(summary), prior=False, current="Original scope", limit=32_000, store=store)
     for index in range(4):
         _pair(state, index)
-    with planner.bind_turn({}):
-        planner.maybe_compact_native_context(_request(planner, turn.snapshot()), turn, force=True)
+    with planner.turn_scope.bind({}):
+        planner.native_compaction.compact(_request(planner, turn.snapshot()), turn, force=True)
     assert turn.compaction["applied"] is True
     assert turn.compaction["afterTokens"] < turn.compaction["triggerTokens"]
     restarted = _state(store)
@@ -519,8 +521,8 @@ def test_saved_legacy_graph_pressure_can_compact_on_the_next_turn():
     _, projection = turn.handoff_projection(snapshot, character_budget=limit)
     state.replace_native_compacted_history("s", binding="b", expected_snapshot=snapshot,
         summary=MODEL_HANDOFF_PREFIX + graph, handoff_blocks=projection, compaction_pressure_limit=limit)
-    with planner.bind_turn({}):
-        _, guard = planner.maybe_compact_native_context(_request(planner, turn.snapshot()), turn)
+    with planner.turn_scope.bind({}):
+        _, guard = planner.native_compaction.compact(_request(planner, turn.snapshot()), turn)
     assert turn.compaction["applied"] is True
     assert not guard["blocked"]
     assert "compactionPressureLimit" not in turn.snapshot()
@@ -541,8 +543,8 @@ def test_native_pressure_preserves_both_long_endpoints_and_retrieves_middle_afte
     for index, (identity, text) in enumerate(list(originals.items())[1:]):
         _pair(state, index)
         state.append_native_user("s", binding="b", input_id=identity, message=text)
-    with planner.bind_turn({}):
-        planner.maybe_compact_native_context(_request(planner, turn.snapshot()), turn, force=True)
+    with planner.turn_scope.bind({}):
+        planner.native_compaction.compact(_request(planner, turn.snapshot()), turn, force=True)
     assert turn.compaction["applied"] is True
     assert turn.compaction["afterTokens"] < turn.compaction["triggerTokens"]
     restarted = _state(store)
@@ -735,8 +737,8 @@ def test_native_narrative_adds_machine_frontier_without_replaying_the_full_plan(
     repeated_prose = narrative + "\n已创建 FX 层，等结果待确认，查 exec-fx-1。"
     narrative = repeated_prose
     for _ in range(3):
-        with planner.bind_turn({}):
-            planner.maybe_compact_native_context(_request(planner, turn.snapshot()), turn, force=True)
+        with planner.turn_scope.bind({}):
+            planner.native_compaction.compact(_request(planner, turn.snapshot()), turn, force=True)
         assert turn.compaction["applied"] is True
         snapshot = turn.snapshot()
         archive = snapshot["handoffArchive"]
@@ -758,7 +760,7 @@ def test_native_narrative_adds_machine_frontier_without_replaying_the_full_plan(
 
 
 def test_native_narrative_only_quotes_current_writes_from_the_owning_recovery_log(tmp_path):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
     recovery = gateway.checkpoint_recovery
@@ -776,7 +778,7 @@ def test_native_narrative_only_quotes_current_writes_from_the_owning_recovery_lo
 
 
 def test_pending_handoff_reconciles_only_exact_verified_runtime_receipt(tmp_path):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
     recovery = gateway.checkpoint_recovery
@@ -826,7 +828,7 @@ def test_pending_handoff_reconciles_only_exact_verified_runtime_receipt(tmp_path
 
 
 def test_pending_handoff_keeps_receipt_with_wrong_scope_or_unverified_asset(tmp_path):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
     recovery = gateway.checkpoint_recovery

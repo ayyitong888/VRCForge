@@ -1,14 +1,17 @@
+from dashboard_api_models import AgentRuntimeMessageRequest
+from fastapi import HTTPException
+from backend.transport.http import turns as turn_routes
 import asyncio
 import json
 from unittest.mock import patch
 
 import pytest
 
-import dashboard_server
-from agent_gateway import AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
+from backend.host import composition
 from agent_runtime_event_projection import project_runtime_turn_event
 from parameter_bit_packing import APPROVAL_SCHEMA, RESULT_SCHEMA
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from tests.test_native_approval_success import _project
 from tests.test_native_permission_modes import _set_mode
 from tests.test_native_runtime_gateway import call, run, setup_gateway
@@ -33,7 +36,7 @@ def test_pagination_only_publishes_the_accepted_final_in_live_and_saved_history(
         "nextRequest": {"tool": "vrcforge_read_text_file", "arguments": {"path": "notes.txt", "offset": 1}},
     }
     response = run(gateway, tmp_path)
-    saved = gateway.get_runtime_session("native-session", client_turn_id="native-turn")["response"]
+    saved = gateway.continuations.get_runtime_session("native-session", client_turn_id="native-turn")["response"]
     for turn in (response, saved):
         assert [message["text"] for message in turn["plan"]["publicMessages"]
                 if message["phase"] == "final_answer"] == [last]
@@ -51,7 +54,7 @@ def test_ndmf_unavailable_budget_warning_remains_in_the_model_tool_channel(carri
             "result": result, "outcome": {"status": "ok"}}
 
     planner = RuntimePlannerService(catalog=None, desktop=None)
-    projected = planner.native_result_observation(step)
+    projected = planner.projection.observe_result(step)
     assert projected["budgetVerification"] == budget
     assert "budgetVerification=" not in projected["observation"]
     assert "reply" not in projected
@@ -105,7 +108,7 @@ def test_gesture_manager_observation_and_model_reply_keep_separate_states(tmp_pa
     assert finals[-1]["summary"] == REPORT and finals[-1]["messageId"], terminal
     assert finals[-1]["authorRole"] == "model"
     assert sum(final["summary"] == REPORT for final in finals) == 1
-    saved = gateway.get_runtime_session("native-session", client_turn_id="native-turn")["response"]["plan"]
+    saved = gateway.continuations.get_runtime_session("native-session", client_turn_id="native-turn")["response"]["plan"]
     assert saved["reply"] == REPORT
     assert saved.get("businessStatus") == result["plan"].get("businessStatus")
     read = next(step for step in result["steps"] if step.get("tool") == POLL)
@@ -130,7 +133,7 @@ def test_gesture_manager_observation_and_model_reply_keep_separate_states(tmp_pa
 def test_plan_mode_rejection_retains_model_commentary_and_never_fabricates_a_final(tmp_path):
     commentary = "我想保存这次预览。"
     gateway, _, _ = setup_gateway(tmp_path, [])
-    with patch.object(gateway.runtime_planner, "plan_agent_turn", return_value={
+    with patch.object(gateway.turns.runtime_planner, "plan_agent_turn", return_value={
         "planner": "llm", "summary": "A save proposal", "reply": commentary,
         "skillNeeded": True, "skillTool": "no_tool_needed_for_this_fixture",
     }):
@@ -152,12 +155,12 @@ def test_plan_mode_rejection_retains_model_commentary_and_never_fabricates_a_fin
     (ConnectionError("transport disconnected"), 502, "hardError", "provider_connection_failed"),
 ])
 def test_dashboard_http_status_does_not_turn_business_failures_into_hard_errors(error, status, channel, code):
-    request = dashboard_server.AgentRuntimeMessageRequest(message="Continue", session_id="fixture")
+    request = AgentRuntimeMessageRequest(message="Continue", session_id="fixture")
     with (
-        patch.object(dashboard_server.AGENT_GATEWAY, "runtime_message", side_effect=error),
-        pytest.raises(dashboard_server.HTTPException) as caught,
+        patch.object(composition.AGENT_GATEWAY.turns, "run_turn", side_effect=error),
+        pytest.raises(HTTPException) as caught,
     ):
-        asyncio.run(dashboard_server.app_agent_runtime_message(request))
+        asyncio.run(turn_routes.app_agent_runtime_message(request))
     assert caught.value.status_code == status
     assert caught.value.detail[channel]["code"] == code
     assert ("hardError" in caught.value.detail) is (channel == "hardError")

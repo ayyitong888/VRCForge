@@ -3,7 +3,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from agent_gateway import AgentGateway, redact_background_goal_persistence, redact_runtime_tool_result
+from backend.common.redaction import redact_background_goal_persistence, redact_runtime_tool_result
+from backend.host.gateway import AgentGateway
 from credential_redaction import redact_credential_text
 
 

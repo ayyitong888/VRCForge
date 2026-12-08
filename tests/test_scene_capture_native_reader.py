@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import base64
 import io
 from pathlib import Path
@@ -8,7 +9,10 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-import dashboard_server as server
+from backend.unity import capture as unity_capture, vision_audit
+from backend.common import values as backend_values
+from backend.host import composition as server
+import backend.unity.results as unity_results
 from mcp_resource_registry import McpResourceRegistry
 from native_tool_images import collect_tool_images
 from scene_capture_preview import publish_scene_capture_preview, read_scene_capture_preview
@@ -26,9 +30,9 @@ def published_scene_capture(tmp_path, monkeypatch):
 
     registry = McpResourceRegistry(tmp_path / "registry")
     context_id = "runtime:scene-capture-fixture"
-    old_registry = server.AGENT_GATEWAY._mcp_resources
-    monkeypatch.setattr(server.AGENT_GATEWAY, "_mcp_resources", registry)
-    gateway_context = server.AGENT_GATEWAY._mcp_resource_context.set(context_id)
+    old_registry = server.AGENT_GATEWAY.resources.registry
+    monkeypatch.setattr(server.AGENT_GATEWAY.resources, "registry", registry)
+    gateway_context = server.AGENT_GATEWAY.resources.context.set(context_id)
     registry_context = registry.context.set(context_id)
     try:
         preview = publish_scene_capture_preview(
@@ -41,8 +45,8 @@ def published_scene_capture(tmp_path, monkeypatch):
         yield project, registry, context_id, preview
     finally:
         registry.context.reset(registry_context)
-        server.AGENT_GATEWAY._mcp_resource_context.reset(gateway_context)
-        server.AGENT_GATEWAY._mcp_resources = old_registry
+        server.AGENT_GATEWAY.resources.context.reset(gateway_context)
+        server.AGENT_GATEWAY.resources.registry = old_registry
 
 
 def _step(result):
@@ -59,7 +63,7 @@ def test_published_scene_preview_flows_through_dashboard_reader_into_native_mode
     project, _registry, _context_id, preview = published_scene_capture
     result = {"ok": True, "preview": preview}
     content = collect_tool_images(
-        [_step(result)], server._read_native_tool_image_resource, str(project)
+        [_step(result)], server.RUNTIME_PLANNER._tool_image_reader, str(project)
     )
 
     assert len(content) == 2
@@ -84,7 +88,7 @@ def test_scene_preview_reader_rejects_context_project_and_capture_mismatch(
     project_path = str(project)
     token = None
     if invalid == "other-context":
-        token = server.AGENT_GATEWAY._mcp_resource_context.set("runtime:other-context")
+        token = server.AGENT_GATEWAY.resources.context.set("runtime:other-context")
     elif invalid == "other-project":
         other_project = tmp_path / "OtherUnityProject"
         other_project.mkdir()
@@ -95,12 +99,12 @@ def test_scene_preview_reader_rejects_context_project_and_capture_mismatch(
     try:
         content = collect_tool_images(
             [_step({"ok": True, "preview": preview})],
-            server._read_native_tool_image_resource,
+            server.RUNTIME_PLANNER._tool_image_reader,
             project_path,
         )
     finally:
         if token is not None:
-            server.AGENT_GATEWAY._mcp_resource_context.reset(token)
+            server.AGENT_GATEWAY.resources.context.reset(token)
 
     assert len(content) == 1
     assert "image unavailable" in content[0]["text"].lower()
@@ -132,7 +136,7 @@ def test_multi_capture_preview_transport_does_not_consume_capture_receipt(
 ):
     project, _registry, _context_id, preview = published_scene_capture
     monkeypatch.setattr(
-        server.MANAGED_VISUAL_CAPTURE_AUTHORITY,
+        vision_audit.MANAGED_VISUAL_CAPTURE_AUTHORITY,
         "consume",
         lambda *_args, **_kwargs: pytest.fail("Native image transport must not consume the visual audit receipt."),
     )
@@ -145,7 +149,7 @@ def test_multi_capture_preview_transport_does_not_consume_capture_receipt(
     step["tool"] = "vrcforge_capture_multi_screenshot"
 
     content = collect_tool_images(
-        [step], server._read_native_tool_image_resource, str(project)
+        [step], server.RUNTIME_PLANNER._tool_image_reader, str(project)
     )
 
     assert len(content) == 2
@@ -168,26 +172,26 @@ def test_approved_capture_restores_runtime_resource_scope_and_projects_complete_
         "sessionId": "approved-capture-fixture",
         "approvalId": "capture-approval-fixture",
     })
-    monkeypatch.setattr(gateway, "_mcp_resources", registry)
-    monkeypatch.setattr(server, "DASHBOARD_ARTIFACTS_DIR", artifacts)
-    monkeypatch.setattr(server, "current_approved_unity_execution", lambda: execution)
-    monkeypatch.setattr(server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_project_path=str(project)))
-    monkeypatch.setattr(server.TELEGRAM_SERVICE, "record_capture", lambda **_kwargs: None)
-    prepared, _ = server.prepare_capture_screenshot_request({"projectPath": str(project)}, None)
+    monkeypatch.setattr(gateway.resources, "registry", registry)
+    monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", artifacts)
+    monkeypatch.setattr(unity_capture, "current_approved_unity_execution", lambda: execution)
+    monkeypatch.setattr(unity_capture, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_project_path=str(project)))
+    monkeypatch.setattr(unity_capture, "APPROVED_CAPTURE_PORTS", replace(unity_capture.APPROVED_CAPTURE_PORTS, record_capture=lambda **_kwargs: True))
+    prepared, _ = unity_capture.prepare_capture_screenshot_request({"projectPath": str(project)}, None)
 
     def capture(_settings, _tool, arguments, preserve_tool_error=False):
         output = Path(arguments["outputPath"])
         output.parent.mkdir(parents=True, exist_ok=True)
         Image.new("RGBA", (48, 32), (240, 80, 20, 255)).save(output, format="PNG")
-        return server.McpResult(
+        return backend_values.McpResult(
             exit_code=0, stdout="ok", stderr="", payload={"data": {"imagePath": str(output)}}
         )
 
-    monkeypatch.setattr(server, "invoke_unity_mcp", capture)
-    assert gateway._mcp_resource_context.get() is None
-    with gateway._approved_resource_context(approval):
-        assert gateway._mcp_resource_context.get() == context_id
-        result = server.capture_avatar_screenshot_approved_sync(prepared)
+    monkeypatch.setattr(unity_capture, "invoke_unity_mcp", capture)
+    assert gateway.resources.context.get() is None
+    with gateway.resources.approved_resource_context(approval):
+        assert gateway.resources.context.get() == context_id
+        result = unity_capture.capture_avatar_screenshot_approved_sync(prepared)
 
     assert result["ok"] is True
     assert result["preview"]["schema"] == "vrcforge.scene_capture_preview.v1"
@@ -197,10 +201,10 @@ def test_approved_capture_restores_runtime_resource_scope_and_projects_complete_
     assert (result["preview"]["sourceWidth"], result["preview"]["sourceHeight"]) == (48, 32)
     assert "recovery" not in outcome
 
-    with gateway.resource_context(context_id):
+    with gateway.resources.resource_context(context_id):
         content = collect_tool_images(
             [_step({**result, "status": "applied"})],
-            server._read_native_tool_image_resource,
+            server.RUNTIME_PLANNER._tool_image_reader,
             str(project),
         )
     assert len(content) == 2

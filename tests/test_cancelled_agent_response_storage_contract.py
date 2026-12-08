@@ -1,4 +1,5 @@
 """Cancelled producer responses must remain valid saved-chat records."""
+from backend.agent.compaction import LegacyCompaction
 from copy import deepcopy
 import json
 import os
@@ -108,7 +109,7 @@ def test_cancelled_after_model_reply_preserves_model_text(tmp_path, monkeypatch)
 
 
 def test_stop_after_native_compaction_keeps_committed_compaction_receipt(tmp_path, monkeypatch):
-    from runtime_planner_service import PlannerTurnMetadata
+    from backend.agent.contracts import PlannerTurnMetadata
     from tests.test_native_context_compaction import Compactor
     from tests.test_native_context_guard import _Turn
 
@@ -116,13 +117,13 @@ def test_stop_after_native_compaction_keeps_committed_compaction_receipt(tmp_pat
         call("read-after-compact", "vrcforge_read_text_file", {"path": "fixture.txt"}),
         finish,
     ])
-    gateway.runtime_planner._turn = _Turn(PlannerTurnMetadata(
+    gateway.turns.runtime_planner.turn_scope.binding = _Turn(PlannerTurnMetadata(
         native_binding="fixture-provider-model-route", verified_context_limit=24_000,
     ))
-    with gateway.runtime_planner.bind_turn({}):
-        binding = gateway.runtime_planner.native_conversation_binding(str(tmp_path))
+    with gateway.turns.runtime_planner.turn_scope.bind({}):
+        binding = gateway.turns.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
     compactor = Compactor()
-    gateway.runtime_planner._compactor = compactor
+    gateway.turns.runtime_planner._compactor = compactor
     state = gateway.runtime_sessions
     state.begin_native_turn("native-session", binding=binding, turn_id="older-turn", message="Keep this instruction")
     state.append_native_assistant("native-session", binding=binding, message={
@@ -178,7 +179,7 @@ def test_stop_during_tool_keeps_result_and_skips_loop_analysis(tmp_path, monkeyp
 
     gateway.register_tool("vrcforge_read_text_file", "When to use: read. When NOT to use: write.",
                           "plan/preview", slow_read, write=False)
-    monkeypatch.setattr(gateway, "_runtime_status_changed", record_tool_phase)
+    monkeypatch.setattr(gateway.turns, "_runtime_status_changed", record_tool_phase)
 
     original_record = ToolLoopProgress.record
 
@@ -193,7 +194,7 @@ def test_stop_during_tool_keeps_result_and_skips_loop_analysis(tmp_path, monkeyp
     worker.start()
     try:
         assert tool_started.wait(5)
-        assert gateway.request_runtime_cancel({**identity, "reason": "user_stop"})["ok"]
+        assert gateway.turns.cancellation.request_runtime_cancel({**identity, "reason": "user_stop"})["ok"]
         assert worker.is_alive(), "an already dispatched tool must settle before the turn ends"
     finally:
         release_tool.set()
@@ -211,7 +212,7 @@ def test_stop_at_tool_dispatch_stops_work_and_survives_delayed_cleanup(tmp_path,
     ])
     cleanup_entered = Event()
     release_cleanup = Event()
-    cleanup = gateway._cancel_runtime_owned_work
+    cleanup = gateway.turns.cancellation._cancel_runtime_owned_work
     cancellation = {}
     cancel_worker = None
     phases = []
@@ -225,15 +226,15 @@ def test_stop_at_tool_dispatch_stops_work_and_survives_delayed_cleanup(tmp_path,
         nonlocal cancel_worker
         phases.append(payload["phase"])
         if payload["phase"] == "running_tool" and cancel_worker is None:
-            cancel_worker = Thread(target=lambda: cancellation.update(gateway.request_runtime_cancel({
+            cancel_worker = Thread(target=lambda: cancellation.update(gateway.turns.cancellation.request_runtime_cancel({
                 "sessionId": payload["sessionId"], "turnId": payload["turnId"],
                 "clientTurnId": payload["clientTurnId"], "reason": "user_stop",
             })))
             cancel_worker.start()
             assert cleanup_entered.wait(5)
 
-    monkeypatch.setattr(gateway, "_cancel_runtime_owned_work", delayed_cleanup)
-    monkeypatch.setattr(gateway, "_runtime_status_changed", observe_phase)
+    monkeypatch.setattr(gateway.turns.cancellation, "_cancel_runtime_owned_work", delayed_cleanup)
+    monkeypatch.setattr(gateway.turns, "_runtime_status_changed", observe_phase)
     try:
         response = run(gateway, tmp_path)
         assert len(model.requests) == 1
@@ -283,7 +284,7 @@ def test_plan_mode_guard_terminal_is_valid_for_saved_chat(tmp_path, monkeypatch)
     gateway, model, invoked = setup_gateway(tmp_path, [])
     # Exercise the host guard against a planner proposal that ignores Plan mode;
     # no Shell dispatch or provider request is permitted.
-    monkeypatch.setattr(gateway.runtime_planner, "plan_agent_turn", lambda *a, **k: {
+    monkeypatch.setattr(gateway.turns.runtime_planner, "plan_agent_turn", lambda *a, **k: {
         "summary": "Planner proposed a command", "planner": "llm",
         "shellNeeded": True, "shellCommand": "must-not-execute",
     })
@@ -303,16 +304,16 @@ def test_plan_mode_guard_terminal_is_valid_for_saved_chat(tmp_path, monkeypatch)
 
 def test_compaction_guard_terminal_is_valid_for_saved_chat(tmp_path, monkeypatch):
     gateway, model, invoked = setup_gateway(tmp_path, [])
-    planner = gateway.runtime_planner
+    planner = gateway.turns.runtime_planner
     # The legacy compaction guard runs between completed tool iterations.
-    monkeypatch.setattr(planner, "native_conversation_binding", lambda _root: "")
+    monkeypatch.setattr(planner.turn_scope, "native_conversation_binding", lambda _root: "")
     monkeypatch.setattr(planner, "plan_agent_turn", lambda *a, **k: {
         "summary": "Read fixture", "planner": "llm", "shellNeeded": False,
         "skillNeeded": True, "skillTool": "vrcforge_read_text_file",
         "skillParams": {"path": "fixture.txt"}, "continueLoop": True,
         "nextStep": "call_skill",
     })
-    monkeypatch.setattr(planner, "maybe_compact_runtime_history", lambda **k: (
+    monkeypatch.setattr(LegacyCompaction, "compact", lambda _scope, **k: (
         k.get("history") or [], None, True,
     ))
     response = run(gateway, tmp_path)

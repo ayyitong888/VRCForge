@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend.unity import shaders as unity_shaders
 import dashboard_server
 from shader_adapter_registry import shader_adapter_definition
 
@@ -26,7 +27,7 @@ def _inventory() -> dict:
 
 
 def test_main_saturation_is_allowlisted_only_for_the_liltoon_adapter() -> None:
-    assert "main_saturation" in dashboard_server.MATERIAL_SEMANTIC_PROPERTIES
+    assert "main_saturation" in unity_shaders.MATERIAL_SEMANTIC_PROPERTIES
     assert "main_saturation" in shader_adapter_definition("liltoon")["safeSemanticProperties"]
     assert "main_saturation" not in shader_adapter_definition("poiyomi")["safeSemanticProperties"]
     assert "main_saturation" not in shader_adapter_definition("generic-semantic")["safeSemanticProperties"]
@@ -34,7 +35,7 @@ def test_main_saturation_is_allowlisted_only_for_the_liltoon_adapter() -> None:
 
 @pytest.mark.parametrize(("requested", "expected"), [(-0.3, 0.0), (0.25, 0.25), (1.5, 1.0)])
 def test_main_saturation_plan_is_validated_and_clamped(requested: float, expected: float) -> None:
-    result = dashboard_server.validate_shader_material_tuning_plan(
+    result = unity_shaders.validate_shader_material_tuning_plan(
         plan={
             "changes": [
                 {
@@ -53,16 +54,16 @@ def test_main_saturation_plan_is_validated_and_clamped(requested: float, expecte
 
 
 def test_main_saturation_preview_preserves_the_validated_core_change(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(unity_shaders, "load_dashboard_settings", lambda _request: SimpleNamespace())
     monkeypatch.setattr(
-        dashboard_server,
+        unity_shaders,
         "scan_shader_materials_direct",
         lambda _settings, _avatar, **_filters: _inventory(),
     )
-    monkeypatch.setattr(dashboard_server, "load_shader_tuning_locks", lambda _avatar: {})
-    monkeypatch.setattr(dashboard_server, "apply_shader_category_overrides", lambda inventory, _overrides: inventory)
+    monkeypatch.setattr(unity_shaders, "load_shader_tuning_locks", lambda _avatar: {})
+    monkeypatch.setattr(unity_shaders, "apply_shader_category_overrides", lambda inventory, _overrides: inventory)
 
-    result = dashboard_server.preview_agent_shader_apply(
+    result = unity_shaders.preview_agent_shader_apply(
         {
             "avatar_path": "Scene/FinalAvatar",
             "changes": [

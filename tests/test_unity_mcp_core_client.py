@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.context import assembly as context_assembly
 
 import base64
 import hashlib
@@ -13,7 +14,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from unity_mcp_core_client import (
     MAX_FRAME_BYTES,
     MODERN_PROTOCOL_VERSION,
@@ -143,7 +144,7 @@ def test_internal_stop_ack_keeps_live_receipt_and_blocks_next_core_dispatch(core
     worker.start()
     try:
         assert submitted.wait(2), errors
-        acknowledged = gateway.request_runtime_cancel(owner, defer_cleanup=lambda *args, **kwargs: cleanup.append((args, kwargs)))
+        acknowledged = gateway.turns.cancellation.request_runtime_cancel(owner, defer_cleanup=lambda *args, **kwargs: cleanup.append((args, kwargs)))
         assert acknowledged["dispatchStopped"] is True
         assert acknowledged["unityWriteMayHaveExecuted"] is True
         assert len(cleanup) == 1 and worker.is_alive()
@@ -475,7 +476,7 @@ def _previous_contract_handler(connection, seen):
 def test_gameobject_read_reports_a_modal_waits_for_progress_and_honors_stop(core_files, monkeypatch, editor_state):
     from contextlib import nullcontext
 
-    import dashboard_server as host
+    from backend.host import composition as host
     import unity_editor_window_probe as windows
     import unity_mcp_core_client as core
     from agent_task_loop import _bounded_outcome
@@ -554,7 +555,7 @@ def test_gameobject_read_reports_a_modal_waits_for_progress_and_honors_stop(core
         assert receipt["outcome"]["error"]["code"] == "unity_editor_dialog_waiting"
         editor_wait = receipt["outcome"]["diagnostics"]["editorWait"]
         assert editor_wait["dialog"]["buttons"][0]["text"] == "OK"
-        message = host.RUNTIME_PLANNER.complete_model_information({
+        message = context_assembly.complete_model_information(host.RUNTIME_PLANNER.projection, {
             "tool": tool, "outcome": _bounded_outcome(receipt["outcome"]),
         })
         assert "Face tracking addon installed." in message
@@ -971,9 +972,9 @@ def test_agent_gateway_persists_outer_to_core_request_trace_when_handler_strips_
     server = FakeCore(_modern_handler)
     _write_descriptor(descriptor_path, descriptor, server.port)
     gateway = AgentGateway(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
     def stripped_handler(_params):
         result = UnityMcpCoreClient(project).call_tool("vrc_write", {"value": "trace"})
@@ -991,7 +992,7 @@ def test_agent_gateway_persists_outer_to_core_request_trace_when_handler_strips_
         write=False,
     )
     try:
-        outcome = gateway.call_tool("vrcforge_trace_fixture", {}, agent_name="trace-test")
+        outcome = gateway.tool_calls.call_tool("vrcforge_trace_fixture", {}, agent_name="trace-test")
     finally:
         server.close()
 
@@ -1007,7 +1008,7 @@ def test_agent_gateway_persists_outer_to_core_request_trace_when_handler_strips_
 
     persisted = [
         json.loads(line)
-        for line in gateway.audit_log_path.read_text(encoding="utf-8").splitlines()
+        for line in gateway.audit.path.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
     tool_event = next(event for event in persisted if event.get("event") == "tool_call")
@@ -1035,9 +1036,9 @@ def test_agent_gateway_persists_outer_to_core_request_trace_on_core_failure(
 
     monkeypatch.setattr(client, "_request", failing_request)
     gateway = AgentGateway(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
 
     def failing_handler(_params):
         return client.call_tool("vrc_write", {"value": "trace"})
@@ -1054,7 +1055,7 @@ def test_agent_gateway_persists_outer_to_core_request_trace_on_core_failure(
         write=False,
     )
 
-    outcome = gateway.call_tool("vrcforge_failure_trace_fixture", {}, agent_name="trace-test")
+    outcome = gateway.tool_calls.call_tool("vrcforge_failure_trace_fixture", {}, agent_name="trace-test")
 
     assert outcome["status"] == "failed"
     trace = outcome["requestTrace"]
@@ -1070,7 +1071,7 @@ def test_agent_gateway_persists_outer_to_core_request_trace_on_core_failure(
 
     persisted = [
         json.loads(line)
-        for line in gateway.audit_log_path.read_text(encoding="utf-8").splitlines()
+        for line in gateway.audit.path.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
     tool_event = next(event for event in persisted if event.get("event") == "tool_call")

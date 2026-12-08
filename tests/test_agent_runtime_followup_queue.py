@@ -2,7 +2,7 @@ import json
 import threading
 from pathlib import Path
 
-from agent_runtime_followup_queue import AgentRuntimeFollowupQueue, FollowupQueuePorts
+from backend.sessions.queue import AgentRuntimeFollowupQueue, FollowupQueuePorts
 
 
 class Clock:

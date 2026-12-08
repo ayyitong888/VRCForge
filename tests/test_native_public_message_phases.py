@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_runtime_event_projection import project_runtime_turn_event
 from chat_snapshot_transport import snapshot_page
 from dashboard_api_models import ChatTranscriptsRequest
@@ -72,7 +72,7 @@ def test_commentary_only_stops_without_pending_or_extra_request_and_accepts_new_
     restarted = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     terminal = restarted.runtime_runs.read_events()[-1]
     assert terminal["event"] == "runtime_turn_completed" and terminal["status"] == "failed"
-    replay = restarted.get_runtime_session("native-session", client_turn_id="native-turn")["response"]
+    replay = restarted.continuations.get_runtime_session("native-session", client_turn_id="native-turn")["response"]
     assert replay["plan"]["businessStatus"]["code"] == "native_final_answer_missing"
     assert replay["plan"]["reply"] == ""
     assert replay["completedAt"] == result["completedAt"]

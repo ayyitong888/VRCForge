@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-import dashboard_server
+from backend.host import composition
 from skill_package_governance import (
     SkillPackageGovernancePorts,
     SkillPackageGovernanceService,
@@ -69,7 +69,9 @@ class _Transaction(AbstractContextManager[object]):
 
 
 def test_governance_has_one_typed_owner_and_no_dashboard_facades() -> None:
-    dashboard_source = (ROOT / "dashboard_server.py").read_text(encoding="utf-8")
+    dashboard_source = (ROOT / "backend/host/composition.py").read_text(encoding="utf-8")
+    package_source = (ROOT / "backend/skills/packages.py").read_text(encoding="utf-8")
+    routes_source = (ROOT / "backend/transport/http/skills.py").read_text(encoding="utf-8")
     owner_source = (ROOT / "skill_package_governance.py").read_text(encoding="utf-8")
     dashboard_tree = ast.parse(dashboard_source)
     dashboard_bindings = {
@@ -80,8 +82,8 @@ def test_governance_has_one_typed_owner_and_no_dashboard_facades() -> None:
 
     assert LEGACY_ROOTS.isdisjoint(dashboard_bindings)
     assert "_SKILL_PACKAGE_GOVERNANCE" not in dashboard_source
-    assert "SKILL_PACKAGE_GOVERNANCE = SkillPackageGovernanceService(" in dashboard_source
-    assert dashboard_source.count("SKILL_PACKAGE_GOVERNANCE.") == 4
+    assert "self.governance = SkillPackageGovernanceService(" in package_source
+    assert routes_source.count("packages.governance.") == 4
     assert SkillPackageGovernanceService.__slots__ == ("_ports",)
     assert set(SkillPackageGovernancePorts.__dataclass_fields__) == {
         "make_service",
@@ -100,11 +102,11 @@ def test_governance_has_one_typed_owner_and_no_dashboard_facades() -> None:
     ):
         assert forbidden not in owner_source
 
-    ports = dashboard_server.SKILL_PACKAGE_GOVERNANCE._ports  # noqa: SLF001 - composition identity gate.
-    assert ports.make_service is dashboard_server.skill_package_service
-    assert ports.write_lock is dashboard_server.SKILL_PACKAGE_WRITE_LOCK
+    ports = composition.SKILL_PACKAGES.governance._ports  # noqa: SLF001 - composition identity gate.
+    assert ports.make_service == composition.SKILL_PACKAGES.skill_package_service
+    assert ports.write_lock is composition.SKILL_PACKAGE_WRITE_LOCK
     assert ports.disable_projected_skills.__defaults__ == (
-        dashboard_server.SKILL_PACKAGE_PROJECTION,
+        composition.SKILL_PACKAGES.projection,
     )
 
 

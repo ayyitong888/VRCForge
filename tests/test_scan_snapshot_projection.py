@@ -1,3 +1,5 @@
+from backend.context import assembly as context_assembly
+from backend.context import observations
 import copy
 import json
 import uuid
@@ -5,7 +7,7 @@ import uuid
 import pytest
 
 from agent_tool_result_reader import bind_tool_result_context, read_tool_result, result_continuation
-from runtime_planner_service import RuntimePlannerService, sanitize_planner_observation_text as sanitize
+from backend.context.observations import sanitize_planner_observation_text as sanitize
 
 
 def scan_step():
@@ -25,7 +27,7 @@ def scan_step():
 def test_scan_observation_is_summary_and_ref_not_inline_detail():
     step = scan_step()
     before = copy.deepcopy(step)
-    text = RuntimePlannerService._llm_loop_step_observation(None, step, native_contract=True)
+    text = observations.llm_loop_step_observation(context_assembly.complete_model_information, None, step, native_contract=True)
     assert len(text) < 6000
     assert "Parameter599" not in text
     assert '"captureComplete":false' in text
@@ -43,11 +45,11 @@ def test_scan_observation_is_summary_and_ref_not_inline_detail():
 def test_existing_history_and_non_scan_results_are_not_reprojected():
     step = scan_step()
     step.pop("scanSnapshot")
-    text = RuntimePlannerService._llm_loop_step_observation(None, step, native_contract=True)
+    text = observations.llm_loop_step_observation(context_assembly.complete_model_information, None, step, native_contract=True)
     assert "Parameter599" in text
     step["scanSnapshot"] = {"persisted": True}
     step["tool"] = "vrcforge_load_internal_tool_block"
-    assert "scanSummary" not in RuntimePlannerService._llm_loop_step_observation(None, step)
+    assert "scanSummary" not in observations.llm_loop_step_observation(context_assembly.complete_model_information, None, step)
 
 
 def test_summary_keeps_owner_completeness_without_full_owner_text():
@@ -55,7 +57,7 @@ def test_summary_keeps_owner_completeness_without_full_owner_text():
     step["modelInformation"] = {"retainedBy": "agent_tool_result_reader", "payload": {
         "text": "full evidence " * 3000,
         "sourceCompleteness": [{"jsonPointer": "", "facts": {"truncated": True}}]}}
-    text = RuntimePlannerService._llm_loop_step_observation(None, step)
+    text = observations.llm_loop_step_observation(context_assembly.complete_model_information, None, step)
     assert len(text) < 6000 and "full evidence" not in text
     assert '"truncated":true' in text
     json.JSONDecoder().raw_decode(text.split("scanSummary=", 1)[1])
@@ -79,13 +81,13 @@ def test_owned_expired_reference_is_business_result_and_leaves_history_untouched
 def test_scan_scope_never_promotes_execution_credentials_into_summary():
     step = scan_step()
     step["scanSnapshot"]["scanScope"]["arguments"] = {"executionTargetHandle": "owned-private-handle"}
-    assert "owned-private-handle" not in RuntimePlannerService._llm_loop_step_observation(None, step)
+    assert "owned-private-handle" not in observations.llm_loop_step_observation(context_assembly.complete_model_information, None, step)
 
 
 def test_scan_that_raced_a_write_is_not_presented_as_usable_summary():
     step = scan_step()
     step["scanSnapshot"].update(expired=True, reason="mutation_during_scan")
-    text = RuntimePlannerService._llm_loop_step_observation(None, step)
+    text = observations.llm_loop_step_observation(context_assembly.complete_model_information, None, step)
     assert '"expired":true' in text and '"status":"snapshot"' in text and '"stale":true' in text
     assert "mutation_during_scan" in text
 
@@ -96,7 +98,7 @@ def test_validated_scan_new_observation_overrides_turn_only_descriptor_without_r
     step["scanSnapshot"].update(scope="validated_scope", freshness="validated")
     step["scanSnapshot"]["scanScope"].update(schema="vrcforge.scan_scope.v1", dependencyCoverage="complete")
     before = copy.deepcopy(step)
-    text = RuntimePlannerService._llm_loop_step_observation(None, step, native_contract=True)
+    text = observations.llm_loop_step_observation(context_assembly.complete_model_information, None, step, native_contract=True)
     summary, _ = json.JSONDecoder().raw_decode(text.split("scanSummary=", 1)[1])
     continuation = json.loads(text.split("resultContinuation=", 1)[1])
     assert summary["scope"] == continuation["scope"] == "validated_scope"

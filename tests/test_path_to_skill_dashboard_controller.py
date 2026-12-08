@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-import dashboard_server
+from backend.host import composition
 from path_to_skill_controller import (
     PathToSkillControllerError,
     PathToSkillPreviewService,
@@ -36,7 +36,11 @@ def _summary() -> dict[str, object]:
 
 def test_path_to_skill_has_separate_typed_preview_and_write_owners() -> None:
     source = (ROOT / "path_to_skill_controller.py").read_text(encoding="utf-8")
-    dashboard_source = (ROOT / "dashboard_server.py").read_text(encoding="utf-8")
+    dashboard_source = (ROOT / "backend/host/composition.py").read_text(encoding="utf-8")
+    package_source = (ROOT / "backend/skills/packages.py").read_text(encoding="utf-8")
+    routes_source = (ROOT / "backend/transport/http/skills.py").read_text(encoding="utf-8")
+    read_registrations = (ROOT / "backend/host/register_reads.py").read_text(encoding="utf-8")
+    write_registrations = (ROOT / "backend/host/register_writes.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     dashboard_tree = ast.parse(dashboard_source)
     dashboard_bindings = {
@@ -63,12 +67,15 @@ def test_path_to_skill_has_separate_typed_preview_and_write_owners() -> None:
 
     assert LEGACY_ROOTS.isdisjoint(dashboard_bindings)
     assert "build_path_to_skill_source" not in dashboard_imports
-    assert not hasattr(dashboard_server, "build_path_to_skill_source")
+    assert not hasattr(composition, "build_path_to_skill_source")
     assert "_PATH_TO_SKILL_CONTROLLER" not in dashboard_source
-    assert "PATH_TO_SKILL_PREVIEW = PathToSkillPreviewService()" in dashboard_source
-    assert "PATH_TO_SKILL_WRITE = PathToSkillWriteService(" in dashboard_source
-    assert "PATH_TO_SKILL_PREVIEW.preview" in dashboard_source
-    assert "PATH_TO_SKILL_WRITE.write" in dashboard_source
+    assert "self.path_preview = PathToSkillPreviewService()" in package_source
+    assert "self.path_write = PathToSkillWriteService(" in package_source
+    assert "skill_packages=SKILL_PACKAGES" in dashboard_source
+    assert "packages.path_preview.preview" in routes_source
+    assert "skill_packages.path_preview.preview" in read_registrations
+    assert "packages.path_write.write" in routes_source
+    assert "skill_packages.path_write.write" in write_registrations
     assert PathToSkillPreviewService.__slots__ == ()
     assert PathToSkillWriteService.__slots__ == ("_ports",)
     assert set(PathToSkillWritePorts.__dataclass_fields__) == {

@@ -7,7 +7,8 @@ from threading import Event
 import httpx
 from starlette.testclient import TestClient
 
-from agent_gateway import AgentGateway, create_agent_mcp_app
+from backend.host.gateway import AgentGateway
+from external_mcp_approval import create_agent_mcp_app
 from agent_mcp_2026 import PROTOCOL_VERSION
 from agent_mcp_standard import LATEST_PROTOCOL_VERSION, run_standard_stdio_loop
 from tests.external_mcp_approval_support import review_external_proposal
@@ -17,9 +18,9 @@ from tools import vrcforge_agent_mcp_stdio as stdio
 def test_standard_stdio_preflight_catalogue_and_approval_use_stateless_http(tmp_path, monkeypatch):
     config_path = tmp_path / "gateway.json"
     gateway = AgentGateway(config_path, tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     name = "vrcforge_test_roundtrip_write"
     leaf = "avatar_structure/hierarchy_components"
     executed = []
@@ -31,10 +32,10 @@ def test_standard_stdio_preflight_catalogue_and_approval_use_stateless_http(tmp_
     gateway.approval_transactions.register_write_handler(
         name, "Run the roundtrip fixture write", "high", handler, pre_write_checkpoint_required=False,
     )
-    gateway.register_external_mcp_unity_tool(name, "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(name, "avatar")
     read_name = "vrcforge_test_roundtrip_read"
     gateway.register_tool(read_name, "Read the roundtrip fixture.", "fixture", lambda _: {"ok": True}, write=False)
-    gateway.register_external_mcp_unity_tool(read_name, "avatar")
+    gateway.external_catalog.register_external_mcp_unity_tool(read_name, "avatar")
     bridge = stdio.VRCForgeBridge(
         base_url="http://127.0.0.1:8757", config_path=config_path, timeout_seconds=1, start_runtime=False,
     )
@@ -99,9 +100,9 @@ def test_standard_stdio_preflight_catalogue_and_approval_use_stateless_http(tmp_
 
 def test_started_approved_write_keeps_receipt_after_http_disconnect(tmp_path, monkeypatch):
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     entered, release, captured, cancelled = Event(), Event(), Event(), Event()
     project = str(tmp_path / 'project')
     handler_calls = []
@@ -116,17 +117,18 @@ def test_started_approved_write_keeps_receipt_after_http_disconnect(tmp_path, mo
     gateway.approval_transactions.register_write_handler(
         name, "Run the disconnect fixture write", "high", handler, pre_write_checkpoint_required=False,
     )
-    gateway.register_external_mcp_unity_tool(name, "avatar")
-    capture = gateway._capture_tool_receipt_resources
+    gateway.external_catalog.register_external_mcp_unity_tool(name, "avatar")
+    capture = gateway.resources.publish_mcp_tool_result_resource
 
     def observe_capture(tool, arguments, result, *, source_mode):
-        capture(tool, arguments, result, source_mode=source_mode)
+        receipt = capture(tool, arguments, result, source_mode=source_mode)
         if "confirmation" in arguments and result.get("status") == "done":
             captured.set()
         if "confirmation" in arguments and result.get("status") == "not_executed":
             cancelled.set()
+        return receipt
 
-    monkeypatch.setattr(gateway, "_capture_tool_receipt_resources", observe_capture)
+    monkeypatch.setattr(gateway.resources, "publish_mcp_tool_result_resource", observe_capture)
     app = create_agent_mcp_app(gateway)
 
     def headers(method, target):

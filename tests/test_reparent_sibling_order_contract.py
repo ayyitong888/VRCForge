@@ -1,8 +1,11 @@
 """Sorting keeps exact arguments and object identity through the real boundaries."""
+
 from types import SimpleNamespace
 import pytest
 from jsonschema import Draft202012Validator
-import dashboard_server
+from backend.common import values as backend_values
+from backend.unity import scene as unity_scene
+from backend.host import composition
 from mcp_tool_descriptor import identity_scope, standardize_tool_descriptor
 from unity_tool_schema_projection import canonical_unity_write_tool_input_schema
 from unity_execution_plans_scene import build_scene_execution_plan, sibling_index_arguments
@@ -21,15 +24,15 @@ def test_reparent_preserves_exact_index_through_public_and_approved_callbacks(in
     for field in ('scenePath', 'globalObjectId', 'newParentGlobalObjectId'):
         assert plan[0][1][field] == params[field]
     calls = []
-    monkeypatch.setattr(dashboard_server, 'load_dashboard_settings', lambda _: SimpleNamespace())
-    monkeypatch.setattr(dashboard_server, 'emit_log', lambda *_args: None)
+    monkeypatch.setattr(unity_scene, 'load_dashboard_settings', lambda _: SimpleNamespace())
+    monkeypatch.setattr(unity_scene, 'emit_log', lambda *_args: None)
 
     def invoke(_settings, tool, arguments, **_kwargs):
         calls.append((tool, arguments))
-        return dashboard_server.McpResult(0, '', '', {'structuredContent': {'ok': True}})
+        return backend_values.McpResult(0, '', '', {'structuredContent': {'ok': True}})
 
-    monkeypatch.setattr(dashboard_server, 'invoke_unity_mcp', invoke)
-    assert dashboard_server.reparent_gameobject_sync(params)['ok']
+    monkeypatch.setattr(unity_scene, 'invoke_unity_mcp', invoke)
+    assert composition.AGENT_GATEWAY._write_handlers['vrcforge_reparent_gameobject'].handler(params)['ok']
     assert calls==plan
     assert identity_scope('vrcforge_reparent_gameobject',write=True,arguments=params)=='object'
 

@@ -3,7 +3,7 @@ import json
 import threading
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_task_loop import canonical_action_id
 from tests.test_dashboard_server import bind_test_runtime_planner
 
@@ -23,7 +23,7 @@ def test_three_provider_responses_across_two_questions_are_counted_once(tmp_path
         "vrcforge_ask_user",
         "When to use: ask a required question. When NOT to use: no missing input.",
         "plan/preview",
-        gateway.create_runtime_question,
+        gateway.continuations.create_runtime_question,
         effect="session",
     )
     requests = []
@@ -47,7 +47,7 @@ def test_three_provider_responses_across_two_questions_are_counted_once(tmp_path
 
     bind_test_runtime_planner(gateway, scripted)
     try:
-        first = gateway.runtime_message({"message": "Ask two distinct required questions, then finish.", "sessionId": "cost-session", "clientTurnId": "cost-turn", "projectRoot": str(tmp_path)})
+        first = gateway.turns.run_turn({"message": "Ask two distinct required questions, then finish.", "sessionId": "cost-session", "clientTurnId": "cost-turn", "projectRoot": str(tmp_path)})
         assert first["plan"]["nextStep"] == "needs_user_action"
         for turn in range(2):
             questions = gateway.questions.list(session_id="cost-session", project_root=str(tmp_path))["questions"]
@@ -106,4 +106,4 @@ def test_three_provider_responses_across_two_questions_are_counted_once(tmp_path
         assert persisted_seeds[-1]["usageParentTurnId"] == reconciliation["parentTurnId"]
         assert persisted_seeds[-1]["providerUsageSnapshotSha256"] == reconciliation["parentSnapshotSha256"]
     finally:
-        assert gateway.shutdown_runtime_continuations(5)["ok"]
+        assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]

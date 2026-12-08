@@ -1,7 +1,7 @@
 import zipfile
 from pathlib import Path
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from checkpoint_storage_baseline import verify_duplicate_candidates
 
 
@@ -14,12 +14,12 @@ def _zip(path: Path, entries: list[tuple[str, bytes]]) -> None:
 
 def test_checkpoint_storage_baseline_aggregates_bytes_and_duplicate_candidates(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    root = gateway.checkpoint_store_dir / "fixture"
+    root = gateway.checkpoint_recovery.checkpoint_store_dir / "fixture"
     payload = b"same payload" * 20
     _zip(root / "one.zip", [("Assets/A.txt", payload), ("Assets/unique.txt", b"one")])
     _zip(root / "two.zip", [("Assets/B.txt", payload)])
-    gateway.checkpoint_log_path.parent.mkdir(parents=True, exist_ok=True)
-    gateway.checkpoint_log_path.write_text(
+    gateway.checkpoint_recovery.checkpoint_log_path.parent.mkdir(parents=True, exist_ok=True)
+    gateway.checkpoint_recovery.checkpoint_log_path.write_text(
         '{"id":"one","strategy":"archive","archiveElapsedMs":12.5}\n'
         '{"id":"two","strategy":"archive","archiveElapsedMs":7}\n',
         encoding="utf-8",
@@ -40,7 +40,7 @@ def test_checkpoint_storage_baseline_aggregates_bytes_and_duplicate_candidates(t
 
 def test_checkpoint_storage_baseline_does_not_read_member_payloads(tmp_path, monkeypatch):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    archive_path = gateway.checkpoint_store_dir / "fixture" / "one.zip"
+    archive_path = gateway.checkpoint_recovery.checkpoint_store_dir / "fixture" / "one.zip"
     _zip(archive_path, [("Assets/A.txt", b"payload")])
 
     def fail_read(*_args, **_kwargs):
@@ -55,7 +55,7 @@ def test_checkpoint_storage_baseline_does_not_read_member_payloads(tmp_path, mon
 
 def test_checkpoint_storage_baseline_reports_corrupt_archive_without_mutation(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    archive_path = gateway.checkpoint_store_dir / "fixture" / "broken.zip"
+    archive_path = gateway.checkpoint_recovery.checkpoint_store_dir / "fixture" / "broken.zip"
     archive_path.parent.mkdir(parents=True, exist_ok=True)
     archive_path.write_bytes(b"not a zip")
     before = archive_path.read_bytes()

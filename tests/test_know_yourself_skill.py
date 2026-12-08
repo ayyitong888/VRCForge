@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+from backend.unity import write_contract
+from backend.unity import job_status
+
 import json
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
+from backend.workspace import projects as workspace_projects
+from backend.workspace import selection as workspace_selection
+from backend.workspace import processes as workspace_processes
 from know_yourself_skill import (
     KNOW_YOURSELF_SCHEMA,
     bind_know_yourself_caller,
@@ -796,14 +802,14 @@ def test_unity_status_requires_the_selected_project_core_contract(
     monkeypatch: Any,
     tmp_path: Any,
 ) -> None:
-    import dashboard_server
+    from backend.host import composition
 
     project_a = tmp_path / "workspace-a" / "SharedProject"
     project_a.mkdir(parents=True)
     settings = SimpleNamespace(
         unity_mcp_timeout_seconds=5,
     )
-    status = dashboard_server.UNITY_STATUS.build_unity_status_snapshot(settings, project_a)
+    status = composition.UNITY_STATUS.build_unity_status_snapshot(settings, project_a)
 
     assert status["selectedInstanceMatched"] is False
     assert status["unityInstanceRegistered"] is False
@@ -813,20 +819,19 @@ def test_unity_status_requires_the_selected_project_core_contract(
 
 
 def test_unity_process_proof_requires_the_exact_selected_project_path(tmp_path: Any) -> None:
-    import dashboard_server
 
     project_a = tmp_path / "workspace-a" / "SharedProject"
     project_b = tmp_path / "workspace-b" / "SharedProject"
 
-    assert dashboard_server.unity_process_exactly_matches_project(
+    assert workspace_processes.unity_process_exactly_matches_project(
         {"commandLine": f'-projectPath "{project_a}"'},
         project_a,
     )
-    assert not dashboard_server.unity_process_exactly_matches_project(
+    assert not workspace_processes.unity_process_exactly_matches_project(
         {"commandLine": f'-projectPath "{project_b}"'},
         project_a,
     )
-    assert not dashboard_server.unity_process_exactly_matches_project(
+    assert not workspace_processes.unity_process_exactly_matches_project(
         {"commandLine": "Unity.exe"},
         project_a,
     )
@@ -836,63 +841,63 @@ def test_core_transport_has_no_runtime_tool_reregistration_seam(
     monkeypatch: Any,
     tmp_path: Any,
 ) -> None:
-    import dashboard_server
+    from backend.host import composition
 
     _ = monkeypatch, tmp_path
-    assert not hasattr(dashboard_server, "register_vrcforge_unity_tools_from_project")
-    assert not hasattr(dashboard_server, "post_unity_http_json")
-    assert dashboard_server.REQUIRED_VRCFORGE_UNITY_TOOLS
+    assert not hasattr(composition, "register_vrcforge_unity_tools_from_project")
+    assert not hasattr(composition, "post_unity_http_json")
+    assert write_contract.REQUIRED_VRCFORGE_UNITY_TOOLS
 
 
 def test_dashboard_process_discovery_unavailable_or_failed_stays_blocked(
     monkeypatch: Any,
 ) -> None:
-    import dashboard_server
+    from backend.host import composition
 
     def run_case(psutil_value: Any) -> dict[str, Any]:
         with monkeypatch.context() as scoped:
-            scoped.setattr(dashboard_server, "psutil", psutil_value)
+            scoped.setattr(workspace_processes, "psutil", psutil_value)
             # The Windows fast path enumerates names natively, then reads only
             # Unity PIDs with psutil.Process. Never inspect the test host here.
             scoped.setattr(
-                dashboard_server, "_enumerate_windows_process_names",
+                workspace_processes, "_enumerate_windows_process_names",
                 lambda **_kwargs: [{"pid": 18, "name": "Unity.exe"}],
             )
-            scoped.setattr(dashboard_server, "build_agent_connection_request", lambda _params: object())
-            scoped.setattr(dashboard_server, "load_dashboard_settings", lambda _request: object())
+            scoped.setattr(composition, "build_agent_connection_request", lambda _params: object())
+            scoped.setattr(composition, "load_dashboard_settings", lambda _request: object())
             scoped.setattr(
-                dashboard_server,
+                composition,
                 "UNITY_STATUS",
                 SimpleNamespace(build_unity_status_snapshot=lambda _settings: _unity()),
             )
             scoped.setattr(
-                dashboard_server,
+                composition,
                 "DOCTOR_READINESS_REPORT",
                 SimpleNamespace(build_app_doctor_report=_doctor),
             )
-            scoped.setattr(dashboard_server, "read_agent_compile_errors", lambda _params: _compile_clean())
-            scoped.setattr(dashboard_server, "parse_editor_version", lambda _path: "2022.3.22f1")
+            scoped.setattr(job_status, "read_agent_compile_errors", lambda _params: _compile_clean())
+            scoped.setattr(workspace_projects, "parse_editor_version", lambda _path: "2022.3.22f1")
             scoped.setattr(
-                dashboard_server.DASHBOARD_STATE,
+                workspace_selection.DASHBOARD_STATE,
                 "selected_project_path",
                 r"C:\fixture\UnityProject",
             )
-            scoped.setattr(dashboard_server.DASHBOARD_STATE, "unity_editor_path", __file__)
-            scoped.setattr(dashboard_server.AGENT_GATEWAY, "build_tool_registry", _tool_registry)
+            scoped.setattr(workspace_selection.DASHBOARD_STATE, "unity_editor_path", __file__)
+            scoped.setattr(composition.AGENT_GATEWAY.registry_projection, "build_tool_registry", _tool_registry)
             scoped.setattr(
-                dashboard_server.KNOW_YOURSELF_READINESS,
+                composition.KNOW_YOURSELF_READINESS,
                 "_ports",
                 replace(
-                    dashboard_server.KNOW_YOURSELF_READINESS._ports,
+                    composition.KNOW_YOURSELF_READINESS._ports,
                     build_skill_registry=_skill_registry,
                 ),
             )
             scoped.setattr(
-                type(dashboard_server.AGENT_GATEWAY.approval_transactions),
+                type(composition.AGENT_GATEWAY.approval_transactions),
                 "permission_state",
                 lambda _owner, _config=None: _permission_state(),
             )
-            return dashboard_server.KNOW_YOURSELF_READINESS.know_yourself_sync({})
+            return composition.KNOW_YOURSELF_READINESS.know_yourself_sync({})
 
     missing = run_case(None)
 
@@ -929,60 +934,60 @@ def test_dashboard_process_discovery_unavailable_or_failed_stays_blocked(
 
 
 def test_dashboard_preserves_optional_read_only_readiness_tool(monkeypatch: Any) -> None:
-    import dashboard_server
+    from backend.host import composition
 
-    monkeypatch.setattr(dashboard_server, "build_agent_connection_request", lambda _params: object())
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: object())
+    monkeypatch.setattr(composition, "build_agent_connection_request", lambda _params: object())
+    monkeypatch.setattr(composition, "load_dashboard_settings", lambda _request: object())
     monkeypatch.setattr(
-        dashboard_server,
+        composition,
         "UNITY_STATUS",
         SimpleNamespace(build_unity_status_snapshot=lambda _settings: _unity()),
     )
     monkeypatch.setattr(
-        dashboard_server,
+        composition,
         "DOCTOR_READINESS_REPORT",
         SimpleNamespace(build_app_doctor_report=_doctor),
     )
-    monkeypatch.setattr(dashboard_server, "read_agent_compile_errors", lambda _params: _compile_clean())
-    monkeypatch.setattr(dashboard_server, "parse_editor_version", lambda _path: "2022.3.22f1")
+    monkeypatch.setattr(job_status, "read_agent_compile_errors", lambda _params: _compile_clean())
+    monkeypatch.setattr(workspace_projects, "parse_editor_version", lambda _path: "2022.3.22f1")
     monkeypatch.setattr(
-        dashboard_server,
+        workspace_processes,
         "list_running_unity_processes",
         lambda **_kwargs: [{"commandLine": '-projectPath "C:\\fixture\\UnityProject"'}],
     )
-    monkeypatch.setattr(dashboard_server.DASHBOARD_STATE, "selected_project_path", r"C:\fixture\UnityProject")
-    monkeypatch.setattr(dashboard_server.DASHBOARD_STATE, "unity_editor_path", __file__)
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "build_tool_registry", _tool_registry)
+    monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", r"C:\fixture\UnityProject")
+    monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "unity_editor_path", __file__)
+    monkeypatch.setattr(composition.AGENT_GATEWAY.registry_projection, "build_tool_registry", _tool_registry)
     monkeypatch.setattr(
-        dashboard_server.KNOW_YOURSELF_READINESS,
+        composition.KNOW_YOURSELF_READINESS,
         "_ports",
         replace(
-            dashboard_server.KNOW_YOURSELF_READINESS._ports,
+            composition.KNOW_YOURSELF_READINESS._ports,
             build_skill_registry=_skill_registry,
         ),
     )
     monkeypatch.setattr(
-        type(dashboard_server.AGENT_GATEWAY.approval_transactions),
+        type(composition.AGENT_GATEWAY.approval_transactions),
         "permission_state",
         lambda _owner, _config=None: _permission_state(),
     )
 
-    report = dashboard_server.KNOW_YOURSELF_READINESS.know_yourself_sync({"editorFocusConfirmed": "true"})
-    executed = dashboard_server.AGENT_GATEWAY.runtime_skills.execute(
+    report = composition.KNOW_YOURSELF_READINESS.know_yourself_sync({"editorFocusConfirmed": "true"})
+    executed = composition.AGENT_GATEWAY.runtime_skills.execute(
         "vrcforge_know_yourself",
         {"editorFocusConfirmed": True},
         "know-yourself-contract-test",
     )
-    tool = dashboard_server.AGENT_GATEWAY._tools["vrcforge_know_yourself"]
-    registry = dashboard_server.AGENT_GATEWAY.skills.build_skill_registry()["skills"]
+    tool = composition.AGENT_GATEWAY._tools["vrcforge_know_yourself"]
+    registry = composition.AGENT_GATEWAY.skills.build_skill_registry()["skills"]
 
     assert report["readyForUnityWork"] is True
     assert executed["status"] == "executed"
     assert executed["result"]["readyForUnityWork"] is True
     assert tool.write is False
     assert tool.category == "read/debug"
-    assert tool.handler.__self__ is dashboard_server.KNOW_YOURSELF_READINESS
-    assert tool.handler.__func__ is dashboard_server.KNOW_YOURSELF_READINESS.know_yourself_sync.__func__
+    assert tool.handler.__self__ is composition.KNOW_YOURSELF_READINESS
+    assert tool.handler.__func__ is composition.KNOW_YOURSELF_READINESS.know_yourself_sync.__func__
     assert not any(item["name"] == "know-yourself" and item["source"] == "builtin" for item in registry)
     assert "connection problem" in tool.description
     assert "When NOT to use" in tool.description

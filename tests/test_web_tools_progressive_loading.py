@@ -1,4 +1,6 @@
 """Exercise the registered catalog, session loader and actual native projection."""
+from backend.agent import responses as planner_responses
+from backend.context import native as native_context
 
 import socket
 import subprocess
@@ -6,9 +8,11 @@ from copy import deepcopy
 
 import pytest
 
-import dashboard_server as host
+from backend.host import composition as host
 from agent_runtime_native_turn import NativeRuntimeTurn
-from runtime_planner_service import PlannerModelResult, RuntimePlannerService, planner_tool_usage_description
+from backend.agent.contracts import PlannerModelResult
+from backend.agent.planner import RuntimePlannerService
+from backend.context.observations import planner_tool_usage_description
 
 
 class CapturingNativeModel:
@@ -66,10 +70,10 @@ def test_web_tools_are_discovered_and_loaded_through_runtime_catalog(
     state = host.AGENT_GATEWAY.runtime_sessions
     session_id = f"web-loading-regression-{project_context_active}-{exposure_layer}"
     state.discard_session(session_id)
-    catalog = host._RuntimePlannerCatalog()
+    catalog = host.create_runtime_planner_catalog()
     model = CapturingNativeModel()
     planner = RuntimePlannerService(catalog=catalog, desktop=None, model=model)
-    owner = NativeRuntimeTurn(state, planner, session_id, "turn", "offline-test", "Read a URL.", [], None, None, None)
+    owner = NativeRuntimeTurn(state, planner.projection.observe_result, session_id, "turn", "offline-test", "Read a URL.", [], None, None, None)
     web_names = {"web_fetch", "web_search"}
     params = {
         "sessionId": session_id,
@@ -84,7 +88,7 @@ def test_web_tools_are_discovered_and_loaded_through_runtime_catalog(
         )
 
     def selected_native_tools():
-        _, tools = planner._build_native_plan_request(
+        _, tools = native_context.build_native_plan_request(planner.projection,
             [], observe={"internalToolSelections": state.internal_tool_selections(session_id)},
             exposure_layer=exposure_layer, project_context_active=project_context_active,
             project_path=None, internal_tool_blocks=state.internal_tool_blocks(session_id),
@@ -103,23 +107,23 @@ def test_web_tools_are_discovered_and_loaded_through_runtime_catalog(
         assert not web_names.intersection(before), "Web definitions must not remain resident in core"
         assert "load_internal_tool_block" in before
 
-        roots = host.load_internal_tool_block({**params, "tools": []})
+        roots = host.INTERNAL_TOOL_BLOCKS.load({**params, "tools": []})
         assert roots["ok"] is True
         research = next(row for row in roots["blocks"] if row["id"] == "research")
-        branch = host.load_internal_tool_block({**params, **research["expandArguments"]})
+        branch = host.INTERNAL_TOOL_BLOCKS.load({**params, **research["expandArguments"]})
         leaf = next(row for row in branch["blocks"] if row["id"] == "research/web_research")
         assert set(leaf["toolNames"]) == web_names
         assert state.internal_tool_blocks(session_id) == frozenset({"core"})
         assert request_tools() == before
 
-        selected = host.load_internal_tool_block({
+        selected = host.INTERNAL_TOOL_BLOCKS.load({
             **params, **leaf["expandArguments"], "tools": ["web_fetch"],
         })
         assert selected["ok"] is True and selected["status"] == "loaded"
         subset = request_tools()
         assert list(subset.items()) == list(before.items())
 
-        loaded_observation = planner.native_result_observation({
+        loaded_observation = planner.projection.observe_result({
             "tool": "vrcforge_load_internal_tool_block", "status": "completed",
             "result": selected, "outcome": {"status": "succeeded"},
         }, project_context_active=project_context_active)
@@ -130,17 +134,17 @@ def test_web_tools_are_discovered_and_loaded_through_runtime_catalog(
         assert definitions[0]["parameters"] == dict(registered["web_fetch"].input_schema)
 
         native_tools = selected_native_tools()
-        _, rejection = planner._native_action_payload(call_tool_receipt("web_fetch", {"url": "https://example.invalid"}), native_tools)
+        _, rejection = planner_responses.native_action_payload(call_tool_receipt("web_fetch", {"url": "https://example.invalid"}), native_tools)
         assert rejection is None
-        _, rejection = planner._native_action_payload(call_tool_receipt("web_search", {"query": "offline"}), native_tools)
+        _, rejection = planner_responses.native_action_payload(call_tool_receipt("web_search", {"query": "offline"}), native_tools)
         assert rejection and rejection["issues"][0]["code"] == "tool_not_visible"
 
-        whole = host.load_internal_tool_block({**params, **leaf["expandArguments"], "tools": leaf["toolNames"]})
+        whole = host.INTERNAL_TOOL_BLOCKS.load({**params, **leaf["expandArguments"], "tools": leaf["toolNames"]})
         assert whole["ok"] is True and whole["status"] == "loaded"
         after = request_tools()
         assert list(after.items()) == list(before.items())
 
-        whole_observation = planner.native_result_observation({
+        whole_observation = planner.projection.observe_result({
             "tool": "vrcforge_load_internal_tool_block", "status": "completed",
             "result": whole, "outcome": {"status": "succeeded"},
         }, project_context_active=project_context_active)
@@ -153,10 +157,10 @@ def test_web_tools_are_discovered_and_loaded_through_runtime_catalog(
             name: dict(registered[name].input_schema) for name in ("web_fetch", "web_search")
         }
 
-        host.unload_internal_tool_block({**params, **leaf["expandArguments"]})
+        host.INTERNAL_TOOL_BLOCKS.unload({**params, **leaf["expandArguments"]})
         assert request_tools() == before
         native_tools = selected_native_tools()
-        _, rejection = planner._native_action_payload(call_tool_receipt("web_fetch", {"url": "https://example.invalid"}), native_tools)
+        _, rejection = planner_responses.native_action_payload(call_tool_receipt("web_fetch", {"url": "https://example.invalid"}), native_tools)
         assert rejection and rejection["issues"][0]["code"] == "tool_not_visible"
     finally:
         state.discard_session(session_id)
@@ -174,8 +178,8 @@ def test_native_send_appends_across_real_leaves_and_later_whole_leaf_load(monkey
     session_id = "native-multiple-leaf-order-regression"
     state.discard_session(session_id)
     model = CapturingNativeModel()
-    planner = RuntimePlannerService(catalog=host._RuntimePlannerCatalog(), desktop=None, model=model)
-    owner = NativeRuntimeTurn(state, planner, session_id, "turn", "offline-test", "Inspect avatar.", [], None, None, None)
+    planner = RuntimePlannerService(catalog=host.create_runtime_planner_catalog(), desktop=None, model=model)
+    owner = NativeRuntimeTurn(state, planner.projection.observe_result, session_id, "turn", "offline-test", "Inspect avatar.", [], None, None, None)
     params = {"sessionId": session_id, "exposureLayer": "execution", "projectContextActive": True}
 
     def request_tools():
@@ -196,7 +200,7 @@ def test_native_send_appends_across_real_leaves_and_later_whole_leaf_load(monkey
             arguments = {**params, "block": block}
             if selected is not None:
                 arguments["tools"] = selected
-            result = host.load_internal_tool_block(arguments)
+            result = host.INTERNAL_TOOL_BLOCKS.load(arguments)
             assert result["ok"] is True and result["status"] == "loaded"
             current = request_tools()
             assert list(current.items()) == fixed_order

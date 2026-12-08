@@ -11,12 +11,14 @@ from agent_handoff_graph import (
     ready_task_ids,
     serialize_handoff_graph,
 )
-from context_compaction import _Redactor, _redact_handoff_payload, compact_context
+from context_compaction import compact_context
+from backend.sessions.history_format import _Redactor, _redact_handoff_payload
 
 
 def test_native_resume_reads_use_catalog_alias_and_existing_owner():
     from context_compaction import MODEL_HANDOFF_PREFIX
-    from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool, project_native_resume_reads
+    from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
+    from backend.context.native import project_native_resume_reads
 
     read = PlannerTool("inspect_source", "Read archive", "project",
                        runtime_name="vrcforge_inspect_outfit_package", block="project/source", effect="read")

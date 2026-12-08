@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
 from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
 
 
@@ -24,7 +24,7 @@ class Catalog:
 def make_gateway(root, replies):
     gateway, model, _ = setup_gateway(root, replies)
     loaded, scanned = [], []
-    gateway.runtime_planner._catalog = Catalog()
+    gateway.turns.runtime_planner._catalog = Catalog()
     gateway.register_tool("vrcforge_read_installed_skill", "When to use: guide. When NOT to use: write.",
                           "read/debug", lambda args: {"ok": True, "schema": "vrcforge.installed_skill.v1",
                               "name": "fixture", "allowedTools": ["descriptor", "controls", "fx"]}, write=False)
@@ -101,8 +101,8 @@ def test_early_load_scan_and_fresh_process_resume_keep_complete_definitions(tmp_
     for before, after in zip(model.requests, model.requests[1:]):
         prefix = before["messages"][:-1]
         assert after["messages"][:len(prefix)] == prefix
-    with gateway.runtime_planner.bind_turn({}):
-        binding = gateway.runtime_planner.native_conversation_binding(str(tmp_path))
+    with gateway.turns.runtime_planner.turn_scope.bind({}):
+        binding = gateway.turns.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
     saved = gateway.runtime_sessions.native_conversation("native-session", binding=binding)
     script = (
         "import json,sys; from pathlib import Path; "

@@ -148,7 +148,7 @@ def test_narrow_and_shell_original_refs_outlive_ui_ledger_window(tmp_path):
     asset.write_bytes(b"intermediate-write")
     narrow = _capture(gateway, project, "second", "logical-operation")
     service = gateway.checkpoint_recovery
-    with gateway.checkpoint_log_path.open("a", encoding="utf-8") as ledger:
+    with gateway.checkpoint_recovery.checkpoint_log_path.open("a", encoding="utf-8") as ledger:
         for index in range(1000):
             ledger.write(json.dumps({**first, "id": f"ckpt_other_{index}",
                                      "projectRoot": str(tmp_path / "OtherProject")}) + "\n")

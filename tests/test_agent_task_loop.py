@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.context import assembly as context_assembly
 
 import pytest
 
@@ -286,7 +287,7 @@ def test_skill_exit_refuses_pending_action_without_changing_policy():
 def test_skill_exit_cannot_rewrite_persisted_pending_approval(tmp_path):
     import copy
     import pytest
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     gateway.approval_transactions.register_write_handler(
@@ -1980,7 +1981,6 @@ def test_inconclusive_write_points_to_receipt_read_and_does_not_block_later_work
     assert loop.gate_terminal(plan)["nextStep"] == "done"
 
 def test_checkpoint_from_applied_write_is_inline_after_approval_continuation() -> None:
-    from runtime_planner_service import RuntimePlannerService
 
     tool = "vrcforge_duplicate_project_asset"
     loop = AgentTaskLoop("Duplicate a temporary asset", session_id="session", project_root="D:/Unity")
@@ -2013,7 +2013,7 @@ def test_checkpoint_from_applied_write_is_inline_after_approval_continuation() -
     for name, checkpoint in ((tool, "ckpt_copy"), (next_tool, "ckpt_edit")):
         step = observations[name]
         assert step["checkpointId"] == checkpoint
-        text = RuntimePlannerService.complete_model_information(None, step, native_contract=True)
+        text = context_assembly.complete_model_information(None, step, native_contract=True)
         assert "checkpointId=" + checkpoint in text
 
     pending = loop.record_action(
@@ -2029,7 +2029,7 @@ def test_checkpoint_from_applied_write_is_inline_after_approval_continuation() -
 
 
 def test_report_of_rejected_preview_keeps_the_action_failed() -> None:
-    from agent_runtime_run_ledger import AgentRuntimeRunLedger
+    from backend.sessions.runs import AgentRuntimeRunLedger
     from background_goal_runtime import classify_runtime_plan_outcome
 
     loop = AgentTaskLoop("Report the rejection of a read-only preview")

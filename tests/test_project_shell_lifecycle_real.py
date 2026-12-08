@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from agent_gateway import AgentGateway, AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
+from backend.host.gateway import AgentGateway
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="requires the Windows process Job owner")
 
@@ -64,10 +65,10 @@ def _launch(tmp_path: Path, *, background: bool, pty: bool = False, full_permiss
     writer.write_text(_INTERACTIVE if pty else _WRITER, encoding="utf-8")
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     if full_permission:
-        config = gateway.ensure_config()
+        config = gateway.external_config.ensure_config()
         config.execution_mode = "roslyn_full_auto"
         config.roslyn_risk_acknowledged = True
-        gateway.save_config(config)
+        gateway.external_config.save_config(config)
     request = gateway.shell.execute({
         "command": subprocess.list2cmdline([sys.executable, str(writer)]),
         "cwd": str(project),
@@ -114,9 +115,9 @@ def test_full_permission_nonzero_exit_returns_output_changes_and_checkpoint(tmp_
     for name in ("Assets", "Packages", "ProjectSettings"):
         (project / name).mkdir(parents=True, exist_ok=True)
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    config = gateway.ensure_config()
+    config = gateway.external_config.ensure_config()
     config.execution_mode = "roslyn_full_auto"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     script = project / "fail.py"
     script.write_text("from pathlib import Path\nimport sys\n"
                       "Path('Assets/Probe.txt').write_text('partial', encoding='utf-8')\n"
@@ -163,14 +164,14 @@ def test_initial_full_permission_yield_keeps_the_original_poll_owner(tmp_path, m
     gateway, project, _asset, approval_id, receipt = _launch(tmp_path, background=False, full_permission=True)
     try:
         reported = []
-        original_audit = gateway.append_audit
+        original_audit = gateway.audit.append
 
         def audit(event):
             if event.get("event") == "shell_process_finished":
                 reported.append(event)
             original_audit(event)
 
-        monkeypatch.setattr(gateway, "append_audit", audit)
+        monkeypatch.setattr(gateway.audit, "append", audit)
         assert receipt["pollTarget"] == {
             "tool": "vrcforge_shell_process",
             "arguments": {"action": "poll", "sessionId": receipt["sessionId"]},

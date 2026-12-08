@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_memory_store import AgentMemoryStore
 from background_goal_runtime import ProviderPreflightCache, RuntimeLaneBudget
 from memory_review_composition import (
@@ -20,14 +20,14 @@ from memory_review_dashboard_adapter import MemoryReviewDashboardAdapter
 from memory_review_runtime import MemoryReviewIdleGate, MemoryReviewRuntimeCoordinator
 
 
-def _adapter(root: Path) -> MemoryReviewDashboardAdapter:
+def _adapter(root: Path, chat_lock) -> MemoryReviewDashboardAdapter:
     return MemoryReviewDashboardAdapter(
         project_snapshot=lambda: {"projects": []},
         selected_project_path=lambda: "",
         indexed_project_paths=lambda: [],
         requested_project_paths=lambda: [],
         resolve_project_root=lambda _candidate: None,
-        chat_lock=threading.RLock(),
+        chat_lock=chat_lock,
         chat_transcripts_path=lambda: root / "chats.json",
         project_chat_transcripts_path=lambda _project_root: None,
         chat_store_target=lambda *_args, **_kwargs: None,
@@ -54,7 +54,7 @@ def test_gateway_runtime_and_desktop_activity_use_constructor_bound_signal(tmp_p
     )
 
     with pytest.raises(RuntimeError, match="runtime planner is not bound"):
-        gateway.runtime_message({"message": "Trigger the interactive lane."})
+        gateway.turns.run_turn({"message": "Trigger the interactive lane."})
     assert reasons == ["runtime_message"]
 
     gateway.desktop.request_desktop_action(
@@ -95,10 +95,25 @@ def test_memory_review_composition_has_no_reverse_root_or_host_proxy() -> None:
 
 
 def test_memory_review_composition_owns_one_graph_with_narrow_ports(tmp_path: Path) -> None:
-    shared_lock = threading.RLock()
-    audit_lock = threading.Lock()
-    chat_lock = threading.RLock()
-    task_lock = threading.RLock()
+    trace = []
+
+    class TracedLock:
+        def __init__(self, name, lock):
+            self.name = name
+            self.lock = lock
+
+        def __enter__(self):
+            trace.append(("enter", self.name))
+            self.lock.acquire()
+
+        def __exit__(self, *_exc):
+            self.lock.release()
+            trace.append(("exit", self.name))
+
+    shared_lock = TracedLock("state", threading.RLock())
+    audit_lock = TracedLock("audit", threading.Lock())
+    chat_lock = TracedLock("chat", threading.RLock())
+    task_lock = TracedLock("task", threading.RLock())
     accepted_store = AgentMemoryStore(
         lambda: tmp_path / "agent-memory.jsonl",
         lambda: tmp_path / "accepted-memory-audit.jsonl",
@@ -134,11 +149,10 @@ def test_memory_review_composition_owns_one_graph_with_narrow_ports(tmp_path: Pa
             on_state=on_state,
             sleep=no_wait,
         ),
-        adapter=_adapter(tmp_path),
+        adapter=_adapter(tmp_path, chat_lock),
         broadcast=broadcast,
         emit_warning=lambda _failure_class: None,
         provider_call=lambda _settings, _payload, _token_cap: {},
-        chat_lock=chat_lock,
         sub_agent_source_commit_lock=lambda: task_lock,
     )
 
@@ -148,13 +162,10 @@ def test_memory_review_composition_owns_one_graph_with_narrow_ports(tmp_path: Pa
     assert composition.service.transaction_lock is shared_lock
     assert composition.host.service is composition.service
     assert composition.host.runtime is composition.runtime
-    assert composition.source_commit_lock._locks == (  # noqa: SLF001
-        shared_lock,
-        shared_lock,
-        chat_lock,
-        task_lock,
-        audit_lock,
-    )
+    trace.clear()
+    with composition.source_commit():
+        assert trace == [("enter", name) for name in ("chat", "state", "task", "audit")]
+    assert trace[4:] == [("exit", name) for name in ("audit", "task", "state", "chat")]
     assert composition.idle_gate is idle_gate
     assert lane_budget._interactive_acquire_callback == idle_gate.signal_activity  # noqa: SLF001
     asyncio.run(composition.notify_review_changed())

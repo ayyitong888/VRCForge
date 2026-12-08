@@ -2,8 +2,8 @@
 
 from types import SimpleNamespace
 
-from provider_configuration_service import ProviderApiConfig
-from provider_model_catalog_service import ProviderModelCatalogService
+from backend.providers.configuration_service import ProviderApiConfig
+from backend.providers.model_catalog_service import ProviderModelCatalogService
 from provider_runtime_adapters import ProviderRuntimeRequest, ProviderRuntimeResponse
 from provider_test_integration_service import ProviderTextProbeRunner
 from provider_vision_service import ProviderVisionSdkRunner, VisionModelConfig

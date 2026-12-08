@@ -1,4 +1,7 @@
 from __future__ import annotations
+from backend.unity import write_contract
+from backend.unity import write_previews
+from backend.unity import approved_writes
 
 import re
 from copy import deepcopy
@@ -6,13 +9,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+
 from fastapi.testclient import TestClient
 
+from backend.common import values as backend_values
 import authoritative_unity_writes as authoritative_writes
-import dashboard_server
+from backend.host import composition
 import parameter_bit_packing as bitpack
 from approved_unity_execution import current_approved_unity_execution
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from parameter_bit_packing import (
     APPROVAL_SCHEMA,
     RESULT_SCHEMA,
@@ -1064,9 +1069,9 @@ def test_apply_rejects_cost_exclusion_source_output_or_capability_drift(mutator)
 
 def test_authoritative_backend_registers_preview_and_supervised_write() -> None:
     assert TOOL_NAME in authoritative_writes.AUTHORITATIVE_UNITY_WRITE_TOOLS
-    assert TOOL_NAME in dashboard_server.REQUIRED_VRCFORGE_UNITY_TOOLS
-    assert TOOL_NAME in dashboard_server.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
-    assert "vrcforge_preview_parameter_bit_packing" in dashboard_server.AGENT_GATEWAY._tools
+    assert TOOL_NAME in write_contract.REQUIRED_VRCFORGE_UNITY_TOOLS
+    assert TOOL_NAME in write_contract.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
+    assert "vrcforge_preview_parameter_bit_packing" in composition.AGENT_GATEWAY._tools
 
 
 def test_dashboard_preview_preparer_and_apply_share_one_verified_receipt(
@@ -1077,7 +1082,7 @@ def test_dashboard_preview_preparer_and_apply_share_one_verified_receipt(
         (project / root).mkdir(parents=True, exist_ok=True)
     project_path = str(project.resolve())
     params = {"projectPath": project_path, **request_arguments()}
-    preview_result = dashboard_server.McpResult(
+    preview_result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
@@ -1085,11 +1090,11 @@ def test_dashboard_preview_preparer_and_apply_share_one_verified_receipt(
     )
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=preview_result) as invoke,
+        patch("backend.unity.asset_previews.load_dashboard_settings"),
+        patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=preview_result) as invoke,
     ):
-        plan = dashboard_server.preview_parameter_bit_packing_sync(deepcopy(params))
-        prepared, approval = dashboard_server.prepare_unity_mcp_write_request(
+        plan = write_previews.preview_parameter_bit_packing_sync(deepcopy(params))
+        prepared, approval = approved_writes.prepare_unity_mcp_write_request(
             build_wrapper_arguments(deepcopy(params)),
             {"spoofed": True},
         )
@@ -1109,32 +1114,32 @@ def test_dashboard_preview_preparer_and_apply_share_one_verified_receipt(
             for key in call.args[2]
         )
 
-    apply_result = dashboard_server.McpResult(
+    apply_result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
         payload={"data": apply_payload(prepared["arguments"])},
     )
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=apply_result),
+        patch("backend.unity.approved_writes.load_dashboard_settings"),
+        patch("backend.unity.approved_writes.invoke_unity_mcp", return_value=apply_result),
     ):
-        executed = dashboard_server.unity_mcp_write_sync(deepcopy(prepared))
+        executed = approved_writes.unity_mcp_write_sync(deepcopy(prepared))
     assert executed["ok"] is True
 
     forged_payload = apply_payload(prepared["arguments"])
     forged_payload["sourceStateDigestAfter"] = "0" * 64
-    forged_result = dashboard_server.McpResult(
+    forged_result = backend_values.McpResult(
         exit_code=0,
         stdout="private transport detail",
         stderr="private transport detail",
         payload={"data": forged_payload},
     )
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=forged_result),
+        patch("backend.unity.approved_writes.load_dashboard_settings"),
+        patch("backend.unity.approved_writes.invoke_unity_mcp", return_value=forged_result),
     ):
-        rejected = dashboard_server.unity_mcp_write_sync(deepcopy(prepared))
+        rejected = approved_writes.unity_mcp_write_sync(deepcopy(prepared))
     assert rejected == {
         "ok": False,
         "toolName": TOOL_NAME,
@@ -1157,17 +1162,27 @@ def test_fastapi_preview_request_and_approved_execution_chain(
         tmp_path / "gateway" / "audit",
     )
     gateway.approval_transactions.checkpoint_prepare_handler = lambda _root: {"ok": True}
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    dashboard_server.register_agent_gateway_tools()
-    config = gateway.ensure_config()
+    monkeypatch.setattr(
+        composition.AGENT_GATEWAY.external_config, "ensure_config", gateway.external_config.ensure_config,
+    )
+    requests = composition.EXTERNAL_AGENT_REQUESTS
+    monkeypatch.setattr(requests, "calls", gateway.tool_calls)
+    monkeypatch.setattr(requests, "guard_project_scope", gateway.external_project_scope.bind)
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(composition.APPROVAL_DECISIONS, "transactions", gateway.approval_transactions)
+    monkeypatch.setattr(composition.APPROVAL_DECISIONS, "continuations", gateway.continuations)
+    monkeypatch.setattr(composition.APPROVAL_DECISIONS, "goals", gateway.goal)
+    monkeypatch.setattr(composition.APPROVAL_DECISIONS, "runs", gateway.runtime_runs)
+    composition.register_agent_gateway_tools()
+    config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "approval"
-    gateway.save_config(config)
+    gateway.external_config.save_config(config)
     headers = {"Authorization": f"Bearer {config.token}"}
     preview = preview_payload(project_path)
     if not ndmf_available:
         preview["source"]["sourceCostBits"] = None
-    preview_result = dashboard_server.McpResult(
+    preview_result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
@@ -1177,7 +1192,7 @@ def test_fastapi_preview_request_and_approved_execution_chain(
     payload = apply_payload(canonical["arguments"])
     if not ndmf_available:
         payload["costBeforeBits"] = None
-    apply_result = dashboard_server.McpResult(
+    apply_result = backend_values.McpResult(
         exit_code=0,
         stdout="",
         stderr="",
@@ -1193,13 +1208,15 @@ def test_fastapi_preview_request_and_approved_execution_chain(
         return apply_result
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
+        patch("backend.unity.approved_writes.load_dashboard_settings") as settings,
+        patch("backend.unity.asset_previews.load_dashboard_settings", new=settings),
         patch(
-            "dashboard_server.invoke_unity_mcp",
+            "backend.unity.approved_writes.invoke_unity_mcp",
             side_effect=invoke_with_bound_execution,
         ) as invoke,
+        patch("backend.unity.asset_previews.invoke_unity_mcp", new=invoke),
     ):
-        client = TestClient(dashboard_server.app)
+        client = TestClient(composition.app)
         try:
             preview_response = client.post(
                 "/api/agent/tool/vrcforge_preview_parameter_bit_packing",

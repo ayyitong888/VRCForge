@@ -3,10 +3,11 @@ from __future__ import annotations
 import json
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_mcp_2026 import Mcp2026Router, PROTOCOL_VERSION
 from agent_mcp_standard import LATEST_PROTOCOL_VERSION, McpStandardRouter
-from mcp_resource_registry import McpResourceError, McpResourceRegistry, RESOURCE_TEMPLATES
+from backend.external.resource_contract import McpResourceError
+from mcp_resource_registry import McpResourceRegistry, RESOURCE_TEMPLATES
 from operation_context import ensure_operation_result
 
 
@@ -191,13 +192,13 @@ def test_vrcforge_2026_projects_same_resource_contract(tmp_path) -> None:
 def test_gateway_internal_and_external_agents_share_one_resource_registry(tmp_path) -> None:
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
     internal_result = {"requestId": "internal-1", "ok": True}
-    internal = gateway.publish_mcp_tool_result_resource(
+    internal = gateway.resources.publish_mcp_tool_result_resource(
         "vrcforge_status",
         {},
         internal_result,
         source_mode="internal_agent",
     )
-    external = gateway.publish_mcp_tool_result_resource(
+    external = gateway.resources.publish_mcp_tool_result_resource(
         "vrcforge_status",
         {},
         {"operationId": "external-1", "ok": True},
@@ -209,8 +210,8 @@ def test_gateway_internal_and_external_agents_share_one_resource_registry(tmp_pa
     # context shared by otherwise unrelated internal/external sessions.
     assert internal["uri"] not in uris
     assert external["uri"] not in uris
-    assert gateway.read_mcp_resource(internal["uri"])["structuredContent"]["sourceMode"] == "internal_agent"
-    assert gateway.read_mcp_resource(external["uri"])["structuredContent"]["sourceMode"] == "external_agent"
+    assert gateway.resources.read_mcp_resource(internal["uri"])["structuredContent"]["sourceMode"] == "internal_agent"
+    assert gateway.resources.read_mcp_resource(external["uri"])["structuredContent"]["sourceMode"] == "external_agent"
     assert internal_result["resources"]["operationReceiptUri"] == internal["uri"]
 
 
@@ -230,7 +231,7 @@ def test_operation_resource_resolves_to_persisted_receipt_without_inventing_stat
         },
         write=True,
     )
-    receipt = gateway.publish_mcp_tool_result_resource(
+    receipt = gateway.resources.publish_mcp_tool_result_resource(
         "vrcforge_set_property", {"value": "requested-only"}, response,
         source_mode=source_mode,
     )
@@ -242,7 +243,7 @@ def test_operation_resource_resolves_to_persisted_receipt_without_inventing_stat
         assert response[key] is None
 
     reopened = AgentGateway(config_path, audit_path)
-    captured = reopened.read_mcp_resource(response["operationResource"])["structuredContent"]
+    captured = reopened.resources.read_mcp_resource(response["operationResource"])["structuredContent"]
     assert captured["resourceType"] == "operation_receipt"
     assert captured["sourceMode"] == source_mode
     assert captured["data"]["operationId"] == "property-operation"

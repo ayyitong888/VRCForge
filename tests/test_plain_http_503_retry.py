@@ -1,9 +1,10 @@
 """Explicit HTTP 503 fixtures; never claim these are connection errors."""
+from backend.agent import failures as planner_failures
 import httpx
 import pytest
 from openai import InternalServerError
 from test_runtime_planner_service import RetrySequenceModel, PlannerModelResult, service
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 
 
 def error(*, started=False):
@@ -21,7 +22,7 @@ def run(errors, *, wait=lambda delay:True):
 
 def test_plain_http_503_can_recover_without_false_connection_or_capacity_claim():
     exc=error()
-    assert RuntimePlannerService._planner_failure_code(exc)=="provider_server_error"
+    assert planner_failures.planner_failure_code(exc)=="provider_server_error"
     model,events,plan=run([exc])
     assert model.calls==2
     assert plan["nextStep"]=="done"
@@ -66,7 +67,7 @@ def test_response_status_fallback_and_other_statuses():
     exc=RuntimeError("Internal server error")
     exc.response=httpx.Response(503)
     exc.stream_started=False
-    assert RuntimePlannerService._provider_retry_reason(exc)=="server_error"
+    assert planner_failures.provider_retry_reason(exc)=="server_error"
     for status in (400,401,403,404,422,500):
         exc.response=httpx.Response(status)
-        assert RuntimePlannerService._provider_retry_reason(exc)==""
+        assert planner_failures.provider_retry_reason(exc)==""

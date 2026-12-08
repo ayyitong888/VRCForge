@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from agent_gateway import AgentGatewayError
+from backend.tools.contracts import AgentGatewayError
 from agent_runtime_native_turn import NativeRuntimeTurn
 from tests.test_native_runtime_continuations import _run, _write_gateway
 from tests.test_native_runtime_gateway import call
@@ -41,7 +41,7 @@ def test_legacy_agent_terminal_approval_response_does_not_expose_native_snapshot
 
 def test_direct_apply_is_hidden_and_its_operation_resource_excludes_approval(tmp_path):
     gateway, approval_id = pending_native_approval(tmp_path)
-    for dispatch in (gateway.call_tool, gateway.call_external_mcp_tool):
+    for dispatch in (gateway.tool_calls.call_tool, gateway.external_tools.call_external_mcp_tool):
         with pytest.raises(AgentGatewayError) as error:
             dispatch("vrcforge_apply_approved", {"approval_id": approval_id})
         assert error.value.status_code == 404
@@ -50,11 +50,11 @@ def test_direct_apply_is_hidden_and_its_operation_resource_excludes_approval(tmp
     # No handler is run because the proposal has not been approved.
     result = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
     assert "private-fixture-replay" in json.dumps(result)
-    receipt = gateway.publish_mcp_tool_result_resource(
+    receipt = gateway.resources.publish_mcp_tool_result_resource(
         "vrcforge_apply_approved", {"approval_id": approval_id}, result,
         source_mode="internal_agent",
     )
-    public_resource = gateway.read_mcp_resource(receipt["uri"])
+    public_resource = gateway.resources.read_mcp_resource(receipt["uri"])
     assert "private-fixture-replay" not in json.dumps(public_resource)
 
 
@@ -78,7 +78,7 @@ def test_stale_native_continuation_cannot_settle_a_later_turn_call(tmp_path):
 
     with pytest.raises(ValueError, match="earlier user turn"):
         NativeRuntimeTurn(
-            state, gateway.runtime_planner, "session", "resume-A", "route", "First task", [],
+            state, gateway.turns.runtime_planner.projection.observe_result, "session", "resume-A", "route", "First task", [],
             {"_nativeConversation": old_snapshot, "requestedActionId": "action-A"},
             {"status": "completed"}, {},
         )
@@ -97,7 +97,7 @@ def test_provider_change_records_terminal_action_without_replaying_private_histo
     saved = state.native_conversation("session", binding="old-provider")
     with pytest.raises(ValueError, match="settings changed"):
         NativeRuntimeTurn(
-            state, gateway.runtime_planner, "session", "resume-A", new_binding, "First task", [],
+            state, gateway.turns.runtime_planner.projection.observe_result, "session", "resume-A", new_binding, "First task", [],
             {"_nativeConversation": saved, "requestedActionId": "action-A"}, {"status": "completed"}, {},
         )
     settled = state.native_conversation("session", binding="old-provider")
@@ -117,7 +117,7 @@ def test_duplicate_native_continuation_does_not_sample_or_replace_settled_call(t
     before = state.native_conversation("session", binding="route")
     with pytest.raises(ValueError, match="already been settled"):
         NativeRuntimeTurn(
-            state, gateway.runtime_planner, "session", "resume-A", "route", "First task", [],
+            state, gateway.turns.runtime_planner.projection.observe_result, "session", "resume-A", "route", "First task", [],
             {"_nativeConversation": saved, "requestedActionId": "action-A"}, {"status": "completed"}, {},
         )
     assert state.native_conversation("session", binding="route") == before

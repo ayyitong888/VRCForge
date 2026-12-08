@@ -2,9 +2,11 @@ from threading import Event
 
 from fastapi.testclient import TestClient
 
-import dashboard_server as server
+from sub_agent_roles import SubAgentRole
+from backend.transport.http import subagents as subagent_routes
+from backend.host import composition as server
 from sub_agent_collaboration_service import SubAgentCollaborationService
-from sub_agent_tasks import SubAgentRole, SubAgentTaskRegistry
+from sub_agent_tasks import SubAgentTaskRegistry
 
 
 def test_parent_scope_filters_before_paging_and_keeps_global_list(tmp_path, monkeypatch):
@@ -22,6 +24,7 @@ def test_parent_scope_filters_before_paging_and_keeps_global_list(tmp_path, monk
         handlers={"fixture": run},
     )
     monkeypatch.setattr(server, "SUB_AGENT_COLLABORATION", SubAgentCollaborationService.from_registry_for_testing(registry))
+    monkeypatch.setattr(subagent_routes, "queries", server.SUB_AGENT_COLLABORATION)
     client = TestClient(server.app)
 
     def post(chat, message):

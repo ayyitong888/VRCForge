@@ -6,8 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-import dashboard_server as server
-import agent_gateway
+from backend.host import composition as server
+from backend.agent import loop as turn_loop
 from agent_task_loop import canonical_action_id
 from background_goal_runtime import RuntimeLaneBudget
 from sub_agent_collaboration_service import (
@@ -99,15 +99,15 @@ def test_native_parent_waits_for_both_delegated_reads(tmp_path, monkeypatch, del
         return {"ok": True, "summaryText": name + " finding"}
 
     def deliver(event):
-        delivered.append(gateway.resume_runtime_task_after_sub_agent(event))
+        delivered.append(gateway.continuations.resume_runtime_task_after_sub_agent(event))
 
     roles = build_sub_agent_roles()
     service = SubAgentCollaborationService(SubAgentCollaborationPorts(
         artifact_dir=tmp_path / "sub-agents",
         gateway=SubAgentExecutionPorts(
             execute=gateway.runtime_skills.execute,
-            run_sub_agent_llm=gateway.run_sub_agent_llm,
-            wait_runtime_session_idle=gateway.wait_runtime_session_idle,
+            run_sub_agent_llm=gateway.continuations.run_sub_agent_llm,
+            wait_runtime_session_idle=gateway.continuations.wait_runtime_session_idle,
         ),
         lane_budget=RuntimeLaneBudget(),
         build_roles=lambda: roles,
@@ -129,13 +129,14 @@ def test_native_parent_waits_for_both_delegated_reads(tmp_path, monkeypatch, del
 
         monkeypatch.setattr(registry, "_record_parent_delivery_locked", interrupt_delivery_record)
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(server, "SUB_AGENT_COLLABORATION", service)
+    monkeypatch.setattr(server.SUB_AGENT_ACTIONS, "tasks", service)
+    monkeypatch.setattr(server.SUB_AGENT_ACTIONS, "scope", gateway.turns.scope)
     gateway.bind_runtime_subagent_control(
         active_parent_task_ids=registry.active_parent_task_ids, cancel_task=registry.cancel_task,
         parent_delivery_pending=registry.parent_delivery_pending,
     )
     def delegate(params):
-        result = server.delegate_sub_agent_runtime(params)
+        result = server.SUB_AGENT_ACTIONS.delegate(params)
         if same_arguments:
             task_names[result["taskId"]] = params["_taskSeed"]["_nativeCallId"].removeprefix("call-")
         if delivery == "stop_launch" and params["task"] == "first":
@@ -159,9 +160,9 @@ def test_native_parent_waits_for_both_delegated_reads(tmp_path, monkeypatch, del
         if delivery == "stop_launch":
             launch_return.clear()
             with ThreadPoolExecutor(max_workers=1) as pool:
-                original_future = pool.submit(gateway.runtime_message, request)
+                original_future = pool.submit(gateway.turns.run_turn, request)
                 assert launching.wait(5)
-                assert gateway.request_runtime_cancel(stop_identity[0])["dispatchStopped"]
+                assert gateway.turns.cancellation.request_runtime_cancel(stop_identity[0])["dispatchStopped"]
                 launch_return.set()
                 original = original_future.result(5)
             assert original["plan"]["nextStep"] == "cancelled"
@@ -171,8 +172,8 @@ def test_native_parent_waits_for_both_delegated_reads(tmp_path, monkeypatch, del
                     legacy_id = canonical_action_id(
                         "skill", "vrcforge_delegate_subagent", {"role": "llm_readonly", "task": "first"},
                     )
-                    initial_patch.setattr(agent_gateway, "native_call_action_id", lambda *_: legacy_id)
-                original = gateway.runtime_message(request)
+                    initial_patch.setattr(turn_loop, "native_call_action_id", lambda *_: legacy_id)
+                original = gateway.turns.run_turn(request)
             assert original["plan"]["reason"] == "sub_agent_pending", original["plan"]
         assert started["first"].wait(2)
         if not single_child:
@@ -187,7 +188,7 @@ def test_native_parent_waits_for_both_delegated_reads(tmp_path, monkeypatch, del
             threads["second"].join(3)
             assert len(model.requests) == 1 and not delivered
         if delivery == "stop":
-            assert gateway.request_runtime_cancel({**identity, "turnId": original["turnId"]})["ok"]
+            assert gateway.turns.cancellation.request_runtime_cancel({**identity, "turnId": original["turnId"]})["ok"]
         release["first"].set()
         release["second"].set()
         for thread in threads.values():
@@ -201,7 +202,7 @@ def test_native_parent_waits_for_both_delegated_reads(tmp_path, monkeypatch, del
             chained = [task for task in registry.list_tasks()["tasks"] if task["task"].startswith("chain-")]
             assert len(chained) == 2 and all(task["parentTurnId"] == current["turnId"] for task in chained)
             chain_threads = [registry._threads[task["id"]] for task in chained]
-            stop = gateway.request_runtime_cancel({
+            stop = gateway.turns.cancellation.request_runtime_cancel({
                 key: current[key] for key in ("sessionId", "turnId", "clientTurnId")
             })
             assert set(stop["cancelledSubAgentTaskIds"]) == {task["id"] for task in chained}
@@ -221,7 +222,7 @@ def test_native_parent_waits_for_both_delegated_reads(tmp_path, monkeypatch, del
             gateway.approval_transactions.approve(approval_id)
             applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
             assert applied["status"] == "done"
-            assert gateway.resume_runtime_task_after_approval(approval, applied)["plan"]["nextStep"] == "done"
+            assert gateway.continuations.resume_runtime_task_after_approval(approval, applied)["plan"]["nextStep"] == "done"
             assert len(writes) == 1 and len(model.requests) == 2
             return
         if restart_pending or delivery == "restart_claimed":
@@ -232,9 +233,9 @@ def test_native_parent_waits_for_both_delegated_reads(tmp_path, monkeypatch, del
             registry = SubAgentTaskRegistry(
                 tmp_path / "sub-agents", roles, {"llm_readonly": worker},
                 task_finished=lambda event: delivered.append(
-                    recovered_gateway.resume_runtime_task_after_sub_agent(event),
+                    recovered_gateway.continuations.resume_runtime_task_after_sub_agent(event),
                 ),
-                wait_parent_idle=recovered_gateway.wait_runtime_session_idle,
+                wait_parent_idle=recovered_gateway.continuations.wait_runtime_session_idle,
                 reconcile_on_init=False,
             )
             assert registry.reconcile_startup()
@@ -316,28 +317,29 @@ def test_native_failed_binding_leaves_independent_child_queued(tmp_path, monkeyp
         artifact_dir=tmp_path / "sub-agents",
         gateway=SubAgentExecutionPorts(
             execute=gateway.runtime_skills.execute,
-            run_sub_agent_llm=gateway.run_sub_agent_llm,
-            wait_runtime_session_idle=gateway.wait_runtime_session_idle,
+            run_sub_agent_llm=gateway.continuations.run_sub_agent_llm,
+            wait_runtime_session_idle=gateway.continuations.wait_runtime_session_idle,
         ),
         lane_budget=RuntimeLaneBudget(),
         build_roles=build_sub_agent_roles,
         build_handlers=lambda _ports: {"outfit_package_inspection": worker},
-        task_finished=lambda event: delivered.append(gateway.resume_runtime_task_after_sub_agent(event)),
+        task_finished=lambda event: delivered.append(gateway.continuations.resume_runtime_task_after_sub_agent(event)),
     ))
     registry = service._registry
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(server, "SUB_AGENT_COLLABORATION", service)
+    monkeypatch.setattr(server.SUB_AGENT_ACTIONS, "tasks", service)
+    monkeypatch.setattr(server.SUB_AGENT_ACTIONS, "scope", gateway.turns.scope)
     gateway.bind_runtime_subagent_control(
         active_parent_task_ids=registry.active_parent_task_ids, cancel_task=registry.cancel_task,
         parent_delivery_pending=registry.parent_delivery_pending,
     )
     gateway.register_tool(
         "vrcforge_delegate_subagent", "When to use: delegate a read. When NOT to use: write.",
-        "plan/preview", server.delegate_sub_agent_runtime,
+        "plan/preview", server.SUB_AGENT_ACTIONS.delegate,
         effect="session",
     )
     try:
-        original = gateway.runtime_message({
+        original = gateway.turns.run_turn({
             "message": "Inspect local assets and try to bind the Avatar.", "projectRoot": project,
             "sessionId": "failed-bind-parent", "clientTurnId": "failed-bind-input",
         })

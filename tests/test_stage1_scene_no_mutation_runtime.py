@@ -11,7 +11,7 @@ import subprocess
 
 import pytest
 
-from agent_approval_transactions import _confirmed_no_write_failure, _write_failure_facts
+from backend.approval.transactions import _confirmed_no_write_failure, _write_failure_facts
 from test_curve_fx_authoring_runtime_contract import method
 
 ROOT = Path(__file__).resolve().parents[1]

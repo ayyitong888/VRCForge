@@ -1,14 +1,14 @@
 """Shared tool trigger descriptions retain the existing exposure contract."""
 
-import agent_gateway
-import runtime_planner_service
-from agent_gateway import tool_usage_description
+from backend.tools import catalog
+from backend.context.observations import planner_tool_usage_description
+from tool_usage_contract import tool_usage_description
 
 
 def test_gateway_and_planner_keep_identical_trigger_descriptions() -> None:
     for write in (False, True):
         for summary in ("", "Inspect avatar items", "When to use: A\nWhen NOT to use: B\nNegative example: C"):
-            assert agent_gateway.tool_usage_description("inspect", summary, write=write) == runtime_planner_service.tool_usage_description("inspect", summary, write=write)
+            assert catalog.tool_usage_description("inspect", summary, write=write) == planner_tool_usage_description("inspect", summary, write=write)
 
 
 def test_shared_renderer_preserves_all_trigger_sections_and_write_policy() -> None:

@@ -1,5 +1,6 @@
 """Run a registry-owned child through the existing supervised Agent runtime."""
 from __future__ import annotations
+from backend.context import observations
 
 import json
 import re
@@ -7,13 +8,13 @@ from contextvars import ContextVar
 from threading import Event, Thread
 from typing import Any
 
-from agent_runtime_run_ledger import AgentRuntimeRunLedger
+from backend.sessions.runs import AgentRuntimeRunLedger
 from agent_tool_result_reader import PAGE_SCHEMA
 from background_goal_runtime import classify_runtime_step_failure
 from diagnostic_privacy import redact_public_evidence
 from planner_structured_tool_evidence import project_structured_tool_evidence
 from runtime_error_schema import runtime_error
-from runtime_planner_service import RuntimePlannerService, sanitize_planner_observation_text
+from backend.context.observations import sanitize_planner_observation_text
 
 _CURRENT_CHILD = ContextVar("sub_agent_runtime_owner", default=None)
 
@@ -82,7 +83,7 @@ def project_child_handoff_evidence(tool: str, result: Any, *, max_chars: int) ->
         return sanitize_planner_observation_text(redact_child_result_references(str(value)), limit)
 
     evidence = project_structured_tool_evidence(result, sanitize_text=sanitize, max_chars=max_chars)
-    completeness = RuntimePlannerService.model_source_completeness({"tool": tool, "result": result})
+    completeness = observations.model_source_completeness({"tool": tool, "result": result})
     if completeness:
         evidence["sourceCompleteness"] = completeness
     evidence["sourceIncomplete"] = bool(evidence.get("sourceTruncated") or any(
@@ -93,10 +94,10 @@ def project_child_handoff_evidence(tool: str, result: Any, *, max_chars: int) ->
     return evidence
 
 
-def forward_child_cancellation(gateway: Any) -> None:
+def forward_child_cancellation(request_cancel) -> None:
     owner = _CURRENT_CHILD.get()
     if owner is not None and owner["event"].is_set():
-        gateway.request_runtime_cancel({"sessionId": owner["sessionId"], "clientTurnId": owner["clientTurnId"],
+        request_cancel({"sessionId": owner["sessionId"], "clientTurnId": owner["clientTurnId"],
                                         "reason": "sub_agent_cancelled"})
 
 
@@ -179,7 +180,7 @@ def project_child_budget_pause(raw: dict[str, Any], task: str) -> dict[str, Any]
     }
 
 
-def run_child_runtime(gateway: Any, *, task: str, child_session_id: str, model: str,
+def run_child_runtime(turns, *, task: str, child_session_id: str, model: str,
                       system_prompt: str, max_steps: int | None, project_path: str,
                       selected_materials: list[dict], cancel_event: Event,
                       client_turn_id: str = "", is_resume: bool = False,
@@ -220,7 +221,7 @@ def run_child_runtime(gateway: Any, *, task: str, child_session_id: str, model: 
     def watch_cancel() -> None:
         while not finished.wait(0.02):
             if cancel_event.is_set():
-                gateway.request_runtime_cancel({"sessionId": child_session_id, "clientTurnId": client_turn_id,
+                turns.cancellation.request_runtime_cancel({"sessionId": child_session_id, "clientTurnId": client_turn_id,
                                                 "reason": "sub_agent_cancelled"})
                 return
 
@@ -230,8 +231,8 @@ def run_child_runtime(gateway: Any, *, task: str, child_session_id: str, model: 
     token = _CURRENT_CHILD.set({"event": cancel_event, "sessionId": child_session_id, "clientTurnId": client_turn_id})
     watcher.start()
     try:
-        with gateway.runtime_planner.bind_role_instructions(system_prompt, allowed_tools=allowed_tools):
-            raw = gateway.runtime_message(params, agent_name=("sub-agent-worker" if execution_worker else "sub-agent"), child_read_roots=general_read_roots)
+        with turns.runtime_planner.bind_role_instructions(system_prompt, allowed_tools=allowed_tools):
+            raw = turns.run_turn(params, agent_name=("sub-agent-worker" if execution_worker else "sub-agent"), child_read_roots=general_read_roots)
     finally:
         finished.set()
         watcher.join()

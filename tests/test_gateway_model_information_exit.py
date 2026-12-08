@@ -42,8 +42,8 @@ def test_gateway_keeps_complete_projection_available_through_scoped_reader():
                 "skillParams": request["arguments"], "continueLoop": True, "nextStep": "call_skill"}
 
     try:
-        with patch.object(gateway.runtime_planner, "plan_agent_turn", side_effect=plan):
-            response = gateway.runtime_message({"message": "Inspect the supplied data", "session_id": "model-information"})
+        with patch.object(gateway.turns.runtime_planner, "plan_agent_turn", side_effect=plan):
+            response = gateway.turns.run_turn({"message": "Inspect the supplied data", "session_id": "model-information"})
         assert response["plan"]["nextStep"] == "done"
         assert len(pages) > 1
         assert all(step["tool"] == TOOL_NAME for step in response["steps"][1:])
@@ -56,7 +56,7 @@ def test_gateway_context_pages_are_turn_owned_without_fake_tool_actions():
     fixture = _Fixture("test_loaded_skill_policy_blocks_disallowed_tool_then_allows_real_evidence")
     fixture.setUp()
     gateway = fixture.gateway
-    observe = gateway.runtime_observe
+    observe = gateway.turns.runtime_observe
     tail = "COMPLETE_CONTEXT_LAST_FACT"
     parts = []
     original = []
@@ -90,9 +90,9 @@ def test_gateway_context_pages_are_turn_owned_without_fake_tool_actions():
                 "skillParams": request["arguments"], "continueLoop": True, "nextStep": "call_skill"}
 
     try:
-        with patch.object(gateway, "runtime_observe", side_effect=observe_context), \
-                patch.object(gateway.runtime_planner, "plan_agent_turn", side_effect=plan):
-            response = gateway.runtime_message({"message": "Inspect my context", "session_id": "context-information"})
+        with patch.object(gateway.turns, "runtime_observe", side_effect=observe_context), \
+                patch.object(gateway.turns.runtime_planner, "plan_agent_turn", side_effect=plan):
+            response = gateway.turns.run_turn({"message": "Inspect my context", "session_id": "context-information"})
         assert response["plan"]["nextStep"] == "done"
         assert len(parts) > 1
         assert all(step["tool"] == TOOL_NAME for step in response["steps"])

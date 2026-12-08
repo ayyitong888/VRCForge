@@ -1,8 +1,11 @@
+from backend.context import assembly as context_assembly
 from types import SimpleNamespace
 
 import pytest
 
-from runtime_planner_service import PlannerCatalogSnapshot, RuntimePlannerService, planner_read_output_evidence
+from backend.tools.contracts import PlannerCatalogSnapshot
+from backend.agent.planner import RuntimePlannerService
+from backend.context.observations import planner_read_output_evidence
 
 
 @pytest.mark.parametrize("tool,key", [
@@ -50,19 +53,19 @@ def test_single_file_search_locator_is_same_exact_call_target():
 
 def test_directory_listing_complete_model_information_keeps_unicode_locators():
     root = "E:/fixture/初音のVRC小店/_VRCForge_LocalFitReview"
-    planner = RuntimePlannerService.__new__(RuntimePlannerService)
+    planner = RuntimePlannerService(catalog=None, desktop=None)
     planner._catalog = SimpleNamespace(read=lambda *args, **kwargs: PlannerCatalogSnapshot())
     step = {"tool": "vrcforge_list_directory", "status": "executed", "result": {
         "path": root, "entries": [{"name": "模型1件", "path": root + "/模型1件", "type": "directory"}],
         "truncated": False, "hasMore": False, "totalCount": 1,
     }, "outcome": {"status": "ok"}}
-    complete = planner.complete_model_information(step)
+    complete = context_assembly.complete_model_information(planner.projection, step)
     assert root + "/模型1件" in complete
     assert '"relativeTo":"exact_tool_call_path"' in complete
 
 
 def test_parameter_descriptions_keep_complete_callable_schema():
-    from runtime_planner_service import bounded_planner_tool_schema
+    from backend.tools.schemas import bounded_planner_tool_schema
     schema = bounded_planner_tool_schema({"type": "object", "description": "bulk root prose", "properties": {
         f"field{i}": {"type": "string", "description": "semantic " * 100} for i in range(35)
     }})

@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote, unquote
 
-from agent_runtime_followup_queue import (
+from backend.sessions.queue import (
     AGENT_RELAY_INPUT_PREFIX,
     AGENT_RELAY_REPLAY_INPUT_PREFIX,
     MAX_CROSS_SESSION_WAKE_HOPS,

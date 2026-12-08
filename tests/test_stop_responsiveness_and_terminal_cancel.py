@@ -8,7 +8,7 @@ import threading
 import time
 from types import SimpleNamespace
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 import responses_native_protocol
 from unity_mcp_core_auth import UnityMcpCoreConnection, UnityMcpCoreError
 import unity_mcp_core_client
@@ -55,7 +55,7 @@ def test_late_cancel_on_terminal_turn_short_circuits_without_duplicate_events(tm
 
     events_before = gateway.runtime_runs.read_events(limit=0)
     for _ in range(3):
-        result = gateway.request_runtime_cancel({
+        result = gateway.turns.cancellation.request_runtime_cancel({
             "sessionId": session_id,
             "turnId": turn_id,
             "clientTurnId": client_turn_id,
@@ -96,7 +96,7 @@ def test_late_cancel_on_ledger_only_terminal_turn_short_circuits(tmp_path: Path)
         "unityWriteMayHaveExecuted": False,
     })
 
-    result = gateway.request_runtime_cancel({
+    result = gateway.turns.cancellation.request_runtime_cancel({
         "sessionId": session_id,
         "turnId": turn_id,
         "clientTurnId": client_turn_id,
@@ -145,7 +145,7 @@ def test_blocked_turn_is_not_treated_as_already_terminal(tmp_path: Path) -> None
         },
     )
 
-    result = gateway.request_runtime_cancel({
+    result = gateway.turns.cancellation.request_runtime_cancel({
         "sessionId": session_id,
         "turnId": turn_id,
         "clientTurnId": client_turn_id,
@@ -192,7 +192,7 @@ def test_question_continuation_transitions_publish_redacted_updates(tmp_path: Pa
         runtimeContinuationClientTurnId=continuation_cid,
         runtimeContinuationTurnId="",
     )
-    cancel_result = gateway.request_runtime_cancel({
+    cancel_result = gateway.turns.cancellation.request_runtime_cancel({
         "sessionId": session_id,
         "clientTurnId": continuation_cid,
         "reason": "user_stop_question_continuation",
@@ -206,7 +206,7 @@ def test_question_continuation_transitions_publish_redacted_updates(tmp_path: Pa
     assert "_nativeConversation" not in json.dumps(posted[-1])
 
     posted.clear()
-    settled = gateway._settle_saved_question_answer(qid)
+    settled = gateway.continuations._settle_saved_question_answer(qid)
     assert settled["status"] == "settled_without_dispatch"
     assert posted and posted[-1]["runtimeContinuationStatus"] == "settled_without_dispatch"
     assert "runtimeTaskSeed" not in posted[-1]
@@ -324,12 +324,12 @@ def test_parked_parent_subagent_cancel_reports_dispatch_stopped_only_when_comple
     gateway.bind_runtime_subagent_control(
         active_parent_task_ids=lambda _session_id, **_kw: ["sub-1", "sub-2"],
         cancel_task=lambda task_id: cancelled_ids.append(task_id) or {"ok": True},
-        role_catalog=lambda: [],
+        role_catalog=[],
         worker_turn_settled=lambda *_a, **_kw: None,
         parent_delivery_pending=lambda *_a, **_kw: False,
     )
 
-    clean = gateway.request_runtime_cancel({
+    clean = gateway.turns.cancellation.request_runtime_cancel({
         "sessionId": "session-parked",
         "turnId": "turn-parked",
         "clientTurnId": "client-parked",
@@ -345,11 +345,11 @@ def test_parked_parent_subagent_cancel_reports_dispatch_stopped_only_when_comple
     gateway_partial.bind_runtime_subagent_control(
         active_parent_task_ids=lambda _session_id, **_kw: ["sub-ok", "sub-fail"],
         cancel_task=lambda task_id: {"ok": task_id == "sub-ok"},
-        role_catalog=lambda: [],
+        role_catalog=[],
         worker_turn_settled=lambda *_a, **_kw: None,
         parent_delivery_pending=lambda *_a, **_kw: False,
     )
-    partial = gateway_partial.request_runtime_cancel({
+    partial = gateway_partial.turns.cancellation.request_runtime_cancel({
         "sessionId": "session-parked-2",
         "turnId": "turn-parked-2",
         "clientTurnId": "client-parked-2",

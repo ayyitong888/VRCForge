@@ -5,7 +5,7 @@ import zipfile
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from test_checkpoint_archive_atomic_restore import deny_replace
 
 
@@ -31,7 +31,7 @@ def create(service, project, record):
 
 
 def capture(project, checkpoint):
-    from checkpoint_asset_footprint import capture_created_asset_post_state
+    from backend.approval.checkpoints import capture_created_asset_post_state
     return capture_created_asset_post_state(project, checkpoint)
 
 
