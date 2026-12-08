@@ -73,6 +73,7 @@ def test_controller_has_typed_ports_direct_routes_and_registry_handlers() -> Non
     dashboard_source = (ROOT / "dashboard_server.py").read_text(encoding="utf-8")
     package_source = (ROOT / "backend/skills/packages.py").read_text(encoding="utf-8")
     routes_source = (ROOT / "backend/transport/http/skills.py").read_text(encoding="utf-8")
+    write_registrations = (ROOT / "backend/host/register_writes.py").read_text(encoding="utf-8")
     owner_source = (ROOT / "skill_package_controller.py").read_text(encoding="utf-8")
     dashboard_tree = ast.parse(dashboard_source)
     dashboard_bindings = {
@@ -85,7 +86,7 @@ def test_controller_has_typed_ports_direct_routes_and_registry_handlers() -> Non
     assert "_SKILL_PACKAGE_CONTROLLER" not in dashboard_source
     assert "self.controller = SkillPackageController(" in package_source
     assert routes_source.count("packages.controller.") == 3
-    assert dashboard_source.count("SKILL_PACKAGES.controller.") == 3
+    assert write_registrations.count("skill_packages.controller.") == 3
     assert SkillPackageController.__slots__ == ("_ports",)
     assert set(SkillPackageControllerPorts.__dataclass_fields__) == {
         "make_service",

@@ -1,8 +1,6 @@
 from __future__ import annotations
 from backend.unity import approved_writes
 
-from functools import partial
-
 import re
 from copy import deepcopy
 from pathlib import Path
@@ -10,7 +8,6 @@ from unittest.mock import patch
 
 import pytest
 
-from backend.transport.auth import authenticate_agent_request
 from fastapi.testclient import TestClient
 
 from backend.common import values as backend_values
@@ -1163,10 +1160,13 @@ def test_fastapi_preview_request_and_approved_execution_chain(
         tmp_path / "gateway" / "audit",
     )
     gateway.approval_transactions.checkpoint_prepare_handler = lambda _root: {"ok": True}
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(
-        dashboard_server, "authenticate_agent_request", partial(authenticate_agent_request, config=gateway.external_config),
+        dashboard_server.AGENT_GATEWAY.external_config, "ensure_config", gateway.external_config.ensure_config,
     )
+    requests = dashboard_server.EXTERNAL_AGENT_REQUESTS
+    monkeypatch.setattr(requests, "calls", gateway.tool_calls)
+    monkeypatch.setattr(requests, "guard_project_scope", gateway._guard_external_mcp_project_scope)
+    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
     dashboard_server.register_agent_gateway_tools()
     config = gateway.external_config.ensure_config()
     config.enabled = True

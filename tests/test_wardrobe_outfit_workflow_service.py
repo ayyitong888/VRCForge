@@ -573,6 +573,7 @@ def test_dashboard_composes_clothing_fx_reads_without_legacy_facades() -> None:
 
 def test_dashboard_has_no_outfit_read_import_or_dead_wrapper_facades() -> None:
     source = (REPO_ROOT / "dashboard_server.py").read_text(encoding="utf-8")
+    write_registrations = (REPO_ROOT / "backend/host/register_writes.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     bindings = {
         item.name
@@ -638,9 +639,8 @@ def test_dashboard_has_no_outfit_read_import_or_dead_wrapper_facades() -> None:
     assert "CLOTHING_FX_APPROVED_WRITE = ClothingFxApprovedWriteService(" in source
     assert "preview=CLOTHING_FX_READ.preview_apply_clothing_fx" in source
     assert "apply_clothing_fx=CLOTHING_FX_APPROVED_WRITE.execute" in source
-    assert (
-        "WARDROBE_OUTFIT_APPROVED_WRITES.apply_clothing_fx" in source
-    )
+    assert "wardrobe_outfit_approved_writes=WARDROBE_OUTFIT_APPROVED_WRITES" in source
+    assert "wardrobe_outfit_approved_writes.apply_clothing_fx" in write_registrations
     assert "preview_setup_outfit=SETUP_OUTFIT_PREVIEW.preview" in source
     assert "setup_outfit=SETUP_OUTFIT_APPROVED_WRITE.execute" in source
     assert (

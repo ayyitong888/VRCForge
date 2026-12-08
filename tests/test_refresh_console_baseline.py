@@ -15,7 +15,7 @@ def test_registered_refresh_attaches_errors_without_failing_on_warnings(mode, mo
         errors=[{'message': 'error CS0000'}] if mode == 'error' else [],
     )
     verifier = UnityConsoleCompletionVerifier(lambda _: after, timeout_seconds=2, sleep=lambda _: None)
-    monkeypatch.setattr(server, 'UNITY_CONSOLE_COMPLETION_VERIFIER', verifier)
+    monkeypatch.setattr(server.UNITY_CONSOLE_COMPLETION_VERIFIER, 'finalize', verifier.finalize)
     args = {'projectPath': 'D:/Project'}
     raw = {
         'ok': mode != 'pending',
@@ -40,11 +40,10 @@ def test_registered_refresh_shared_recovery_closes_without_fabricating_commit(tm
     name = 'vrcforge_refresh_asset_database'
     gateway._write_handlers[name] = server.AGENT_GATEWAY._write_handlers[name]
     service = gateway.approval_transactions
-    monkeypatch.setattr(
-        server,
-        'UNITY_CONSOLE_COMPLETION_VERIFIER',
-        UnityConsoleCompletionVerifier(lambda _: snapshot(warnings=[WARNING]), timeout_seconds=2, sleep=lambda _: None),
+    verifier = UnityConsoleCompletionVerifier(
+        lambda _: snapshot(warnings=[WARNING]), timeout_seconds=2, sleep=lambda _: None,
     )
+    monkeypatch.setattr(server.UNITY_CONSOLE_COMPLETION_VERIFIER, 'finalize', verifier.finalize)
     prepared = service.prepare_external_mcp_write(name, {'projectPath': str(project), 'resolvePackages': True})
     monkeypatch.setattr(
         type(service),

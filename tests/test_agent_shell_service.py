@@ -1406,6 +1406,7 @@ def test_shell_owner_wiring_has_no_gateway_compatibility_surface() -> None:
     root = Path(__file__).resolve().parents[1]
     gateway_source = (root / "agent_gateway.py").read_text(encoding="utf-8")
     dashboard_source = (root / "dashboard_server.py").read_text(encoding="utf-8")
+    lifecycle_source = (root / "backend/host/lifecycle.py").read_text(encoding="utf-8")
     approval_source = (root / "backend/approval/transactions.py").read_text(encoding="utf-8")
 
     for method_name in (
@@ -1416,8 +1417,9 @@ def test_shell_owner_wiring_has_no_gateway_compatibility_surface() -> None:
         "_run_shell_command",
     ):
         assert f"def {method_name}(" not in gateway_source
-    assert "AGENT_GATEWAY.shell.start()" in dashboard_source
-    assert "AGENT_GATEWAY.shell.shutdown" in dashboard_source
+    assert "shell=AGENT_GATEWAY.shell," in dashboard_source
+    assert "runtime.shell.start()" in lifecycle_source
+    assert "asyncio.to_thread(runtime.shell.shutdown)" in lifecycle_source
     assert "AGENT_GATEWAY.shell.execute_payload" in dashboard_source
     assert "self._ports.shell_execute_payload" in approval_source
     assert "self.shell." not in approval_source

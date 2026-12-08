@@ -3,11 +3,11 @@ import hmac
 import json
 import shutil
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.workspace import connection as workspace_connection
 from backend.workspace import processes as workspace_processes
 from backend.workspace import projects as workspace_projects
 from backend.workspace import selection as workspace_selection
@@ -139,11 +139,11 @@ def test_agent_launch_and_scoped_core_read_select_only_the_verified_editor(
         "projectPath": args["projectPath"], "ready": observed["connected"],
         "handshakeVerified": observed["connected"], "runtimeCoreInfo": {"processId": observed["pid"]},
     })
-    monkeypatch.setattr(server, "load_dashboard_settings", lambda request: request)
-    monkeypatch.setattr(server, "UNITY_STATUS", SimpleNamespace(build_unity_status_snapshot=lambda request: {
+    monkeypatch.setattr(workspace_connection, "load_dashboard_settings", lambda request, *, api_config: request)
+    monkeypatch.setattr(type(server.UNITY_STATUS), "build_unity_status_snapshot", lambda self, request: {
         "projectPath": request.project_path or target, "connected": observed["connected"],
         "selectedInstanceMatched": observed["connected"], "activeInstance": {"processId": observed["pid"]},
-    }))
+    })
     open_editor = server.AGENT_GATEWAY._write_handlers["vrcforge_open_unity_project"].handler
     read_scoped = server.AGENT_GATEWAY._tools[read_tool].handler
 

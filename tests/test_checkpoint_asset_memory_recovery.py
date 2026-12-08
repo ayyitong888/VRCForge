@@ -36,8 +36,9 @@ def test_zero_disk_diff_needs_exact_asset_reload_receipt(tmp_path, monkeypatch, 
     import dashboard_server as server
     from backend.approval.transactions import _domain_write_receipt
     from agent_tool_result_contract import normalize_agent_tool_result
-    registered = server.AGENT_GATEWAY._write_handlers["vrcforge_restore_checkpoint"]
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
+    server.register_agent_gateway_tools()
+    registered = gateway._write_handlers["vrcforge_restore_checkpoint"]
     result = registered.handler({"checkpointId": "memory", "preview": False})
     receipt = _domain_write_receipt({"result": result})
     outcome = normalize_agent_tool_result({"ok": result["ok"], "result": result}, write=True, fallback_summary="Checkpoint restore")
@@ -94,8 +95,9 @@ def test_archive_restore_without_asset_baseline_reports_its_settlement(tmp_path,
     service.checkpoint_restore_prepare_handler = lambda _, **kwargs: {"ok": True, "scenes": []}
     service.checkpoint_restore_handler = lambda *_: {"ok": reload_ok}
     import dashboard_server as server
-    handler = server.AGENT_GATEWAY._write_handlers["vrcforge_restore_checkpoint"].handler
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
+    server.register_agent_gateway_tools()
+    handler = gateway._write_handlers["vrcforge_restore_checkpoint"].handler
     result = handler({"checkpointId": checkpoint["id"], "preview": False})
     outcome = normalize_agent_tool_result({"ok": result["ok"], "result": result}, write=True, fallback_summary="Checkpoint restore")
     assert (assets / "Keep.txt").read_bytes() == b"before"

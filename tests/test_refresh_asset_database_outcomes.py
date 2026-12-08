@@ -220,7 +220,7 @@ def test_package_resolution_refresh_passes_actual_external_write_completion_guar
         }
 
     verifier = UnityConsoleCompletionVerifier(read_snapshot, timeout_seconds=2, sleep=lambda _: None)
-    monkeypatch.setattr(dashboard_server, "UNITY_CONSOLE_COMPLETION_VERIFIER", verifier)
+    monkeypatch.setattr(dashboard_server.UNITY_CONSOLE_COMPLETION_VERIFIER, "finalize", verifier.finalize)
     monkeypatch.setattr(type(service), "_create_pre_write_checkpoint", lambda *_: {
         "ok": True, "status": "ready", "id": "ckpt_refresh", "projectRoot": str(project),
     })

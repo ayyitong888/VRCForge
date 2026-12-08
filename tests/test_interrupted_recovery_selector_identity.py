@@ -13,7 +13,8 @@ TOOLS=['vrcforge_resolve_interrupted_apply_recovery','vrcforge_preview_interrupt
 def ports(tmp_path,monkeypatch):
  gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
  svc = gateway.checkpoint_recovery
- monkeypatch.setattr(d.AGENT_GATEWAY, "checkpoint_recovery", svc)
+ monkeypatch.setattr(d, "AGENT_GATEWAY", gateway)
+ d.register_agent_gateway_tools()
  records = [
      {"id": "A", "checkpointId": "CA", "status": "applying", "updatedAt": "2026-01-02"},
      {"id": "B", "checkpointId": "CB", "status": "applying", "updatedAt": "2026-01-01"},

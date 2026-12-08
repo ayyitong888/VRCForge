@@ -86,13 +86,14 @@ def test_dialog_discovery_ignores_import_workers_but_keeps_editor_ambiguity(proc
 
 def test_import_worker_alone_does_not_make_project_look_open(process_snapshot):
     import dashboard_server as host
+    from backend.unity import checkpoint_io
 
     project, processes = process_snapshot
     del processes[101]
     assert editor_processes.discover_running_unity_projects() == []
     assert host.KNOW_YOURSELF_READINESS._ports.list_running_unity_processes_strict() == []
     assert native.resolve_unity_project_process_id(project) is None
-    assert host._checkpoint_restore_editor_is_definitely_closed(project) is False
+    assert checkpoint_io._checkpoint_restore_editor_is_definitely_closed(project) is False
 
 
 def test_install_refresh_does_not_dispatch_to_an_unidentified_or_ambiguous_editor(process_snapshot, monkeypatch):

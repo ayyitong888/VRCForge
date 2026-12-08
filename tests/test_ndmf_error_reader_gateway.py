@@ -45,8 +45,8 @@ def test_registered_ndmf_reader_routes_once_and_preserves_real_error_payload():
         "message": "InvalidOperationException: NDMF fixture build failed",
         "severity": "InternalError", "avatar": "Fixture", "pass": "Optimize",
     }]}
-    with patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()) as load, \
-            patch("dashboard_server.invoke_unity_mcp", return_value=backend_values.McpResult(
+    with patch("backend.unity.job_status.load_dashboard_settings", return_value=SimpleNamespace()) as load, \
+            patch("backend.unity.job_status.invoke_unity_mcp", return_value=backend_values.McpResult(
                 exit_code=0, stdout="ok", stderr="", payload={"data": payload},
             )) as invoke:
         actual = dashboard_server.AGENT_GATEWAY._tools[TOOL].handler({"projectPath": "D:/Fixture"})
@@ -58,8 +58,8 @@ def test_registered_ndmf_reader_routes_once_and_preserves_real_error_payload():
 
 def test_registered_ndmf_reader_preserves_empty_last_report_payload():
     payload = {"ndmfErrorCount": 0, "ndmfErrors": []}
-    with patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()), \
-            patch("dashboard_server.invoke_unity_mcp", return_value=backend_values.McpResult(
+    with patch("backend.unity.job_status.load_dashboard_settings", return_value=SimpleNamespace()), \
+            patch("backend.unity.job_status.invoke_unity_mcp", return_value=backend_values.McpResult(
                 exit_code=0, stdout="ok", stderr="", payload={"data": payload},
             )):
         actual = dashboard_server.AGENT_GATEWAY._tools[TOOL].handler({"projectPath": "D:/Fixture"})
@@ -75,8 +75,8 @@ def test_registered_ndmf_reader_preserves_failed_read_instead_of_zero_errors():
     }
     structured = {"success": False, "code": "ndmf_report_read_failed",
                   "error": "NDMF report read failed: report getter exploded", "data": payload}
-    with patch("dashboard_server.load_dashboard_settings", return_value=SimpleNamespace()), \
-            patch("dashboard_server.invoke_unity_mcp", return_value=backend_values.McpResult(
+    with patch("backend.unity.job_status.load_dashboard_settings", return_value=SimpleNamespace()), \
+            patch("backend.unity.job_status.invoke_unity_mcp", return_value=backend_values.McpResult(
                 exit_code=1, stdout="", stderr="", payload={"isError": True, "structuredContent": structured},
             )):
         actual = dashboard_server.AGENT_GATEWAY._tools[TOOL].handler({"projectPath": "D:/Fixture"})
