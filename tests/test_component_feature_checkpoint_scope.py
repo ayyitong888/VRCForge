@@ -1,4 +1,5 @@
 """Component feature writes bind their frozen Core call to one scene checkpoint."""
+from backend.unity import checkpoint_io
 from backend.unity import editor as unity_editor
 from copy import deepcopy
 from dataclasses import replace
@@ -10,6 +11,7 @@ from test_agent_checkpoint_recovery_service import _gateway
 from test_component_feature_write import toggle_request, preview_payload, wrapper
 from test_scene_workflow_checkpoint_scope import _target
 from component_feature_write import bind_authoritative_preview
+import backend.approval.transactions as approval_transactions
 
 
 TOOL = "vrcforge_create_component_feature"
@@ -42,12 +44,12 @@ def case(tmp_path, monkeypatch):
     monkeypatch.setattr(unity_editor, "list_execution_targets_sync",
                         lambda query: observed.append(("discover", deepcopy(query))) or
                         {"ok": True, "targets": [deepcopy(target)]})
-    monkeypatch.setattr(server, "prepare_unity_checkpoint_sync",
+    monkeypatch.setattr(checkpoint_io, "prepare_unity_checkpoint_sync",
                         lambda project, **kwargs: observed.append(("prepare", project, kwargs)) or {"ok": True})
     return server, root, target, request, observed
 
 
-def test_registered_component_feature_checkpoint_archives_and_restores_only_scene(case, tmp_path):
+def test_registered_component_feature_checkpoint_archives_and_restores_only_scene(case, tmp_path, monkeypatch):
     server, root, target, request, observed = case
     original_request = deepcopy(request)
     handler = server.AGENT_GATEWAY._write_handlers[TOOL]
@@ -63,8 +65,8 @@ def test_registered_component_feature_checkpoint_archives_and_restores_only_scen
     service = gateway.approval_transactions
     service.register_write_handler(TOOL, "component feature", "medium", lambda _: None,
                                    checkpoint_prepare_handler=handler.checkpoint_prepare_handler)
-    service._ports = replace(service._ports, run_git=lambda *a, **k:
-                             {"ok": False, "returncode": 1, "stdout": "", "error": "not git"})
+    monkeypatch.setattr(approval_transactions, "run_git", lambda *a, **k:
+                        {"ok": False, "returncode": 1, "stdout": "", "error": "not git"})
     checkpoint = service._create_pre_write_checkpoint(
         {"id": "approval", "targetTool": TOOL},
         {**request, "archiveFiles": ["Assets/Unrelated.mat"]})

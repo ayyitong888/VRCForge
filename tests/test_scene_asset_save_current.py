@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.unity import approved_writes
 
 from backend.unity import asset_previews
 
@@ -160,7 +161,7 @@ def test_external_preview_rejection_preserves_core_reason_at_gateway_boundary(
     )
 
     with pytest.raises(tool_contracts.AgentGatewayError) as captured:
-        dashboard_server.prepare_save_current_scene_request(
+        approved_writes.prepare_save_current_scene_request(
             {"projectPath": str(tmp_path)},
             None,
         )
@@ -206,7 +207,7 @@ def test_external_preview_rejection_exposes_nested_unity_core_reason(
     )
 
     with pytest.raises(tool_contracts.AgentGatewayError) as captured:
-        dashboard_server.prepare_save_current_scene_request(
+        approved_writes.prepare_save_current_scene_request(
             {"projectPath": str(tmp_path), "scenePath": "Assets/AvatarAssembly.unity"},
             None,
         )
@@ -257,9 +258,9 @@ def test_external_facade_exposes_canonical_high_risk_scene_save() -> None:
     handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_scene_save"]
     assert TOOL_NAME == "vrc_save_current_scene"
     assert handler.risk_level == "high"
-    assert handler.request_preparer is not dashboard_server.prepare_save_current_scene_request
+    assert handler.request_preparer is not approved_writes.prepare_save_current_scene_request
     assert handler.requires_approved_execution_context is True
-    assert handler.approved_execution_plan_builder is dashboard_server.build_unity_mcp_write_execution_plan
+    assert handler.approved_execution_plan_builder is approved_writes.build_unity_mcp_write_execution_plan
     assert "When to use:" in handler.description
     assert "When NOT to use:" in handler.description
     assert "Negative example:" in handler.description

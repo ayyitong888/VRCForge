@@ -31,7 +31,7 @@ def create(service, project, record):
 
 
 def capture(project, checkpoint):
-    from checkpoint_asset_footprint import capture_created_asset_post_state
+    from backend.approval.checkpoints import capture_created_asset_post_state
     return capture_created_asset_post_state(project, checkpoint)
 
 

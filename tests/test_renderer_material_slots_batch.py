@@ -1,3 +1,4 @@
+from backend.unity import approved_writes
 from pathlib import Path
 import jsonschema
 import pytest
@@ -136,7 +137,7 @@ def test_existing_authoritative_adapter_and_scene_plan_use_one_core_call(tmp_pat
  assert len(calls)==1 and calls[0][0]=="vrc_set_renderer_material_slot"
  assert calls[0][1]["assignments"]==args["assignments"]
  assert calls[0][1]["expectedProjectPath"]==str(tmp_path)
- plan=dashboard_server.build_unity_mcp_write_execution_plan(canonical)
+ plan=approved_writes.build_unity_mcp_write_execution_plan(canonical)
  assert len(plan)==1 and plan[0][0]=="vrc_set_renderer_material_slot"
  assert plan[0][1]["assignments"]==args["assignments"] and plan[0][1]["expectedProjectPath"]==str(tmp_path)
  assert validate_authoritative_unity_write_result(canonical,applied())["verified"] is True

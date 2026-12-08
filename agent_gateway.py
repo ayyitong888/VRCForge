@@ -122,8 +122,8 @@ from backend.desktop import actions as desktop_actions, images as desktop_images
 from backend.desktop.agent_shell_process_supervisor import ShellSessionPorts
 
 if TYPE_CHECKING:
-    from agent_approval_transactions import AgentApprovalTransactionService
-    from agent_checkpoint_recovery import AgentCheckpointRecoveryService
+    from backend.approval.transactions import AgentApprovalTransactionService
+    from backend.approval.recovery import AgentCheckpointRecoveryService
 from backend.tasks.goals import (
     AgentGoalService,
     GoalApprovalStatePorts,
@@ -284,94 +284,17 @@ from backend.workspace.projects import extract_project_root
 from mcp_resource_registry import McpResourceRegistry
 from mcp_prompt_registry import McpPromptRegistry
 from operation_context import bind_operation_context
+from backend.approval.audit import AuditService
+from backend.approval.checkpoints import PROJECT_CHAT_CHECKPOINT_TARGET, is_unity_project_root
+from backend.approval.settings import AdvancedSettings
 
 
 _RUNTIME_TASK_LINK_AUTHORITY = object()
-ROLLBACK_POLICY_SCHEMA = "vrcforge.write_rollback_policy.v1"
-ROLLBACK_COVERAGE_AUDIT_SCHEMA = "vrcforge.rollback_coverage_audit.v1"
-APPLY_RECOVERY_SCHEMA = "vrcforge.interrupted_apply_recovery.v1"
 CONTEXT_USAGE_SCHEMA = "vrcforge.context_usage.v1"
 RUNTIME_CONTEXT_COMPACTION_SCHEMA = "vrcforge.runtime_context_compaction.v1"
 RUNTIME_CONTEXT_COMPACTION_TRIGGER_RATIO = 0.85
 RUNTIME_CONTEXT_COMPACTION_HARD_RATIO = 0.95
-UNITY_PROJECT_CHECKPOINT_SCOPE = ("Assets", "Packages", "ProjectSettings")
-LOCAL_STATE_CHECKPOINT_SCOPE = ("skill-packages", "skills")
-PROJECT_CHAT_CHECKPOINT_TARGET = "vrcforge_repair_project_chat_store"
 _EXTERNAL_CHECKPOINT_RESTORE_TOOLS = {"vrcforge_restore_checkpoint", "vrcforge_preview_restore_checkpoint"}
-PROJECT_CHAT_CHECKPOINT_MEMBER = ".vrcforge/chat-transcripts.json"
-LOCAL_STATE_CHECKPOINT_TARGETS = {
-    "vrcforge_create_installed_skill",
-    "vrcforge_import_skill_package",
-    "vrcforge_export_skill_package",
-    "vrcforge_set_skill_package_enabled",
-    "vrcforge_uninstall_skill_package",
-    "vrcforge_write_path_to_skill",
-}
-APPLY_RECOVERY_ACTIVE_STATUSES = {
-    "applying",
-    "pending",
-    "unknown",
-    "needs_recovery",
-    "restore_failed",
-    "rollback_failed",
-}
-APPLY_RECOVERY_EXEMPT_WRITE_TARGETS = {
-    "vrcforge_restore_checkpoint",
-    "vrcforge_resolve_interrupted_apply_recovery",
-}
-CHECKPOINT_ARCHIVE_BYTES_PER_MB = 1024 * 1024
-CHECKPOINT_RECORD_SCHEMA = "vrcforge.checkpoint.v1"
-AUTO_APPROVAL_MANUAL_WRITE_TOKENS = (
-    "delete",
-    "remove",
-    "restore",
-    "reset",
-    "clear",
-    "prune",
-    "uninstall",
-)
-WRITE_PATH_KEY_MARKERS = ("path", "root", "file", "dir", "directory", "folder")
-ROLLBACK_FRAMEWORK_PACKAGES = {
-    "modular_avatar": {
-        "label": "Modular Avatar",
-        "packageIds": ["nadena.dev.modular-avatar"],
-    },
-    "vrcfury": {
-        "label": "VRCFury",
-        "packageIds": ["com.vrcfury.vrcfury"],
-    },
-    "ndmf": {
-        "label": "NDMF",
-        "packageIds": ["nadena.dev.ndmf"],
-    },
-}
-UNITY_RESTORE_GENERATED_CACHE_DIRS = ("Bee", "ScriptAssemblies")
-# Unity Package Manager owns this tree and may hold files open; partial deletion corrupts the project cache.
-UNITY_RESTORE_PRESERVED_CACHE_DIRS = ("PackageCache",)
-
-
-def _checkpoint_record_state(payload: Any) -> str:
-    """Return valid, unknown_schema, or invalid for one checkpoint record."""
-
-    if not isinstance(payload, dict):
-        return "invalid"
-    schema = payload.get("schema")
-    if schema is not None and (not isinstance(schema, str) or not schema.strip()):
-        return "invalid"
-    if isinstance(schema, str) and schema != CHECKPOINT_RECORD_SCHEMA:
-        return "unknown_schema"
-    # Versionless legacy records and the current schema share these durable
-    # fields. They are required by listing, restore selection, and audit UI.
-    return (
-        "valid"
-        if all(
-            isinstance(payload.get(field), str) and bool(str(payload.get(field)).strip())
-            for field in ("id", "createdAt", "targetTool", "status")
-        )
-        else "invalid"
-    )
-
-
 # Runtime observation status is a bounded, read-only tool in its own category;
 # its start operation remains a supervised write handler.
 RUNTIME_DIRECT_SKILL_CATEGORIES = {"read/debug", "plan/preview", "runtime/observation"}
@@ -446,23 +369,6 @@ _EXTERNAL_GENERAL_READ_TOOLS = frozenset(
     }
 )
 
-
-SCOPED_ALLOW_RULE_FORBIDDEN_TOKENS = (
-    "delete",
-    "remove",
-    "restore",
-    "shell",
-    "package",
-    "uninstall",
-)
-ADJUSTMENT_CHECKPOINT_KINDS = {"face", "shader"}
-ADJUSTMENT_CHECKPOINT_TARGETS = {
-    "vrcforge_apply_blendshapes": "face",
-    "vrcforge_run_face_tuning": "face",
-    "vrcforge_undo_blendshapes": "face",
-    "vrcforge_apply_shader_tuning": "shader",
-    "vrcforge_restore_shader_tuning": "shader",
-}
 
 RUNTIME_ATTACHMENT_TEXT_MAX_CHARS = 524_288
 # Goal 唤醒调度的护栏：重复间隔必须落在 [5 分钟, 7 天]，
@@ -724,6 +630,12 @@ class AgentGateway(ExternalMcpApproval):
         # result other than the exact string ``allow_auto`` as manual review.
         # 审计 JSONL 追加锁：见 append_audit。
         self._audit_append_lock = threading.Lock()
+        self.audit = AuditService(
+            lock=self._audit_append_lock,
+            path=self.audit_dir / "approvals.jsonl",
+            rotate=rotate_jsonl_if_large,
+        )
+        self.settings = AdvancedSettings(self.external_config, self._lock, self.audit.append)
         # User-authored Skill CRUD and Doctor quarantine operate on the same
         # directory tree.  Keep that domain separate from the broad gateway
         # state lock so a repair cannot act on a stale manifest snapshot.
@@ -740,7 +652,7 @@ class AgentGateway(ExternalMcpApproval):
         project_chat_checkpoint_lock = threading.RLock()
         # 当用户把检查点存档目录迁出 C 盘后，这里缓存覆盖后的绝对路径，
         # 让 checkpoint_store_dir 走新位置；为空时回落到 audit_dir 下默认目录。
-        from agent_checkpoint_recovery import (
+        from backend.approval.recovery import (
             AgentCheckpointRecoveryService,
             CheckpointApprovalRecoveryPorts,
             CheckpointRecoveryPorts,
@@ -748,7 +660,7 @@ class AgentGateway(ExternalMcpApproval):
             CheckpointSkillsPort,
         )
 
-        self._checkpoint_recovery_owner = AgentCheckpointRecoveryService(
+        self.checkpoint_recovery = AgentCheckpointRecoveryService(
             CheckpointRecoveryPorts(
                 state=CheckpointRecoveryState(
                     checkpoint_storage_lock=self._checkpoint_storage_lock,
@@ -773,7 +685,7 @@ class AgentGateway(ExternalMcpApproval):
                 checkpoint_log_path=lambda: self.audit_dir / "checkpoints.jsonl",
                 adjustment_checkpoint_log_path=lambda: self.audit_dir / "adjustment-checkpoints.json",
                 apply_recovery_log_path=lambda: self.audit_dir / "apply-recoveries.jsonl",
-                checkpoint_store_dir=lambda: self.checkpoint_store_dir,
+                checkpoint_store_dir=lambda: self.external_config.checkpoint_store_override or self.audit_dir / "checkpoint-archives",
                 default_checkpoint_store_dir=lambda: self.audit_dir / "checkpoint-archives",
                 audit_dir=lambda: self.audit_dir,
                 user_constraints_path=lambda: self.instructions.path,
@@ -783,14 +695,13 @@ class AgentGateway(ExternalMcpApproval):
                 ),
                 ensure_config=self.external_config.ensure_config,
                 save_config=self.external_config.save_config,
-                append_audit=self.append_audit,
-                recent_audit_logs=lambda limit=100: self.approval_transactions.recent_audit_logs(limit),
-                run_git=self._run_git,
+                append_audit=self.audit.append,
+                recent_audit_logs=self.audit.recent_audit_logs,
                 ensure_jsonl_append_boundary_locked=self.journal.ensure_append_boundary,
                 invalidate_scan_results=self.tool_results.invalidate_scan_results,
             )
         )
-        from agent_approval_transactions import (
+        from backend.approval.transactions import (
             AgentApprovalTransactionService,
             ApprovalCheckpointRecoveryPorts,
             ApprovalGoalPorts,
@@ -799,7 +710,7 @@ class AgentGateway(ExternalMcpApproval):
             ApprovalTransactionState,
         )
 
-        self._approval_transaction_owner = AgentApprovalTransactionService(
+        self.approval_transactions = AgentApprovalTransactionService(
             ApprovalTransactionPorts(
                 state=ApprovalTransactionState(
                     shared_state_lock=self._lock,
@@ -812,41 +723,37 @@ class AgentGateway(ExternalMcpApproval):
                     skill_package_write_lock_bound=self._skill_package_write_lock_bound,
                 ),
                 checkpoint=ApprovalCheckpointRecoveryPorts(
-                    active_apply_recoveries=self._checkpoint_recovery_owner._active_apply_recoveries,
-                    append_apply_recovery_entry=self._checkpoint_recovery_owner._append_apply_recovery_entry,
-                    append_checkpoint=self._checkpoint_recovery_owner._append_checkpoint,
-                    build_checkpoint_rollback_coverage_audit=self._checkpoint_recovery_owner._build_checkpoint_rollback_coverage_audit,
-                    classify_apply_recovery_incident=self._checkpoint_recovery_owner._classify_apply_recovery_incident,
-                    create_archive_checkpoint=self._checkpoint_recovery_owner._create_archive_checkpoint,
-                    create_local_state_checkpoint=self._checkpoint_recovery_owner._create_local_state_checkpoint,
-                    create_project_chat_checkpoint=self._checkpoint_recovery_owner._create_project_chat_checkpoint,
-                    create_scene_precision_checkpoint=self._checkpoint_recovery_owner._create_scene_precision_checkpoint,
+                    active_apply_recoveries=self.checkpoint_recovery._active_apply_recoveries,
+                    append_apply_recovery_entry=self.checkpoint_recovery._append_apply_recovery_entry,
+                    append_checkpoint=self.checkpoint_recovery._append_checkpoint,
+                    build_checkpoint_rollback_coverage_audit=self.checkpoint_recovery._build_checkpoint_rollback_coverage_audit,
+                    classify_apply_recovery_incident=self.checkpoint_recovery._classify_apply_recovery_incident,
+                    create_archive_checkpoint=self.checkpoint_recovery._create_archive_checkpoint,
+                    create_local_state_checkpoint=self.checkpoint_recovery._create_local_state_checkpoint,
+                    create_project_chat_checkpoint=self.checkpoint_recovery._create_project_chat_checkpoint,
+                    create_scene_precision_checkpoint=self.checkpoint_recovery._create_scene_precision_checkpoint,
                     create_shell_operation_checkpoint=lambda root, record: self.checkpoint_recovery.create_shell_operation_checkpoint(root, record),
                     bind_shell_operation_checkpoint=lambda checkpoint, session_id: self.checkpoint_recovery.bind_shell_operation_checkpoint(checkpoint, session_id),
-                    settle_shell_operation_checkpoint=self._checkpoint_recovery_owner.settle_shell_operation_checkpoint,
+                    settle_shell_operation_checkpoint=self.checkpoint_recovery.settle_shell_operation_checkpoint,
                     stop_shell_operation_for_restore=lambda arguments: self.checkpoint_recovery.stop_shell_operation_for_restore(arguments),
-                    resolve_checkpoint_project_root=self._checkpoint_recovery_owner._resolve_checkpoint_project_root,
-                    prune_checkpoint_archives=self._checkpoint_recovery_owner.prune_checkpoint_archives,
-                    project_chat_checkpoint_lock=lambda: self._checkpoint_recovery_owner.project_chat_checkpoint_lock,
-                    project_storage_scope=self._checkpoint_recovery_owner.project_storage_scope,
+                    resolve_checkpoint_project_root=self.checkpoint_recovery._resolve_checkpoint_project_root,
+                    prune_checkpoint_archives=self.checkpoint_recovery.prune_checkpoint_archives,
+                    project_chat_checkpoint_lock=lambda: self.checkpoint_recovery.project_chat_checkpoint_lock,
+                    project_storage_scope=self.checkpoint_recovery.project_storage_scope,
                 ),
-                audit_log_path=lambda: self.audit_dir / "approvals.jsonl",
+                audit_log_path=lambda: self.audit.path,
                 skills=ApprovalSkillsPort(write_lock=user_skill_lock),
                 shell_manual_approval_reason=lambda classification: self.shell.manual_approval_reason(classification),
                 shell_execute_payload=lambda params, **lifecycle: shell_tools.execute_approved_process(params, **lifecycle),
-                checkpoint_pathspecs=self._checkpoint_pathspecs,
-                is_unity_project_root=self._is_unity_project_root,
                 runtime_cancel_requested=self._runtime_session_state.cancel_requested,
                 runtime_scene_save_deferred=self._runtime_scene_save_deferred,
                 normalize_project_category_allow_rules=normalize_project_category_allow_rules,
-                run_git=self._run_git,
                 signal_background_activity=self.signal_background_activity,
                 tool_params_audit=self._tool_params_audit,
                 validated_memory_evidence_for_applied_write=validated_memory_evidence_for_applied_write,
                 with_user_constraints=with_user_constraints,
-                write_handler_allows_future_category=self._write_handler_allows_future_category,
                 write_handler_visible=self.write_handler_available,
-                append_audit=self.append_audit,
+                append_audit=self.audit.append,
                 authenticate=partial(authenticate, self.external_config),
                 call_tool=self._call_registered_tool,
                 ensure_config=self.external_config.ensure_config,
@@ -951,7 +858,7 @@ class AgentGateway(ExternalMcpApproval):
                 "cancelled": bool(event.get("cancelled")),
                 "terminationFailed": bool(event.get("terminationFailed")),
             }
-            self.append_audit(safe_event)
+            self.audit.append(safe_event)
             runtime_session_id = str(event.get("runtimeSessionId") or "")
             turn_id = str(event.get("turnId") or "")
             client_turn_id = str(event.get("clientTurnId") or "")
@@ -1000,7 +907,7 @@ class AgentGateway(ExternalMcpApproval):
                     if staged:
                         self._dispatch_runtime_shell_continuation(safe_event["shellSessionId"])
                 except Exception:  # noqa: BLE001 - process completion is already terminal.
-                    self.append_audit(
+                    self.audit.append(
                         {
                             "event": "runtime_shell_task_continuation_failed",
                             "shellSessionId": safe_event["shellSessionId"],
@@ -1029,7 +936,7 @@ class AgentGateway(ExternalMcpApproval):
                     redact=redact_sensitive,
                     apply_saved_scope=self.approval_transactions.apply_saved_scope,
                 ),
-                append_audit=self.append_audit,
+                append_audit=self.audit.append,
                 permission_audit_context=self.approval_transactions.permission_audit_context,
                 cancellation_requested=(
                     lambda session_id, turn_id, client_turn_id: self._runtime_session_state.cancel_requested(
@@ -1039,7 +946,7 @@ class AgentGateway(ExternalMcpApproval):
                     )
                 ),
                 default_workspace_root=default_shell_workspace_root,
-                is_unity_project_root=self._is_unity_project_root,
+                is_unity_project_root=is_unity_project_root,
                 error_factory=lambda detail, status: AgentGatewayError(detail, status_code=status),
                 session_finished=shell_session_finished,
                 invalidate_scan_results=self.tool_results.invalidate_scan_results,
@@ -1097,7 +1004,7 @@ class AgentGateway(ExternalMcpApproval):
                     and self.write_handler_available(handler, config)
                 ),
                 computer_use_model_invocable=lambda config: self._desktop.computer_use_model_invocable(config),
-                append_audit=self.append_audit,
+                append_audit=self.audit.append,
                 user_skill_lock=user_skill_lock,
                 local_state_write_guard=self.local_state_write_guard,
             )
@@ -1214,7 +1121,7 @@ class AgentGateway(ExternalMcpApproval):
                 tool_params_audit=self._tool_params_audit,
                 read_user_constraints=self.instructions.read,
                 inject_user_constraints=inject_user_constraints,
-                append_audit=self.append_audit,
+                append_audit=self.audit.append,
                 redact=redact_sensitive,
                 redact_runtime_result=redact_runtime_tool_result,
                 summarize_params=summarize_params,
@@ -1886,7 +1793,7 @@ class AgentGateway(ExternalMcpApproval):
         project_root = str(params.get("projectRoot") or "")
         if foreground_app and project_type not in ("unity", "general"):
             # Older saved questions have a bound root but no project type.
-            project_type = "unity" if project_root and self._is_unity_project_root(Path(project_root)) else "general"
+            project_type = "unity" if project_root and is_unity_project_root(Path(project_root)) else "general"
         if project_type in ("unity", "general"):
             params["_projectType"] = project_type
             params["_projectContextActive"] = project_type == "unity" and bool(project_root)
@@ -2116,14 +2023,6 @@ class AgentGateway(ExternalMcpApproval):
     def runtime_skills(self) -> AgentRuntimeSkillExecutor:
         return self._runtime_skill_executor
 
-    @property
-    def approval_transactions(self) -> AgentApprovalTransactionService:
-        return self._approval_transaction_owner
-
-    @property
-    def checkpoint_recovery(self) -> AgentCheckpointRecoveryService:
-        return self._checkpoint_recovery_owner
-
     def bind_runtime_planner(self, planner: RuntimePlannerService) -> None:
         if not isinstance(planner, RuntimePlannerService):
             raise TypeError("runtime planner must be a RuntimePlannerService")
@@ -2235,6 +2134,7 @@ class AgentGateway(ExternalMcpApproval):
         with self._lock:
             self.external_config.path = config_path
             self.audit_dir = audit_dir
+            self.audit.path = audit_dir / "approvals.jsonl"
             self.progress.log_path = audit_dir / "agent-progress.jsonl"
             self.tool_results.scan_store = ScanResultStore(audit_dir / "scan-results", self._lock)
             self._approvals.clear()
@@ -2309,7 +2209,7 @@ class AgentGateway(ExternalMcpApproval):
             "fullPermission": permission_context["fullPermission"],
             "permissionLabel": permission_context["permissionLabel"],
             "roslynRiskAcknowledged": config.roslyn_risk_acknowledged,
-            "advancedSettings": self.advanced_settings_state(config),
+            "advancedSettings": self.settings.advanced_settings_state(config),
             "approvalTimeoutSeconds": config.approval_timeout_seconds,
             "exposureLayer": exposure_layer,
             "tools": tools,
@@ -2462,7 +2362,7 @@ class AgentGateway(ExternalMcpApproval):
             "enabled": config.enabled,
             "requiresToken": config.require_token,
             "configPath": str(self.external_config.path),
-            "auditLogPath": str(self.audit_log_path),
+            "auditLogPath": str(self.audit.path),
             "mcpUrl": f"{self.public_base_url}/mcp",
             "restUrl": f"{self.public_base_url}/api/agent",
             "pendingApprovalCount": len(pending),
@@ -2613,7 +2513,7 @@ class AgentGateway(ExternalMcpApproval):
             result_summary = summarize_params(
                 raw_result if isinstance(raw_result, dict) else {"result": raw_result}
             )
-            audit_error = self._append_tool_call_audit(
+            audit_error = self.audit.append_tool_call(
                 {
                     "event": "external_mcp_tool_call",
                     "requestId": request_id,
@@ -2701,7 +2601,7 @@ class AgentGateway(ExternalMcpApproval):
                 **({} if write else {"mutation_started": False, "committed": False,
                                      "checkpoint_recovery_required": False, "temporary_cleanup_required": False}),
             )
-            audit_error = self._append_tool_call_audit(
+            audit_error = self.audit.append_tool_call(
                 {
                     "event": "external_mcp_tool_call",
                     "requestId": request_id,
@@ -3037,7 +2937,7 @@ class AgentGateway(ExternalMcpApproval):
             self._runtime_session_state.set_checkpoint_choice(checkpoint_session, {
                 **checkpoint_choice, "source": "external_user_instruction",
             })
-            self.append_audit({"event": "checkpoint_session_choice_changed", "sessionId": checkpoint_session,
+            self.audit.append({"event": "checkpoint_session_choice_changed", "sessionId": checkpoint_session,
                 "mode": checkpoint_choice["mode"], "sourceQuote": checkpoint_choice["quote"],
                 "source": "external_user_instruction"})
         if checkpoint_choice and checkpoint_choice["mode"] == "skip":
@@ -3179,7 +3079,7 @@ class AgentGateway(ExternalMcpApproval):
             }
             if request_trace is not None:
                 audit_event["requestTrace"] = request_trace
-            audit_error = self._append_tool_call_audit(audit_event)
+            audit_error = self.audit.append_tool_call(audit_event)
             response = {
                 "status": outcome_status,
                 "requestId": request_id,
@@ -3254,7 +3154,7 @@ class AgentGateway(ExternalMcpApproval):
             }
             if request_trace is not None:
                 audit_event["requestTrace"] = request_trace
-            audit_error = self._append_tool_call_audit(audit_event)
+            audit_error = self.audit.append_tool_call(audit_event)
             error_object = build_external_tool_error(
                 exception=exc,
                 failure_layer="agent_tool_handler",
@@ -3672,7 +3572,7 @@ class AgentGateway(ExternalMcpApproval):
                         ),
                     )
             finally:
-                self.append_audit(
+                self.audit.append(
                     {
                         "event": "runtime_shell_task_continuation_failed",
                         "shellSessionId": str(shell_session_id or "")[:100],
@@ -3684,7 +3584,7 @@ class AgentGateway(ExternalMcpApproval):
         try:
             return self._runtime_run_ledger.deliver_shell_continuation(shell_session_id)
         except Exception as exc:  # noqa: BLE001 - dispatch already ran; restart must not replay it.
-            self.append_audit(
+            self.audit.append(
                 {
                     "event": "runtime_shell_task_continuation_delivery_record_failed",
                     "shellSessionId": str(shell_session_id or "")[:100],
@@ -3995,7 +3895,7 @@ class AgentGateway(ExternalMcpApproval):
                     except Exception:  # Reconnect can replay the durable terminal projection.
                         pass
                 try:
-                    self.append_audit({
+                    self.audit.append({
                         "event": "agent_runtime_turn", "status": "failed", "agent": agent_name,
                         "sessionId": session_id, "turnId": failed_turn["id"],
                         "clientTurnId": failed_turn["clientTurnId"], "error": failure,
@@ -4506,7 +4406,7 @@ class AgentGateway(ExternalMcpApproval):
                         raise ValueError("The handoff fresh-read handler is unavailable.")
                     _, preview = handler.request_preparer(request, None)
                     fresh_handoff = validate_user_adjustment_fresh_read(handoff["receipt"], preview)
-                    self.append_audit({"event": "user_adjustment_fresh_read", "sessionId": session_id,
+                    self.audit.append({"event": "user_adjustment_fresh_read", "sessionId": session_id,
                                        "projectRoot": project_root, "handoffId": handoff["receipt"]["handoffId"], "status": "verified"})
                 except Exception as exc:
                     if handoff_terminal is None:
@@ -5903,7 +5803,7 @@ class AgentGateway(ExternalMcpApproval):
                 "summary": summary,
                 "issues": issues,
             }
-            self.append_audit({
+            self.audit.append({
                 "event": "runtime_planner_argument_rejected",
                 "sessionId": session_id, "turnId": turn_id,
                 "clientTurnId": client_turn_id,
@@ -6020,7 +5920,7 @@ class AgentGateway(ExternalMcpApproval):
             if name == "vrcforge_runtime_action" and not reason:
                 # Final replies and other transport controls have an audit receipt.
                 # Preserve the conversation UI's assistant-message rendering.
-                self.append_audit({"event": "runtime_control_receipt", "tool": name,
+                self.audit.append({"event": "runtime_control_receipt", "tool": name,
                     "sessionId": session_id, "turnId": turn_id, "clientTurnId": client_turn_id,
                     "actionId": action_id, "status": status, **trace})
             else:
@@ -6177,7 +6077,7 @@ class AgentGateway(ExternalMcpApproval):
                 agent_name,
                 owner_id=desktop_shell.runtime_shell_owner(turn_id, client_turn_id, session_id),
             )
-            self.append_audit({"event": "runtime_host_tool", "tool": bootstrap_tool,
+            self.audit.append({"event": "runtime_host_tool", "tool": bootstrap_tool,
                 "sessionId": session_id, "turnId": turn_id, **bootstrap_trace,
                 "endedAt": utc_now_iso(), "status": bootstrap_payload.get("status")})
             skill_payload = bootstrap_payload
@@ -6605,7 +6505,7 @@ class AgentGateway(ExternalMcpApproval):
                         self._runtime_session_state.set_checkpoint_choice(
                             task_loop.session_id, validated_choice,
                         )
-                        self.append_audit({
+                        self.audit.append({
                             "event": "checkpoint_session_choice_changed",
                             "sessionId": task_loop.session_id,
                             "mode": validated_choice["mode"],
@@ -6726,7 +6626,7 @@ class AgentGateway(ExternalMcpApproval):
                             payload.pop(key, None)
                             if key in outcome:
                                 payload[key] = outcome[key]
-                    self.append_audit({"event": "runtime_host_tool", "tool": poll_tool,
+                    self.audit.append({"event": "runtime_host_tool", "tool": poll_tool,
                         "sessionId": session_id, "turnId": turn_id, **trace,
                         "endedAt": utc_now_iso(), "status": payload.get("status")})
                     return payload
@@ -6864,7 +6764,7 @@ class AgentGateway(ExternalMcpApproval):
             unity_shell_access = "unity_project_access" in ensure_list(plan.get("toolCapabilities"))
             general_shell_root = general_write_roots[0] if general_write_roots else ""
             bound_shell_project = (
-                project_root if project_context_active and self._is_unity_project_root(Path(project_root)) else ""
+                project_root if project_context_active and is_unity_project_root(Path(project_root)) else ""
             )
             shell_workspace_root = (
                 params.get("workspace_root")
@@ -8677,7 +8577,7 @@ class AgentGateway(ExternalMcpApproval):
             else task_loop.pending_obligations(),
         )
 
-        self.append_audit(
+        self.audit.append(
             {
                 "event": "agent_runtime_turn",
                 "agent": agent_name,
@@ -9494,53 +9394,6 @@ class AgentGateway(ExternalMcpApproval):
             return summarize_params(params)
         return desktop_actions.desktop_tool_params_audit(params)
 
-    def advanced_settings_state(self, config: AgentGatewayConfig | None = None) -> dict[str, Any]:
-        config = config or self.external_config.ensure_config()
-        return {
-            "developerOptionsEnabled": bool(config.developer_options_enabled),
-            "developerOptionsEverEnabled": bool(config.developer_options_ever_enabled),
-            "computerUseEnabled": bool(config.computer_use_enabled and config.developer_options_enabled),
-            "computerUseEverEnabled": bool(config.computer_use_ever_enabled),
-            "computerUseApps": list(config.computer_use_apps),
-            "backgroundGoalNotificationsEnabled": bool(config.background_goal_notifications_enabled),
-            "roslynFullAutoEverEnabled": bool(config.roslyn_full_auto_ever_enabled),
-            "maxAgenticTurns": freeze_agent_budget_policy(config.agent_budget_policy).max_model_turns,
-        }
-
-    def update_advanced_settings(
-        self,
-        *,
-        developer_options_enabled: bool,
-        computer_use_enabled: bool,
-        background_goal_notifications_enabled: bool | None = None,
-        max_agentic_turns: int | None = None,
-    ) -> dict[str, Any]:
-        with self._lock:
-            config = self.external_config.ensure_config()
-            previous = self.advanced_settings_state(config)
-            config.developer_options_enabled = bool(developer_options_enabled)
-            if config.developer_options_enabled:
-                config.developer_options_ever_enabled = True
-            config.computer_use_enabled = bool(computer_use_enabled and config.developer_options_enabled)
-            if config.computer_use_enabled:
-                config.computer_use_ever_enabled = True
-            if background_goal_notifications_enabled is not None:
-                config.background_goal_notifications_enabled = bool(
-                    background_goal_notifications_enabled
-                )
-            if max_agentic_turns is not None:
-                config.agent_budget_policy = {"maxAgenticTurns": max(1, min(int(max_agentic_turns), 4096))}
-            self.external_config.save_config(config)
-            updated = self.advanced_settings_state(config)
-        self.append_audit(
-            {
-                "event": "advanced_settings_updated",
-                "previous": previous,
-                "updated": updated,
-            }
-        )
-        return {"ok": True, "schema": "vrcforge.advanced_settings.v1", "settings": updated}
-
     def _scoped_history_binding(self, session_id: str, project_root: str, context: dict[str, Any] | None = None) -> str:
         binding = self.runtime_planner.native_conversation_binding(project_root)
         if binding and session_id:
@@ -9580,88 +9433,6 @@ class AgentGateway(ExternalMcpApproval):
         with self.runtime_planner.bind_turn({"sessionId": session_id, "projectRoot": project_root}):
             return native_graph()
 
-    @staticmethod
-    def _write_handler_allows_future_category(
-        write_handler: AgentWriteHandler, approval: dict[str, Any]
-    ) -> bool:
-        if not write_handler.allow_future_category or not write_handler.approval_category:
-            return False
-        target_tool = str(approval.get("targetTool") or write_handler.name).lower()
-        general_file_category = write_handler.approval_category.startswith("general-file-")
-        if (
-            not general_file_category
-            and any(token in target_tool for token in SCOPED_ALLOW_RULE_FORBIDDEN_TOKENS)
-        ):
-            return False
-        if normalize_risk_level(str(approval.get("riskLevel") or write_handler.risk_level)) in {"high", "critical"}:
-            return False
-        return True
-
-    def _checkpoint_pathspecs(self, git_root: Path, project_root: Path) -> list[str]:
-        try:
-            relative_project = project_root.resolve().relative_to(git_root.resolve())
-            prefix = "" if str(relative_project) == "." else relative_project.as_posix().rstrip("/") + "/"
-        except ValueError:
-            prefix = ""
-        names = ["Assets", "Packages", "ProjectSettings"]
-        return [prefix + name for name in names if (project_root / name).exists()] or [prefix + name for name in names]
-
-    def _is_unity_project_root(self, path: Path) -> bool:
-        return (path / "Assets").is_dir() and (path / "Packages").is_dir() and (path / "ProjectSettings").is_dir()
-
-    def _run_git(
-        self, cwd: Path, args: list[str], timeout_seconds: int = 30, *,
-        binary: bool = False, stdin: bytes | None = None, index_file: Path | None = None,
-    ) -> dict[str, Any]:
-        try:
-            proc = subprocess.run(
-                ["git", *args],
-                cwd=str(cwd),
-                capture_output=True,
-                input=stdin,
-                env={**os.environ, "GIT_INDEX_FILE": str(index_file)} if index_file is not None else None,
-                timeout=timeout_seconds,
-                check=False,
-            )
-            stdout = proc.stdout.decode("utf-8", errors="replace") if not binary or proc.returncode else ""
-            stderr = proc.stderr.decode("utf-8", errors="replace")
-            return {
-                "ok": proc.returncode == 0,
-                "returncode": proc.returncode,
-                "stdout": proc.stdout if binary else stdout.replace("\r\n", "\n").replace("\r", "\n"),
-                "stderr": stderr.replace("\r\n", "\n").replace("\r", "\n"),
-                "error": "" if proc.returncode == 0 else (stderr or stdout or f"git exited {proc.returncode}").strip(),
-            }
-        except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "returncode": -1, "stdout": "", "stderr": "", "error": str(exc)}
-
-    @property
-    def audit_log_path(self) -> Path:
-        return self.audit_dir / "approvals.jsonl"
-
-    @property
-    def checkpoint_log_path(self) -> Path:
-        return self.audit_dir / "checkpoints.jsonl"
-
-    @property
-    def adjustment_checkpoint_log_path(self) -> Path:
-        return self.audit_dir / "adjustment-checkpoints.json"
-
-    @property
-    def apply_recovery_log_path(self) -> Path:
-        return self.audit_dir / "apply-recoveries.jsonl"
-
-    @property
-    def checkpoint_store_dir(self) -> Path:
-        override = self.external_config.checkpoint_store_override
-        if override is not None:
-            return override
-        return self.audit_dir / "checkpoint-archives"
-
-    @property
-    def default_checkpoint_store_dir(self) -> Path:
-        return self.audit_dir / "checkpoint-archives"
-
     _TURN_TERMINAL_STEP_MAP = {
         "done": "completed", "completed": "completed", "final": "completed",
         "cancelled": "cancelled", "canceled": "cancelled",
@@ -9680,32 +9451,6 @@ class AgentGateway(ExternalMcpApproval):
         error = hard_error if hard_error.get("code") in PROVIDER_HARD_ERROR_CODES else None
         status = cls._TURN_TERMINAL_STEP_MAP.get(next_step, "failed")
         return runtime_turn_status(status, error=error)
-
-    def _append_tool_call_audit(self, entry: dict[str, Any]) -> str:
-        try:
-            self.append_audit(entry)
-        except OSError as exc:
-            return redact_credential_text(str(exc))
-        return ""
-
-    def append_audit(self, entry: dict[str, Any]) -> None:
-        safe_entry = ({
-            "timestamp": utc_now_iso(),
-            **entry,
-        })
-        approval = ensure_dict(safe_entry.get("approval"))
-        shell_approval = approval.get("targetTool") == "vrcforge_shell_execute"
-        if shell_approval:
-            safe_entry["approval"] = redact_sensitive(approval)
-        # 子代理 worker 线程与请求线程会并发追加审计行；
-        # 加锁保证每行 JSONL 原子落盘，不互相穿插。
-        with self._audit_append_lock:
-            self.audit_log_path.parent.mkdir(parents=True, exist_ok=True)
-            rotate_jsonl_if_large(self.audit_log_path)
-            with self.audit_log_path.open("a", encoding="utf-8") as log_file:
-                log_file.write(json.dumps(safe_entry, ensure_ascii=False, sort_keys=True) + "\n")
-                if "nativeResult" in safe_entry or (shell_approval and entry.get("event") in {"approval_shell_session_bound", "approval_applied"}):
-                    flush_and_fsync(log_file)
 
     def _serialize_tool(self, tool: AgentTool, config: AgentGatewayConfig) -> dict[str, Any]:
         model_invocable = not tool.requires_user_activation or self._desktop.computer_use_model_invocable(config)
@@ -9944,32 +9689,6 @@ def discard_runtime_image_payloads(
     return projected, discarded_count
 
 
-
-
-def extract_approval_id(obj: Any) -> str:
-    """Recursively search a tool result for an approval id (approval_id/approvalId)."""
-    found = ""
-
-    def _visit(node: Any) -> None:
-        nonlocal found
-        if found:
-            return
-        if isinstance(node, dict):
-            for key, value in node.items():
-                if found:
-                    return
-                if key in ("approval_id", "approvalId") and str(value or "").strip():
-                    found = str(value).strip()
-                    return
-                _visit(value)
-        elif isinstance(node, list):
-            for item in node:
-                if found:
-                    return
-                _visit(item)
-
-    _visit(obj)
-    return found
 
 
 def runtime_step_failure_class(payload: Any) -> str:

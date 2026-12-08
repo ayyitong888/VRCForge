@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_approval_transactions import _checkpoint_archive_files_for_write
+from backend.approval.transactions import _checkpoint_archive_files_for_write
 from agent_gateway import AgentGateway
 
 

@@ -107,10 +107,11 @@ def test_standalone_visibility_has_no_avatar_prerequisite(scene_case):
     assert observed[-1] == ('prepare',scene_case,['Assets/Main.unity'])
 
 
-def test_cross_scene_duplicate_zip_retains_only_actual_destination(scene_case, tmp_path):
+def test_cross_scene_duplicate_zip_retains_only_actual_destination(scene_case, tmp_path, monkeypatch):
     from dataclasses import replace
     import zipfile
     from test_agent_checkpoint_recovery_service import _gateway
+    import backend.approval.transactions as approval_transactions
     from test_scene_workflow_checkpoint_scope import _plan
     from unity_scene_workflow_checkpoint import prepare_scene_workflow_checkpoint
     args, destination = _duplicate(scene_case, cross_scene=True)
@@ -123,7 +124,7 @@ def test_cross_scene_duplicate_zip_retains_only_actual_destination(scene_case, t
             root,arguments,checkpoint_target='vrcforge_duplicate_scene_object',build_plan=_plan,
             discover=lambda _query:{'ok':True,'targets':[deepcopy(args['executionTarget'])]},
             prepare=lambda root,**kw:{'ok':True}))
-    service._ports=replace(service._ports,run_git=lambda *a,**kw:{'ok':False,'returncode':1,'stdout':'','error':'not git'})
+    monkeypatch.setattr(approval_transactions, "run_git", lambda *a,**kw:{'ok':False,'returncode':1,'stdout':'','error':'not git'})
     result=service._create_pre_write_checkpoint({'id':'approval','targetTool':'vrcforge_duplicate_scene_object'},
         {**args,'archiveFiles':['Assets/Main.unity','Assets/Unrelated.mat']})
     assert result['ok'] is True,result

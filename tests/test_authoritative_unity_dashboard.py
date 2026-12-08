@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.unity import approved_writes, backup, checkpoint_footprint
 
 from backend.unity import asset_previews
 from copy import deepcopy
@@ -284,7 +285,7 @@ def test_scene_plan_and_approval_use_one_authoritative_mapping(
     ):
         plan = plan_call(deepcopy(request))
         wrapper = build_scene_wrapper(deepcopy(request), tool_name)
-        prepared, approval = dashboard_server.prepare_unity_mcp_write_request(
+        prepared, approval = approved_writes.prepare_unity_mcp_write_request(
             wrapper,
             {"spoofed": True},
         )
@@ -326,7 +327,7 @@ def test_texture_plan_and_approval_use_one_authoritative_mapping(tmp_path: Path)
         patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=result) as invoke,
     ):
         plan = dashboard_server.preview_texture_import_settings_sync(deepcopy(params))
-        prepared, approval = dashboard_server.prepare_unity_mcp_write_request(
+        prepared, approval = approved_writes.prepare_unity_mcp_write_request(
             build_texture_wrapper(deepcopy(params)),
             {"spoofed": True},
         )
@@ -369,7 +370,7 @@ def test_constraint_plan_and_approval_use_one_authoritative_mapping(tmp_path: Pa
         patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=result) as invoke,
     ):
         plan = dashboard_server.preview_constraint_sources_sync(deepcopy(params))
-        prepared, approval = dashboard_server.prepare_unity_mcp_write_request(
+        prepared, approval = approved_writes.prepare_unity_mcp_write_request(
             build_constraint_wrapper(deepcopy(params)),
             {"spoofed": True},
         )
@@ -420,7 +421,7 @@ def test_component_feature_plan_and_approval_use_one_authoritative_mapping(
         patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=result) as invoke,
     ):
         plan = dashboard_server.preview_component_feature_sync(deepcopy(params))
-        prepared, approval = dashboard_server.prepare_unity_mcp_write_request(
+        prepared, approval = approved_writes.prepare_unity_mcp_write_request(
             build_component_feature_wrapper(deepcopy(params)),
             {"spoofed": True},
         )
@@ -573,11 +574,11 @@ def test_duplicate_preview_preserves_managed_peer_error_state(tmp_path: Path) ->
         texture_handler.request_preparer
         is dashboard_server.prepare_texture_import_settings_request
     )
-    assert texture_handler.handler is dashboard_server.unity_mcp_write_sync
+    assert texture_handler.handler is approved_writes.unity_mcp_write_sync
     assert texture_handler.requires_approved_execution_context is True
     assert (
         texture_handler.approved_execution_plan_builder
-        is dashboard_server.build_unity_mcp_write_execution_plan
+        is approved_writes.build_unity_mcp_write_execution_plan
     )
 
     component_handler = dashboard_server.AGENT_GATEWAY._write_handlers[
@@ -588,11 +589,11 @@ def test_duplicate_preview_preserves_managed_peer_error_state(tmp_path: Path) ->
         component_handler.request_preparer
         is dashboard_server.prepare_component_feature_request
     )
-    assert component_handler.handler is dashboard_server.unity_mcp_write_sync
+    assert component_handler.handler is approved_writes.unity_mcp_write_sync
     assert component_handler.requires_approved_execution_context is True
     assert (
         component_handler.approved_execution_plan_builder
-        is dashboard_server.build_unity_mcp_write_execution_plan
+        is approved_writes.build_unity_mcp_write_execution_plan
     )
     description = component_handler.description.lower()
     assert "vrcfury" in description
@@ -601,10 +602,10 @@ def test_duplicate_preview_preserves_managed_peer_error_state(tmp_path: Path) ->
     assert "negative example" in description
 
     write_handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_unity_mcp_write"]
-    assert write_handler.manual_approval_resolver is dashboard_server.unity_mcp_manual_approval_reason
+    assert write_handler.manual_approval_resolver is approved_writes.unity_mcp_manual_approval_reason
     assert (
         write_handler.checkpoint_prepare_handler
-        is dashboard_server.prepare_authoritative_unity_checkpoint_sync
+        is checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync
     )
     managed_artifact_targets = {
         "vrcforge_capture_screenshot",
@@ -617,7 +618,7 @@ def test_duplicate_preview_preserves_managed_peer_error_state(tmp_path: Path) ->
         else:
             assert (
                 target.checkpoint_prepare_handler
-                is dashboard_server.prepare_authoritative_unity_checkpoint_sync
+                is checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync
             )
     for nested_tool in (PARAMETER_BIT_PACKING_TOOL_NAME, ATOMIC_REFERENCE_RENAME_TOOL_NAME):
         assert write_handler.manual_approval_resolver({"toolName": nested_tool}, {})
@@ -658,7 +659,7 @@ def test_duplicate_preview_preserves_managed_peer_error_state(tmp_path: Path) ->
             [
                 (
                     "vrc_restore_safe_backup",
-                    dashboard_server.build_safe_backup_restore_request(
+                    backup.build_safe_backup_restore_request(
                         {"backupId": "backup-1", "assetPaths": ["Assets/Avatar.prefab"]},
                         True,
                     ),
@@ -712,14 +713,14 @@ def test_strict_apply_exposes_only_the_canonical_validated_receipt() -> None:
         },
     )
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=transport),
+        patch("backend.unity.approved_writes.load_dashboard_settings"),
+        patch("backend.unity.approved_writes.invoke_unity_mcp", return_value=transport),
         patch(
-            "dashboard_server.validate_authoritative_unity_write_result",
+            "backend.unity.approved_writes.validate_authoritative_unity_write_result",
             return_value={"schema": "canonical.inner.v1"},
         ) as validate,
     ):
-        result = dashboard_server.unity_mcp_write_sync(
+        result = approved_writes.unity_mcp_write_sync(
             {
                 "projectPath": "D:/Project",
                 "toolName": PARAMETER_BIT_PACKING_TOOL_NAME,
@@ -749,11 +750,11 @@ def test_strict_apply_transport_failure_does_not_expose_raw_output() -> None:
         payload={"secret": "secret payload must not cross"},
     )
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=transport),
-        patch("dashboard_server.validate_authoritative_unity_write_result") as validate,
+        patch("backend.unity.approved_writes.load_dashboard_settings"),
+        patch("backend.unity.approved_writes.invoke_unity_mcp", return_value=transport),
+        patch("backend.unity.approved_writes.validate_authoritative_unity_write_result") as validate,
     ):
-        result = dashboard_server.unity_mcp_write_sync(
+        result = approved_writes.unity_mcp_write_sync(
             {
                 "projectPath": "D:/Project",
                 "toolName": PARAMETER_BIT_PACKING_TOOL_NAME,
@@ -813,12 +814,12 @@ def test_strict_checkpoint_revalidates_canonical_state_without_saving(
     }
     with (
         patch(
-            "dashboard_server.prepare_unity_mcp_write_request",
+            "backend.unity.approved_writes.prepare_unity_mcp_write_request",
             return_value=(deepcopy(approved), {"schema": "refreshed.v1"}),
         ) as reprepare,
-        patch("dashboard_server.prepare_unity_checkpoint_sync") as save_prepare,
+        patch("backend.unity.checkpoint_io.prepare_unity_checkpoint_sync") as save_prepare,
     ):
-        result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(
+        result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
             project.resolve(),
             apply_arguments,
         )
@@ -856,12 +857,12 @@ def test_checkpoint_uses_the_approved_scope_without_refreshing_arguments(tmp_pat
     changed["arguments"]["expectedPreviewDigest"] = "b" * 64
     with (
         patch(
-            "dashboard_server.prepare_unity_mcp_write_request",
+            "backend.unity.approved_writes.prepare_unity_mcp_write_request",
             return_value=(changed, {"schema": "refreshed.v1"}),
         ),
-        patch("dashboard_server.prepare_unity_checkpoint_sync") as save_prepare,
+        patch("backend.unity.checkpoint_io.prepare_unity_checkpoint_sync") as save_prepare,
     ):
-        result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(
+        result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
             project.resolve(),
             deepcopy(approved),
         )
@@ -877,10 +878,10 @@ def test_unproven_unity_write_scope_blocks_before_checkpoint_prepare(tmp_path: P
     (project / "Assets").mkdir(parents=True)
     expected = {"ok": True, "mode": "save_existing_state"}
     with patch(
-        "dashboard_server.prepare_unity_checkpoint_sync",
+        "backend.unity.checkpoint_io.prepare_unity_checkpoint_sync",
         return_value=expected,
     ) as save_prepare:
-        result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(
+        result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
             project.resolve(),
             {
                 "projectPath": str(project.resolve()),
@@ -912,7 +913,7 @@ def test_generic_parameter_request_respects_selected_permission_mode(
         "high",
         lambda arguments: executed.append(arguments) or {"ok": True},
         request_preparer=lambda arguments, preview: (arguments, preview),
-        manual_approval_resolver=dashboard_server.unity_mcp_manual_approval_reason,
+        manual_approval_resolver=approved_writes.unity_mcp_manual_approval_reason,
     )
     config = gateway.external_config.ensure_config()
     config.enabled = True

@@ -9,7 +9,7 @@ import threading
 
 import pytest
 
-from agent_approval_transactions import AgentApprovalTransactionService
+from backend.approval.transactions import AgentApprovalTransactionService
 from agent_gateway import AgentGateway
 from agent_task_loop import TASK_LOOP_SCHEMA
 from checkpoint_user_policy import bind_user_checkpoint_skip

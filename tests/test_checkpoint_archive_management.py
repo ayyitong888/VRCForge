@@ -14,7 +14,7 @@ def archive_gateway(tmp_path: Path) -> AgentGateway:
 
 
 def make_archives(gateway: AgentGateway, count: int, size: int = 16) -> list[Path]:
-    root = gateway.checkpoint_store_dir / "fixture"
+    root = gateway.checkpoint_recovery.checkpoint_store_dir / "fixture"
     root.mkdir(parents=True, exist_ok=True)
     paths = [root / f"ckpt_{index}.zip" for index in range(count)]
     for path in paths:
@@ -120,22 +120,29 @@ def test_quota_summary_does_not_read_checkpoint_ledger(archive_gateway: AgentGat
     assert "archives" not in usage
 
 
+def archive_client(gateway: AgentGateway):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from backend.transport.http.checkpoints import build_archive_router
+
+    app = FastAPI()
+    app.include_router(build_archive_router(archive_usage=gateway.checkpoint_recovery.checkpoint_archive_usage_summary))
+    return TestClient(app)
+
+
 def test_quota_endpoint_returns_actual_summary(archive_gateway: AgentGateway, monkeypatch: pytest.MonkeyPatch) -> None:
-    import dashboard_server
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", archive_gateway)
     make_archives(archive_gateway, 1, 100)
-    result = dashboard_server.app_checkpoint_archive_usage()
-    assert result["ok"] is True
-    assert result["sizeBytes"] == 100
-    assert result["archiveCount"] == 1
+    with archive_client(archive_gateway) as app:
+        result = app.get("/api/app/checkpoint-archive-usage")
+    assert result.status_code == 200
+    assert result.json()["ok"] is True
+    assert result.json()["sizeBytes"] == 100
+    assert result.json()["archiveCount"] == 1
 
 
 def test_quota_endpoint_reports_when_protected_archives_alone_exceed_budget(
     archive_gateway: AgentGateway, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import dashboard_server
-    from fastapi.testclient import TestClient
-
     service = archive_gateway.checkpoint_recovery
     config = archive_gateway.external_config.ensure_config()
     config.checkpoint_archive_max_size_mb = 1
@@ -149,9 +156,8 @@ def test_quota_endpoint_reports_when_protected_archives_alone_exceed_budget(
     )
     for path in recent:
         service._append_apply_recovery_entry({"id": f"rec_{path.stem}", "checkpointId": path.stem, "status": "applying"})
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", archive_gateway)
 
-    app = TestClient(dashboard_server.app)
+    app = archive_client(archive_gateway)
     try:
         before = app.get("/api/app/checkpoint-archive-usage")
         assert before.status_code == 200

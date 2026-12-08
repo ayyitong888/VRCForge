@@ -27,7 +27,7 @@ def force_gateway_approval_mode(tmp_path):
     with (
         patch.object(gateway.external_config, "ensure_config", return_value=config),
         patch.object(gateway.external_config, "save_config") as save_config_mock,
-        patch.object(gateway, "append_audit") as append_audit_mock,
+        patch.object(gateway.audit, "append") as append_audit_mock,
         # The module-level gateway binds to the real user-data audit dir; the
         # pending-approval snapshot must never persist test approvals there
         # (a leaked unit-test approval was restored into the real app queue).
@@ -602,11 +602,7 @@ def test_avatar_encryption_apply_request_keeps_long_constraints_out_of_write_arg
     constraints_path = tmp_path / "AGENTS.md"
     constraints_body = "creator-owned assets only\n" * 500
     constraints_path.write_text(constraints_body, encoding="utf-8")
-    monkeypatch.setattr(
-        agent_gateway.AgentGateway,
-        "user_constraints_path",
-        property(lambda _self: constraints_path),
-    )
+    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.instructions, "_path", lambda: constraints_path)
     dashboard_server.AGENT_GATEWAY._approvals.clear()
 
     payload = dashboard_server.request_avatar_encryption_apply_sync(

@@ -1,4 +1,5 @@
 """Exact saved-scene checkpoint scope for proven scene-only Core workflows."""
+from backend.unity import checkpoint_footprint, checkpoint_io
 from backend.unity import editor as unity_editor
 from copy import deepcopy
 
@@ -132,8 +133,8 @@ def _run_installation(root, monkeypatch, *, mutate=None, drift=False, unpack=Fal
         fresh["scene"]["guid"] = "other-scene-guid"
     observed = []
     monkeypatch.setattr(unity_editor,"list_execution_targets_sync",lambda _query:{"ok":True,"targets":[fresh]})
-    monkeypatch.setattr(dashboard,"prepare_unity_checkpoint_sync",lambda _root,**kw:observed.append(kw) or {"ok":True})
-    return dashboard.prepare_authoritative_unity_checkpoint_sync(root,args),observed
+    monkeypatch.setattr(checkpoint_io,"prepare_unity_checkpoint_sync",lambda _root,**kw:observed.append(kw) or {"ok":True})
+    return checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root,args),observed
 
 
 @pytest.mark.parametrize(("asset_path", "prefab_type"), [
@@ -163,8 +164,8 @@ def test_sealed_install_unpack_completely_then_setup_prepares_only_exact_scene(s
     seal = deepcopy(args["_vrcforge_prepared_unity_execution"])
     observed = []
     monkeypatch.setattr(unity_editor,"list_execution_targets_sync",lambda _query:{"ok":True,"targets":[deepcopy(target)]})
-    monkeypatch.setattr(dashboard,"prepare_unity_checkpoint_sync",lambda _root,**kw:observed.append(kw) or {"ok":True})
-    result = dashboard.prepare_authoritative_unity_checkpoint_sync(scene_case,args)
+    monkeypatch.setattr(checkpoint_io,"prepare_unity_checkpoint_sync",lambda _root,**kw:observed.append(kw) or {"ok":True})
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(scene_case,args)
     assert result["ok"] is True,result
     assert result["archiveAssetPaths"] == ["Assets/Main.unity"]
     assert observed == [{"checkpoint_files":["Assets/Main.unity"]}]
@@ -199,8 +200,8 @@ def test_original_failed_add_outfit_preview_plan_now_prepares_checkpoint(scene_c
     args = install_prepared_calls({"executionTarget":target,"_checkpointTargetTool":"vrcforge_add_outfit"},calls,evidence)
     observed = []
     monkeypatch.setattr(unity_editor,"list_execution_targets_sync",lambda _query:{"ok":True,"targets":[deepcopy(target)]})
-    monkeypatch.setattr(dashboard,"prepare_unity_checkpoint_sync",lambda _root,**kw:observed.append(kw) or {"ok":True})
-    result = dashboard.prepare_authoritative_unity_checkpoint_sync(scene_case,args)
+    monkeypatch.setattr(checkpoint_io,"prepare_unity_checkpoint_sync",lambda _root,**kw:observed.append(kw) or {"ok":True})
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(scene_case,args)
     assert result["ok"] is True,result
     assert result["archiveAssetPaths"] == ["Assets/Main.unity"]
     assert observed == [{"checkpoint_files":["Assets/Main.unity"]}]
@@ -507,8 +508,8 @@ def test_exact_object_visibility_prepares_authoritative_scene_scope(scene_case, 
     target = _target(scene_case, "object")
     observed = []
     monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda query: observed.append(query) or {"ok": True, "targets": [target]})
-    monkeypatch.setattr(dashboard, "prepare_unity_checkpoint_sync", lambda root, **kw: observed.append(kw) or {"ok": True})
-    result = dashboard.prepare_authoritative_unity_checkpoint_sync(scene_case, {
+    monkeypatch.setattr(checkpoint_io, "prepare_unity_checkpoint_sync", lambda root, **kw: observed.append(kw) or {"ok": True})
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(scene_case, {
         "executionTarget": target, "_checkpointTargetTool": "vrcforge_set_gameobject_active",
         "gameObjectPath": "Avatar/Outfit", "active": active,
     })

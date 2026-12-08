@@ -26,7 +26,7 @@ def test_restore_retains_external_context_scope(monkeypatch,drift):
         return result
     monkeypatch.setattr(unity_shaders,"apply_shader_material_tuning_direct",apply)
     prepared,_=unity_shaders.prepare_shader_material_restore_request({"avatar_path":avatar,"executionTarget":target},None)
-    prepared.pop("executionTarget")  # Actual agent_approval_transactions external dispatch contract.
+    prepared.pop("executionTarget")  # Actual backend.approval.transactions external dispatch contract.
     if drift:inventory["materials"][0]["renderer_scene_guid"]="different-scene"
     with bind_operation_context("restore-test",target):
         if drift:

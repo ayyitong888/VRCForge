@@ -164,14 +164,14 @@ def test_initial_full_permission_yield_keeps_the_original_poll_owner(tmp_path, m
     gateway, project, _asset, approval_id, receipt = _launch(tmp_path, background=False, full_permission=True)
     try:
         reported = []
-        original_audit = gateway.append_audit
+        original_audit = gateway.audit.append
 
         def audit(event):
             if event.get("event") == "shell_process_finished":
                 reported.append(event)
             original_audit(event)
 
-        monkeypatch.setattr(gateway, "append_audit", audit)
+        monkeypatch.setattr(gateway.audit, "append", audit)
         assert receipt["pollTarget"] == {
             "tool": "vrcforge_shell_process",
             "arguments": {"action": "poll", "sessionId": receipt["sessionId"]},

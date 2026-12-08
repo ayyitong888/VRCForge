@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.unity import checkpoint_io
 
 import copy
 from dataclasses import replace
@@ -1293,7 +1294,7 @@ def test_configure_optimizer_component_does_not_take_a_post_write_checkpoint(mon
 
     monkeypatch.setattr(optimization, "invoke_unity_mcp", invoke)
     monkeypatch.setattr(unity_editor, "read_component_property_sync", lambda _params: {"ok": True, "propertyValue": {"Kind": "RelativeVertexCount", "Value": 0.9}})
-    monkeypatch.setattr(dashboard_server, "prepare_unity_checkpoint_sync", lambda _path: pytest.fail("post-write checkpoint must not run"))
+    monkeypatch.setattr(checkpoint_io, "prepare_unity_checkpoint_sync", lambda _path: pytest.fail("post-write checkpoint must not run"))
     prepared, _ = optimization.prepare_configure_optimizer_component_request(
         {
             "projectPath": str(project),

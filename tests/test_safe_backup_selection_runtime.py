@@ -84,7 +84,7 @@ static void Main(string[] args){
     (tmp_path / "Probe.runtimeconfig.json").write_text(json.dumps({"runtimeOptions": {
         "tfm": "net8.0", "framework": {"name": "Microsoft.NETCore.App", "version": "8.0.0"}
     }}), encoding="utf-8")
-    from dashboard_server import build_safe_backup_restore_request
+    from backend.unity.backup import build_safe_backup_restore_request
     requests = []
     for confirm in (False, True):
         for paths in ([" "], [""], [None], ["Assets/file.asset", " "]):

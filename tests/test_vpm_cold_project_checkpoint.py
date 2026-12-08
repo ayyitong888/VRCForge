@@ -1,3 +1,4 @@
+from backend.unity import checkpoint_io
 import subprocess
 
 import pytest
@@ -32,7 +33,7 @@ def test_cold_vpm_install_archives_ignored_packages_and_restores_new_files(tmp_p
     subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                     "commit", "-qm", "Baseline"], cwd=root, check=True)
     monkeypatch.setattr(workspace_processes, "list_running_unity_processes", lambda **kwargs: [])
-    gateway.approval_transactions.checkpoint_prepare_handler = server.prepare_unity_checkpoint_sync
+    gateway.approval_transactions.checkpoint_prepare_handler = checkpoint_io.prepare_unity_checkpoint_sync
 
     before = create_package_checkpoint(gateway, root)
     assert before["ok"] and before["strategy"] == "archive"

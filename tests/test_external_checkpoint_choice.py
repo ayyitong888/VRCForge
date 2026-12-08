@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from backend.tools.contracts import AgentGatewayError
-from agent_approval_transactions import AgentApprovalTransactionService
+from backend.approval.transactions import AgentApprovalTransactionService
 from agent_gateway import AgentGateway
 from tests.external_mcp_approval_support import review_external_proposal
 
@@ -62,7 +62,7 @@ def call(gateway, args, session="external:first"):
 
 
 def events(gateway):
-    return [json.loads(line) for line in gateway.audit_log_path.read_text(encoding="utf-8").splitlines()]
+    return [json.loads(line) for line in gateway.audit.path.read_text(encoding="utf-8").splitlines()]
 
 
 def test_external_explicit_choice_writes_without_checkpoint_and_records_quote(tmp_path, monkeypatch):

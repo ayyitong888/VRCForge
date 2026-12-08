@@ -50,7 +50,7 @@ class ExternalMcpApproval:
         with self._lock:
             self._external_mcp_write_confirmations[operation_id] = record
         response = self._external_mcp_confirmation_response(record)
-        self.append_audit({
+        self.audit.append({
             "event": "external_mcp_confirmation_proposed",
             "operation": response["confirmation"],
             "riskLevel": str(prepared.get("riskLevel") or ""),
@@ -147,7 +147,7 @@ class ExternalMcpApproval:
             self._external_mcp_write_confirmations.pop(operation_id, None)
 
         if decision == "reject":
-            self.append_audit(
+            self.audit.append(
                 {
                     "event": "external_mcp_confirmation_rejected",
                     "operationId": operation_id,
@@ -173,7 +173,7 @@ class ExternalMcpApproval:
 
         stored_prepared = ensure_dict(record.get("prepared"))
         stored_prepared["_externalOperationId"] = operation_id
-        self.append_audit(
+        self.audit.append(
             {
                 "event": "external_mcp_confirmation_accepted",
                 "operationId": operation_id,
@@ -265,7 +265,7 @@ class ExternalMcpApproval:
             else:
                 record["desktopDecision"] = decision
                 approval = self._external_mcp_approval_view(record)
-        self.append_audit({"event": "external_mcp_desktop_decision", "operationId": operation_id, "decision": decision})
+        self.audit.append({"event": "external_mcp_desktop_decision", "operationId": operation_id, "decision": decision})
         return {"ok": True, "approval": approval}
 
     def _invalid_external_mcp_confirmation(self, tool: str, error: str) -> dict[str, Any]:

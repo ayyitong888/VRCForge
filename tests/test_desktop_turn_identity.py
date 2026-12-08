@@ -1,4 +1,5 @@
 """Real CU handlers with isolated files and no connected desktop bridge."""
+from backend.unity import checkpoint_io
 import asyncio
 from contextlib import nullcontext
 import json
@@ -211,7 +212,7 @@ def test_native_desktop_observation_completes_and_input_links_approval(tmp_path,
 
     gateway, turn = foreground_unity_turn(tmp_path, monkeypatch)
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(dashboard_server, "prepare_unity_checkpoint_sync", lambda _root: {"ok": True})
+    monkeypatch.setattr(checkpoint_io, "prepare_unity_checkpoint_sync", lambda _root: {"ok": True})
     dashboard_server.register_agent_gateway_tools()
     monkeypatch.setattr(dashboard_server, "_RUNTIME_PROFILED_TOOL_REGISTRY", dashboard_server._build_runtime_profiled_tool_registry())
     params = {"operation": operation}

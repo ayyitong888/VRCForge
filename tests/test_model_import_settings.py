@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.unity import checkpoint_footprint
 
 from copy import deepcopy
 from pathlib import Path
@@ -129,7 +130,7 @@ def test_authoritative_workflow_invokes_preview_then_returns_approved_apply() ->
 
 
 def test_approved_checkpoint_archives_only_the_exact_model_and_meta() -> None:
-    prepared = dashboard_server.prepare_authoritative_unity_checkpoint_sync(
+    prepared = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         Path(PROJECT_PATH),
         {"_checkpointTargetTool": "vrcforge_set_model_import_settings",
          "arguments": {"modelAssetPath": ASSET_PATH}},

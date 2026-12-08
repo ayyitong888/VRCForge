@@ -1,7 +1,7 @@
 """Checkpoint scopes derived from server/Core-owned plans and sealed imports."""
 from pathlib import Path, PurePosixPath
 
-from checkpoint_asset_footprint import validate_asset_footprint
+from backend.unity.footprint import validate_asset_footprint
 
 
 def prepare_planned_asset_checkpoint(project_root: Path, asset_paths: list[str], *, prepare,

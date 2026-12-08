@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.unity import approved_writes
 
 import json
 from pathlib import Path
@@ -11,7 +12,7 @@ from backend.tools import contracts as tool_contracts
 import agent_gateway
 import dashboard_server
 from authoritative_unity_writes import prepare_authoritative_unity_write
-from agent_approval_transactions import _explicit_write_preconditions, _verify_prepared_write_preconditions
+from backend.approval.transactions import _explicit_write_preconditions, _verify_prepared_write_preconditions
 from external_tool_result_contract import build_external_tool_error
 from test_unity_mcp_core_policy import _declared_core_commands
 from unity_mcp_tool_contract import EXPECTED_TOOL_COUNT, EXPECTED_TOOL_NAMES
@@ -195,7 +196,7 @@ def test_copy_accepts_flat_preview_project_path_and_keeps_other_projects_rejecte
     request["expectedProjectPath"] = (tmp_path / "Other project").as_posix()
     with patch("backend.unity.asset_previews._invoke_authoritative_unity_preview", return_value=payload):
         with pytest.raises(tool_contracts.AgentGatewayError, match="expectedProjectPath") as rejected:
-            dashboard_server.prepare_unity_mcp_write_request(request, None)
+            approved_writes.prepare_unity_mcp_write_request(request, None)
     error = build_external_tool_error(operation_kind="write", exception=rejected.value)
     assert error["status"] == "not_executed"
     assert error["toolRoutingStarted"] is False
@@ -332,7 +333,7 @@ def test_external_copy_handler_binds_the_exact_core_execution_plan() -> None:
 
 
 def test_validated_copy_receipt_reaches_external_transaction_verification() -> None:
-    from agent_approval_transactions import _domain_write_receipt
+    from backend.approval.transactions import _domain_write_receipt
 
     canonical, _approval = bind_authoritative_preview(wrapper(), preview_payload())
     payload = apply_payload(canonical)
@@ -341,10 +342,10 @@ def test_validated_copy_receipt_reaches_external_transaction_verification() -> N
         exit_code=0, stdout="", stderr="", payload={"data": payload}
     )
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=transport),
+        patch("backend.unity.approved_writes.load_dashboard_settings"),
+        patch("backend.unity.approved_writes.invoke_unity_mcp", return_value=transport),
     ):
-        result = dashboard_server.unity_mcp_write_sync(canonical)
+        result = approved_writes.unity_mcp_write_sync(canonical)
 
     assert result["ok"] is True
     receipt = _domain_write_receipt(result)
@@ -403,10 +404,10 @@ def test_strict_project_asset_copy_preserves_structured_core_failure() -> None:
         payload=failure,
     )
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=transport) as invoke,
+        patch("backend.unity.approved_writes.load_dashboard_settings"),
+        patch("backend.unity.approved_writes.invoke_unity_mcp", return_value=transport) as invoke,
     ):
-        result = dashboard_server.unity_mcp_write_sync(
+        result = approved_writes.unity_mcp_write_sync(
             {
                 "projectPath": "D:/Project",
                 "toolName": TOOL_NAME,

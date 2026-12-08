@@ -821,7 +821,7 @@ def test_gateway_ignores_forged_process_owner_fields(tmp_path: Path) -> None:
     )
     assert written["result"]["ok"] is True
     assert process.writes == ["echo fixture"]
-    audit_text = gateway.audit_log_path.read_text(encoding="utf-8")
+    audit_text = gateway.audit.path.read_text(encoding="utf-8")
     assert started["controlToken"] not in audit_text
     gateway.shell.shutdown(grace_seconds=0.1)
 

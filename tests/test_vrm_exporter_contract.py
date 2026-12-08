@@ -1,3 +1,4 @@
+from backend.unity import approved_writes
 from pathlib import Path
 
 from agent_builtin_skill_catalog import BUILTIN_SKILL_OVERRIDES
@@ -92,7 +93,7 @@ def test_vrm_write_handler_only_delegates_to_the_static_allowlisted_unity_tool(m
     dashboard_server.register_agent_gateway_tools()
     calls = []
     monkeypatch.setattr(
-        dashboard_server,
+        approved_writes,
         "unity_mcp_write_sync",
         lambda payload: calls.append(payload) or {"ok": True, "toolName": payload["toolName"]},
     )

@@ -1,3 +1,4 @@
+from backend.unity import approved_writes, backup, checkpoint_footprint, checkpoint_io
 import asyncio
 import hashlib
 import json
@@ -2520,7 +2521,7 @@ class DashboardServerTests(unittest.TestCase):
             gateway = AgentGateway(config_path, audit_path)
 
             self.assertEqual(
-                gateway.advanced_settings_state(),
+                gateway.settings.advanced_settings_state(),
                 {
                     "developerOptionsEnabled": False,
                     "developerOptionsEverEnabled": False,
@@ -2532,17 +2533,17 @@ class DashboardServerTests(unittest.TestCase):
                     "maxAgenticTurns": None,
                 },
             )
-            gateway.update_advanced_settings(
+            gateway.settings.update_advanced_settings(
                 developer_options_enabled=True,
                 computer_use_enabled=True,
             )
-            gateway.update_advanced_settings(
+            gateway.settings.update_advanced_settings(
                 developer_options_enabled=False,
                 computer_use_enabled=False,
             )
 
             reloaded = AgentGateway(config_path, audit_path)
-            state = reloaded.advanced_settings_state()
+            state = reloaded.settings.advanced_settings_state()
 
         self.assertFalse(state["developerOptionsEnabled"])
         self.assertFalse(state["computerUseEnabled"])
@@ -2651,7 +2652,7 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_computer_use_direct_app_action_is_blocked_while_setting_is_off(self) -> None:
         try:
-            dashboard_server.AGENT_GATEWAY.update_advanced_settings(
+            dashboard_server.AGENT_GATEWAY.settings.update_advanced_settings(
                 developer_options_enabled=False,
                 computer_use_enabled=False,
             )
@@ -2661,7 +2662,7 @@ class DashboardServerTests(unittest.TestCase):
                     json={"action": "computer_use", "params": {"operation": "screenshot"}},
                 )
         finally:
-            dashboard_server.AGENT_GATEWAY.update_advanced_settings(
+            dashboard_server.AGENT_GATEWAY.settings.update_advanced_settings(
                 developer_options_enabled=True,
                 computer_use_enabled=True,
             )
@@ -4608,7 +4609,7 @@ class DashboardServerTests(unittest.TestCase):
                     patch("dashboard_server.safe_agent_manifest", return_value={}),
                     patch("dashboard_server.safe_agent_health", return_value={}),
                     patch("dashboard_server.safe_permission_state", return_value={}),
-                    patch.object(gateway, "advanced_settings_state", return_value={}),
+                    patch.object(gateway.settings, "advanced_settings_state", return_value={}),
                 ):
                     bootstrap = dashboard_server.build_agentic_app_bootstrap_payload()
             finally:
@@ -4882,7 +4883,7 @@ class DashboardServerTests(unittest.TestCase):
                     "_contextCompactionLimit": 20_000,
                 }
             )
-            audit_text = gateway.audit_log_path.read_text(encoding="utf-8")
+            audit_text = gateway.audit.path.read_text(encoding="utf-8")
             runtime_run_text = gateway.runtime_runs.log_path.read_text(encoding="utf-8")
             runtime_runs = gateway.runtime_runs.list_runs(session_id="sess-mid-turn-compaction")
 
@@ -6273,7 +6274,7 @@ class DashboardServerTests(unittest.TestCase):
             patch("backend.unity.inspection.scan_fx_animator_sync", return_value={"ok": True, "parameterTypeMismatches": []}),
             patch("backend.unity.inspection.scan_animation_bindings_sync", return_value={"ok": True, "brokenBindings": [{"clip": "BadClip"}]}),
             patch("backend.unity.shaders.scan_shader_materials_direct", return_value={"materials": [], "summary": {"unsupportedShaderCount": 1}}),
-            patch("dashboard_server.scan_avatar_performance_sync", side_effect=[
+            patch("backend.unity.backup.scan_avatar_performance_sync", side_effect=[
                 {"ok": True, "rank": "Poor"},
                 {"ok": True, "rank": "Excellent"},
             ]),
@@ -6415,7 +6416,7 @@ class DashboardServerTests(unittest.TestCase):
             patch("backend.unity.inspection.scan_fx_animator_sync", return_value={"ok": True}),
             patch("backend.unity.inspection.scan_animation_bindings_sync", return_value={"ok": True}),
             patch("backend.unity.shaders.scan_shader_materials_direct", return_value={"materials": []}),
-            patch("dashboard_server.scan_avatar_performance_sync", return_value={"ok": True, "rank": "Good"}),
+            patch("backend.unity.backup.scan_avatar_performance_sync", return_value={"ok": True, "rank": "Good"}),
         ):
             with TestClient(dashboard_server.app) as client:
                 response = client.post("/api/app/validation/report", json={"includeQuest": False, "includeReadiness": False})
@@ -7087,7 +7088,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertTrue(full_request["approval"]["fullPermission"])
             self.assertEqual(full_request["approval"]["permissionMode"], "roslyn_full_auto")
             self.assertFalse((project / "Assets" / "target.txt").exists())
-            audit_logs = gateway.approval_transactions.recent_audit_logs(limit=30)
+            audit_logs = gateway.audit.recent_audit_logs(limit=30)
             self.assertTrue(
                 any(
                     event.get("event") == "approval_auto_approved"
@@ -10058,7 +10059,7 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config" / "agent_gateway.json", root / "audit")
-            archive_dir = gateway.checkpoint_store_dir / "project"
+            archive_dir = gateway.checkpoint_recovery.checkpoint_store_dir / "project"
             archive_dir.mkdir(parents=True)
             base_time = datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp()
             paths: list[Path] = []
@@ -10106,7 +10107,7 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config" / "agent_gateway.json", root / "audit")
-            archive_dir = gateway.checkpoint_store_dir / "project"
+            archive_dir = gateway.checkpoint_recovery.checkpoint_store_dir / "project"
             archive_dir.mkdir(parents=True)
             base_time = datetime.now(timezone.utc).timestamp() - 3
             for index in range(3):
@@ -10137,7 +10138,7 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config" / "agent_gateway.json", root / "audit")
-            archive_dir = gateway.checkpoint_store_dir / "project"
+            archive_dir = gateway.checkpoint_recovery.checkpoint_store_dir / "project"
             archive_dir.mkdir(parents=True)
             archive_path = archive_dir / "ckpt_keep.zip"
             archive_path.write_bytes(b"x" * 700_000)
@@ -10162,12 +10163,12 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config" / "agent_gateway.json", root / "audit")
-            old_dir = gateway.checkpoint_store_dir / "project"
+            old_dir = gateway.checkpoint_recovery.checkpoint_store_dir / "project"
             old_dir.mkdir(parents=True)
             old_zip = old_dir / "ckpt_relocate.zip"
             old_zip.write_bytes(b"x" * 1024)
-            gateway.checkpoint_log_path.parent.mkdir(parents=True, exist_ok=True)
-            gateway.checkpoint_log_path.write_text(
+            gateway.checkpoint_recovery.checkpoint_log_path.parent.mkdir(parents=True, exist_ok=True)
+            gateway.checkpoint_recovery.checkpoint_log_path.write_text(
                 json.dumps(
                     {"id": "ckpt_relocate", "archivePath": str(old_zip), "strategy": "archive"}
                 )
@@ -10197,9 +10198,9 @@ class DashboardServerTests(unittest.TestCase):
             new_zip = new_root / "project" / "ckpt_relocate.zip"
             self.assertTrue(new_zip.exists())
             self.assertFalse(old_zip.exists())
-            self.assertEqual(gateway.checkpoint_store_dir.resolve(), new_root.resolve())
+            self.assertEqual(gateway.checkpoint_recovery.checkpoint_store_dir.resolve(), new_root.resolve())
 
-            record = json.loads(gateway.checkpoint_log_path.read_text(encoding="utf-8").splitlines()[0])
+            record = json.loads(gateway.checkpoint_recovery.checkpoint_log_path.read_text(encoding="utf-8").splitlines()[0])
             self.assertEqual(Path(record["archivePath"]).resolve(), new_zip.resolve())
 
     def test_external_agent_gateway_relocate_blocked_by_active_recovery(self) -> None:
@@ -10207,7 +10208,7 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config" / "agent_gateway.json", root / "audit")
-            old_dir = gateway.checkpoint_store_dir / "project"
+            old_dir = gateway.checkpoint_recovery.checkpoint_store_dir / "project"
             old_dir.mkdir(parents=True)
             old_zip = old_dir / "ckpt_guard.zip"
             old_zip.write_bytes(b"x" * 1024)
@@ -10227,7 +10228,7 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config" / "agent_gateway.json", root / "audit")
-            archive_dir = gateway.checkpoint_store_dir / "project"
+            archive_dir = gateway.checkpoint_recovery.checkpoint_store_dir / "project"
             archive_dir.mkdir(parents=True)
             base_time = datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp()
             keep = archive_dir / "ckpt_protected.zip"
@@ -11004,27 +11005,27 @@ class DashboardServerTests(unittest.TestCase):
             self.assertNotIn("vrcforge_roslyn_advanced", {item["name"] for item in payload["writeTargets"]})
             self.assertNotIn("roslyn-advanced-power", {skill["name"] for skill in payload["skills"]})
 
-    @patch("dashboard_server.invoke_unity_mcp")
+    @patch("backend.unity.approved_writes.invoke_unity_mcp")
     def test_generic_unity_write_cannot_bypass_roslyn_gate(self, mock_invoke) -> None:
-        result = dashboard_server.unity_mcp_write_sync({"toolName": "vrc_execute_roslyn", "arguments": {"code": "return 42;"}})
+        result = approved_writes.unity_mcp_write_sync({"toolName": "vrc_execute_roslyn", "arguments": {"code": "return 42;"}})
         self.assertFalse(result["ok"])
         self.assertIn("Dynamic code execution is not supported", result["error"])
         mock_invoke.assert_not_called()
 
-    @patch("dashboard_server.invoke_unity_mcp")
+    @patch("backend.unity.approved_writes.invoke_unity_mcp")
     def test_generic_unity_write_rejects_non_allowlisted_tools(self, mock_invoke) -> None:
-        result = dashboard_server.unity_mcp_write_sync({"toolName": "vrc_import_unitypackage", "arguments": {"packagePath": "Assets/test.unitypackage"}})
+        result = approved_writes.unity_mcp_write_sync({"toolName": "vrc_import_unitypackage", "arguments": {"packagePath": "Assets/test.unitypackage"}})
         self.assertFalse(result["ok"])
         self.assertIn("static write allowlist", result["error"])
         mock_invoke.assert_not_called()
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.approved_writes.invoke_unity_mcp")
+    @patch("backend.unity.approved_writes.load_dashboard_settings")
     def test_generic_unity_write_allows_static_vrcforge_tool(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace(unity_mcp_timeout_seconds=30)
         mock_invoke.return_value = backend_values.McpResult(exit_code=0, stdout="ok", stderr="", payload={"ok": True})
 
-        result = dashboard_server.unity_mcp_write_sync(
+        result = approved_writes.unity_mcp_write_sync(
             {
                 "toolName": "vrc_set_material_shader",
                 "arguments": {
@@ -11533,7 +11534,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(handler.requires_approved_execution_context)
         self.assertIs(
             handler.checkpoint_prepare_handler,
-            dashboard_server.prepare_authoritative_unity_checkpoint_sync,
+            checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync,
         )
         arguments = {"parameterName": "Clothes", "menuName": False}
         self.assertEqual(
@@ -11865,8 +11866,8 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(tool_name, "vrc_add_modular_avatar_component")
         self.assertTrue(params["saveScene"])
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.backup.invoke_unity_mcp")
+    @patch("backend.unity.backup.load_dashboard_settings")
     def test_inspect_modular_avatar_component_is_exact_read_forwarding(self, mock_load_settings, mock_invoke) -> None:
         mock_load_settings.return_value = SimpleNamespace()
         mock_invoke.return_value = backend_values.McpResult(
@@ -11891,7 +11892,7 @@ class DashboardServerTests(unittest.TestCase):
             },
         )
 
-        result = dashboard_server.inspect_modular_avatar_component_sync({
+        result = backup.inspect_modular_avatar_component_sync({
             "game_object_path": "HeroAvatar/Outfits/Hoodie",
             "component_type": "MergeArmature",
             "avatar_path": "HeroAvatar",
@@ -11912,8 +11913,8 @@ class DashboardServerTests(unittest.TestCase):
         )
         self.assertTrue(mock_invoke.call_args.kwargs.get("preserve_tool_error"))
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.backup.invoke_unity_mcp")
+    @patch("backend.unity.backup.load_dashboard_settings")
     def test_inspect_modular_avatar_component_preserves_core_error(
         self,
         mock_load_settings,
@@ -11934,7 +11935,7 @@ class DashboardServerTests(unittest.TestCase):
             },
         )
 
-        result = dashboard_server.inspect_modular_avatar_component_sync({
+        result = backup.inspect_modular_avatar_component_sync({
             "gameObjectPath": "HeroAvatar/Outfits/Hoodie",
             "componentType": "MergeArmature",
             "avatarPath": "HeroAvatar",
@@ -12714,9 +12715,9 @@ class DashboardServerTests(unittest.TestCase):
             external_zip = root / "outside.zip"
             with zipfile.ZipFile(external_zip, "w") as archive:
                 archive.writestr("Assets/existing.txt", "outside")
-            records = [json.loads(line) for line in gateway.checkpoint_log_path.read_text(encoding="utf-8").splitlines()]
+            records = [json.loads(line) for line in gateway.checkpoint_recovery.checkpoint_log_path.read_text(encoding="utf-8").splitlines()]
             records[-1]["archivePath"] = str(external_zip)
-            gateway.checkpoint_log_path.write_text(
+            gateway.checkpoint_recovery.checkpoint_log_path.write_text(
                 "\n".join(json.dumps(record, ensure_ascii=False) for record in records) + "\n",
                 encoding="utf-8",
             )
@@ -12747,9 +12748,9 @@ class DashboardServerTests(unittest.TestCase):
             external_zip = root / "outside-local.zip"
             with zipfile.ZipFile(external_zip, "w") as archive:
                 archive.writestr("skills/avatar-review/SKILL.md", "outside")
-            records = [json.loads(line) for line in gateway.checkpoint_log_path.read_text(encoding="utf-8").splitlines()]
+            records = [json.loads(line) for line in gateway.checkpoint_recovery.checkpoint_log_path.read_text(encoding="utf-8").splitlines()]
             records[-1]["archivePath"] = str(external_zip)
-            gateway.checkpoint_log_path.write_text(
+            gateway.checkpoint_recovery.checkpoint_log_path.write_text(
                 "\n".join(json.dumps(record, ensure_ascii=False) for record in records) + "\n",
                 encoding="utf-8",
             )
@@ -13207,31 +13208,31 @@ class DashboardServerTests(unittest.TestCase):
         }
         connection_closed = dashboard_server.UnityMcpError("reload transport failed")
         connection_closed.__cause__ = dashboard_server.UnityMcpCoreError(
-            dashboard_server.CHECKPOINT_RELOAD_CONNECTION_CLOSED_ERROR
+            checkpoint_io.CHECKPOINT_RELOAD_CONNECTION_CLOSED_ERROR
         )
         with (
-            patch("dashboard_server.load_dashboard_settings", return_value=settings),
-            patch("dashboard_server.load_unity_mcp_core_connection", return_value=previous),
+            patch("backend.unity.checkpoint_io.load_dashboard_settings", return_value=settings),
+            patch("backend.unity.checkpoint_io.load_unity_mcp_core_connection", return_value=previous),
             patch(
-                "dashboard_server.invoke_unity_mcp",
+                "backend.unity.checkpoint_io.invoke_unity_mcp",
                 side_effect=connection_closed,
             ) as invoke,
-            patch("dashboard_server._wait_for_reloaded_unity_core", return_value=ready) as wait_ready,
+            patch("backend.unity.checkpoint_io._wait_for_reloaded_unity_core", return_value=ready) as wait_ready,
         ):
-            result = dashboard_server.reload_unity_checkpoint_sync(project)
+            result = checkpoint_io.reload_unity_checkpoint_sync(project)
 
         self.assertEqual(result, ready)
         self.assertEqual(settings.unity_mcp_retries, 1)
         self.assertEqual(
             settings.unity_mcp_timeout_seconds,
-            dashboard_server.CHECKPOINT_RELOAD_CALL_TIMEOUT_SECONDS,
+            checkpoint_io.CHECKPOINT_RELOAD_CALL_TIMEOUT_SECONDS,
         )
         invoke.assert_called_once()
         wait_ready.assert_called_once_with(project, previous)
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
-    @patch("dashboard_server.load_unity_mcp_core_connection", side_effect=dashboard_server.UnityMcpCoreError("offline"))
+    @patch("backend.unity.checkpoint_io.invoke_unity_mcp")
+    @patch("backend.unity.checkpoint_io.load_dashboard_settings")
+    @patch("backend.unity.checkpoint_io.load_unity_mcp_core_connection", side_effect=dashboard_server.UnityMcpCoreError("offline"))
     def test_checkpoint_reload_forwards_exact_prepared_scenes_and_active_scene(
         self,
         _load_connection,
@@ -13265,10 +13266,10 @@ class DashboardServerTests(unittest.TestCase):
             "domainReloadObserved": False,
         }
         with patch(
-            "dashboard_server._wait_for_checkpoint_reload_ready",
+            "backend.unity.checkpoint_io._wait_for_checkpoint_reload_ready",
             return_value=ready,
         ) as wait_ready:
-            result = dashboard_server.reload_unity_checkpoint_sync(project, prepared)
+            result = checkpoint_io.reload_unity_checkpoint_sync(project, prepared)
 
         self.assertTrue(result["ok"])
         self.assertTrue(result["mainThreadReadVerified"])
@@ -13301,16 +13302,16 @@ class DashboardServerTests(unittest.TestCase):
             "domainReloadObserved": False,
         }
         with (
-            patch("dashboard_server.load_dashboard_settings", return_value=settings),
-            patch("dashboard_server.load_unity_mcp_core_connection", return_value=previous),
-            patch("dashboard_server.invoke_unity_mcp", return_value=reload_result),
+            patch("backend.unity.checkpoint_io.load_dashboard_settings", return_value=settings),
+            patch("backend.unity.checkpoint_io.load_unity_mcp_core_connection", return_value=previous),
+            patch("backend.unity.checkpoint_io.invoke_unity_mcp", return_value=reload_result),
             patch(
-                "dashboard_server._wait_for_checkpoint_reload_ready",
+                "backend.unity.checkpoint_io._wait_for_checkpoint_reload_ready",
                 create=True,
                 return_value=ready,
             ) as wait_ready,
         ):
-            result = dashboard_server.reload_unity_checkpoint_sync(project)
+            result = checkpoint_io.reload_unity_checkpoint_sync(project)
 
         self.assertTrue(result["coreReady"])
         self.assertTrue(result["mainThreadReadVerified"])
@@ -13327,21 +13328,21 @@ class DashboardServerTests(unittest.TestCase):
         not_ready = {"ok": False, "error": "Core readiness timed out."}
         connection_closed = dashboard_server.UnityMcpError("reload transport failed")
         connection_closed.__cause__ = dashboard_server.UnityMcpCoreError(
-            dashboard_server.CHECKPOINT_RELOAD_CONNECTION_CLOSED_ERROR
+            checkpoint_io.CHECKPOINT_RELOAD_CONNECTION_CLOSED_ERROR
         )
         with (
-            patch("dashboard_server.load_dashboard_settings", return_value=settings),
-            patch("dashboard_server.load_unity_mcp_core_connection", return_value=previous),
+            patch("backend.unity.checkpoint_io.load_dashboard_settings", return_value=settings),
+            patch("backend.unity.checkpoint_io.load_unity_mcp_core_connection", return_value=previous),
             patch(
-                "dashboard_server.invoke_unity_mcp",
+                "backend.unity.checkpoint_io.invoke_unity_mcp",
                 side_effect=connection_closed,
             ) as invoke,
             patch("backend.workspace.processes.list_running_unity_processes", return_value=[{
                 "processId": 77, "commandLine": f'Unity.exe -projectPath "{project}"',
             }]),
-            patch("dashboard_server._wait_for_reloaded_unity_core", return_value=not_ready),
+            patch("backend.unity.checkpoint_io._wait_for_reloaded_unity_core", return_value=not_ready),
         ):
-            result = dashboard_server.reload_unity_checkpoint_sync(project)
+            result = checkpoint_io.reload_unity_checkpoint_sync(project)
 
         self.assertEqual(result, not_ready)
         invoke.assert_called_once()
@@ -13359,15 +13360,15 @@ class DashboardServerTests(unittest.TestCase):
             "Unity MCP Core returned an invalid transport response."
         )
         with (
-            patch("dashboard_server.load_dashboard_settings", return_value=settings),
-            patch("dashboard_server.load_unity_mcp_core_connection", return_value=previous),
-            patch("dashboard_server.invoke_unity_mcp", side_effect=protocol_failure) as invoke,
+            patch("backend.unity.checkpoint_io.load_dashboard_settings", return_value=settings),
+            patch("backend.unity.checkpoint_io.load_unity_mcp_core_connection", return_value=previous),
+            patch("backend.unity.checkpoint_io.invoke_unity_mcp", side_effect=protocol_failure) as invoke,
             patch("backend.workspace.processes.list_running_unity_processes", return_value=[{
                 "processId": 77, "commandLine": f'Unity.exe -projectPath "{project}"',
             }]),
-            patch("dashboard_server._wait_for_reloaded_unity_core") as wait_ready,
+            patch("backend.unity.checkpoint_io._wait_for_reloaded_unity_core") as wait_ready,
         ):
-            result = dashboard_server.reload_unity_checkpoint_sync(project)
+            result = checkpoint_io.reload_unity_checkpoint_sync(project)
 
         self.assertFalse(result["ok"])
         self.assertIn("did not confirm", result["error"])
@@ -13387,14 +13388,14 @@ class DashboardServerTests(unittest.TestCase):
         core_client.call_tool.return_value = {"resultType": "complete", "structuredContent": {"success": True}}
         with (
             patch(
-                "dashboard_server.load_unity_mcp_core_connection",
+                "backend.unity.checkpoint_io.load_unity_mcp_core_connection",
                 side_effect=[unchanged, replaced],
             ),
-            patch("dashboard_server.UnityMcpCoreClient", return_value=core_client) as client_type,
-            patch("dashboard_server.time.monotonic", side_effect=[0.0, 0.0, 0.1, 0.2, 0.3]),
-            patch("dashboard_server.time.sleep"),
+            patch("backend.unity.checkpoint_io.UnityMcpCoreClient", return_value=core_client) as client_type,
+            patch("backend.unity.checkpoint_io.time.monotonic", side_effect=[0.0, 0.0, 0.1, 0.2, 0.3]),
+            patch("backend.unity.checkpoint_io.time.sleep"),
         ):
-            result = dashboard_server._wait_for_reloaded_unity_core(
+            result = checkpoint_io._wait_for_reloaded_unity_core(
                 project,
                 previous,
                 timeout_seconds=1.0,
@@ -13420,17 +13421,17 @@ class DashboardServerTests(unittest.TestCase):
         )
         with (
             patch(
-                "dashboard_server.load_unity_mcp_core_connection",
+                "backend.unity.checkpoint_io.load_unity_mcp_core_connection",
                 side_effect=[wrong_process, incomplete],
             ),
-            patch("dashboard_server.UnityMcpCoreClient", return_value=core_client),
+            patch("backend.unity.checkpoint_io.UnityMcpCoreClient", return_value=core_client),
             patch(
-                "dashboard_server.time.monotonic",
+                "backend.unity.checkpoint_io.time.monotonic",
                 side_effect=[0.0, 0.0, 0.1, 0.2, 0.3, 0.4, 1.1],
             ),
-            patch("dashboard_server.time.sleep"),
+            patch("backend.unity.checkpoint_io.time.sleep"),
         ):
-            result = dashboard_server._wait_for_reloaded_unity_core(
+            result = checkpoint_io._wait_for_reloaded_unity_core(
                 project,
                 previous,
                 timeout_seconds=1.0,
@@ -15143,7 +15144,7 @@ class DashboardServerTests(unittest.TestCase):
             handler = dashboard_server.AGENT_GATEWAY._write_handlers[name]  # noqa: SLF001 - registration contract.
             self.assertEqual(handler.verification_profile, "persisted_scene_write_console")
             self.assertIsNone(handler.verification_prepare_handler)
-            self.assertIs(handler.verification_finalize_handler, dashboard_server.finalize_persisted_scene_console_verification)
+            self.assertIs(handler.verification_finalize_handler, checkpoint_io.finalize_persisted_scene_console_verification)
 
     def test_asset_prefab_crud_tool_source_exists(self) -> None:
         editor_dir = Path(__file__).resolve().parents[1] / "Assets" / "VRCForge" / "Editor" / "Generic"
@@ -17065,7 +17066,7 @@ namespace VRCForge.Editor
             },
         )
 
-        normalized = dashboard_server.normalize_unity_checkpoint_result(
+        normalized = approved_writes.normalize_unity_checkpoint_result(
             result,
             Path("C:/UnityProject"),
         )
@@ -17090,7 +17091,7 @@ namespace VRCForge.Editor
             },
         )
 
-        normalized = dashboard_server.normalize_unity_checkpoint_result(
+        normalized = approved_writes.normalize_unity_checkpoint_result(
             result,
             Path("C:/UnityProject"),
         )
@@ -18390,8 +18391,8 @@ namespace VRCForge.Editor
             "vrcforge_create_safe_backup"
         ]
         self.assertTrue(handler.requires_approved_execution_context)
-        self.assertIs(handler.checkpoint_prepare_handler, dashboard_server.prepare_authoritative_unity_checkpoint_sync)
-        self.assertIs(handler.approved_execution_plan_builder, dashboard_server.build_safe_backup_execution_plan)
+        self.assertIs(handler.checkpoint_prepare_handler, checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync)
+        self.assertIs(handler.approved_execution_plan_builder, backup.build_safe_backup_execution_plan)
 
         arguments = {
             "avatarPath": "Scene/HeroAvatar",
@@ -18407,16 +18408,16 @@ namespace VRCForge.Editor
                 "refreshAssets": False,
             },
         )
-        self.assertEqual(dashboard_server.build_safe_backup_execution_plan(arguments), [expected_call])
-        self.assertEqual(dashboard_server.build_safe_backup_core_request(arguments), expected_call[1])
+        self.assertEqual(backup.build_safe_backup_execution_plan(arguments), [expected_call])
+        self.assertEqual(backup.build_safe_backup_core_request(arguments), expected_call[1])
 
     def test_safe_backup_rejects_caller_selected_backup_root(self) -> None:
         for key in ("backupRoot", "backup_root"):
             with self.assertRaisesRegex(ValueError, "Custom backupRoot"):
-                dashboard_server.build_safe_backup_core_request({key: "Assets/UnsafeBackups"})
+                backup.build_safe_backup_core_request({key: "Assets/UnsafeBackups"})
 
-    @patch("dashboard_server.invoke_unity_mcp")
-    @patch("dashboard_server.load_dashboard_settings")
+    @patch("backend.unity.backup.invoke_unity_mcp")
+    @patch("backend.unity.backup.load_dashboard_settings")
     def test_safe_backup_restore_preview_uses_app_preview_lane(
         self,
         mock_load_settings,
@@ -18430,7 +18431,7 @@ namespace VRCForge.Editor
             payload={"data": {"confirmed": False, "planned": []}},
         )
 
-        result = dashboard_server.preview_safe_backup_restore_sync({"backupId": "vrcforge_backup_test"})
+        result = backup.preview_safe_backup_restore_sync({"backupId": "vrcforge_backup_test"})
 
         self.assertTrue(result["ok"])
         _settings, tool_name, arguments = mock_invoke_unity_mcp.call_args.args
@@ -18502,7 +18503,7 @@ namespace VRCForge.Editor
         self.assertEqual(tool_name, "vrc_scan_avatar_parameters")
         self.assertEqual(params["outputPath"], "")
 
-    @patch("agent_approval_transactions.AgentApprovalTransactionService.create_apply_request")
+    @patch("backend.approval.transactions.AgentApprovalTransactionService.create_apply_request")
     def test_vision_capture_requests_approved_scene_view_write(self, mock_create_apply_request) -> None:
         mock_create_apply_request.return_value = {"ok": True, "status": "pending", "approvalId": "approval_capture"}
 
@@ -19040,7 +19041,7 @@ namespace VRCForge.Editor
         self.assertTrue(registration.requires_approved_execution_context)
         self.assertIs(
             registration.checkpoint_prepare_handler,
-            dashboard_server.prepare_authoritative_unity_checkpoint_sync,
+            checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync,
         )
         self.assertIs(
             registration.request_preparer,
@@ -19457,7 +19458,7 @@ namespace VRCForge.Editor
     # ------------------------------------------------------------------
     # /api/vision/capture-multi (needs Unity — verify endpoint exists + 503)
     # ------------------------------------------------------------------
-    @patch("agent_approval_transactions.AgentApprovalTransactionService.create_apply_request")
+    @patch("backend.approval.transactions.AgentApprovalTransactionService.create_apply_request")
     def test_capture_multi_endpoint_requests_approval(self, mock_create_apply_request) -> None:
         mock_create_apply_request.return_value = {"ok": True, "status": "pending", "approvalId": "approval_multi_capture"}
         with TestClient(dashboard_server.app) as client:

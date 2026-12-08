@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend.unity import scene as unity_scene
-import agent_approval_transactions as transactions
+import backend.approval.transactions as transactions
 import dashboard_server as ds
 from agent_gateway import AgentGateway
 from prepared_file_imports import capture_regular_file
@@ -58,7 +58,7 @@ def test_delete_recovery_only_accepts_a_confirmed_absence(monkeypatch, tmp_path)
     import dashboard_server as ds
     from types import SimpleNamespace
 
-    monkeypatch.setattr(ds, "UNITY_STATUS", SimpleNamespace(build_unity_status_snapshot=lambda **_: {"connected": True}))
+    monkeypatch.setattr(ds.RECOVERY_READBACK, "unity_status", SimpleNamespace(build_unity_status_snapshot=lambda **_: {"connected": True}))
     recovery = {"projectRoot": str(tmp_path), "targetTool": "vrcforge_delete_gameobject",
                 "readbackHint": {"gameObjectPath": "Root/Target"}}
     for code, status in [("unity_core_tool_rejected", "unknown"), ("gameobject_not_found", "done")]:
@@ -66,7 +66,7 @@ def test_delete_recovery_only_accepts_a_confirmed_absence(monkeypatch, tmp_path)
             return SimpleNamespace(exit_code=0, payload={"isError": True, "structuredContent": {
                 "success": False, "code": code, "message": "Core read failed"}})
         monkeypatch.setattr(unity_scene, "invoke_unity_mcp", transport)
-        result = ds._probe_interrupted_apply_recovery_readback(recovery)
+        result = ds.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(recovery)
         assert result["status"] == status
         if status == "done":
             assert result["readback"]["exists"] is False
@@ -76,7 +76,7 @@ def test_delete_recovery_only_accepts_a_confirmed_absence(monkeypatch, tmp_path)
     def interrupted(*args, **kwargs):
         raise ConnectionError("Unity disconnected")
     monkeypatch.setattr(unity_scene, "invoke_unity_mcp", interrupted)
-    result = ds._probe_interrupted_apply_recovery_readback(recovery)
+    result = ds.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(recovery)
     assert result["status"] == "unknown" and "Unity disconnected" in result["why"]
 
 
@@ -94,8 +94,8 @@ def test_scene_save_keeps_the_known_partial_receipt_after_undetermined_readback(
                "assetSaveErrors": [{"path": failed_asset, "error": reason}],
                "remainingDirtyAssets": [{"path": "Assets/Unrelated.mat"}, {"path": failed_asset}]}
     service.register_write_handler(tool, "Save a new scene", "medium", lambda _: receipt)
-    monkeypatch.setattr(ds, "build_agent_connection_request", lambda params: params)
-    monkeypatch.setattr(ds, "load_dashboard_settings", lambda params: params)
+    monkeypatch.setattr("backend.approval.recovery.build_agent_connection_request", lambda params: params)
+    monkeypatch.setattr(ds.RECOVERY_READBACK, "load_settings", lambda params: params)
 
     observed = {}
     calls = []
@@ -107,12 +107,12 @@ def test_scene_save_keeps_the_known_partial_receipt_after_undetermined_readback(
         calls.append(params)
         return SimpleNamespace(payload={"data": observed})
 
-    monkeypatch.setattr(ds, "invoke_unity_mcp", read_scene)
+    monkeypatch.setattr("backend.approval.recovery.invoke_unity_mcp", read_scene)
 
     _approve_and_apply(gateway, tool, {"projectRoot": str(project), "arguments": {"scenePath": scene}})
     recovery = gateway.checkpoint_recovery._active_apply_recoveries()[0]
     assert recovery["status"] == "partial" and recovery["resultSummary"]["saved"] is True
-    probe = ds._probe_interrupted_apply_recovery_readback(recovery)
+    probe = ds.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(recovery)
     assert probe["status"] == "unavailable"
     unavailable = service.reconcile_apply_recovery(recovery, probe_result=probe)
     assert unavailable["status"] == "partial" and unavailable["needsUserAttention"] is False
@@ -120,7 +120,7 @@ def test_scene_save_keeps_the_known_partial_receipt_after_undetermined_readback(
 
     observed = {"path": scene, "guid": "a" * 32, "diskGuid": "a" * 32,
                 "loaded": True, "diskReadable": True, "dirty": False}
-    probe = ds._probe_interrupted_apply_recovery_readback(unavailable)
+    probe = ds.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(unavailable)
     assert probe["status"] == "unverified" and probe["readback"] == observed
     settled = service.reconcile_apply_recovery(unavailable, probe_result=probe)
     assert settled["status"] == "partial"
@@ -137,7 +137,7 @@ def test_scene_save_keeps_the_known_partial_receipt_after_undetermined_readback(
     # A real failed readback (guid mismatch) before dismissal still raises needsUserAttention.
     observed = {"path": scene, "guid": "a" * 32, "diskGuid": "b" * 32,
                 "loaded": True, "diskReadable": True, "dirty": False}
-    probe = ds._probe_interrupted_apply_recovery_readback(settled)
+    probe = ds.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(settled)
     assert probe["status"] == "failed" and len(calls) == 3
     undismissed_failed = service.reconcile_apply_recovery(settled, probe_result=probe)
     assert undismissed_failed["autoReconcileStatus"] == "failed" and undismissed_failed["needsUserAttention"] is True
@@ -146,7 +146,7 @@ def test_scene_save_keeps_the_known_partial_receipt_after_undetermined_readback(
     dismissed = gateway.checkpoint_recovery._active_apply_recoveries()[0]
     observed = {"path": scene, "guid": "a" * 32, "loaded": False,
                 "diskReadable": False, "diskMissing": True}
-    probe = ds._probe_interrupted_apply_recovery_readback(dismissed)
+    probe = ds.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(dismissed)
     assert probe["status"] == "failed" and len(calls) == 4
     failed = service.reconcile_apply_recovery(dismissed, probe_result=probe)
     assert failed["autoReconcileStatus"] == "failed" and failed["status"] == "partial"
@@ -399,8 +399,8 @@ def test_undetermined_probe_and_rollback_failure_flag_attention_without_blocking
 
     # Probe via dashboard_server's real readback logic when target GameObject is gone.
     monkeypatch.setattr(
-        ds,
-        "UNITY_STATUS",
+        ds.RECOVERY_READBACK,
+        "unity_status",
         SimpleNamespace(build_unity_status_snapshot=lambda **_kw: {"connected": True}),
     )
     monkeypatch.setattr(
@@ -409,7 +409,7 @@ def test_undetermined_probe_and_rollback_failure_flag_attention_without_blocking
         lambda _params: {"ok": False, "code": "gameobject_not_found", "error": "Not found"},
     )
     rec = gateway.checkpoint_recovery._active_apply_recoveries()[0]
-    probe = ds._probe_interrupted_apply_recovery_readback(rec)
+    probe = ds.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(rec)
     settled = service.reconcile_apply_recovery(rec, probe_result=probe)
     assert settled is not None
     assert settled["status"] == "unknown"
@@ -651,8 +651,8 @@ def test_known_failures_and_unverified_pending_do_not_record_unknown_or_attentio
     }
     assert all(row.get("needsUserAttention") is False and row.get("status") != "unknown" for row in listing["recoveries"])
     partial = next(row for row in listing["recoveries"] if row["targetTool"] == "vrcforge_partial_write")
-    monkeypatch.setattr(ds, "UNITY_STATUS", SimpleNamespace(build_unity_status_snapshot=lambda **_: {"connected": True}))
-    probe = ds._probe_interrupted_apply_recovery_readback(partial)
+    monkeypatch.setattr(ds.RECOVERY_READBACK, "unity_status", SimpleNamespace(build_unity_status_snapshot=lambda **_: {"connected": True}))
+    probe = ds.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(partial)
     assert probe["status"] == "unavailable"
     observed = service.reconcile_apply_recovery(partial, probe_result=probe)
     assert observed["status"] == "partial" and observed["needsUserAttention"] is False

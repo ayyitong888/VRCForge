@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from fastapi.testclient import TestClient
 
 import dashboard_server
+from backend.application.settings import migrate_legacy_runtime_data_on_startup
 import data_root_migration
 import data_root_settings_service
 import vrcforge_runtime_paths as runtime_paths
@@ -111,7 +112,7 @@ def test_startup_migration_entry_moves_legacy_items(
     monkeypatch.setenv("VRCFORGE_USER_DATA_DIR", str(old_root))
     monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "emit_log", lambda *a, **k: None)
 
-    report = dashboard_server.migrate_legacy_runtime_data_on_startup()
+    report = migrate_legacy_runtime_data_on_startup(dashboard_server.DASHBOARD_LOGS.emit_log)
 
     assert report is not None
     assert set(report["moved"]) == set(data_root_migration.LEGACY_RUNTIME_ITEMS)
@@ -132,7 +133,7 @@ def test_startup_migration_entry_skips_existing_target_entries(
     monkeypatch.setenv("VRCFORGE_USER_DATA_DIR", str(old_root))
     monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "emit_log", lambda *a, **k: None)
 
-    report = dashboard_server.migrate_legacy_runtime_data_on_startup()
+    report = migrate_legacy_runtime_data_on_startup(dashboard_server.DASHBOARD_LOGS.emit_log)
 
     assert "backups" in report["skipped"]
     assert (old_root / "backups" / "keep.zip").exists()
@@ -152,7 +153,7 @@ def test_startup_migration_failure_logs_error_and_never_raises(
     monkeypatch.setattr(data_root_migration, "migrate_legacy_runtime_data", boom)
     monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "emit_log", lambda *a, **k: logged.append((a, k)))
 
-    report = dashboard_server.migrate_legacy_runtime_data_on_startup()
+    report = migrate_legacy_runtime_data_on_startup(dashboard_server.DASHBOARD_LOGS.emit_log)
 
     assert report is None
     assert logged
@@ -175,7 +176,7 @@ def test_get_data_root_reports_path_writable_and_program_files(
     isolate_program_files(monkeypatch, tmp_path)
     monkeypatch.setattr(runtime_paths, "DATA_DIR", data_dir)
 
-    payload = dashboard_server.read_agentic_app_data_root()
+    payload = TestClient(dashboard_server.app).get("/api/app/settings/data-root").json()
 
     assert payload["path"] == str(data_dir)
     assert payload["writable"] is True
@@ -192,7 +193,7 @@ def test_get_data_root_reports_migrated_when_marker_exists(
     isolate_program_files(monkeypatch, tmp_path)
     monkeypatch.setattr(runtime_paths, "DATA_DIR", data_dir)
 
-    payload = dashboard_server.read_agentic_app_data_root()
+    payload = TestClient(dashboard_server.app).get("/api/app/settings/data-root").json()
 
     assert payload["migrated"] is True
 
@@ -347,7 +348,7 @@ def test_failed_startup_copy_keeps_active_profile_and_reports_target_conflicts(t
     (target / "logs" / "keep.log").write_text("already present", encoding="utf-8")
     runtime_paths.activate_pending_data_root()
 
-    status = dashboard_server.read_agentic_app_data_root()
+    status = TestClient(dashboard_server.app).get("/api/app/settings/data-root").json()
     assert status["path"] == str(current)
     assert status["startupError"] == "logs"
     assert status["split"]["conflicts"] == ["logs"]
@@ -367,7 +368,7 @@ def test_retained_roots_report_logical_bytes_and_keep_the_live_profile(tmp_path,
     (archived / "history.json").write_bytes(b"abc")
 
     runtime_paths.store_data_root(profile, replacement, previous=(archived, gone))
-    before = dashboard_server.read_agentic_app_data_root()
+    before = TestClient(dashboard_server.app).get("/api/app/settings/data-root").json()
     assert [root["path"] for root in before["retainedRoots"]] == [str(archived)]
     runtime_paths.activate_pending_data_root()
 

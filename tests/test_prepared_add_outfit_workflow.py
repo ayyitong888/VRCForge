@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from backend.unity import backup
+from backend.unity import checkpoint_footprint
+
 import ast
 import copy
 from pathlib import Path
@@ -12,6 +15,7 @@ from backend.common import values as backend_values
 import dashboard_server
 import backend.unity.outfits as outfits
 import backend.unity.scene as scene
+import backend.unity.inspection as unity_inspection
 from agent_gateway import AgentGateway
 from prepared_unity_execution import (
     PREPARED_UNITY_EXECUTION_ARGUMENT_KEY,
@@ -30,12 +34,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _patch_outfit_core(monkeypatch, invoke):
-    for module in (dashboard_server, outfits, scene):
+    for module in (dashboard_server, outfits, scene, unity_inspection, backup):
         monkeypatch.setattr(module, "invoke_unity_mcp", invoke)
 
 
 def _patch_outfit_settings(monkeypatch, load_settings):
-    for module in (dashboard_server, scene):
+    for module in (dashboard_server, scene, unity_inspection, backup):
         monkeypatch.setattr(module, "load_dashboard_settings", load_settings)
 
 
@@ -1013,7 +1017,7 @@ def test_add_outfit_owner_ports_are_narrow_and_registry_keeps_checkpoint_contrac
     assert handler.handler.__self__ is dashboard_server.PREPARED_ADD_OUTFIT_APPROVED_WRITE
     assert handler.request_preparer.__self__ is dashboard_server.PREPARED_ADD_OUTFIT_PREPARER
     assert handler.requires_approved_execution_context is True
-    assert handler.checkpoint_prepare_handler is dashboard_server.prepare_authoritative_unity_checkpoint_sync
+    assert handler.checkpoint_prepare_handler is checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync
     assert handler.approved_execution_plan_builder is dashboard_server.build_prepared_execution_plan
     with pytest.raises(ValueError, match="needs runtime readback"):
         build_workflow_execution_plan("vrcforge_add_outfit", {})

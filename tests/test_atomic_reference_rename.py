@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.unity import approved_writes, checkpoint_footprint
 
 from functools import partial
 
@@ -105,7 +106,7 @@ def test_outfit_naming_wrapper_rejects_an_unregistered_nested_tool() -> None:
     request = workflow["steps"][0]["request"]
     assert set(request["argumentsByOperation"]) == {"game_object", "parameter"}
 
-    result = dashboard_server.unity_mcp_write_sync(
+    result = approved_writes.unity_mcp_write_sync(
         {
             "projectPath": PROJECT_PATH,
             "toolName": "vrc_unregistered_reference_rename",
@@ -455,7 +456,7 @@ def test_authoritative_preview_binds_target_without_digest_preconditions_and_kee
 ])
 def test_checkpoint_uses_original_rename_target(tmp_path, monkeypatch, request_data, field, key):
     import dashboard_server
-    from agent_approval_transactions import _checkpoint_failure_result
+    from backend.approval.transactions import _checkpoint_failure_result
     from external_tool_result_contract import build_external_tool_error
 
     (tmp_path / "Assets").mkdir()
@@ -472,7 +473,7 @@ def test_checkpoint_uses_original_rename_target(tmp_path, monkeypatch, request_d
     monkeypatch.setattr(asset_previews, "_invoke_authoritative_unity_preview", core)
     prepared, _ = dashboard_server.prepare_atomic_reference_rename_request(
         {**request_data, "projectPath": str(tmp_path), field: "untrusted"}, None)
-    result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
     assert len(calls) == 1 and field not in calls[0]
     if request_data["operationKind"] == "game_object":
         assert prepared["arguments"]["previewInstances"] == preview["target"]["previewInstances"]
@@ -497,7 +498,7 @@ def test_checkpoint_accepts_reopened_scene_and_keeps_original_rename_binding(tmp
     monkeypatch.setattr(asset_previews, "_invoke_authoritative_unity_preview", core)
     prepared, _ = dashboard_server.prepare_atomic_reference_rename_request(
         {**object_request(), "projectPath": str(tmp_path)}, None)
-    result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
     assert result["ok"] is True
     assert prepared["arguments"]["previewInstances"] == original
 
@@ -852,10 +853,10 @@ def test_dashboard_fastapi_preview_request_approval_and_apply_are_one_bound_chai
         return apply_result
 
     with (
-        patch("dashboard_server.load_dashboard_settings") as settings,
+        patch.object(approved_writes, "load_dashboard_settings") as settings,
         patch.object(asset_previews, "load_dashboard_settings", new=settings),
-        patch(
-            "dashboard_server.invoke_unity_mcp",
+        patch.object(
+            approved_writes, "invoke_unity_mcp",
             side_effect=invoke_with_bound_execution,
         ) as invoke,
         patch.object(asset_previews, "invoke_unity_mcp", new=invoke),
@@ -928,10 +929,10 @@ def test_dashboard_write_handler_rejects_a_forged_atomic_apply_receipt() -> None
     )
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=forged_result),
+        patch("backend.unity.approved_writes.load_dashboard_settings"),
+        patch("backend.unity.approved_writes.invoke_unity_mcp", return_value=forged_result),
     ):
-        result = dashboard_server.unity_mcp_write_sync(approved_wrapper)
+        result = approved_writes.unity_mcp_write_sync(approved_wrapper)
 
     assert result == {
         "ok": False,

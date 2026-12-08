@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.unity import checkpoint_footprint
 
 from backend.unity import asset_previews
 
@@ -215,7 +216,7 @@ def test_checkpoint_revalidates_original_constraint_instances_after_scene_reopen
     requested = {**request_arguments(), "previewInstances": {"previewSceneHandle": 999}}
     prepared, _ = dashboard_server.prepare_constraint_sources_request(
         {"arguments": requested, "projectPath": str(tmp_path)}, None)
-    result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
     assert result["ok"] is True, result
     assert prepared["arguments"]["previewInstances"] == original
 

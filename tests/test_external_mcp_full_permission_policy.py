@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-import agent_checkpoint_recovery
+import backend.approval.recovery
 from agent_gateway import AgentGateway
 
 
@@ -199,7 +199,7 @@ def test_checkpoint_restore_and_irreversible_upload_always_require_confirmation(
 def test_external_full_permission_cannot_claim_an_incident_restore(monkeypatch, tmp_path: Path) -> None:
     recovery = {"id": "recovery-bound", "checkpointId": "checkpoint-bound", "status": "needs_recovery"}
     monkeypatch.setattr(
-        agent_checkpoint_recovery.AgentCheckpointRecoveryService,
+        backend.approval.recovery.AgentCheckpointRecoveryService,
         "_active_apply_recoveries",
         lambda _service: [recovery],
     )

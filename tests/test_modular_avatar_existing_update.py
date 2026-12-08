@@ -1,4 +1,5 @@
 """Existing MA instances use the domain writer, preserving exact update arguments."""
+from backend.unity import checkpoint_io
 from backend.unity import editor as unity_editor
 from copy import deepcopy
 from types import SimpleNamespace
@@ -55,7 +56,7 @@ def test_existing_instance_update_reuses_registered_scene_only_checkpoint(tmp_pa
     args = {**request(), "projectPath": str(root), "executionTarget": target}
     calls = []
     monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda _: {"ok": True, "targets": [deepcopy(target)]})
-    monkeypatch.setattr(server, "prepare_unity_checkpoint_sync", lambda project, **kw: calls.append(kw) or {"ok": True})
+    monkeypatch.setattr(checkpoint_io, "prepare_unity_checkpoint_sync", lambda project, **kw: calls.append(kw) or {"ok": True})
     result = server.AGENT_GATEWAY._write_handlers["vrcforge_add_modular_avatar_component"].checkpoint_prepare_handler(
         root, {**args, "_checkpointTargetTool": "vrcforge_add_modular_avatar_component"})
     assert result["ok"] is True, result

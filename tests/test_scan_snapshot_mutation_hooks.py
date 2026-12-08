@@ -4,8 +4,9 @@ from pathlib import Path
 import pytest
 
 from backend.tools.contracts import AgentGatewayError
-from agent_checkpoint_recovery import AgentCheckpointRecoveryService
-from agent_approval_transactions import AgentApprovalTransactionService
+from backend.approval.recovery import AgentCheckpointRecoveryService
+from backend.approval.transactions import AgentApprovalTransactionService
+import backend.approval.transactions as approval_transactions
 from agent_gateway import AgentGateway, build_approved_unity_execution_plan
 from agent_scan_result_store import ScanResultStore
 from approved_unity_execution import ApprovedUnityExecutionClaimError, current_approved_unity_execution
@@ -241,14 +242,11 @@ def test_verified_no_change_handler_preserves_existing_scan(fixture):
     assert events[-1] == (str(project), "fixture_write:complete")
 
 
-def test_scene_save_no_change_preserves_scan_through_checkpoint_prepare(fixture):
+def test_scene_save_no_change_preserves_scan_through_checkpoint_prepare(fixture, monkeypatch):
     gateway, store, project, events = fixture
     owner = gateway.approval_transactions
-    owner._ports = replace(
-        owner._ports,
-        is_unity_project_root=lambda _root: True,
-        run_git=lambda *_args: {"ok": False},
-    )
+    monkeypatch.setattr(approval_transactions, "is_unity_project_root", lambda _root: True)
+    monkeypatch.setattr(approval_transactions, "run_git", lambda *_args: {"ok": False})
     before = capture(store, project, "before-checkpoint")
     owner.register_write_handler(
         "vrcforge_scene_save",
@@ -305,10 +303,11 @@ def test_scene_save_no_change_preserves_scan_through_checkpoint_prepare(fixture)
                       (str(project), "vrcforge_scene_save:finished")]
 
 
-def test_scene_save_read_only_checkpoint_prepare_preserves_scan_without_mutation_fence(fixture):
+def test_scene_save_read_only_checkpoint_prepare_preserves_scan_without_mutation_fence(fixture, monkeypatch):
     gateway, store, project, events = fixture
     owner = gateway.approval_transactions
-    owner._ports = replace(owner._ports, is_unity_project_root=lambda _root: True)
+    monkeypatch.setattr(approval_transactions, "is_unity_project_root", lambda _root: True)
+    monkeypatch.setattr(approval_transactions, "run_git", lambda *_args: {"ok": False})
     before = capture(store, project, "before-generic-prepare")
     expected = store.lookup("session", "before-generic-prepare", project, before["resultRef"])
     observed = []
@@ -319,7 +318,6 @@ def test_scene_save_read_only_checkpoint_prepare_preserves_scan_without_mutation
         return {**record, "ok": True}
 
     owner._ports = replace(owner._ports,
-        run_git=lambda *_args: {"ok": False},
         invalidate_scan_results=lambda *_args: pytest.fail("read-only prepare entered a mutation fence"),
         checkpoint=replace(owner._ports.checkpoint, create_archive_checkpoint=archive))
 
@@ -377,7 +375,7 @@ def test_failed_checkpoint_gate_never_invalidates(fixture, monkeypatch):
 
 @pytest.mark.parametrize("dedicated", [False, True])
 @pytest.mark.parametrize("failure", ["blocking_result", "exception"])
-def test_read_only_checkpoint_prepare_failure_blocks_archive_and_write(fixture, dedicated, failure):
+def test_read_only_checkpoint_prepare_failure_blocks_archive_and_write(fixture, dedicated, failure, monkeypatch):
     gateway, store, project, events = fixture
     owner = gateway.approval_transactions
     before = capture(store, project, "before-failed-prepare")
@@ -394,9 +392,9 @@ def test_read_only_checkpoint_prepare_failure_blocks_archive_and_write(fixture, 
             raise RuntimeError("prepare unavailable")
         return {"ok": False, "blocking": True, "error": "dirty_editor_state"}
 
+    monkeypatch.setattr(approval_transactions, "is_unity_project_root", lambda _root: True)
+    monkeypatch.setattr(approval_transactions, "run_git", lambda *_args: {"ok": False})
     owner._ports = replace(owner._ports, invalidate_scan_results=invalidate,
-        is_unity_project_root=lambda _root: True,
-        run_git=lambda *_args: {"ok": False},
         checkpoint=replace(owner._ports.checkpoint,
             create_archive_checkpoint=lambda *_args: pytest.fail("checkpoint fallback executed")))
     owner.register_write_handler("fixture_write", "Write fixture", "low",
@@ -474,7 +472,7 @@ def test_restore_guard_covers_prepare_restore_cleanup_and_reload(fixture, monkey
         events.append((str(project), "restore"))
         return {"ok": True, "stdout": "", "stderr": "", "error": ""}
 
-    owner._ports = replace(owner._ports, run_git=mutation)
+    monkeypatch.setattr("backend.approval.recovery.run_git", mutation)
     for name in ("_restore_archive_checkpoint", "_restore_local_state_checkpoint", "_restore_project_chat_checkpoint"):
         monkeypatch.setattr(AgentCheckpointRecoveryService, name, mutation)
     if strategy in {"git", "archive"}:
@@ -505,7 +503,7 @@ def test_unknown_git_restore_scope_invalidates_all_projects(fixture, monkeypatch
         assert capture(store, project, "during")["reason"] == "mutation_in_progress"
         return {"ok": False, "stdout": "", "stderr": "", "error": "restore failed"}
 
-    owner._ports = replace(owner._ports, run_git=run_git)
+    monkeypatch.setattr("backend.approval.recovery.run_git", run_git)
     assert owner.restore_checkpoint({"checkpointId": "checkpoint", "preview": False})["ok"] is False
     assert events[-1] == ("", "vrcforge_restore_checkpoint:finished")
 

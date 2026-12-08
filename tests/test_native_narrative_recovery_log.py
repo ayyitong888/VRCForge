@@ -53,7 +53,7 @@ def test_recovery_log_skips_corrupt_json_and_invalid_utf8_lines(compaction):
     record = {"sessionId": "owner", "projectRoot": project, "status": "applying", "targetTool": "create_fx"}
     recovery = gateway.checkpoint_recovery
     before = recovery._append_apply_recovery_entry({**record, "id": "before-corruption"})
-    with gateway.apply_recovery_log_path.open("ab") as handle:
+    with gateway.checkpoint_recovery.apply_recovery_log_path.open("ab") as handle:
         handle.write(b"{broken-json\n\xff\xfe\n")
         handle.write((json.dumps({**before, "status": {}}) + "\n").encode())
     recovery._append_apply_recovery_entry({**record, "id": "after-corruption"})
@@ -68,7 +68,7 @@ def test_recovery_log_skips_corrupt_json_and_invalid_utf8_lines(compaction):
 @pytest.mark.parametrize("damage", ["unreadable", "invalid-encoding"])
 def test_unreadable_recovery_log_does_not_block_native_compaction(compaction, damage):
     gateway, _, run = compaction
-    path = gateway.apply_recovery_log_path
+    path = gateway.checkpoint_recovery.apply_recovery_log_path
     if damage == "unreadable":
         path.mkdir(parents=True)
     else:

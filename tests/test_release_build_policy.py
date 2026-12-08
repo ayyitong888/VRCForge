@@ -607,16 +607,13 @@ def test_release_packaged_backend_smoke_reuses_resolved_python() -> None:
     )
 
 
-def test_backend_packaging_collects_checkpoint_recovery_service() -> None:
+def test_backend_packaging_collects_and_verifies_approval_services() -> None:
     source = (REPO_ROOT / "packaging" / "build_backend.ps1").read_text(encoding="utf-8")
 
-    assert "--hidden-import agent_checkpoint_recovery" in source
-
-
-def test_backend_packaging_collects_approval_transaction_service() -> None:
-    source = (REPO_ROOT / "packaging" / "build_backend.ps1").read_text(encoding="utf-8")
-
-    assert "--hidden-import agent_approval_transactions" in source
+    assert "--collect-submodules backend" in source
+    required = source.split("$requiredRuntimeModules = @(", 1)[1].split(")", 1)[0]
+    assert "'backend.approval.recovery'" in required
+    assert "'backend.approval.transactions'" in required
 
 
 def test_backend_packaging_collects_skill_registry_service() -> None:

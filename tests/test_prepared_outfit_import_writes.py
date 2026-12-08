@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.unity import checkpoint_io
 
 from backend.unity import import_jobs
 
@@ -1570,7 +1571,7 @@ def test_preparer_rejects_reserved_and_handler_is_bound() -> None:
     assert handler.approved_execution_plan_builder is dashboard_server.build_prepared_execution_plan
     assert handler.verification_profile == "unity_asset_write_console"
     assert handler.verification_prepare_handler is None
-    assert handler.verification_finalize_handler is dashboard_server.finalize_persisted_scene_console_verification
+    assert handler.verification_finalize_handler is checkpoint_io.finalize_persisted_scene_console_verification
 
 
 def test_unitypackage_core_source_holds_read_handle_and_echoes_bound_identity() -> None:

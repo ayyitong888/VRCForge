@@ -5,7 +5,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agent_approval_transactions import _domain_write_receipt
+from backend.approval.transactions import _domain_write_receipt
 from agent_tool_result_contract import normalize_agent_tool_result
 
 

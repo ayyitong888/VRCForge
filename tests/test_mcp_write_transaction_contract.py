@@ -55,7 +55,7 @@ def test_unclaimed_desktop_decisions_leave_room_for_new_proposals(tmp_path):
 
 
 def test_supervised_write_source_has_one_operation_id_across_transaction_boundaries() -> None:
-    transaction = (ROOT / "agent_approval_transactions.py").read_text(encoding="utf-8")
+    transaction = (ROOT / "backend/approval/transactions.py").read_text(encoding="utf-8")
     resources = (ROOT / "backend" / "external" / "resources.py").read_text(encoding="utf-8")
     operation = (ROOT / "operation_context.py").read_text(encoding="utf-8")
 

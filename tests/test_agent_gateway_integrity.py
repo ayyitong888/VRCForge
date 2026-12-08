@@ -824,7 +824,7 @@ def test_post_dispatch_gateway_failure_keeps_completed_write_receipt(
     if failure == "resources":
         monkeypatch.setattr(gateway.resources, "publish_mcp_tool_result_resource", fail_storage)
     else:
-        monkeypatch.setattr(gateway, "append_audit", fail_storage)
+        monkeypatch.setattr(gateway.audit, "append", fail_storage)
     if external:
         reply = _external_mcp_call(
             create_agent_mcp_app(gateway), "tools/call", {"name": name, "arguments": {}},
@@ -2962,7 +2962,7 @@ def test_checkpoint_storage_repair_recreates_missing_store_without_deleting(tmp_
     assert repaired["ok"] is True
     assert repaired["status"] == "repaired"
     assert repaired["changed"] is True
-    assert gateway.checkpoint_store_dir.is_dir()
+    assert gateway.checkpoint_recovery.checkpoint_store_dir.is_dir()
 
     repeated = gateway.checkpoint_recovery.repair_checkpoint_storage(expected_snapshot=repaired["after"]["snapshot"])
     assert repeated["status"] == "healthy"
@@ -2971,12 +2971,12 @@ def test_checkpoint_storage_repair_recreates_missing_store_without_deleting(tmp_
 
 def test_checkpoint_storage_repair_quarantines_bad_rows_and_preserves_valid_bytes(tmp_path: Path) -> None:
     gateway = _gateway(tmp_path)
-    gateway.checkpoint_store_dir.mkdir(parents=True)
-    gateway.checkpoint_log_path.parent.mkdir(parents=True, exist_ok=True)
+    gateway.checkpoint_recovery.checkpoint_store_dir.mkdir(parents=True)
+    gateway.checkpoint_recovery.checkpoint_log_path.parent.mkdir(parents=True, exist_ok=True)
     valid_one = json.dumps(_checkpoint_record("ckpt_one")).encode()
     valid_two = json.dumps(_checkpoint_record("ckpt_two")).encode()
     bad = b'{"id":"broken"\n'
-    gateway.checkpoint_log_path.write_bytes(valid_one + b"\n" + bad + valid_two + b"\n")
+    gateway.checkpoint_recovery.checkpoint_log_path.write_bytes(valid_one + b"\n" + bad + valid_two + b"\n")
 
     before = gateway.checkpoint_recovery.inspect_checkpoint_storage()
     assert before["invalidRowCount"] == 1
@@ -2984,7 +2984,7 @@ def test_checkpoint_storage_repair_quarantines_bad_rows_and_preserves_valid_byte
 
     assert result["status"] == "repaired"
     assert result["quarantineId"]
-    assert gateway.checkpoint_log_path.read_bytes() == valid_one + b"\n" + valid_two + b"\n"
+    assert gateway.checkpoint_recovery.checkpoint_log_path.read_bytes() == valid_one + b"\n" + valid_two + b"\n"
     quarantine = gateway.audit_dir / "quarantine" / f"checkpoints.invalid.{result['quarantineId']}.jsonl"
     assert quarantine.read_bytes() == bad
     assert result["after"]["invalidRowCount"] == 0
@@ -2993,28 +2993,28 @@ def test_checkpoint_storage_repair_quarantines_bad_rows_and_preserves_valid_byte
 
 def test_checkpoint_storage_repair_rejects_stale_snapshot(tmp_path: Path) -> None:
     gateway = _gateway(tmp_path)
-    gateway.checkpoint_store_dir.mkdir(parents=True)
-    gateway.checkpoint_log_path.parent.mkdir(parents=True, exist_ok=True)
-    gateway.checkpoint_log_path.write_text('{"id":"one"}\n', encoding="utf-8")
+    gateway.checkpoint_recovery.checkpoint_store_dir.mkdir(parents=True)
+    gateway.checkpoint_recovery.checkpoint_log_path.parent.mkdir(parents=True, exist_ok=True)
+    gateway.checkpoint_recovery.checkpoint_log_path.write_text('{"id":"one"}\n', encoding="utf-8")
     before = gateway.checkpoint_recovery.inspect_checkpoint_storage()
-    gateway.checkpoint_log_path.write_text('{"id":"two"}\n', encoding="utf-8")
+    gateway.checkpoint_recovery.checkpoint_log_path.write_text('{"id":"two"}\n', encoding="utf-8")
 
     result = gateway.checkpoint_recovery.repair_checkpoint_storage(expected_snapshot=before["snapshot"])
 
     assert result["ok"] is False
     assert result["status"] == "busy"
     assert result["changed"] is False
-    assert gateway.checkpoint_log_path.read_text(encoding="utf-8") == '{"id":"two"}\n'
+    assert gateway.checkpoint_recovery.checkpoint_log_path.read_text(encoding="utf-8") == '{"id":"two"}\n'
 
 
 def test_checkpoint_storage_repair_rejects_quarantine_collision_before_rewrite(tmp_path: Path) -> None:
     gateway = _gateway(tmp_path)
-    gateway.checkpoint_store_dir.mkdir(parents=True)
-    gateway.checkpoint_log_path.parent.mkdir(parents=True, exist_ok=True)
+    gateway.checkpoint_recovery.checkpoint_store_dir.mkdir(parents=True)
+    gateway.checkpoint_recovery.checkpoint_log_path.parent.mkdir(parents=True, exist_ok=True)
     invalid = b'{"id":"broken"\n'
     valid = json.dumps(_checkpoint_record("valid"), separators=(",", ":")).encode() + b"\n"
     original = invalid + valid
-    gateway.checkpoint_log_path.write_bytes(original)
+    gateway.checkpoint_recovery.checkpoint_log_path.write_bytes(original)
     quarantine_id = hashlib.sha256(invalid).hexdigest()[:16]
     quarantine = gateway.audit_dir / "quarantine" / f"checkpoints.invalid.{quarantine_id}.jsonl"
     quarantine.parent.mkdir(parents=True)
@@ -3026,7 +3026,7 @@ def test_checkpoint_storage_repair_rejects_quarantine_collision_before_rewrite(t
     assert result["ok"] is False
     assert result["status"] == "conflict"
     assert result["reason"] == "quarantine_collision"
-    assert gateway.checkpoint_log_path.read_bytes() == original
+    assert gateway.checkpoint_recovery.checkpoint_log_path.read_bytes() == original
     assert quarantine.read_bytes() == b"wrong-existing-bytes"
 
 
@@ -3062,9 +3062,9 @@ def test_runtime_run_append_survives_crash_truncated_tail(tmp_path: Path) -> Non
 
 def test_checkpoint_append_and_repair_preserve_event_after_truncated_tail(tmp_path: Path) -> None:
     gateway = _gateway(tmp_path)
-    gateway.checkpoint_store_dir.mkdir(parents=True)
-    gateway.checkpoint_log_path.parent.mkdir(parents=True, exist_ok=True)
-    gateway.checkpoint_log_path.write_bytes(b'{"schema":"broken"')
+    gateway.checkpoint_recovery.checkpoint_store_dir.mkdir(parents=True)
+    gateway.checkpoint_recovery.checkpoint_log_path.parent.mkdir(parents=True, exist_ok=True)
+    gateway.checkpoint_recovery.checkpoint_log_path.write_bytes(b'{"schema":"broken"')
 
     gateway.checkpoint_recovery._append_checkpoint(_checkpoint_record("ckpt_after_crash"))
 

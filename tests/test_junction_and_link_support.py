@@ -14,7 +14,7 @@ import pytest
 
 from agent_gateway import AgentGateway
 from asset_text_resources import publish_asset_text
-from checkpoint_asset_footprint import validate_asset_footprint
+from backend.unity.footprint import validate_asset_footprint
 from checkpoint_unity_evidence import capture_project_disk_snapshot
 from execution_target import ExecutionTargetError, _under_root
 from mcp_resource_registry import McpResourceRegistry

@@ -8,7 +8,7 @@ from approved_unity_execution import (
     create_approved_unity_execution_plan,
     current_approved_unity_execution,
 )
-from agent_approval_transactions import _requires_pre_write_checkpoint
+from backend.approval.transactions import _requires_pre_write_checkpoint
 
 
 def _project(tmp_path: Path) -> Path:

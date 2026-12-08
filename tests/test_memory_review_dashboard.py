@@ -258,7 +258,7 @@ def test_large_audit_tail_scan_is_bounded_and_does_not_take_gateway_state_lock(
     original_paths = (gateway.external_config.path, gateway.audit_dir)
     gateway.configure_paths(tmp_path / "gateway.json", tmp_path / "gateway-audit")
     gateway.audit_dir.mkdir(parents=True, exist_ok=True)
-    gateway.audit_log_path.write_bytes(
+    gateway.audit.path.write_bytes(
         b'{"oversized":"' + (b"x" * (MEMORY_REVIEW_AUDIT_SCAN_MAX_BYTES + 1024)) + b'"}\n'
     )
     completed = threading.Event()
@@ -270,7 +270,7 @@ def test_large_audit_tail_scan_is_bounded_and_does_not_take_gateway_state_lock(
         chat_transcripts_path=lambda: tmp_path / "chats.json",
         project_chat_transcripts_path=lambda _root: None, chat_store_target=lambda *args, **kwargs: None,
         load_chat_transcript_file=lambda *args, **kwargs: ([], {"status": "missing"}, None),
-        list_tasks=lambda: {"tasks": []}, audit_log_path=lambda: gateway.audit_log_path,
+        list_tasks=lambda: {"tasks": []}, audit_log_path=lambda: gateway.audit.path,
         load_provider_settings=lambda: _settings(), normalize_provider=lambda value: value,
         provider_display_name=lambda value: value, provider_requires_api_key=lambda _value: False,
     )

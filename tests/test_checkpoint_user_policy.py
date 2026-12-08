@@ -4,7 +4,7 @@ import asyncio
 from copy import deepcopy
 import json
 
-from agent_approval_transactions import AgentApprovalTransactionService
+from backend.approval.transactions import AgentApprovalTransactionService
 from agent_gateway import AgentGateway
 from agent_task_loop import TASK_LOOP_SCHEMA, approval_task_context
 from checkpoint_user_policy import (
@@ -263,7 +263,7 @@ def test_approved_write_skip_omits_checkpoint_but_keeps_writer_and_persisted_rea
     assert result["result"]["persistedValue"] == "persist-this"
     approval = result["approval"]
     assert approval["taskContext"]["checkpointUserPolicy"]["status"] == "skipped_by_user"
-    audit = [json.loads(line) for line in gateway.audit_log_path.read_text(encoding="utf-8").splitlines()]
+    audit = [json.loads(line) for line in gateway.audit.path.read_text(encoding="utf-8").splitlines()]
     audit = [row for row in audit if row.get("event") == "approval_checkpoint_skipped_by_user"]
     assert len(audit) == 1
     assert audit[0]["rollbackAvailable"] is False

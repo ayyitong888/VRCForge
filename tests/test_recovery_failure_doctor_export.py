@@ -24,8 +24,8 @@ def doctor_scope():
     data = {"ok": True, "schema": "vrcforge.restore_failure_doctor.v1", "recoveries": [{
         "id": "incident-fixture", "diagnostics": [{"phase": "prepare_restore", "exceptionType": "ValueError", "message": "redacted failure", "requestId": "restore-request-1"}]}]}
     scope = {"Any": Any, "DOCTOR_READINESS_REPORT": SimpleNamespace(build_app_doctor_report=lambda: {"ok": True}),
-             "data_root_status_payload": lambda: {},
-             "AGENT_GATEWAY": SimpleNamespace(checkpoint_recovery=SimpleNamespace(doctor_restore_diagnostics=lambda params: data, list_checkpoints=lambda params: []), approval_transactions=SimpleNamespace(recent_audit_logs=lambda **kwargs: []))}
+             "settings_workflow": SimpleNamespace(data_root_status_payload=lambda _log_dir: {}), "LOG_DIR": Path("."),
+             "AGENT_GATEWAY": SimpleNamespace(checkpoint_recovery=SimpleNamespace(doctor_restore_diagnostics=lambda params: data, list_checkpoints=lambda params: []), audit=SimpleNamespace(recent_audit_logs=lambda **kwargs: []))}
     functions(scope, "read_agentic_app_doctor")
     return scope, data
 

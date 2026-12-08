@@ -302,7 +302,7 @@ def test_unknown_operation_raises_with_queryable_guidance(core_endpoint) -> None
     ({"id": "recovery-example"}, "query_receipt"),
 ])
 def test_unresolved_write_guides_readback_when_no_recovery_record_exists(recovery, action):
-    from agent_approval_transactions import _unresolved_write_guidance
+    from backend.approval.transactions import _unresolved_write_guidance
 
     failure = {"errorCode": "unity_write_operation_unresolved", "commitState": "unknown"}
     guidance = _unresolved_write_guidance(failure, recovery)

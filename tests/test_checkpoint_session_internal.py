@@ -76,7 +76,7 @@ def test_session_skip_is_rebound_to_each_new_write() -> None:
 
 def test_internal_session_switch_persists_then_reenables_default(monkeypatch) -> None:
     from test_agent_loop_p0 import AgentLoopP0Tests
-    from agent_approval_transactions import AgentApprovalTransactionService
+    from backend.approval.transactions import AgentApprovalTransactionService
 
     fixture = AgentLoopP0Tests("test_session_checkpoint_switch_covers_corrected_write_transaction")
     fixture.setUp()

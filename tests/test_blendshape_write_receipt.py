@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agent_approval_transactions import _domain_write_receipt
+from backend.approval.transactions import _domain_write_receipt
 
 TARGET = {"rendererPath": "Avatar/bra", "blendshapeName": "Bra_ribbon_x"}
 

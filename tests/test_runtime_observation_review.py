@@ -20,9 +20,9 @@ FROZEN29 = ARCHIVE_ROOT / "candidate" / "hotfix29-source"
 
 
 def test_frozen29_transaction_method_is_the_old_pending_blocking_path():
-    if not (FROZEN29 / "agent_approval_transactions.py").is_file():
+    if not (FROZEN29 / "backend/approval/transactions.py").is_file():
         pytest.skip("optional regression archive is unavailable")
-    source = (FROZEN29 / "agent_approval_transactions.py").read_text(encoding="utf-8")
+    source = (FROZEN29 / "backend/approval/transactions.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     methods = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "_call_write_handler"]
     assert len(methods) == 1

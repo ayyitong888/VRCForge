@@ -192,7 +192,7 @@ def test_finished_import_releases_only_its_exact_owned_temp_package(receipt, cas
 
 
 def test_attachment_recovery_survives_new_gateway_without_live_approval_memory(receipt, monkeypatch):
-    import agent_approval_transactions as transactions
+    import backend.approval.transactions as transactions
     from agent_gateway import AgentGateway
     from tests.test_unity_import_recovery import verify
     _install_journal(receipt, nested=True)
@@ -216,7 +216,7 @@ def test_attachment_recovery_survives_new_gateway_without_live_approval_memory(r
 @pytest.mark.parametrize("disk_failure", [None, "initial", "owned_receipt"])
 def test_host_journals_full_seal_before_dispatch_and_fails_closed_on_storage_error(tmp_path, monkeypatch, disk_failure):
     from contextlib import nullcontext
-    import agent_approval_transactions as transactions
+    import backend.approval.transactions as transactions
     from agent_gateway import AgentGateway
     from approved_unity_execution import build_approved_unity_execution_plan
     from prepared_unity_execution import build_prepared_execution_plan, PREPARED_UNITY_EXECUTION_ARGUMENT_KEY

@@ -1,4 +1,5 @@
 """Shell checkpoint dispatch must use the installed callback contract."""
+from backend.unity import checkpoint_io
 from agent_gateway import AgentGateway
 
 
@@ -11,12 +12,12 @@ def test_registered_checkpoint_callback_keeps_default_and_exact_scope(tmp_path, 
         def core_info(self): return {'checkpointPrepareSavesDirtyAssets': False}
 
     seen = []
-    monkeypatch.setattr(server, 'UnityMcpCoreClient', Core)
-    monkeypatch.setattr(server, 'build_agent_connection_request', lambda _args: {})
-    monkeypatch.setattr(server, 'load_dashboard_settings', lambda _args: SimpleNamespace(unity_mcp_timeout_seconds=30))
-    monkeypatch.setattr(server, 'invoke_unity_mcp', lambda _settings, _tool, args, **_kwargs: seen.append(args) or {'ok': True})
-    monkeypatch.setattr(server, 'normalize_unity_checkpoint_result', lambda value, _root: value)
-    callback = server.prepare_unity_checkpoint_sync
+    monkeypatch.setattr(checkpoint_io, 'UnityMcpCoreClient', Core)
+    monkeypatch.setattr(checkpoint_io, 'build_agent_connection_request', lambda _args: {})
+    monkeypatch.setattr(checkpoint_io, 'load_dashboard_settings', lambda _args: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    monkeypatch.setattr(checkpoint_io, 'invoke_unity_mcp', lambda _settings, _tool, args, **_kwargs: seen.append(args) or {'ok': True})
+    monkeypatch.setattr(checkpoint_io, 'normalize_unity_checkpoint_result', lambda value, _root: value)
+    callback = checkpoint_io.prepare_unity_checkpoint_sync
     assert callback(tmp_path)['ok'] is True
     assert seen[-1] == {'projectPath': str(tmp_path)}
     assert callback(tmp_path, checkpoint_files=['Assets/Owned.mat'])['ok'] is True

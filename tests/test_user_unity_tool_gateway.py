@@ -1,3 +1,4 @@
+from backend.unity import checkpoint_footprint
 from backend.unity import core_install, import_jobs
 from types import SimpleNamespace
 from dataclasses import replace
@@ -59,7 +60,7 @@ def test_install_registration_uses_application_store_and_requires_manual_approva
     assert handler.approved_execution_plan_builder({**args, "resolvePackages": True}) == [
         ("vrc_refresh_asset_database", {"projectPath": "project", "resolvePackages": False, "packageResolveTimeoutSeconds": 120})
     ]
-    assert handler.checkpoint_prepare_handler is dashboard.prepare_authoritative_unity_checkpoint_sync
+    assert handler.checkpoint_prepare_handler is checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync
 
 
 def test_catalog_uses_compiled_core_state_and_current_governance():

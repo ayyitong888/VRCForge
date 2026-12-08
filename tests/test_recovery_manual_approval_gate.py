@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-import agent_checkpoint_recovery
+import backend.approval.recovery
 import dashboard_server
 from agent_approval_policy import OWNED_ROLLBACK_ARGUMENT
 from agent_gateway import AgentGateway
@@ -35,7 +35,7 @@ def test_full_permission_does_not_grant_an_unowned_checkpoint_restore(
         "zeroEffectAutoLaunchBlocked": True,
     }
     monkeypatch.setattr(
-        agent_checkpoint_recovery.AgentCheckpointRecoveryService,
+        backend.approval.recovery.AgentCheckpointRecoveryService,
         "_active_apply_recoveries",
         lambda _service: [recovery],
     )

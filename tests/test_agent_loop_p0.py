@@ -1065,7 +1065,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             self.assertEqual(approval["taskContext"]["sessionId"], "approval-loop-session")
             created_audits = [
                 item
-                for item in gateway.approval_transactions.recent_audit_logs(50)
+                for item in gateway.audit.recent_audit_logs(50)
                 if item.get("event") == "approval_requested"
                 and (item.get("approval") or {}).get("id") == approval_id
             ]
@@ -3912,7 +3912,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(result["steps"][0]["issues"], expected_issues)
         persisted = gateway.runtime_runs.list_runs(client_turn_id="schema-refeed-turn")["runs"][0]
         self.assertEqual(persisted["steps"][0]["issues"], expected_issues)
-        events = [json.loads(line) for line in gateway.audit_log_path.read_text(encoding="utf-8").splitlines()]
+        events = [json.loads(line) for line in gateway.audit.path.read_text(encoding="utf-8").splitlines()]
         validation_event = next(event for event in events if event.get("event") == "runtime_planner_argument_rejected"
                                 and event.get("clientTurnId") == "schema-refeed-turn")
         self.assertEqual(validation_event["issues"], expected_issues)

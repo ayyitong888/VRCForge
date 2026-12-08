@@ -203,7 +203,7 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
             self.assertFalse(applied["result"]["readback"]["active"])
             applied_event = next(
                 event
-                for event in reversed(gateway.approval_transactions.recent_audit_logs(limit=20))
+                for event in reversed(gateway.audit.recent_audit_logs(limit=20))
                 if event.get("event") == "approval_applied"
             )
             evidence = applied_event["memoryEvidence"]
@@ -284,7 +284,7 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
             self.assertEqual(generic["status"], "pending")
             generic_event = next(
                 event
-                for event in reversed(gateway.approval_transactions.recent_audit_logs(limit=20))
+                for event in reversed(gateway.audit.recent_audit_logs(limit=20))
                 if event.get("event") == "approval_applied"
                 and event.get("approval", {}).get("id") == generic_id
             )

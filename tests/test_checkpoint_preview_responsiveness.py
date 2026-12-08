@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-import agent_checkpoint_recovery
+import backend.approval.recovery
 from agent_gateway import AgentGateway
 
 
@@ -53,7 +53,7 @@ def test_repeated_archive_previews_validate_crc_once_until_archive_changes(
         calls += 1
         return real_testzip(archive)
 
-    monkeypatch.setattr(agent_checkpoint_recovery.zipfile.ZipFile, "testzip", count_testzip)
+    monkeypatch.setattr(backend.approval.recovery.zipfile.ZipFile, "testzip", count_testzip)
 
     first = gateway.checkpoint_recovery.preview_restore_checkpoint(
         {"checkpointId": checkpoint["id"]}
@@ -88,7 +88,7 @@ def test_changed_checkpoint_metadata_invalidates_archive_validation_cache(
         calls += 1
         return real_testzip(archive)
 
-    monkeypatch.setattr(agent_checkpoint_recovery.zipfile.ZipFile, "testzip", count_testzip)
+    monkeypatch.setattr(backend.approval.recovery.zipfile.ZipFile, "testzip", count_testzip)
 
     assert gateway.checkpoint_recovery._checkpoint_available(checkpoint)["ok"] is True
     assert gateway.checkpoint_recovery._checkpoint_available(checkpoint)["ok"] is True
@@ -106,7 +106,7 @@ def test_missing_archive_is_listed_unavailable_and_preview_never_opens_zip(
     def unexpected_zip(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("A missing archive must fail before any ZIP read.")
 
-    monkeypatch.setattr(agent_checkpoint_recovery.zipfile, "ZipFile", unexpected_zip)
+    monkeypatch.setattr(backend.approval.recovery.zipfile, "ZipFile", unexpected_zip)
 
     listed = gateway.checkpoint_recovery.list_checkpoints()
     assert listed["count"] == 1
@@ -134,7 +134,7 @@ def test_missing_pathspec_is_unavailable_before_archive_open(
     def unexpected_zip(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("Incomplete scope must fail before any ZIP read.")
 
-    monkeypatch.setattr(agent_checkpoint_recovery.zipfile, "ZipFile", unexpected_zip)
+    monkeypatch.setattr(backend.approval.recovery.zipfile, "ZipFile", unexpected_zip)
 
     result = gateway.checkpoint_recovery._checkpoint_available(incomplete)
     assert result["ok"] is False
@@ -180,7 +180,7 @@ def test_checkpoint_list_never_crc_scans_available_archives(
     def unexpected_testzip(_archive: zipfile.ZipFile) -> str | None:
         raise AssertionError("Listing checkpoints must not CRC-scan archive payloads.")
 
-    monkeypatch.setattr(agent_checkpoint_recovery.zipfile.ZipFile, "testzip", unexpected_testzip)
+    monkeypatch.setattr(backend.approval.recovery.zipfile.ZipFile, "testzip", unexpected_testzip)
 
     assert gateway.checkpoint_recovery.list_checkpoints()["count"] == 1
     assert gateway.checkpoint_recovery.list_checkpoints()["count"] == 1

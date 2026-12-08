@@ -167,8 +167,8 @@ def test_local_gateway_audit_preserves_arguments_and_values(tmp_path):
     gateway = _gateway(tmp_path)
     original = {"projectPath": str(tmp_path.resolve()), "path": "Assets/" + "nested/" * 30 + "read.txt",
                 "token": "local-fixture-value", "items": [{"field": "unchanged"}]}
-    gateway.append_audit({"event": "local-original-values", "arguments": original})
-    row = json.loads(gateway.audit_log_path.read_text(encoding="utf-8").splitlines()[-1])
+    gateway.audit.append({"event": "local-original-values", "arguments": original})
+    row = json.loads(gateway.audit.path.read_text(encoding="utf-8").splitlines()[-1])
     assert row["arguments"] == original
 
 

@@ -18,6 +18,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 import dashboard_server
+from dashboard_api_models import AdvancedSettingsRequest
 from backend.workspace import processes as workspace_processes
 from developer_options_guard import DeveloperOptionsChallengeError, DeveloperOptionsGuard
 from diagnostic_logging import (
@@ -161,7 +162,7 @@ def test_read_recent_logs_handler_keeps_empty_memory_default_and_reads_selected_
     with (
         patch.object(dashboard_server.DASHBOARD_LOGS, "manager", manager),
         patch.object(dashboard_server.DASHBOARD_LOGS, "recent_log_snapshot", return_value=[]),
-        patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "recent_audit_logs", return_value=[]),
+        patch.object(type(dashboard_server.AGENT_GATEWAY.audit), "recent_audit_logs", return_value=[]),
     ):
         memory = dashboard_server.read_recent_logs_tool({})
         disk = dashboard_server.read_recent_logs_tool({"source": "disk", "file": path.name})
@@ -367,7 +368,7 @@ def test_error_threshold_keeps_only_essential_baseline_and_real_errors() -> None
             patch.object(dashboard_server.DASHBOARD_LOGS, "manager", manager),
             patch.object(dashboard_server, "RECENT_LOGS", manager.recent_entries),
             patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "permission_state", return_value=permission),
-            patch.object(dashboard_server.AGENT_GATEWAY, "advanced_settings_state", return_value=advanced),
+            patch.object(dashboard_server.AGENT_GATEWAY.settings, "advanced_settings_state", return_value=advanced),
             patch.object(dashboard_server.EVENT_BUS, "broadcast", new=AsyncMock()),
             patch.object(dashboard_server.DASHBOARD_LOGS, "identity_context", return_value={}),
         ):
@@ -1072,8 +1073,8 @@ def test_trace_gate_dynamic_levels_and_atomic_disable_downgrade() -> None:
             patch.object(dashboard_server.DASHBOARD_LOGS, "manager", manager),
             patch.object(dashboard_server, "RECENT_LOGS", manager.recent_entries),
             patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "permission_state", return_value=permission),
-            patch.object(dashboard_server.AGENT_GATEWAY, "advanced_settings_state", side_effect=lambda: dict(advanced)),
-            patch.object(dashboard_server.AGENT_GATEWAY, "update_advanced_settings", side_effect=update_advanced),
+            patch.object(dashboard_server.AGENT_GATEWAY.settings, "advanced_settings_state", side_effect=lambda: dict(advanced)),
+            patch.object(dashboard_server.AGENT_GATEWAY.settings, "update_advanced_settings", side_effect=update_advanced),
             patch.object(dashboard_server.EVENT_BUS, "broadcast", new=AsyncMock()),
             patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync"),
             patch.object(dashboard_server.DASHBOARD_LOGS, "identity_context", return_value={}),
@@ -1102,13 +1103,13 @@ def test_trace_gate_dynamic_levels_and_atomic_disable_downgrade() -> None:
             assert enabled["logLevels"] == ["error", "warn", "info", "debug", "trace"]
 
             with patch.object(
-                dashboard_server.AGENT_GATEWAY,
+                dashboard_server.AGENT_GATEWAY.settings,
                 "update_advanced_settings",
                 side_effect=RuntimeError("persist failed"),
             ):
                 with pytest.raises(RuntimeError):
-                    dashboard_server.update_agentic_app_advanced_settings_guarded(
-                        dashboard_server.AdvancedSettingsRequest(
+                    dashboard_server.APP_SETTINGS.update_agentic_app_advanced_settings_guarded(
+                        AdvancedSettingsRequest(
                             developerOptionsEnabled=False,
                             computerUseEnabled=False,
                         )
@@ -1116,8 +1117,8 @@ def test_trace_gate_dynamic_levels_and_atomic_disable_downgrade() -> None:
             assert advanced["developerOptionsEnabled"] is True
             assert manager.log_level == "trace"
 
-            disabled = dashboard_server.update_agentic_app_advanced_settings_guarded(
-                dashboard_server.AdvancedSettingsRequest(
+            disabled = dashboard_server.APP_SETTINGS.update_agentic_app_advanced_settings_guarded(
+                AdvancedSettingsRequest(
                     developerOptionsEnabled=False,
                     computerUseEnabled=False,
                 )
@@ -1175,28 +1176,25 @@ def test_permission_and_advanced_flag_changes_emit_safe_essential_security_evide
         privacy, manager = make_manager(root)
         manager.update_config(log_level="error")
         with (
-            patch.object(dashboard_server, "DEVELOPER_OPTIONS_GUARD", guard),
+            patch.object(dashboard_server.APP_SETTINGS, "guard", guard),
             patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy),
             patch.object(dashboard_server.DASHBOARD_LOGS, "manager", manager),
             patch.object(dashboard_server, "RECENT_LOGS", manager.recent_entries),
             patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "permission_state", side_effect=lambda: dict(permission)),
             patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "update_permission_state", side_effect=update_permission),
-            patch.object(dashboard_server.AGENT_GATEWAY, "advanced_settings_state", side_effect=lambda: dict(advanced)),
-            patch.object(dashboard_server.AGENT_GATEWAY, "update_advanced_settings", side_effect=update_advanced),
+            patch.object(dashboard_server.AGENT_GATEWAY.settings, "advanced_settings_state", side_effect=lambda: dict(advanced)),
+            patch.object(dashboard_server.AGENT_GATEWAY.settings, "update_advanced_settings", side_effect=update_advanced),
             patch.object(dashboard_server.EVENT_BUS, "broadcast", new=AsyncMock()),
             patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync"),
             patch.object(dashboard_server.DASHBOARD_LOGS, "identity_context", return_value={}),
         ):
             asyncio.run(
-                dashboard_server.update_agentic_app_permission(
-                    dashboard_server.AgentPermissionRequest(
-                        execution_mode="roslyn_full_auto",
-                        acknowledge_roslyn_risk=True,
-                    )
+                dashboard_server.APP_SETTINGS.update_agentic_app_permission(
+                    "roslyn_full_auto", acknowledge_roslyn_risk=True,
                 )
             )
-            dashboard_server.update_agentic_app_advanced_settings_guarded(
-                dashboard_server.AdvancedSettingsRequest(
+            dashboard_server.APP_SETTINGS.update_agentic_app_advanced_settings_guarded(
+                AdvancedSettingsRequest(
                     developerOptionsEnabled=True,
                     computerUseEnabled=True,
                     developerChallengeId=challenge_id,
@@ -1294,7 +1292,7 @@ def test_support_bundle_forces_redaction_and_excludes_identity_mapping() -> None
                 },
             ),
             patch.object(
-                dashboard_server.AGENT_GATEWAY,
+                dashboard_server.AGENT_GATEWAY.settings,
                 "advanced_settings_state",
                 return_value={
                     "developerOptionsEnabled": True,
@@ -1304,7 +1302,7 @@ def test_support_bundle_forces_redaction_and_excludes_identity_mapping() -> None
                 },
             ),
             patch.object(type(dashboard_server.AGENT_GATEWAY.checkpoint_recovery), "list_checkpoints", return_value={"items": []}),
-            patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "recent_audit_logs", return_value=[]),
+            patch.object(type(dashboard_server.AGENT_GATEWAY.audit), "recent_audit_logs", return_value=[]),
             patch.object(
                 dashboard_server,
                 "SUB_AGENT_COLLABORATION",
@@ -1381,7 +1379,7 @@ def test_support_bundle_failure_cleans_private_temp_without_publishing_partial_z
             patch.object(dashboard_server, "write_support_bundle_member", side_effect=RuntimeError("injected ZIP failure")),
             patch.object(dashboard_server.DASHBOARD_LOGS, "emit_log"),
             patch.object(type(dashboard_server.AGENT_GATEWAY.checkpoint_recovery), "list_checkpoints", return_value={}),
-            patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "recent_audit_logs", return_value=[]),
+            patch.object(type(dashboard_server.AGENT_GATEWAY.audit), "recent_audit_logs", return_value=[]),
             patch.object(dashboard_server, "SUB_AGENT_COLLABORATION", SimpleNamespace(recent_events=lambda **_kwargs: [], list_tasks=lambda **_kwargs: {})),
         ):
             with pytest.raises(RuntimeError, match="injected ZIP failure"):
@@ -1427,12 +1425,12 @@ def test_developer_challenge_rest_contract_uses_no_body_delete_and_server_guard(
         manager.update_config(log_level="debug")
         issued_ids: list[str] = []
         with (
-            patch.object(dashboard_server, "DEVELOPER_OPTIONS_GUARD", guard),
+            patch.object(dashboard_server.APP_SETTINGS, "guard", guard),
             patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy),
             patch.object(dashboard_server.DASHBOARD_LOGS, "manager", manager),
             patch.object(dashboard_server, "RECENT_LOGS", manager.recent_entries),
-            patch.object(dashboard_server.AGENT_GATEWAY, "advanced_settings_state", side_effect=lambda: dict(state)),
-            patch.object(dashboard_server.AGENT_GATEWAY, "update_advanced_settings", side_effect=update_settings),
+            patch.object(dashboard_server.AGENT_GATEWAY.settings, "advanced_settings_state", side_effect=lambda: dict(state)),
+            patch.object(dashboard_server.AGENT_GATEWAY.settings, "update_advanced_settings", side_effect=update_settings),
             patch.object(
                 dashboard_server.AGENT_GATEWAY.desktop,
                 "embedded_worker_enabled",
@@ -1512,19 +1510,14 @@ def test_developer_challenge_rest_contract_uses_no_body_delete_and_server_guard(
 def test_advanced_settings_route_rejects_missing_challenge_without_mutating_gateway() -> None:
     state = {"developerOptionsEnabled": False, "computerUseEnabled": False}
     with (
-        patch.object(dashboard_server.AGENT_GATEWAY, "advanced_settings_state", return_value=state),
-        patch.object(dashboard_server.AGENT_GATEWAY, "update_advanced_settings") as update,
+        patch.object(dashboard_server.AGENT_GATEWAY.settings, "advanced_settings_state", return_value=state),
+        patch.object(dashboard_server.AGENT_GATEWAY.settings, "update_advanced_settings") as update,
     ):
-        with pytest.raises(HTTPException) as rejected:
-            asyncio.run(
-                dashboard_server.update_agentic_app_advanced_settings(
-                    dashboard_server.AdvancedSettingsRequest(
-                        developerOptionsEnabled=True,
-                        computerUseEnabled=False,
-                    )
-                )
-            )
-    assert rejected.value.status_code == 409
+        rejected = TestClient(dashboard_server.app).post(
+            "/api/app/advanced-settings",
+            json={"developerOptionsEnabled": True, "computerUseEnabled": False},
+        )
+    assert rejected.status_code == 409
     update.assert_not_called()
 
 
@@ -1542,24 +1535,24 @@ def test_advanced_settings_transition_lock_prevents_disable_enable_challenge_byp
         state["computerUseEnabled"] = computer_use_enabled
         return {"ok": True, "settings": dict(state)}
 
-    disable_request = dashboard_server.AdvancedSettingsRequest(
+    disable_request = AdvancedSettingsRequest(
         developerOptionsEnabled=False,
         computerUseEnabled=False,
     )
-    unchallenged_enable = dashboard_server.AdvancedSettingsRequest(
+    unchallenged_enable = AdvancedSettingsRequest(
         developerOptionsEnabled=True,
         computerUseEnabled=False,
     )
 
-    def run(request: dashboard_server.AdvancedSettingsRequest) -> None:
+    def run(request: AdvancedSettingsRequest) -> None:
         try:
-            dashboard_server.update_agentic_app_advanced_settings_guarded(request)
+            dashboard_server.APP_SETTINGS.update_agentic_app_advanced_settings_guarded(request)
         except Exception as exc:  # noqa: BLE001 - asserted below.
             failures.append(exc)
 
     with (
-        patch.object(dashboard_server.AGENT_GATEWAY, "advanced_settings_state", side_effect=lambda: dict(state)),
-        patch.object(dashboard_server.AGENT_GATEWAY, "update_advanced_settings", side_effect=update_settings),
+        patch.object(dashboard_server.AGENT_GATEWAY.settings, "advanced_settings_state", side_effect=lambda: dict(state)),
+        patch.object(dashboard_server.AGENT_GATEWAY.settings, "update_advanced_settings", side_effect=update_settings),
     ):
         disabling = threading.Thread(target=run, args=(disable_request,))
         enabling = threading.Thread(target=run, args=(unchallenged_enable,))
@@ -1575,5 +1568,4 @@ def test_advanced_settings_transition_lock_prevents_disable_enable_challenge_byp
     assert not enabling.is_alive()
     assert state["developerOptionsEnabled"] is False
     assert len(failures) == 1
-    assert isinstance(failures[0], HTTPException)
-    assert failures[0].status_code == 409
+    assert isinstance(failures[0], DeveloperOptionsChallengeError)

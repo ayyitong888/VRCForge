@@ -6,7 +6,7 @@ import pytest
 
 from agent_gateway import AgentGateway
 from authoritative_unity_writes import prepare_authoritative_unity_write
-from checkpoint_asset_footprint import capture_created_asset_post_state
+from backend.approval.checkpoints import capture_created_asset_post_state
 from unity_asset_move import (
     RESULT_SCHEMA, TOOL_NAME, build_wrapper_arguments, prepare_asset_move_checkpoint, validate_apply,
 )

@@ -6,7 +6,7 @@ import pytest
 
 from backend.common import values as backend_values
 import dashboard_server
-from agent_approval_transactions import _gesture_manager_entry_is_pending
+from backend.approval.transactions import _gesture_manager_entry_is_pending
 
 
 def test_gesture_status_keeps_spaced_and_plain_avatar_bindings_distinct(monkeypatch):
@@ -25,7 +25,7 @@ def test_gesture_status_keeps_spaced_and_plain_avatar_bindings_distinct(monkeypa
 
 @pytest.mark.parametrize("manager_path", ["Scene/Avatar ", "Scene/Avatar"])
 def test_pending_recovery_requires_exact_spaced_avatar_path(manager_path):
-    from agent_approval_transactions import AgentApprovalTransactionService
+    from backend.approval.transactions import AgentApprovalTransactionService
     reads = []
     owner = SimpleNamespace(
         _project_lock_key=lambda value: value,

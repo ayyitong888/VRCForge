@@ -1,3 +1,4 @@
+from backend.unity import approved_writes, asset_previews, checkpoint_footprint
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -142,10 +143,11 @@ def test_registered_set_active_then_save_replays_stateful_core_without_dropping_
                                          "dirtyAssets": [{"guid": "other-guid", "path": "Assets/Other.unity"}]}})
         raise AssertionError(f"unexpected Core call: {tool_name}")
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", fake_invoke)
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace(
-        unity_mcp_timeout_seconds=30, unity_mcp_retries=0,
-    ))
+    for owner in (asset_previews, approved_writes, checkpoint_footprint):
+        monkeypatch.setattr(owner, "invoke_unity_mcp", fake_invoke)
+        monkeypatch.setattr(owner, "load_dashboard_settings", lambda _request: SimpleNamespace(
+            unity_mcp_timeout_seconds=30, unity_mcp_retries=0,
+        ))
     transition_handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_scene_transition"]
     guidance = transition_handler.description
     assert "dirty loaded scene" in guidance and "set_active" in guidance and "vrcforge_scene_save" in guidance
@@ -154,7 +156,7 @@ def test_registered_set_active_then_save_replays_stateful_core_without_dropping_
         {"projectPath": str(tmp_path), "arguments": {"action": "set_active", "scenePath": "Assets/Dirty.unity"}},
         None,
     )
-    checkpoint = dashboard_server.prepare_authoritative_unity_checkpoint_sync(
+    checkpoint = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         tmp_path, {**transition, "_checkpointTargetTool": "vrcforge_scene_transition"}
     )
     assert checkpoint["ok"] is True

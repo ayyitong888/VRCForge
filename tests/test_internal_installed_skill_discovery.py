@@ -90,7 +90,7 @@ def test_loaded_real_guide_explicit_exit_restores_task_scope_not_user_permission
     app, gateway = installed_guide
     loaded = gateway.runtime_skills.execute(SKILL_NAME, {}, "test")
     assert loaded["status"] == "loaded"
-    audit_before = gateway.audit_log_path.read_text(encoding="utf-8")
+    audit_before = gateway.audit.path.read_text(encoding="utf-8")
     assert "runtime_skill_package_loaded" in audit_before and SKILL_NAME in audit_before
     loop = AgentTaskLoop("Repair Core then inspect wardrobe")
     loop.activate_skill_policy(name=SKILL_NAME,
@@ -106,7 +106,7 @@ def test_loaded_real_guide_explicit_exit_restores_task_scope_not_user_permission
     assert loop.skill_policy_block_reason("vrcforge_scan_wardrobe") == ""
     assert not loop.approval_seed().get("skillPolicy")
     assert gateway.external_config.ensure_config() == before
-    audit_after = gateway.audit_log_path.read_text(encoding="utf-8")
+    audit_after = gateway.audit.path.read_text(encoding="utf-8")
     assert audit_after.startswith(audit_before)
     assert "vrcforge_exit_skill" in audit_after
     # Caller-supplied names/session IDs cannot acquire another turn's loop.

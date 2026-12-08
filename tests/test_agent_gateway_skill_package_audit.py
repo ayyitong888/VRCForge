@@ -77,7 +77,7 @@ def _project_signed_skill(gateway: AgentGateway, installed_path: Path) -> Path:
 
 
 def _read_runtime_package_events(gateway: AgentGateway) -> list[dict[str, object]]:
-    events = [json.loads(line) for line in gateway.audit_log_path.read_text(encoding="utf-8").splitlines()]
+    events = [json.loads(line) for line in gateway.audit.path.read_text(encoding="utf-8").splitlines()]
     return [
         event
         for event in events

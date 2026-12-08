@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from backend.application.approvals import public_approval_http_payload
+from backend.unity import approved_writes
+
 import json
 import threading
 from dataclasses import replace
@@ -294,7 +297,7 @@ def test_native_texture_prewrite_rejection_reaches_model_and_app_without_retry(t
             "commitState": "not_started", "commitStateKnown": True, "retryable": False,
             "checkpointRecoveryRequired": False, "temporaryCleanupRequired": False,
         }}}
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _: None)
+    monkeypatch.setattr(approved_writes, "load_dashboard_settings", lambda _: None)
     core_calls = []
 
     def invoke(_settings, name, arguments, *, preserve_tool_error):
@@ -302,7 +305,7 @@ def test_native_texture_prewrite_rejection_reaches_model_and_app_without_retry(t
         core_calls.append((name, arguments))
         return backend_values.McpResult(exit_code=1, stdout="", stderr="", payload=core_reply)
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(approved_writes, "invoke_unity_mcp", invoke)
     decision = "文件在预览后有变更，我先停在这里。"
 
     def decide(request):
@@ -320,7 +323,7 @@ def test_native_texture_prewrite_rejection_reaches_model_and_app_without_retry(t
     ])
     _set_mode(gateway, mode)
     gateway.approval_transactions._ports.state.write_handlers["fixture_write"].handler = (
-        lambda _: dashboard_server.unity_mcp_write_sync({"toolName": "vrc_set_texture_import_settings",
+        lambda _: approved_writes.unity_mcp_write_sync({"toolName": "vrc_set_texture_import_settings",
             "projectPath": project, "arguments": {"textureAssetPath": "Assets/Cloth.png"}})
     )
     first = _run(gateway, tmp_path, clientTurnId="texture-file-modified")
@@ -342,7 +345,7 @@ def test_native_texture_prewrite_rejection_reaches_model_and_app_without_retry(t
     assert len(core_calls) == 1
     assert resumed["plan"]["reply"] == decision
     assert gateway.questions.list(session_id=first["sessionId"])["questions"] == []
-    projected = dashboard_server.public_approval_http_payload({"ok": True, "execution": applied, "continuation": resumed})
+    projected = public_approval_http_payload({"ok": True, "execution": applied, "continuation": resumed})
     assert projected["execution"]["error"] == message
     assert projected["continuation"]["plan"]["reply"] == decision
 

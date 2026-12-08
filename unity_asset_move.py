@@ -9,7 +9,7 @@ import re
 import stat
 from typing import Any
 
-from checkpoint_asset_footprint import MAX_PATHS, validate_asset_footprint
+from backend.unity.footprint import MAX_PATHS, validate_asset_footprint
 
 
 TOOL_NAME = "vrc_move_asset"

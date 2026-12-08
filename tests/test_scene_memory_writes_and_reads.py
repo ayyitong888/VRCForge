@@ -1,5 +1,6 @@
 """Tests for Commit 2 of 四 · 3: dirty/untitled in-memory scene writes and live-memory reads."""
 from __future__ import annotations
+from backend.unity import checkpoint_footprint
 
 from backend.unity import editor as unity_editor
 import copy
@@ -14,7 +15,7 @@ import agent_task_loop
 from backend.unity import scene as unity_scene
 import dashboard_server
 import execution_target
-from agent_approval_transactions import _domain_write_receipt
+from backend.approval.transactions import _domain_write_receipt
 from agent_gateway import AgentGateway
 from agent_tool_result_contract import native_success_receipt, normalize_agent_tool_result
 from authoritative_unity_writes import validated_unity_write_receipt_fields
@@ -169,7 +170,7 @@ def test_execution_target_and_checkpoints_support_dirty_and_untitled_scenes(
         "list_execution_targets_sync",
         lambda _query: {"ok": True, "targets": [copy.deepcopy(untitled_obj)]},
     )
-    toggle_cp = dashboard_server.prepare_authoritative_unity_checkpoint_sync(
+    toggle_cp = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         tmp_path,
         {
             "_checkpointTargetTool": "vrcforge_toggle_scene_object",
@@ -181,7 +182,7 @@ def test_execution_target_and_checkpoints_support_dirty_and_untitled_scenes(
     assert toggle_cp["ok"] is True, toggle_cp
     assert toggle_cp["archiveAssetPaths"] == []
 
-    canvas_cp = dashboard_server.prepare_authoritative_unity_checkpoint_sync(
+    canvas_cp = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         tmp_path,
         {
             "_checkpointTargetTool": "vrcforge_add_component",

@@ -92,8 +92,6 @@ foreach ($package in $bundledAvatarIndex.packages) {
     --debug noarchive `
     --name vrcforge_backend `
     --collect-submodules backend `
-    --hidden-import agent_approval_transactions `
-    --hidden-import agent_checkpoint_recovery `
     --hidden-import agent_handoff_guidance `
     --hidden-import agent_receipt_facts `
     --hidden-import agent_skill_registry `
@@ -177,7 +175,7 @@ foreach ($relativePath in $requiredWinPtyFiles) {
 # Keep runtime modules inspectable as ordinary onedir files. PyInstaller's
 # noarchive mode does not enable verbose imports or the debug bootloader.
 $requiredRuntimeModules = @(
-    'agent_approval_transactions', 'agent_checkpoint_recovery',
+    'backend.approval.transactions', 'backend.approval.recovery',
     'unity_read_input_schemas', 'unity_shared_input_schemas',
     'unity_write_input_schemas', 'runtime_observation', 'backend.transport.ws'
 )

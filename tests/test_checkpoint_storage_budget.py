@@ -55,7 +55,7 @@ def test_auto_cleanup_history_keeps_every_deleted_id_outside_the_general_audit(t
     result = service.prune_checkpoint_archives(max_size_mb=1)
     assert result["deletedCount"] == 25
     # Restart with a fresh service, without the general audit used by other events.
-    gateway.audit_log_path.unlink()
+    gateway.audit.path.unlink()
     reopened = AgentGateway(gateway.external_config.path, gateway.audit_dir)
     usage = reopened.checkpoint_recovery.checkpoint_archive_usage()
     cleanup = usage["recentAutoCleanup"][0]

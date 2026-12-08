@@ -4,6 +4,43 @@ import hashlib
 import hmac
 import json
 import os
+import re
+import secrets
+import shutil
+import stat
+import tempfile
+import time
+import zipfile
+import zlib
+from collections import deque
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
+from threading import Condition, Lock, RLock, Timer, local
+from typing import Any, Callable, Iterable, Iterator, Mapping
+
+from agent_command_safety import is_path_within, looks_like_absolute_path, normalize_filesystem_path
+from atomic_file_replace import replace_with_retry
+from backend.approval.audit import AuditService
+from backend.approval.checkpoints import (
+    ADJUSTMENT_CHECKPOINT_TARGETS,
+    CHECKPOINT_ARCHIVE_BYTES_PER_MB,
+    LOCAL_STATE_CHECKPOINT_SCOPE,
+    PROJECT_CHAT_CHECKPOINT_MEMBER,
+    ROLLBACK_COVERAGE_AUDIT_SCHEMA,
+    UNITY_PROJECT_CHECKPOINT_SCOPE,
+    checkpoint_record_state as _checkpoint_record_state,
+    run_git,
+)
+from backend.approval.recovery_values import (
+    APPLY_RECOVERY_ACTIVE_STATUSES,
+    APPLY_RECOVERY_SCHEMA,
+    ROLLBACK_FRAMEWORK_PACKAGES,
+    UNITY_RESTORE_GENERATED_CACHE_DIRS,
+    UNITY_RESTORE_PRESERVED_CACHE_DIRS,
+)
+from backend.common import values as backend_values
 from backend.common.atomic_io import (
     atomic_write_durable_json as atomic_write_json,
     flush_and_fsync,
@@ -12,59 +49,263 @@ from backend.common.atomic_io import (
 )
 from backend.common.records import _load_strict_json, _split_lf_jsonl_lines
 from backend.common.redaction import redact_sensitive
-from backend.common.values import ensure_dict, ensure_list, ensure_string_list, utc_now_iso
+from backend.common.values import (
+    ensure_dict,
+    ensure_dict_payload,
+    ensure_list,
+    ensure_string_list,
+    utc_now_iso,
+)
 from backend.external.config import (
     AgentGatewayConfig,
     normalize_checkpoint_archive_dir,
     normalize_checkpoint_archive_max_size_mb,
 )
+from backend.skills.catalog import _path_is_link_like
 from backend.tools.contracts import AgentGatewayError
-from atomic_file_replace import replace_with_retry
-import re
-import secrets
-import shutil
-import stat
-import tempfile
-from threading import Condition, Lock, RLock, Timer, local
-import time
-import zipfile
-import zlib
-from collections import deque
-from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Iterable, Iterator, Mapping
-from checkpoint_asset_footprint import checkpoint_restore_file_scope
-
-from agent_command_safety import (
-    is_path_within,
-    looks_like_absolute_path,
-    normalize_filesystem_path,
+from backend.unity import (
+    editor as unity_editor,
+    job_status as unity_job_status,
+    scene as unity_scene,
+    skinning as unity_skinning,
 )
-from execution_target import is_lexical_path_within, project_root_key, same_project_root
-from agent_gateway import (
-    ADJUSTMENT_CHECKPOINT_TARGETS,
-    APPLY_RECOVERY_ACTIVE_STATUSES,
-    APPLY_RECOVERY_SCHEMA,
-    CHECKPOINT_ARCHIVE_BYTES_PER_MB,
-    LOCAL_STATE_CHECKPOINT_SCOPE,
-    PROJECT_CHAT_CHECKPOINT_MEMBER,
-    ROLLBACK_COVERAGE_AUDIT_SCHEMA,
-    ROLLBACK_FRAMEWORK_PACKAGES,
-    UNITY_PROJECT_CHECKPOINT_SCOPE,
-    UNITY_RESTORE_GENERATED_CACHE_DIRS,
-    UNITY_RESTORE_PRESERVED_CACHE_DIRS,
-    _checkpoint_record_state,
-    _path_is_link_like,
-)
+from backend.unity.footprint import checkpoint_restore_file_scope
+from backend.workspace.connection import build_agent_connection_request
 from checkpoint_storage_baseline import measure_checkpoint_storage, verify_duplicate_candidates
+from dashboard_api_models import ConnectionRequest
+from execution_target import is_lexical_path_within, project_root_key, same_project_root
 from project_lifecycle_service import PROJECT_LIFECYCLE_RECEIPT_SCHEMA, read_project_creation_marker
-
+from skinned_mesh_recovery import probe_remap_recovery_readback
+from unity_status_service import UnityStatusService
+from vrchat_blendshape_agent import Settings, UnityMcpError, invoke_unity_mcp
 
 
 def _noop_scan_invalidation(_project_root: str, _reason: str) -> None:
     return None
+
+
+def broadcast_agent_recoveries(*, list_recoveries: Callable[[], Any], broadcast_from_sync: Callable[[str, Any], None]) -> None:
+    """Publish the current recovery projection through the owning event port."""
+    broadcast_from_sync("agentRecoveries", list_recoveries())
+
+
+@dataclass
+class RecoveryReadback:
+    audit: AuditService
+    unity_status: UnityStatusService
+    load_settings: Callable[[ConnectionRequest], Settings]
+
+    def probe_interrupted_import_readback(self, recovery: dict[str, Any]) -> dict[str, Any]:
+        from unity_import_recovery import verify_interrupted_package_import
+        import tarfile
+
+        hint = ensure_dict(recovery.get("readbackHint"))
+        job_id = str(recovery.get("jobId") or hint.get("jobId") or hint.get("job_id")
+                     or ensure_dict(recovery.get("resultSummary")).get("jobId") or "").strip().lower()
+        if not job_id:
+            return {"status": "unknown", "reason": "The original import did not record a Unity job ID."}
+        status = unity_job_status._read_unitypackage_import_status_sync({"projectPath": recovery["projectRoot"], "jobId": job_id})
+        raw_state = str(status.get("status") or "").strip().casefold()
+        if status.get("pending") is True or raw_state in {"pending", "queued", "running", "in_progress"}:
+            return {"status": "pending", "jobId": job_id, "readback": status}
+        if status.get("ok") is True and raw_state == "completed":
+            audit_path = self.audit.path
+            try:
+                proof = verify_interrupted_package_import(recovery, status, audit_path=audit_path,
+                                                          runtime_path=audit_path.with_name("runtime-runs.jsonl"))
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError, tarfile.TarError) as exc:
+                return {"status": "unknown", "needsUserAttention": True,
+                        "reason": f"Package import readback could not verify integrity: {exc}", "readback": status}
+            return {
+                "status": "partial",
+                "resolution": "verified_partial_import",
+                "readback": proof,
+                "what": "Verified partial UnityPackage import after Unity reconnected.",
+                "why": "The package commit is verified on disk and in Unity. Post-import steps are incomplete.",
+                "next": "Run refresh or continue remaining workflow steps if needed.",
+            }
+        if raw_state in {"cancelled", "rejected", "not_started"} and status.get("mutationStarted") is False:
+            return {"status": "not_executed", "readback": status}
+        is_partial_import_readback = (
+            recovery.get("status") == "partial"
+            and recovery.get("resolution") == "partial_step_stopped_resumable"
+        )
+        if raw_state == "unavailable" and str(status.get("reason") or "").strip().casefold() == "unitypackage_import_job_not_found":
+            return {
+                "status": "job_unavailable",
+                "needsUserAttention": False,
+                "importJobUnavailable": True,
+                "readback": status,
+                "reason": "unitypackage_import_job_not_found",
+                "what": "The original UnityPackage import job is no longer available in this Unity Editor session.",
+                "why": "Unity SessionState no longer holds this import job; the earlier import remains unverified without claiming success or failure.",
+                "next": "Inspect the affected project assets directly if verification is still needed.",
+            }
+        return {"status": "unknown", "needsUserAttention": not is_partial_import_readback, "readback": status,
+                "reason": str(status.get("readbackFailureReason") or status.get("error")
+                              or status.get("reason") or "Package import state after interruption could not be confirmed.")}
+
+    def probe_interrupted_apply_recovery_readback(self, recovery: dict[str, Any]) -> dict[str, Any] | None:
+        """Probe connected Unity / disk state to settle one interrupted apply recovery."""
+        from apply_recovery_recheck import is_scene_save_recovery, observe_scene_save_recovery
+
+        project_root = str(recovery.get("projectRoot") or "").strip()
+        target_tool = str(recovery.get("targetTool") or "").strip()
+        hint = recovery.get("readbackHint") if isinstance(recovery.get("readbackHint"), Mapping) else {}
+        job_id = str(recovery.get("jobId") or hint.get("jobId") or hint.get("job_id") or "").strip().lower()
+
+        if recovery.get("importOperation") or target_tool == "vrcforge_import_outfit_package":
+            try:
+                return self.probe_interrupted_import_readback(recovery)
+            except UnityMcpError:
+                return None
+
+        if is_scene_save_recovery(recovery):
+            if not project_root or not Path(project_root).is_dir():
+                return {"status": "unavailable", "reason": "The recovery's Unity project could not be opened for observation."}
+
+            def read_scene(path: str) -> dict[str, Any]:
+                settings = self.load_settings(build_agent_connection_request({"projectPath": project_root}))
+                result = invoke_unity_mcp(settings, "vrc_get_asset_info", {"recoveryScenePath": path}, preserve_tool_error=True)
+                return ensure_dict_payload(backend_values.extract_tool_result_payload(result), "recovery scene state")
+
+            return observe_scene_save_recovery(recovery, read_scene=read_scene)
+
+        if project_root and Path(project_root).is_dir():
+            try:
+                unity_status = self.unity_status.build_unity_status_snapshot(project_root=Path(project_root))
+            except Exception:  # noqa: BLE001
+                return None
+            if unity_status.get("connected") is not True:
+                return None
+
+        base_params: dict[str, Any] = {"projectPath": project_root} if project_root else {}
+
+        if target_tool == "vrcforge_remap_skinned_mesh_bone" and project_root:
+            return probe_remap_recovery_readback(
+                recovery,
+                project_root=project_root,
+                read_gameobject=unity_scene.get_gameobject_sync,
+                inspect_usage=unity_skinning.inspect_skinned_mesh_bone_usage_sync,
+            )
+
+        if target_tool == "vrcforge_setup_outfit" and job_id and project_root:
+            try:
+                setup_status = unity_job_status.get_setup_outfit_status_sync({"projectPath": project_root, "jobId": job_id})
+            except Exception:  # noqa: BLE001
+                return None
+            raw_state = str(setup_status.get("status") or "").strip().casefold()
+            if setup_status.get("pending") is True or raw_state in {"pending", "queued", "running", "in_progress"}:
+                return {"status": "pending", "jobId": job_id, "readback": setup_status}
+            if setup_status.get("ok") is True and raw_state == "completed":
+                return {"status": "done", "readback": setup_status}
+            if setup_status.get("mutationStarted") is False and raw_state in {"cancelled", "rejected", "not_started", "failed"}:
+                return {"status": "not_executed", "readback": setup_status}
+            return {
+                "status": "unknown",
+                "needsUserAttention": True,
+                "reason": str(setup_status.get("error") or "Setup Outfit job state could not be confirmed."),
+                "readback": setup_status,
+            }
+
+        if target_tool == "vrcforge_gesture_manager_enter_play_mode" and project_root:
+            # This transition has no automatic recovery reader in the current Core binding.
+            return None
+
+        if job_id and project_root:
+            try:
+                settings = self.load_settings(build_agent_connection_request(base_params))
+                job_status = ensure_dict_payload(
+                    backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_poll_job", {"job_id": job_id}, preserve_tool_error=True)),
+                    "poll job",
+                )
+            except Exception:  # noqa: BLE001
+                return None
+            raw_state = str(job_status.get("status") or "").strip().casefold()
+            if job_status.get("pending") is True or raw_state in {"pending", "queued", "running", "in_progress", "initializing_sdk"}:
+                return {"status": "pending", "jobId": job_id, "readback": job_status}
+            if job_status.get("ok") is True and raw_state in {"completed", "done"}:
+                return {"status": "done", "readback": job_status}
+            if job_status.get("mutationStarted") is False:
+                return {"status": "not_executed", "readback": job_status}
+            return {
+                "status": "unknown",
+                "needsUserAttention": True,
+                "reason": str(job_status.get("error") or "Async job did not complete cleanly."),
+                "readback": job_status,
+            }
+
+        go_path = str(hint.get("gameObjectPath") or hint.get("game_object_path") or hint.get("objectPath") or hint.get("object_path") or "").strip()
+        if project_root and go_path:
+            if target_tool == "vrcforge_set_gameobject_active" and isinstance(hint.get("active", hint.get("isActive")), bool):
+                expected_active = bool(hint.get("active", hint.get("isActive")))
+                try:
+                    go = unity_scene.get_gameobject_sync({"projectPath": project_root, "gameObjectPath": go_path})
+                except Exception:  # noqa: BLE001
+                    return None
+                if not go.get("ok"):
+                    return {
+                        "status": "unknown",
+                        "needsUserAttention": True,
+                        "reason": f"Target GameObject '{go_path}' was not found during auto-readback.",
+                        "readback": go,
+                    }
+                if isinstance(go.get("activeSelf"), bool):
+                    return {
+                        "status": "done" if go["activeSelf"] is expected_active else "not_executed",
+                        "readback": go,
+                    }
+            if target_tool == "vrcforge_delete_gameobject":
+                try:
+                    go = unity_scene.get_gameobject_sync({"projectPath": project_root, "gameObjectPath": go_path})
+                except Exception as exc:
+                    go = {"ok": False, "error": str(exc)}
+                if go.get("ok") is True:
+                    return {"status": "not_executed", "readback": go}
+                if go.get("code") == "gameobject_not_found":
+                    return {"status": "done", "readback": {"gameObjectPath": go_path, "exists": False, "code": go["code"]}}
+                why = str(go.get("error") or "The object read could not confirm whether deletion completed.")
+                return {"status": "unknown", "needsUserAttention": True, "reason": why, "why": why,
+                        "what": "Could not verify the interrupted deletion.", "readback": go,
+                        "next": {"action": "follow_instruction", "instruction": f"Read {go_path} before retrying any write."}}
+            comp_type = str(hint.get("componentType") or "").strip()
+            prop_path = str(hint.get("propertyPath") or hint.get("serializedPropertyPath") or "").strip()
+            if comp_type and prop_path and "value" in hint:
+                prop_params: dict[str, Any] = {
+                    "projectPath": project_root,
+                    "gameObjectPath": go_path,
+                    "componentType": comp_type,
+                    "componentIndex": int(hint.get("componentIndex") or 0),
+                    ("propertyPath" if "propertyPath" in hint else "serializedPropertyPath"): prop_path,
+                }
+                try:
+                    prop_read = unity_editor.read_component_property_sync(prop_params)
+                except Exception:  # noqa: BLE001
+                    return None
+                if not prop_read.get("ok"):
+                    return {
+                        "status": "unknown",
+                        "needsUserAttention": True,
+                        "reason": str(prop_read.get("error") or f"Could not read back {comp_type}.{prop_path} on '{go_path}'."),
+                        "readback": prop_read,
+                    }
+                if "propertyValue" not in prop_read or prop_read.get("valueIncomplete") or prop_read.get("valueTruncated"):
+                    return {"status": "unknown", "needsUserAttention": True,
+                            "reason": "Unity did not return a complete property value.", "readback": prop_read}
+                actual_val = prop_read["propertyValue"]
+                if actual_val == hint["value"] and isinstance(actual_val, bool) == isinstance(hint["value"], bool):
+                    return {"status": "done", "readback": prop_read}
+                return {
+                    "status": "unknown",
+                    "needsUserAttention": True,
+                    "reason": f"Current property value on '{go_path}' ({actual_val!r}) does not match expected write.",
+                    "readback": prop_read,
+                }
+
+        return {
+            "status": "unavailable",
+            "reason": f"No automatic readback is available for {target_tool or 'this interrupted write'}.",
+        }
 
 
 # Unity projects commonly contain payloads that are already compressed. Storing
@@ -135,7 +376,6 @@ class CheckpointRecoveryPorts:
     save_config: Callable[[AgentGatewayConfig], None]
     append_audit: Callable[[dict[str, Any]], None]
     recent_audit_logs: Callable[..., list[dict[str, Any]]]
-    run_git: Callable[..., dict[str, Any]]
     ensure_jsonl_append_boundary_locked: Callable[[Path], None]
     invalidate_scan_results: Callable[[str, str], None] = _noop_scan_invalidation
 
@@ -198,6 +438,26 @@ class AgentCheckpointRecoveryService:
         self._archive_prune_timer: Timer | None = None
         self._archive_prune_closed = False
         self._archive_prune_pending = False
+
+    @property
+    def checkpoint_log_path(self) -> Path:
+        return self._ports.checkpoint_log_path()
+
+    @property
+    def adjustment_checkpoint_log_path(self) -> Path:
+        return self._ports.adjustment_checkpoint_log_path()
+
+    @property
+    def apply_recovery_log_path(self) -> Path:
+        return self._ports.apply_recovery_log_path()
+
+    @property
+    def checkpoint_store_dir(self) -> Path:
+        return self._ports.checkpoint_store_dir()
+
+    @property
+    def default_checkpoint_store_dir(self) -> Path:
+        return self._ports.default_checkpoint_store_dir()
 
     @contextmanager
     def project_storage_scope(self, project_root: str | Path | None, *, write: bool = True) -> Iterator[None]:
@@ -1740,8 +2000,8 @@ class AgentCheckpointRecoveryService:
                 reason_code="checkpoint_scope_metadata_invalid",
                 next_action="Create a new checkpoint before attempting this restore.",
             )
-        diff = self._ports.run_git(git_root, ["diff", "--name-status", ref, "--", *pathspecs])
-        status = self._ports.run_git(git_root, ["status", "--porcelain", "--", *pathspecs])
+        diff = run_git(git_root, ["diff", "--name-status", ref, "--", *pathspecs])
+        status = run_git(git_root, ["status", "--porcelain", "--", *pathspecs])
         payload = {
             "ok": diff["ok"] and status["ok"],
             "checkpoint": checkpoint,
@@ -2219,7 +2479,8 @@ class AgentCheckpointRecoveryService:
             )
         safety = recovery_update.get("safetyBackup") if recovery_safety_required and recovery else None
         if isinstance(safety, dict):
-            from checkpoint_asset_footprint import is_asset_footprint, capture_created_asset_post_state
+            from backend.approval.checkpoints import capture_created_asset_post_state
+            from backend.unity.footprint import is_asset_footprint
             if is_asset_footprint(safety):
                 try:
                     self._append_checkpoint(capture_created_asset_post_state(
@@ -2330,7 +2591,7 @@ class AgentCheckpointRecoveryService:
         else:
             # Persisted archiveFiles already includes each asset's .meta file.
             # Recovery must preserve that exact scope, including on failure.
-            from checkpoint_asset_footprint import is_asset_footprint, asset_footprint_safety_record
+            from backend.unity.footprint import is_asset_footprint, asset_footprint_safety_record
             if is_asset_footprint(checkpoint):
                 try:
                     backup_record = asset_footprint_safety_record(project_root, checkpoint, backup_record)
@@ -2470,7 +2731,7 @@ class AgentCheckpointRecoveryService:
             git_root = Path(str(checkpoint["gitRoot"]))
             ref = str(checkpoint["checkpointRef"])
             pathspecs = ensure_string_list(checkpoint.get("pathspecs"))
-            restore = self._ports.run_git(git_root, ["restore", "--source", ref, "--staged", "--worktree", "--", *pathspecs], timeout_seconds=120)
+            restore = run_git(git_root, ["restore", "--source", ref, "--staged", "--worktree", "--", *pathspecs], timeout_seconds=120)
             if not restore["ok"]:
                 payload = {
                     "ok": False,
@@ -2480,7 +2741,7 @@ class AgentCheckpointRecoveryService:
                     "stderr": restore["stderr"],
                 }
             else:
-                clean = self._ports.run_git(git_root, ["clean", "-fd", "--", *pathspecs], timeout_seconds=120)
+                clean = run_git(git_root, ["clean", "-fd", "--", *pathspecs], timeout_seconds=120)
                 payload = {
                     "ok": clean["ok"],
                     "checkpoint": checkpoint,
@@ -2710,11 +2971,11 @@ class AgentCheckpointRecoveryService:
                 fd, name = tempfile.mkstemp(prefix=f"{record['id']}.", suffix=".zip.tmp", dir=directory)
                 os.close(fd)
                 temp_path = Path(name)
-                git_before = capture_git_ref_state(project_root, self._ports.run_git)
+                git_before = capture_git_ref_state(project_root, run_git)
                 git_index = None
                 if git_before is not None:
                     result["shellGitBefore"] = git_before
-                    git_index = capture_git_index(Path(git_before["gitRoot"]), self._ports.run_git)
+                    git_index = capture_git_index(Path(git_before["gitRoot"]), run_git)
                 with self._operation_archive_members(project_root, record) as originals:
                     file_count, uncompressed, references = write_shell_baseline(
                         project_root, temp_path, extra_excluded, originals, git_index=git_index,
@@ -2795,12 +3056,12 @@ class AgentCheckpointRecoveryService:
                         )
                 if isinstance(git_before, Mapping):
                     git_root = Path(str(git_before["gitRoot"]))
-                    git_after = capture_git_ref_state(git_root, self._ports.run_git)
+                    git_after = capture_git_ref_state(git_root, run_git)
                     if git_after is None or git_after["gitRoot"] != str(git_root):
                         raise RuntimeError("Git repository state could not be read after Shell execution.")
                     git_changed = git_ref_states_differ(git_before, git_after)
                     if GIT_INDEX_MEMBER in archive.NameToInfo:
-                        index_changes = git_index_changes(archive.read(GIT_INDEX_MEMBER), capture_git_index(git_root, self._ports.run_git))
+                        index_changes = git_index_changes(archive.read(GIT_INDEX_MEMBER), capture_git_index(git_root, run_git))
             settled = {**current, "status": "ready", "shellSettledAt": utc_now_iso(),
                        "shellChanges": {name: value for name, value in changes.items() if value["before"] != value["after"]},
                        "shellGuards": {name: value for name, value in changes.items() if value["before"] == value["after"]},
@@ -2846,12 +3107,12 @@ class AgentCheckpointRecoveryService:
             if checkpoint.get("shellGitChanged") or index_changes:
                 git_before, git_after = checkpoint["shellGitBefore"], checkpoint["shellGitAfter"]
                 git_changed, git_already, git_conflicts = plan_git_ref_restore(
-                    git_before, git_after, self._ports.run_git,
+                    git_before, git_after, run_git,
                 )
                 conflicts.extend(git_conflicts)
                 if not git_conflicts and index_changes:
                     git_index_paths, index_conflicts = plan_git_index_restore(
-                        Path(git_before["gitRoot"]), index_changes, self._ports.run_git,
+                        Path(git_before["gitRoot"]), index_changes, run_git,
                     )
                     conflicts.extend(index_conflicts)
                 elif (git_changed and "shellGitIndexChanges" not in checkpoint
@@ -2959,13 +3220,13 @@ class AgentCheckpointRecoveryService:
             if checkpoint.get("shellGitChanged") or index_changes:
                 git_before, git_after = checkpoint["shellGitBefore"], checkpoint["shellGitAfter"]
                 restored_git_refs, git_already, git_conflicts = restore_git_ref_state(
-                    git_before, git_after, self._ports.run_git,
+                    git_before, git_after, run_git,
                 )
                 conflicts.extend(git_conflicts)
                 if not git_conflicts and index_changes:
                     try:
                         restored_git_index, index_conflicts = restore_git_index(
-                            Path(git_before["gitRoot"]), index_changes, self._ports.run_git,
+                            Path(git_before["gitRoot"]), index_changes, run_git,
                         )
                         conflicts.extend(index_conflicts)
                     except (OSError, RuntimeError, ValueError) as exc:
@@ -3076,7 +3337,7 @@ class AgentCheckpointRecoveryService:
         archive_dir = self._ports.checkpoint_store_dir() / project_key
         archive_path = archive_dir / f"{checkpoint_id}.zip"
         temp_path = archive_path.with_suffix(".zip.tmp")
-        from checkpoint_asset_footprint import is_asset_footprint, validate_asset_footprint
+        from backend.unity.footprint import is_asset_footprint, validate_asset_footprint
         footprint = is_asset_footprint(record)
         footprint_scope = None
         if footprint or (exact_files is None and record.get("archiveFiles") == []):
@@ -3703,7 +3964,7 @@ class AgentCheckpointRecoveryService:
         pathspecs = ensure_string_list(checkpoint.get("pathspecs"))
         allowed = set(UNITY_PROJECT_CHECKPOINT_SCOPE)
         try:
-            from checkpoint_asset_footprint import is_asset_footprint, validate_asset_footprint
+            from backend.unity.footprint import is_asset_footprint, validate_asset_footprint
             footprint = is_asset_footprint(checkpoint)
             scope = validate_asset_footprint(Path(str(checkpoint["projectRoot"])), checkpoint) if footprint else None
             with zipfile.ZipFile(archive_path, "r") as archive:
@@ -3796,7 +4057,7 @@ class AgentCheckpointRecoveryService:
                 members = {info.filename for info in archive.infolist() if not info.is_dir()}
                 with self._referenced_archive_members(checkpoint) as originals:
                     members.update(originals)
-            from checkpoint_asset_footprint import is_asset_footprint
+            from backend.unity.footprint import is_asset_footprint
             footprint = is_asset_footprint(checkpoint)
             files = set(checkpoint_restore_file_scope(checkpoint) or [])
             roots = set(ensure_string_list(checkpoint.get("pathspecs")))
@@ -3865,7 +4126,7 @@ class AgentCheckpointRecoveryService:
         if not pathspecs or any(name not in allowed for name in pathspecs):
             return {"ok": False, "checkpoint": checkpoint, "error": "Archive checkpoint pathspecs are unsafe."}
         try:
-            from checkpoint_asset_footprint import (
+            from backend.unity.footprint import (
                 is_asset_footprint, validate_asset_footprint,
                 validate_created_asset_post_state, cleanup_absent_directories,
             )
@@ -4481,7 +4742,7 @@ class AgentCheckpointRecoveryService:
         touches_packages = self._checkpoint_touches_top_level(checkpoint, "Packages")
         touches_project_settings = self._checkpoint_touches_top_level(checkpoint, "ProjectSettings")
         archive_files = ensure_string_list(checkpoint.get("archiveFiles"))
-        from checkpoint_asset_footprint import is_asset_footprint
+        from backend.unity.footprint import is_asset_footprint
         scoped_asset_checkpoint = bool(archive_files) or is_asset_footprint(checkpoint)
         if scoped_asset_checkpoint:
             touches_packages = False
@@ -5024,7 +5285,7 @@ class AgentCheckpointRecoveryService:
         strategy = str(checkpoint.get("strategy") or "")
         if strategy not in {"archive", "local_state_archive", "project_chat_archive"}:
             return {"ok": True}
-        from checkpoint_asset_footprint import is_asset_footprint, validate_asset_footprint
+        from backend.unity.footprint import is_asset_footprint, validate_asset_footprint
         if strategy == "archive" and is_asset_footprint(checkpoint):
             try:
                 validate_asset_footprint(Path(str(checkpoint.get("projectRoot") or "")), checkpoint)
@@ -5277,7 +5538,7 @@ class AgentCheckpointRecoveryService:
         pathspecs = ensure_string_list(checkpoint.get("pathspecs"))
         if not git_root.exists() or not ref or not pathspecs:
             return {"ok": False, "checkpoint": checkpoint, "error": "Checkpoint metadata is incomplete."}
-        verify = self._ports.run_git(git_root, ["cat-file", "-e", f"{ref}^{{commit}}"])
+        verify = run_git(git_root, ["cat-file", "-e", f"{ref}^{{commit}}"])
         if not verify["ok"]:
             return {"ok": False, "checkpoint": checkpoint, "error": "Checkpoint git ref is no longer available."}
         return {"ok": True}

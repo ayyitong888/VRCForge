@@ -1074,7 +1074,7 @@ class DesktopExecutorTests(unittest.TestCase):
                 worker.stop()
             action_log = gateway.desktop.desktop_action_log_path.read_text(encoding="utf-8")
             bridge_log = gateway.desktop.desktop_bridge_log_path.read_text(encoding="utf-8")
-            tool_audit_log = gateway.audit_log_path.read_text(encoding="utf-8")
+            tool_audit_log = gateway.audit.path.read_text(encoding="utf-8")
 
         self.assertEqual(result["status"], "completed")
         self.assertNotIn(secret_text, action_log)

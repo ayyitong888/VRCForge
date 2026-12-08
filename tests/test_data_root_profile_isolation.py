@@ -1,6 +1,4 @@
 """Run the production startup migration without starting the application."""
-from types import SimpleNamespace
-import ast
 import json
 import os
 import shutil
@@ -11,6 +9,7 @@ from pathlib import Path
 import pytest
 
 import data_root_migration
+from backend.application.settings import migrate_legacy_runtime_data_on_startup
 import vrcforge_runtime_paths as runtime_paths
 
 
@@ -91,17 +90,6 @@ def test_dashboard_profile_is_isolated(tmp_path):
     assert selection.read_bytes() == sentinel
 
 
-def startup_migration():
-    source = Path(__file__).resolve().parents[1] / "dashboard_server.py"
-    tree = ast.parse(source.read_text(encoding="utf-8"))
-    function = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
-                    and node.name == "migrate_legacy_runtime_data_on_startup")
-    namespace = {"runtime_paths": runtime_paths, "data_root_migration": data_root_migration,
-                 "DASHBOARD_LOGS": SimpleNamespace(emit_log=lambda *args, **kwargs: None)}
-    exec(compile(ast.Module(body=[function], type_ignores=[]), str(source), "exec"), namespace)
-    return namespace[function.name]()
-
-
 @pytest.mark.parametrize("profile_exists", [False, True])
 def test_explicit_profile_never_migrates_default_user_data(tmp_path, monkeypatch, profile_exists):
     default = tmp_path / "default-profile"
@@ -117,7 +105,7 @@ def test_explicit_profile_never_migrates_default_user_data(tmp_path, monkeypatch
     monkeypatch.setattr(runtime_paths, "DATA_DIR", destination)
     monkeypatch.setenv("VRCFORGE_USER_DATA_DIR", str(profile))
 
-    report = startup_migration()
+    report = migrate_legacy_runtime_data_on_startup(lambda *args: None)
 
     assert report is not None
     assert report["oldRoot"] == str(profile.resolve())
@@ -140,7 +128,7 @@ def test_default_profile_migration_still_works(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime_paths, "default_user_data_root", lambda: default)
     monkeypatch.setattr(runtime_paths, "DATA_DIR", destination)
 
-    report = startup_migration()
+    report = migrate_legacy_runtime_data_on_startup(lambda *args: None)
 
     assert report["moved"] == ["artifacts"]
     assert (destination / "artifacts/history.json").read_bytes() == b"history"

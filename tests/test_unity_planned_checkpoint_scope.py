@@ -1,3 +1,4 @@
+from backend.unity import checkpoint_footprint, checkpoint_io
 from backend.unity import editor as unity_editor
 from backend.unity import animation
 import pytest
@@ -18,7 +19,7 @@ def checkpoint_server(tmp_path, monkeypatch):
         prepared.append((checkpoint_files, {}))
         return {"ok": True, "assetBaseline": []}
 
-    monkeypatch.setattr(server, "prepare_unity_checkpoint_sync", prepare)
+    monkeypatch.setattr(checkpoint_io, "prepare_unity_checkpoint_sync", prepare)
     return server, root, prepared
 
 
@@ -41,7 +42,7 @@ def test_direct_ensure_seals_and_reuses_core_checkpoint_plan(checkpoint_server, 
     handler = server.AGENT_GATEWAY._write_handlers[tool]
     args, _ = handler.request_preparer({"projectPath": str(root), "avatarPath": "Avatar"}, None)
     assert args["expectedCheckpointAssetPaths"] == [path]
-    result = server.prepare_authoritative_unity_checkpoint_sync(
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         root, {**args, "_checkpointTargetTool": tool},
     )
     assert result["ok"] is True, result
@@ -61,7 +62,7 @@ def test_menu_missing_root_uses_core_planned_new_menu_outputs(checkpoint_server,
     monkeypatch.setattr(animation, "manage_expression_menu_sync", lambda *a, **k: {"ok": True, "preview": True, "plan": plan})
     handler = server.AGENT_GATEWAY._write_handlers["vrcforge_manage_expression_menu"]
     args, _ = handler.request_preparer({"action": "create"}, None)
-    result = server.prepare_authoritative_unity_checkpoint_sync(
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         root, {**args, "_checkpointTargetTool": "vrcforge_manage_expression_menu"},
     )
     assert result["ok"] is True, result
@@ -82,13 +83,13 @@ def test_menu_request_binds_core_planned_paths_and_blocks_drift(checkpoint_serve
     handler = server.AGENT_GATEWAY._write_handlers["vrcforge_manage_expression_menu"]
     args, _ = handler.request_preparer({"action": "create"}, None)
     assert args["expectedPlanAssetPaths"] == plan["plannedAssetPaths"]
-    result = server.prepare_authoritative_unity_checkpoint_sync(
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         root, {**args, "_checkpointTargetTool": "vrcforge_manage_expression_menu"},
     )
     assert result["ok"] is True, result
     monkeypatch.setattr(animation, "manage_expression_menu_sync", lambda *a, **k: pytest.fail("checkpoint repeated approval preview"))
     plan["plannedAssetPaths"].append("Assets/Generated/Drift.asset")
-    rejected = server.prepare_authoritative_unity_checkpoint_sync(
+    rejected = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         root, {**args, "_checkpointTargetTool": "vrcforge_manage_expression_menu"},
     )
     assert rejected["ok"] is True and len(prepared) == 2
@@ -105,7 +106,7 @@ def test_single_animation_clip_path_uses_core_preview_plan(checkpoint_server, mo
     handler = server.AGENT_GATEWAY._write_handlers["vrcforge_write_animation_curve"]
     approved, preview = handler.request_preparer({"clipPath": "Assets/Generated/New.anim", "action": "set_curve"}, None)
     assert approved["previewClips"] == preview["clipFiles"]
-    result = server.prepare_authoritative_unity_checkpoint_sync(
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         root, {**approved, "_checkpointTargetTool": "vrcforge_write_animation_curve"},
     )
     assert result["ok"] is True, result
@@ -114,7 +115,7 @@ def test_single_animation_clip_path_uses_core_preview_plan(checkpoint_server, mo
 
 def test_unbounded_user_tool_uses_existing_project_checkpoint(checkpoint_server):
     server, root, prepared = checkpoint_server
-    result = server.prepare_authoritative_unity_checkpoint_sync(
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         root, {"_checkpointTargetTool": "vrcforge_invoke_user_unity_tool",
               "projectPath": str(root), "packageId": "fixture.package",
               "packageDigest": "a" * 64, "toolId": "declared.extension", "arguments": {}},
@@ -128,7 +129,7 @@ def test_clothing_tuning_uses_existing_project_checkpoint_until_core_exposes_pla
     handler = server.AGENT_GATEWAY._write_handlers["vrcforge_apply_clothing_fx"]
     args, _ = handler.request_preparer({"projectPath": str(root), "avatar_path": "Avatar",
                                         "dry_run": False, "items": [{"name": "coat"}]}, None)
-    result = server.prepare_authoritative_unity_checkpoint_sync(
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         root, {**args, "_checkpointTargetTool": "vrcforge_apply_clothing_fx"},
     )
     assert result["ok"] is True
@@ -140,7 +141,7 @@ def test_parameter_optimization_preparer_uses_full_project_checkpoint(checkpoint
     handler = server.AGENT_GATEWAY._write_handlers["vrcforge_apply_parameter_optimization"]
     args, _ = handler.request_preparer({"projectPath": str(root), "avatar_path": "Avatar",
                                         "dry_run": False, "suggestions": [{"name": "FixtureParameter"}]}, None)
-    result = server.prepare_authoritative_unity_checkpoint_sync(
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         root, {**args, "_checkpointTargetTool": "vrcforge_apply_parameter_optimization"},
     )
     assert result["ok"] is True
@@ -151,7 +152,7 @@ def test_user_tool_install_revalidates_prepared_package_before_full_project_chec
     server, root, prepared = checkpoint_server
     arguments = {"projectPath": str(root), "packageId": "fixture.package", "preparedPlan": {"calls": []}}
     monkeypatch.setattr(server, "prepare_install", lambda values, _preview, _service: (dict(values), {}))
-    result = server.prepare_authoritative_unity_checkpoint_sync(
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         root, {**arguments, "_checkpointTargetTool": "vrcforge_install_user_unity_tools"},
     )
     assert result["ok"] is True
@@ -163,21 +164,21 @@ def test_explicit_none_uses_the_core_full_project_checkpoint_contract(tmp_path, 
     import dashboard_server as server
 
     calls = []
-    monkeypatch.setattr(server, "UnityMcpCoreClient", lambda *a, **k: SimpleNamespace(
+    monkeypatch.setattr(checkpoint_io, "UnityMcpCoreClient", lambda *a, **k: SimpleNamespace(
         core_info=lambda: {"checkpointPrepareSavesDirtyAssets": False},
     ))
-    monkeypatch.setattr(server, "load_dashboard_settings", lambda _request: SimpleNamespace(
+    monkeypatch.setattr(checkpoint_io, "load_dashboard_settings", lambda _request: SimpleNamespace(
         unity_mcp_timeout_seconds=30,
     ))
-    monkeypatch.setattr(server, "invoke_unity_mcp", lambda settings, tool, args, **kwargs: (
+    monkeypatch.setattr(checkpoint_io, "invoke_unity_mcp", lambda settings, tool, args, **kwargs: (
             calls.append((tool, args, kwargs)) or SimpleNamespace(
             exit_code=0, stdout="", stderr="",
             payload={"structuredContent": {"data": {"ok": True}}},
         )
     ))
-    implicit = server.prepare_unity_checkpoint_sync(tmp_path)
+    implicit = checkpoint_io.prepare_unity_checkpoint_sync(tmp_path)
     assert implicit["ok"] is True
-    result = server.prepare_unity_checkpoint_sync(tmp_path, checkpoint_files=None)
+    result = checkpoint_io.prepare_unity_checkpoint_sync(tmp_path, checkpoint_files=None)
     assert result["ok"] is True
     assert calls == [("vrc_prepare_checkpoint", {"projectPath": str(tmp_path)}, {
         "execution_context": {"lane": "app_safety_control"}, "preserve_tool_error": True,
@@ -196,7 +197,7 @@ def test_scene_visibility_checkpoint_revalidates_exact_target(checkpoint_server,
     (root / "Assets" / "Main.unity").write_text("scene", encoding="utf-8")
     (root / "Assets" / "Main.unity.meta").write_text("guid: scene-guid", encoding="utf-8")
     monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda query: {"ok": True, "targets": [target]})
-    result = server.prepare_authoritative_unity_checkpoint_sync(root, {
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root, {
         "_checkpointTargetTool": "vrcforge_toggle_scene_object", "objectPath": "Avatar/Jacket",
         "active": False, "executionTarget": target,
     })

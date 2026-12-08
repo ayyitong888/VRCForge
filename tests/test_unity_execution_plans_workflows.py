@@ -1,3 +1,4 @@
+from backend.unity import backup
 import random
 
 import pytest
@@ -1035,7 +1036,7 @@ def test_restore_plan_preserves_existing_python_truthiness() -> None:
         "allowOverwriteChanged": "false",
     }
     assert build_workflow_execution_plan("vrcforge_restore_safe_backup", params) == [
-        ("vrc_restore_safe_backup", dashboard.build_safe_backup_restore_request(params, True))
+        ("vrc_restore_safe_backup", backup.build_safe_backup_restore_request(params, True))
     ]
 
 

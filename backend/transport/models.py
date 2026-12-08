@@ -39,3 +39,10 @@ class ChatResourceFileRequest(BaseModel):
     client_turn_id: str = Field(..., alias="clientTurnId", min_length=1, max_length=256)
 
     model_config = {"populate_by_name": True, "extra": "forbid"}
+
+
+class DataRootUpdateRequest(BaseModel):
+    path: str = Field(default="", max_length=4096)
+    adopt_existing: bool = Field(default=False, alias="adoptExisting")
+
+    model_config = {"populate_by_name": True}

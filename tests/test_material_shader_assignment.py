@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.unity import approved_writes
 
 from copy import deepcopy
 from pathlib import Path
@@ -447,7 +448,7 @@ def test_gateway_replaces_caller_preview_with_live_verified_receipt(tmp_path: Pa
         "Unity write",
         "high",
         lambda params: {"ok": True, "params": params},
-        request_preparer=dashboard_server.prepare_unity_mcp_write_request,
+        request_preparer=approved_writes.prepare_unity_mcp_write_request,
     )
     result = backend_values.McpResult(
         exit_code=0,
@@ -457,8 +458,8 @@ def test_gateway_replaces_caller_preview_with_live_verified_receipt(tmp_path: Pa
     )
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=result) as invoke,
+        patch("backend.unity.asset_previews.load_dashboard_settings"),
+        patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=result) as invoke,
     ):
         requested = gateway.approval_transactions.create_apply_request(
             {
@@ -490,13 +491,13 @@ def test_gateway_preview_failure_creates_no_approval(tmp_path: Path) -> None:
         "Unity write",
         "high",
         lambda params: {"ok": True, "params": params},
-        request_preparer=dashboard_server.prepare_unity_mcp_write_request,
+        request_preparer=approved_writes.prepare_unity_mcp_write_request,
     )
     result = backend_values.McpResult(exit_code=1, stdout="sensitive", stderr="sensitive", payload=None)
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=result),
+        patch("backend.unity.asset_previews.load_dashboard_settings"),
+        patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=result),
         pytest.raises(AgentGatewayError, match="could not be verified"),
     ):
         gateway.approval_transactions.create_apply_request(
@@ -514,7 +515,7 @@ def test_gateway_requires_an_existing_absolute_unity_project(tmp_path: Path) -> 
     wrapper = wrapper_arguments(str(tmp_path / "missing"))
 
     with pytest.raises(AgentGatewayError, match="accessible Unity project"):
-        dashboard_server.prepare_unity_mcp_write_request(wrapper, None)
+        approved_writes.prepare_unity_mcp_write_request(wrapper, None)
 
 
 def test_bridge_failure_does_not_expose_raw_preview_details(tmp_path: Path) -> None:
@@ -523,14 +524,14 @@ def test_bridge_failure_does_not_expose_raw_preview_details(tmp_path: Path) -> N
     wrapper = wrapper_arguments(str(project))
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
+        patch("backend.unity.asset_previews.load_dashboard_settings"),
         patch(
-            "dashboard_server.invoke_unity_mcp",
+            "backend.unity.asset_previews.invoke_unity_mcp",
             side_effect=RuntimeError("credential at C:/private/project"),
         ),
         pytest.raises(AgentGatewayError) as captured,
     ):
-        dashboard_server.prepare_unity_mcp_write_request(wrapper, None)
+        approved_writes.prepare_unity_mcp_write_request(wrapper, None)
 
     assert str(captured.value) == "Material shader preview could not be verified against the current project."
     assert "private" not in str(captured.value)
@@ -540,7 +541,7 @@ def test_non_material_unity_write_keeps_existing_request_semantics() -> None:
     arguments = {"toolName": "vrc_apply_blendshapes", "arguments": {"preview": False}}
     preview = {"summary": "existing preview"}
 
-    prepared_arguments, prepared_preview = dashboard_server.prepare_unity_mcp_write_request(
+    prepared_arguments, prepared_preview = approved_writes.prepare_unity_mcp_write_request(
         deepcopy(arguments),
         deepcopy(preview),
     )
@@ -559,8 +560,8 @@ def test_registered_plan_tool_returns_the_same_authoritative_preview() -> None:
     )
 
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=result) as invoke,
+        patch("backend.unity.asset_previews.load_dashboard_settings"),
+        patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=result) as invoke,
     ):
         preview = dashboard_server.preview_material_shader_assignment_sync(
             {

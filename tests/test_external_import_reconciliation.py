@@ -5,7 +5,7 @@ from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
-import agent_approval_transactions as transactions
+import backend.approval.transactions as transactions
 from agent_gateway import AgentGateway
 from prepared_outfit_import_workflow_service import _journal_import_progress
 from prepared_unity_execution import install_prepared_calls, build_prepared_execution_plan

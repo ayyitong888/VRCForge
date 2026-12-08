@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.unity import approved_writes
 
 import pytest
 from unittest.mock import patch
@@ -66,8 +67,8 @@ def test_registered_relocation_write_dispatches_through_static_allowlist() -> No
     }
     handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_relocate_generated_assets"]
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=backend_values.McpResult(0, "", "", {"data": receipt})) as invoke,
+        patch("backend.unity.approved_writes.load_dashboard_settings"),
+        patch("backend.unity.approved_writes.invoke_unity_mcp", return_value=backend_values.McpResult(0, "", "", {"data": receipt})) as invoke,
     ):
         result = handler.handler(wrapper)
     invoke.assert_called_once()
@@ -204,10 +205,10 @@ def test_dashboard_authoritative_preparer_calls_core_preview_and_freezes_request
         payload={"data": preview},
     )
     with (
-        patch("dashboard_server.load_dashboard_settings"),
-        patch("dashboard_server.invoke_unity_mcp", return_value=result) as invoke,
+        patch("backend.unity.asset_previews.load_dashboard_settings"),
+        patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=result) as invoke,
     ):
-        prepared, approval = dashboard_server.prepare_unity_mcp_write_request(
+        prepared, approval = approved_writes.prepare_unity_mcp_write_request(
             build_wrapper_arguments(params), None
         )
     assert prepared["arguments"]["preview"] is False
@@ -252,7 +253,7 @@ def test_gateway_prepare_and_execute_keeps_approval_checkpoint_boundary(tmp_path
         "relocate generated assets",
         "high",
         relocate,
-        request_preparer=lambda params, preview: dashboard_server.prepare_unity_mcp_write_request(
+        request_preparer=lambda params, preview: approved_writes.prepare_unity_mcp_write_request(
             build_wrapper_arguments({"projectPath": str(project), **params}), preview
         ),
         requires_approved_execution_context=True,
@@ -279,8 +280,8 @@ def test_gateway_prepare_and_execute_keeps_approval_checkpoint_boundary(tmp_path
         "entries": [_row()],
     }
     fake_preview_result = backend_values.McpResult(0, "", "", {"data": preview})
-    with patch("dashboard_server.load_dashboard_settings"), patch(
-        "dashboard_server.invoke_unity_mcp", return_value=fake_preview_result
+    with patch("backend.unity.asset_previews.load_dashboard_settings"), patch(
+        "backend.unity.asset_previews.invoke_unity_mcp", return_value=fake_preview_result
     ):
         prepared = service.prepare_external_mcp_write(
             "vrcforge_relocate_generated_assets",

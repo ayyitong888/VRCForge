@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.unity import approved_writes
 
 import jsonschema
 import pytest
@@ -27,7 +28,7 @@ def test_request_preparer_preserves_preview_bound_identity(monkeypatch):
         observed.update(wrapper)
         assert caller_preview == {"previewDigest": "digest"}
         return wrapper, {"previewDigest": "digest", "guid": "a" * 32, "dependencyHash": "hash", "fileDigest": "b" * 64}
-    monkeypatch.setattr(dashboard_server, "prepare_unity_mcp_write_request", mocked_prepare)
+    monkeypatch.setattr(approved_writes, "prepare_unity_mcp_write_request", mocked_prepare)
     wrapper, preview = dashboard_server.prepare_material_variant_flatten_request({
         "projectPath": "D:/Project", "assetPath": "Assets/Clothes.mat", "executionTarget": {"scope": "project"},
     }, {"previewDigest": "digest"})
@@ -42,7 +43,7 @@ def test_approved_plan_carries_exact_preview_identity_and_false_preview():
         "executionTarget": {"scope": "project"}, "expectedGuid": "a" * 32,
         "previewParentGuid": "d" * 32,
     })
-    plan = dashboard_server.build_unity_mcp_write_execution_plan(wrapper)
+    plan = approved_writes.build_unity_mcp_write_execution_plan(wrapper)
     assert plan == [(TOOL_NAME, {"assetPath": "Assets/Clothes.mat", "preview": False,
                                   "expectedGuid": "a" * 32, "previewParentGuid": "d" * 32})]
 

@@ -507,7 +507,7 @@ def test_verified_sync_pending_save_does_not_fail_approval_or_create_recovery_lo
     assert applied["checkpoint"]["ok"] is True
     assert not gateway.approval_transactions._ports.checkpoint.active_apply_recoveries()
     assert not any(entry.get("event") == "approval_apply_failed"
-                   for entry in gateway.approval_transactions.recent_audit_logs())
+                   for entry in gateway.audit.recent_audit_logs())
 
 
 @pytest.mark.parametrize("expected", [1, "Set"])

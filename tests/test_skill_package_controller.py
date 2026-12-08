@@ -10,7 +10,7 @@ import pytest
 
 from backend.tools.contracts import AgentGatewayError
 import dashboard_server
-from agent_gateway import LOCAL_STATE_CHECKPOINT_TARGETS
+from backend.approval.checkpoints import LOCAL_STATE_CHECKPOINT_TARGETS
 from skill_package_controller import (
     SkillPackageController,
     SkillPackageControllerPorts,

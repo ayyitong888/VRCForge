@@ -11,7 +11,7 @@ import approved_unity_execution
 from agent_gateway import (
     AgentGateway,
 )
-from agent_approval_transactions import _confirmed_atomic_rollback_failure
+from backend.unity.results import confirmed_atomic_rollback_failure
 from agent_general_no_progress import LOOP_REMIND_THRESHOLD, LOOP_STOP_THRESHOLD
 from agent_visual_capture_evidence import VisualAuditProgress
 from approved_unity_execution import current_approved_unity_execution
@@ -349,7 +349,7 @@ def test_nested_mcp_atomic_rollback_facts_are_confirmed() -> None:
         "result": {"structuredContent": {"data": {**facts, "restored": True}}},
     }
 
-    assert _confirmed_atomic_rollback_failure(envelope, facts) is True
+    assert confirmed_atomic_rollback_failure(envelope, facts) is True
 
 
 def test_nested_mcp_atomic_rollback_conflict_is_not_confirmed() -> None:
@@ -368,7 +368,7 @@ def test_nested_mcp_atomic_rollback_conflict_is_not_confirmed() -> None:
         },
     }
 
-    assert _confirmed_atomic_rollback_failure(envelope) is False
+    assert confirmed_atomic_rollback_failure(envelope) is False
 
 
 @pytest.mark.parametrize(
@@ -395,7 +395,7 @@ def test_nested_mcp_atomic_rollback_safety_flags_block_confirmation(
         }
     }
 
-    assert _confirmed_atomic_rollback_failure(envelope) is False
+    assert confirmed_atomic_rollback_failure(envelope) is False
 
 
 def test_nested_mcp_atomic_rollback_outer_restored_conflict_blocks_confirmation() -> None:
@@ -412,7 +412,7 @@ def test_nested_mcp_atomic_rollback_outer_restored_conflict_blocks_confirmation(
         },
     }
 
-    assert _confirmed_atomic_rollback_failure(envelope) is False
+    assert confirmed_atomic_rollback_failure(envelope) is False
 
 
 def test_unrecognized_payload_restored_flag_does_not_confirm_rollback() -> None:
@@ -424,7 +424,7 @@ def test_unrecognized_payload_restored_flag_does_not_confirm_rollback() -> None:
         "diagnostics": {"restored": True},
     }
 
-    assert _confirmed_atomic_rollback_failure(envelope) is False
+    assert confirmed_atomic_rollback_failure(envelope) is False
 
 
 def test_completed_write_with_temporary_cleanup_failure_never_requests_project_rollback(
@@ -587,7 +587,7 @@ def test_approved_handler_trace_survives_stripped_core_meta(tmp_path: Path, monk
     assert trace["executionId"].startswith("exec_")
     assert [audit["toolName"] for audit in trace["unityCoreCallAudits"]] == ["vrc_create_gameobject"]
     assert "trace-secret" not in json.dumps(trace)
-    applied = next(item for item in gateway.approval_transactions.recent_audit_logs(100) if item.get("event") == "approval_applied")
+    applied = next(item for item in gateway.audit.recent_audit_logs(100) if item.get("event") == "approval_applied")
     assert applied["requestTrace"] == trace
 
 
@@ -610,7 +610,7 @@ def test_approved_handler_failure_keeps_core_error_trace(tmp_path: Path, monkeyp
     assert len(trace["unityCoreCallAudits"]) == 1
     assert trace["unityCoreCallAudits"][0]["resultSummary"] == "error"
     assert trace["unityCoreCallAudits"][0]["errorClass"] == "TimeoutError"
-    failed = next(item for item in gateway.approval_transactions.recent_audit_logs(100) if item.get("event") == "approval_failed")
+    failed = next(item for item in gateway.audit.recent_audit_logs(100) if item.get("event") == "approval_failed")
     assert failed["requestTrace"] == trace
 
 
@@ -1299,7 +1299,7 @@ def test_mixed_approval_and_rejection_are_isolated_and_auditable(tmp_path: Path)
     assert approvals[rejected_id]["rejectedAt"]
     assert "checkpoint" not in approvals[rejected_id]
 
-    audit = gateway.approval_transactions.recent_audit_logs(limit=100)
+    audit = gateway.audit.recent_audit_logs(limit=100)
     assert any(
         item.get("event") == "approval_applied"
         and item.get("approval", {}).get("id") == approved_id

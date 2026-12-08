@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from backend.tools.contracts import AgentGatewayError
-from agent_approval_transactions import AgentApprovalTransactionService, ApprovalGoalPorts
+from backend.approval.transactions import AgentApprovalTransactionService, ApprovalGoalPorts
 from agent_gateway import AgentGateway, explicit_corrective_tool_failure
 
 
@@ -43,7 +43,7 @@ def test_full_permission_history_survives_downgrade_and_restart_without_acknowle
     assert readback["fullPermission"] is False
     assert readback["roslynFullAutoEverEnabled"] is True
     assert readback["roslynRiskAcknowledged"] is False
-    assert restarted.advanced_settings_state()["roslynFullAutoEverEnabled"] is True
+    assert restarted.settings.advanced_settings_state()["roslynFullAutoEverEnabled"] is True
 
 
 @pytest.mark.parametrize(("last_mode", "risk_acknowledged"), [("roslyn_full_auto", False), ("approval", True)])
@@ -652,7 +652,7 @@ def test_corrupt_or_terminal_pending_snapshot_never_restores_execution_state() -
         ) == []
         audit_events = [
             json.loads(line)
-            for line in reopened.audit_log_path.read_text(encoding="utf-8").splitlines()
+            for line in reopened.audit.path.read_text(encoding="utf-8").splitlines()
         ]
         assert audit_events[-1]["event"] == "pending_approval_snapshot_invalid"
 
@@ -676,7 +676,7 @@ def test_approval_transaction_hooks_remain_late_bound_after_construction() -> No
 def test_approval_transaction_owner_retires_gateway_facades_and_impl_names() -> None:
     gateway_class = _class_definition(REPO_ROOT / "agent_gateway.py", "AgentGateway")
     service_class = _class_definition(
-        REPO_ROOT / "agent_approval_transactions.py",
+        REPO_ROOT / "backend/approval/transactions.py",
         "AgentApprovalTransactionService",
     )
     gateway_methods = {
@@ -695,7 +695,7 @@ def test_approval_transaction_owner_retires_gateway_facades_and_impl_names() -> 
         "permission_state", "update_permission_state", "_execute_write_request",
         "create_apply_request", "_auto_execute_approval", "_matching_project_category_allow_rule",
         "_scoped_rule_execute_approval", "apply_approved", "list_approvals", "approve",
-        "approve_with_project_category_rule", "reject", "recent_audit_logs", "_call_write_handler",
+        "approve_with_project_category_rule", "reject", "_call_write_handler",
         "_create_pre_write_checkpoint", "_create_pre_write_checkpoint_locked",
         "has_in_flight_project_write", "try_acquire_background_project_read",
         "release_background_project_read", "_apply_recovery_blocks_writes",
@@ -708,6 +708,9 @@ def test_approval_transaction_owner_retires_gateway_facades_and_impl_names() -> 
         "_reconcile_unrecoverable_linked_approval",
     }
 
+    audit_class = _class_definition(REPO_ROOT / "backend/approval/audit.py", "AuditService")
+    assert any(isinstance(node, ast.FunctionDef) and node.name == "recent_audit_logs" for node in audit_class.body)
+    assert "recent_audit_logs" not in owner_methods
     assert owned_methods <= owner_methods.keys()
     assert owned_methods.isdisjoint(gateway_methods)
     assert all(not name.startswith("_impl_") for name in owner_methods)

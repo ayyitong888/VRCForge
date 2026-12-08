@@ -6,7 +6,8 @@ import zipfile
 
 import pytest
 
-from agent_approval_transactions import _checkpoint_archive_files_for_write
+from backend.approval.transactions import _checkpoint_archive_files_for_write
+import backend.approval.transactions as approval_transactions
 from agent_gateway import AgentGateway
 
 
@@ -25,7 +26,7 @@ def test_single_fx_scope_does_not_rewrite_execution_arguments(envelope):
 
 
 @pytest.mark.parametrize("mode", ["single", "batch", "null_edits", "empty_edits", "missing_motion", "missing_meta"])
-def test_fx_prepare_and_archive_use_proven_scope(tmp_path, mode):
+def test_fx_prepare_and_archive_use_proven_scope(tmp_path, mode, monkeypatch):
     project = tmp_path / "Project"
     target = project / CONTROLLER
     target.parent.mkdir(parents=True)
@@ -39,7 +40,7 @@ def test_fx_prepare_and_archive_use_proven_scope(tmp_path, mode):
     (project / "ProjectSettings/ProjectVersion.txt").write_text("m_EditorVersion: 2022.3\n")
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     owner = gateway.approval_transactions
-    owner._ports = replace(owner._ports, run_git=lambda *_args: {"ok": False})
+    monkeypatch.setattr(approval_transactions, "run_git", lambda *_args: {"ok": False})
     calls = []
 
     def prepare(root, *, checkpoint_files=None):

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.unity import checkpoint_io
 
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,10 +24,10 @@ def _checkpoint_fixture(tmp_path: Path):
     )
     assert checkpoint["ok"] is True, checkpoint
     gateway.checkpoint_recovery.checkpoint_restore_prepare_handler = (
-        dashboard_server.prepare_unity_checkpoint_restore_sync
+        checkpoint_io.prepare_unity_checkpoint_restore_sync
     )
     gateway.checkpoint_recovery.checkpoint_restore_handler = (
-        dashboard_server.reload_unity_checkpoint_sync
+        checkpoint_io.reload_unity_checkpoint_sync
     )
     return gateway.checkpoint_recovery, project, checkpoint
 
@@ -43,11 +44,11 @@ def test_dashboard_restore_uses_disk_only_after_proving_editor_closed(tmp_path, 
     service, project, checkpoint = _checkpoint_fixture(tmp_path)
     monkeypatch.setattr(workspace_processes, "list_running_unity_processes", _known_other_editor)
     monkeypatch.setattr(
-        dashboard_server, "load_dashboard_settings",
+        checkpoint_io, "load_dashboard_settings",
         lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=20, unity_mcp_retries=1),
     )
     monkeypatch.setattr(
-        dashboard_server, "invoke_unity_mcp",
+        checkpoint_io, "invoke_unity_mcp",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(dashboard_server.UnityMcpError("Core is offline")),
     )
     (project / "Assets" / "fixture.txt").write_text("changed on disk", encoding="utf-8")
@@ -85,11 +86,11 @@ def test_dashboard_restore_does_not_treat_unknown_unity_process_as_offline(tmp_p
         "processId": 7002, "commandLine": '"Unity.exe" -some-flag',
     }])
     monkeypatch.setattr(
-        dashboard_server, "load_dashboard_settings",
+        checkpoint_io, "load_dashboard_settings",
         lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=20, unity_mcp_retries=1),
     )
     monkeypatch.setattr(
-        dashboard_server, "invoke_unity_mcp",
+        checkpoint_io, "invoke_unity_mcp",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(dashboard_server.UnityMcpError("Core is offline")),
     )
     changed = project / "Assets" / "fixture.txt"
@@ -113,16 +114,16 @@ def test_dashboard_restore_keeps_online_core_path_when_target_editor_is_running(
         "commandLine": f'"Unity.exe" -projectPath "{project}"',
     }])
     settings = SimpleNamespace(unity_mcp_timeout_seconds=20, unity_mcp_retries=1)
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: settings)
+    monkeypatch.setattr(checkpoint_io, "load_dashboard_settings", lambda _request: settings)
     calls = []
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *args, **kwargs: calls.append((args, kwargs)) or {})
+    monkeypatch.setattr(checkpoint_io, "invoke_unity_mcp", lambda *args, **kwargs: calls.append((args, kwargs)) or {})
     monkeypatch.setattr(
-        dashboard_server,
+        checkpoint_io,
         "normalize_unity_checkpoint_result",
         lambda _result, _root: {"ok": False, "error": "simulated live Core unavailable"},
     )
 
-    result = dashboard_server.prepare_unity_checkpoint_restore_sync(project)
+    result = checkpoint_io.prepare_unity_checkpoint_restore_sync(project)
 
     assert calls
     assert result["ok"] is False
@@ -136,6 +137,6 @@ def test_dashboard_restore_fails_closed_when_process_discovery_is_unavailable(tm
 
     monkeypatch.setattr(workspace_processes, "list_running_unity_processes", fail_discovery)
 
-    result = dashboard_server._checkpoint_restore_editor_is_definitely_closed(tmp_path)
+    result = checkpoint_io._checkpoint_restore_editor_is_definitely_closed(tmp_path)
 
     assert result is False

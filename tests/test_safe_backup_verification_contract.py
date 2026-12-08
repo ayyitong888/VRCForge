@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.unity import backup
 
 from backend.unity import import_jobs
 
@@ -75,14 +76,14 @@ def _core_restore_payload() -> dict:
 def test_create_safe_backup_projects_core_hash_readback_as_standard_receipt() -> None:
     payload = _core_backup_payload()
     with (
-        patch("dashboard_server.load_dashboard_settings", return_value=object()),
+        patch("backend.unity.backup.load_dashboard_settings", return_value=object()),
         patch(
-            "dashboard_server.invoke_unity_mcp",
+            "backend.unity.backup.invoke_unity_mcp",
             return_value=SimpleNamespace(payload={"data": payload}),
         ),
-        patch("dashboard_server.DASHBOARD_LOGS.emit_log"),
+        patch("backend.unity.backup.DASHBOARD_LOGS.emit_log"),
     ):
-        result = dashboard_server.create_safe_backup_sync(
+        result = backup.create_safe_backup_sync(
             {"projectPath": "D:/project", "assetPaths": ["Assets/Test.anim"]}
         )
 
@@ -116,14 +117,14 @@ def test_restore_safe_backup_projects_every_file_hash_readback() -> None:
     payload = _core_restore_payload()
 
     with (
-        patch("dashboard_server.load_dashboard_settings", return_value=object()),
+        patch("backend.unity.backup.load_dashboard_settings", return_value=object()),
         patch(
-            "dashboard_server.invoke_unity_mcp",
+            "backend.unity.backup.invoke_unity_mcp",
             return_value=SimpleNamespace(payload={"data": payload}),
         ),
-        patch("dashboard_server.DASHBOARD_LOGS.emit_log"),
+        patch("backend.unity.backup.DASHBOARD_LOGS.emit_log"),
     ):
-        result = dashboard_server.restore_safe_backup_sync(
+        result = backup.restore_safe_backup_sync(
             {"projectPath": "D:/project", "backupId": "vrcforge_backup_test"}
         )
 

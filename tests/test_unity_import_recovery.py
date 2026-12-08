@@ -9,6 +9,7 @@ import tarfile
 from pathlib import Path
 
 import pytest
+import dashboard_server as server
 
 from backend.common import values as backend_values
 from approved_unity_execution import build_approved_unity_execution_plan
@@ -304,9 +305,22 @@ def test_recheck_partial_import_uses_the_same_job_with_rotated_approval_audit(re
     monkeypatch.setattr(job_status, "invoke_unity_mcp", invoke)
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda payload: payload)
     ledger.write_text("\n".join(map(json.dumps, runtime_events[:-1])), encoding="utf-8")
-    assert server.app_recheck_interrupted_apply_recovery(recovery["id"])["settled"] is False
+    from fastapi.testclient import TestClient
+    from backend.approval.recovery import RecoveryReadback
+
+    bindings = server.RECHECK_INTERRUPTED_APPLY_RECOVERY.keywords
+    monkeypatch.setitem(bindings, "approval_transactions", gateway.approval_transactions)
+    readback = RecoveryReadback(gateway.audit, server.UNITY_STATUS, server.load_dashboard_settings)
+    monkeypatch.setitem(bindings, "probe_import", readback.probe_interrupted_import_readback)
+    client = TestClient(server.app)
+    def recheck():
+        response = client.post(f"/api/app/recoveries/{recovery['id']}/recheck")
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    assert recheck()["settled"] is False
     ledger.write_text("\n".join(map(json.dumps, runtime_events)), encoding="utf-8")
-    resolved = server.app_recheck_interrupted_apply_recovery(recovery["id"])
+    resolved = recheck()
     assert resolved["settled"] is True
     assert resolved["recovery"]["resolution"] == "verified_partial_import"
     assert resolved["recovery"]["createdAt"] == recovery["createdAt"]
@@ -379,6 +393,7 @@ def test_import_job_not_found_and_reminder_dismiss_preserve_history_without_aler
         core_calls.append((name, kwargs))
         return {"ok": False, "pending": False, "status": "unavailable", "jobId": job, "reason": "unitypackage_import_job_not_found"}
 
+    live_recovery = server.AGENT_GATEWAY.checkpoint_recovery
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(server, "load_dashboard_settings", lambda args: args)
     monkeypatch.setattr(server, "build_agent_connection_request", lambda args: args)
@@ -387,7 +402,7 @@ def test_import_job_not_found_and_reminder_dismiss_preserve_history_without_aler
     monkeypatch.setattr(job_status, "build_agent_connection_request", lambda args: args)
     monkeypatch.setattr(job_status, "invoke_unity_mcp", missing_job)
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda payload: payload)
-    service.recovery_readback_probe = server._probe_interrupted_apply_recovery_readback
+    service.recovery_readback_probe = server.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback
     reconciled = service.reconcile_unsettled_apply_recoveries(project_root=str(receipt.project))
     assert len(reconciled) == 1
     assert reconciled[0]["importJobUnavailable"] is True
@@ -416,6 +431,7 @@ def test_import_job_not_found_and_reminder_dismiss_preserve_history_without_aler
     assert by_id["rec-job-gone"]["jobQueryAvailable"] is False
 
     # Direct dismiss updates only reminder state without approval or destroying status/evidence.
+    monkeypatch.setattr(live_recovery, "_ports", owner._ports)
     monkeypatch.setattr(server.APP_AUTH, "session_token", "test-token")
     client = TestClient(server.app, client=("127.0.0.1", 50000))
     resp = client.post(

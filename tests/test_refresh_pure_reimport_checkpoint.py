@@ -1,3 +1,4 @@
+from backend.unity import checkpoint_io
 from copy import copy
 import pytest
 from backend.common import values as backend_values
@@ -23,7 +24,7 @@ def test_registered_project_refresh_creates_checkpoint_before_dispatch(tmp_path,
         assert checkpoint_files is None
         order.append('prepare_full_project')
         return {'ok': True, 'projectPath': str(root)}
-    monkeypatch.setattr(server, 'prepare_unity_checkpoint_sync', prepare)
+    monkeypatch.setattr(checkpoint_io, 'prepare_unity_checkpoint_sync', prepare)
     reads = [snapshot(), snapshot(), snapshot()]
     monkeypatch.setattr(server, 'UNITY_CONSOLE_COMPLETION_VERIFIER', UnityConsoleCompletionVerifier(
         lambda _: reads.pop(0), timeout_seconds=2, sleep=lambda _: None))
@@ -54,7 +55,7 @@ def item():
     ({'reimportAssets':None},True),
 ])
 def test_registered_policy_follows_actual_operation(changes,checkpoint):
-    from agent_approval_transactions import _requires_pre_write_checkpoint
+    from backend.approval.transactions import _requires_pre_write_checkpoint
     args={'projectPath':'D:/Project','reimportAssets':[item()],**changes}
     assert _requires_pre_write_checkpoint(server.AGENT_GATEWAY._write_handlers[NAME],args) is checkpoint
 

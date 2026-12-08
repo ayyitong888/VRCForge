@@ -8,7 +8,7 @@ import agent_gateway
 from backend.unity import skinning as unity_skinning
 import dashboard_server
 import unity_mcp_tool_contract
-from agent_approval_transactions import _build_recovery_readback_hint
+from backend.approval.transactions import _build_recovery_readback_hint
 from agent_gateway import AgentGateway
 
 
@@ -208,7 +208,7 @@ def _remap_recovery(
 
 def test_original_remap_recovery_is_settled_by_exact_component_slot_and_paths(monkeypatch, tmp_path: Path) -> None:
     (tmp_path / "Assets").mkdir()
-    monkeypatch.setattr(dashboard_server, "UNITY_STATUS", SimpleNamespace(
+    monkeypatch.setattr(dashboard_server.RECOVERY_READBACK, "unity_status", SimpleNamespace(
         build_unity_status_snapshot=lambda project_root: {"connected": True}))
     monkeypatch.setattr(unity_scene, "get_gameobject_sync", lambda params: {
         "ok": True, "gameObjectPath": params["gameObjectPath"],
@@ -244,7 +244,7 @@ def test_original_remap_recovery_is_settled_by_exact_component_slot_and_paths(mo
         "object": {"exactHierarchyPath": "Avatar/Tail", "globalObjectId": "object-tail"},
         "component": {"type": "UnityEngine.SkinnedMeshRenderer", "globalObjectId": "component-1"},
     }
-    result = dashboard_server._probe_interrupted_apply_recovery_readback(recovery)
+    result = dashboard_server.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(recovery)
     assert result["status"] == "done"
     assert result["needsUserAttention"] is False
     assert result["readback"]["boneIndex"] == 183
@@ -252,7 +252,7 @@ def test_original_remap_recovery_is_settled_by_exact_component_slot_and_paths(mo
 
 def test_remap_recovery_distinguishes_not_executed_and_unresolved_slot(monkeypatch, tmp_path: Path) -> None:
     (tmp_path / "Assets").mkdir()
-    monkeypatch.setattr(dashboard_server, "UNITY_STATUS", SimpleNamespace(
+    monkeypatch.setattr(dashboard_server.RECOVERY_READBACK, "unity_status", SimpleNamespace(
         build_unity_status_snapshot=lambda project_root: {"connected": True}))
     monkeypatch.setattr(unity_scene, "get_gameobject_sync", lambda params: {
         "ok": True, "gameObjectPath": params["gameObjectPath"],
@@ -264,7 +264,7 @@ def test_remap_recovery_distinguishes_not_executed_and_unresolved_slot(monkeypat
         "meshName": "Ear Mesh", "allUsedBonesResolved": True,
         "usedBones": [{"index": 145, "gameObjectPath": "Donor/Armature/Hips/Spine/Chest/Neck/Head/EarRoot"}],
     })
-    not_executed = dashboard_server._probe_interrupted_apply_recovery_readback(
+    not_executed = dashboard_server.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(
         _remap_recovery(
             tmp_path,
             game_object_path="Avatar/Ears",
@@ -281,7 +281,7 @@ def test_remap_recovery_distinguishes_not_executed_and_unresolved_slot(monkeypat
         "meshName": "Ear Mesh", "allUsedBonesResolved": True,
         "usedBones": [{"index": 145, "gameObjectPath": "Avatar/Armature/Hips/Spine/Chest/Neck/Head/New_Ear_Rig"}],
     })
-    done = dashboard_server._probe_interrupted_apply_recovery_readback(
+    done = dashboard_server.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(
         _remap_recovery(
             tmp_path,
             game_object_path="Avatar/Ears",
@@ -298,7 +298,7 @@ def test_remap_recovery_distinguishes_not_executed_and_unresolved_slot(monkeypat
         "meshName": "Ear Mesh", "allUsedBonesResolved": True,
         "usedBones": [{"index": 145, "gameObjectPath": "Avatar/Armature/Hips/Spine/Chest/Neck/Head/Unexpected"}],
     })
-    unresolved = dashboard_server._probe_interrupted_apply_recovery_readback(
+    unresolved = dashboard_server.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(
         _remap_recovery(
             tmp_path,
             game_object_path="Avatar/Ears",

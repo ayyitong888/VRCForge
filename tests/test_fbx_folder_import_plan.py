@@ -1,4 +1,5 @@
 """A single prepared FBX must reach the existing sealed loose-import lane."""
+from backend.unity import checkpoint_io
 
 import json
 from pathlib import Path
@@ -86,7 +87,7 @@ def test_loose_folder_preview_lists_all_files_and_routes_code_to_full_checkpoint
         calls.append((root, checkpoint_files))
         return {"ok": True}
 
-    monkeypatch.setattr(server, "prepare_unity_checkpoint_sync", prepare)
+    monkeypatch.setattr(checkpoint_io, "prepare_unity_checkpoint_sync", prepare)
     checkpoint = handler.checkpoint_prepare_handler(project, {**prepared, "_checkpointTargetTool": handler.name})
     assert checkpoint["ok"] and checkpoint["checkpointScope"] == "full_project", checkpoint
     assert checkpoint["codeBearingPaths"] == [f"{TARGET}/Extra.cs", f"{TARGET}/Plugin.dll"]
@@ -134,7 +135,7 @@ def test_registered_fbx_preparer_reaches_exact_approval_checkpoint_files(tmp_pat
         seen.append(checkpoint_files)
         return {"ok": True, "mutationStarted": False, "saved": False}
 
-    monkeypatch.setattr(server, "prepare_unity_checkpoint_sync", inspect)
+    monkeypatch.setattr(checkpoint_io, "prepare_unity_checkpoint_sync", inspect)
     gateway = AgentGateway(tmp_path / "app/config.json", tmp_path / "app/audit")
     service = gateway.approval_transactions
     service.register_write_handler(

@@ -44,6 +44,8 @@ def test_authenticated_composer_application_permission_uses_mode(tmp_path, monke
         {"bridgeId": "fixture-bridge", "capabilities": ["computer_use"]},
     ])
 
+    settings = replace(dashboard.APP_SETTINGS, advanced=gateway.settings, desktop=gateway.desktop)
+
     def capture(params, **_kwargs):
         gateway.desktop.bind_runtime_identity(session_id=turn["sessionId"], turn_id="owned", client_turn_id=turn["clientTurnId"])
         delivered = []
@@ -77,7 +79,7 @@ def test_authenticated_composer_application_permission_uses_mode(tmp_path, monke
                             assert posted.wait(3)
                             assert gateway.desktop.pending_application(event["actionId"]) == executable
                             assert name not in delivered
-                            dashboard.update_agentic_app_advanced_settings_guarded(
+                            settings.update_agentic_app_advanced_settings_guarded(
                                 AdvancedSettingsRequest(desktop_app_choice={
                                     "actionId": event["actionId"], "app": executable, "choice": choice,
                                 })

@@ -1,3 +1,4 @@
+from backend.unity import checkpoint_io
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
@@ -20,16 +21,16 @@ def test_reload_uses_real_core_connection_project_identity(monkeypatch, same_pro
         product_version="1.8.0", tool_contract_version="89",
     )
     current = replace(previous, instance_id="new", project_id="same-project" if same_project else "another-project")
-    monkeypatch.setattr(dashboard_server, "load_unity_mcp_core_connection", lambda _project: current)
+    monkeypatch.setattr(checkpoint_io, "load_unity_mcp_core_connection", lambda _project: current)
     client = Mock()
     client.core_info.return_value = {"coreIdentity": "vrcforge.unity-core", "coreVersion": "1.8.0"}
     client.call_tool.return_value = {"resultType": "complete", "structuredContent": {"success": True}}
     constructor = Mock(return_value=client)
-    monkeypatch.setattr(dashboard_server, "UnityMcpCoreClient", constructor)
+    monkeypatch.setattr(checkpoint_io, "UnityMcpCoreClient", constructor)
     ticks = iter([0.0, 0.0, 0.1, 1.1])
     monkeypatch.setattr(dashboard_server.time, "monotonic", lambda: next(ticks))
     monkeypatch.setattr(dashboard_server.time, "sleep", lambda _seconds: None)
-    result = dashboard_server._wait_for_reloaded_unity_core(project, previous, timeout_seconds=1.0, poll_seconds=0.01)
+    result = checkpoint_io._wait_for_reloaded_unity_core(project, previous, timeout_seconds=1.0, poll_seconds=0.01)
     assert result["ok"] is same_project
     if same_project:
         assert result["domainReloadObserved"] is True

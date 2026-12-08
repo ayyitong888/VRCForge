@@ -1,6 +1,6 @@
 """Record an App decision for the original external MCP proposal in test fixtures."""
 
-from agent_approval_transactions import _domain_write_receipt
+from backend.approval.transactions import _domain_write_receipt
 from agent_gateway import AgentGateway
 from agent_tool_result_contract import normalize_agent_tool_result
 

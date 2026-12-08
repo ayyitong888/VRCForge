@@ -1,4 +1,5 @@
 """Production toggle handler with explicit Unity persistence doubles, not live Unity."""
+from backend.unity import backup
 
 from backend.unity import outfits
 import json
@@ -17,11 +18,11 @@ def test_public_toggle_preserves_verified_core_receipt(monkeypatch):
     payload = {'objectPath': 'Avatar/Hat', 'active': True, 'saved': True,
                'verified': True, 'persistedReadback': True,
                'readback': {'persisted': True, 'data': {'active': True}}}
-    monkeypatch.setattr(server, 'load_dashboard_settings', lambda *_: object())
+    monkeypatch.setattr(backup, 'load_dashboard_settings', lambda *_: object())
     calls = []
     monkeypatch.setattr(outfits, 'toggle_scene_object_direct', lambda *args: (calls.append(args) or payload))
     monkeypatch.setattr(server.DASHBOARD_LOGS, 'emit_log', lambda *_: None)
-    result = server.toggle_scene_object_sync({'objectPath': 'Avatar/Hat', 'active': True})
+    result = backup.toggle_scene_object_sync({'objectPath': 'Avatar/Hat', 'active': True})
     assert result['verified'] is True
     assert result['readback'] == payload['readback']
     assert result['result'] == payload
@@ -32,10 +33,10 @@ def test_public_toggle_can_explicitly_use_ephemeral_editor_state(monkeypatch):
     import dashboard_server as server
     payload = {'objectPath': 'Avatar/Hat', 'active': False, 'saved': False, 'pending': True}
     calls = []
-    monkeypatch.setattr(server, 'load_dashboard_settings', lambda *_: object())
+    monkeypatch.setattr(backup, 'load_dashboard_settings', lambda *_: object())
     monkeypatch.setattr(outfits, 'toggle_scene_object_direct', lambda *args: (calls.append(args) or payload))
     monkeypatch.setattr(server.DASHBOARD_LOGS, 'emit_log', lambda *_: None)
-    result = server.toggle_scene_object_sync({'objectPath': 'Avatar/Hat', 'active': False, 'saveAssets': False})
+    result = backup.toggle_scene_object_sync({'objectPath': 'Avatar/Hat', 'active': False, 'saveAssets': False})
     assert result['ok'] is True
     assert result['saveAssets'] is False
     assert result['result']['pending'] is True
@@ -58,7 +59,7 @@ def test_ephemeral_toggle_uses_real_approval_apply_without_checkpoint(tmp_path, 
     checkpoint_calls = []
     unity_calls = []
 
-    monkeypatch.setattr(server, "load_dashboard_settings", lambda *_: object())
+    monkeypatch.setattr(backup, "load_dashboard_settings", lambda *_: object())
     monkeypatch.setattr(outfits, "toggle_scene_object_direct", lambda *args: (
         unity_calls.append(args) or {"objectPath": args[1], "active": args[2], "saved": args[3], "pending": not args[3]}
     ))
@@ -69,8 +70,8 @@ def test_ephemeral_toggle_uses_real_approval_apply_without_checkpoint(tmp_path, 
         "vrcforge_toggle_scene_object",
         "When to use: temporary toggle. When NOT to use: persisted authoring.",
         "medium",
-        server.toggle_scene_object_sync,
-        pre_write_checkpoint_required=server._scene_toggle_checkpoint_required,
+        backup.toggle_scene_object_sync,
+        pre_write_checkpoint_required=backup._scene_toggle_checkpoint_required,
     )
 
     def apply(save_assets: bool):

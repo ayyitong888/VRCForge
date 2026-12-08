@@ -1,3 +1,4 @@
+from backend.unity import checkpoint_io
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -18,6 +19,6 @@ def test_exact_archive_scope_reaches_prepare_and_stays_exact(tmp_path):
 
 def test_exact_restore_import_scope_comes_from_actual_disk_result(tmp_path):
     captured=[]
-    with patch.object(server,'load_unity_mcp_core_connection',return_value=None), patch.object(server,'load_dashboard_settings',return_value=SimpleNamespace(unity_mcp_timeout_seconds=30,unity_mcp_retries=1)), patch.object(server,'build_agent_connection_request',return_value={}), patch.object(server,'invoke_unity_mcp',side_effect=lambda settings,tool,args,**kw: captured.append(args) or {'ok':True}), patch.object(server,'normalize_unity_checkpoint_result',side_effect=lambda result,root:result), patch.object(server,'_wait_for_checkpoint_reload_ready',return_value={'ok':True}):
-        server.reload_unity_checkpoint_sync(tmp_path,{'scenes':[],'checkpointFiles':['Assets/Recovery.controller'],'restoredFiles':['Assets/Recovery.controller','Assets/Recovery.controller.meta'],'deletedFiles':[]})
+    with patch.object(checkpoint_io,'load_unity_mcp_core_connection',return_value=None), patch.object(checkpoint_io,'load_dashboard_settings',return_value=SimpleNamespace(unity_mcp_timeout_seconds=30,unity_mcp_retries=1)), patch.object(checkpoint_io,'build_agent_connection_request',return_value={}), patch.object(checkpoint_io,'invoke_unity_mcp',side_effect=lambda settings,tool,args,**kw: captured.append(args) or {'ok':True}), patch.object(checkpoint_io,'normalize_unity_checkpoint_result',side_effect=lambda result,root:result), patch.object(checkpoint_io,'_wait_for_checkpoint_reload_ready',return_value={'ok':True}):
+        checkpoint_io.reload_unity_checkpoint_sync(tmp_path,{'scenes':[],'checkpointFiles':['Assets/Recovery.controller'],'restoredFiles':['Assets/Recovery.controller','Assets/Recovery.controller.meta'],'deletedFiles':[]})
     assert captured[0]['restoredAssetPaths']==['Assets/Recovery.controller','Assets/Recovery.controller.meta']

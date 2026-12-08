@@ -1406,7 +1406,7 @@ def test_shell_owner_wiring_has_no_gateway_compatibility_surface() -> None:
     root = Path(__file__).resolve().parents[1]
     gateway_source = (root / "agent_gateway.py").read_text(encoding="utf-8")
     dashboard_source = (root / "dashboard_server.py").read_text(encoding="utf-8")
-    approval_source = (root / "agent_approval_transactions.py").read_text(encoding="utf-8")
+    approval_source = (root / "backend/approval/transactions.py").read_text(encoding="utf-8")
 
     for method_name in (
         "classify_shell",

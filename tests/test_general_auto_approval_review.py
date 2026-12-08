@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dashboard_server
+from backend.approval.policy import write_handler_allows_future_category
 from backend.providers.configuration_service import ProviderApiConfig
 from types import SimpleNamespace
 
@@ -69,7 +70,7 @@ def test_general_manual_approvals_offer_once_reject_and_remembered_category() ->
         handler = handlers[target]
         assert handler.allow_future_category is True
         assert handler.approval_category.startswith("general-file-")
-        assert dashboard_server.AGENT_GATEWAY._write_handler_allows_future_category(
+        assert write_handler_allows_future_category(
             handler,
             {"targetTool": target, "riskLevel": "medium"},
         ) is True

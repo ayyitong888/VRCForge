@@ -2,7 +2,7 @@ import json
 from threading import Lock
 from types import MethodType, SimpleNamespace
 
-from agent_checkpoint_recovery import AgentCheckpointRecoveryService
+from backend.approval.recovery import AgentCheckpointRecoveryService
 
 
 def test_project_checkpoint_filter_precedes_global_window_and_cache(tmp_path):

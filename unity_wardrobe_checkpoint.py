@@ -2,7 +2,7 @@
 from pathlib import Path, PurePosixPath
 from execution_target import same_lexical_path
 
-from checkpoint_asset_footprint import validate_asset_footprint
+from backend.unity.footprint import validate_asset_footprint
 from prepared_unity_execution import build_prepared_execution_plan, install_prepared_calls, prepared_evidence
 from wardrobe_outfit_workflow_service import build_create_wardrobe_core_calls, build_add_wardrobe_outfit_request
 

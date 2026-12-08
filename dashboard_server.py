@@ -34,18 +34,18 @@ from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
 from threading import Event, Lock, RLock, Thread
-from typing import Annotated, Any, Callable, Literal, Mapping
+from typing import Any, Callable, Literal, Mapping
 from urllib.parse import urlsplit
 
 AGENT_MCP_STDIO_MODE = "--agent-mcp-stdio" in sys.argv
 
 import uvicorn
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from runtime_error_schema import runtime_error, runtime_error_from_exception, runtime_failure_channel
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, SecretStr, ValidationError, model_validator
+from pydantic import BaseModel, SecretStr, ValidationError, model_validator
 from backend.common import atomic_io, redaction, values as backend_values
 from backend.common.atomic_io import stable_hash
 from backend.common.redaction import (
@@ -70,9 +70,13 @@ from backend.common.values import (
 )
 from backend.external.config import normalize_checkpoint_archive_max_size_mb, roslyn_available
 from backend.tools.contracts import AgentGatewayError, WRAPPER_ONLY_WRITE_TARGETS, normalize_exposure_layer
-from skinned_mesh_recovery import probe_remap_recovery_readback
 
 from backend.application import chats as chat_application
+from backend.application import approvals as approvals_application
+from backend.application import adjustments as adjustments_application
+from backend.application import checkpoints as checkpoints_application
+from backend.application import recoveries as recoveries_application
+from backend.approval.recovery import RecoveryReadback, broadcast_agent_recoveries
 from backend.application import projects as projects_application
 from backend.application import memory as memory_application, reflection as reflection_application
 from backend.sessions import handoff as session_handoff_storage, repair as session_repair
@@ -81,6 +85,8 @@ from backend.sessions import history as session_history
 from backend.sessions import project_index
 from backend.sessions import transcripts
 from backend.transport.http import attachments as attachment_routes, chats as chat_routes
+from backend.transport.http import approvals as approval_routes, checkpoints as checkpoint_routes
+from backend.transport.http import recoveries as recovery_routes, adjustments as adjustment_routes
 from backend.transport.http.memory import build_memory_routers, build_notes_router
 from backend.transport.http.resources import build_resources_router
 from backend.transport import auth as http_auth
@@ -118,6 +124,10 @@ from backend.unity import (
     tuning as avatar_tuning,
     validation as unity_validation,
     vision_audit,
+    approved_writes as unity_approved_writes,
+    backup as unity_backup,
+    checkpoint_footprint as unity_checkpoint_footprint,
+    checkpoint_io as unity_checkpoint_io,
 )
 from backend.transport.http import projects as project_routes, tuning as tuning_routes
 from backend.unity.capture_angles import normalize_capture_angles
@@ -261,6 +271,7 @@ from background_goal_runtime import (
     RuntimeLaneBudget,
 )
 from chat_display_projection import display_events, pick, public_result, run_owner, shell_summary
+
 from material_shader_assignment import (
     TOOL_NAME as MATERIAL_SHADER_ASSIGNMENT_TOOL,
     build_wrapper_arguments as build_material_shader_wrapper_arguments,
@@ -330,7 +341,9 @@ from context_compaction import ContextCompactionInputError, compact_context, est
 from session_handoff import SessionHandoffError
 from session_handoff_chat_port import ChatPortConflict, SessionHandoffChatPort
 from session_handoff_service import SessionHandoffService
-from developer_options_guard import DeveloperOptionsChallengeError, DeveloperOptionsGuard
+from developer_options_guard import DeveloperOptionsGuard
+from backend.application import settings as settings_workflow
+from backend.transport.http.settings import build_settings_router
 from backend.diagnostics import logs as dashboard_log_operations
 from backend.notifications.events import publish_sub_agent_task_status
 from backend.transport.ws import DashboardEventBus, attach_ws
@@ -344,11 +357,8 @@ from support_feedback import build_support_feedback_preview, preview_latest_supp
 from diagnostic_privacy import DiagnosticPrivacy
 from diagnostic_safety import (
     TRACE_REQUIRES_DEVELOPER_OPTIONS,
-    advanced_security_state,
     available_log_levels,
     build_safety_posture,
-    changed_safety_flags,
-    permission_security_state,
 )
 from doctor_readiness_report_service import DoctorReadinessReportPorts, DoctorReadinessReportService
 from know_yourself_readiness_service import KnowYourselfReadinessPorts, KnowYourselfReadinessService
@@ -660,9 +670,7 @@ from unity_mcp_core_client import (
 from unity_mcp_tool_contract import EXPECTED_TOOL_NAMES
 from unity_status_service import UnityStatusPorts, UnityStatusService
 from unity_dependency_preflight import VRCHAT_SDK_PACKAGE_IDS, build_unity_dependency_preflight_report
-import data_root_migration
 import vrcforge_runtime_paths as runtime_paths
-from data_root_settings_service import data_root_settings_status, update_data_root_settings
 
 
 runtime_paths.activate_pending_data_root()
@@ -905,8 +913,6 @@ from dashboard_api_models import (
     AgentQuestionAnswerRequest,
     AgentApprovalRevisionRequest,
     AgentApprovalScopeRequest,
-    AgentPermissionRequest,
-    AdvancedSettingsRequest,
     ChatTranscriptsRequest,
     SessionHandoffSendRequest,
     ExternalAgentConnectorRequest,
@@ -1188,7 +1194,7 @@ DOCTOR_READINESS_REPORT = DoctorReadinessReportService(
         status_from_counts=lambda errors, warnings: _status_from_counts(errors, warnings),
         check_skill_registry=lambda: AGENT_GATEWAY.skills.check_skill_registry(),
         list_checkpoints=lambda params: AGENT_GATEWAY.checkpoint_recovery.list_checkpoints(params),
-        checkpoint_paths=lambda: (str(AGENT_GATEWAY.checkpoint_log_path), str(AGENT_GATEWAY.checkpoint_store_dir)),
+        checkpoint_paths=lambda: (str(AGENT_GATEWAY.checkpoint_recovery.checkpoint_log_path), str(AGENT_GATEWAY.checkpoint_recovery.checkpoint_store_dir)),
         package_manager_status=lambda params: PACKAGE_INSTALL_WORKFLOWS.package_manager_status(project_path=params["projectPath"]),
         merge_registered_checks=lambda checks, health, project_path: _merge_registered_doctor_checks(checks, health, project_path),
         doctor_summary=lambda checks: _doctor_summary(checks),
@@ -1389,6 +1395,7 @@ AGENT_GATEWAY = AgentGateway(
     vision_profile_enabled=lambda: bool(PROVIDER_CONFIGURATION.current_vision_config().enabled),
     load_mcp_resources=not AGENT_MCP_STDIO_MODE,
 )
+RECOVERY_READBACK = RecoveryReadback(AGENT_GATEWAY.audit, UNITY_STATUS, load_dashboard_settings)
 unity_observation.resource_registry = AGENT_GATEWAY.resources.registry
 authenticate_agent_request = partial(http_auth.authenticate_agent_request, config=AGENT_GATEWAY.external_config)
 PROVIDER_CONFIGURATION.runtime_waiting = AGENT_GATEWAY.runtime_sessions.runtime_waiting_for_configuration
@@ -1631,7 +1638,7 @@ def _notify_mcp_pending_approval(_approval: dict[str, Any]) -> None:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
-    loop.create_task(EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]}))
+    loop.create_task(EVENT_BUS.broadcast("agentApprovals", {"approvals": [approvals_application.display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]}))
 
 
 def _notify_mcp_connection_changed() -> None:
@@ -1957,7 +1964,7 @@ async def on_startup() -> None:
     except (TypeError, ValueError, OverflowError, RecursionError) as exc:
         DASHBOARD_LOGS.emit_log("warn", "dashboard", "Project snapshot cache could not be loaded at startup.",
                  {"failureClass": type(exc).__name__})
-    await asyncio.to_thread(migrate_legacy_runtime_data_on_startup)
+    await asyncio.to_thread(settings_workflow.migrate_legacy_runtime_data_on_startup, DASHBOARD_LOGS.emit_log)
     try:
         await asyncio.to_thread(reconcile_diagnostic_trace_policy)
     except OSError as exc:
@@ -2382,7 +2389,7 @@ def build_agentic_app_bootstrap_payload(
     include_continuations: bool = True,
 ) -> dict[str, Any]:
     approval_snapshot = safe_approval_snapshot()
-    approvals = [display_approval(row) for row in approval_snapshot["approvals"]]
+    approvals = [approvals_application.display_approval(row) for row in approval_snapshot["approvals"]]
     agent_manifest = None if defer_agent_catalog else safe_agent_manifest()
     agent_health = (
         safe_startup_agent_health(
@@ -2412,7 +2419,7 @@ def build_agentic_app_bootstrap_payload(
         "apiConfig": api_config,
         "visionConfig": PROVIDER_CONFIGURATION.serialize_app_vision_config(),
         "permission": safe_permission_state(),
-        "advancedSettings": AGENT_GATEWAY.advanced_settings_state(),
+        "advancedSettings": AGENT_GATEWAY.settings.advanced_settings_state(),
         # Pending writes form one App-wide inbox. Each decision still rechecks
         # the approval's own exact projectRoot before execution.
         "approvals": approvals,
@@ -2491,7 +2498,7 @@ def read_app_runtime_snapshot(
         questions = {"ok": True, "schema": "vrcforge.agent_questions.v1", "questions": [], "count": 0}
         memory = {"ok": True, "schema": "vrcforge.agent_memory_list.v1", "memories": [], "count": 0}
     memory_review_summary = MEMORY_REVIEW.runtime_summary(projectRoot)
-    approval_items = [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]
+    approval_items = [approvals_application.display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]
     return {
         "ok": True,
         "schema": "vrcforge.desktop_runtime_snapshot.v1",
@@ -2564,194 +2571,16 @@ def build_scoped_unity_readiness(project_root: Path) -> dict[str, Any]:
     }
 
 
-@app.get("/api/app/permission")
-def read_agentic_app_permission() -> dict[str, Any]:
-    return {"ok": True, "permission": AGENT_GATEWAY.approval_transactions.permission_state()}
-
-
-@app.post("/api/app/permission")
-async def update_agentic_app_permission(request: AgentPermissionRequest) -> dict[str, Any]:
-    before = permission_security_state(AGENT_GATEWAY.approval_transactions.permission_state())
-    try:
-        payload = AGENT_GATEWAY.approval_transactions.update_permission_state(
-            request.execution_mode,
-            acknowledge_roslyn_risk=request.acknowledge_roslyn_risk,
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("approval_request_failed", exc.status_code, exc) from exc
-    after = permission_security_state(payload.get("permission"))
-    changed_flags = changed_safety_flags(before, after)
-    if changed_flags:
-        await DASHBOARD_LOGS.emit_log_async(
-            "info",
-            "security",
-            "Permission safety flags changed.",
-            {
-                "before": before,
-                "after": after,
-                "changedFlags": changed_flags,
-                "source": "app_settings_api",
-                "strongConfirmationCompleted": bool(
-                    request.acknowledge_roslyn_risk and after.get("fullPermission")
-                ),
-            },
-            essential=True,
-        )
-    await EVENT_BUS.broadcast("agentPermission", payload["permission"])
-    return payload
-
-
-@app.get("/api/app/advanced-settings")
-def read_agentic_app_advanced_settings() -> dict[str, Any]:
-    return {
-        "ok": True,
-        "schema": "vrcforge.advanced_settings.v1",
-        "settings": AGENT_GATEWAY.advanced_settings_state(),
-    }
-
-
-@app.post("/api/app/advanced-settings/developer-challenge")
-def create_developer_options_challenge() -> dict[str, object]:
-    return DEVELOPER_OPTIONS_GUARD.create()
-
-
-@app.delete("/api/app/advanced-settings/developer-challenge/{challenge_id}")
-def cancel_developer_options_challenge(challenge_id: str) -> dict[str, Any]:
-    if not DEVELOPER_OPTIONS_GUARD.valid_id(challenge_id):
-        raise HTTPException(status_code=404, detail="Developer Options challenge was not found.")
-    return {
-        "ok": True,
-        "schema": "vrcforge.developer_options_challenge.v1",
-        "cancelled": DEVELOPER_OPTIONS_GUARD.cancel(challenge_id),
-    }
-
-
-@app.post("/api/app/advanced-settings")
-async def update_agentic_app_advanced_settings(request: AdvancedSettingsRequest) -> dict[str, Any]:
-    payload = await asyncio.to_thread(update_agentic_app_advanced_settings_guarded, request)
-    await EVENT_BUS.broadcast("advancedSettings", payload["settings"])
-    return payload
-
-
-def update_agentic_app_advanced_settings_guarded(request: AdvancedSettingsRequest) -> dict[str, Any]:
-    with ADVANCED_SETTINGS_TRANSITION_LOCK:
-        if request.desktop_app_choice or request.remove_desktop_app:
-            if choice := request.desktop_app_choice:
-                AGENT_GATEWAY.desktop.decide_application(choice.get("actionId", ""), choice.get("app", ""), choice.get("choice", ""))
-            if request.remove_desktop_app:
-                AGENT_GATEWAY.desktop.remove_application(request.remove_desktop_app)
-            return read_agentic_app_advanced_settings()
-        current = AGENT_GATEWAY.advanced_settings_state()
-        before = advanced_security_state(current)
-        enabling_developer_options = bool(request.developer_options_enabled) and not bool(
-            current.get("developerOptionsEnabled")
-        )
-        strong_confirmation_completed = False
-        if enabling_developer_options:
-            try:
-                DEVELOPER_OPTIONS_GUARD.consume(request.developer_challenge_id or "")
-            except DeveloperOptionsChallengeError as exc:
-                raise runtime_http_error("internal_error", 409, exc) from exc
-            strong_confirmation_completed = True
-        previous_log_level = DASHBOARD_LOGS.manager.log_level
-        trace_downgraded = not request.developer_options_enabled and previous_log_level == "trace"
-        if trace_downgraded:
-            DASHBOARD_LOGS.manager.update_config(log_level="debug")
-        try:
-            update_fields: dict[str, Any] = {
-                "developer_options_enabled": request.developer_options_enabled,
-                "computer_use_enabled": request.computer_use_enabled,
-            }
-            if request.background_goal_notifications_enabled is not None:
-                update_fields["background_goal_notifications_enabled"] = (
-                    request.background_goal_notifications_enabled
-                )
-            if request.max_agentic_turns is not None:
-                update_fields["max_agentic_turns"] = request.max_agentic_turns
-            payload = AGENT_GATEWAY.update_advanced_settings(**update_fields)
-        except Exception:
-            if trace_downgraded:
-                try:
-                    actual = AGENT_GATEWAY.advanced_settings_state()
-                    if actual.get("developerOptionsEnabled"):
-                        DASHBOARD_LOGS.manager.update_config(log_level=previous_log_level)
-                except Exception:  # noqa: BLE001 - keep the safer Debug level if rollback state is uncertain.
-                    pass
-            raise
-        after = advanced_security_state(payload.get("settings"))
-        changed_flags = changed_safety_flags(before, after)
-        if changed_flags:
-            DASHBOARD_LOGS.emit_log(
-                "info",
-                "security",
-                "Advanced safety flags changed.",
-                {
-                    "before": before,
-                    "after": after,
-                    "changedFlags": changed_flags,
-                    "source": "app_settings_api",
-                    "strongConfirmationCompleted": strong_confirmation_completed,
-                },
-                essential=True,
-            )
-        return payload
-
-
-class DataRootUpdateRequest(BaseModel):
-    path: str = Field(default="", max_length=4096)
-    adopt_existing: bool = Field(default=False, alias="adoptExisting")
-
-    model_config = {"populate_by_name": True}
-
-
-def migrate_legacy_runtime_data_on_startup() -> dict[str, Any] | None:
-    """One-shot legacy data-root migration entry for the startup path.
-
-    The migration itself is marker-guarded and therefore idempotent; any
-    failure is logged with emit_log and never raised, so startup cannot
-    crash. Returns the migration report on success, None on failure.
-    """
-    try:
-        source = runtime_paths.resolve_runtime_path("VRCFORGE_USER_DATA_DIR", runtime_paths.default_user_data_root())
-        if source == runtime_paths.DATA_DIR or runtime_paths.saved_data_root()[0] is not None or runtime_paths.data_root_split():
-            return None
-        report = data_root_migration.migrate_legacy_runtime_data(
-            source,
-            runtime_paths.DATA_DIR,
-        )
-    except Exception as exc:  # noqa: BLE001 - migration must never block startup.
-        DASHBOARD_LOGS.emit_log("error", "data-root", "Legacy data root migration failed.", {"error": str(exc)})
-        return None
-    DASHBOARD_LOGS.emit_log(
-        "info",
-        "data-root",
-        "Legacy data root migration checked.",
-        {
-            "alreadyMigrated": report.get("alreadyMigrated"),
-            "moved": report.get("moved"),
-            "skipped": report.get("skipped"),
-            "preserved": report.get("preserved"),
-        },
-    )
-    return report
-
-
-def data_root_status_payload() -> dict[str, Any]:
-    return data_root_settings_status(LOG_DIR)
-
-
-@app.get("/api/app/settings/data-root")
-def read_agentic_app_data_root(includeRetained: Annotated[bool, Query(include_in_schema=False)] = True) -> dict[str, Any]:
-    return data_root_settings_status(LOG_DIR, include_retained=includeRetained)
-
-
-@app.post("/api/app/settings/data-root")
-async def update_agentic_app_data_root(request: DataRootUpdateRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(
-        update_data_root_settings, request.path, LOG_DIR, adopt_existing=request.adopt_existing,
-    )
-
-
+APP_SETTINGS = settings_workflow.AppSettings(
+    permissions=AGENT_GATEWAY.approval_transactions,
+    advanced=AGENT_GATEWAY.settings,
+    desktop=AGENT_GATEWAY.desktop,
+    guard=DEVELOPER_OPTIONS_GUARD,
+    transition_lock=ADVANCED_SETTINGS_TRANSITION_LOCK,
+    logs=DASHBOARD_LOGS,
+    broadcast=EVENT_BUS.broadcast,
+)
+app.include_router(build_settings_router(APP_SETTINGS, LOG_DIR))
 app.include_router(build_title_router(CHAT_TITLE_SERVICE))
 
 
@@ -3017,7 +2846,7 @@ async def _execute_app_agent_runtime_message(
             include_details=False,
         ),
     )
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
+    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [approvals_application.display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
     if runtime_request.goal_delivery_id:
         await BACKGROUND_GOALS.broadcast_background_goal_state({})
     return payload
@@ -3302,7 +3131,7 @@ app.include_router(build_desktop_actions_router(
     EVENT_BUS,
     request_screenshot=lambda arguments, root: request_app_desktop_screenshot(arguments, root),
     cancel_screenshot=cancel_app_desktop_screenshot,
-    list_display_approvals=lambda: [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()],
+    list_display_approvals=lambda: [approvals_application.display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()],
 ))
 
 
@@ -3431,7 +3260,7 @@ MEMORY_REVIEW: MemoryReviewComposition = build_memory_review_composition(
                 include_events=False,
                 limit=500,
             ),
-            audit_log_path=lambda: AGENT_GATEWAY.audit_log_path,
+            audit_log_path=lambda: AGENT_GATEWAY.audit.path,
             collect_investigation_records=partial(
                 collect_investigation_records, list_diagnostics=AGENT_GATEWAY.memory.store.list_diagnostic_records,
                 progress=AGENT_GATEWAY.progress, questions_store=AGENT_GATEWAY.questions,
@@ -3497,360 +3326,72 @@ app.include_router(chat_routes.deletion)
 app.include_router(MEMORY_CLEAR_ROUTER)
 
 
-@app.get("/api/app/agent/approvals")
-def app_agent_approvals(projectRoot: str = "", globalOnly: bool = False) -> dict[str, Any]:
-    approvals = AGENT_GATEWAY.approval_transactions.list_approvals(project_root=projectRoot, global_only=globalOnly)
-    return {"ok": True, "approvals": [display_approval(row) for row in approvals], "count": len(approvals)}
+RECHECK_INTERRUPTED_APPLY_RECOVERY = partial(
+    recoveries_application.recheck_interrupted_apply_recovery_sync,
+    approval_transactions=AGENT_GATEWAY.approval_transactions,
+    load_settings=load_dashboard_settings,
+    read_archive=AGENT_GATEWAY.checkpoint_recovery.read_recheck_archive_scope,
+    probe_import=RECOVERY_READBACK.probe_interrupted_import_readback,
+)
+REQUEST_CHECKPOINT_RESTORE = partial(
+    checkpoints_application.request_restore_checkpoint,
+    checkpoint_recovery=AGENT_GATEWAY.checkpoint_recovery,
+    create_apply_request=AGENT_GATEWAY.approval_transactions.create_apply_request,
+    display_approval=approvals_application.display_approval,
+    list_approvals=AGENT_GATEWAY.approval_transactions.list_approvals,
+    broadcast=EVENT_BUS.broadcast,
+)
+REQUEST_INTERRUPTED_RESTORE = partial(
+    recoveries_application.request_interrupted_recovery_restore,
+    preview_recovery=AGENT_GATEWAY.checkpoint_recovery.preview_interrupted_apply_recovery,
+    create_apply_request=AGENT_GATEWAY.approval_transactions.create_apply_request,
+    list_approvals=AGENT_GATEWAY.approval_transactions.list_approvals,
+    display_approval=approvals_application.display_approval,
+    broadcast=EVENT_BUS.broadcast,
+)
+APPLY_ADJUSTMENT_RESTORE = partial(
+    adjustments_application.request_adjustment_restore,
+    checkpoint_recovery=AGENT_GATEWAY.checkpoint_recovery,
+    create_apply_request=AGENT_GATEWAY.approval_transactions.create_apply_request,
+    display_approval=approvals_application.display_approval,
+    list_approvals=AGENT_GATEWAY.approval_transactions.list_approvals,
+    broadcast=EVENT_BUS.broadcast,
+    reason="Apply a selected high-frequency face/shader adjustment checkpoint for A/B comparison.",
+)
+REQUEST_ADJUSTMENT_RESTORE = partial(
+    adjustments_application.request_adjustment_restore,
+    checkpoint_recovery=AGENT_GATEWAY.checkpoint_recovery,
+    create_apply_request=AGENT_GATEWAY.approval_transactions.create_apply_request,
+    display_approval=approvals_application.display_approval,
+    list_approvals=AGENT_GATEWAY.approval_transactions.list_approvals,
+    broadcast=EVENT_BUS.broadcast,
+    reason="Restore a high-frequency face/shader adjustment checkpoint.",
+)
+app.include_router(approval_routes.build_router(
+    list_approvals=AGENT_GATEWAY.approval_transactions.list_approvals,
+    display_approval=approvals_application.display_approval,
+))
+app.include_router(checkpoint_routes.build_router(
+    list_checkpoints=AGENT_GATEWAY.checkpoint_recovery.list_checkpoints,
+    preview_restore_checkpoint=AGENT_GATEWAY.checkpoint_recovery.preview_restore_checkpoint,
+    request_restore_checkpoint=REQUEST_CHECKPOINT_RESTORE,
+))
+app.include_router(recovery_routes.build_router(
+    AGENT_GATEWAY.checkpoint_recovery,
+    recheck=RECHECK_INTERRUPTED_APPLY_RECOVERY,
+    request_restore=REQUEST_INTERRUPTED_RESTORE,
+    broadcast_goal_state=BACKGROUND_GOALS.broadcast_background_goal_state,
+    broadcast_recoveries=partial(EVENT_BUS.broadcast, "agentRecoveries"),
+))
+app.include_router(checkpoint_routes.build_archive_router(
+    archive_usage=AGENT_GATEWAY.checkpoint_recovery.checkpoint_archive_usage_summary,
+))
+app.include_router(adjustment_routes.build_router(
+    AGENT_GATEWAY.checkpoint_recovery,
+    apply_restore=APPLY_ADJUSTMENT_RESTORE,
+    request_restore=REQUEST_ADJUSTMENT_RESTORE,
+))
 
-
-@app.get("/api/app/checkpoints")
-def app_list_checkpoints(projectRoot: str = "", limit: int = 50) -> dict[str, Any]:
-    return AGENT_GATEWAY.checkpoint_recovery.list_checkpoints({"projectRoot": projectRoot, "limit": limit})
-
-
-@app.post("/api/app/checkpoints/{checkpoint_id}/preview")
-def app_preview_restore_checkpoint(checkpoint_id: str) -> dict[str, Any]:
-    return AGENT_GATEWAY.checkpoint_recovery.preview_restore_checkpoint({"checkpointId": checkpoint_id})
-
-
-@app.post("/api/app/checkpoints/{checkpoint_id}/restore")
-async def app_request_restore_checkpoint(checkpoint_id: str) -> dict[str, Any]:
-    preview = AGENT_GATEWAY.checkpoint_recovery.preview_restore_checkpoint({"checkpointId": checkpoint_id})
-    if not preview.get("ok"):
-        raise HTTPException(status_code=400, detail=preview.get("error") or "Checkpoint is not restorable.")
-    checkpoint = ensure_dict(preview.get("checkpoint"))
-    arguments = {"checkpointId": checkpoint_id, "preview": False}
-    if checkpoint.get("projectRoot"):
-        arguments["projectRoot"] = str(checkpoint.get("projectRoot"))
-    try:
-        payload = AGENT_GATEWAY.approval_transactions.create_apply_request(
-            {
-                "target_tool": "vrcforge_restore_checkpoint",
-                "arguments": arguments,
-                "reason": "Restore Unity project files from a VRCForge checkpoint.",
-                "preview": preview,
-                "agent_name": "desktop-agent",
-            }
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("checkpoint_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
-    return payload
-
-
-@app.get("/api/app/recoveries")
-def app_list_interrupted_apply_recoveries(projectRoot: str = "", limit: int = 50, includeResolved: bool = False) -> dict[str, Any]:
-    return AGENT_GATEWAY.checkpoint_recovery.list_interrupted_apply_recoveries(
-        {"projectRoot": projectRoot, "limit": limit, "includeResolved": includeResolved}
-    )
-
-
-@app.post("/api/app/recoveries/{recovery_id}/preview")
-def app_preview_interrupted_apply_recovery(recovery_id: str) -> dict[str, Any]:
-    payload = AGENT_GATEWAY.checkpoint_recovery.preview_interrupted_apply_recovery({"recoveryId": recovery_id})
-    if not payload.get("ok"):
-        raise HTTPException(status_code=404, detail=payload.get("error") or "Interrupted apply recovery was not found.")
-    return payload
-
-
-def recheck_interrupted_apply_recovery_sync(params: dict[str, Any] | None = None) -> dict[str, Any]:
-    from apply_recovery_recheck import probe_recovery_recheck
-
-    params = dict(params or {})
-    recovery_id = str(params.get("recoveryId") or params.get("recovery_id") or "").strip()
-    if not recovery_id:
-        raise AgentGatewayError("recoveryId is required.", status_code=400)
-
-    def read_asset(read_params: dict[str, Any]) -> dict[str, Any]:
-        settings = load_dashboard_settings(build_agent_connection_request(read_params))
-        request = {key: read_params[key] for key in ("assetPath", "guid", "includeRecoveryEvidence") if key in read_params}
-        result = invoke_unity_mcp(settings, "vrc_get_asset_info", request, preserve_tool_error=True)
-        data = ensure_dict_payload(backend_values.extract_tool_result_payload(result), "recovery asset readback")
-        if result.exit_code == 0 and not ensure_dict(result.payload).get("isError"):
-            data.setdefault("ok", True)
-        return data
-
-    def probe(recovery: dict[str, Any]) -> dict[str, Any]:
-        if recovery.get("importOperation") or recovery.get("targetTool") == "vrcforge_import_outfit_package":
-            result = _probe_interrupted_import_readback(recovery)
-            if result.get("resolution") == "verified_partial_import":
-                return {"status": "verified", "reason": result["why"], "evidence": result["readback"]}
-            if result.get("status") == "job_unavailable":
-                return {
-                    "status": "unavailable",
-                    "reason": result.get("reason") or "unitypackage_import_job_not_found",
-                    "importJobUnavailable": True,
-                }
-            return {"status": "unverified", "reason": result.get("reason") or "The import has no successful readback yet."}
-        return probe_recovery_recheck(
-            recovery, read_asset=read_asset,
-            read_archive=AGENT_GATEWAY.checkpoint_recovery.read_recheck_archive_scope,
-        )
-
-    payload = AGENT_GATEWAY.approval_transactions.recheck_apply_recovery(recovery_id, probe)
-    if payload is None:
-        raise AgentGatewayError("Active write recovery was not found.", status_code=404)
-    return payload
-
-
-@app.post("/api/app/recoveries/{recovery_id}/recheck")
-def app_recheck_interrupted_apply_recovery(recovery_id: str) -> dict[str, Any]:
-    try:
-        return recheck_interrupted_apply_recovery_sync({"recoveryId": recovery_id})
-    except AgentGatewayError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-
-
-@app.post("/api/app/recoveries/{recovery_id}/restore")
-async def app_request_restore_interrupted_apply_recovery(recovery_id: str) -> dict[str, Any]:
-    preview = AGENT_GATEWAY.checkpoint_recovery.preview_interrupted_apply_recovery({"recoveryId": recovery_id})
-    if not preview.get("ok"):
-        raise HTTPException(status_code=404, detail=preview.get("error") or "Interrupted apply recovery was not found.")
-    checkpoint = ensure_dict(ensure_dict(preview.get("checkpointPreview")).get("checkpoint"))
-    checkpoint_id = str(checkpoint.get("id") or "")
-    if not checkpoint_id:
-        raise HTTPException(status_code=400, detail="Interrupted apply recovery has no restorable checkpoint.")
-    arguments = {"checkpointId": checkpoint_id, "preview": False}
-    checkpoint_preview = ensure_dict(preview.get("checkpointPreview"))
-    if checkpoint.get("projectRoot"):
-        arguments["projectRoot"] = str(checkpoint.get("projectRoot"))
-    try:
-        payload = AGENT_GATEWAY.approval_transactions.create_apply_request(
-            {
-                "target_tool": "vrcforge_restore_checkpoint",
-                "arguments": arguments,
-                "reason": "Restore Unity project files after an interrupted or failed approved write.",
-                "preview": preview,
-                "agent_name": "desktop-agent",
-            }
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("checkpoint_request_failed", exc.status_code, exc) from exc
-    denied_goal = payload.get("goalDelivery")
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
-    if denied_goal is not None:
-        await BACKGROUND_GOALS.broadcast_background_goal_state({})
-    return payload
-
-
-@app.post("/api/app/recoveries/{recovery_id}/resolve")
-async def app_request_resolve_interrupted_apply_recovery(
-    recovery_id: str,
-    request: InterruptedApplyRecoveryResolveRequest,
-) -> dict[str, Any]:
-    payload = AGENT_GATEWAY.checkpoint_recovery.dismiss_apply_recovery_reminder(
-        recovery_id,
-        note=str(request.note or ""),
-    )
-    if payload is None:
-        raise HTTPException(status_code=404, detail="Interrupted apply recovery was not found.")
-    await EVENT_BUS.broadcast(
-        "agentRecoveries",
-        AGENT_GATEWAY.checkpoint_recovery.list_interrupted_apply_recoveries(),
-    )
-    return payload
-
-
-@app.post("/api/app/recoveries/{recovery_id}/incident-bundle")
-def app_export_interrupted_apply_incident_bundle(recovery_id: str) -> dict[str, Any]:
-    payload = AGENT_GATEWAY.checkpoint_recovery.export_interrupted_apply_incident_bundle({"recoveryId": recovery_id})
-    if not payload.get("ok"):
-        raise HTTPException(status_code=404, detail=payload.get("error") or "Interrupted apply recovery was not found.")
-    return payload
-
-
-@app.get("/api/app/checkpoint-archive-usage")
-def app_checkpoint_archive_usage() -> dict[str, Any]:
-    return AGENT_GATEWAY.checkpoint_recovery.checkpoint_archive_usage_summary()
-
-
-@app.get("/api/app/adjustment-checkpoints")
-def app_list_adjustment_checkpoints(
-    kind: str = "",
-    projectRoot: str = "",
-    avatarPath: str = "",
-    limit: int = 50,
-    includeDeleted: bool = False,
-) -> dict[str, Any]:
-    return AGENT_GATEWAY.checkpoint_recovery.list_adjustment_checkpoints(
-        {
-            "kind": kind,
-            "projectRoot": projectRoot,
-            "avatarPath": avatarPath,
-            "limit": limit,
-            "includeDeleted": includeDeleted,
-        }
-    )
-
-
-@app.post("/api/app/adjustment-checkpoints")
-def app_create_adjustment_checkpoint(request: AdjustmentCheckpointCreateRequest) -> dict[str, Any]:
-    try:
-        payload = AGENT_GATEWAY.checkpoint_recovery.create_adjustment_checkpoint(request.model_dump(by_alias=True, exclude_none=True))
-    except AgentGatewayError as exc:
-        raise runtime_http_error("checkpoint_request_failed", exc.status_code, exc) from exc
-    if not payload.get("ok"):
-        raise HTTPException(status_code=400, detail=payload.get("error") or "Adjustment checkpoint could not be created.")
-    return payload
-
-
-@app.get("/api/app/adjustment-checkpoints/selection")
-def app_get_selected_adjustment_checkpoints(kind: str = "", compareGroup: str = "") -> dict[str, Any]:
-    return AGENT_GATEWAY.checkpoint_recovery.get_selected_adjustment_checkpoints({"kind": kind, "compareGroup": compareGroup})
-
-
-@app.get("/api/app/adjustment-checkpoints/{entry_id}")
-def app_get_adjustment_checkpoint(entry_id: str) -> dict[str, Any]:
-    payload = AGENT_GATEWAY.checkpoint_recovery.get_adjustment_checkpoint(entry_id)
-    if not payload.get("ok"):
-        raise HTTPException(status_code=404, detail=payload.get("error") or "Adjustment checkpoint was not found.")
-    return payload
-
-
-@app.put("/api/app/adjustment-checkpoints/{entry_id}")
-def app_update_adjustment_checkpoint(entry_id: str, request: AdjustmentCheckpointUpdateRequest) -> dict[str, Any]:
-    try:
-        payload = AGENT_GATEWAY.checkpoint_recovery.update_adjustment_checkpoint(
-            entry_id,
-            request.model_dump(by_alias=True, exclude_none=True),
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("checkpoint_request_failed", exc.status_code, exc) from exc
-    if not payload.get("ok"):
-        raise HTTPException(status_code=404, detail=payload.get("error") or "Adjustment checkpoint was not found.")
-    return payload
-
-
-@app.delete("/api/app/adjustment-checkpoints/{entry_id}")
-def app_delete_adjustment_checkpoint(entry_id: str, hardDelete: bool = False) -> dict[str, Any]:
-    payload = AGENT_GATEWAY.checkpoint_recovery.delete_adjustment_checkpoint(entry_id, {"hardDelete": hardDelete})
-    if not payload.get("ok"):
-        raise HTTPException(status_code=404, detail=payload.get("error") or "Adjustment checkpoint was not found.")
-    return payload
-
-
-@app.post("/api/app/adjustment-checkpoints/{entry_id}/select")
-def app_select_adjustment_checkpoint(entry_id: str, request: AdjustmentCheckpointSelectRequest) -> dict[str, Any]:
-    try:
-        payload = AGENT_GATEWAY.checkpoint_recovery.select_adjustment_checkpoint(
-            entry_id,
-            request.model_dump(by_alias=True, exclude_none=True),
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("checkpoint_request_failed", exc.status_code, exc) from exc
-    if not payload.get("ok"):
-        raise HTTPException(status_code=404, detail=payload.get("error") or "Adjustment checkpoint was not found.")
-    return payload
-
-
-@app.post("/api/app/adjustment-checkpoints/{entry_id}/overwrite")
-def app_overwrite_adjustment_checkpoint(entry_id: str, request: AdjustmentCheckpointOverwriteRequest) -> dict[str, Any]:
-    try:
-        payload = AGENT_GATEWAY.checkpoint_recovery.overwrite_adjustment_checkpoint(
-            entry_id,
-            request.model_dump(by_alias=True, exclude_none=True),
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("checkpoint_request_failed", exc.status_code, exc) from exc
-    if not payload.get("ok"):
-        raise HTTPException(status_code=400, detail=payload.get("error") or "Adjustment checkpoint could not be overwritten.")
-    return payload
-
-
-@app.post("/api/app/adjustment-checkpoints/{entry_id}/apply")
-async def app_apply_adjustment_checkpoint(entry_id: str) -> dict[str, Any]:
-    preview = AGENT_GATEWAY.checkpoint_recovery.preview_restore_adjustment_checkpoint(entry_id)
-    if not preview.get("ok"):
-        raise HTTPException(status_code=400, detail=preview.get("error") or "Adjustment checkpoint is not restorable.")
-    checkpoint = ensure_dict(preview.get("checkpoint"))
-    checkpoint_id = str(checkpoint.get("id") or "")
-    arguments = {"checkpointId": checkpoint_id, "preview": False}
-    if checkpoint.get("projectRoot"):
-        arguments["projectRoot"] = str(checkpoint.get("projectRoot"))
-    try:
-        payload = AGENT_GATEWAY.approval_transactions.create_apply_request(
-            {
-                "target_tool": "vrcforge_restore_checkpoint",
-                "arguments": arguments,
-                "reason": "Apply a selected high-frequency face/shader adjustment checkpoint for A/B comparison.",
-                "preview": preview,
-                "agent_name": "desktop-agent",
-            }
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("checkpoint_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
-    return payload
-
-
-@app.post("/api/app/adjustment-checkpoints/{entry_id}/preview")
-def app_preview_adjustment_checkpoint_restore(entry_id: str) -> dict[str, Any]:
-    payload = AGENT_GATEWAY.checkpoint_recovery.preview_restore_adjustment_checkpoint(entry_id)
-    if not payload.get("ok"):
-        raise HTTPException(status_code=400, detail=payload.get("error") or "Adjustment checkpoint is not restorable.")
-    return payload
-
-
-@app.post("/api/app/adjustment-checkpoints/{entry_id}/restore")
-async def app_request_restore_adjustment_checkpoint(entry_id: str) -> dict[str, Any]:
-    preview = AGENT_GATEWAY.checkpoint_recovery.preview_restore_adjustment_checkpoint(entry_id)
-    if not preview.get("ok"):
-        raise HTTPException(status_code=400, detail=preview.get("error") or "Adjustment checkpoint is not restorable.")
-    checkpoint = ensure_dict(preview.get("checkpoint"))
-    checkpoint_id = str(checkpoint.get("id") or "")
-    arguments = {"checkpointId": checkpoint_id, "preview": False}
-    if checkpoint.get("projectRoot"):
-        arguments["projectRoot"] = str(checkpoint.get("projectRoot"))
-    try:
-        payload = AGENT_GATEWAY.approval_transactions.create_apply_request(
-            {
-                "target_tool": "vrcforge_restore_checkpoint",
-                "arguments": arguments,
-                "reason": "Restore a high-frequency face/shader adjustment checkpoint.",
-                "preview": preview,
-                "agent_name": "desktop-agent",
-            }
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("checkpoint_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
-    return payload
-
-
-def display_approval(approval: dict[str, Any]) -> dict[str, Any]:
-    projected = {key: val for key, val in approval.items() if key not in ("lastExecutionReceipt", "taskContext")}
-    if isinstance(approval.get("taskContext"), dict):
-        projected["taskContext"] = pick(approval["taskContext"], "taskId sessionId turnId clientTurnId actionId approvalRevisionUsed checkpointUserPolicy")
-    if projected.get("status") not in ("pending", "approved", "applying", "partial"):
-        for key in ("arguments", "resultSummary", "paramsSummary", "preview"):
-            projected.pop(key, None)
-    return projected
-
-
-def public_approval_http_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """Project approval responses without exposing native continuation state."""
-    projected = public_runtime_payload(payload)
-    if isinstance(projected, dict) and isinstance(projected.get("continuation"), dict):
-        projected["continuation"] = run_timeline._desktop_turn(projected["continuation"])
-    if isinstance(projected, dict) and isinstance(projected.get("execution"), dict):
-        execution = projected["execution"]
-        result = execution.get("result")
-        approval_id = (projected.get("approval") or {}).get("id")
-        brief = pick(execution, "ok status targetTool checkpoint executionId error")
-        if isinstance(execution.get("next"), dict):
-            brief["next"] = pick(execution["next"], "action instruction tool")
-        if outcome := execution.get("outcome"):
-            brief["outcome"] = pick(outcome, "status summary")
-        if isinstance(result, dict):
-            brief["result"] = shell_summary(result) if "exitCode" in result and "command" in result else public_result(result)
-            if "resolvedApplyRecoveries" in result:
-                brief["result"]["resolvedApplyRecoveries"] = [pick(row, "id") for row in result["resolvedApplyRecoveries"] if isinstance(row, dict)]
-            if approval_id:
-                brief["detailRef"] = {"approvalId": approval_id}
-        projected["execution"] = brief
-    if isinstance(projected, dict) and isinstance(projected.get("approval"), dict):
-        projected["approval"] = display_approval(projected["approval"])
-    return dict(projected) if isinstance(projected, Mapping) else {}
 
 
 async def record_external_mcp_app_decision(
@@ -3885,7 +3426,7 @@ async def _publish_app_approval_result(payload: dict[str, Any]) -> None:
         if desktop_action is not None:
             payload["desktopAction"] = desktop_action
             await EVENT_BUS.broadcast("agentDesktopActions", AGENT_GATEWAY.desktop.list_desktop_actions(limit=30))
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
+    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [approvals_application.display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
     continuation = ensure_dict(payload.get("continuation"))
     if continuation:
         continuation = attach_agent_harness_journey_receipt(continuation)
@@ -4011,7 +3552,7 @@ async def app_agent_approve_and_execute(
     await _publish_app_approval_result(payload)
     if linked_delivery_id:
         await BACKGROUND_GOALS.broadcast_background_goal_state({})
-    return public_approval_http_payload(payload)
+    return approvals_application.public_approval_http_payload(payload)
 
 
 @app.post("/api/app/agent/approvals/{approval_id}/reject")
@@ -4060,7 +3601,7 @@ async def app_agent_reject(
     await _publish_app_approval_result(payload)
     if denied_goal is not None:
         await BACKGROUND_GOALS.broadcast_background_goal_state({})
-    return public_approval_http_payload(payload)
+    return approvals_application.public_approval_http_payload(payload)
 
 
 @app.post("/api/app/agent/approvals/{approval_id}/revision")
@@ -4111,7 +3652,7 @@ async def app_agent_request_approval_revision(approval_id: str, request: AgentAp
     await _publish_app_approval_result(payload)
     if denied_goal is not None:
         await BACKGROUND_GOALS.broadcast_background_goal_state({})
-    return public_approval_http_payload(payload)
+    return approvals_application.public_approval_http_payload(payload)
 
 
 app.include_router(build_notes_router(AGENT_GATEWAY.instructions, EVENT_BUS))
@@ -4427,7 +3968,7 @@ SKILL_PACKAGES = SkillPackages(
 
 def summarize_external_agent_audit(limit: int = 25) -> list[dict[str, Any]]:
     calls: list[dict[str, Any]] = []
-    for entry in AGENT_GATEWAY.approval_transactions.recent_audit_logs(limit=limit * 3):
+    for entry in AGENT_GATEWAY.audit.recent_audit_logs(limit=limit * 3):
         event = str(entry.get("event") or "")
         if not any(marker in event for marker in ("approval", "checkpoint", "agent")):
             continue
@@ -4710,7 +4251,7 @@ async def app_optimization_apply_request(request: OptimizationApplyRequest) -> d
         raise runtime_http_error("workflow_request_failed", status_code, exc) from exc
     if not payload.get("ok"):
         raise HTTPException(status_code=400, detail=payload)
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
+    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [approvals_application.display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
     return payload
 
 
@@ -4733,7 +4274,7 @@ async def app_request_outfit_import(request: OutfitImportPlanRequest) -> dict[st
         )
     except (AgentGatewayError, WardrobeOutfitWorkflowError) as exc:
         raise runtime_http_error("workflow_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
+    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [approvals_application.display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
     return payload
 
 
@@ -4748,7 +4289,7 @@ async def app_package_install_request(request: PackageInstallPlanRequest) -> dic
     )
     if not payload.get("ok"):
         raise HTTPException(status_code=400, detail=payload)
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
+    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [approvals_application.display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
     return payload
 
 
@@ -5190,7 +4731,7 @@ def diagnostics_state() -> dict[str, Any]:
 
 def developer_options_enabled_for_diagnostics() -> bool:
     try:
-        state = AGENT_GATEWAY.advanced_settings_state()
+        state = AGENT_GATEWAY.settings.advanced_settings_state()
     except Exception:  # noqa: BLE001 - trace availability fails closed.
         return False
     return bool(state.get("developerOptionsEnabled"))
@@ -5202,7 +4743,7 @@ def safety_posture_state() -> dict[str, Any]:
     except Exception:  # noqa: BLE001 - posture uses safe defaults, never raw exception text.
         permission = {}
     try:
-        advanced = AGENT_GATEWAY.advanced_settings_state()
+        advanced = AGENT_GATEWAY.settings.advanced_settings_state()
     except Exception:  # noqa: BLE001 - posture uses safe defaults, never raw exception text.
         advanced = {}
     return build_safety_posture(permission, advanced, DASHBOARD_LOGS.manager.log_level)
@@ -5398,7 +4939,7 @@ def build_support_bundle(request: SupportBundleRequest) -> dict[str, Any]:
             write_support_bundle_member(bundle, "diagnostics.json", diagnostics, request.include_full_paths)
             write_support_bundle_member(bundle, "safety-posture.json", safety_posture, request.include_full_paths)
             write_support_bundle_text_member(bundle, "diagnostic-log.txt", DASHBOARD_LOGS.manager.tail_lines(log_limit))
-            write_support_bundle_member(bundle, "agent-audit.json", AGENT_GATEWAY.approval_transactions.recent_audit_logs(limit=log_limit), request.include_full_paths)
+            write_support_bundle_member(bundle, "agent-audit.json", AGENT_GATEWAY.audit.recent_audit_logs(limit=log_limit), request.include_full_paths)
             write_support_bundle_member(bundle, "sub-agent-events.json", SUB_AGENT_COLLABORATION.recent_events(limit=log_limit), request.include_full_paths)
             write_support_bundle_member(bundle, "sub-agent-tasks.json", SUB_AGENT_COLLABORATION.list_tasks(include_events=False, limit=log_limit), request.include_full_paths)
             write_support_bundle_member(bundle, "checkpoints.json", checkpoints, request.include_full_paths)
@@ -6501,7 +6042,7 @@ def read_agentic_app_doctor(projectPath: str | None = None) -> dict[str, Any]:
                 health=build_agentic_app_health(project_path), project_path=project_path,
             )
         )
-        report["dataRoot"] = data_root_status_payload()
+        report["dataRoot"] = settings_workflow.data_root_status_payload(LOG_DIR)
         try:
             diagnostic_params = {"includeResolved": True}
             if project_path is not None:
@@ -6544,7 +6085,7 @@ def read_agentic_app_doctor(projectPath: str | None = None) -> dict[str, Any]:
                 "configured": bool(workspace_selection.DASHBOARD_STATE.selected_project_path if project_path is None else project_path),
                 "label": _redact_local_path(workspace_selection.DASHBOARD_STATE.selected_project_path if project_path is None else project_path),
             },
-            "dataRoot": data_root_status_payload(),
+            "dataRoot": settings_workflow.data_root_status_payload(LOG_DIR),
             "checks": checks,
         }
 
@@ -6836,7 +6377,7 @@ async def call_agent_tool(tool_name: str, request: Request, tool_request: AgentT
     elif tool_name == "vrcforge_agent_desktop_action":
         await EVENT_BUS.broadcast("agentDesktopActions", AGENT_GATEWAY.desktop.list_desktop_actions(limit=30, session_id=session_id, project_root=project_root))
     elif tool_name == "vrcforge_apply_approved":
-        await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
+        await EVENT_BUS.broadcast("agentApprovals", {"approvals": [approvals_application.display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
         if isinstance(payload, dict) and payload.get("goalDelivery") is not None:
             await BACKGROUND_GOALS.broadcast_background_goal_state({})
     return payload
@@ -6856,7 +6397,7 @@ async def approve_agent_approval(approval_id: str, request: Request) -> dict[str
         payload = AGENT_GATEWAY.approval_transactions.approve(approval_id)
     except AgentGatewayError as exc:
         raise runtime_http_error("approval_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
+    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [approvals_application.display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
     return payload
 
 
@@ -6867,7 +6408,7 @@ async def reject_agent_approval(approval_id: str, request: Request) -> dict[str,
         payload = AGENT_GATEWAY.approval_transactions.reject(approval_id)
     except AgentGatewayError as exc:
         raise runtime_http_error("approval_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
+    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [approvals_application.display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
     if payload.get("goalDelivery") is not None:
         await BACKGROUND_GOALS.broadcast_background_goal_state({})
     return payload
@@ -6876,7 +6417,7 @@ async def reject_agent_approval(approval_id: str, request: Request) -> dict[str,
 @app.get("/api/agent/logs")
 def read_agent_logs(request: Request, limit: int = 100) -> dict[str, Any]:
     authenticate_agent_request(request, allow_disabled=False)
-    logs = AGENT_GATEWAY.approval_transactions.recent_audit_logs(limit=limit)
+    logs = AGENT_GATEWAY.audit.recent_audit_logs(limit=limit)
     return {"ok": True, "logs": logs, "count": len(logs)}
 
 
@@ -6977,9 +6518,10 @@ async def _telegram_session_unresolved(chat: dict[str, Any], project_root: str) 
 
 TELEGRAM_SERVICE = TelegramBotService(
     permission_port=DashboardChannelPermissions(
-        read=lambda: AGENT_GATEWAY.approval_transactions.permission_state(),
-        update=lambda mode: update_agentic_app_permission(AgentPermissionRequest(
-            execution_mode=mode, acknowledge_roslyn_risk=mode == "roslyn_full_auto")),
+        read=APP_SETTINGS.permissions.permission_state,
+        update=lambda mode: APP_SETTINGS.update_agentic_app_permission(
+            mode, acknowledge_roslyn_risk=mode == "roslyn_full_auto",
+        ),
     ),
     recovery=ChannelRuntimeRecovery(AGENT_GATEWAY.runtime_runs),
     questions=TelegramBotQuestions(list_pending=_telegram_pending_questions,
@@ -9263,7 +8805,7 @@ def read_recent_logs_tool(params: dict[str, Any] | None = None) -> dict[str, Any
             "ok": True,
             "source": "memory",
             "logs": snapshot[-limit:],
-            "agentLogs": AGENT_GATEWAY.approval_transactions.recent_audit_logs(limit=limit),
+            "agentLogs": AGENT_GATEWAY.audit.recent_audit_logs(limit=limit),
             "truncated": len(snapshot) > limit,
         }
     if source != "disk":
@@ -9823,26 +9365,6 @@ def authenticate_agent_approval_request(request: Request):
         raise runtime_http_error("approval_request_failed", exc.status_code, exc) from exc
 
 
-def request_agent_restore_last_backup(params: dict[str, Any]) -> dict[str, Any]:
-    kind = str(params.get("kind") or params.get("restoreKind") or "shader").strip().lower()
-    arguments = dict(params)
-    if kind in {"shader", "material", "materials"}:
-        target_tool = "vrcforge_restore_shader_tuning"
-    elif kind in {"blendshape", "blendshapes", "face"}:
-        target_tool = "vrcforge_undo_blendshapes"
-    else:
-        raise RuntimeError("kind must be shader or blendshape.")
-    arguments.pop("kind", None)
-    arguments.pop("restoreKind", None)
-    return AGENT_GATEWAY.approval_transactions.create_apply_request(
-        {
-            "target_tool": target_tool,
-            "arguments": arguments,
-            "reason": f"Restore last {kind} backup requested by external agent.",
-            "preview": {"kind": kind, "targetTool": target_tool},
-        }
-    )
-
 
 def get_unitypackage_import_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     payload = unity_job_status._read_unitypackage_import_status_sync(params)
@@ -9857,1644 +9379,22 @@ SETUP_OUTFIT_POLL_LANE = "app_setup_outfit_poll"
 
 
 UNITY_CONSOLE_COMPLETION_VERIFIER = UnityConsoleCompletionVerifier(unity_job_status.read_agent_compile_errors)
+unity_checkpoint_io.load_dashboard_settings = load_dashboard_settings
+unity_checkpoint_io.UNITY_CONSOLE_COMPLETION_VERIFIER = UNITY_CONSOLE_COMPLETION_VERIFIER
+unity_approved_writes.load_dashboard_settings = load_dashboard_settings
+unity_approved_writes.UNITY_CONSOLE_COMPLETION_VERIFIER = UNITY_CONSOLE_COMPLETION_VERIFIER
+unity_approved_writes.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST = VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
+unity_backup.load_dashboard_settings = load_dashboard_settings
+unity_backup.DASHBOARD_LOGS = DASHBOARD_LOGS
+unity_checkpoint_footprint.load_dashboard_settings = load_dashboard_settings
+unity_checkpoint_footprint.lookup_write_handler = AGENT_GATEWAY.approval_transactions.registered_write_handler
+unity_checkpoint_footprint.REQUIRED_VRCFORGE_UNITY_TOOLS = REQUIRED_VRCFORGE_UNITY_TOOLS
 
 
-def prepare_persisted_scene_console_verification(arguments: dict[str, Any]) -> dict[str, Any]:
-    return UNITY_CONSOLE_COMPLETION_VERIFIER.capture_baseline(
-        "persisted_scene_write_console",
-        arguments,
-    )
-
-
-def finalize_persisted_scene_console_verification(
-    arguments: dict[str, Any],
-    baseline: dict[str, Any],
-    result: Any,
-) -> dict[str, Any]:
-    return UNITY_CONSOLE_COMPLETION_VERIFIER.finalize(
-        "persisted_scene_write_console",
-        arguments,
-        baseline,
-        result,
-    )
-
-
-def finalize_add_modular_avatar_component_verification_sync(
-    arguments: dict[str, Any],
-    _baseline: dict[str, Any],
-    result: Any,
-) -> dict[str, Any]:
-    return finalize_add_modular_avatar_component_verification(
-        arguments,
-        result,
-        inspect_modular_avatar_component_sync,
-        unity_editor.read_component_property_sync,
-    )
-
-
-def prepare_unity_checkpoint_sync(project_root: Path, checkpoint_asset_paths: list[str] | None = None, *, checkpoint_files: list[str] | None = None) -> dict[str, Any]:
-    # None is an explicit request for the Core's established full-project
-    # snapshot mode. An empty list remains an invalid exact-file scope.
-    if checkpoint_files is not None and not checkpoint_files:
-        return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
-                "error": "The approved write did not establish an exact checkpoint file scope.",
-                "mutationStarted": False, "saved": False}
-    try:
-        core_info = UnityMcpCoreClient(project_root, timeout_seconds=3.0).core_info()
-    except Exception as exc:
-        return {"ok": False, "blocking": True, "code": "checkpoint_core_capability_unavailable",
-                "error": str(exc), "mutationStarted": False, "saved": False}
-    if core_info.get("checkpointPrepareSavesDirtyAssets") is not False:
-        return {"ok": False, "blocking": True, "code": "checkpoint_core_upgrade_required",
-                "error": "Install and load the current Core before preparing a non-saving checkpoint.",
-                "mutationStarted": False, "saved": False}
-    settings = load_dashboard_settings(build_agent_connection_request({}))
-    settings.unity_mcp_timeout_seconds = max(int(settings.unity_mcp_timeout_seconds or 30), 180)
-    result = invoke_unity_mcp(
-        settings,
-        "vrc_prepare_checkpoint",
-        {"projectPath": str(project_root), **({"checkpointAssetPaths": checkpoint_asset_paths} if checkpoint_asset_paths is not None else {}), **({"checkpointFiles": checkpoint_files} if checkpoint_files is not None else {})},
-        execution_context={"lane": "app_safety_control"},
-        preserve_tool_error=True,
-    )
-    return normalize_unity_checkpoint_result(result, project_root)
-
-
-def persist_checkpoint_open_scenes_sync(project_root: Path, scene_name_stem: str) -> dict[str, Any]:
-    """Persist the open scene baseline for a write already admitted by the Gateway."""
-    if workspace_processes._unity_editor_process_state(project_root) == "closed":
-        return {"ok": True, "phase": "no_open_editor", "savedScenes": []}
-    settings = load_dashboard_settings(build_agent_connection_request({}))
-    settings.unity_mcp_timeout_seconds = max(int(settings.unity_mcp_timeout_seconds or 30), 180)
-    try:
-        result = invoke_unity_mcp(
-            settings, "vrc_prepare_checkpoint",
-            {"projectPath": str(project_root), "persistOpenScenes": True, "sceneNameStem": scene_name_stem},
-            execution_context={"lane": "app_safety_control"},
-            preserve_tool_error=True,
-        )
-        prepared = normalize_unity_checkpoint_result(result, project_root)
-    except Exception as exc:
-        prepared = {"ok": False, "code": "checkpoint_scene_save_failed", "error": str(exc)}
-    if prepared.get("ok") is True:
-        if prepared.get("phase") == "persist_open_scenes" and isinstance(prepared.get("savedScenes"), list):
-            return prepared
-        return {"ok": False, "code": "checkpoint_scene_persist_core_upgrade_required",
-                "error": "Unity Core did not confirm it saved the open scene baseline. Load the current Core and retry."}
-    return prepared
-
-
-CHECKPOINT_RELOAD_CALL_TIMEOUT_SECONDS = 20
-CHECKPOINT_RELOAD_READY_TIMEOUT_SECONDS = 70
-CHECKPOINT_RELOAD_READY_POLL_SECONDS = 0.5
-CHECKPOINT_RELOAD_CONNECTION_CLOSED_ERROR = "Unity MCP Core connection closed unexpectedly."
-
-
-def _checkpoint_restore_editor_is_definitely_closed(project_root: Path) -> bool:
-    return workspace_processes._unity_editor_process_state(project_root) == "closed"
-
-
-def prepare_unity_checkpoint_restore_sync(project_root: Path, *, checkpoint_files: list[str] | None = None, **recovery_options: Any) -> dict[str, Any]:
-    capture_evidence_only = recovery_options.pop("capture_evidence_only", False)
-    if recovery_options or type(capture_evidence_only) is not bool:
-        raise TypeError("Unsupported checkpoint recovery evidence options.")
-    if capture_evidence_only:
-        if not checkpoint_files:
-            return {"ok": False, "error": "Exact checkpoint files are required for recovery evidence.",
-                    "code": "recovery_evidence_scope_missing", "mutationStarted": False}
-        settings = load_dashboard_settings(build_agent_connection_request({}))
-        settings.unity_mcp_timeout_seconds = CHECKPOINT_RELOAD_CALL_TIMEOUT_SECONDS
-        settings.unity_mcp_retries = 0
-        result = invoke_unity_mcp(
-            settings,
-            "vrc_prepare_checkpoint",
-            {"projectPath": str(project_root), "checkpointFiles": checkpoint_files,
-             "recoveryEvidenceOnly": True},
-            execution_context={"lane": "app_safety_control"},
-            preserve_tool_error=True,
-        )
-        return normalize_unity_checkpoint_result(result, project_root)
-
-    def disk_only_result() -> dict[str, Any]:
-        return {"ok": True, "projectPath": str(project_root),
-                "status": "editor_closed_disk_only", "restoreMode": "disk_only",
-                "scenes": [], "activeScenePath": "", "editorReloaded": False,
-                "readbackVerified": False, "editorReopenRequired": True,
-                "message": "No Unity Editor process is using this project; restore can proceed on disk. Reopen Unity afterward to reimport and verify."}
-
-    settings = load_dashboard_settings(build_agent_connection_request({}))
-    settings.unity_mcp_timeout_seconds = min(
-        max(int(settings.unity_mcp_timeout_seconds or 30), 1),
-        CHECKPOINT_RELOAD_CALL_TIMEOUT_SECONDS,
-    )
-    settings.unity_mcp_retries = 1
-    try:
-        result = invoke_unity_mcp(
-            settings,
-            "vrc_reload_after_checkpoint_restore",
-            {
-                "projectPath": str(project_root),
-                "phase": "prepare_restore",
-                **({"checkpointFiles": checkpoint_files} if checkpoint_files is not None else {}),
-            },
-            execution_context={"lane": "app_safety_control"},
-            preserve_tool_error=True,
-        )
-    except Exception:
-        if _checkpoint_restore_editor_is_definitely_closed(project_root):
-            return disk_only_result()
-        raise
-    normalized = normalize_unity_checkpoint_result(result, project_root)
-    if normalized.get("ok") is True or not _checkpoint_restore_editor_is_definitely_closed(project_root):
-        return normalized
-    return disk_only_result()
-
-
-def _checkpoint_reload_connection_closed(error: BaseException) -> bool:
-    current: BaseException | None = error
-    visited: set[int] = set()
-    while current is not None and id(current) not in visited:
-        visited.add(id(current))
-        if (
-            isinstance(current, UnityMcpCoreError)
-            and str(current) == CHECKPOINT_RELOAD_CONNECTION_CLOSED_ERROR
-        ):
-            return True
-        current = current.__cause__ or current.__context__
-    return False
-
-
-def _wait_for_checkpoint_reload_ready(
-    project_root: Path,
-    previous_connection: Any,
-    *,
-    require_new_instance: bool,
-    timeout_seconds: float = CHECKPOINT_RELOAD_READY_TIMEOUT_SECONDS,
-    poll_seconds: float = CHECKPOINT_RELOAD_READY_POLL_SECONDS,
-) -> dict[str, Any]:
-    deadline = time.monotonic() + max(0.0, timeout_seconds)
-    while time.monotonic() < deadline:
-        try:
-            current = load_unity_mcp_core_connection(project_root)
-            same_process = previous_connection is None or (
-                current.process_id == previous_connection.process_id
-                and current.project_id == previous_connection.project_id
-            )
-            domain_reload_observed = bool(
-                previous_connection is not None
-                and current.instance_id != previous_connection.instance_id
-            )
-            if same_process and (domain_reload_observed or not require_new_instance):
-                remaining = max(1.0, deadline - time.monotonic())
-                core_client = UnityMcpCoreClient(
-                    project_root,
-                    timeout_seconds=min(3.0, remaining),
-                )
-                core_client.core_info()
-                main_thread_read = core_client.call_tool(
-                    "vrc_get_compile_errors",
-                    {"maxErrors": 1},
-                )
-                if not isinstance(main_thread_read, dict) or main_thread_read.get("isError") is True:
-                    raise UnityMcpCoreError("Unity MCP Core main-thread read is not ready.")
-                compile_diagnostics = core_install._compile_snapshot_payload(main_thread_read)
-                if compile_diagnostics and compile_diagnostics.get("isCompiling") is True:
-                    raise UnityMcpCoreError("Unity Editor compilation is still running.")
-                return {
-                    "ok": True,
-                    "projectPath": str(project_root),
-                    "coreReady": True,
-                    "mainThreadReadVerified": True,
-                    "domainReloadObserved": domain_reload_observed,
-                    **({"compileDiagnostics": compile_diagnostics} if compile_diagnostics else {}),
-                }
-        except (OSError, UnityMcpCoreError):
-            pass
-        remaining = deadline - time.monotonic()
-        if remaining > 0:
-            time.sleep(min(max(0.0, poll_seconds), remaining))
-    return {
-        "ok": False,
-        "error": "Unity MCP Core did not become ready after checkpoint restore.",
-    }
-
-
-def _wait_for_reloaded_unity_core(
-    project_root: Path,
-    previous_connection: Any,
-    *,
-    timeout_seconds: float = CHECKPOINT_RELOAD_READY_TIMEOUT_SECONDS,
-    poll_seconds: float = CHECKPOINT_RELOAD_READY_POLL_SECONDS,
-) -> dict[str, Any]:
-    return _wait_for_checkpoint_reload_ready(
-        project_root,
-        previous_connection,
-        require_new_instance=True,
-        timeout_seconds=timeout_seconds,
-        poll_seconds=poll_seconds,
-    )
-
-
-def reload_unity_checkpoint_sync(
-    project_root: Path,
-    restore_prepare: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    def disk_only_result() -> dict[str, Any]:
-        return {"ok": True, "projectPath": str(project_root),
-                "status": "editor_closed_disk_only", "editorReloaded": False,
-                "readbackVerified": False, "editorReopenRequired": True,
-                "message": "The Unity Editor remains closed; no Core reload or readback was attempted. Reopen this project to reimport and verify the restored files."}
-
-    try:
-        previous_connection = load_unity_mcp_core_connection(project_root)
-    except UnityMcpCoreError:
-        previous_connection = None
-    settings = load_dashboard_settings(build_agent_connection_request({}))
-    settings.unity_mcp_timeout_seconds = min(
-        max(int(settings.unity_mcp_timeout_seconds or 30), 1),
-        CHECKPOINT_RELOAD_CALL_TIMEOUT_SECONDS,
-    )
-    settings.unity_mcp_retries = 1
-    try:
-        prepared_scenes_raw = ensure_dict(restore_prepare).get("scenes")
-        prepared_scenes = normalize_string_list(
-            prepared_scenes_raw if isinstance(prepared_scenes_raw, list) else []
-        )
-        active_scene_path = str(ensure_dict(restore_prepare).get("activeScenePath") or "").strip()
-        changed_restore_files = [
-            *normalize_string_list(ensure_dict(restore_prepare).get("restoredFiles")),
-            *normalize_string_list(ensure_dict(restore_prepare).get("deletedFiles")),
-        ]
-        refresh_assets = ensure_dict(restore_prepare).get("refreshAssets") is True or any(
-            not str(path).replace("\\", "/").lower().endswith(".unity")
-            for path in changed_restore_files
-        )
-        result = invoke_unity_mcp(
-            settings,
-            "vrc_reload_after_checkpoint_restore",
-            {
-                "projectPath": str(project_root),
-                "phase": "reload",
-                "scenePaths": prepared_scenes,
-                "activeScenePath": active_scene_path,
-                "refreshAssets": refresh_assets,
-                **({"restoredAssetPaths": normalize_string_list(ensure_dict(restore_prepare).get("restoredFiles"))} if ensure_dict(restore_prepare).get("checkpointFiles") and not ensure_dict(restore_prepare).get("deletedFiles") else {}),
-                **({"assetBaseline": ensure_dict(restore_prepare)["assetBaseline"]} if "assetBaseline" in ensure_dict(restore_prepare) else {}),
-            },
-            execution_context={"lane": "app_safety_control"},
-            preserve_tool_error=True,
-        )
-    except UnityMcpError as exc:
-        if previous_connection is not None and _checkpoint_reload_connection_closed(exc):
-            readiness = _wait_for_reloaded_unity_core(project_root, previous_connection)
-            if readiness.get("ok") is True:
-                return readiness
-            if _checkpoint_restore_editor_is_definitely_closed(project_root):
-                return disk_only_result()
-            return readiness
-        if _checkpoint_restore_editor_is_definitely_closed(project_root):
-            return disk_only_result()
-        return {
-            "ok": False,
-            "error": "Unity did not confirm the checkpoint reload command.",
-            "failureCause": _bounded_dashboard_cause("checkpoint_reload_transport", exc),
-            "commitState": "unknown",
-            "checkpointRecoveryRequired": True,
-        }
-    normalized = normalize_unity_checkpoint_result(result, project_root)
-    if normalized.get("ok") is not True:
-        return normalized if not _checkpoint_restore_editor_is_definitely_closed(project_root) else disk_only_result()
-    readiness = _wait_for_checkpoint_reload_ready(
-        project_root,
-        previous_connection,
-        require_new_instance=False,
-    )
-    if readiness.get("ok") is not True:
-        if _checkpoint_restore_editor_is_definitely_closed(project_root):
-            return disk_only_result()
-        return {
-            **normalized,
-            **readiness,
-            "ok": False,
-            "checkpointRecoveryRequired": True,
-        }
-    return {**normalized, **readiness}
-
-
-def rollback_unity_scene_precision_sync(
-    project_root: Path,
-    checkpoint: dict[str, Any],
-) -> dict[str, Any]:
-    """Roll back pure in-memory scene mutations via Unity SceneMutationJournal."""
-    def snapshot_lost_result(message: str, *, error_code: str = "scene_snapshot_lost") -> dict[str, Any]:
-        reason = "该一次性场景回滚点已被使用" if error_code == "scene_rollback_already_consumed" else "快照已丢失"
-        return {
-            "ok": False,
-            "phase": "rollback_scene",
-            "status": "not_executed",
-            "reason": reason,
-            "errorCode": error_code,
-            "code": error_code,
-            "error": message,
-            "message": message,
-            "what": "场景内存回滚未执行。",
-            "why": message,
-            "next": {"action": "follow_instruction", "instruction": "请先读回当前场景状态确认对象与属性，再决定是否重新调整。"},
-            "snapshotLost": error_code == "scene_snapshot_lost",
-            "partialRestore": False,
-            "mutationStarted": False,
-            "sceneSaved": False,
-            "saved": False,
-            "projectPath": str(project_root),
-        }
-
-    journal_ids = normalize_string_list(checkpoint.get("sceneMutationJournalIds"))
-    single_id = str(checkpoint.get("sceneMutationJournalId") or "").strip()
-    if single_id and single_id not in journal_ids:
-        journal_ids.append(single_id)
-    if not journal_ids:
-        return snapshot_lost_result(
-            "not_executed / 快照已丢失：检查点未绑定任何内存场景回滚记录，未执行回滚。"
-        )
-    from unity_mcp_core_client import get_cached_session_token
-
-    expected_session_token = str(
-        checkpoint.get("sessionToken")
-        or checkpoint.get("coreInstanceId")
-        or ensure_dict(checkpoint.get("unityPrepare")).get("sessionToken")
-        or get_cached_session_token(project_root)
-        or ensure_dict(checkpoint.get("unityPrepare")).get("coreInstanceId")
-        or ensure_dict(ensure_dict(checkpoint.get("executionTarget")).get("editor")).get("coreInstanceId")
-        or ""
-    ).strip()
-    request: dict[str, Any] = {
-        "projectPath": str(project_root),
-        "phase": "rollback_scene",
-        "checkpointId": str(checkpoint.get("id") or ""),
-        "expectedSessionToken": expected_session_token,
-    }
-    if len(journal_ids) == 1:
-        request["journalEntryId"] = journal_ids[0]
-    else:
-        request["journalEntryIds"] = journal_ids
-
-    if _checkpoint_restore_editor_is_definitely_closed(project_root):
-        return snapshot_lost_result(
-            "rollback_failed / 快照已丢失：Unity Editor 已关闭或重启，内存场景快照已丢失，未执行部分恢复。"
-        )
-
-    settings = load_dashboard_settings(build_agent_connection_request({}))
-    settings.unity_mcp_timeout_seconds = min(
-        max(int(settings.unity_mcp_timeout_seconds or 30), 1),
-        CHECKPOINT_RELOAD_CALL_TIMEOUT_SECONDS,
-    )
-    settings.unity_mcp_retries = 1
-    try:
-        result = invoke_unity_mcp(
-            settings,
-            "vrc_reload_after_checkpoint_restore",
-            request,
-            execution_context={"lane": "app_safety_control"},
-            preserve_tool_error=True,
-        )
-    except Exception as exc:  # noqa: BLE001
-        if _checkpoint_restore_editor_is_definitely_closed(project_root):
-            return snapshot_lost_result(
-                "rollback_failed / 快照已丢失：Unity Editor 已关闭或重启，内存场景快照已丢失，未执行部分恢复。"
-            )
-        return snapshot_lost_result(
-            f"rollback_failed / 快照已丢失：无法连接 Unity 内存回滚通道（{exc}），未执行部分恢复。"
-        )
-    normalized = normalize_unity_checkpoint_result(result, project_root)
-    if normalized.get("ok") is True:
-        normalized.setdefault("phase", "rollback_scene")
-        normalized.setdefault("partialRestore", False)
-        normalized.setdefault("snapshotLost", False)
-        normalized.setdefault("sceneSaved", False)
-        normalized.setdefault("saved", False)
-        normalized.setdefault("persistenceState", "in_memory")
-        normalized.setdefault("sceneSaveNotice", "改动在内存里，场景还没保存")
-        return normalized
-    if _checkpoint_restore_editor_is_definitely_closed(project_root):
-        return snapshot_lost_result(
-            "not_executed / 快照已丢失：Unity Editor 已关闭或重启，内存场景快照已丢失，未执行回滚。"
-        )
-    error_code = str(normalized.get("errorCode") or normalized.get("code") or "scene_snapshot_lost")
-    partial_restore = bool(normalized.get("partialRestore", False))
-    mutation_started = bool(normalized.get("mutationStarted", False))
-    rollback_started = partial_restore or mutation_started
-    status = "rollback_failed" if rollback_started else "not_executed"
-    reason = str(
-        normalized.get("reason")
-        or (
-            "回滚中途异常，场景状态不确定"
-            if rollback_started
-            else "该一次性场景回滚点已被使用"
-            if error_code == "scene_rollback_already_consumed"
-            else "快照已丢失"
-        )
-    )
-    message = str(normalized.get("error") or normalized.get("message") or f"{status} / {reason}")
-    if not rollback_started and error_code == "scene_snapshot_lost" and "快照已丢失" not in message:
-        message = f"not_executed / 快照已丢失：{message}"
-    return {
-        **normalized,
-        "ok": False,
-        "phase": "rollback_scene",
-        "status": status,
-        "reason": reason,
-        "errorCode": error_code,
-        "code": error_code,
-        "error": message,
-        "message": message,
-        "what": str(normalized.get("what") or ("场景内存回滚中途失败。" if rollback_started else "场景内存回滚未执行。")),
-        "why": str(normalized.get("why") or message),
-        "next": normalized.get("next") or {
-            "action": "follow_instruction",
-            "instruction": "请先读回当前场景状态确认对象与属性，再决定后续操作。",
-        },
-        "snapshotLost": bool(normalized.get("snapshotLost", not rollback_started and error_code == "scene_snapshot_lost")),
-        "partialRestore": partial_restore,
-        "mutationStarted": mutation_started,
-        "sceneSaved": False,
-        "saved": False,
-    }
-
-
-def _checkpoint_result_cause(result: McpResult, code: str, message: str) -> dict[str, Any]:
-    payload = result.payload if isinstance(result.payload, dict) else {}
-    return {
-        "kind": "checkpoint_core_rejection" if payload.get("isError") is True else "checkpoint_failure",
-        "code": code[:120],
-        "message": message[:500],
-        "exitCode": int(result.exit_code),
-        "stderr": _redact_dashboard_text(str(result.stderr or "")[:500]),
-    }
-
-
-def _mcp_transport_failure_cause(result: McpResult) -> dict[str, Any]:
-    payload = result.payload if isinstance(result.payload, dict) else {}
-    return {
-        "kind": "transport_failure",
-        "exitCode": int(result.exit_code),
-        "stderr": _redact_dashboard_text(str(result.stderr or "")[:500]),
-        "stdout": _redact_dashboard_text(str(result.stdout or "")[:300]),
-        "payload": _bounded_dashboard_value(payload),
-    }
-
-
-def _resolve_scene_precision_session_token(
-    project_root: Path,
-    editor: dict[str, Any] | None = None,
-    prepared: dict[str, Any] | None = None,
-) -> str:
-    editor_map = ensure_dict(editor)
-    prepared_map = ensure_dict(prepared)
-    return str(
-        editor_map.get("sessionToken")
-        or prepared_map.get("sessionToken")
-        or get_cached_session_token(project_root)
-        or editor_map.get("coreInstanceId")
-        or ""
-    )
-
-
-def normalize_unity_checkpoint_result(
-    result: McpResult,
-    project_root: Path,
-) -> dict[str, Any]:
-    envelope = result.payload if isinstance(result.payload, dict) else {}
-    structured = envelope.get("structuredContent")
-    structured = structured if isinstance(structured, dict) else {}
-    data = structured.get("data")
-    data = dict(data) if isinstance(data, dict) else {}
-    rejected = bool(
-        result.exit_code != 0
-        or envelope.get("isError") is True
-        or structured.get("success") is False
-    )
-    if rejected:
-        code = str(structured.get("code") or "unity_checkpoint_prepare_failed")
-        default_message = {
-            "managed_peer_ineligible": (
-                "Unity rejected the safety request because the connected backend is not the "
-                "matching packaged VRCForge App. Restart the packaged App and confirm that its "
-                "version matches the imported Unity package before retrying."
-            ),
-            "app_process_binding_invalid": (
-                "Unity rejected the safety request because the packaged App process identity "
-                "changed. Restart the matching packaged VRCForge App before retrying."
-            ),
-        }.get(code, "Unity rejected checkpoint preparation.")
-        message = str(
-            data.get("message")
-            or structured.get("error")
-            or default_message
-        )
-        return {
-            **data,
-            "ok": False,
-            "blocking": bool(data.get("blocking", True)),
-            "code": code,
-            "error": message,
-            "projectPath": str(project_root),
-            "result": backend_values.serialize_result(result),
-            "failureCause": _checkpoint_result_cause(result, code, message),
-            "commitState": str(data.get("commitState") or "unknown"),
-            "mutationStarted": data.get("mutationStarted") if isinstance(data.get("mutationStarted"), bool) else None,
-            "committed": data.get("committed") if isinstance(data.get("committed"), bool) else None,
-        }
-    return {
-        **data,
-        "ok": True,
-        "projectPath": str(project_root),
-        "result": backend_values.serialize_result(result),
-    }
-
-
-def unity_mcp_write_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = dict(params or {})
-    tool_name = str(params.get("tool_name") or params.get("toolName") or "").strip()
-    if not tool_name:
-        return {"ok": False, "error": "toolName is required."}
-    if tool_name in {"vrc_prepare_checkpoint", "vrc_reload_after_checkpoint_restore"}:
-        return {"ok": False, "error": f"Internal checkpoint tool cannot be invoked through the generic write wrapper: {tool_name}"}
-    if tool_name in {"vrc_execute_roslyn", "execute_code"}:
-        return {"ok": False, "error": f"Dynamic code execution is not supported by VRCForge static Unity tools: {tool_name}"}
-    if tool_name not in VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST:
-        return {"ok": False, "error": f"Unity MCP write tool is not in the VRCForge static write allowlist: {tool_name}"}
-    arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else params.get("params")
-    if not isinstance(arguments, dict):
-        arguments = {}
-    strict_result = authoritative_unity_write_has_strict_result(params)
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    if tool_name == "vrc_set_material_shader" and "propertyChanges" in arguments:
-        # Scalar writes inspect shared impact before mutation and after persisted readback.
-        settings = copy.copy(settings)
-        settings.unity_mcp_timeout_seconds = max(int(settings.unity_mcp_timeout_seconds or 30), 120)
-    result = invoke_unity_mcp(
-        settings,
-        tool_name,
-        arguments,
-        preserve_tool_error=True,
-    )
-    payload = backend_values.extract_tool_result_payload(result)
-    envelope = result.payload if isinstance(result.payload, dict) else {}
-    structured = envelope.get("structuredContent")
-    warning_source = structured if isinstance(structured, dict) else payload
-    journal_warnings = warning_source.get("journalWarnings") if isinstance(warning_source, dict) else None
-    warning_fields = {"journalWarnings": journal_warnings} if isinstance(journal_warnings, list) and journal_warnings else {}
-    if warning_fields and isinstance(payload, dict) and "journalWarnings" in payload:
-        payload = dict(payload)
-        payload.pop("journalWarnings")
-    scene_save = tool_name in {SAVE_NEW_SCENE_TOOL, SAVE_CURRENT_SCENE_TOOL, SCENE_SAVE_TOOL}
-    if (
-        scene_save and isinstance(payload, dict) and payload.get("status") == "partial"
-        and isinstance(payload.get("remainingDirtyAssets"), list)
-        and (payload.get("changed") is True or payload.get("sceneVerified") is True)
-    ):
-        return {**_scene_save_receipt(params, payload), **warning_fields}
-    if result.exit_code != 0:
-        if isinstance(payload, dict) and (
-            envelope.get("isError") is True
-            or payload.get("ok") is False
-            or payload.get("success") is False
-        ):
-            error = str(
-                payload.get("message")
-                or payload.get("error")
-                or "The authoritative Unity write failed."
-            ).strip()
-            commit_state = str(payload.get("commitState") or "unknown").strip()
-            rollback_claimed = commit_state == "rolled_back"
-            from agent_approval_transactions import _confirmed_atomic_rollback_failure
-            rollback_proven = _confirmed_atomic_rollback_failure(payload)
-            if commit_state not in {"not_started", "not_committed", "committed", "unknown"} and not rollback_proven:
-                commit_state = "unknown"
-            failure: dict[str, Any] = {
-                "ok": False,
-                "toolName": tool_name,
-                **warning_fields,
-            }
-            for key in ("schema", "operation", "failureLayer", "failurePhase"):
-                value = payload.get(key)
-                if isinstance(value, str) and value.strip():
-                    failure[key] = value.strip()
-            failure.update(
-                {
-                    "errorCode": str(
-                        payload.get("errorCode")
-                        or payload.get("code")
-                        or "unity_tool_failed"
-                    ).strip(),
-                    "error": error,
-                    "mutationStarted": (
-                        payload.get("mutationStarted")
-                        if isinstance(payload.get("mutationStarted"), bool)
-                        else None
-                    ),
-                    "writeOccurred": (
-                        payload.get("writeOccurred")
-                        if isinstance(payload.get("writeOccurred"), bool)
-                        else None
-                    ),
-                    "committed": (
-                        payload.get("committed")
-                        if isinstance(payload.get("committed"), bool)
-                        else None
-                    ),
-                    "commitState": commit_state,
-                    "requestMayHaveCommitted": bool(payload.get("requestMayHaveCommitted")),
-                    "cleanupRequired": bool(payload.get("cleanupRequired")),
-                    "checkpointRecoveryRequired": bool(payload.get("checkpointRecoveryRequired")),
-                    "failureCause": {
-                        "kind": "unity_tool_rejection",
-                        "code": str(payload.get("errorCode") or payload.get("code") or "unity_tool_failed")[:120],
-                        "message": error[:500],
-                        "failureLayer": str(payload.get("failureLayer") or "")[:120],
-                        "failurePhase": str(payload.get("failurePhase") or "")[:120],
-                    },
-                }
-            )
-            # Retain the exact structured Core evidence, not raw transport output.
-            if rollback_claimed or any(key in payload for key in ("restored", "commitStateKnown", "attemptedPaths")):
-                failure["coreFailureEvidence"] = copy.deepcopy(payload)
-                for key in ("restored", "commitStateKnown", "saved", "verified", "attemptedPaths", "failureContext", "failureDetails"):
-                    if key in payload:
-                        failure[key] = copy.deepcopy(payload[key])
-            if rollback_claimed and not rollback_proven:
-                failure["commitStateKnown"] = False
-                failure["checkpointRecoveryRequired"] = True
-                failure["requestMayHaveCommitted"] = True
-            return failure
-        if strict_result:
-            return {
-                "ok": False,
-                "toolName": tool_name,
-                **warning_fields,
-                "error": "The authoritative Unity write transport failed.",
-                "errorCode": "unity_tool_transport_failed",
-                "failureCause": _mcp_transport_failure_cause(result),
-                "commitState": "unknown",
-                "mutationStarted": None,
-                "committed": None,
-                "requestMayHaveCommitted": True,
-                "checkpointRecoveryRequired": True,
-                "result": _safe_transport_result(result),
-            }
-    if result.exit_code == 0:
-        try:
-            validated_payload = validate_authoritative_unity_write_result(
-                params,
-                payload,
-            )
-        except AuthoritativeUnityWriteError as exc:
-            return {"ok": False, "toolName": tool_name, "error": str(exc), **warning_fields}
-        if scene_save and isinstance(validated_payload, dict) and isinstance(validated_payload.get("remainingDirtyAssets"), list):
-            return {**_scene_save_receipt(params, validated_payload), **warning_fields}
-        if (
-            tool_name == ASSET_SAVE_CORE_TOOL and isinstance(validated_payload, dict)
-            and validated_payload.get("schema") == "vrcforge.asset_save.v1"
-            and validated_payload.get("assetPath") == arguments.get("assetPath")
-            and validated_payload.get("ok") is True and validated_payload.get("preview") is False
-            and validated_payload.get("verified") is True and validated_payload.get("committed") is True
-            and (
-                (validated_payload.get("saved") is True and validated_payload.get("verification") == "asset_is_clean_after_save")
-                or (validated_payload.get("noChange") is True and validated_payload.get("verification") == "asset_is_clean")
-            )
-        ):
-            return {
-                **validated_payload, "toolName": tool_name, "result": backend_values.serialize_result(result),
-                **warning_fields,
-                "readbackVerified": True,
-                "readback": {"assetPath": validated_payload["assetPath"], "dirty": False},
-            }
-        if strict_result:
-            receipt = {
-                **validated_unity_write_receipt_fields(validated_payload),
-                **warning_fields,
-                "ok": True,
-                "toolName": tool_name,
-                "result": {
-                    "exitCode": 0,
-                    "stdout": "",
-                    "stderr": "",
-                    "payload": {"data": validated_payload},
-                },
-            }
-            if tool_name == ASSET_MOVE_CORE_TOOL:
-                return UNITY_CONSOLE_COMPLETION_VERIFIER.finalize("unity_asset_write_console", params, {}, receipt)
-            return receipt
-    return {"ok": result.exit_code == 0, "toolName": tool_name, "result": backend_values.serialize_result(result), **warning_fields}
-
-
-def _scene_save_receipt(params, payload):
-    assets = payload["remainingDirtyAssets"]
-    saved = payload.get("savedAssets", [])
-    errors = payload.get("assetSaveErrors") or []
-    unattempted = payload.get("unattemptedAssets") or []
-    protected = payload.get("skippedProtectedAssets")
-    if protected is None:
-        attempted = [*saved, *errors]
-        attempted_guids = {row["guid"] for row in attempted if row.get("guid")}
-        attempted_paths = {row["path"] for row in attempted if row.get("path")}
-        protected = [row for row in assets if row.get("reason")
-                     and row.get("guid") not in attempted_guids and row.get("path") not in attempted_paths]
-    readback = dict(payload.get("readback") or {})
-    scene_path = readback.get("path") or payload.get("scenePath")
-    scene_guid = readback.get("guid") or payload.get("sceneGuid")
-    scene_verified = payload.get("sceneVerified")
-    if scene_verified is None:
-        # Older Core receipts enter the asset-saving loop only after scene readback.
-        scene_verified = payload.get("verified") is True or bool(scene_path and scene_guid and errors)
-    scene_saved = payload.get("sceneSaved", payload.get("saved"))
-    facts = {"sceneVerified": scene_verified, "savedAssets": saved, "assetSaveErrors": errors,
-             "skippedProtectedAssets": protected, "unattemptedAssets": unattempted}
-    if isinstance(scene_saved, bool):
-        facts["sceneSaved"] = scene_saved
-    data = {**payload, **facts}
-    readback.update(**facts, scenePath=scene_path, sceneGuid=scene_guid,
-                    remainingDirtyAssetCount=len(assets), remainingDirtyAssets=assets)
-    partial = payload.get("status") == "partial"
-    changed = payload["changed"]
-    summary = "场景已保存并核实。" if scene_saved and scene_verified else (
-        "场景状态已核实。" if scene_verified else "场景保存未能核实。"
-    )
-    if saved:
-        summary += f"已核实保存 {len(saved)} 个资产。"
-    if protected:
-        summary += f"已跳过 {len(protected)} 个受保护资产。"
-    if errors:
-        summary += f"已尝试保存 {len(errors)} 个资产，但未能核实。"
-    if unattempted:
-        summary += f"{len(unattempted)} 个获批资产未尝试保存。"
-    if partial and payload.get("why"):
-        summary += str(payload["why"])
-    may_have_written = payload.get("requestMayHaveCommitted") is True
-    write_occurred = True if changed else None if may_have_written else False
-    return {**data, "ok": not partial, "toolName": params.get("toolName") or params.get("tool_name"),
-            "summary": summary, "mutationApplied": changed, "writeOccurred": payload.get("writeOccurred", write_occurred),
-            "committed": payload.get("committed", write_occurred),
-            "verified": not partial, "readbackVerified": not partial, "readback": readback,
-            "result": {"exitCode": 1 if partial else 0, "stdout": "", "stderr": "", "payload": {"data": data}}}
-
-
-def export_vrm_sync(params: dict[str, Any]) -> dict[str, Any]:
-    export_arguments = dict(params or {})
-    payload = {"toolName": "vrc_export_vrm", "arguments": export_arguments}
-    return unity_mcp_write_sync(payload)
-
-
-def build_unity_mcp_write_execution_plan(
-    params: dict[str, Any],
-) -> list[tuple[str, dict[str, Any]]]:
-    request = dict(params or {})
-    request.pop("_vrcforge_approved_execution", None)
-    tool_name = str(request.get("tool_name") or request.get("toolName") or "").strip()
-    if not tool_name or tool_name not in VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST:
-        raise ValueError("Unity MCP write tool is not in the static write allowlist.")
-    arguments = request.get("arguments") if isinstance(request.get("arguments"), dict) else request.get("params")
-    return [(tool_name, dict(arguments) if isinstance(arguments, dict) else {})]
-
-
-def build_export_vrm_execution_plan(
-    params: dict[str, Any],
-) -> list[tuple[str, dict[str, Any]]]:
-    arguments = dict(params or {})
-    arguments.pop("_vrcforge_approved_execution", None)
-    return [("vrc_export_vrm", arguments)]
-
-
-def prepare_unity_mcp_write_request(
-    params: dict[str, Any],
-    caller_preview: Any,
-    *,
-    checkpoint_preview_fields: dict[str, Any] | None = None,
-) -> tuple[dict[str, Any], Any]:
-    try:
-        prepared, card = prepare_authoritative_unity_write(
-            params or {},
-            caller_preview,
-            lambda tool_name, preview_arguments: unity_asset_previews._invoke_authoritative_unity_preview(
-                params or {},
-                tool_name,
-                {**preview_arguments, **(checkpoint_preview_fields or {})},
-            ),
-        )
-        if prepared.get("toolName") in {SAVE_NEW_SCENE_TOOL, SAVE_CURRENT_SCENE_TOOL, SCENE_SAVE_TOOL}:
-            requested = params.get("arguments", params.get("params", {}))
-            requested_guids = set(requested.get("targetAssetGuids") or [])
-            save_all = requested.get("saveProjectAssets") is True
-            assets = card.pop("dirtyAssets")
-            to_save = [row for row in assets if not row.get("reason") and (save_all or row["guid"] in requested_guids)]
-            bound_guids = {row["guid"] for row in to_save}
-            card["assetsToSave"] = to_save
-            card["assetsLeftUnsaved"] = [row for row in assets if row["guid"] not in bound_guids]
-            card["skippedProtectedAssets"] = [row for row in assets if row.get("reason")]
-            card["saveScopeNote"] = "保存目标场景和上列资产的当前完整内容。"
-            prepared["arguments"]["targetAssetGuids"] = [row["guid"] for row in to_save]
-        return prepared, card
-    except AuthoritativeUnityWriteError as exc:
-        error = AgentGatewayError(str(exc), status_code=exc.status_code)
-        error.details = dict(getattr(exc, "details", {}) or {})
-        raw_result = getattr(exc, "raw_result", None)
-        if isinstance(raw_result, Mapping):
-            error.raw_result = dict(raw_result)
-        raise error from exc
-
-
-def prepare_save_new_scene_request(
-    params: dict[str, Any],
-    caller_preview: Any,
-) -> tuple[dict[str, Any], Any]:
-    try:
-        wrapper = build_scene_asset_save_wrapper_arguments(params or {})
-    except ValueError as exc:
-        raise AgentGatewayError(str(exc), status_code=400) from exc
-    return prepare_unity_mcp_write_request(wrapper, caller_preview)
-
-
-def prepare_save_current_scene_request(
-    params: dict[str, Any],
-    caller_preview: Any,
-) -> tuple[dict[str, Any], Any]:
-    try:
-        wrapper = build_current_scene_save_wrapper_arguments(params or {})
-    except ValueError as exc:
-        raise AgentGatewayError(str(exc), status_code=400) from exc
-    return prepare_unity_mcp_write_request(wrapper, caller_preview)
-
-
-def save_asset_sync(params: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
-    """Call Core for one exact asset, returning its authoritative payload."""
-    request = dict(params or {})
-    arguments = build_save_asset_core_arguments(request, preview=preview)
-    settings = load_dashboard_settings(build_agent_connection_request(request))
-    result = invoke_unity_mcp(
-        settings,
-        ASSET_SAVE_CORE_TOOL,
-        arguments,
-        execution_context={"lane": "app_preview"} if preview else None,
-        preserve_tool_error=True,
-    )
-    payload = backend_values.extract_tool_result_payload(result)
-    if isinstance(payload, dict):
-        if result.exit_code != 0:
-            return {
-                **payload,
-                "ok": False,
-                "error": str(payload.get("error") or payload.get("message")
-                             or "Unity Core rejected the single-asset preview."),
-            }
-        return payload
-    return {
-        "ok": False,
-        "preview": preview,
-        "assetPath": arguments["assetPath"],
-        "error": "Unity Core returned no structured single-asset save result.",
-    }
-
-
-def preview_save_asset_sync(params: dict[str, Any]) -> dict[str, Any]:
-    return save_asset_sync(params or {}, preview=True)
-
-
-def prepare_stage1_atomic_request(
-    params: dict[str, Any],
-    caller_preview: Any,
-    tool_name: str,
-) -> tuple[dict[str, Any], Any]:
-    try:
-        wrapper = build_stage1_atomic_wrapper_arguments(params or {}, tool_name)
-    except ValueError as exc:
-        raise AgentGatewayError(str(exc), status_code=400) from exc
-    return prepare_unity_mcp_write_request(wrapper, caller_preview)
-
-
-def unity_mcp_manual_approval_reason(arguments: dict[str, Any], _preview: Any) -> str:
-    nested_tool = str(arguments.get("toolName") or arguments.get("tool_name") or "").strip()
-    if nested_tool in {PARAMETER_BIT_PACKING_TOOL, ATOMIC_REFERENCE_RENAME_TOOL}:
-        return "This operation requires explicit user approval in every permission mode."
-    return ""
-
-
-def _checkpoint_targets_match_identity(left: dict[str, Any], right: dict[str, Any], scene_identity_matches: Any) -> bool:
-    if not isinstance(left, dict) or not isinstance(right, dict):
-        return False
-    if left.get("scope") != right.get("scope"):
-        return False
-    for group in ("project", "editor", "avatar", "object", "component"):
-        if (left.get(group) or None) != (right.get(group) or None):
-            return False
-    return scene_identity_matches(left.get("scene"), right.get("scene"))
-
-
-def _resolve_direct_scene_checkpoint_target(
-    project_root: Path, request: dict[str, Any],
-) -> dict[str, Any]:
-    project_path = str(project_root)
-    object_id = request.get("globalObjectId")
-    if not object_id:
-        path = request.get("gameObjectPath")
-        owner = unity_scene.get_gameobject_sync({"projectPath": project_path, "gameObjectPath": path})
-        if (owner.get("ok") is not True or owner.get("hierarchyPathCount") != 1
-                or owner.get("gameObjectPath") != path
-                or not owner.get("globalObjectId")):
-            return {}
-        object_id = owner["globalObjectId"]
-    live = unity_editor.list_execution_targets_sync(
-        {"projectPath": project_path, "scope": "object", "objectGlobalObjectId": object_id}
-    )
-    targets = live.get("targets")
-    if (live.get("ok") is not True or not isinstance(targets, list) or len(targets) != 1
-            or not isinstance(targets[0], dict)):
-        return {}
-    target = targets[0]
-    if (target.get("schema") != "vrcforge.execution_target.v1"
-            or target.get("scope") != "object"
-            or target.get("ambiguous") is True
-            or target.get("resolutionCandidateCount") != 1
-            or ensure_dict(target.get("object")).get("globalObjectId") != object_id):
-        return {}
-    return target
-
-
-def prepare_authoritative_unity_checkpoint_sync(
-    project_root: Path,
-    arguments: dict[str, Any],
-) -> dict[str, Any]:
-    from execution_target import is_untitled_scene_identity, scene_identity_matches
-
-    arguments = dict(arguments)
-    checkpoint_target = arguments.pop("_checkpointTargetTool", "")
-    if checkpoint_target == "vrcforge_save_asset":
-        nested = arguments.get("arguments")
-        if not isinstance(nested, dict):
-            nested = arguments.get("params")
-        nested = nested if isinstance(nested, dict) else {}
-        try:
-            save_arguments = build_save_asset_core_arguments(nested, preview=False)
-        except (TypeError, ValueError) as exc:
-            return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
-                    "error": str(exc), "mutationStarted": False, "saved": False}
-        return {"ok": True, "projectPath": str(project_root),
-                "mode": "read_only_disk_snapshot",
-                "archiveAssetPaths": [save_arguments["assetPath"]],
-                "archiveScopeReason": "explicit_single_existing_asset_save"}
-    if checkpoint_target == "vrcforge_set_model_import_settings":
-        nested = arguments.get("arguments")
-        nested = nested if isinstance(nested, dict) else arguments.get("params")
-        nested = nested if isinstance(nested, dict) else {}
-        asset_path = nested.get("modelAssetPath")
-        if (not isinstance(asset_path, str) or not asset_path.startswith("Assets/")
-                or "\\" in asset_path
-                or any(part in {"", ".", ".."} for part in asset_path.split("/"))):
-            return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
-                    "error": "The approved model importer preview did not establish one exact Assets model path.",
-                    "mutationStarted": False, "saved": False}
-        return {"ok": True, "projectPath": str(project_root),
-                "mode": "read_only_disk_snapshot", "archiveAssetPaths": [asset_path],
-                "archiveScopeReason": "single_model_importer_asset_and_meta_only"}
-    if checkpoint_target in {"vrcforge_refresh_asset_database", "vrcforge_execute_unity_editor_menu", "vrcforge_apply_diagnostic_fix"}:
-        # Package resolution may reinstall/remove packages and importer repair
-        # may update metadata. Their existing conditional policy requires the
-        # full project snapshot; no exact asset list can describe that scope.
-        # Plain refresh/reimport is excluded by the registered checkpoint policy.
-        return prepare_unity_checkpoint_sync(project_root)
-    if checkpoint_target == "vrcforge_set_property":
-        from unity_component_checkpoint import prepare_component_property_checkpoint
-
-        return prepare_component_property_checkpoint(
-            project_root, arguments, build_plan=build_scene_execution_plan,
-            inspect_owner=unity_editor.read_component_property_sync,
-            prepare=prepare_unity_checkpoint_sync,
-        )
-    if checkpoint_target == "vrcforge_remap_skinned_mesh_bone":
-        from unity_component_checkpoint import prepare_component_property_checkpoint
-
-        calls = build_scene_execution_plan(checkpoint_target, arguments)
-        request = calls[0][1] if len(calls) == 1 and calls[0][0] == "vrc_remap_skinned_mesh_bone" else {}
-        component = ensure_dict(ensure_dict(arguments.get("executionTarget")).get("component"))
-        component_type = component.get("type") or "UnityEngine.SkinnedMeshRenderer"
-        owner_arguments = {**arguments, "componentType": component_type, "propertyPath": "bones"}
-        owner_request = {**request, "componentType": component_type, "propertyPath": "bones"}
-        # Remapping only persists this native Renderer property. Reuse the
-        # existing read-only property-owner proof, without invoking its setter.
-        return prepare_component_property_checkpoint(
-            project_root, owner_arguments,
-            build_plan=lambda _tool, _values: [("vrc_set_property", owner_request)],
-            inspect_owner=unity_editor.read_component_property_sync,
-            prepare=prepare_unity_checkpoint_sync,
-        )
-    if checkpoint_target == "vrcforge_manage_expression_parameters":
-        from unity_planned_checkpoint import prepare_planned_asset_checkpoint
-
-        preview = ensure_dict(unity_animation.manage_expression_parameters_sync(arguments, preview=True))
-        plan = ensure_dict(preview.get("plan"))
-        if preview.get("ok") is not True or preview.get("preview") is not True:
-            return {**preview, "ok": False, "blocking": True,
-                    "error": preview.get("error") or "The parameter-management preview did not prove its asset owner.",
-                    "mutationStarted": False, "saved": False}
-        # Core resolves descriptor.expressionParameters; caller path hints do
-        # not select the archive, and unrelated scene/assets stay out of it.
-        return prepare_planned_asset_checkpoint(
-            project_root, [plan.get("assetPath")], prepare=prepare_unity_checkpoint_sync,
-        )
-    if checkpoint_target in {
-        "vrcforge_ensure_expression_parameter",
-        "vrcforge_ensure_expression_menu_control",
-        "vrcforge_ensure_animator_state",
-    }:
-        from unity_planned_checkpoint import prepare_planned_asset_checkpoint
-
-        primitive = {
-            "vrcforge_ensure_expression_parameter": (
-                build_ensure_expression_parameter_request, unity_animation.ensure_expression_parameter_sync,
-                "ensure_expression_parameter",
-            ),
-            "vrcforge_ensure_expression_menu_control": (
-                build_ensure_expression_menu_control_request, unity_animation.ensure_expression_menu_control_sync,
-                "ensure_expression_menu_control",
-            ),
-            "vrcforge_ensure_animator_state": (
-                build_ensure_animator_state_request, unity_animation.ensure_animator_state_sync,
-                "ensure_animator_state",
-            ),
-        }[checkpoint_target]
-        builder, preview_core, expected_action = primitive
-        request = builder(arguments, True)
-        plan_result = ensure_dict(preview_core({**arguments, **request}, preview=True))
-        plan = ensure_dict(plan_result.get("plan"))
-        paths = plan.get("checkpointAssetPaths")
-        expected_paths = arguments.get("expectedCheckpointAssetPaths")
-        if (plan_result.get("ok") is not True or plan_result.get("preview") is not True
-                or plan.get("action") != expected_action
-                or not isinstance(paths, list) or not paths
-                or expected_paths != paths):
-            return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
-                    "error": "The approved primitive plan did not reproduce its sealed checkpoint asset footprint.",
-                    "mutationStarted": False, "saved": False}
-        return prepare_planned_asset_checkpoint(
-            project_root, paths, prepare=prepare_unity_checkpoint_sync,
-        )
-    if checkpoint_target in {"vrcforge_create_wardrobe", "vrcforge_add_wardrobe_outfit"}:
-        from unity_wardrobe_checkpoint import prepare_wardrobe_checkpoint
-
-        return prepare_wardrobe_checkpoint(
-            project_root, arguments, prepare=prepare_unity_checkpoint_sync,
-            operation=checkpoint_target.removeprefix("vrcforge_"),
-        )
-    if checkpoint_target == "vrcforge_add_outfit":
-        from unity_scene_workflow_checkpoint import prepare_add_outfit_checkpoint
-
-        return prepare_add_outfit_checkpoint(
-            project_root, arguments, discover=unity_editor.list_execution_targets_sync,
-            prepare=prepare_unity_checkpoint_sync,
-        )
-    if checkpoint_target in {"vrcforge_setup_outfit", "vrcforge_instantiate_prefab",
-                             "vrcforge_unpack_prefab", "vrcforge_create_gameobject",
-                             "vrcforge_set_gameobject_active", "vrcforge_add_modular_avatar_component",
-                             "vrcforge_create_component_feature", "vrcforge_rename_gameobject",
-                             "vrcforge_reparent_gameobject", "vrcforge_delete_gameobject",
-                             "vrcforge_duplicate_scene_object"}:
-        from unity_scene_workflow_checkpoint import prepare_scene_workflow_checkpoint
-
-        return prepare_scene_workflow_checkpoint(
-            project_root, arguments, checkpoint_target=checkpoint_target,
-            build_plan=((lambda _tool, values: build_unity_mcp_write_execution_plan(values))
-                        if checkpoint_target == "vrcforge_create_component_feature"
-                        else build_workflow_execution_plan if checkpoint_target in WORKFLOW_EXECUTION_PLAN_TARGETS
-                        else build_scene_execution_plan),
-            discover=unity_editor.list_execution_targets_sync, prepare=prepare_unity_checkpoint_sync,
-        )
-    if checkpoint_target == "vrcforge_import_outfit_package":
-        from unity_import_checkpoint import prepare_import_asset_checkpoint
-
-        # The planner seals the code-bearing classification with the approval
-        # evidence. A pathname-only footprint is insufficient for package
-        # callbacks, so reject an incomplete/mismatched scope contract before
-        # invoking the importer checkpoint helper. The helper owns the actual
-        # full-project snapshot and must return its explicit scope receipt.
-        try:
-            import_evidence = prepared_evidence(arguments)
-        except (TypeError, ValueError):
-            import_evidence = None
-        import_plan = import_evidence.get("plan") if isinstance(import_evidence, dict) else None
-        risk_facts = import_plan.get("riskFacts") if isinstance(import_plan, dict) else None
-        try:
-            code_payload_count = int(risk_facts.get("codePayloadCount") or 0) if isinstance(risk_facts, dict) else 0
-        except (TypeError, ValueError):
-            code_payload_count = -1
-        code_bearing = (
-            code_payload_count > 0
-            or isinstance(risk_facts, dict) and risk_facts.get("codeBearingPackage") is True
-        )
-        sealed_code_bearing_scope = (
-            isinstance(risk_facts, dict)
-            and risk_facts.get("codeBearingPackage") is True
-            and risk_facts.get("fullProjectCheckpointRequired") is True
-            and risk_facts.get("checkpointScope") == "full_project"
-            and risk_facts.get("recommendedRiskLevel") == "high"
-            and risk_facts.get("mediumEligible") is False
-            and isinstance(risk_facts.get("reasonCodes"), list)
-            and "code_bearing_package_requires_full_project_checkpoint"
-            in (risk_facts.get("reasonCodes") or [])
-        )
-        if code_bearing and not sealed_code_bearing_scope:
-            return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
-                    "error": "The approved code-bearing import did not seal a full-project checkpoint scope.",
-                    "mutationStarted": False, "saved": False}
-        prepared = prepare_import_asset_checkpoint(
-            project_root, arguments, verify_project=unity_import_jobs._verify_prepared_import_project_identity,
-            prepare=prepare_unity_checkpoint_sync,
-        )
-        full_project_code_receipt = prepared.get("archiveScopeReason") == "code_bearing_package_full_project"
-        if full_project_code_receipt and not sealed_code_bearing_scope:
-            return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
-                    "error": "The sealed import plan predates code-bearing full-project scope classification; re-plan and approve it again.",
-                    "mutationStarted": False, "saved": False}
-        if code_bearing and prepared.get("ok") is True and not full_project_code_receipt:
-            return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
-                    "error": "The code-bearing import checkpoint did not return a full-project scope receipt.",
-                    "mutationStarted": False, "saved": False}
-        return prepared
-    if checkpoint_target == "vrcforge_duplicate_project_asset":
-        from unity_asset_copy_checkpoint import prepare_asset_copy_checkpoint
-
-        return prepare_asset_copy_checkpoint(
-            project_root, arguments,
-            prepare=prepare_unity_checkpoint_sync,
-        )
-    if (checkpoint_target == "vrcforge_move_asset"
-            or str(arguments.get("toolName") or arguments.get("tool_name") or "") == ASSET_MOVE_CORE_TOOL):
-        return prepare_asset_move_checkpoint(project_root, arguments, prepare=prepare_unity_checkpoint_sync)
-    if checkpoint_target == "vrcforge_apply_blendshapes":
-        from unity_blendshape_checkpoint import prepare_blendshape_checkpoint
-        from mcp_tool_descriptor import identity_scope
-
-        return prepare_blendshape_checkpoint(
-            project_root, arguments, build_plan=lambda values: build_prepared_execution_plan(values),
-            resolve_reference=lambda reference, **_kwargs: dict(reference),
-            discover=unity_editor.list_execution_targets_sync,
-            inspect_owner=unity_editor.read_component_property_sync,
-            prepare=prepare_unity_checkpoint_sync,
-            required_scope=identity_scope(checkpoint_target, write=True),
-        )
-    if checkpoint_target in {"vrcforge_add_component", "vrcforge_remove_component"}:
-        # Only this native component's scene-only mutation is established here.
-        # Arbitrary component callbacks can write assets and retain full archives.
-        calls = build_scene_execution_plan(checkpoint_target, arguments)
-        request = calls[0][1] if len(calls) == 1 else {}
-        direct = arguments.get("executionTarget") is None
-        canvas_group_only = request.get("componentType") == "UnityEngine.CanvasGroup"
-        target = ensure_dict(arguments.get("executionTarget"))
-        if direct:
-            if not request.get("componentType") or not (request.get("gameObjectPath") or arguments.get("globalObjectId") or arguments.get("global_object_id")):
-                return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
-                        "error": "The approved component write did not establish a component selector."}
-            if checkpoint_target == "vrcforge_add_component" and canvas_group_only:
-                target = _resolve_direct_scene_checkpoint_target(project_root, request)
-            if not target:
-                return prepare_unity_checkpoint_sync(project_root)
-        obj = ensure_dict(target.get("object"))
-        component = ensure_dict(target.get("component"))
-        scene_mapping = ensure_dict(target.get("scene"))
-        scene_path = scene_mapping.get("assetPath")
-        untitled_scene = is_untitled_scene_identity(scene_mapping)
-        # Preserve the exact bound-object checkpoint for the known native
-        # CanvasGroup path. Other component add/remove callbacks can affect
-        # project assets, so their checkpoint must cover the project.
-        valid_saved_scene_path = (
-            isinstance(scene_path, str) and scene_path.startswith("Assets/")
-            and scene_path.lower().endswith(".unity") and "\\" not in scene_path
-            and all(part not in {"", ".", ".."} for part in scene_path.split("/"))
-        )
-        proven = (
-            target.get("scope") in {"object", "component"}
-            and bool(request.get("componentType"))
-            and obj.get("globalObjectId")
-            and scene_object_selector_matches(request, obj, scene_path)
-            and Path(str(ensure_dict(target.get("project")).get("root") or "")).resolve() == project_root.resolve()
-            and (untitled_scene or valid_saved_scene_path)
-            and (checkpoint_target != "vrcforge_remove_component" or (
-                target.get("scope") == "component" and component.get("globalObjectId")
-                and component.get("type")
-                and request.get("componentType") == component.get("type")))
-        )
-        if not proven:
-            return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
-                    "error": "The approved component write did not establish an exact checkpoint scene scope."}
-        if not direct:
-            query = {"projectPath": str(project_root), "scope": target["scope"],
-                     "objectGlobalObjectId": obj["globalObjectId"]}
-            if ensure_dict(target.get("avatar")).get("globalObjectId"):
-                query["avatarGlobalObjectId"] = target["avatar"]["globalObjectId"]
-            if target["scope"] == "component":
-                query["componentGlobalObjectId"] = component.get("globalObjectId")
-            live = unity_editor.list_execution_targets_sync(query)
-            targets = live.get("targets")
-            if (live.get("ok") is not True or not isinstance(targets, list) or len(targets) != 1
-                    or not isinstance(targets[0], dict)
-                    or targets[0].get("ambiguous") is True
-                    or targets[0].get("resolutionCandidateCount") not in (None, 1)
-                    or not _checkpoint_targets_match_identity(targets[0], target, scene_identity_matches)):
-                return {"ok": False, "error": "The approved component scene identity changed before checkpointing."}
-        if not canvas_group_only:
-            # Non-native component callbacks are outside the scene file
-            # boundary. Use the established full-project checkpoint so any
-            # project asset side effects remain recoverable.
-            return prepare_unity_checkpoint_sync(project_root)
-        component_editor = ensure_dict(target.get("editor"))
-        return {"ok": True, "projectPath": str(project_root),
-                "mode": "read_only_authoritative_revalidation", "canonicalRevalidated": True,
-                "checkpointStrategy": "scene_precision",
-                "scenePath": "" if untitled_scene else scene_path,
-                "sceneGuid": str(scene_mapping.get("guid") or ""),
-                "coreInstanceId": str(component_editor.get("coreInstanceId") or ""),
-                "sessionToken": _resolve_scene_precision_session_token(project_root, component_editor),
-                "archiveAssetPaths": [] if untitled_scene else [scene_path],
-                "archiveScopeReason": "revalidated_native_component_scene_only"}
-    if checkpoint_target == "vrcforge_toggle_scene_object":
-        direct = arguments.get("executionTarget") is None
-        object_path = str(arguments.get("object_path") or arguments.get("objectPath") or "")
-        target = ensure_dict(arguments.get("executionTarget"))
-        if direct:
-            if not object_path:
-                return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
-                        "error": "The approved visibility write did not establish one exact scene target."}
-            target = _resolve_direct_scene_checkpoint_target(project_root, {"gameObjectPath": object_path})
-            if not target:
-                return prepare_unity_checkpoint_sync(project_root)
-        obj = ensure_dict(target.get("object"))
-        scene_mapping = ensure_dict(target.get("scene"))
-        scene_path = scene_mapping.get("assetPath")
-        untitled_scene = is_untitled_scene_identity(scene_mapping)
-        project = ensure_dict(target.get("project"))
-        valid_saved_scene_path = (
-            isinstance(scene_path, str) and scene_path.startswith("Assets/")
-            and scene_path.lower().endswith(".unity") and "\\" not in scene_path
-            and all(part not in {"", ".", ".."} for part in scene_path.split("/"))
-        )
-        if (target.get("schema") != "vrcforge.execution_target.v1"
-                or target.get("scope") not in {"object", "avatar"}
-                or target.get("ambiguous") is True or target.get("resolutionCandidateCount") != 1
-                or not obj.get("globalObjectId") or object_path != obj.get("exactHierarchyPath")
-                or Path(str(project.get("root") or "")).resolve() != project_root.resolve()
-                or not (untitled_scene or valid_saved_scene_path)):
-            return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
-                    "error": "The approved visibility write did not establish one exact scene target."}
-        if not direct:
-            query = {"projectPath": str(project_root), "scope": target["scope"],
-                     "objectGlobalObjectId": obj["globalObjectId"]}
-            if ensure_dict(target.get("avatar")).get("globalObjectId"):
-                query["avatarGlobalObjectId"] = target["avatar"]["globalObjectId"]
-            live = unity_editor.list_execution_targets_sync(query)
-            targets = live.get("targets")
-            if (live.get("ok") is not True or not isinstance(targets, list) or len(targets) != 1
-                    or not isinstance(targets[0], dict)
-                    or targets[0].get("ambiguous") is True
-                    or targets[0].get("resolutionCandidateCount") not in (None, 1)
-                    or not _checkpoint_targets_match_identity(targets[0], target, scene_identity_matches)):
-                return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
-                        "error": "The approved visibility target changed before checkpointing."}
-        toggle_editor = ensure_dict(target.get("editor"))
-        return {"ok": True, "projectPath": str(project_root),
-                "mode": "read_only_authoritative_revalidation", "canonicalRevalidated": True,
-                "checkpointStrategy": "scene_precision",
-                "scenePath": "" if untitled_scene else scene_path,
-                "sceneGuid": str(scene_mapping.get("guid") or ""),
-                "coreInstanceId": str(toggle_editor.get("coreInstanceId") or ""),
-                "sessionToken": _resolve_scene_precision_session_token(project_root, toggle_editor),
-                "archiveAssetPaths": [] if untitled_scene else [scene_path],
-                "archiveScopeReason": "revalidated_visibility_scene_only"}
-    if checkpoint_target == "vrcforge_manage_expression_menu":
-        if "expectedPlanAssetPaths" not in arguments:
-            preview = unity_animation.manage_expression_menu_sync(arguments, preview=True)
-            plan = ensure_dict(preview.get("plan"))
-            # Preserve the read-only checkpoint helper contract used by callers
-            # that do not own approval preparation. Registered writes always
-            # arrive with the sealed plan path list from the request preparer.
-            paths = plan.get("checkpointAssetPaths")
-            if preview.get("ok") is not True or not isinstance(paths, list) or not paths:
-                return {"ok": False, "error": "The menu preview did not provide its exact checkpoint asset footprint."}
-            prepared = prepare_unity_checkpoint_sync(project_root, paths, checkpoint_files=paths)
-            baseline = prepared.get("assetBaseline")
-            if (prepared.get("ok") is not True or not isinstance(baseline, list)
-                    or any(not isinstance(item, dict) for item in baseline)
-                    or [item.get("assetPath") for item in baseline] != paths):
-                return {**prepared, "ok": False, "error": "Unity did not capture the exact approved menu asset baseline."}
-            prepared["assetBaselineRequired"] = True
-            request = unity_animation._avatar_primitive_request(arguments, preview=True)
-            if (plan.get("action") in {"update", "delete", "reorder"}
-                    and plan.get("targetMenuExists") is True
-                    and paths == [plan.get("targetMenuAssetPath")]
-                    and plan.get("newMenuAssetPaths") == []
-                    and not any(key in request for key in ("createSubMenu", "subMenuAssetPath", "iconAssetPath"))):
-                prepared["archiveAssetPaths"] = list(paths)
-                prepared["archiveScopeReason"] = "existing_menu_asset_only"
-            else:
-                prepared["archiveScopeReason"] = "full_project_menu_scope_not_proven"
-            return prepared
-        paths = arguments["expectedPlanAssetPaths"]
-        from unity_planned_checkpoint import prepare_planned_asset_checkpoint
-
-        return prepare_planned_asset_checkpoint(
-            project_root, paths, prepare=prepare_unity_checkpoint_sync,
-        )
-    nested_tool = str(arguments.get("toolName") or arguments.get("tool_name") or "").strip()
-
-    if checkpoint_target in {
-        "vrcforge_apply_clothing_fx", "vrcforge_apply_parameter_optimization",
-        "vrcforge_install_user_unity_tools", "vrcforge_invoke_user_unity_tool",
-    }:
-        # Core or extension callbacks can author assets beyond a deterministic
-        # file list; retain the established project snapshot checkpoint.
-        request_project = str(arguments.get("projectPath") or arguments.get("project_path") or "").strip()
-        if not request_project or Path(request_project).resolve() != project_root.resolve():
-            return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
-                    "error": "The approved write did not revalidate one exact Unity project root.",
-                    "mutationStarted": False, "saved": False}
-        try:
-            if checkpoint_target in {"vrcforge_apply_clothing_fx", "vrcforge_apply_parameter_optimization"}:
-                expected = ("vrc_apply_clothing_fx" if checkpoint_target == "vrcforge_apply_clothing_fx"
-                            else "vrc_apply_parameter_optimization")
-                calls = build_tuning_execution_plan(checkpoint_target, arguments)
-                if len(calls) != 1 or calls[0][0] != expected:
-                    raise ValueError("The approved tuning plan changed before checkpointing.")
-            elif checkpoint_target == "vrcforge_invoke_user_unity_tool":
-                calls = user_tool_execution_plan(arguments)
-                if len(calls) != 1 or calls[0][0] != "vrc_invoke_user_tool":
-                    raise ValueError("The approved user-tool invocation plan is invalid.")
-        except (AgentGatewayError, RuntimeError, TypeError, ValueError) as exc:
-            return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
-                    "error": str(exc), "mutationStarted": False, "saved": False}
-        return prepare_unity_checkpoint_sync(project_root, checkpoint_files=None)
-
-    if checkpoint_target == "vrcforge_write_animation_curve" or nested_tool == "vrc_write_animation_curve":
-        from animation_curve_input import approved_clip_files
-        from unity_planned_checkpoint import prepare_planned_asset_checkpoint
-
-        request = ensure_dict(arguments.get("arguments")) if nested_tool else arguments
-        try:
-            clips = approved_clip_files(request, request.get("previewClips"))
-        except ValueError as exc:
-            return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
-                    "error": str(exc), "mutationStarted": False, "saved": False}
-        return prepare_planned_asset_checkpoint(
-            project_root, [clip["clipPath"] for clip in clips], prepare=prepare_unity_checkpoint_sync,
-        )
-    if not nested_tool and PREPARED_UNITY_EXECUTION_ARGUMENT_KEY in arguments:
-        # Shader tuning wrappers seal the real Core calls instead of exposing a
-        # top-level toolName. Validate the sealed material call so the
-        # checkpoint does not silently fall back to a whole-project save.
-        try:
-            prepared_calls = build_prepared_execution_plan(arguments)
-        except (RuntimeError, ValueError, TypeError):
-            return {"ok": False, "error": "The prepared Unity execution plan is invalid."}
-        # Route by the verified Core operation in the approval-bound seal. Face
-        # wrappers derive this call at runtime, so their outer arguments do not
-        # carry an exact file list for the generic archive helper.
-        if any(name == "vrc_apply_blendshapes" for name, _ in prepared_calls):
-            from unity_blendshape_checkpoint import prepare_blendshape_checkpoint
-            from mcp_tool_descriptor import identity_scope
-
-            return prepare_blendshape_checkpoint(
-                project_root, arguments,
-                build_plan=lambda _values: prepared_calls,
-                resolve_reference=lambda reference, **_kwargs: dict(reference),
-                discover=unity_editor.list_execution_targets_sync,
-                inspect_owner=unity_editor.read_component_property_sync,
-                prepare=prepare_unity_checkpoint_sync,
-                required_scope=identity_scope(checkpoint_target, write=True),
-            )
-        material_calls = [
-            (name, call_arguments)
-            for name, call_arguments in prepared_calls
-            if name == "vrc_apply_material_tuning"
-        ]
-        if material_calls:
-            if len(material_calls) != 1 or any(
-                name not in {"vrc_scan_avatar_materials", "vrc_apply_material_tuning"}
-                for name, _ in prepared_calls
-            ) or Path(str(arguments.get("projectPath") or "")).resolve() != project_root.resolve():
-                return {"ok": False, "error": "The prepared material execution scope is invalid."}
-            # This verifies the seal, not live Unity state. The approved shader
-            # handler still checks live scope/evidence before invoking Core.
-            return {
-                "ok": True, "projectPath": str(project_root),
-                "toolName": "vrc_apply_material_tuning",
-                "mode": "sealed_plan_checkpoint", "preparedPlanValidated": True,
-            }
-    if checkpoint_target == "vrcforge_write_avatar_descriptor":
-        if "executionTarget" not in arguments or arguments.get("executionTarget") is None:
-            return prepare_unity_checkpoint_sync(project_root)
-        target = ensure_dict(arguments.get("executionTarget"))
-        avatar = ensure_dict(target.get("avatar"))
-        scene = ensure_dict(target.get("scene"))
-        project = ensure_dict(target.get("project"))
-        scene_path = scene.get("assetPath")
-        untitled_scene = is_untitled_scene_identity(scene)
-        avatar_id = avatar.get("globalObjectId")
-        valid_saved_scene_path = (
-            isinstance(scene_path, str) and scene_path.startswith("Assets/")
-            and scene_path.lower().endswith(".unity") and "\\" not in scene_path
-            and all(part not in {"", ".", ".."} for part in scene_path.split("/"))
-        )
-        exact_scene = (
-            target.get("schema") == "vrcforge.execution_target.v1"
-            and target.get("scope") == "avatar"
-            and target.get("ambiguous") is False
-            and target.get("resolutionCandidateCount") == 1
-            and bool(avatar_id)
-            and bool(avatar.get("exactHierarchyPath"))
-            and Path(str(project.get("root") or "")).resolve() == project_root.resolve()
-            and (untitled_scene or valid_saved_scene_path)
-        )
-        if not exact_scene:
-            return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
-                    "error": "The approved descriptor write did not establish an exact saved-scene identity.",
-                    "mutationStarted": False, "saved": False}
-        live = unity_editor.list_execution_targets_sync({
-            "projectPath": str(project_root), "scope": "avatar",
-            "avatarGlobalObjectId": avatar_id,
-        })
-        targets = live.get("targets")
-        if (live.get("ok") is not True or not isinstance(targets, list) or len(targets) != 1
-                or not isinstance(targets[0], dict)
-                or targets[0].get("ambiguous") is True
-                or targets[0].get("resolutionCandidateCount") not in (None, 1)
-                or not _checkpoint_targets_match_identity(targets[0], target, scene_identity_matches)):
-            return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
-                    "error": "The approved descriptor scene identity changed before checkpointing.",
-                    "mutationStarted": False, "saved": False}
-        prepared = (
-            prepare_unity_checkpoint_sync(project_root)
-            if untitled_scene
-            else prepare_unity_checkpoint_sync(project_root, checkpoint_files=[scene_path])
-        )
-        if prepared.get("ok") is not True:
-            return prepared
-        descriptor_editor = ensure_dict(target.get("editor"))
-        return {**prepared, "projectPath": str(project_root),
-                "mode": "read_only_authoritative_revalidation", "canonicalRevalidated": True,
-                "checkpointStrategy": "scene_precision",
-                "scenePath": "" if untitled_scene else scene_path,
-                "sceneGuid": str(scene.get("guid") or ""),
-                "coreInstanceId": str(descriptor_editor.get("coreInstanceId") or ""),
-                "sessionToken": _resolve_scene_precision_session_token(project_root, descriptor_editor, prepared),
-                "archiveAssetPaths": [] if untitled_scene else [scene_path],
-                "archiveScopeReason": (
-                    "revalidated_untitled_scene_in_memory"
-                    if untitled_scene else "revalidated_avatar_descriptor_scene_only"
-                )}
-
-    if nested_tool in {MATERIAL_TEXTURE_ASSIGNMENT_TOOL, MATERIAL_SHADER_ASSIGNMENT_TOOL}:
-        request = ensure_dict(arguments.get("arguments"))
-        rows = request.get("assignments")
-        rows = rows if isinstance(rows, list) else [request]
-        paths = sorted({str(ensure_dict(row).get("expectedMaterialAssetPath")
-                            or ensure_dict(row).get("materialAssetPath") or "") for row in rows})
-        if not paths or len(paths) > 128 or any(
-            not path.startswith("Assets/") or not path.lower().endswith(".mat")
-            or "\\" in path or any(part in {"", ".", ".."} for part in path.split("/"))
-            for path in paths
-        ):
-            return {"ok": False, "error": "The approved material preview did not resolve exact material asset paths."}
-        settings = load_dashboard_settings(build_agent_connection_request({}))
-        result = invoke_unity_mcp(
-            settings, "vrc_prepare_checkpoint",
-            {"projectPath": str(project_root), "checkpointAssetPaths": paths, "materialBaselineOnly": True},
-            execution_context={"lane": "app_safety_control"}, preserve_tool_error=True,
-        )
-        prepared = normalize_unity_checkpoint_result(result, project_root)
-        if prepared.get("ok") is not True:
-            return prepared
-        baseline = prepared.get("assetBaseline")
-        if (not isinstance(baseline, list)
-                or any(not isinstance(item, dict) for item in baseline)
-                or [item.get("assetPath") for item in baseline] != paths):
-            return {**prepared, "ok": False, "error": "Unity did not capture the exact approved material asset baseline."}
-        return {**prepared, "assetBaselineRequired": True, "mode": "read_only_approved_material_baseline", "toolName": nested_tool}
-    if nested_tool == RENDERER_MATERIAL_SLOT_TOOL:
-        request = ensure_dict(arguments.get("arguments"))
-        execution_target = ensure_dict(arguments.get("executionTarget"))
-        target_scene = ensure_dict(execution_target.get("scene"))
-        target_editor = ensure_dict(execution_target.get("editor"))
-        if "assignments" in request:
-            scene = ensure_dict(request.get("previewScene"))
-            scene_path = scene.get("scenePath")
-            scene_guid = str(scene.get("sceneGuid") or target_scene.get("guid") or "")
-        else:
-            scene_path = request.get("expectedScenePath")
-            scene_guid = str(request.get("expectedSceneGuid") or target_scene.get("guid") or "")
-        # The original approved preview identified the only saved or untitled scene changed.
-        exact_saved_scene = (
-            isinstance(scene_path, str) and scene_path.startswith("Assets/")
-            and scene_path.lower().endswith(".unity") and "\\" not in scene_path
-            and all(part not in {"", ".", ".."} for part in scene_path.split("/"))
-        )
-        proven_untitled_scene = (
-            not exact_saved_scene
-            and isinstance(scene_path, str)
-            and (scene_path == "" or scene_path.startswith("untitled:"))
-            and (bool(scene_guid) or is_untitled_scene_identity(target_scene))
-        )
-        return {
-            "ok": True, "projectPath": str(project_root), "toolName": nested_tool,
-            "mode": "read_only_approved_scene_archive",
-            **({"checkpointStrategy": "scene_precision",
-                "scenePath": scene_path if exact_saved_scene else "",
-                "sceneGuid": scene_guid,
-                "coreInstanceId": str(target_editor.get("coreInstanceId") or ""),
-                "sessionToken": _resolve_scene_precision_session_token(project_root, target_editor)}
-               if (exact_saved_scene or proven_untitled_scene) else {}),
-            **({"archiveAssetPaths": [scene_path]} if exact_saved_scene else {"archiveAssetPaths": []} if proven_untitled_scene else {}),
-            "archiveScopeReason": (
-                "approved_renderer_saved_scene_only" if exact_saved_scene
-                else "revalidated_untitled_scene_in_memory" if proven_untitled_scene
-                else "full_project_renderer_scene_scope_not_proven"
-            ),
-        }
-    if nested_tool not in {
-        PARAMETER_BIT_PACKING_TOOL,
-        ATOMIC_REFERENCE_RENAME_TOOL,
-        CONSTRAINT_SOURCE_TOOL,
-        DUPLICATE_SCENE_OBJECT_TOOL,
-        SCENE_ASSET_DUPLICATE_TOOL,
-        SAVE_SCENE_OBJECT_AS_PREFAB_TOOL,
-        SAVE_CURRENT_SCENE_TOOL,
-        SAVE_NEW_SCENE_TOOL,
-        SCENE_SAVE_TOOL,
-        SCENE_TRANSITION_TOOL,
-        TEXTURE_PATCH_TOOL,
-        USER_ADJUSTMENT_HANDOFF_TOOL,
-        MATERIAL_VARIANT_FLATTEN_TOOL,
-    }:
-        from agent_approval_transactions import _checkpoint_archive_files_for_write
-
-        checkpoint_files = _checkpoint_archive_files_for_write(checkpoint_target, arguments)
-        if checkpoint_files:
-            return prepare_unity_checkpoint_sync(project_root, checkpoint_files=checkpoint_files)
-        handler = AGENT_GATEWAY._write_handlers.get(checkpoint_target)
-        builder = handler.approved_execution_plan_builder if handler is not None else None
-        try:
-            calls = builder(arguments) if builder is not None else []
-            if (not calls or not isinstance(calls, (list, tuple))
-                    or any(not isinstance(call, (list, tuple)) or len(call) != 2
-                           or call[0] not in REQUIRED_VRCFORGE_UNITY_TOOLS or not isinstance(call[1], dict)
-                           for call in calls)):
-                raise ValueError("The registered write has no valid approved Core execution plan for checkpoint preparation.")
-        except (AgentGatewayError, RuntimeError, TypeError, ValueError) as exc:
-            return {"ok": False, "blocking": True, "code": "checkpoint_scope_unresolved",
-                    "error": str(exc), "mutationStarted": False, "saved": False}
-        # A registered approved plan need not expose nested toolName or an
-        # exact asset list. Callback/multi-asset writes retain the established
-        # project checkpoint instead of being mistaken for an unsupported tool.
-        return prepare_unity_checkpoint_sync(project_root, checkpoint_files=None)
-    if Path(str(arguments.get("projectPath") or "")).resolve() != project_root.resolve():
-        return {
-            "ok": False,
-            "error": "The approved Unity project changed before checkpointing.",
-        }
-    execution_target = ensure_dict(arguments.get("executionTarget"))
-    nested_args = ensure_dict(arguments.get("arguments"))
-    scene_mapping = ensure_dict(execution_target.get("scene"))
-    editor_mapping = ensure_dict(execution_target.get("editor"))
-    scene_path = str(
-        scene_mapping.get("assetPath")
-        or nested_args.get("expectedTargetScenePath")
-        or nested_args.get("targetParentScenePath")
-        or nested_args.get("expectedScenePath")
-        or nested_args.get("scenePath")
-        or ""
-    ).strip()
-    scene_guid = str(
-        scene_mapping.get("guid")
-        or nested_args.get("expectedTargetSceneGuid")
-        or nested_args.get("expectedSceneGuid")
-        or ""
-    ).strip()
-    return {
-        "ok": True,
-        "projectPath": str(project_root),
-        "toolName": nested_tool,
-        "mode": "approved_checkpoint_scope",
-        **(
-            {
-                "checkpointStrategy": "scene_precision",
-                "scenePath": "" if scene_path.startswith("untitled:") else scene_path,
-                "sceneGuid": scene_guid,
-                "coreInstanceId": str(editor_mapping.get("coreInstanceId") or ""),
-                "sessionToken": _resolve_scene_precision_session_token(project_root, editor_mapping),
-            }
-            if nested_tool in {CONSTRAINT_SOURCE_TOOL, DUPLICATE_SCENE_OBJECT_TOOL}
-            else {}
-        ),
-    }
 
 
 def preview_material_shader_assignment_sync(params: dict[str, Any]) -> dict[str, Any]:
-    _arguments, preview = prepare_unity_mcp_write_request(
+    _arguments, preview = unity_approved_writes.prepare_unity_mcp_write_request(
         build_material_shader_wrapper_arguments(params or {}),
         None,
     )
@@ -11507,23 +9407,23 @@ def prepare_material_shader_assignment_request(
 ) -> tuple[dict[str, Any], Any]:
     """Bind one direct material-shader atom to its authoritative Core preview."""
 
-    return prepare_unity_mcp_write_request(
+    return unity_approved_writes.prepare_unity_mcp_write_request(
         build_material_shader_wrapper_arguments(params or {}),
         caller_preview,
     )
 
 
 def preview_material_variant_flatten_sync(params: dict[str, Any]) -> dict[str, Any]:
-    _arguments, preview = prepare_unity_mcp_write_request(build_material_variant_flatten_wrapper_arguments(params or {}), None)
+    _arguments, preview = unity_approved_writes.prepare_unity_mcp_write_request(build_material_variant_flatten_wrapper_arguments(params or {}), None)
     return {"ok": True, "preview": preview}
 
 
 def prepare_material_variant_flatten_request(params: dict[str, Any], caller_preview: Any) -> tuple[dict[str, Any], Any]:
-    return prepare_unity_mcp_write_request(build_material_variant_flatten_wrapper_arguments(params or {}), caller_preview)
+    return unity_approved_writes.prepare_unity_mcp_write_request(build_material_variant_flatten_wrapper_arguments(params or {}), caller_preview)
 
 
 def preview_material_texture_assignment_sync(params: dict[str, Any]) -> dict[str, Any]:
-    _arguments, preview = prepare_unity_mcp_write_request(
+    _arguments, preview = unity_approved_writes.prepare_unity_mcp_write_request(
         build_material_texture_wrapper_arguments(params or {}),
         None,
     )
@@ -11534,14 +9434,14 @@ def prepare_material_texture_assignment_request(
     params: dict[str, Any],
     caller_preview: Any,
 ) -> tuple[dict[str, Any], Any]:
-    return prepare_unity_mcp_write_request(
+    return unity_approved_writes.prepare_unity_mcp_write_request(
         build_material_texture_wrapper_arguments(params or {}),
         caller_preview,
     )
 
 
 def preview_renderer_material_slot_sync(params: dict[str, Any]) -> dict[str, Any]:
-    _arguments, preview = prepare_unity_mcp_write_request(
+    _arguments, preview = unity_approved_writes.prepare_unity_mcp_write_request(
         build_renderer_material_slot_wrapper_arguments(params or {}),
         None,
     )
@@ -11553,7 +9453,7 @@ def prepare_renderer_material_slot_request(
     caller_preview: Any,
 ) -> tuple[dict[str, Any], Any]:
     request = dict(params or {})
-    return prepare_unity_mcp_write_request(
+    return unity_approved_writes.prepare_unity_mcp_write_request(
         build_renderer_material_slot_wrapper_arguments(request),
         caller_preview,
     )
@@ -11561,7 +9461,7 @@ def prepare_renderer_material_slot_request(
 
 def preview_scene_object_copy_sync(params: dict[str, Any], tool_name: str) -> dict[str, Any]:
     try:
-        _arguments, preview = prepare_unity_mcp_write_request(
+        _arguments, preview = unity_approved_writes.prepare_unity_mcp_write_request(
             build_scene_object_copy_wrapper_arguments(params or {}, tool_name),
             None,
         )
@@ -11575,7 +9475,7 @@ def preview_scene_object_copy_sync(params: dict[str, Any], tool_name: str) -> di
 
 def preview_project_asset_copy_sync(params: dict[str, Any]) -> dict[str, Any]:
     try:
-        _arguments, preview = prepare_unity_mcp_write_request(
+        _arguments, preview = unity_approved_writes.prepare_unity_mcp_write_request(
             build_project_asset_copy_wrapper_arguments(params or {}),
             None,
         )
@@ -11589,7 +9489,7 @@ def preview_project_asset_copy_sync(params: dict[str, Any]) -> dict[str, Any]:
 
 def preview_scene_asset_duplicate_sync(params: dict[str, Any]) -> dict[str, Any]:
     try:
-        _arguments, preview = prepare_unity_mcp_write_request(
+        _arguments, preview = unity_approved_writes.prepare_unity_mcp_write_request(
             build_scene_asset_duplicate_wrapper_arguments(params or {}),
             None,
         )
@@ -11619,7 +9519,7 @@ def duplicate_project_asset_sync(params: dict[str, Any]) -> dict[str, Any]:
             "requestMayHaveCommitted": False,
             "checkpointRecoveryRequired": False,
         }
-    return unity_mcp_write_sync(request)
+    return unity_approved_writes.unity_mcp_write_sync(request)
 
 
 def duplicate_scene_asset_sync(params: dict[str, Any]) -> dict[str, Any]:
@@ -11640,11 +9540,11 @@ def duplicate_scene_asset_sync(params: dict[str, Any]) -> dict[str, Any]:
             "requestMayHaveCommitted": False,
             "checkpointRestoreRequired": False,
         }
-    return unity_mcp_write_sync(request)
+    return unity_approved_writes.unity_mcp_write_sync(request)
 
 
 def preview_texture_import_settings_sync(params: dict[str, Any]) -> dict[str, Any]:
-    _arguments, preview = prepare_unity_mcp_write_request(
+    _arguments, preview = unity_approved_writes.prepare_unity_mcp_write_request(
         build_texture_import_settings_wrapper_arguments(params or {}),
         None,
     )
@@ -11657,14 +9557,14 @@ def prepare_texture_import_settings_request(
 ) -> tuple[dict[str, Any], Any]:
     """Bind one external atomic texture-import write to the Core preview receipt."""
 
-    return prepare_unity_mcp_write_request(
+    return unity_approved_writes.prepare_unity_mcp_write_request(
         build_texture_import_settings_wrapper_arguments(params or {}),
         caller_preview,
     )
 
 
 def preview_model_import_settings_sync(params: dict[str, Any]) -> dict[str, Any]:
-    _arguments, preview = prepare_unity_mcp_write_request(
+    _arguments, preview = unity_approved_writes.prepare_unity_mcp_write_request(
         build_model_import_settings_wrapper_arguments(params or {}),
         None,
     )
@@ -11677,14 +9577,14 @@ def prepare_model_import_settings_request(
 ) -> tuple[dict[str, Any], Any]:
     """Bind one model importer setting to its authoritative Core preview."""
 
-    return prepare_unity_mcp_write_request(
+    return unity_approved_writes.prepare_unity_mcp_write_request(
         build_model_import_settings_wrapper_arguments(params or {}),
         caller_preview,
     )
 
 
 def preview_constraint_sources_sync(params: dict[str, Any]) -> dict[str, Any]:
-    _arguments, preview = prepare_unity_mcp_write_request(
+    _arguments, preview = unity_approved_writes.prepare_unity_mcp_write_request(
         build_constraint_source_wrapper_arguments(params or {}),
         None,
     )
@@ -11697,7 +9597,7 @@ def prepare_constraint_sources_request(
 ) -> tuple[dict[str, Any], Any]:
     """Bind one direct constraint-source atom to its authoritative Core preview."""
 
-    return prepare_unity_mcp_write_request(
+    return unity_approved_writes.prepare_unity_mcp_write_request(
         build_constraint_source_wrapper_arguments(params or {}),
         caller_preview,
     )
@@ -11709,7 +9609,7 @@ def prepare_scene_object_prefab_request(
 ) -> tuple[dict[str, Any], Any]:
     """Bind one create-new scene-object prefab atom to its authoritative preview."""
 
-    return prepare_unity_mcp_write_request(
+    return unity_approved_writes.prepare_unity_mcp_write_request(
         build_scene_object_copy_wrapper_arguments(
             params or {},
             SAVE_SCENE_OBJECT_AS_PREFAB_TOOL,
@@ -11719,7 +9619,7 @@ def prepare_scene_object_prefab_request(
 
 
 def preview_component_feature_sync(params: dict[str, Any]) -> dict[str, Any]:
-    _arguments, preview = prepare_unity_mcp_write_request(
+    _arguments, preview = unity_approved_writes.prepare_unity_mcp_write_request(
         build_component_feature_wrapper_arguments(params or {}),
         None,
     )
@@ -11732,14 +9632,14 @@ def prepare_component_feature_request(
 ) -> tuple[dict[str, Any], Any]:
     """Bind one external VRCFury feature write to the Core preview receipt."""
 
-    return prepare_unity_mcp_write_request(
+    return unity_approved_writes.prepare_unity_mcp_write_request(
         build_component_feature_wrapper_arguments(params or {}),
         caller_preview,
     )
 
 
 def preview_parameter_bit_packing_sync(params: dict[str, Any]) -> dict[str, Any]:
-    _arguments, preview = prepare_unity_mcp_write_request(
+    _arguments, preview = unity_approved_writes.prepare_unity_mcp_write_request(
         build_parameter_bit_packing_wrapper_arguments(params or {}),
         None,
     )
@@ -11752,14 +9652,14 @@ def prepare_parameter_bit_packed_clone_request(
 ) -> tuple[dict[str, Any], Any]:
     """Bind one source-preserving packed-clone atom to its authoritative preview."""
 
-    return prepare_unity_mcp_write_request(
+    return unity_approved_writes.prepare_unity_mcp_write_request(
         build_parameter_bit_packing_wrapper_arguments(params or {}),
         caller_preview,
     )
 
 
 def preview_atomic_reference_rename_sync(params: dict[str, Any]) -> dict[str, Any]:
-    _arguments, preview = prepare_unity_mcp_write_request(
+    _arguments, preview = unity_approved_writes.prepare_unity_mcp_write_request(
         build_atomic_reference_rename_wrapper_arguments(params or {}),
         None,
     )
@@ -11772,181 +9672,9 @@ def prepare_atomic_reference_rename_request(
 ) -> tuple[dict[str, Any], Any]:
     """Bind one complete reference-migration atom to its authoritative preview."""
 
-    return prepare_unity_mcp_write_request(
+    return unity_approved_writes.prepare_unity_mcp_write_request(
         build_atomic_reference_rename_wrapper_arguments(params or {}),
         caller_preview,
-    )
-
-
-def create_safe_backup_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    request = build_safe_backup_core_request(params)
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_create_safe_backup", request)),
-        "safe backup",
-    )
-    unity_import_jobs._project_safe_backup_verification(payload)
-    payload.setdefault("ok", True)
-    DASHBOARD_LOGS.emit_log("info", "backup", "Safe backup snapshot created.", {"backupPath": payload.get("backup_path")})
-    return payload
-
-
-def build_safe_backup_core_request(params: dict[str, Any] | None) -> dict[str, Any]:
-    """Canonical approved Core payload; backups stay in the project-owned default root."""
-    request_params = dict(params or {})
-    requested_root = str(
-        request_params.get("backup_root") or request_params.get("backupRoot") or ""
-    ).strip()
-    if requested_root:
-        raise ValueError("Custom backupRoot is not supported by the approved safe backup lane.")
-    raw_asset_paths = request_params.get("asset_paths") or request_params.get("assetPaths") or []
-    if not isinstance(raw_asset_paths, list):
-        raise ValueError("assetPaths must be an array.")
-    return {
-        "avatarPath": str(request_params.get("avatar_path") or request_params.get("avatarPath") or "").strip(),
-        "assetPaths": [str(item) for item in raw_asset_paths if str(item).strip()],
-        "includeOpenScenes": bool(
-            request_params.get("include_open_scenes", request_params.get("includeOpenScenes", True))
-        ),
-        "refreshAssets": False,
-    }
-
-
-def build_safe_backup_execution_plan(params: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
-    return [("vrc_create_safe_backup", build_safe_backup_core_request(params))]
-
-
-def build_safe_backup_restore_request(params: dict[str, Any], confirm: bool) -> dict[str, Any]:
-    asset_paths = params.get("asset_paths") or params.get("assetPaths") or []
-    request: dict[str, Any] = {
-        "backupPath": str(params.get("backup_path") or params.get("backupPath") or "").strip(),
-        "backupId": str(params.get("backup_id") or params.get("backupId") or "").strip(),
-        "assetPaths": list(asset_paths),
-        "preview": not confirm,
-        "allowProjectMismatch": bool(params.get("allow_project_mismatch") or params.get("allowProjectMismatch") or False),
-        "allowOverwriteChanged": bool(params.get("allow_overwrite_changed") or params.get("allowOverwriteChanged") or False),
-        "refreshAssets": confirm,
-    }
-    backup_root = str(params.get("backup_root") or params.get("backupRoot") or "").strip()
-    if backup_root:
-        request["backupRoot"] = backup_root
-    return request
-
-
-def preview_safe_backup_restore_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(
-            invoke_unity_mcp(
-                settings,
-                "vrc_restore_safe_backup",
-                build_safe_backup_restore_request(params, False),
-                execution_context={"lane": "app_preview"},
-            )
-        ),
-        "safe backup restore preview",
-    )
-    payload.setdefault("ok", True)
-    return payload
-
-
-def restore_safe_backup_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(
-            invoke_unity_mcp(settings, "vrc_restore_safe_backup", build_safe_backup_restore_request(params, True))
-        ),
-        "safe backup restore",
-    )
-    unity_import_jobs._project_safe_backup_restore_verification(payload)
-    payload.setdefault("ok", True)
-    DASHBOARD_LOGS.emit_log("info", "backup", "Safe backup restore executed.", {"backupId": params.get("backupId") or params.get("backup_id")})
-    return payload
-
-
-def toggle_scene_object_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    object_path = str(params.get("object_path") or params.get("objectPath") or "")
-    if not object_path:
-        return {"ok": False, "error": "objectPath is required."}
-    if "active" not in params:
-        return {"ok": False, "error": "active (true/false) is required."}
-    save_assets = params.get("save_assets", params.get("saveAssets", False))
-    if type(save_assets) is not bool:
-        return {"ok": False, "error": "saveAssets (true/false) must be an explicit boolean."}
-    active = bool(params.get("active"))
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    payload = unity_outfits.toggle_scene_object_direct(settings, object_path, active, save_assets)
-    DASHBOARD_LOGS.emit_log("info", "wardrobe", "Scene object toggled.", {"objectPath": object_path, "active": active, "saveAssets": save_assets})
-    return {**ensure_dict_payload(payload, "scene object toggle"), "ok": True, "objectPath": object_path, "active": active, "saveAssets": save_assets, "result": payload}
-
-
-def _scene_toggle_checkpoint_required(params: dict[str, Any]) -> bool:
-    """Disk checkpoints protect persisted toggles, not explicit ephemeral previews."""
-    return params.get("save_assets", params.get("saveAssets", True)) is not False
-
-
-def build_inspect_modular_avatar_component_request(params: dict[str, Any]) -> dict[str, Any]:
-    request: dict[str, Any] = {
-        "gameObjectPath": str(
-            params.get("game_object_path")
-            or params.get("gameObjectPath")
-            or params.get("target_path")
-            or params.get("targetPath")
-            or ""
-        ),
-        "componentType": str(params.get("component_type") or params.get("componentType") or "").strip(),
-    }
-    avatar_path = str(params.get("avatar_path") or params.get("avatarPath") or "")
-    if avatar_path:
-        request["avatarPath"] = avatar_path
-    return request
-
-
-def inspect_modular_avatar_component_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    request = build_inspect_modular_avatar_component_request(params)
-    invalid = validate_owned_add_modular_avatar_component_request(request)
-    if invalid is not None:
-        return invalid
-    settings = load_dashboard_settings(build_agent_connection_request(params))
-    result = invoke_unity_mcp(
-        settings,
-        "vrc_inspect_modular_avatar_component",
-        request,
-        preserve_tool_error=True,
-    )
-    payload = ensure_dict_payload(
-        backend_values.extract_tool_result_payload(result),
-        "inspect modular avatar component",
-    )
-    if result.exit_code != 0 or payload.get("success") is False:
-        return {
-            **payload,
-            "ok": False,
-            "failureLayer": "unity_core",
-            "code": str(payload.get("code") or "unity_core_tool_rejected"),
-            "error": str(
-                payload.get("error")
-                or payload.get("message")
-                or "Unity MCP Core rejected the tool execution."
-            ),
-        }
-    payload.setdefault("ok", True)
-    return payload
-
-
-def scan_avatar_performance_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    return unity_inspection.run_unity_artifact_scan_sync(
-        params,
-        "vrc_scan_avatar_performance",
-        "avatar_performance",
-        {"isMobile": bool(params.get("is_mobile") or params.get("isMobile") or False)},
-        "avatar performance scan",
     )
 
 
@@ -12044,7 +9772,7 @@ def build_validation_report_sync(params: dict[str, Any]) -> dict[str, Any]:
             "wardrobe",
             lambda: WARDROBE_ARTIFACT_READ.scan_wardrobe(base_params),
         ),
-        "performance_pc": unity_validation._run_validation_source("performance_pc", lambda: scan_avatar_performance_sync({**base_params, "isMobile": False})),
+        "performance_pc": unity_validation._run_validation_source("performance_pc", lambda: unity_backup.scan_avatar_performance_sync({**base_params, "isMobile": False})),
     }
     if include_readiness:
         sources.update(
@@ -12062,7 +9790,7 @@ def build_validation_report_sync(params: dict[str, Any]) -> dict[str, Any]:
     if include_quest:
         sources["performance_quest"] = unity_validation._run_validation_source(
             "performance_quest",
-            lambda: scan_avatar_performance_sync({**base_params, "isMobile": True}),
+            lambda: unity_backup.scan_avatar_performance_sync({**base_params, "isMobile": True}),
         )
 
     findings: list[dict[str, Any]] = []
@@ -12496,7 +10224,7 @@ def prepare_move_asset_request(params: dict[str, Any], caller_preview: Any) -> t
         wrapper = build_asset_move_wrapper_arguments(params or {})
     except AssetMoveError as exc:
         raise AgentGatewayError(str(exc), status_code=400) from exc
-    return prepare_unity_mcp_write_request(wrapper, caller_preview)
+    return unity_approved_writes.prepare_unity_mcp_write_request(wrapper, caller_preview)
 
 
 def preview_move_asset_sync(params: dict[str, Any]) -> dict[str, Any]:
@@ -12578,7 +10306,7 @@ def register_agent_gateway_tools() -> None:
     ) -> None:
         if name in VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS:
             metadata["requires_approved_execution_context"] = True
-            metadata["checkpoint_prepare_handler"] = prepare_authoritative_unity_checkpoint_sync
+            metadata["checkpoint_prepare_handler"] = unity_checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync
             # Screenshot capture only overwrites the dashboard's managed PNG
             # artifact. It never mutates Assets/Packages/ProjectSettings, so
             # binding the Unity-project checkpoint helper would be misleading
@@ -12643,7 +10371,7 @@ def register_agent_gateway_tools() -> None:
         requires_approved_execution_context=True,
         approved_execution_plan_builder=lambda args: unity_import_jobs.build_refresh_asset_database_execution_plan(install_refresh_request(args)),
         pre_write_checkpoint_required=True,
-        checkpoint_prepare_handler=prepare_authoritative_unity_checkpoint_sync,
+        checkpoint_prepare_handler=unity_checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_list_user_unity_tools",
@@ -12659,7 +10387,7 @@ def register_agent_gateway_tools() -> None:
         lambda args: invoke_user_tool(args, user_tool_service(), lambda name, payload: invoke_user_core(args, name, payload)).payload,
         requires_approved_execution_context=True,
         approved_execution_plan_builder=user_tool_execution_plan,
-        checkpoint_prepare_handler=prepare_authoritative_unity_checkpoint_sync,
+        checkpoint_prepare_handler=unity_checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync,
     )
 
     def general_params(params: object) -> dict[str, Any]:
@@ -13067,7 +10795,7 @@ def register_agent_gateway_tools() -> None:
         "high", AGENT_GATEWAY.desktop.apply_unity_desktop_input,
         request_preparer=AGENT_GATEWAY.desktop.prepare_unity_desktop_input,
         manual_approval_resolver=lambda _args, _preview: "Approve this exact action in the current Unity window. A project checkpoint is created before input.",
-        checkpoint_prepare_handler=lambda root, _args: prepare_unity_checkpoint_sync(root),
+        checkpoint_prepare_handler=lambda root, _args: unity_checkpoint_io.prepare_unity_checkpoint_sync(root),
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_agent_desktop_action",
@@ -13389,7 +11117,7 @@ def register_agent_gateway_tools() -> None:
             write=False,
         )
     AGENT_GATEWAY.register_tool("vrcforge_scan_modular_avatar", "Detect the Modular Avatar package and scan avatars for Modular Avatar components.", "read/debug", lambda params: ADDON_INSPECTION.scan_addon_framework_sync("modular_avatar", params or {}), write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_inspect_modular_avatar_component", "when-to-use: read a Modular Avatar component's presence, count, type, scene dirty state, references and writable nested field shapes before configuring it. For empty or unresolved references, read the intended root with vrcforge_read_avatar_descriptor, then check the target hierarchy with vrcforge_get_gameobject and the field value with vrcforge_get_property; reuse evidence already read. VCC installing the SDK does not attach a Descriptor to arbitrary objects. when-NOT-to-use: inspection does not write; for example, do not use it to apply a Bindings or Objects change.", "read/debug", inspect_modular_avatar_component_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_inspect_modular_avatar_component", "when-to-use: read a Modular Avatar component's presence, count, type, scene dirty state, references and writable nested field shapes before configuring it. For empty or unresolved references, read the intended root with vrcforge_read_avatar_descriptor, then check the target hierarchy with vrcforge_get_gameobject and the field value with vrcforge_get_property; reuse evidence already read. VCC installing the SDK does not attach a Descriptor to arbitrary objects. when-NOT-to-use: inspection does not write; for example, do not use it to apply a Bindings or Objects change.", "read/debug", unity_backup.inspect_modular_avatar_component_sync, write=False)
     AGENT_GATEWAY.register_tool("vrcforge_scan_vrcfury", "Detect the VRCFury package and scan avatars for VRCFury components.", "read/debug", lambda params: ADDON_INSPECTION.scan_addon_framework_sync("vrcfury", params or {}), write=False)
     AGENT_GATEWAY.register_tool("vrcforge_scan_avatar_items", "Scan avatar hierarchy items including wardrobe-related objects and component types.", "read/debug", WARDROBE_OUTFIT_WORKFLOWS.scan_avatar_items, write=False)
     AGENT_GATEWAY.register_tool("vrcforge_scan_fx_animator", "When to use: inspect the avatar FX controller, including Write Defaults. For a WD audit pass writeDefaultsOnly:true. Use writeDefaultsStatus, On/Off counts and state examples directly to answer whether WD is mixed. Read layers only if specific additional states are needed. When NOT to use: do not infer conventions in other controllers or modify states. Negative example: a mixed result does not authorize normalizing existing states.", "read/debug", unity_inspection.scan_fx_animator_sync, write=False)
@@ -13517,7 +11245,7 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_preview_save_asset",
         "When to use: preview saving one exact existing dirty Unity project asset after the user explicitly asked to persist that asset. This preview reads the loaded asset's dirty state and never writes. When NOT to use: do not use it for a Scene, for all dirty assets, or to trigger implicit autosave. Negative example: if the target is clean, report that no save is needed.",
         "plan/preview",
-        preview_save_asset_sync,
+        unity_approved_writes.preview_save_asset_sync,
         write=False,
     )
     AGENT_GATEWAY.register_tool("vrcforge_preview_ensure_expression_menu_control", "Preview creating or updating an expression menu control without writing.", "plan/preview", lambda params: unity_animation.ensure_expression_menu_control_sync(params, preview=True), write=False)
@@ -13528,8 +11256,8 @@ def register_agent_gateway_tools() -> None:
     AGENT_GATEWAY.register_tool("vrcforge_preview_manage_expression_parameters", "Preview deleting, renaming, reordering, or updating existing expression parameters without writing.", "plan/preview", lambda params: unity_animation.manage_expression_parameters_sync(params, preview=True), write=False)
     AGENT_GATEWAY.register_tool("vrcforge_preview_manage_expression_menu", "Preview expression menu control create/update/delete/reorder without writing.", "plan/preview", lambda params: unity_animation.manage_expression_menu_sync(params, preview=True), write=False)
     AGENT_GATEWAY.register_tool("vrcforge_preview_manage_fx_animator", "When to use: preview one FX edit or an atomic ordered batch without writing. Single mode resolves the Avatar FX controller unless an exact existing controllerPath is supplied; avatarPath identifies the Avatar when needed. Single ensure_layer creates only that layer; single ensure_state creates a missing layer and state. update_state requires an existing state in either mode. Omit writeDefaults to preserve existing states or resolve the convention for new ones. For a new state with mixed applicable convention, supply an explicit boolean. Creating a Write Defaults Off state, switching one to Off, or changing its motion requires a non-empty clip. Single mode can add a placeholder timing curve to a newly approved clip. Batch mode uses existing clips only. The first state added to an empty layer becomes its default; review batch preview plan.layers[].machine.defaultState. Batch mode requires controllerPath and existing unambiguous layers; it never creates controllers or layers. Batch ensure_state can add a state only within an existing layer and needs an existing motionClipPath when creating that state. Batch motionClipPath must name an existing clip and needs animatorRootPath for scene binding checks, or assetOnly=true for reusable asset-only authoring. A single state edit returns authoritative stateChange.before/after; compare expectedSpeed if you want a pre-write speed check. When NOT to use: do not treat this preview as write approval or infer the prior state from requested values. Negative example: a changed controller requires a new preview.", "plan/preview", lambda params: unity_animation.manage_fx_animator_sync(params, preview=True), write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_restore_backup", "Preview which files a safe backup restore would overwrite, without writing.", "plan/preview", preview_safe_backup_restore_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_scan_avatar_performance", "Calculate VRChat SDK performance statistics and rank for an avatar.", "read/debug", scan_avatar_performance_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_preview_restore_backup", "Preview which files a safe backup restore would overwrite, without writing.", "plan/preview", unity_backup.preview_safe_backup_restore_sync, write=False)
+    AGENT_GATEWAY.register_tool("vrcforge_scan_avatar_performance", "Calculate VRChat SDK performance statistics and rank for an avatar.", "read/debug", unity_backup.scan_avatar_performance_sync, write=False)
     AGENT_GATEWAY.register_tool("vrcforge_package_manager_status", "Detect vrc-get/ALCOM/vpm CLIs and addon package install state.", "read/debug", PACKAGE_INSTALL_WORKFLOWS.package_manager_status, write=False)
     AGENT_GATEWAY.register_tool(
         "vrcforge_external_tool_blocks",
@@ -13594,7 +11322,7 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_recheck_interrupted_apply_recovery",
         "When to use: recheck one exact active interrupted/partial write recovery by recoveryId against current Unity and disk evidence so the agent can verify and settle it without asking the user to click UI buttons. When NOT to use: do not call this to restore files, mutate Unity assets, or guess a missing recoveryId. Negative example: do not recheck an unrelated or already settled recovery instead of inspecting vrcforge_list_interrupted_apply_recoveries first.",
         "read/debug",
-        recheck_interrupted_apply_recovery_sync,
+        RECHECK_INTERRUPTED_APPLY_RECOVERY,
         write=False,
     )
     AGENT_GATEWAY.register_tool("vrcforge_export_interrupted_apply_incident_bundle", "Export a local incident bundle for an interrupted approved write.", "read/debug", lambda params: AGENT_GATEWAY.checkpoint_recovery.export_interrupted_apply_incident_bundle(params or {}), write=False, effect="write")
@@ -13984,14 +11712,14 @@ def register_agent_gateway_tools() -> None:
     )
     AGENT_GATEWAY.register_tool("vrcforge_request_apply", "Request user approval for a write operation.", "supervised-write", AGENT_GATEWAY.approval_transactions.create_apply_request, write=True)
     AGENT_GATEWAY.register_tool("vrcforge_apply_approved", "Apply a previously approved write operation.", "supervised-write", AGENT_GATEWAY.approval_transactions.apply_approved, write=True)
-    AGENT_GATEWAY.register_tool("vrcforge_restore_last_backup", "Request approval to restore the last face or shader backup.", "supervised-write", request_agent_restore_last_backup, write=True)
+    AGENT_GATEWAY.register_tool("vrcforge_restore_last_backup", "Request approval to restore the last face or shader backup.", "supervised-write", partial(approvals_application.request_agent_restore_last_backup, create_apply_request=AGENT_GATEWAY.approval_transactions.create_apply_request), write=True)
     register_write_handler(
         "vrcforge_create_safe_backup",
         "When to use: create a new project-owned backup directory and manifest from exact source assets and saved scene files. Sources are read without saving unsaved editor state. When NOT to use: do not treat this disk snapshot as a backup of unsaved memory or overwrite an existing backup. Negative example: do not invoke backup as a Save All operation.",
         "medium",
-        create_safe_backup_sync,
+        unity_backup.create_safe_backup_sync,
         requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_safe_backup_execution_plan,
+        approved_execution_plan_builder=unity_backup.build_safe_backup_execution_plan,
         pre_write_checkpoint_required=False,
     )
     register_write_handler(
@@ -14113,63 +11841,63 @@ def register_agent_gateway_tools() -> None:
         "visual priorities, or run a general optimizer; call once per reviewed texture. Negative example: do not "
         "lower every avatar texture merely because one clothing texture is oversized.",
         "medium",
-        unity_mcp_write_sync,
+        unity_approved_writes.unity_mcp_write_sync,
         request_preparer=prepare_texture_import_settings_request,
         requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_unity_mcp_write_execution_plan,
+        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
     )
     register_write_handler(
         "vrcforge_set_model_import_settings",
         "When to use: apply the approved isReadable change to one exact model asset after reviewing its importer preview. When NOT to use: do not batch models or change texture streaming; call once per reviewed model. Negative example: do not enable Read/Write on every model as a general fix.",
         "medium",
-        unity_mcp_write_sync,
+        unity_approved_writes.unity_mcp_write_sync,
         request_preparer=prepare_model_import_settings_request,
         requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_unity_mcp_write_execution_plan,
+        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
     )
     register_write_handler(
         "vrcforge_set_material_shader",
         "When to use: assign an exact installed shader to one preview-bound persistent material slot or up to 128 pure material asset assignments with one checkpoint after inspecting shared renderer and asset impact; or edit declared keywordChanges or scalar propertyChanges with optional renderQueue on one saved independent material while retaining its shader and untouched values. For a lilToon second or third main texture layer, use a declared scalar propertyChanges entry for its enable switch (e.g. _UseMain2ndTex), after vrcforge_preview_material_shader_assignment. When NOT to use: do not mix modes, infer rendering settings, edit undeclared/non-scalar properties, batch renderer selectors, replace a material asset, or guess a shader name. Negative example: do not call it to make every material use lilToon.",
         "medium",
-        unity_mcp_write_sync,
+        unity_approved_writes.unity_mcp_write_sync,
         request_preparer=prepare_material_shader_assignment_request,
         requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_unity_mcp_write_execution_plan,
+        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
     )
     register_write_handler(
         "vrcforge_flatten_material_variant",
         "When to use: flatten one preview-bound exact persistent Material Variant after reviewing inherited-value evidence. When NOT to use: do not use for shader assignment, reparenting, creation, or batches. Negative example: do not flatten an unreviewed material family.",
-        "medium", unity_mcp_write_sync,
+        "medium", unity_approved_writes.unity_mcp_write_sync,
         request_preparer=prepare_material_variant_flatten_request,
         requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_unity_mcp_write_execution_plan,
+        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
     )
     register_write_handler(
         "vrcforge_set_material_texture",
         "When to use: apply one preview-bound persistent Material texture assignment or 1..128 assignments under one checkpoint, then save and read back every affected material. Each assignment binds an existing Assets Texture2D and a Texture property exposed by the installed shader. A transparent overlay can be assigned to a declared secondary texture slot without replacing the base; this does not toggle the layer. When NOT to use: do not mix assignments with single-target fields, edit pixels, create assets, change shaders, or bypass the checkpoint. Negative example: do not rewrite every material merely because one face texture needs a localized repair.",
         "medium",
-        unity_mcp_write_sync,
+        unity_approved_writes.unity_mcp_write_sync,
         request_preparer=prepare_material_texture_assignment_request,
         requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_unity_mcp_write_execution_plan,
+        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
     )
     register_write_handler(
         "vrcforge_set_renderer_material_slot",
         "When to use: set one preview-bound Renderer.sharedMaterials slot or up to 256 assignments in one scene, then read back every affected renderer array. Single mode uses rendererPath and slotIndex; batch rows also require rendererComponentId from a read or preview. The batch executionTarget scope is scene or avatar. Slots already using their requested material succeed unchanged; the scene changes in memory only for rows that need editing. When NOT to use: do not mix scenes, target a batch by hierarchy alone, or edit material properties. Negative example: do not swap every face slot merely because one expression overlay renders opaque.",
         "medium",
-        unity_mcp_write_sync,
+        unity_approved_writes.unity_mcp_write_sync,
         request_preparer=prepare_renderer_material_slot_request,
         requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_unity_mcp_write_execution_plan,
+        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
     )
     register_write_handler(
         "vrcforge_set_constraint_sources",
         "When to use: replace the complete ordered source list of one exact VRChat constraint component after previewing its current identity and scene state. When NOT to use: do not create a constraint, edit UnityEngine constraints, append an inferred source, or target an unsaved scene. Negative example: do not call it merely because an accessory should follow the head.",
         "medium",
-        unity_mcp_write_sync,
+        unity_approved_writes.unity_mcp_write_sync,
         request_preparer=prepare_constraint_sources_request,
         requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_unity_mcp_write_execution_plan,
+        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
     )
     register_write_handler(
         "vrcforge_convert_unity_constraint",
@@ -14183,30 +11911,30 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_save_scene_object_as_prefab",
         "When to use: save one exact scene object as one new prefab in an existing classified folder below Assets/VRCForgeGenerated/Prefabs after a create-new preview proves the destination is absent. When NOT to use: do not overwrite an existing prefab, unpack or replace the source object, save outside the generated root, or batch objects. Negative example: do not put an Avatar prefab in the Assets/VRCForge plugin folder or update an existing outfit prefab in place.",
         "medium",
-        unity_mcp_write_sync,
+        unity_approved_writes.unity_mcp_write_sync,
         request_preparer=prepare_scene_object_prefab_request,
         requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_unity_mcp_write_execution_plan,
+        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
     )
     register_write_handler(
         "vrcforge_build_parameter_bit_packed_clone",
         "When to use: create one new source-preserving Avatar clone whose eligible synced parameters are packed by the verified VRCFury build callback, after inspecting exclusions and behavior evidence. When NOT to use: do not modify the source Avatar, use it when the exact callback identity is unavailable, or treat fewer bits as proof of behavioral parity. Negative example: do not pack face-tracking floats merely to reach a smaller parameter count.",
         "high",
-        unity_mcp_write_sync,
+        unity_approved_writes.unity_mcp_write_sync,
         request_preparer=prepare_parameter_bit_packed_clone_request,
-        manual_approval_resolver=unity_mcp_manual_approval_reason,
+        manual_approval_resolver=unity_approved_writes.unity_mcp_manual_approval_reason,
         requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_unity_mcp_write_execution_plan,
+        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
     )
     register_write_handler(
         "vrcforge_atomic_reference_rename",
         "When to use: perform one preview-bound complete GameObject or parameter rename when every supported inbound reference must migrate atomically. When NOT to use: do not use it for cosmetic display labels, partial reference changes, unknown serialized formats, or multiple unrelated renames. Negative example: do not rename an Animator parameter without also migrating its menu, conditions, clips, contacts, and PhysBone references.",
         "high",
-        unity_mcp_write_sync,
+        unity_approved_writes.unity_mcp_write_sync,
         request_preparer=prepare_atomic_reference_rename_request,
-        manual_approval_resolver=unity_mcp_manual_approval_reason,
+        manual_approval_resolver=unity_approved_writes.unity_mcp_manual_approval_reason,
         requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_unity_mcp_write_execution_plan,
+        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
     )
     register_write_handler(
         "vrcforge_capture_multi_screenshot",
@@ -14370,16 +12098,16 @@ def register_agent_gateway_tools() -> None:
         "When to use: add or update one installed Modular Avatar component by supported alias or fully-qualified nadena.dev.modular_avatar.core type on an exact scene object. For action=update, use the inspected componentIndex and expectedComponentGlobalObjectId. Scene references use exact hierarchy paths (optionally relative to avatarPath); asset references use exact Assets paths. references maps exact member names to path strings. In fields, scalar/enum members take their declared values; nested AvatarObjectReference values use {referencePath: <path>}, while nested Unity object references use an asset path string. Default action=add retains add behavior. When NOT to use: do not use it for VRCFury features, types outside the Modular Avatar namespace, or bulk avatar conversion. Negative example: do not use generic add_component for MA, generic set_property for existing MA structured fields, or duplicates to work around an update.",
         "medium",
         WARDROBE_OUTFIT_APPROVED_WRITES.add_modular_avatar_component,
-        verification_finalize_handler=finalize_add_modular_avatar_component_verification_sync,
+        verification_finalize_handler=unity_checkpoint_io.finalize_add_modular_avatar_component_verification_sync,
     )
     register_write_handler(
         "vrcforge_create_component_feature",
         "When to use: create one preview-bound NEW VRCFury Toggle or Armature Link on an exact saved-scene object through the installed VRCFury public API, then verify serialized readback and the saved scene. Provide scenePath as an exact Assets/.../*.unity path and gameObjectPath as a slash-delimited scene-root hierarchy path without leading/trailing slash, backslash, or . / .. segments. Supply feature fields flat, under arguments, or under params; if both nested forms are supplied, arguments takes precedence, so send only one. Existing-feature editing and deletion are unsupported. When NOT to use: do not use it when VRCFury is absent or to create Modular Avatar components. Negative example: do not call it to add a Modular Avatar Menu Installer or replace an existing VRCFury feature.",
         "medium",
-        unity_mcp_write_sync,
+        unity_approved_writes.unity_mcp_write_sync,
         request_preparer=prepare_component_feature_request,
         requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_unity_mcp_write_execution_plan,
+        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
     )
     from unity_wardrobe_checkpoint import prepare_wardrobe_request
 
@@ -14432,7 +12160,7 @@ def register_agent_gateway_tools() -> None:
         "medium",
         lambda params: unity_animation.write_avatar_descriptor_sync(params, preview=False),
         verification_profile="persisted_scene_write_console",
-        verification_finalize_handler=finalize_persisted_scene_console_verification,
+        verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
         fresh_readback_required=True,
     )
     register_write_handler(
@@ -14481,7 +12209,7 @@ def register_agent_gateway_tools() -> None:
         requires_approved_execution_context=True,
         approved_execution_plan_builder=build_prepared_execution_plan,
         verification_profile="unity_asset_write_console",
-        verification_finalize_handler=finalize_persisted_scene_console_verification,
+        verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
     )
     register_write_handler(
         "vrcforge_add_component",
@@ -14489,7 +12217,7 @@ def register_agent_gateway_tools() -> None:
         "medium",
         unity_scene.add_component_sync,
         verification_profile="persisted_scene_write_console",
-        verification_finalize_handler=finalize_persisted_scene_console_verification,
+        verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
     )
     register_write_handler(
         "vrcforge_remove_component",
@@ -14497,7 +12225,7 @@ def register_agent_gateway_tools() -> None:
         "medium",
         unity_scene.remove_component_sync,
         verification_profile="persisted_scene_write_console",
-        verification_finalize_handler=finalize_persisted_scene_console_verification,
+        verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
     )
     register_write_handler(
         "vrcforge_set_property",
@@ -14505,7 +12233,7 @@ def register_agent_gateway_tools() -> None:
         "medium",
         unity_scene.set_component_property_sync,
         verification_profile="persisted_scene_write_console",
-        verification_finalize_handler=finalize_persisted_scene_console_verification,
+        verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
     )
     from unity_editor_extension_tools import diagnostic_fix_request
     register_write_handler(
@@ -14529,7 +12257,7 @@ def register_agent_gateway_tools() -> None:
         approval_category="scene-object-create",
         allow_future_category=True,
         verification_profile="persisted_scene_write_console",
-        verification_finalize_handler=finalize_persisted_scene_console_verification,
+        verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
     )
     register_write_handler(
         "vrcforge_rename_gameobject",
@@ -14537,7 +12265,7 @@ def register_agent_gateway_tools() -> None:
         "low",
         unity_scene.rename_gameobject_sync,
         verification_profile="persisted_scene_write_console",
-        verification_finalize_handler=finalize_persisted_scene_console_verification,
+        verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
     )
     register_write_handler(
         "vrcforge_reparent_gameobject",
@@ -14545,7 +12273,7 @@ def register_agent_gateway_tools() -> None:
         "medium",
         unity_scene.reparent_gameobject_sync,
         verification_profile="persisted_scene_write_console",
-        verification_finalize_handler=finalize_persisted_scene_console_verification,
+        verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
     )
     register_write_handler(
         "vrcforge_delete_gameobject",
@@ -14553,7 +12281,7 @@ def register_agent_gateway_tools() -> None:
         "high",
         unity_scene.delete_gameobject_sync,
         verification_profile="persisted_scene_write_console",
-        verification_finalize_handler=finalize_persisted_scene_console_verification,
+        verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
     )
     register_write_handler(
         "vrcforge_set_gameobject_active",
@@ -14563,7 +12291,7 @@ def register_agent_gateway_tools() -> None:
         "low",
         unity_scene.set_gameobject_active_sync,
         verification_profile="persisted_scene_write_console",
-        verification_finalize_handler=finalize_persisted_scene_console_verification,
+        verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
     )
     register_write_handler(
         "vrcforge_instantiate_prefab",
@@ -14576,7 +12304,7 @@ def register_agent_gateway_tools() -> None:
         "When to use: duplicate one exact saved-scene hierarchy under one exact parent as a create-new sibling or child after previewing both identities. When NOT to use: do not overwrite, replace, move, or rename an existing object, copy across an unsaved scene, or use it when a prefab instance is required. Negative example: do not call it to replace FinalAvatar with a duplicate.",
         "medium",
         unity_asset_previews.duplicate_scene_object_sync,
-        request_preparer=lambda params, caller_preview: prepare_unity_mcp_write_request(
+        request_preparer=lambda params, caller_preview: unity_approved_writes.prepare_unity_mcp_write_request(
             build_scene_object_copy_wrapper_arguments(params or {}, DUPLICATE_SCENE_OBJECT_TOOL),
             caller_preview,
         ),
@@ -14589,11 +12317,11 @@ def register_agent_gateway_tools() -> None:
         "Negative example: do not call this tool with an existing destination or use it to clone a whole package.",
         "medium",
         duplicate_project_asset_sync,
-        request_preparer=lambda params, caller_preview: prepare_unity_mcp_write_request(
+        request_preparer=lambda params, caller_preview: unity_approved_writes.prepare_unity_mcp_write_request(
             build_project_asset_copy_wrapper_arguments(params or {}),
             caller_preview,
         ),
-        approved_execution_plan_builder=build_unity_mcp_write_execution_plan,
+        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
     )
     register_write_handler(
         "vrcforge_duplicate_scene_asset",
@@ -14602,20 +12330,20 @@ def register_agent_gateway_tools() -> None:
         "Negative example: do not call it to replace Assets/2.unity in place.",
         "medium",
         duplicate_scene_asset_sync,
-        request_preparer=lambda params, caller_preview: prepare_unity_mcp_write_request(
+        request_preparer=lambda params, caller_preview: unity_approved_writes.prepare_unity_mcp_write_request(
             build_scene_asset_duplicate_wrapper_arguments(params or {}),
             caller_preview,
         ),
-        approved_execution_plan_builder=build_unity_mcp_write_execution_plan,
+        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
     )
     register_write_handler(
         "vrcforge_move_asset",
         "When to use: move or rename one exact Unity asset or folder below Assets while preserving its GUID and .meta. Preview both paths, require the user's explicit instruction and quote through the approval flow, then inspect the verified destination and Console. When not to use: replacing an existing asset, moving an asset under Packages, or moving a scene GameObject. Negative example: use reparent_gameobject to move a GameObject under another scene parent.",
-        "medium", unity_mcp_write_sync,
+        "medium", unity_approved_writes.unity_mcp_write_sync,
         request_preparer=prepare_move_asset_request,
-        checkpoint_prepare_handler=prepare_authoritative_unity_checkpoint_sync,
+        checkpoint_prepare_handler=unity_checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync,
         requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_unity_mcp_write_execution_plan,
+        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
     )
     register_write_handler(
         "vrcforge_unpack_prefab",
@@ -14630,7 +12358,7 @@ def register_agent_gateway_tools() -> None:
         "medium",
         PACKAGE_INSTALL_APPROVED_WRITE.execute,
         request_preparer=PACKAGE_INSTALL_APPROVED_WRITE.prepare,
-        closed_project_archive_check=_checkpoint_restore_editor_is_definitely_closed,
+        closed_project_archive_check=unity_checkpoint_io._checkpoint_restore_editor_is_definitely_closed,
         external_mcp_capability="sealed_vrc_get_install_v1",
     )
     register_write_handler(
@@ -14658,7 +12386,7 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_restore_safe_backup",
         "Restore files from a safe backup snapshot through VRCForge.",
         "high",
-        restore_safe_backup_sync,
+        unity_backup.restore_safe_backup_sync,
     )
     register_write_handler(
         "vrcforge_create_project_checkpoint",
@@ -14683,78 +12411,78 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_save_asset",
         "When to use: preview and save one exact existing dirty project asset in the authorized task through the active permission mode. It saves only that asset, and a clean asset is a no-op. When NOT to use: do not use for Scenes, project-wide SaveAssets, implicit persistence, or a different path. Negative example: use vrcforge_scene_save for a Scene and do not save other dirty assets as a side effect.",
         "medium",
-        unity_mcp_write_sync,
+        unity_approved_writes.unity_mcp_write_sync,
         request_preparer=lambda params, _preview: (build_save_asset_wrapper_arguments(params or {}), None),
-        approved_execution_plan_builder=build_unity_mcp_write_execution_plan,
+        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
     )
     register_write_handler(
         "vrcforge_scene_save",
         "When to use: explicitly save the active scene or save_as to a new Assets scene. The preview lists dirty assets selected by GUID, or all eligible dirty assets with saveProjectAssets=true. VPM package assets stay in memory. When NOT to use: never save implicitly or overwrite a different scene. Negative example: an unrelated dirty material stays in memory.",
         "high",
-        unity_mcp_write_sync,
-        request_preparer=lambda params, preview: prepare_stage1_atomic_request(params, preview, SCENE_SAVE_TOOL),
-        approved_execution_plan_builder=build_unity_mcp_write_execution_plan,
+        unity_approved_writes.unity_mcp_write_sync,
+        request_preparer=lambda params, preview: unity_approved_writes.prepare_stage1_atomic_request(params, preview, SCENE_SAVE_TOOL),
+        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
         fresh_readback_required=True,
     )
     register_write_handler(
         "vrcforge_scene_transition",
         "When to use: after preview and approval, use one exact scene operation. For a dirty loaded scene, call set_active only to select the already-loaded scene, then call vrcforge_scene_save separately to persist it; set_active itself never saves. When NOT to use: never open_single, new_saved, or reload_saved while any loaded scene is dirty; never unload a dirty target or the last loaded scene; do not substitute a transition for vrcforge_scene_save. Negative example: do not reload a dirty scene to discard edits.",
         "high",
-        unity_mcp_write_sync,
-        request_preparer=lambda params, preview: prepare_stage1_atomic_request(params, preview, SCENE_TRANSITION_TOOL),
-        approved_execution_plan_builder=build_unity_mcp_write_execution_plan,
+        unity_approved_writes.unity_mcp_write_sync,
+        request_preparer=lambda params, preview: unity_approved_writes.prepare_stage1_atomic_request(params, preview, SCENE_TRANSITION_TOOL),
+        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
         fresh_readback_required=True,
     )
     register_write_handler(
         "vrcforge_texture_patch",
         "When to use: create a new PNG by applying a uniform color to one bounded region or mask of an exact source texture, preserving pixels outside the patch and in protected regions. When NOT to use: do not alpha composite two color images, bake material layers, inpaint, generate imagery, overwrite a source/output, edit non-PNG assets, or bind a material. Negative example: do not use this to redesign a whole texture or replace vrcforge_set_material_texture.",
         "medium",
-        unity_mcp_write_sync,
-        request_preparer=lambda params, preview: prepare_stage1_atomic_request(params, preview, TEXTURE_PATCH_TOOL),
-        approved_execution_plan_builder=build_unity_mcp_write_execution_plan,
+        unity_approved_writes.unity_mcp_write_sync,
+        request_preparer=lambda params, preview: unity_approved_writes.prepare_stage1_atomic_request(params, preview, TEXTURE_PATCH_TOOL),
+        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
         fresh_readback_required=True,
     )
     register_write_handler(
         "vrcforge_user_adjustment_handoff",
         "When to use: prepare, finalize, or abort a checkpointed cross-turn Unity Scene handle that lets the user manually drag one exactly identified Transform, skinned bone, constrained object, or PhysBone chain. When NOT to use: do not guess by hierarchy path, continue after Scene/Avatar/object replacement, or delete user changes on finalize failure. Negative example: do not use this for unattended automatic placement.",
         "high",
-        unity_mcp_write_sync,
-        request_preparer=lambda params, preview: prepare_stage1_atomic_request(params, preview, USER_ADJUSTMENT_HANDOFF_TOOL),
-        approved_execution_plan_builder=build_unity_mcp_write_execution_plan,
+        unity_approved_writes.unity_mcp_write_sync,
+        request_preparer=lambda params, preview: unity_approved_writes.prepare_stage1_atomic_request(params, preview, USER_ADJUSTMENT_HANDOFF_TOOL),
+        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
         fresh_readback_required=True,
     )
     register_write_handler(
         "vrcforge_save_new_scene",
         "when-to-use: save the active unsaved Unity scene to an exact new Assets .unity path and persist the assets listed in the approval. when-NOT-to-use: do not overwrite an existing scene or metadata file, replace scene contents, or save assets outside the approved list. Negative example: do not call this to inspect a scene.",
         "medium",
-        unity_mcp_write_sync,
-        request_preparer=prepare_save_new_scene_request,
-        checkpoint_prepare_handler=prepare_authoritative_unity_checkpoint_sync,
+        unity_approved_writes.unity_mcp_write_sync,
+        request_preparer=unity_approved_writes.prepare_save_new_scene_request,
+        checkpoint_prepare_handler=unity_checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync,
         requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_unity_mcp_write_execution_plan,
+        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
     )
     register_write_handler(
         "vrcforge_unity_mcp_write",
         "Run an allowlisted VRCForge static Unity MCP write tool through the approval and rollback checkpoint boundary.",
         "high",
-        unity_mcp_write_sync,
-        request_preparer=prepare_unity_mcp_write_request,
-        manual_approval_resolver=unity_mcp_manual_approval_reason,
-        checkpoint_prepare_handler=prepare_authoritative_unity_checkpoint_sync,
+        unity_approved_writes.unity_mcp_write_sync,
+        request_preparer=unity_approved_writes.prepare_unity_mcp_write_request,
+        manual_approval_resolver=unity_approved_writes.unity_mcp_manual_approval_reason,
+        checkpoint_prepare_handler=unity_checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync,
         requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_unity_mcp_write_execution_plan,
+        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
     )
     register_write_handler(
         GENERATED_ASSET_RELOCATION_TOOL.replace("vrc_", "vrcforge_", 1),
         "Relocate exact generated Unity assets out of the VRCForge plugin directory while preserving GUIDs.",
         "high",
-        unity_mcp_write_sync,
-        request_preparer=lambda params, caller_preview: prepare_unity_mcp_write_request(
+        unity_approved_writes.unity_mcp_write_sync,
+        request_preparer=lambda params, caller_preview: unity_approved_writes.prepare_unity_mcp_write_request(
             build_generated_asset_relocation_wrapper_arguments(params or {}),
             caller_preview,
         ),
-        manual_approval_resolver=unity_mcp_manual_approval_reason,
-        checkpoint_prepare_handler=prepare_authoritative_unity_checkpoint_sync,
+        manual_approval_resolver=unity_approved_writes.unity_mcp_manual_approval_reason,
+        checkpoint_prepare_handler=unity_checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync,
         requires_approved_execution_context=True,
         approved_execution_plan_builder=build_generated_asset_relocation_execution_plan,
     )
@@ -14762,18 +12490,18 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_export_vrm",
         "Export one selected humanoid scene avatar as validated VRM 1.0 through an installed compatible UniVRM package. Requires author metadata, confirmRights=true, approval, and a pre-write checkpoint.",
         "medium",
-        export_vrm_sync,
+        unity_approved_writes.export_vrm_sync,
         risk_level_resolver=lambda params: "high" if normalize_bool(params.get("overwrite")) else "medium",
         requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_export_vrm_execution_plan,
+        approved_execution_plan_builder=unity_approved_writes.build_export_vrm_execution_plan,
     )
     register_write_handler(
         "vrcforge_toggle_scene_object",
         "When to use: toggle one exact scene object such as a wardrobe item; use saveAssets=false only for an explicitly authorized temporary Editor preview, keeping the in-memory before/after state pending for later restoration. "
         "When NOT to use: do not use saveAssets=false for authoring or persisted wardrobe changes; use saveAssets=true for a normal saved change, or use vrcforge_set_gameobject_active when the requested operation is a persisted active-self write.",
         "medium",
-        toggle_scene_object_sync,
-        pre_write_checkpoint_required=_scene_toggle_checkpoint_required,
+        unity_backup.toggle_scene_object_sync,
+        pre_write_checkpoint_required=unity_backup._scene_toggle_checkpoint_required,
     )
     register_write_handler(
         "vrcforge_remap_skinned_mesh_bone",
@@ -15510,258 +13238,25 @@ SHADER_VISION_PROTECTION = ShaderVisionProtectionService(
     ),
 )
 
-def _broadcast_agent_recoveries() -> None:
-    EVENT_BUS.broadcast_from_sync(
-        "agentRecoveries",
-        AGENT_GATEWAY.checkpoint_recovery.list_interrupted_apply_recoveries(),
-    )
-
-
-def _probe_interrupted_import_readback(recovery: dict[str, Any]) -> dict[str, Any]:
-    from unity_import_recovery import verify_interrupted_package_import
-    import tarfile
-
-    hint = ensure_dict(recovery.get("readbackHint"))
-    job_id = str(recovery.get("jobId") or hint.get("jobId") or hint.get("job_id")
-                 or ensure_dict(recovery.get("resultSummary")).get("jobId") or "").strip().lower()
-    if not job_id:
-        return {"status": "unknown", "reason": "The original import did not record a Unity job ID."}
-    status = unity_job_status._read_unitypackage_import_status_sync({"projectPath": recovery["projectRoot"], "jobId": job_id})
-    raw_state = str(status.get("status") or "").strip().casefold()
-    if status.get("pending") is True or raw_state in {"pending", "queued", "running", "in_progress"}:
-        return {"status": "pending", "jobId": job_id, "readback": status}
-    if status.get("ok") is True and raw_state == "completed":
-        audit_path = AGENT_GATEWAY.approval_transactions._ports.audit_log_path()
-        try:
-            proof = verify_interrupted_package_import(recovery, status, audit_path=audit_path,
-                                                      runtime_path=audit_path.with_name("runtime-runs.jsonl"))
-        except (OSError, ValueError, TypeError, KeyError, RuntimeError, tarfile.TarError) as exc:
-            return {"status": "unknown", "needsUserAttention": True,
-                    "reason": f"Package import readback could not verify integrity: {exc}", "readback": status}
-        return {
-            "status": "partial",
-            "resolution": "verified_partial_import",
-            "readback": proof,
-            "what": "Verified partial UnityPackage import after Unity reconnected.",
-            "why": "The package commit is verified on disk and in Unity. Post-import steps are incomplete.",
-            "next": "Run refresh or continue remaining workflow steps if needed.",
-        }
-    if raw_state in {"cancelled", "rejected", "not_started"} and status.get("mutationStarted") is False:
-        return {"status": "not_executed", "readback": status}
-    is_partial_import_readback = (
-        recovery.get("status") == "partial"
-        and recovery.get("resolution") == "partial_step_stopped_resumable"
-    )
-    if raw_state == "unavailable" and str(status.get("reason") or "").strip().casefold() == "unitypackage_import_job_not_found":
-        return {
-            "status": "job_unavailable",
-            "needsUserAttention": False,
-            "importJobUnavailable": True,
-            "readback": status,
-            "reason": "unitypackage_import_job_not_found",
-            "what": "The original UnityPackage import job is no longer available in this Unity Editor session.",
-            "why": "Unity SessionState no longer holds this import job; the earlier import remains unverified without claiming success or failure.",
-            "next": "Inspect the affected project assets directly if verification is still needed.",
-        }
-    return {"status": "unknown", "needsUserAttention": not is_partial_import_readback, "readback": status,
-            "reason": str(status.get("readbackFailureReason") or status.get("error")
-                          or status.get("reason") or "Package import state after interruption could not be confirmed.")}
-
-
-def _probe_interrupted_apply_recovery_readback(recovery: dict[str, Any]) -> dict[str, Any] | None:
-    """Probe connected Unity / disk state to settle one interrupted apply recovery."""
-    from apply_recovery_recheck import is_scene_save_recovery, observe_scene_save_recovery
-
-    project_root = str(recovery.get("projectRoot") or "").strip()
-    target_tool = str(recovery.get("targetTool") or "").strip()
-    hint = recovery.get("readbackHint") if isinstance(recovery.get("readbackHint"), Mapping) else {}
-    job_id = str(recovery.get("jobId") or hint.get("jobId") or hint.get("job_id") or "").strip().lower()
-
-    if recovery.get("importOperation") or target_tool == "vrcforge_import_outfit_package":
-        try:
-            return _probe_interrupted_import_readback(recovery)
-        except UnityMcpError:
-            return None
-
-    if is_scene_save_recovery(recovery):
-        if not project_root or not Path(project_root).is_dir():
-            return {"status": "unavailable", "reason": "The recovery's Unity project could not be opened for observation."}
-
-        def read_scene(path: str) -> dict[str, Any]:
-            settings = load_dashboard_settings(build_agent_connection_request({"projectPath": project_root}))
-            result = invoke_unity_mcp(settings, "vrc_get_asset_info", {"recoveryScenePath": path}, preserve_tool_error=True)
-            return ensure_dict_payload(backend_values.extract_tool_result_payload(result), "recovery scene state")
-
-        return observe_scene_save_recovery(recovery, read_scene=read_scene)
-
-    if project_root and Path(project_root).is_dir():
-        try:
-            unity_status = UNITY_STATUS.build_unity_status_snapshot(project_root=Path(project_root))
-        except Exception:  # noqa: BLE001
-            return None
-        if unity_status.get("connected") is not True:
-            return None
-
-    base_params: dict[str, Any] = {"projectPath": project_root} if project_root else {}
-
-    if target_tool == "vrcforge_remap_skinned_mesh_bone" and project_root:
-        return probe_remap_recovery_readback(
-            recovery,
-            project_root=project_root,
-            read_gameobject=unity_scene.get_gameobject_sync,
-            inspect_usage=unity_skinning.inspect_skinned_mesh_bone_usage_sync,
-        )
-
-    if target_tool == "vrcforge_setup_outfit" and job_id and project_root:
-        try:
-            setup_status = unity_job_status.get_setup_outfit_status_sync({"projectPath": project_root, "jobId": job_id})
-        except Exception:  # noqa: BLE001
-            return None
-        raw_state = str(setup_status.get("status") or "").strip().casefold()
-        if setup_status.get("pending") is True or raw_state in {"pending", "queued", "running", "in_progress"}:
-            return {"status": "pending", "jobId": job_id, "readback": setup_status}
-        if setup_status.get("ok") is True and raw_state == "completed":
-            return {"status": "done", "readback": setup_status}
-        if setup_status.get("mutationStarted") is False and raw_state in {"cancelled", "rejected", "not_started", "failed"}:
-            return {"status": "not_executed", "readback": setup_status}
-        return {
-            "status": "unknown",
-            "needsUserAttention": True,
-            "reason": str(setup_status.get("error") or "Setup Outfit job state could not be confirmed."),
-            "readback": setup_status,
-        }
-
-    if target_tool == "vrcforge_gesture_manager_enter_play_mode" and project_root:
-        avatar_path = str(recovery.get("avatarPath") or hint.get("avatarPath") or hint.get("avatar_path") or "").strip("/")
-        try:
-            gm_status = read_gesture_manager_status_sync({"projectPath": project_root, "avatarPath": avatar_path})
-        except Exception:  # noqa: BLE001
-            return None
-        if gm_status.get("enterPlayModePending") is True:
-            return {"status": "pending", "readback": gm_status}
-        if gm_status.get("ok") is True and gm_status.get("isPlayMode") is True:
-            managers = gm_status.get("managers") if isinstance(gm_status.get("managers"), list) else []
-            if any(isinstance(m, Mapping) and m.get("moduleConnected") is True for m in managers):
-                return {"status": "done", "readback": gm_status}
-        if gm_status.get("ok") is True and gm_status.get("isPlayMode") is False and gm_status.get("enterPlayModePending") is False:
-            return {"status": "not_executed", "readback": gm_status}
-        return {
-            "status": "unknown",
-            "needsUserAttention": True,
-            "reason": str(gm_status.get("error") or "Gesture Manager state after Play Mode transition is ambiguous."),
-            "readback": gm_status,
-        }
-
-    if job_id and project_root:
-        try:
-            settings = load_dashboard_settings(build_agent_connection_request(base_params))
-            job_status = ensure_dict_payload(
-                backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_poll_job", {"job_id": job_id}, preserve_tool_error=True)),
-                "poll job",
-            )
-        except Exception:  # noqa: BLE001
-            return None
-        raw_state = str(job_status.get("status") or "").strip().casefold()
-        if job_status.get("pending") is True or raw_state in {"pending", "queued", "running", "in_progress", "initializing_sdk"}:
-            return {"status": "pending", "jobId": job_id, "readback": job_status}
-        if job_status.get("ok") is True and raw_state in {"completed", "done"}:
-            return {"status": "done", "readback": job_status}
-        if job_status.get("mutationStarted") is False:
-            return {"status": "not_executed", "readback": job_status}
-        return {
-            "status": "unknown",
-            "needsUserAttention": True,
-            "reason": str(job_status.get("error") or "Async job did not complete cleanly."),
-            "readback": job_status,
-        }
-
-    go_path = str(hint.get("gameObjectPath") or hint.get("game_object_path") or hint.get("objectPath") or hint.get("object_path") or "").strip()
-    if project_root and go_path:
-        if target_tool == "vrcforge_set_gameobject_active" and isinstance(hint.get("active", hint.get("isActive")), bool):
-            expected_active = bool(hint.get("active", hint.get("isActive")))
-            try:
-                go = unity_scene.get_gameobject_sync({"projectPath": project_root, "gameObjectPath": go_path})
-            except Exception:  # noqa: BLE001
-                return None
-            if not go.get("ok"):
-                return {
-                    "status": "unknown",
-                    "needsUserAttention": True,
-                    "reason": f"Target GameObject '{go_path}' was not found during auto-readback.",
-                    "readback": go,
-                }
-            if isinstance(go.get("activeSelf"), bool):
-                return {
-                    "status": "done" if go["activeSelf"] is expected_active else "not_executed",
-                    "readback": go,
-                }
-        if target_tool == "vrcforge_delete_gameobject":
-            try:
-                go = unity_scene.get_gameobject_sync({"projectPath": project_root, "gameObjectPath": go_path})
-            except Exception as exc:
-                go = {"ok": False, "error": str(exc)}
-            if go.get("ok") is True:
-                return {"status": "not_executed", "readback": go}
-            if go.get("code") == "gameobject_not_found":
-                return {"status": "done", "readback": {"gameObjectPath": go_path, "exists": False, "code": go["code"]}}
-            why = str(go.get("error") or "The object read could not confirm whether deletion completed.")
-            return {"status": "unknown", "needsUserAttention": True, "reason": why, "why": why,
-                    "what": "Could not verify the interrupted deletion.", "readback": go,
-                    "next": {"action": "follow_instruction", "instruction": f"Read {go_path} before retrying any write."}}
-        comp_type = str(hint.get("componentType") or "").strip()
-        prop_path = str(hint.get("propertyPath") or hint.get("serializedPropertyPath") or "").strip()
-        if comp_type and prop_path and "value" in hint:
-            prop_params: dict[str, Any] = {
-                "projectPath": project_root,
-                "gameObjectPath": go_path,
-                "componentType": comp_type,
-                "componentIndex": int(hint.get("componentIndex") or 0),
-                ("propertyPath" if "propertyPath" in hint else "serializedPropertyPath"): prop_path,
-            }
-            try:
-                prop_read = unity_editor.read_component_property_sync(prop_params)
-            except Exception:  # noqa: BLE001
-                return None
-            if not prop_read.get("ok"):
-                return {
-                    "status": "unknown",
-                    "needsUserAttention": True,
-                    "reason": str(prop_read.get("error") or f"Could not read back {comp_type}.{prop_path} on '{go_path}'."),
-                    "readback": prop_read,
-                }
-            if "propertyValue" not in prop_read or prop_read.get("valueIncomplete") or prop_read.get("valueTruncated"):
-                return {"status": "unknown", "needsUserAttention": True,
-                        "reason": "Unity did not return a complete property value.", "readback": prop_read}
-            actual_val = prop_read["propertyValue"]
-            if actual_val == hint["value"] and isinstance(actual_val, bool) == isinstance(hint["value"], bool):
-                return {"status": "done", "readback": prop_read}
-            return {
-                "status": "unknown",
-                "needsUserAttention": True,
-                "reason": f"Current property value on '{go_path}' ({actual_val!r}) does not match expected write.",
-                "readback": prop_read,
-            }
-
-    return {
-        "status": "unavailable",
-        "reason": f"No automatic readback is available for {target_tool or 'this interrupted write'}.",
-    }
-
 
 AGENT_GATEWAY.checkpoint_recovery.checkpoint_project_root_resolver = lambda: workspace_selection.DASHBOARD_STATE.selected_project_path if workspace_selection.DASHBOARD_STATE else ""
 AGENT_GATEWAY.checkpoint_recovery.project_lifecycle_receipts_dir_resolver = lambda: workspace_projects.PROJECT_LIFECYCLES.receipts_dir
-AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = prepare_unity_checkpoint_sync
-AGENT_GATEWAY.approval_transactions.checkpoint_scene_persist_handler = persist_checkpoint_open_scenes_sync
-AGENT_GATEWAY.approval_transactions.shell_asset_refresh_handler = lambda project, paths: reload_unity_checkpoint_sync(
+AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = unity_checkpoint_io.prepare_unity_checkpoint_sync
+AGENT_GATEWAY.approval_transactions.checkpoint_scene_persist_handler = unity_checkpoint_io.persist_checkpoint_open_scenes_sync
+AGENT_GATEWAY.approval_transactions.shell_asset_refresh_handler = lambda project, paths: unity_checkpoint_io.reload_unity_checkpoint_sync(
     project, {"restoredFiles": paths, "refreshAssets": True},
 )
-AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler = prepare_unity_checkpoint_restore_sync
-AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler = reload_unity_checkpoint_sync
-AGENT_GATEWAY.checkpoint_recovery.scene_precision_rollback_handler = rollback_unity_scene_precision_sync
+AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_prepare_handler = unity_checkpoint_io.prepare_unity_checkpoint_restore_sync
+AGENT_GATEWAY.checkpoint_recovery.checkpoint_restore_handler = unity_checkpoint_io.reload_unity_checkpoint_sync
+AGENT_GATEWAY.checkpoint_recovery.scene_precision_rollback_handler = unity_checkpoint_io.rollback_unity_scene_precision_sync
 AGENT_GATEWAY.approval_transactions.auto_approval_reviewer = _review_auto_approval
 AGENT_GATEWAY.approval_transactions.scoped_approval_reviewer = _review_auto_approval
-AGENT_GATEWAY.approval_transactions.recovery_readback_probe = _probe_interrupted_apply_recovery_readback
-AGENT_GATEWAY.approval_transactions.on_recovery_changed = _broadcast_agent_recoveries
+AGENT_GATEWAY.approval_transactions.recovery_readback_probe = RECOVERY_READBACK.probe_interrupted_apply_recovery_readback
+AGENT_GATEWAY.approval_transactions.on_recovery_changed = partial(
+    broadcast_agent_recoveries,
+    list_recoveries=AGENT_GATEWAY.checkpoint_recovery.list_interrupted_apply_recoveries,
+    broadcast_from_sync=EVENT_BUS.broadcast_from_sync,
+)
 AGENT_GATEWAY.shell.bind_auto_reviewer(lambda evidence: review_auto_shell(evidence, _request_approval_review))
 
 register_agent_gateway_tools()

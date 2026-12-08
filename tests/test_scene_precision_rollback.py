@@ -1,5 +1,6 @@
 """Tests for Commit 3 of 四 · 3: precision in-memory scene rollback (strategy='scene_precision')."""
 from __future__ import annotations
+from backend.unity import checkpoint_io
 
 import copy
 import json
@@ -10,10 +11,11 @@ from types import SimpleNamespace
 
 import pytest
 
-import agent_checkpoint_recovery
+import backend.approval.recovery
 import dashboard_server as server
 from agent_gateway import AgentGateway
 from test_agent_checkpoint_recovery_service import _gateway
+import backend.approval.transactions as approval_transactions
 from test_material_checkpoint_safety_lane import _run_safety_probe, _safety_predicate_methods
 from unity_blendshape_checkpoint import prepare_blendshape_checkpoint
 from unity_component_checkpoint import prepare_component_property_checkpoint
@@ -25,17 +27,17 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_scene_precision_rollback_dispatches_once_without_replaying(tmp_path, monkeypatch):
     settings = SimpleNamespace(unity_mcp_timeout_seconds=15, unity_mcp_retries=3)
-    monkeypatch.setattr(server, "load_dashboard_settings", lambda _: settings)
-    monkeypatch.setattr(server, "_checkpoint_restore_editor_is_definitely_closed", lambda _: False)
-    monkeypatch.setattr(server, "normalize_unity_checkpoint_result", lambda result, _: result)
+    monkeypatch.setattr(checkpoint_io, "load_dashboard_settings", lambda _: settings)
+    monkeypatch.setattr(checkpoint_io, "_checkpoint_restore_editor_is_definitely_closed", lambda _: False)
+    monkeypatch.setattr(checkpoint_io, "normalize_unity_checkpoint_result", lambda result, _: result)
     calls = []
 
     def invoke(settings, tool_name, request, **options):
         calls.append((settings.unity_mcp_retries, tool_name, request, options))
         return {"ok": True, "status": "rolled_back"}
 
-    monkeypatch.setattr(server, "invoke_unity_mcp", invoke)
-    result = server.rollback_unity_scene_precision_sync(tmp_path, {
+    monkeypatch.setattr(checkpoint_io, "invoke_unity_mcp", invoke)
+    result = checkpoint_io.rollback_unity_scene_precision_sync(tmp_path, {
         "id": "ckpt_scene", "sessionToken": "session", "sceneMutationJournalId": "smj_example",
     })
     assert result["status"] == "rolled_back"
@@ -84,7 +86,7 @@ def _scene_target(root: Path, *, scope: str = "object", untitled: bool = False) 
     return target
 
 
-def test_pure_scene_writes_create_scene_precision_checkpoint_with_no_zip_saved_or_untitled(tmp_path):
+def test_pure_scene_writes_create_scene_precision_checkpoint_with_no_zip_saved_or_untitled(tmp_path, monkeypatch):
     root = _make_project(tmp_path)
     app_dir = tmp_path / "app"
 
@@ -92,10 +94,7 @@ def test_pure_scene_writes_create_scene_precision_checkpoint_with_no_zip_saved_o
         target = _scene_target(root, scope="object", untitled=untitled)
         gw = _gateway(app_dir / ("u" if untitled else "s"))
         svc = gw.approval_transactions
-        svc._ports = replace(
-            svc._ports,
-            run_git=lambda *a, **k: {"ok": False, "returncode": 1, "stdout": "", "error": "not git"},
-        )
+        monkeypatch.setattr(approval_transactions, "run_git", lambda *a, **k: {"ok": False, "returncode": 1, "stdout": "", "error": "not git"})
 
         def prepare_scene(project_root, arguments):
             return prepare_scene_workflow_checkpoint(
@@ -395,14 +394,14 @@ static int Main(){
     assert "PASS rollback_scene safety gate" in _run_safety_probe(tmp_path, program)
 
 
-def test_mixed_and_project_scope_tools_still_use_archive_strategy(tmp_path):
+def test_mixed_and_project_scope_tools_still_use_archive_strategy(tmp_path, monkeypatch):
     root = _make_project(tmp_path)
     (root / "Assets" / "Menu.asset").write_text("menu", encoding="utf-8")
     (root / "Assets" / "Menu.asset.meta").write_text("guid: " + "b" * 32 + "\n", encoding="utf-8")
     target = _scene_target(root, scope="component")
     gw = _gateway(tmp_path / "app")
     svc = gw.approval_transactions
-    svc._ports = replace(svc._ports, run_git=lambda *a, **k: {"ok": False, "returncode": 1, "stdout": "", "error": "not git"})
+    monkeypatch.setattr(approval_transactions, "run_git", lambda *a, **k: {"ok": False, "returncode": 1, "stdout": "", "error": "not git"})
 
     # Project-scoped property (MonoBehaviour/ModularAvatar setter callbacks) keeps archive ZIP, NOT scene_precision
     comp_preflight = prepare_component_property_checkpoint(

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.unity import checkpoint_footprint
 
 from pathlib import Path
 
@@ -42,7 +43,7 @@ def test_code_bearing_dispatch_accepts_only_full_project_receipt(tmp_path: Path,
         return {"ok": True, "archiveScopeReason": "code_bearing_package_full_project"}
 
     monkeypatch.setattr("unity_import_checkpoint.prepare_import_asset_checkpoint", helper)
-    result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         project,
         {**_arguments(project, _facts(code_bearing=True)), "_checkpointTargetTool": "vrcforge_import_outfit_package"},
     )
@@ -61,7 +62,7 @@ def test_code_bearing_dispatch_rejects_exact_scope_receipt_without_fallback(tmp_
         return {"ok": True, "archiveScopeReason": "sealed_import_complete_asset_footprint"}
 
     monkeypatch.setattr("unity_import_checkpoint.prepare_import_asset_checkpoint", helper)
-    result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         project,
         {**_arguments(project, _facts(code_bearing=True)), "_checkpointTargetTool": "vrcforge_import_outfit_package"},
     )
@@ -83,7 +84,7 @@ def test_plain_dispatch_keeps_exact_scope_receipt(tmp_path: Path, monkeypatch) -
             "archiveScopeReason": "sealed_import_complete_asset_footprint",
         },
     )
-    result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         project,
         {**_arguments(project, _facts(code_bearing=False)), "_checkpointTargetTool": "vrcforge_import_outfit_package"},
     )
@@ -106,7 +107,7 @@ def test_code_bearing_dispatch_rejects_missing_scope_contract_before_helper(tmp_
 
     monkeypatch.setattr("unity_import_checkpoint.prepare_import_asset_checkpoint", helper)
     facts = {"codePayloadCount": 1, "codeBearingPackage": True}
-    result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         project,
         {**_arguments(project, facts), "_checkpointTargetTool": "vrcforge_import_outfit_package"},
     )
@@ -135,7 +136,7 @@ def test_legacy_asmdef_only_plan_cannot_be_upgraded_by_archive_scan(tmp_path: Pa
         "recommendedRiskLevel": "medium",
         "reasonCodes": [],
     }
-    result = dashboard_server.prepare_authoritative_unity_checkpoint_sync(
+    result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         project,
         {**_arguments(project, legacy_facts), "_checkpointTargetTool": "vrcforge_import_outfit_package"},
     )

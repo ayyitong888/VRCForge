@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.unity import approved_writes
 
 from contextlib import nullcontext
 
@@ -29,12 +30,12 @@ def test_unity_write_journal_warning_survives_app_and_external_receipts(monkeypa
     if failure:
         result.update(success=False, code="test_write_failed", error="test write did not run",
                       data={"mutationStarted": False, "commitState": "not_started"})
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda *_: None)
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *_args, **_kwargs: backend_values.McpResult(
+    monkeypatch.setattr(approved_writes, "load_dashboard_settings", lambda *_: None)
+    monkeypatch.setattr(approved_writes, "invoke_unity_mcp", lambda *_args, **_kwargs: backend_values.McpResult(
         exit_code=int(failure), stdout="", stderr="",
         payload={"structuredContent": result, "isError": failure},
     ))
-    receipt = dashboard_server.unity_mcp_write_sync(args)
+    receipt = approved_writes.unity_mcp_write_sync(args)
     assert receipt["ok"] is not failure, receipt
     status = "not_executed" if failure else "pending"
     for surface in ("internal", "external"):

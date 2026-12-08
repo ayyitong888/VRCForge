@@ -1015,7 +1015,7 @@ def test_skill_init_write_exports_installs_projects_and_loads_as_request_only(
     assert target_calls == []
     package_events = [
         event
-        for event in gateway.approval_transactions.recent_audit_logs(limit=20)
+        for event in gateway.audit.recent_audit_logs(limit=20)
         if event.get("event") == "runtime_skill_package_loaded"
     ]
     assert package_events[-1]["packageId"] == "community.example.request-only-writer"

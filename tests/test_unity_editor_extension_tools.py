@@ -1,4 +1,5 @@
 """Editor plugin controls reuse the existing approval, identity and Core routes."""
+from backend.unity import checkpoint_io
 import jsonschema
 import pytest
 
@@ -42,6 +43,6 @@ def test_gateway_menu_plan_and_checkpoint_dispatch(monkeypatch, tmp_path):
     assert handler.pre_write_checkpoint_required
     assert handler.approved_execution_plan_builder(args) == [("vrc_execute_unity_editor_menu", editor_menu_request(args))]
     calls = []
-    monkeypatch.setattr(server, "prepare_unity_checkpoint_sync", lambda root: calls.append(root) or {"ok": True})
+    monkeypatch.setattr(checkpoint_io, "prepare_unity_checkpoint_sync", lambda root: calls.append(root) or {"ok": True})
     assert handler.checkpoint_prepare_handler(tmp_path, {**args, "_checkpointTargetTool": handler.name}) == {"ok": True}
     assert calls == [tmp_path]

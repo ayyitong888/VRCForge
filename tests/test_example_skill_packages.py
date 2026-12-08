@@ -368,7 +368,7 @@ def test_example_skill_package_trust_import_execute_and_audit(
         assert loaded["entrypointTool"] == case["entrypoint_tool"]
         assert [call["tool"] for call in calls] == [case["entrypoint_tool"]]
 
-    runtime_audit = gateway.approval_transactions.recent_audit_logs(limit=50)
+    runtime_audit = gateway.audit.recent_audit_logs(limit=50)
     runtime_events = [entry["event"] for entry in runtime_audit]
     assert "runtime_skill_package_loaded" in runtime_events
     loaded_events = [entry for entry in runtime_audit if entry.get("event") == "runtime_skill_package_loaded"]
@@ -433,7 +433,7 @@ def test_signed_material_package_install_projection_and_runtime_support_are_comp
     assert json.loads(support["workflows/material-preset-pack.json"])["steps"][0]["tool"] == "vrcforge_request_apply"
     assert json.loads(support["presets/material-presets.json"])["schema"] == "vrcforge.material-preset-pack.v1"
     package_events = [
-        event for event in gateway.approval_transactions.recent_audit_logs(limit=20) if event.get("event") == "runtime_skill_package_loaded"
+        event for event in gateway.audit.recent_audit_logs(limit=20) if event.get("event") == "runtime_skill_package_loaded"
     ]
     assert package_events[-1]["packageId"] == "community.examples.material-preset-pack"
     assert package_events[-1]["signerFingerprint"] == key_pair.fingerprint

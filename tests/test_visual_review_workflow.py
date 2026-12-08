@@ -1,4 +1,5 @@
 """Offline native runtime review from a verified write to the linked human verdict."""
+from backend.unity import backup
 
 from backend.unity import outfits
 import json
@@ -77,10 +78,10 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
         return {"ok": True, "readbackVerified": True, "committed": True, "gameObjectPath": object_path,
                 "sceneSaved": False, "inMemoryReadback": True, "oldActive": before, "newActive": active}
 
-    monkeypatch.setattr(dashboard, "load_dashboard_settings", lambda *_: object())
+    monkeypatch.setattr(backup, "load_dashboard_settings", lambda *_: object())
     monkeypatch.setattr(outfits, "toggle_scene_object_direct", toggle)
-    gateway.register_tool(TOGGLE, "Toggle the fixture object.", "write/fixture", dashboard.toggle_scene_object_sync, write=True)
-    gateway.approval_transactions.register_write_handler(TOGGLE, "Toggle visibility.", "medium", dashboard.toggle_scene_object_sync,
+    gateway.register_tool(TOGGLE, "Toggle the fixture object.", "write/fixture", backup.toggle_scene_object_sync, write=True)
+    gateway.approval_transactions.register_write_handler(TOGGLE, "Toggle visibility.", "medium", backup.toggle_scene_object_sync,
                                                         pre_write_checkpoint_required=False)
 
     authority = dashboard.ManagedVisualCaptureAuthority(tmp_path)

@@ -18,12 +18,12 @@ def test_component_recovery_reads_the_core_property_value(monkeypatch, tmp_path)
     monkeypatch.setattr(type(server.UNITY_STATUS), "build_unity_status_snapshot", lambda self, **_: {"connected": True})
     receipt = {"ok": True, "propertyPath": "enabled", "propertyValue": False, "valueIncomplete": False}
     monkeypatch.setattr(unity_editor, "read_component_property_sync", lambda _: receipt)
-    assert server._probe_interrupted_apply_recovery_readback(recovery)["status"] == "done"
+    assert server.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(recovery)["status"] == "done"
     receipt["propertyValue"] = True
-    assert server._probe_interrupted_apply_recovery_readback(recovery)["status"] == "unknown"
+    assert server.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(recovery)["status"] == "unknown"
     receipt.pop("propertyValue")
     hint["value"] = None
-    assert server._probe_interrupted_apply_recovery_readback(recovery)["status"] == "unknown"
+    assert server.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(recovery)["status"] == "unknown"
 
 
 def create_unity_project(root: Path) -> Path:

@@ -6,7 +6,7 @@ from contextlib import nullcontext
 from types import SimpleNamespace
 
 from backend.common import values as backend_values
-from agent_approval_transactions import AgentApprovalTransactionService
+from backend.approval.transactions import AgentApprovalTransactionService
 from agent_gateway import AgentGateway
 from approved_unity_execution import current_approved_unity_execution
 

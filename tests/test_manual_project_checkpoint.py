@@ -3,7 +3,7 @@ from __future__ import annotations
 import zipfile
 from pathlib import Path
 
-import agent_checkpoint_recovery
+import backend.approval.recovery
 from agent_gateway import AgentGateway
 from external_mcp_tool_blocks import EXTERNAL_MCP_WRITE_TOOL_BLOCKS
 from mcp_tool_descriptor import write_runtime_identity_required
@@ -124,7 +124,7 @@ def test_manual_checkpoint_archive_failure_removes_partial_archive(tmp_path: Pat
     def fail_archive_write(*_args, **_kwargs):
         raise OSError("fixture archive write failure")
 
-    monkeypatch.setattr(agent_checkpoint_recovery.zipfile.ZipFile, "write", fail_archive_write)
+    monkeypatch.setattr(backend.approval.recovery.zipfile.ZipFile, "write", fail_archive_write)
     result = gateway.approval_transactions.create_manual_project_checkpoint({"projectPath": str(project)})
     assert result["ok"] is False and result["status"] == "failed"
     archive_path = Path(result["archivePath"])

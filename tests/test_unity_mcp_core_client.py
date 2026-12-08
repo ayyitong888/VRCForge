@@ -1007,7 +1007,7 @@ def test_agent_gateway_persists_outer_to_core_request_trace_when_handler_strips_
 
     persisted = [
         json.loads(line)
-        for line in gateway.audit_log_path.read_text(encoding="utf-8").splitlines()
+        for line in gateway.audit.path.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
     tool_event = next(event for event in persisted if event.get("event") == "tool_call")
@@ -1070,7 +1070,7 @@ def test_agent_gateway_persists_outer_to_core_request_trace_on_core_failure(
 
     persisted = [
         json.loads(line)
-        for line in gateway.audit_log_path.read_text(encoding="utf-8").splitlines()
+        for line in gateway.audit.path.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
     tool_event = next(event for event in persisted if event.get("event") == "tool_call")

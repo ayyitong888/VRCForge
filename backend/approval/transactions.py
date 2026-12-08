@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from backend.unity.results import confirmed_atomic_rollback_failure
+
 import copy
 import hmac
 import math
@@ -66,27 +68,18 @@ from backend.external.catalog import external_mcp_typed_wrapper_allowed
 from tool_usage_contract import tool_usage_description
 from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION, WRAPPER_ONLY_WRITE_TARGETS, normalize_exposure_layer
 from backend.memory.instructions import UserConstraintsSnapshot
-from agent_gateway import (
-    APPLY_RECOVERY_ACTIVE_STATUSES,
-    APPLY_RECOVERY_EXEMPT_WRITE_TARGETS,
-    APPLY_RECOVERY_SCHEMA,
-    AUTO_APPROVAL_MANUAL_WRITE_TOKENS,
-    CHECKPOINT_RECORD_SCHEMA,
-    LOCAL_STATE_CHECKPOINT_SCOPE,
-    LOCAL_STATE_CHECKPOINT_TARGETS,
-    PROJECT_CHAT_CHECKPOINT_MEMBER,
-    PROJECT_CHAT_CHECKPOINT_TARGET,
-    ROLLBACK_COVERAGE_AUDIT_SCHEMA,
-    ROLLBACK_POLICY_SCHEMA,
-    UNITY_PROJECT_CHECKPOINT_SCOPE,
-    WRITE_PATH_KEY_MARKERS,
-    bind_approved_unity_execution,
-    build_approved_unity_execution_plan,
-    capture_unity_mcp_core_call_audits,
-    create_approved_unity_execution_plan,
-    extract_approval_id,
-    validate_approved_unity_execution_plan,
+from backend.approval.checkpoints import (
+    CHECKPOINT_RECORD_SCHEMA, LOCAL_STATE_CHECKPOINT_SCOPE, LOCAL_STATE_CHECKPOINT_TARGETS,
+    PROJECT_CHAT_CHECKPOINT_MEMBER, PROJECT_CHAT_CHECKPOINT_TARGET, ROLLBACK_COVERAGE_AUDIT_SCHEMA,
+    UNITY_PROJECT_CHECKPOINT_SCOPE, checkpoint_pathspecs, is_unity_project_root, run_git,
 )
+from backend.approval.policy import AUTO_APPROVAL_MANUAL_WRITE_TOKENS, WRITE_PATH_KEY_MARKERS, extract_approval_id, write_handler_allows_future_category
+from backend.approval.recovery_values import APPLY_RECOVERY_ACTIVE_STATUSES, APPLY_RECOVERY_EXEMPT_WRITE_TARGETS, APPLY_RECOVERY_SCHEMA, ROLLBACK_POLICY_SCHEMA
+from approved_unity_execution import (
+    bind_approved_unity_execution, build_approved_unity_execution_plan,
+    create_approved_unity_execution_plan, validate_approved_unity_execution_plan,
+)
+from unity_mcp_core_client import capture_unity_mcp_core_call_audits
 from agent_approval_policy import (
     CHECKPOINT_RESTORE_MANUAL_APPROVAL_REASON,
     OWNED_ROLLBACK_ARGUMENT,
@@ -961,56 +954,6 @@ def _failure_has_active_job(failure_result: Any, write_failure: Mapping[str, Any
     return job_id
 
 
-def _confirmed_atomic_rollback_failure(result: Any, facts: Mapping[str, Any] | None = None) -> bool:
-    """Accept only explicit, consistent domain restoration facts; never execute recovery."""
-    if not isinstance(result, Mapping):
-        return False
-    # The external MCP adapter may retain the Core domain result in one of
-    # these known envelope locations.  Inspect only these single-hop paths;
-    # never recursively search arbitrary payloads for a restoration flag.
-    rollback_facts: dict[str, Any] = {}
-    nested_sources: list[Mapping[str, Any]] = []
-    outcome = result.get("outcome")
-    if isinstance(outcome, Mapping) and isinstance(outcome.get("data"), Mapping):
-        nested_sources.append(outcome["data"])
-    error_details = result.get("errorDetails")
-    if isinstance(error_details, Mapping):
-        nested_sources.append(error_details)
-    envelope = result.get("result")
-    if isinstance(envelope, Mapping):
-        structured = envelope.get("structuredContent")
-        if isinstance(structured, Mapping) and isinstance(structured.get("data"), Mapping):
-            nested_sources.append(structured["data"])
-    for source in [result, *nested_sources]:
-        for key in (
-            "commitState", "restored", "commitStateKnown", "committed",
-            "cleanupRequired", "checkpointRecoveryRequired", "requestMayHaveCommitted",
-        ):
-            value = source.get(key)
-            if value is None:
-                continue
-            if key in rollback_facts and rollback_facts[key] != value:
-                return False
-            rollback_facts[key] = value
-    proven = bool(
-        rollback_facts.get("commitState") == "rolled_back"
-        and rollback_facts.get("restored") is True
-        and rollback_facts.get("commitStateKnown") is True
-        and rollback_facts.get("committed") is False
-        # Core's atomic rollback envelope omits cleanupRequired; an explicit
-        # true remains a conflict, while omission is covered by restored and
-        # checkpointRecoveryRequired=false.
-        and rollback_facts.get("cleanupRequired") is not True
-        and rollback_facts.get("checkpointRecoveryRequired") is False
-        and rollback_facts.get("requestMayHaveCommitted") is not True
-    )
-    return proven and (facts is None or (
-        (facts.get("status") == "rolled_back" or facts.get("commitState") == "rolled_back")
-        and facts.get("committed") is False
-        and facts.get("checkpointRecoveryRequired") is False
-    ))
-
-
 def _temporary_cleanup_only_failure(facts: Mapping[str, Any]) -> bool:
     return bool(
         facts.get("committed") is True
@@ -1083,15 +1026,11 @@ class ApprovalTransactionPorts:
     skills: ApprovalSkillsPort
     shell_manual_approval_reason: Callable[[dict[str, Any]], str]
     shell_execute_payload: Callable[..., dict[str, Any]]
-    checkpoint_pathspecs: Callable[[Path, Path], list[str]]
-    is_unity_project_root: Callable[[Path], bool]
     normalize_project_category_allow_rules: Callable[[Any], list[dict[str, Any]]]
-    run_git: Callable[..., dict[str, Any]]
     signal_background_activity: Callable[[str], None]
     tool_params_audit: Callable[[str, dict[str, Any]], dict[str, Any]]
     validated_memory_evidence_for_applied_write: Callable[..., dict[str, Any] | None]
     with_user_constraints: Callable[..., Any]
-    write_handler_allows_future_category: Callable[[AgentWriteHandler, dict[str, Any]], bool]
     write_handler_visible: Callable[..., bool]
     append_audit: Callable[[dict[str, Any]], None]
     authenticate: Callable[..., AgentGatewayConfig]
@@ -1282,6 +1221,10 @@ class AgentApprovalTransactionService:
         # set operations; it is never split per file or per Agent surface.
         self._receipt_registry: dict[str, dict[str, Any]] = {}
         self._restore_pending_approvals()
+
+    @property
+    def audit_log_path(self) -> Path:
+        return self._ports.audit_log_path()
 
     @contextmanager
     def _scan_mutation(
@@ -1684,6 +1627,9 @@ class AgentApprovalTransactionService:
                 failure_phase=stage, tool_routing_started=False, mutation_started=False, committed=False,
             ) from exc
 
+    def registered_write_handler(self, name: str) -> AgentWriteHandler | None:
+        return self._ports.state.write_handlers.get(name)
+
     def register_write_handler(
         self,
         name: str,
@@ -2044,7 +1990,7 @@ class AgentApprovalTransactionService:
             elif checkpoint.get("strategy") == "scene_precision":
                 has_exact_checkpoint = bool(checkpoint.get("sceneMutationJournalId") or checkpoint.get("sceneMutationJournalIds"))
             else:
-                from checkpoint_asset_footprint import has_valid_checkpoint_file_scope
+                from backend.unity.footprint import has_valid_checkpoint_file_scope
 
                 has_exact_checkpoint = has_valid_checkpoint_file_scope(checkpoint)
             if (checkpoint.get("ok") is not True or not checkpoint.get("id")
@@ -2305,7 +2251,7 @@ class AgentApprovalTransactionService:
             explicit_approval_reason=explicit_approval_reason,
             goal_delivery_id=str(params.get("goalDeliveryId") or params.get("goal_delivery_id") or "").strip(),
             approved_execution_plan=approved_execution_plan,
-            allow_future_eligible=self._ports.write_handler_allows_future_category(
+            allow_future_eligible=write_handler_allows_future_category(
                 write_handler,
                 {
                     "targetTool": target_tool,
@@ -2533,7 +2479,7 @@ class AgentApprovalTransactionService:
         write_handler: AgentWriteHandler,
         config: AgentGatewayConfig | None = None,
     ) -> dict[str, str] | None:
-        if not self._ports.write_handler_allows_future_category(write_handler, approval):
+        if not write_handler_allows_future_category(write_handler, approval):
             return None
         project_root = self._approval_project_root(approval)
         project_key = normalize_filesystem_path(project_root) if project_root else ""
@@ -3875,7 +3821,7 @@ class AgentApprovalTransactionService:
             write_handler = self._ports.state.write_handlers.get(target_tool)
             config = self._ports.ensure_config()
             scope = ensure_dict(approval.get("_savedRuleScope")) if config.execution_mode == "approval" else {}
-            if not scope and (write_handler is None or not self._ports.write_handler_allows_future_category(write_handler, approval)):
+            if not scope and (write_handler is None or not write_handler_allows_future_category(write_handler, approval)):
                 raise AgentGatewayError("This write target cannot be remembered for future approvals.", status_code=409)
             project_root = self._approval_project_root(approval)
             project_key = normalize_filesystem_path(project_root) if project_root else ""
@@ -3919,35 +3865,6 @@ class AgentApprovalTransactionService:
             expected_project_root=expected_project_root,
             global_only=global_only,
         )
-
-    def recent_audit_logs(self, limit: int = 100) -> list[dict[str, Any]]:
-        # Approval records run ~1MB each and the ledger rotates at 64MB, so a
-        # bounded newest-first window beats reading the whole file for a page
-        # of history; generations keep older entries reachable.
-        from atomic_file_replace import iter_jsonl_generations
-
-        bounded = max(1, min(limit, 500))
-        window_bytes = 4 * 1024 * 1024
-        entries: list[dict[str, Any]] = []
-        for path in iter_jsonl_generations(self._ports.audit_log_path()):
-            if len(entries) >= bounded or not path.exists():
-                continue
-            size = path.stat().st_size
-            with path.open("rb") as handle:
-                handle.seek(max(0, size - window_bytes))
-                chunk = handle.read().decode("utf-8", "replace")
-            lines = chunk.splitlines()
-            if size > window_bytes and lines:
-                lines = lines[1:]  # drop a possibly truncated head line
-            for line in reversed(lines):
-                try:
-                    entries.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
-                if len(entries) >= bounded:
-                    break
-        entries.reverse()
-        return entries
 
     def _call_write_handler(
         self,
@@ -4112,7 +4029,7 @@ class AgentApprovalTransactionService:
         verified = verified or (isinstance(console, Mapping) and console.get("status") in {"passed", "verified"})
         if pending or not verified:
             raise AgentGatewayError("Created-asset checkpoint requires verified terminal write completion.", status_code=409)
-        from checkpoint_asset_footprint import capture_created_asset_post_state
+        from backend.approval.checkpoints import capture_created_asset_post_state
 
         updated = capture_created_asset_post_state(Path(str(checkpoint["projectRoot"])), checkpoint)
         self._ports.checkpoint.append_checkpoint(updated)
@@ -4244,7 +4161,7 @@ class AgentApprovalTransactionService:
         if desktop_action_id:
             record.update(targetTool="vrcforge_agent_desktop_action", operationId=desktop_action_id)
         with self._ports.checkpoint.project_storage_scope(project_root):
-            if not self._ports.is_unity_project_root(project_root):
+            if not is_unity_project_root(project_root):
                 record.update(
                     ok=False,
                     blocking=True,
@@ -4311,7 +4228,7 @@ class AgentApprovalTransactionService:
         project_root = project_root.resolve()
         record = {**base_record, "projectRoot": str(project_root)}
         archive_files = _existing_checkpoint_archive_files(project_root, target_tool, arguments)
-        if not self._ports.is_unity_project_root(project_root):
+        if not is_unity_project_root(project_root):
             record.update(
                 {
                     "ok": False,
@@ -4528,15 +4445,15 @@ class AgentApprovalTransactionService:
             return record
         if record.get("archiveFiles"):
             return self._ports.checkpoint.create_archive_checkpoint(project_root, record)
-        git_root_result = self._ports.run_git(project_root, ["rev-parse", "--show-toplevel"])
+        git_root_result = run_git(project_root, ["rev-parse", "--show-toplevel"])
         if not git_root_result["ok"]:
             return self._ports.checkpoint.create_archive_checkpoint(project_root, record)
         git_root = Path(git_root_result["stdout"].strip()).resolve()
-        pathspecs = self._ports.checkpoint_pathspecs(git_root, project_root)
+        pathspecs = checkpoint_pathspecs(git_root, project_root)
         ignored_pathspecs = [
             pathspec
             for pathspec in pathspecs
-            if self._ports.run_git(
+            if run_git(
                 git_root,
                 ["check-ignore", "--quiet", "--no-index", "--", pathspec],
             ).get("returncode") == 0
@@ -4548,12 +4465,12 @@ class AgentApprovalTransactionService:
             ]
             record["gitFallbackReason"] = "project_path_ignored_by_enclosing_repository"
             return self._ports.checkpoint.create_archive_checkpoint(project_root, record)
-        base_commit_result = self._ports.run_git(git_root, ["rev-parse", "HEAD"])
+        base_commit_result = run_git(git_root, ["rev-parse", "HEAD"])
         base_commit = base_commit_result["stdout"].strip() if base_commit_result["ok"] else ""
         # A checkpoint must never stage files or advance the user's branch.
         # Only reuse HEAD when the scope has no ignored or untracked files
         # either. Ordinary porcelain alone does not identify those inputs.
-        status_before = self._ports.run_git(
+        status_before = run_git(
             git_root, ["--no-optional-locks", "status", "--porcelain", "--ignored=matching", "--", *pathspecs]
         )
         if not status_before["ok"]:
@@ -4991,7 +4908,7 @@ class AgentApprovalTransactionService:
         no_write_conflict: bool = False,
     ) -> dict[str, Any]:
         confirmed_no_write = _confirmed_no_write_failure(write_failure)
-        confirmed_rollback = _confirmed_atomic_rollback_failure(failure_result, write_failure)
+        confirmed_rollback = confirmed_atomic_rollback_failure(failure_result, write_failure)
         cleanup_only = _temporary_cleanup_only_failure(write_failure)
         active_job_id = _failure_has_active_job(failure_result, write_failure)
         wf_status = str(write_failure.get("status") or "").strip().lower()
@@ -6627,7 +6544,7 @@ class AgentApprovalTransactionService:
         recovery: dict[str, Any] | None = None
         try:
             if not write_handler.effect_declared and (
-                project_root is None or not self._ports.is_unity_project_root(project_root)
+                project_root is None or not is_unity_project_root(project_root)
             ):
                 raise AgentGatewayError(
                     "Provide the exact existing Unity project root as projectPath.",
@@ -7055,7 +6972,7 @@ class AgentApprovalTransactionService:
                 "mutationStarted": completion_outcome.get("mutationStarted"),
                 "mutationApplied": completion_outcome.get("mutationApplied"),
                 "persistenceState": completion_outcome.get("persistenceState") or "unknown",
-                "cleanupState": "complete" if _confirmed_atomic_rollback_failure(failure_result, write_failure) else "unknown" if handler_started else "not_applicable",
+                "cleanupState": "complete" if confirmed_atomic_rollback_failure(failure_result, write_failure) else "unknown" if handler_started else "not_applicable",
                 "retryable": False,
                 "nextAction": completion_outcome.get("nextAction"),
             }
@@ -7352,7 +7269,7 @@ class AgentApprovalTransactionService:
                 approval.pop(key, None)
             if reason:
                 approval.update(requiresExplicitApproval=True, autoApprovalBlocked=True, explicitApprovalReason=reason)
-        if self._approval_project_root(approval) and self._ports.write_handler_allows_future_category(handler, approval):
+        if self._approval_project_root(approval) and write_handler_allows_future_category(handler, approval):
             approval["allowFutureEligible"] = True
         else:
             approval.pop("allowFutureEligible", None)

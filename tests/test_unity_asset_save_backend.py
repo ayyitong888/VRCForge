@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.unity import approved_writes, checkpoint_footprint, checkpoint_io
 
 import zipfile
 from dataclasses import replace
@@ -6,7 +7,8 @@ from pathlib import Path
 
 import dashboard_server
 from agent_gateway import AgentGateway
-from agent_approval_transactions import _domain_write_receipt
+from backend.approval.transactions import _domain_write_receipt
+import backend.approval.transactions as approval_transactions
 from agent_tool_result_contract import normalize_agent_tool_result
 from external_mcp_tool_blocks import EXTERNAL_MCP_READ_TOOL_BLOCKS, EXTERNAL_MCP_WRITE_TOOL_BLOCKS
 from unity_execution_plans_scene import build_save_asset_wrapper_arguments
@@ -42,7 +44,7 @@ def test_single_asset_save_has_matching_inner_and_external_tool_surface() -> Non
         "projectPath": "D:/Unity/Avatar",
         "executionTarget": {"schema": "vrcforge.execution_target_ref.v1"},
     }
-    assert dashboard_server.build_unity_mcp_write_execution_plan(wrapper) == [
+    assert approved_writes.build_unity_mcp_write_execution_plan(wrapper) == [
         ("vrc_save_asset", {"assetPath": "Assets/Menu.asset", "preview": False})
     ]
 
@@ -80,14 +82,14 @@ def test_single_asset_save_has_matching_inner_and_external_tool_surface() -> Non
 
 def test_asset_save_checkpoint_snapshots_only_the_approved_asset_without_core_preflight(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(
-        dashboard_server, "save_asset_sync",
+        approved_writes, "save_asset_sync",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("checkpoint must not repeat Core preview")),
     )
     monkeypatch.setattr(
-        dashboard_server, "prepare_unity_checkpoint_sync",
+        checkpoint_io, "prepare_unity_checkpoint_sync",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("must not make a project-wide checkpoint")),
     )
-    prepared = dashboard_server.prepare_authoritative_unity_checkpoint_sync(
+    prepared = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(
         tmp_path,
         {
             "_checkpointTargetTool": "vrcforge_save_asset",
@@ -143,7 +145,7 @@ def test_registered_asset_save_handler_calls_core_once_and_normalizes_saved_and_
             calls.append((tool_name, dict(arguments)))
             return McpResult(0, "", "", {"structuredContent": raw})
 
-        monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+        monkeypatch.setattr(approved_writes, "invoke_unity_mcp", invoke)
         prepared_arguments, preview = handler.request_preparer(
             {"projectPath": "D:/Unity/Avatar", "assetPath": "Assets/Menu.asset"}, None,
         )
@@ -190,9 +192,10 @@ def test_prewrite_checkpoint_archives_only_asset_and_rejects_missing_asset_befor
         approved_execution_plan_builder=registered.approved_execution_plan_builder,
         requires_approved_execution_context=registered.requires_approved_execution_context,
     )
-    service._ports = replace(
-        service._ports,
-        run_git=lambda *_args, **_kwargs: {"ok": False, "returncode": 1, "stdout": "", "error": "no repository"},
+    monkeypatch.setattr(
+        approval_transactions,
+        "run_git",
+        lambda *_args, **_kwargs: {"ok": False, "returncode": 1, "stdout": "", "error": "no repository"},
     )
 
     calls = []
@@ -205,7 +208,7 @@ def test_prewrite_checkpoint_archives_only_asset_and_rejects_missing_asset_befor
             "mutationApplied": True, "committed": True, "commitState": "committed",
             "commitStateKnown": True, "verified": True,
         }})
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(approved_writes, "invoke_unity_mcp", invoke)
 
     prepared, _preview = registered.request_preparer(
         {"projectPath": str(project), "assetPath": "Assets/Menu.asset"}, None,
