@@ -54,14 +54,14 @@ def test_compaction_retains_runtime_state_without_budget_and_guard_counts_it(suc
     request = build(planner, turn.messages(), budget)
     assert 'modelTurnBudget' not in json.dumps(request)
     assert request['messages'][-1]['role'] == 'system'
-    with planner.bind_turn({}):
-        result, guard = planner.maybe_compact_native_context(request, turn)
+    with planner.turn_scope.bind({}):
+        result, guard = planner.native_compaction.compact(request, turn)
         assert result['messages'][-1] == request['messages'][-1]
-        measured = {**result, 'messages': context_instructions.project_provider_history(planner.current_turn_metadata, result['messages'])}
+        measured = {**result, 'messages': context_instructions.project_provider_history(planner.turn_scope.metadata, result['messages'])}
         tokens = estimate_runtime_context_tokens(json.dumps(measured, ensure_ascii=False, separators=(',', ':')))
         assert guard['beforeTokens'] == tokens
         without_budget = {**result, 'messages': result['messages'][:-1]}
-        assert context_budget.native_context_guard(planner.current_turn_metadata, planner.work_context_budget, without_budget)['beforeTokens'] < guard['beforeTokens']
+        assert context_budget.native_context_guard(planner.turn_scope.metadata, planner.work_context_budget, without_budget)['beforeTokens'] < guard['beforeTokens']
     assert turn.compaction['applied'] is success
     assert all(message['role'] != 'system' for message in state.native_conversation('s', binding='b')['messages'])
     assert 'modelTurnBudget' not in json.dumps(state.native_conversation('s', binding='b'))

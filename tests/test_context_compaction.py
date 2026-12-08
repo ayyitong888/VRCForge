@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.providers.errors import RuntimePlannerProviderCancelledError
 import json
 import unittest
 from concurrent.futures import CancelledError
@@ -36,9 +37,9 @@ class ContextCompactionTests(unittest.TestCase):
         def cancelled(_prompt: str) -> str:
             nonlocal calls
             calls += 1
-            raise dashboard_server.RuntimePlannerProviderCancelledError("stop")
+            raise RuntimePlannerProviderCancelledError("stop")
 
-        with self.assertRaises(dashboard_server.RuntimePlannerProviderCancelledError) as raised:
+        with self.assertRaises(RuntimePlannerProviderCancelledError) as raised:
             compact_context(
                 [{"role": "user", "text": "goal"}, {"role": "assistant", "text": "history"}],
                 summarizer=cancelled,
@@ -431,7 +432,7 @@ class ContextCompactionTests(unittest.TestCase):
 
 
 class ContextCompactionRouteTests(unittest.TestCase):
-    @patch("dashboard_server.request_llm_plan_with_metadata")
+    @patch("vrchat_blendshape_agent.request_llm_plan_with_metadata")
     @patch("dashboard_server.load_dashboard_settings")
     def test_manual_fallback_grounds_goal_in_original_user_message(self, mock_settings, mock_provider) -> None:
         mock_settings.return_value = SimpleNamespace(llm_provider="deepseek", llm_api_key="fixture", llm_model="fixture")
@@ -493,7 +494,7 @@ class ContextCompactionRouteTests(unittest.TestCase):
         self.assertEqual(payload["providerUsage"]["requestCount"], 0)
 
     def test_manual_route_rejects_invalid_requested_route_without_model_call(self) -> None:
-        with patch("dashboard_server.request_llm_plan_with_metadata") as provider:
+        with patch("vrchat_blendshape_agent.request_llm_plan_with_metadata") as provider:
             response = TestClient(dashboard_server.app).post("/api/app/agent/compact", json={
                 "history": [{"role": "user", "text": "Preserve this goal"}],
                 "provider": "untrusted-client-provider", "model": "untrusted-client-model",

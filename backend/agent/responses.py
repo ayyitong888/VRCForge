@@ -211,3 +211,13 @@ def native_action_payload(receipt, tools, *, catalog=None):
                       "arguments": raw, "summary": "Choose one tool at a time; none of these calls was executed.",
                       "issues": [{"path": "arguments", "code": "parallel_calls_unsupported"}]}
     return tool_selection.model_tool_payload(name, raw, tools, catalog=catalog, receipt=receipt)
+
+
+def native_tool_calls(receipt: Mapping[str, object]) -> tuple[list[dict], list[str]]:
+    calls = receipt.get("tool_calls") or []
+    if not isinstance(calls, list) or any(not isinstance(call, dict) or not isinstance(call.get("function"), dict) for call in calls):
+        raise ValueError("Invalid native tool call envelope.")
+    native_call_ids = [call.get("id") for call in calls]
+    if any(not isinstance(item, str) or not item.strip() for item in native_call_ids) or len(set(native_call_ids)) != len(native_call_ids):
+        raise ValueError("Native tool call IDs must be nonempty and unique.")
+    return calls, native_call_ids

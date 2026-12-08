@@ -1,3 +1,5 @@
+from tests.compaction_fixture import make_compactor
+from backend.providers.errors import RuntimePlannerProviderTimeoutError
 from hashlib import sha256
 import json
 from types import SimpleNamespace
@@ -6,7 +8,7 @@ import dashboard_server as dashboard
 import pytest
 
 from agent_gateway import AgentGateway
-from context_compaction import normalize_compaction_recovery
+from backend.sessions.history_format import normalize_compaction_recovery
 
 
 WARNING = "恢复日志读取异常，待确认写入记录可能不完整"
@@ -31,8 +33,8 @@ def compaction(tmp_path, monkeypatch):
                 raise reply
             return SimpleNamespace(text=reply)
 
-        compactor = dashboard._RuntimePlannerCompactor(SimpleNamespace(current_config=lambda: config),
-                                                        SimpleNamespace(plan=plan))
+        compactor = make_compactor(SimpleNamespace(current_config=lambda: config),
+                                                        SimpleNamespace(plan=plan), gateway)
         result = compactor.compact(({"role": "assistant", "text": "First step complete."},), {
             "handoff": True,
             "_nativeNarrative": True,
@@ -89,7 +91,7 @@ def test_missing_recovery_log_keeps_native_compaction_quiet(compaction):
 def test_dashboard_deadline_on_optional_rewrite_preserves_the_first_summary(compaction):
     _, _, run = compaction
     original = SUMMARY + "\n" + "A " * 16_000
-    result, _ = run((original, dashboard.RuntimePlannerProviderTimeoutError("compaction", 300)))
+    result, _ = run((original, RuntimePlannerProviderTimeoutError("compaction", 300)))
 
     assert result["summary"].startswith(SUMMARY)
     assert result["recovery"]["summary"] == original.strip()

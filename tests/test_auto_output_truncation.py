@@ -106,7 +106,7 @@ def _run_auto(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outputs: list, *,
 
     with _isolated_gateway(tmp_path) as gateway:
         with monkeypatch.context() as scoped:
-            scoped.setattr(dashboard_server, "PROVIDER_CONFIGURATION", configured)
+            scoped.setattr(dashboard_server._RUNTIME_PLANNER_TURN, "configuration", configured)
             if output_limit is not None:
                 scoped.setattr(type(dashboard_server.PROVIDER_MODEL_CATALOG), "resolve_output_limit",
                                lambda _self, _config: output_limit)

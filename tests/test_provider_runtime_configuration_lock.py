@@ -1,4 +1,5 @@
 """Offline lifecycle/config mutation guards; no provider, app, or Unity process."""
+from backend.providers.turn_model import RuntimePlannerProviderTurnBinding
 from dataclasses import replace
 import json
 from threading import Event, Thread
@@ -38,7 +39,7 @@ def test_reasoning_save_keeps_current_production_turn_snapshot(monkeypatch, tmp_
     owner, _ = setup_owner(tmp_path)
     monkeypatch.setattr(dashboard_server, "PROVIDER_CONFIGURATION", owner)
     monkeypatch.setattr(dashboard_server, "PROVIDER_MODEL_CATALOG", SimpleNamespace(resolve_context_limit=lambda _: 1024))
-    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
+    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
     with binding.bind({}):
         original = binding.current_config()
         with owner.configuration_change(api_config=replace(original, thinking_level="high")):

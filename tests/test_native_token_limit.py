@@ -1,4 +1,5 @@
 """A provider token boundary is not a transport disconnect or a valid receipt."""
+from backend.agent import failures as planner_failures
 import sys
 import types
 
@@ -71,12 +72,12 @@ def test_native_token_limit_is_distinct_without_reissue(monkeypatch, streaming, 
     else:
         with pytest.raises(RuntimeError) as caught:
             request()
-        assert RuntimePlannerService._planner_failure_code(caught.value) != "provider_token_limit"
+        assert planner_failures.planner_failure_code(caught.value) != "provider_token_limit"
     assert len(calls) == 1
 
 
 def test_token_limit_initial_failure_has_no_claim_of_prior_tools():
-    plan = service()._planner_failure_plan(
+    plan = planner_failures.planner_failure_plan(
         cause_code="provider_token_limit", phase="initial", planner_label="fixture")
     assert plan["plannerFailure"]["retryable"] is False
     assert plan["reply"] == ""

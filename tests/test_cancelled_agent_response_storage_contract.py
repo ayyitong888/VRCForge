@@ -1,4 +1,5 @@
 """Cancelled producer responses must remain valid saved-chat records."""
+from backend.agent.compaction import LegacyCompaction
 from copy import deepcopy
 import json
 import os
@@ -116,11 +117,11 @@ def test_stop_after_native_compaction_keeps_committed_compaction_receipt(tmp_pat
         call("read-after-compact", "vrcforge_read_text_file", {"path": "fixture.txt"}),
         finish,
     ])
-    gateway.runtime_planner._turn = _Turn(PlannerTurnMetadata(
+    gateway.runtime_planner.turn_scope.binding = _Turn(PlannerTurnMetadata(
         native_binding="fixture-provider-model-route", verified_context_limit=24_000,
     ))
-    with gateway.runtime_planner.bind_turn({}):
-        binding = gateway.runtime_planner.native_conversation_binding(str(tmp_path))
+    with gateway.runtime_planner.turn_scope.bind({}):
+        binding = gateway.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
     compactor = Compactor()
     gateway.runtime_planner._compactor = compactor
     state = gateway.runtime_sessions
@@ -305,14 +306,14 @@ def test_compaction_guard_terminal_is_valid_for_saved_chat(tmp_path, monkeypatch
     gateway, model, invoked = setup_gateway(tmp_path, [])
     planner = gateway.runtime_planner
     # The legacy compaction guard runs between completed tool iterations.
-    monkeypatch.setattr(planner, "native_conversation_binding", lambda _root: "")
+    monkeypatch.setattr(planner.turn_scope, "native_conversation_binding", lambda _root: "")
     monkeypatch.setattr(planner, "plan_agent_turn", lambda *a, **k: {
         "summary": "Read fixture", "planner": "llm", "shellNeeded": False,
         "skillNeeded": True, "skillTool": "vrcforge_read_text_file",
         "skillParams": {"path": "fixture.txt"}, "continueLoop": True,
         "nextStep": "call_skill",
     })
-    monkeypatch.setattr(planner, "maybe_compact_runtime_history", lambda **k: (
+    monkeypatch.setattr(LegacyCompaction, "compact", lambda _scope, **k: (
         k.get("history") or [], None, True,
     ))
     response = run(gateway, tmp_path)

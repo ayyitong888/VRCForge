@@ -389,7 +389,7 @@ def test_native_approval_pending_survives_gateway_restart_and_reject_resume_pair
     if legacy_provider_switch:
         # Recreate the storage key and approval freeze used by the previous release.
         monkeypatch.setattr(gateway, "_scoped_history_binding",
-                            lambda session, project, context=None: gateway.runtime_planner.legacy_native_route(project)[0])
+                            lambda session, project, context=None: gateway.runtime_planner.turn_scope.legacy_native_route(project)[0])
     initial = _run(gateway, tmp_path)
     approval_id = initial["approval_id"]
     restarted, model = _write_gateway(tmp_path, [{"role": "assistant", "content": "rejected after restart"}], invoked)
@@ -397,7 +397,7 @@ def test_native_approval_pending_survives_gateway_restart_and_reject_resume_pair
         from contextlib import nullcontext
         from backend.agent.contracts import PlannerTurnMetadata
 
-        monkeypatch.setattr(restarted.runtime_planner._turn, "bind", lambda request: nullcontext(
+        monkeypatch.setattr(restarted.runtime_planner.turn_scope.binding, "bind", lambda request: nullcontext(
             PlannerTurnMetadata(native_binding="new-provider-model-effort", provider_route="a" * 64)))
     approval = restarted.approval_transactions.list_approvals()
     stored = next(item for item in approval if item["id"] == approval_id)

@@ -198,3 +198,173 @@ def fit_limit(trigger_tokens: int, context_limit: int | None) -> int:
     if context_limit is None:
         return trigger_tokens * round(RUNTIME_CONTEXT_COMPACTION_TRIGGER_RATIO * 100) // 100
     return trigger_tokens - 1
+
+
+CONTEXT_USAGE_SCHEMA = "vrcforge.context_usage.v1"
+
+
+def record_context_usage(
+    current: dict[str, object],
+    prompt: str,
+    history: list[dict[str, object]],
+    provider_usage: dict[str, object] | None,
+    *, update_window: bool = True, phase: str = "planner",
+) -> None:
+    usage = ensure_dict(provider_usage)
+    if not update_window and "lastInputTokens" in current and "lastUsageExact" not in current:
+        current["lastUsageExact"] = bool(current.get("exact"))
+    # Guard metadata may precede the first provider receipt. Only usage
+    # counters identify an accumulator that has already been started.
+    if not any(key in current for key in (
+        "requestCount", "inputTokens", "outputTokens", "totalTokens",
+        "cumulativeInputTokens", "cumulativeOutputTokens", "cumulativeTotalTokens",
+    )):
+        current.update(
+            {
+                "schema": CONTEXT_USAGE_SCHEMA,
+                "source": "provider_usage",
+                "exact": True,
+                "requestCount": 0,
+                "inputTokens": 0,
+                "outputTokens": 0,
+                "totalTokens": 0,
+                "cumulativeInputTokens": 0,
+                "cumulativeOutputTokens": 0,
+                "cumulativeTotalTokens": 0,
+                "cacheUsageComplete": True,
+                "cacheUsageRequestCount": 0,
+                "cacheWriteUsageComplete": True,
+                "cacheWriteUsageRequestCount": 0,
+                "promptCharacterCount": 0,
+                "usageByPhase": {},
+            }
+        )
+
+    phase_name = str(phase or "planner").strip().casefold()
+    if phase_name not in {"planner", "compaction"}:
+        phase_name = "planner"
+    usage_by_phase = current.setdefault("usageByPhase", {})
+    if not isinstance(usage_by_phase, dict):
+        usage_by_phase = {}
+        current["usageByPhase"] = usage_by_phase
+    phase_usage = usage_by_phase.setdefault(phase_name, {
+        "requestCount": 0, "inputTokens": 0, "outputTokens": 0,
+        "totalTokens": 0,
+        "exact": True, "cacheUsageComplete": True,
+        "cacheUsageRequestCount": 0,
+    })
+    if not isinstance(phase_usage, dict):
+        phase_usage = {"requestCount": 0, "inputTokens": 0,
+                       "outputTokens": 0, "totalTokens": 0,
+                       "exact": True, "cacheUsageComplete": True,
+                       "cacheUsageRequestCount": 0}
+        usage_by_phase[phase_name] = phase_usage
+    if "cacheWriteUsageComplete" not in current:
+        current["cacheWriteUsageComplete"] = int(current.get("requestCount") or 0) == 0
+        current["cacheWriteUsageRequestCount"] = 0
+    if "cacheWriteUsageComplete" not in phase_usage:
+        phase_usage["cacheWriteUsageComplete"] = int(phase_usage.get("requestCount") or 0) == 0
+        phase_usage["cacheWriteUsageRequestCount"] = 0
+    phase_usage["requestCount"] = int(phase_usage.get("requestCount") or 0) + 1
+
+    # Keep the original cumulative field names as compatibility aliases.
+    # This also upgrades an in-memory usage projection created by an older
+    # build without discarding any measurements it already contains.
+    for legacy_key, cumulative_key in (
+        ("inputTokens", "cumulativeInputTokens"),
+        ("outputTokens", "cumulativeOutputTokens"),
+        ("totalTokens", "cumulativeTotalTokens"),
+    ):
+        if cumulative_key not in current:
+            current[cumulative_key] = int(current.get(legacy_key) or 0)
+        if legacy_key not in current:
+            current[legacy_key] = int(current.get(cumulative_key) or 0)
+
+    current["requestCount"] = int(current.get("requestCount") or 0) + 1
+    covered_phase_requests = sum(
+        int(bucket.get("requestCount") or 0)
+        for bucket in usage_by_phase.values()
+        if isinstance(bucket, dict)
+    )
+    current["usageByPhaseCoveredRequestCount"] = covered_phase_requests
+    current["usageByPhaseComplete"] = covered_phase_requests == current["requestCount"]
+    current["promptCharacterCount"] = int(current.get("promptCharacterCount") or 0) + len(prompt)
+    if update_window:
+        current["lastPromptCharacterCount"] = len(prompt)
+        current["lastPromptEstimatedTokens"] = estimate_runtime_context_tokens(prompt)
+        current["sentHistoryEntryCount"] = sum(
+            1 for entry in history if isinstance(entry, dict) and str(entry.get("text") or "").strip()
+        )
+        current["sentHistoryCharacterCount"] = sum(
+            len(str(entry.get("text") or ""))
+            for entry in history
+            if isinstance(entry, dict) and str(entry.get("text") or "").strip()
+        )
+
+    for key in ("provider", "providerLabel", "model"):
+        value = str(usage.get(key) or "").strip()
+        if value:
+            current[key] = value
+
+    exact = bool(usage.get("exact"))
+    input_tokens = usage_int(usage.get("inputTokens"))
+    if update_window:
+        current["lastUsageExact"] = exact and input_tokens is not None
+    output_tokens = usage_int(usage.get("outputTokens"))
+    total_tokens = usage_int(usage.get("totalTokens"))
+    cache_read_tokens = usage_int(usage.get("cacheReadTokens"))
+    cache_write_tokens = nonnegative_usage_int(usage.get("cacheWriteTokens"))
+    cache_reported = exact and input_tokens is not None and cache_read_tokens is not None
+    cache_write_reported = exact and input_tokens is not None and cache_write_tokens is not None
+    current["cacheUsageRequestCount"] = int(current.get("cacheUsageRequestCount") or 0) + int(cache_reported)
+    current["cacheUsageComplete"] = current.get("cacheUsageComplete") is True and cache_reported
+    phase_usage["cacheUsageRequestCount"] = int(phase_usage.get("cacheUsageRequestCount") or 0) + int(cache_reported)
+    phase_usage["cacheUsageComplete"] = phase_usage.get("cacheUsageComplete") is True and cache_reported
+    current["cacheWriteUsageRequestCount"] = int(current.get("cacheWriteUsageRequestCount") or 0) + int(cache_write_reported)
+    current["cacheWriteUsageComplete"] = current.get("cacheWriteUsageComplete") is True and cache_write_reported
+    phase_usage["cacheWriteUsageRequestCount"] = int(phase_usage.get("cacheWriteUsageRequestCount") or 0) + int(cache_write_reported)
+    phase_usage["cacheWriteUsageComplete"] = phase_usage.get("cacheWriteUsageComplete") is True and cache_write_reported
+    if total_tokens is None and input_tokens is not None and output_tokens is not None:
+        total_tokens = input_tokens + output_tokens
+
+    if exact and (
+        input_tokens is not None
+        or output_tokens is not None
+        or total_tokens is not None
+        or cache_read_tokens is not None
+        or cache_write_tokens is not None
+    ):
+        if input_tokens is not None:
+            cumulative_input_tokens = int(current.get("cumulativeInputTokens") or 0) + input_tokens
+            current["inputTokens"] = cumulative_input_tokens
+            current["cumulativeInputTokens"] = cumulative_input_tokens
+            if update_window:
+                current["lastInputTokens"] = input_tokens
+                current["peakInputTokens"] = max(int(current.get("peakInputTokens") or 0), input_tokens)
+        if output_tokens is not None:
+            cumulative_output_tokens = int(current.get("cumulativeOutputTokens") or 0) + output_tokens
+            current["outputTokens"] = cumulative_output_tokens
+            current["cumulativeOutputTokens"] = cumulative_output_tokens
+            if update_window:
+                current["lastOutputTokens"] = output_tokens
+        if total_tokens is not None:
+            cumulative_total_tokens = int(current.get("cumulativeTotalTokens") or 0) + total_tokens
+            current["totalTokens"] = cumulative_total_tokens
+            current["cumulativeTotalTokens"] = cumulative_total_tokens
+            if update_window:
+                current["lastTotalTokens"] = total_tokens
+                current["peakTotalTokens"] = max(int(current.get("peakTotalTokens") or 0), total_tokens)
+        if cache_read_tokens is not None:
+            current["cacheReadTokens"] = int(current.get("cacheReadTokens") or 0) + cache_read_tokens
+        if cache_write_tokens is not None:
+            current["cacheWriteTokens"] = int(current.get("cacheWriteTokens") or 0) + cache_write_tokens
+        for key, value in (("inputTokens", input_tokens), ("outputTokens", output_tokens),
+                           ("totalTokens", total_tokens), ("cacheReadTokens", cache_read_tokens),
+                           ("cacheWriteTokens", cache_write_tokens)):
+            if value is not None:
+                phase_usage[key] = int(phase_usage.get(key) or 0) + value
+    else:
+        current["exact"] = False
+        current["unavailableReason"] = str(usage.get("unavailableReason") or "provider_usage_missing")
+        phase_usage["exact"] = False
+        phase_usage["unavailableReason"] = str(usage.get("unavailableReason") or "provider_usage_missing")

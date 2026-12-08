@@ -1,4 +1,4 @@
-from runtime_planner_service import RuntimePlannerService
+from backend.context import budget as context_budget
 
 
 def test_native_guard_metadata_does_not_prevent_first_usage_initialization():
@@ -30,7 +30,7 @@ def test_native_guard_metadata_does_not_prevent_first_usage_initialization():
     }
 
     for _ in range(9):
-        RuntimePlannerService.record_context_usage(None, current, "request", [], provider_usage)
+        context_budget.record_context_usage(current, "request", [], provider_usage)
 
     assert current["requestCount"] == current["cacheUsageRequestCount"] == 9
     assert current["inputTokens"] == current["cumulativeInputTokens"] == 900

@@ -60,7 +60,7 @@ def test_explicit_read_root_survives_restart_for_exact_session(tmp_path, continu
             "sessionId": first["sessionId"], "turnId": first["turnId"],
             "clientTurnId": first["clientTurnId"], "projectRoot": str(project),
         }
-        with restarted.runtime_planner.bind_turn(params):
+        with restarted.runtime_planner.turn_scope.bind(params):
             restarted._runtime_message_impl(params, task_continuation={"source": continuation, "context": context})
     assert restarted_reads == ["Authorized exact file."]
     assert Path(roots[0][-1]) == source
@@ -102,7 +102,7 @@ def test_authored_question_answer_can_grant_a_new_root_but_its_wrapper_cannot(tm
                "clientTurnId": "original-client", "projectRoot": str(project)}
     continuation = {"source": "question_answered", "context": context, "questionId": "fixture-question",
                     "authenticatedQuestionAnswer": {**context, "questionId": "fixture-question", "answer": f'Read "{source}"'}}
-    with gateway.runtime_planner.bind_turn(params):
+    with gateway.runtime_planner.turn_scope.bind(params):
         gateway._runtime_message_impl(params, task_continuation=continuation)
     assert reads == ["New authorized reference."]
     restarted, _, forbidden = _scoped_read_fixture(home, other, "read-wrapper")

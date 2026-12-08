@@ -1,4 +1,6 @@
 from __future__ import annotations
+from backend.compaction import native as native_compaction
+from backend.agent import failures as planner_failures
 from backend.agent import responses as planner_responses
 from backend.context import assembly as context_assembly
 from backend.context import budget as context_budget
@@ -22,7 +24,8 @@ from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLA
 from backend.tools.contracts import PlannerCatalogSnapshot, PlannerSkill, PlannerTool
 from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
 from backend.providers.errors import PlannerProviderNotConfiguredError
-from runtime_planner_service import RuntimePlannerService, NATIVE_RUNTIME_STATE_PREFIX
+from agent_runtime_session_state import NATIVE_RUNTIME_STATE_PREFIX
+from runtime_planner_service import RuntimePlannerService
 from backend.context.instructions import RUNTIME_PUBLIC_COMMUNICATION_INSTRUCTION, RUNTIME_TASK_WORKFLOW_INSTRUCTION
 from backend.context.observations import sanitize_planner_observation_text, latest_loop_step_needs_model_correction, planner_safe_tool_result_fields
 from backend.context.attachments import NATIVE_VISUAL_BLOCK_TOKEN_ESTIMATE
@@ -59,12 +62,12 @@ def test_native_recovery_request_deduplicates_by_source_summary_and_source_origi
     )
     native.retain_recovery = lambda entry: entry["summary"]
     request = {"messages": [{"role": "system", "content": NATIVE_RUNTIME_STATE_PREFIX + "{}"}]}
-    result = RuntimePlannerService._native_recovery_request(request, native, fallback)
+    result = native_compaction.native_recovery_request(request, native, fallback)
     state = json.loads(result["messages"][-1]["content"][len(NATIVE_RUNTIME_STATE_PREFIX):])
     assert state["compactionRecoveryInformation"] == [
         f"{base['summaryDigest']}:provider,{base['summaryDigest']}:fallback"
     ]
-    duplicate = RuntimePlannerService._native_recovery_request(result, native, {**provider})
+    duplicate = native_compaction.native_recovery_request(result, native, {**provider})
     state = json.loads(duplicate["messages"][-1]["content"][len(NATIVE_RUNTIME_STATE_PREFIX):])
     assert state["compactionRecoveryInformation"] == [
         f"{base['summaryDigest']}:provider"
@@ -1067,7 +1070,7 @@ def test_provider_retries_only_pre_response_connection_failures() -> None:
         result = service(model=model).plan_agent_turn("reply", {}, {}, provider_retry_callback=retry_events.append)
         assert result["nextStep"] == "done"
         assert retry_events[0]["reason"] == reason
-        assert RuntimePlannerService._planner_failure_code(transient) == code
+        assert planner_failures.planner_failure_code(transient) == code
 
     for stream_code, reason, code in (
         ("rate_limit_exceeded", "rate_limit", "provider_rate_limited"),
@@ -1079,9 +1082,9 @@ def test_provider_retries_only_pre_response_connection_failures() -> None:
         stream_failure.stream_error_message = "provider supplied stream error"
         stream_failure.stream_error_status = "failed"
         stream_failure.stream_error_status_code = 429
-        assert RuntimePlannerService._planner_failure_code(stream_failure) == code
-        assert RuntimePlannerService._provider_retry_reason(stream_failure) == reason
-        details = RuntimePlannerService._planner_provider_error_details(stream_failure)
+        assert planner_failures.planner_failure_code(stream_failure) == code
+        assert planner_failures.provider_retry_reason(stream_failure) == reason
+        details = planner_failures.planner_provider_error_details(stream_failure)
         assert details["streamErrorCode"] == stream_code
         assert details["streamErrorMessage"] == "provider supplied stream error"
         assert details["streamErrorStatus"] == "failed"
@@ -1169,12 +1172,17 @@ def planner_source():
     sources = []
     for path in planner_source_paths(ROOT):
         source = path.read_text(encoding="utf-8")
+        # Both files also implement host catalog reads or the physical provider worker.
         if path.name == "scoped_catalog.py":
-            # The other functions in this module implement host/MCP catalog reads.
-            scope = next(node for node in ast.parse(source).body
-                         if isinstance(node, ast.ClassDef) and node.name == "ScopedCatalog")
-            source = ast.get_source_segment(source, scope)
-        sources.append(source)
+            classes = {"ScopedCatalog"}
+        elif path.name == "turn_model.py":
+            classes = {"PlannerModelResult", "PlannerTurnMetadata", "PlannerTurnPort", "PlannerTurnScope"}
+        else:
+            sources.append(source)
+            continue
+        owners = [node for node in ast.parse(source).body if isinstance(node, ast.ClassDef) and node.name in classes]
+        assert {node.name for node in owners} == classes
+        sources.extend(ast.get_source_segment(source, owner) for owner in owners)
     return "\n".join(sources)
 
 
@@ -3460,7 +3468,7 @@ def test_compaction_port_preserves_success_and_fail_closed_metadata() -> None:
     planner = service(compactor=compactor)
 
     observed = []
-    replacement, metadata, blocked = planner.maybe_compact_runtime_history(
+    replacement, metadata, blocked = planner.legacy_compaction.compact(
         message="continue",
         params={"_contextCompactionLimit": 10_000},
         observe={},
@@ -3485,7 +3493,7 @@ def test_compaction_port_preserves_success_and_fail_closed_metadata() -> None:
         compactor=FakeCompactor({}, error=ConnectionError("provider unavailable"))
     )
     observed.clear()
-    original, failed_metadata, failed_blocked = failing.maybe_compact_runtime_history(
+    original, failed_metadata, failed_blocked = failing.legacy_compaction.compact(
         message="continue",
         params={"_contextCompactionLimit": 10_000},
         observe={},
@@ -3515,7 +3523,7 @@ def test_turn_binding_returns_only_nonsecret_metadata_and_always_releases() -> N
     planner = service(turn=turn)
 
     with pytest.raises(RuntimeError, match="stop"):
-        with planner.bind_turn(
+        with planner.turn_scope.bind(
             {
                 "provider": "fixture",
                 "model": "model-a",
@@ -3552,7 +3560,7 @@ def test_compaction_projects_pre_and_post_prompts_with_current_exposure_layer() 
         ),
     )
 
-    replacement, metadata, blocked = planner.maybe_compact_runtime_history(
+    replacement, metadata, blocked = planner.legacy_compaction.compact(
         message="continue",
         params={"_contextCompactionLimit": 10_000},
         observe={},
@@ -3590,7 +3598,7 @@ def test_compaction_blocks_empty_history_when_loop_evidence_exceeds_context() ->
     planner = service(compactor=compactor)
     observed = []
 
-    original, metadata, blocked = planner.maybe_compact_runtime_history(
+    original, metadata, blocked = planner.legacy_compaction.compact(
         message="continue",
         params={"_contextCompactionLimit": 1_000},
         observe={},
@@ -3619,7 +3627,7 @@ def test_legacy_history_compacts_against_a_work_budget_without_a_provider_window
     planner = service(compactor=compactor)
     history = [{"role": "user", "text": "Prior evidence " * 12_000}]
 
-    updated, metadata, blocked = planner.maybe_compact_runtime_history(
+    updated, metadata, blocked = planner.legacy_compaction.compact(
         message="Continue checking", params={}, observe={}, history=history, loop_state=[], context_usage={},
     )
 
@@ -3642,7 +3650,7 @@ def test_compaction_uses_prompt_estimate_when_provider_usage_is_missing() -> Non
     compactor = FakeCompactor({"summary": "bounded summary", "providerAttempts": 1})
     planner = service(compactor=compactor)
 
-    original, metadata, blocked = planner.maybe_compact_runtime_history(
+    original, metadata, blocked = planner.legacy_compaction.compact(
         message="continue",
         params={"_contextCompactionLimit": 2_000},
         observe={},
@@ -3672,8 +3680,8 @@ def test_native_guard_calibrates_upward_json_estimate_with_provider_and_session_
         {"role": "user", "content": "中文 JSON " * 80},
         {"role": "assistant", "content": "继续"},
     ], "tools": []}
-    with planner.bind_turn({}):
-        prior = context_budget.native_context_guard(planner.current_turn_metadata, planner.work_context_budget, previous, session_id="same-session")
+    with planner.turn_scope.bind({}):
+        prior = context_budget.native_context_guard(planner.turn_scope.metadata, planner.work_context_budget, previous, session_id="same-session")
         assert prior is not None
         usage = {
             "lastUsageExact": True,
@@ -3688,7 +3696,7 @@ def test_native_guard_calibrates_upward_json_estimate_with_provider_and_session_
                 "sessionId": "same-session",
             },
         }
-        guard = context_budget.native_context_guard(planner.current_turn_metadata, planner.work_context_budget, current, context_usage=usage, session_id="same-session")
+        guard = context_budget.native_context_guard(planner.turn_scope.metadata, planner.work_context_budget, current, context_usage=usage, session_id="same-session")
     assert guard is not None
     assert guard["calibrationSource"] == "provider_receipt_delta"
     assert guard["effectiveRequestTokens"] > guard["requestTokens"]
@@ -3704,8 +3712,8 @@ def test_native_guard_charges_images_and_does_not_reuse_calibration_across_sessi
         {"type": "text", "text": "看图"},
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
     ]}], "tools": []}
-    with planner.bind_turn({}):
-        prior = context_budget.native_context_guard(planner.current_turn_metadata, planner.work_context_budget, request, session_id="old-session")
+    with planner.turn_scope.bind({}):
+        prior = context_budget.native_context_guard(planner.turn_scope.metadata, planner.work_context_budget, request, session_id="old-session")
         usage = {
             "lastUsageExact": True,
             "lastInputTokens": 5_000,
@@ -3716,7 +3724,7 @@ def test_native_guard_charges_images_and_does_not_reuse_calibration_across_sessi
                 "providerRoute": "route-a", "sessionId": "old-session",
             },
         }
-        guard = context_budget.native_context_guard(planner.current_turn_metadata, planner.work_context_budget, request, context_usage=usage, session_id="new-session")
+        guard = context_budget.native_context_guard(planner.turn_scope.metadata, planner.work_context_budget, request, context_usage=usage, session_id="new-session")
     assert guard is not None
     assert guard["visualBlockTokens"] == NATIVE_VISUAL_BLOCK_TOKEN_ESTIMATE
     assert guard["imageTokenEstimateAvailable"] is True
@@ -3906,8 +3914,8 @@ def test_owner_surface_has_no_dynamic_host_or_execution_authority() -> None:
         "getattr(provider_exc, 'provider_usage', None)",
         "getattr(response, 'body', None)",
         "getattr(response, 'headers', None)",
-        "getattr(self._compactor, 'admit_project_memory', None)",
-        "getattr(self._turn, 'refresh_request', None)",
+        "getattr(compactor, 'admit_project_memory', None)",
+        "getattr(self.binding, 'refresh_request', None)",
     ])
     assert "__getattr__" not in source
     assert "_impl" not in source
@@ -3927,12 +3935,12 @@ def test_owner_surface_has_no_dynamic_host_or_execution_authority() -> None:
             "runtime_session",
         }
     )
-    assert self_attributes.intersection({"_catalog", "_desktop", "_model", "_compactor", "_turn"}) == {
+    assert self_attributes.intersection({"_catalog", "_desktop", "_model", "_compactor", "turn_scope"}) == {
         "_catalog",
         "_desktop",
         "_model",
         "_compactor",
-        "_turn",
+        "turn_scope",
     }
 
 

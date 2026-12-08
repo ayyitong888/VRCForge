@@ -73,8 +73,8 @@ def test_delivered_guidance_is_scoped_to_compact_and_recoverable_on_demand(mode)
         sent = json.dumps(all_receipts, ensure_ascii=False)
         assert followup in sent and unseen not in sent
     state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": "I will align the anchors next."})
-    with planner.bind_turn({}):
-        planner.maybe_compact_native_context(_request(planner, turn.snapshot()), turn, force=True)
+    with planner.turn_scope.bind({}):
+        planner.native_compaction.compact(_request(planner, turn.snapshot()), turn, force=True)
     assert turn.compaction["applied"]
     compact_messages = [build_openai_compatible_request_payload(settings, prompt)["messages"][-1]["content"]
                         for prompt in compactor.prompts]
@@ -153,8 +153,8 @@ def test_successive_compacts_use_actual_live_skill_body_and_inherit_recovery(fre
     state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": "Checking anchors."})
 
     def compact_and_resume():
-        with planner.bind_turn({}):
-            planner.maybe_compact_native_context(_request(planner, turn.snapshot()), turn, force=True)
+        with planner.turn_scope.bind({}):
+            planner.native_compaction.compact(_request(planner, turn.snapshot()), turn, force=True)
         assert turn.compaction["applied"], turn.compaction
         plan(planner, turn)
         messages = _messages(model.requests[-1])
@@ -206,8 +206,8 @@ def test_compaction_exports_a_concrete_missing_step_with_exact_reader():
         "tool": tool, "status": "executed", "result": {"ok": True, **args, "content": body},
     }))
     state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": "Reviewing anchors."})
-    with planner.bind_turn({}):
-        planner.maybe_compact_native_context(_request(planner, turn.snapshot()), turn, force=True)
+    with planner.turn_scope.bind({}):
+        planner.native_compaction.compact(_request(planner, turn.snapshot()), turn, force=True)
     snapshot = turn.snapshot()
     context = next(json.loads(row["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
                    for row in snapshot["messages"] if "archivedGuidanceReads" in str(row.get("content")))
@@ -222,8 +222,8 @@ def test_compaction_exports_a_concrete_missing_step_with_exact_reader():
     state.append_native_assistant("s", binding="b", message={
         "role": "assistant", "content": "Earlier anchor observations. " * 150,
     })
-    with planner.bind_turn({}):
-        planner.maybe_compact_native_context(_request(planner, turn.snapshot()), turn, force=True)
+    with planner.turn_scope.bind({}):
+        planner.native_compaction.compact(_request(planner, turn.snapshot()), turn, force=True)
     assert turn.compaction["applied"], json.dumps(turn.compaction)
     plan(planner, turn)
     messages = _messages(model.requests[-1])
@@ -264,7 +264,7 @@ def test_native_provider_history_suppresses_legacy_reread_only_in_generated_bloc
         native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(old_snapshot)),
         {"role": "user", "content": old_line},
     ]
-    projected = context_instructions.project_provider_history(planner.current_turn_metadata, history)
+    projected = context_instructions.project_provider_history(planner.turn_scope.metadata, history)
     assert projected[0]["content"] == MODEL_HANDOFF_PREFIX + fact + after
     assert json.loads(projected[1]["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):]) == {"archivedGuidanceReads": [locator]}
     assert projected[2]["content"] == old_line

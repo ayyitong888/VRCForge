@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.agent import failures as planner_failures
 
 import unittest
 from unittest.mock import patch
@@ -27,8 +28,8 @@ class NonblockingQuestionProviderFailureTests(unittest.TestCase):
             "message": str(error),
             "param": None,
         }
-        self.assertEqual(RuntimePlannerService._planner_failure_code(error), "provider_capacity")
-        self.assertTrue(RuntimePlannerService._provider_no_more_retry(error))
+        self.assertEqual(planner_failures.planner_failure_code(error), "provider_capacity")
+        self.assertTrue(planner_failures.provider_no_more_retry(error))
 
     def _run(self, *, blocking: bool) -> dict:
         self._fixture._use_deepseek_plan_config()
@@ -53,8 +54,8 @@ class NonblockingQuestionProviderFailureTests(unittest.TestCase):
             "headers": {"x-retry-metadata": "NO_MORE_RETRY"}, "message": str(error),
             "param": None,
         }
-        failure_plan = self.gateway.runtime_planner._planner_failure_plan(
-            cause_code=RuntimePlannerService._planner_failure_code(error),
+        failure_plan = planner_failures.planner_failure_plan(
+            cause_code=planner_failures.planner_failure_code(error),
             phase="post_tool", planner_label="", provider_error=error,
         )
         plans = iter([question_plan] if blocking else [question_plan, read_plan, failure_plan])

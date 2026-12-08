@@ -1,3 +1,4 @@
+from backend.compaction.storage import recovery_path
 import json
 import threading
 import subprocess
@@ -184,14 +185,14 @@ def legacy_inline_store(tmp_path):
 
 @pytest.mark.parametrize("frozen", [False, True])
 def test_legacy_read_keeps_all_bodies_after_partial_cold_write(legacy_inline_store, monkeypatch, frozen):
-    import context_compaction
+    from backend.sessions import history_format
 
     state, store, ref, bodies, paths = legacy_inline_store
     originals = [path.read_bytes() for path in paths]
-    bad_path = store._recovery_path("s", bodies[1])
+    bad_path = recovery_path(store.directory, "s", bodies[1])
     normal_write = store._write_atomic
     calls = []
-    normalize = context_compaction.normalize_compaction_recovery
+    normalize = history_format.normalize_compaction_recovery
 
     def count(value):
         calls.append(value)
@@ -202,7 +203,7 @@ def test_legacy_read_keeps_all_bodies_after_partial_cold_write(legacy_inline_sto
             raise PermissionError("derived file is read-only")
         normal_write(target, raw)
 
-    monkeypatch.setattr(context_compaction, "normalize_compaction_recovery", count)
+    monkeypatch.setattr(history_format, "normalize_compaction_recovery", count)
     monkeypatch.setattr(store, "_write_atomic", fail_second)
     if frozen:
         snapshot = state.frozen_native_conversation(ref)
@@ -212,7 +213,7 @@ def test_legacy_read_keeps_all_bodies_after_partial_cold_write(legacy_inline_sto
     assert snapshot["compactionRecovery"] == bodies
     assert "compactionRecoveryIndex" not in snapshot
     assert calls == bodies
-    assert store._recovery_path("s", bodies[0]).is_file()
+    assert recovery_path(store.directory, "s", bodies[0]).is_file()
     assert not bad_path.exists()
     assert [path.read_bytes() for path in paths] == originals
 
@@ -284,7 +285,7 @@ def test_partial_inline_migration_preserves_existing_cold_locators(legacy_inline
     original_bytes = paths[0].read_bytes()
 
     def fail_derived(target, raw):
-        assert target == store._recovery_path("s", existing_inline)
+        assert target == recovery_path(store.directory, "s", existing_inline)
         raise PermissionError("cannot migrate legacy locator")
 
     with monkeypatch.context() as patch:
@@ -353,19 +354,19 @@ def test_old_approval_recovery_merges_into_current_locator_after_session_advance
 
 
 def test_recovery_normalized_once_at_runtime_and_legacy_store_intake(tmp_path, monkeypatch):
-    import context_compaction
+    from backend.sessions import history_format
 
     state = owner(tmp_path)
     state.begin_native_turn("s", binding="b", turn_id="t", message="inspect")
     recovery = recovery_record("once")
-    original = context_compaction.normalize_compaction_recovery
+    original = history_format.normalize_compaction_recovery
     calls = []
 
     def normalize(value):
         calls.append(value)
         return original(value)
 
-    monkeypatch.setattr(context_compaction, "normalize_compaction_recovery", normalize)
+    monkeypatch.setattr(history_format, "normalize_compaction_recovery", normalize)
     state.add_native_recoveries("s", binding="b", recoveries=[recovery])
     hot = state.native_conversation("s", binding="b")
     assert "compactionRecovery" not in hot
@@ -456,8 +457,8 @@ def test_real_gateway_restart_request_keeps_original_native_prefix(tmp_path):
     run(first, tmp_path)
     assert len(invoked) == 1
     # Bind exactly as the gateway does; provider metadata is scoped to the turn.
-    with first.runtime_planner.bind_turn({}):
-        binding = first.runtime_planner.native_conversation_binding(str(tmp_path))
+    with first.runtime_planner.turn_scope.bind({}):
+        binding = first.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
     saved = first.runtime_sessions.native_conversation("native-session", binding=binding)
     restarted, resumed_model, resumed_invoked = setup_gateway(tmp_path, [
         {"role": "assistant", "content": "continued"}])

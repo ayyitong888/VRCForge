@@ -28,8 +28,8 @@ def test_native_compaction_fits_the_whole_request_without_a_fixed_target():
 def test_native_guard_exposes_only_trigger_and_hard_limit(monkeypatch):
     monkeypatch.setattr(context_budget, "RUNTIME_CONTEXT_COMPACTION_TRIGGER_RATIO", 0.4)
     _, planner, _, _ = fixture(limit=8000)
-    with planner.bind_turn({}):
-        guard = context_budget.native_context_guard(planner.current_turn_metadata, planner.work_context_budget, {"messages": []})
+    with planner.turn_scope.bind({}):
+        guard = context_budget.native_context_guard(planner.turn_scope.metadata, planner.work_context_budget, {"messages": []})
     assert "targetAfterTokens" not in guard
     assert guard["triggerTokens"] == 3200
     assert guard["hardLimitTokens"] == 7600
@@ -55,7 +55,7 @@ def test_legacy_first_dispatch_refits_ui_handoff_below_auto_trigger_without_mode
         {"role": "user", "text": latest, "messageId": "latest"},
         {"role": "agent", "text": MODEL_HANDOFF_PREFIX + json.dumps(handoff)},
     ]
-    projected, metadata, blocked = planner.maybe_compact_runtime_history(
+    projected, metadata, blocked = planner.legacy_compaction.compact(
         message="Continue", params={"_contextCompactionLimit": 32_000}, observe={}, history=history,
         loop_state=[], context_usage={}, adopt_handoff=True,
     )
@@ -86,7 +86,7 @@ def test_legacy_handoff_between_half_and_trigger_is_preserved():
             "edges": [],
         })},
     ]
-    projected, metadata, blocked = planner.maybe_compact_runtime_history(
+    projected, metadata, blocked = planner.legacy_compaction.compact(
         message="Continue", params={"_contextCompactionLimit": 32_000}, observe={}, history=history,
         loop_state=[], context_usage={}, adopt_handoff=True,
     )

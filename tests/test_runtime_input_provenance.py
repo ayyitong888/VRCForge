@@ -1,7 +1,8 @@
 import pytest
 
 from agent_runtime_input import RuntimeInputSource
-from context_compaction import _normalize_entries, _Redactor
+from context_compaction import _normalize_entries
+from backend.sessions.history_format import _Redactor
 from cross_session_conversation_service import CrossSessionConversationService
 from general_agent_tools import read_text_file
 from tests.test_native_runtime_gateway import call, finish, setup_gateway
@@ -51,7 +52,7 @@ def test_only_actual_human_input_grants_scope_and_is_retained_as_user(tmp_path, 
             continuation = {"source": "approval_finished" if source == "approval" else "question_answered"}
             if source == "question-wrapper":
                 continuation.update({"context": {"objective": "Earlier task"}, "questionId": "fixture-question"})
-            with gateway.runtime_planner.bind_turn(params):
+            with gateway.runtime_planner.turn_scope.bind(params):
                 gateway._runtime_message_impl(params, task_continuation=continuation)
         else:
             gateway.runtime_message(params, agent_name="external-agent" if source == "external" else "desktop-agent")

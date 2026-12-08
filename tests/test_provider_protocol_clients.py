@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.agent import failures as planner_failures
 
 import json
 import sys
@@ -271,7 +272,7 @@ def test_native_chat_stream_eof_fails_but_length_returns_partial_text_without_ca
                 native_tools=[{"type": "function", "function": {"name": "read"}}],
             )
         assert isinstance(failed.value.__cause__, ConnectionError)
-        assert RuntimePlannerService._planner_failure_code(failed.value) == "provider_connection_failed"
+        assert planner_failures.planner_failure_code(failed.value) == "provider_connection_failed"
         return
     response = request_openai_compatible_plan_with_metadata(
             _native_chat_settings(), "continue", stream_callback=lambda _text: None,

@@ -1,3 +1,4 @@
+from backend.agent import retry as agent_retry
 from backend.agent import responses as planner_responses
 from backend.context import assembly as context_assembly
 from backend.context import observations
@@ -112,7 +113,7 @@ def test_running_process_reads_settle_without_reusing_a_write_receipt(tmp_path, 
             assert time.monotonic() < deadline
             time.sleep(0.02)
         waits = []
-        monkeypatch.setattr(gateway, "_wait_for_provider_retry", lambda seconds, **_: waits.append(seconds) or True)
+        monkeypatch.setattr(agent_retry, "wait_for_provider_retry", lambda seconds, **_: waits.append(seconds) or True)
         submit = {"action": "submit", "sessionId": started["sessionId"], "data": "continue"}
         model = NativeModel([call("submit", tool, submit), call("poll-1", tool, poll),
                              call("poll-2", tool, poll), call("log", tool, log), finish])

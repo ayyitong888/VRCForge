@@ -177,7 +177,7 @@ def test_context_overflow_lands_terminal_and_next_message_compacts_or_continues(
     from backend.agent.contracts import PlannerTurnMetadata
     from tests.test_native_context_guard import _Turn
 
-    gateway.runtime_planner._turn = _Turn(PlannerTurnMetadata(
+    gateway.runtime_planner.turn_scope.binding = _Turn(PlannerTurnMetadata(
         native_binding="fixture-provider-model-route", verified_context_limit=4_000,
     ))
     first = run(gateway, tmp_path, message="Long preserved user instruction. " * 4_000)
@@ -305,8 +305,8 @@ def test_crashed_native_pending_normalizes_for_next_request(tmp_path: Path) -> N
     binding_params = {
         "sessionId": session_id, "clientTurnId": "crashed-turn", "projectRoot": str(tmp_path),
     }
-    with crashed_gateway.runtime_planner.bind_turn(binding_params):
-        binding = crashed_gateway.runtime_planner.native_conversation_binding(str(tmp_path))
+    with crashed_gateway.runtime_planner.turn_scope.bind(binding_params):
+        binding = crashed_gateway.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
     state = crashed_gateway.runtime_sessions
     state.begin_native_turn(session_id, binding=binding, turn_id="t0", message="改模中")
     snapshot = state.native_conversation(session_id, binding=binding)

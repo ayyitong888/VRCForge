@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.compaction.storage import recovery_path
 
 import json
 from pathlib import Path
@@ -125,8 +126,8 @@ def test_native_pending_write_approval_apply_resume_readback_and_final_evidence(
 
 @pytest.mark.parametrize("commit_recovers", [False, True])
 def test_inline_frozen_approval_is_admitted_once_through_resume(tmp_path, monkeypatch, commit_recovers):
-    import context_compaction
-    from agent_native_history_store import recovery_identity
+    from backend.sessions import history_format
+    from backend.sessions.history_format import recovery_identity
     from tests.test_native_history_storage import recovery_record
 
     project = _project(tmp_path)
@@ -154,7 +155,7 @@ def test_inline_frozen_approval_is_admitted_once_through_resume(tmp_path, monkey
     before = state.native_conversation(session, binding=binding)
     durable_path = store._path(session, binding)
     durable_before = durable_path.read_bytes()
-    target = store._recovery_path(session, recovery)
+    target = recovery_path(store.directory, session, recovery)
     write_atomic = store._write_atomic
     attempts = 0
 
@@ -166,7 +167,7 @@ def test_inline_frozen_approval_is_admitted_once_through_resume(tmp_path, monkey
                 raise PermissionError("recovery file is read-only")
         return write_atomic(path, data)
 
-    normalize = context_compaction.normalize_compaction_recovery
+    normalize = history_format.normalize_compaction_recovery
     identity = recovery_identity(recovery)
     admissions = 0
 
@@ -177,7 +178,7 @@ def test_inline_frozen_approval_is_admitted_once_through_resume(tmp_path, monkey
         return normalize(value)
 
     monkeypatch.setattr(store, "_write_atomic", write)
-    monkeypatch.setattr(context_compaction, "normalize_compaction_recovery", count)
+    monkeypatch.setattr(history_format, "normalize_compaction_recovery", count)
     if commit_recovers:
         resumed = gateway.resume_runtime_task_after_approval(approval, applied)
         assert resumed["plan"]["nextStep"] == "done"

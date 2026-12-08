@@ -1,4 +1,5 @@
 """Offline native send-boundary proof; no provider or Unity calls."""
+from backend.compaction import native as native_compaction
 from backend.context import native as native_context
 from backend.context import prompt as legacy_prompt
 from backend.context import selection as tool_selection
@@ -112,7 +113,7 @@ def test_native_recovery_uses_one_bounded_catalog_for_many_archives():
     current = {"role": "system", "content": 'Current runtime state (data): {"projectPath":"current"}'}
     tail = {"role": "user", "content": "Current runtime state (data): {}"}
     request = {"messages": [old, current, tail]}
-    rebound = planner._native_recovery_request(request, turn)
+    rebound = native_compaction.native_recovery_request(request, turn)
     assert rebound["messages"][0] == old and rebound["messages"][2] == tail
     state = json.loads(rebound["messages"][1]["content"].split(": ", 1)[1])
     assert state["compactionRecoveryInformation"] == ["CATALOG_READER_REF"]

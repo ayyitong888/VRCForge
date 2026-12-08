@@ -1,3 +1,4 @@
+from tests.compaction_fixture import make_compactor
 import json
 from types import SimpleNamespace
 
@@ -20,8 +21,9 @@ def test_first_compaction_indexes_completed_native_receipts_and_archives_older_p
             return SimpleNamespace(text=json.dumps({"reply": "Retained the observed desktop work."}))
 
     config = SimpleNamespace(provider="openai", model="fixture", base_url="", api_type="", api_key="fixture")
-    compactor = dashboard_server._RuntimePlannerCompactor(
+    compactor = make_compactor(
         SimpleNamespace(current_config=lambda: config), SummaryModel(),
+        gateway,
     )
     state, planner, _, turn = fixture(compactor, prior=False, limit=80_000)
     call_ids = [f"desktop-call-{index}" for index in range(100)]
@@ -43,8 +45,8 @@ def test_first_compaction_indexes_completed_native_receipts_and_archives_older_p
 
     before = turn.snapshot()
     assert not before.get("handoffArchive")
-    with planner.bind_turn({}):
-        planner.maybe_compact_native_context(_request(planner, before), turn, force=True, expected_snapshot=before)
+    with planner.turn_scope.bind({}):
+        planner.native_compaction.compact(_request(planner, before), turn, force=True, expected_snapshot=before)
     assert turn.compaction["applied"] is True
     after = turn.snapshot()
     archive = after["handoffArchive"]

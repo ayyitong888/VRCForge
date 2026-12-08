@@ -1,4 +1,5 @@
 """Request-bound routing and protocol conversion on a continuing native turn."""
+from backend.providers.turn_model import RuntimePlannerProviderTurnBinding
 from backend.context import instructions as context_instructions
 from dataclasses import replace
 import json
@@ -20,7 +21,7 @@ def test_project_recovery_flags_reach_the_native_provider_request(tmp_path, monk
     with _planner_loopback([{"assistant_text": "Checked."}], wire, native=True) as url, _isolated_gateway(tmp_path) as gateway:
         config = _configured_service(tmp_path / "providers.json", url)
         config.save_api_config(replace(config.current_api_config(), provider="openai"))
-        monkeypatch.setattr(host, "PROVIDER_CONFIGURATION", config)
+        monkeypatch.setattr(host._RUNTIME_PLANNER_TURN, "configuration", config)
         monkeypatch.setattr(host.PROVIDER_MODEL_CATALOG, "resolve_context_limit", lambda *_args, **_kwargs: 128_000)
         records = gateway.checkpoint_recovery
         shared = {"projectRoot": str(project), "targetTool": "vrcforge_save_current_scene",
@@ -69,11 +70,11 @@ def test_mid_turn_change_measures_smaller_model_before_sending(tmp_path, monkeyp
     monkeypatch.setattr(host, "PROVIDER_CONFIGURATION", owner)
     monkeypatch.setattr(host.PROVIDER_MODEL_CATALOG, "resolve_context_limit", lambda config: config.context_window)
     owner.save_api_config(replace(original, context_window=300_000))
-    binding = host._RuntimePlannerProviderTurnBinding()
+    binding = RuntimePlannerProviderTurnBinding(host.PROVIDER_CONFIGURATION, host.PROVIDER_MODEL_CATALOG)
     compactor = Compactor()
     _, planner, model, turn = fixture(compactor)
-    planner._turn = binding
-    with planner.bind_turn({}):
+    planner.turn_scope.binding = binding
+    with planner.turn_scope.bind({}):
         first = planner.plan_agent_turn("Continue checking", {}, {}, native_turn=turn)
         assert first["nextStep"] == "done" and not compactor.calls
         assert turn.snapshot()["messages"][-1]["providerRoute"] == replace(original, thinking_level="").native_binding()
@@ -124,8 +125,8 @@ def test_deepseek_thinking_receives_unsigned_calls_as_quoted_history_but_replays
     unsigned = transaction("dest", "call_old")
     history = [*foreign, *native, *unsigned]
     metadata = PlannerTurnMetadata(provider="deepseek",provider_route="dest",thinking_level="high")
-    planner._turn_metadata.set(metadata)
-    quoted_foreign, own, own_result, quoted_unsigned = context_instructions.project_provider_history(planner.current_turn_metadata, history)
+    planner.turn_scope._metadata.set(metadata)
+    quoted_foreign, own, own_result, quoted_unsigned = context_instructions.project_provider_history(planner.turn_scope.metadata, history)
     for quoted, source in ((quoted_foreign,foreign), (quoted_unsigned,unsigned)):
         assert quoted["role"] == "system"
         payload=json.loads(quoted["content"].removeprefix(NATIVE_RUNTIME_CONTEXT_PREFIX))
@@ -133,8 +134,8 @@ def test_deepseek_thinking_receives_unsigned_calls_as_quoted_history_but_replays
         assert payload["source"] == "runtime" and payload["priorToolEvents"] == expected
     assert own["responses_output"] == native[0]["responses_output"] and own_result == native[1]
     assert "private foreign" not in str(quoted_foreign) and "owned trace" in str(own)
-    planner._turn_metadata.set(replace(metadata, thinking_level="none"))
-    assert context_instructions.project_provider_history(planner.current_turn_metadata, history) == native_model_history(history, provider_route="dest")
+    planner.turn_scope._metadata.set(replace(metadata, thinking_level="none"))
+    assert context_instructions.project_provider_history(planner.turn_scope.metadata, history) == native_model_history(history, provider_route="dest")
 
 
 def test_three_physical_requests_switch_protocols_between_two_tool_receipts(tmp_path, monkeypatch):
@@ -158,7 +159,7 @@ def test_three_physical_requests_switch_protocols_between_two_tool_receipts(tmp_
             return {"ok": True, "tool": tool, "status": "executed", "result": {"ok": True, "fixture": len(observed)},
                     "outcome": {"status": "ok", "summary": f"Read marker {len(observed)}", "verification": {"state":"not_required","checks":[]}}}
         with _isolated_gateway(tmp_path) as gateway:
-            monkeypatch.setattr(host, "PROVIDER_CONFIGURATION", config)
+            monkeypatch.setattr(host._RUNTIME_PLANNER_TURN, "configuration", config)
             monkeypatch.setattr(host.PROVIDER_MODEL_CATALOG, "resolve_context_limit", lambda *_: 128_000)
             monkeypatch.setattr(type(gateway.runtime_skills), "execute", read)
             result = gateway.runtime_message({"message":"Check the two files.", "session_id":"switch-protocol",

@@ -1,7 +1,8 @@
 import json
 from pathlib import PureWindowsPath
 
-from context_compaction import compact_context, normalize_compaction_recovery
+from context_compaction import compact_context
+from backend.sessions.history_format import normalize_compaction_recovery
 
 
 def test_native_recovery_retains_decodable_parallel_transactions_after_privacy_redaction():

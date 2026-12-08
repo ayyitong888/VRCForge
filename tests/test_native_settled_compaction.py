@@ -67,8 +67,8 @@ def test_current_turn_waits_never_enter_compactor(status, tool, result):
     turn.settle()
     before = deepcopy(turn.snapshot())
     from tests.test_native_model_handoff import _request
-    with planner.bind_turn({}):
-        _candidate, guard = planner.maybe_compact_native_context(_request(planner, before), turn, force=True)
+    with planner.turn_scope.bind({}):
+        _candidate, guard = planner.native_compaction.compact(_request(planner, before), turn, force=True)
     assert guard["blocked"] is True
     assert turn.compaction["failureClass"] == "pending_tool_calls"
     assert turn.snapshot() == before and not compactor.calls and not model.requests

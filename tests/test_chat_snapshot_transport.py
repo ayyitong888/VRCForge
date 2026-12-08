@@ -280,7 +280,7 @@ def test_paged_snapshot_marks_only_normalized_compaction_recoveries():
         'summaryDigest': '',
         'summarySource': 'fallback',
     }
-    from context_compaction import _canonical_digest
+    from backend.sessions.history_format import _canonical_digest
     recovery['sourceDigest'] = _canonical_digest(recovery['sourceEntries'])
     recovery['summaryDigest'] = hashlib.sha256(recovery['summary'].encode()).hexdigest()
     snapshot = {
@@ -309,7 +309,7 @@ def test_paged_snapshot_marks_only_normalized_compaction_recoveries():
 
 
 def test_secret_bearing_recovery_with_self_consistent_raw_digest_is_not_trusted():
-    from context_compaction import _canonical_digest
+    from backend.sessions.history_format import _canonical_digest
     from chat_snapshot_transport import snapshot_response
     entries = [{'role': 'user', 'text': 'api_key=not-a-real-credential'}]
     recovery = {

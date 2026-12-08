@@ -11,6 +11,7 @@ mocked, while the agent loop, approval request, checkpoint boundary, write
 handler dispatch, and fallback behavior are exercised through the real backend
 path.
 """
+import vrchat_blendshape_agent as model_sdk
 from backend.context import assembly as context_assembly
 from backend.context import observations as context_observations
 
@@ -97,7 +98,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         # TestClient shutdown closes the process-owned Provider planner. Each
         # unittest method models a fresh live App process, so reopen that owner
         # explicitly instead of weakening production shutdown fail-closed.
-        dashboard_server._RUNTIME_PLANNER_MODEL.start()
+        dashboard_server._RUNTIME_PLANNER_MODEL.workers.start()
         self.gateway.shell.start()
         self.temp_dir = tempfile.TemporaryDirectory()
         root = Path(self.temp_dir.name)
@@ -221,7 +222,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             return PlannerModelResult(text=text, assistant_message={"role": "assistant", "content": text},
                                       finish_reason="stop")
 
-        with patch.object(gateway.runtime_planner, "native_conversation_binding", return_value="fixture-native-binding"), \
+        with patch.object(gateway.runtime_planner.turn_scope, "native_conversation_binding", return_value="fixture-native-binding"), \
              patch.object(dashboard_server._RUNTIME_PLANNER_MODEL, "plan_native", side_effect=native_response):
             first = gateway.runtime_message({
                 "message": first_request, "session_id": target_session,
@@ -2048,7 +2049,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertIn("Multiple avatars", payload["plan"].get("summary", ""))
 
     def test_auto_shell_denial_waits_for_manual_approval_before_replanning(self) -> None:
-        from approval_auto_review import ShellAutoReview
+        from backend.approval.review import ShellAutoReview
 
         gateway = self.gateway
         config = gateway.external_config.ensure_config()
@@ -2087,7 +2088,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         gateway = self.gateway
 
         with patch(
-            "dashboard_server.request_llm_plan_with_metadata",
+            "vrchat_blendshape_agent.request_llm_plan_with_metadata",
             side_effect=RuntimeError("no provider connected"),
         ):
             with TestClient(dashboard_server.app) as client:
@@ -2216,7 +2217,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             }
 
         with patch(
-            "dashboard_server.request_llm_plan_with_metadata", side_effect=fake_llm
+            "vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=fake_llm
         ), patch.object(
             gateway.shell, "execute", side_effect=execute_shell
         ), patch.object(
@@ -2300,7 +2301,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             }
 
         with patch(
-            "dashboard_server.request_llm_plan_with_metadata", side_effect=fake_llm
+            "vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=fake_llm
         ), patch.object(
             type(dashboard_server.SUB_AGENT_COLLABORATION),
             "create_task",
@@ -2534,7 +2535,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             stream_callback(text)
             return LlmPlanResponse(text=text, reasoning={}, usage={})
 
-        with patch.object(dashboard_server, "request_llm_plan_with_metadata", side_effect=request), patch.object(
+        with patch.object(model_sdk, "request_llm_plan_with_metadata", side_effect=request), patch.object(
             dashboard_server.EVENT_BUS, "broadcast_from_sync", side_effect=lambda kind, payload: events.append((kind, payload)),
         ), patch.object(self.gateway.shell, "execute", return_value={
             "ok": True, "status": "executed", "sessionId": "stream-gate-shell",
@@ -2746,7 +2747,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         pending = {"tool": "vrcforge_ask_user", "ok": True, "status": "needs_user_action",
                    "result": {"question": {"questionId": "test-question", "question": prompt}},
                    "outcome": {"status": "needs_user_action", "summary": prompt}}
-        with patch.object(gateway.runtime_planner, "native_conversation_binding", return_value="test-native-binding"), patch.object(
+        with patch.object(gateway.runtime_planner.turn_scope, "native_conversation_binding", return_value="test-native-binding"), patch.object(
             gateway.runtime_planner, "plan_agent_turn", return_value={"planner": "llm", "reply": "I cannot finish yet.",
                 "nextStep": "done", "completionClaim": {"satisfied": False}}
         ), patch("backend.tasks.questions.find_current_pending_question", return_value=pending):
@@ -3295,7 +3296,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 "result": {"materialCount": 3},
             }
 
-        with patch("dashboard_server.request_llm_plan_with_metadata", side_effect=fake_llm):
+        with patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=fake_llm):
             with patch.object(
                 type(gateway.runtime_skills),
                 "execute",
@@ -3385,7 +3386,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             return response
 
         with patch(
-            "dashboard_server.request_llm_plan_with_metadata",
+            "vrchat_blendshape_agent.request_llm_plan_with_metadata",
             side_effect=fake_model,
         ), patch.object(gateway.shell, "execute", return_value={
             "ok": False,
@@ -3458,7 +3459,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             }
 
         with patch(
-            "dashboard_server.request_llm_plan_with_metadata",
+            "vrchat_blendshape_agent.request_llm_plan_with_metadata",
             side_effect=lambda *_args, **_kwargs: next(llm_results),
         ):
             with patch.object(
@@ -3512,7 +3513,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         )
 
         with patch(
-            "dashboard_server.request_llm_plan_with_metadata",
+            "vrchat_blendshape_agent.request_llm_plan_with_metadata",
             side_effect=lambda *_args, **_kwargs: next(llm_results),
         ):
             with patch.object(
@@ -3607,7 +3608,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             }
 
         with patch(
-            "dashboard_server.request_llm_plan_with_metadata",
+            "vrchat_blendshape_agent.request_llm_plan_with_metadata",
             side_effect=lambda *_args, **_kwargs: next(llm_results),
         ):
             with patch.object(
@@ -3697,7 +3698,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             }
 
         with patch(
-            "dashboard_server.request_llm_plan_with_metadata",
+            "vrchat_blendshape_agent.request_llm_plan_with_metadata",
             side_effect=lambda *_args, **_kwargs: next(llm_results),
         ):
             with patch.object(
@@ -3881,7 +3882,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             return next(responses)
 
         with patch(
-            "dashboard_server.request_llm_plan_with_metadata",
+            "vrchat_blendshape_agent.request_llm_plan_with_metadata",
             side_effect=fake_llm,
         ), patch.object(
             type(gateway.runtime_skills),
@@ -3944,7 +3945,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             ]
         )
 
-        with patch("dashboard_server.request_llm_plan_with_metadata", side_effect=lambda *_a, **_k: next(responses)):
+        with patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=lambda *_a, **_k: next(responses)):
             result = gateway.runtime_message({
                 "message": "inspect materials",
                 "projectPath": str(project),
@@ -4005,7 +4006,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             return next(responses)
 
         with patch(
-            "dashboard_server.request_llm_plan_with_metadata",
+            "vrchat_blendshape_agent.request_llm_plan_with_metadata",
             side_effect=fake_llm,
         ), patch.object(
             type(gateway.runtime_skills),
@@ -4707,7 +4708,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 enabled=False,
             ),
         ), patch(
-            "dashboard_server.request_llm_plan_with_metadata",
+            "vrchat_blendshape_agent.request_llm_plan_with_metadata",
             side_effect=AssertionError("missing visual capability must fail before Provider sampling"),
         ) as request_model, patch.object(
             type(gateway.runtime_skills),
@@ -4869,7 +4870,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         approval_count = len(gateway.approval_transactions.list_approvals())
 
         with patch(
-            "dashboard_server.request_llm_plan_with_metadata",
+            "vrchat_blendshape_agent.request_llm_plan_with_metadata",
             side_effect=lambda *_args, **_kwargs: next(provider_results),
         ) as request_model:
             result = gateway.runtime_message(
@@ -4972,7 +4973,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             }
 
         with patch(
-            "dashboard_server.request_llm_plan_with_metadata",
+            "vrchat_blendshape_agent.request_llm_plan_with_metadata",
             side_effect=fake_llm,
         ), patch.object(
             type(gateway.runtime_skills),
@@ -5034,7 +5035,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             )
 
         with patch(
-            "dashboard_server.request_llm_plan_with_metadata",
+            "vrchat_blendshape_agent.request_llm_plan_with_metadata",
             side_effect=invalid_llm,
         ), patch.object(
             type(gateway.runtime_skills),
@@ -5083,7 +5084,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         def execute_skill(_owner, tool, params, agent_name=None, owner_id="", *, read_scope=None, restored_absent_paths=frozenset()):
             return {"ok": True, "tool": tool, "status": "executed", "result": {}, "outcome": {"status": "ok", "summary": tool + " completed", "verification": {"state": "not_required", "checks": []}}}
 
-        with patch("dashboard_server.request_llm_plan_with_metadata", side_effect=fake_llm), patch.object(
+        with patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=fake_llm), patch.object(
             type(gateway.runtime_skills), "execute", autospec=True, side_effect=execute_skill
         ):
             result = gateway.runtime_message({"message": "scan avatar", "provider": "openai", "model": "fixture", "projectPath": str(project), "projectRoot": str(project), "session_id": "schema-reset-session", "client_turn_id": "schema-reset-turn"})

@@ -71,7 +71,7 @@ def test_dashboard_resume_post_keeps_production_child_runtime_and_drops_old_seed
         {"role": "assistant", "content": "Initial child report."},
         {"role": "assistant", "content": "Resumed child report."},
     ])
-    gateway.runtime_planner._turn = RoutedTurn()
+    gateway.runtime_planner.turn_scope.binding = RoutedTurn()
     events = []
     service = _build_service(gateway, tmp_path / "sub-agents", events.append)
     original_service = server.SUB_AGENT_COLLABORATION
@@ -155,7 +155,7 @@ def test_native_resume_tool_uses_trusted_parent_seed_and_delivers_continuation(t
     gateway, _initial_model, _invoked = setup_gateway(tmp_path, [
         {"role": "assistant", "content": "Initial child report."},
     ])
-    gateway.runtime_planner._turn = RoutedTurn()
+    gateway.runtime_planner.turn_scope.binding = RoutedTurn()
     events = []
     continuation_results = []
 

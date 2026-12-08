@@ -1,7 +1,5 @@
 from __future__ import annotations
 from backend.context import assembly as context_assembly
-from backend.context import instructions as context_instructions
-from backend.context import native as native_context
 
 from dashboard_foundation import read_vrcforge_version
 from agent_builtin_skill_catalog import (
@@ -53,13 +51,16 @@ from backend.application.memory import MemoryAccess
 from backend.memory.instructions import UserInstructions, inject_user_constraints, serialize_user_constraints, with_user_constraints
 from backend.memory.store import AcceptedMemory
 from agent_memory_tools import MEMORY_TOOL_NAMES, MEMORY_WRITE_TOOLS, bind_memory_tool_context, requested_memory_tool
-from agent_tool_result_reader import DeferredModelText, TOOL_NAME as RESULT_READER_TOOL, bind_tool_result_context, is_scan_tool, read_tool_result, result_continuation, retain_model_information
+from agent_tool_result_reader import TOOL_NAME as RESULT_READER_TOOL, bind_tool_result_context, is_scan_tool, read_tool_result, result_continuation, retain_model_information
 from agent_scan_result_store import ScanResultStore
 from chat_attachment_vault import bind_attachment_inspection_chat
 from know_yourself_skill import bind_know_yourself_caller
 import agent_command_safety as command_safety
-from backend.agent import observe as runtime_observation, steering
+from backend.agent import failures as planner_failures
+from backend.agent import cancellation as runtime_stop, events as runtime_events
+from backend.agent import observe as runtime_observation, retry as agent_retry, steering
 from backend.compaction import handoff as compaction_handoff
+from backend.compaction import recovery as compaction_recovery
 from backend.context import attachments as runtime_attachments, knowledge, observations as planner_observations
 from backend.common import paths as backend_paths
 from backend.common import values as backend_values
@@ -110,7 +111,7 @@ from backend.tools.contracts import (
     AgentWriteHandler,
     ToolHandler,
 )
-import runtime_planner_service as planner_policy
+from backend.compaction import budget as compaction_budget
 from backend.tools import schemas as planner_schemas
 from credential_redaction import redact_credential_text
 from agent_shell_service import (
@@ -166,7 +167,7 @@ from agent_runtime_turn_identity import (
     MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, MAX_RUNTIME_SESSION_ID_LENGTH, continuation_client_turn_id, continuation_identity,
     dispatch_turn_id,
 )
-from agent_native_history_store import NativeHistoryStore, project_native_binding, recovery_identity
+from agent_native_history_store import NativeHistoryStore, project_native_binding
 from agent_runtime_native_turn import NativeRuntimeTurn
 from agent_progress_evidence import accepted_receipt
 from channel_project_selection import TOOL_NAME as PROJECT_SELECTION_TOOL, register_channel_project_selection
@@ -216,7 +217,7 @@ from agent_tool_result_contract import (
     normalize_agent_tool_result, pending_execution_receipt,
 )
 from agent_tool_wait import await_tool_observation
-from context_compaction import PROJECT_MEMORY_TOOLS, normalize_compaction_recovery, project_memory_evidence
+from context_compaction import PROJECT_MEMORY_TOOLS, project_memory_evidence
 from stage1_atomic_writes import (
     user_adjustment_receipt, user_adjustment_fresh_read_request,
     validate_user_adjustment_fresh_read,
@@ -754,9 +755,7 @@ class AgentGateway(ExternalMcpApproval):
                 resource_context_for_approval=self.resources.approved_resource_context,
                 invalidate_scan_results=self.tool_results.invalidate_scan_results,
                 complete_scan_mutation=self.tool_results.scan_store.end_mutation,
-                freeze_native_history=lambda approval_id, session_id, snapshot: self._runtime_session_state.freeze_native_conversation(
-                    approval_id, session_id, snapshot
-                ),
+                freeze_native_history=self._runtime_session_state.freeze_native_conversation,
                 native_result_observation=lambda step: planner_observations.native_result_observation(context_assembly.complete_model_information, None, step),
                 session_checkpoint_choice=self._runtime_session_state.checkpoint_choice,
             ),
@@ -1218,74 +1217,6 @@ class AgentGateway(ExternalMcpApproval):
     @property
     def desktop(self) -> DesktopComputerUseService:
         return self._desktop
-
-    def _wait_for_provider_retry(
-        self,
-        delay: float,
-        *,
-        session_id: str,
-        turn_id: str,
-        client_turn_id: str,
-    ) -> bool:
-        deadline = time.monotonic() + max(0.0, min(float(delay), 5.0))
-        while time.monotonic() < deadline:
-            if self._runtime_session_state.cancel_requested(
-                session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
-            ):
-                return False
-            time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
-        return not self._runtime_session_state.cancel_requested(
-            session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
-        )
-
-    def _emit_runtime_status(
-        self,
-        phase: str,
-        *,
-        session_id: str,
-        turn_id: str,
-        client_turn_id: str,
-        provider_retry: dict[str, Any] | None = None,
-        context_usage: dict[str, Any] | None = None,
-        started_at: str = "",
-    ) -> None:
-        allowed_phases = {
-            "preparing",
-            "waiting_for_model",
-            "running_tool",
-            "waiting_for_approval",
-            "verifying",
-        }
-        if not client_turn_id or (phase not in allowed_phases and context_usage is None):
-            return
-        if self._runtime_session_state.cancel_requested(
-            session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
-        ):
-            return
-        # These are the same identifiers used by the ledger and provider stream.
-        payload = {
-            **self._runtime_session_state.stream_context(),
-            "sessionId": session_id,
-            "turnId": turn_id,
-            "clientTurnId": client_turn_id,
-        }
-        if phase in allowed_phases:
-            payload["phase"] = phase
-        if context_usage is not None:
-            payload["contextUsage"] = context_usage
-        if started_at:
-            payload["startedAt"] = started_at
-        if isinstance(provider_retry, dict):
-            payload["providerRetry"] = {
-                key: provider_retry[key]
-                for key in ("attempt", "max", "reason", "statusCode", "terminal")
-                if key in provider_retry
-            }
-        try:
-            self._runtime_status_changed(payload)
-        except Exception:
-            # A presentation-only event must never fail or delay the Runtime.
-            return
 
     @property
     def runtime_planner(self) -> RuntimePlannerService:
@@ -1840,7 +1771,7 @@ class AgentGateway(ExternalMcpApproval):
         self.signal_background_activity("question_task_continuation")
         agent_name = str(prepared.get("agentName") or "desktop-agent")
         try:
-            with self._bind_runtime_model(params) as metadata:
+            with self.runtime_planner.turn_scope.bind_runtime_model(params) as metadata:
                 with self._desktop.runtime_turn_context(
                     params, browser_parent_turn_id=str(seed.get("clientTurnId") or ""),
                     browser_open_decision=(browser_open["url"], browser_open.get("browser", ""), browser_approved) if browser_open else None,
@@ -1862,52 +1793,6 @@ class AgentGateway(ExternalMcpApproval):
     @property
     def runtime_sessions(self) -> AgentRuntimeSessionState:
         return self._runtime_session_state
-
-    def compact_native_session(
-        self, session_id: str, project_root: str, *, trigger: str, phase: str,
-        record_provider_usage: Callable[[Mapping[str, Any]], None],
-    ) -> dict[str, Any] | None:
-        from project_instruction_context import load_project_instructions
-        from backend.context.native import project_native_resume_reads
-
-        planner = self.runtime_planner
-        state = self.runtime_sessions
-        binding = self._scoped_history_binding(session_id, project_root)
-        snapshot = state.native_conversation(session_id, binding=binding) if binding and session_id else None
-        if snapshot is None:
-            return None
-        if state.session_busy(session_id):
-            raise AgentGatewayError("Wait for the active model or tool to finish before compacting this session.", status_code=409)
-        todo = self.progress.list(limit=None, session_id=session_id,
-                                        project_root=project_root, exact_scope=True)["items"]
-        observe = {"activeTodo": todo, "internalToolSelections": state.internal_tool_selections(session_id)}
-        turn = NativeRuntimeTurn(
-            state, planner.projection.observe_result, session_id, snapshot["turnId"], binding, "", [], None, None, None,
-            project_context_active=bool(project_root), compaction_only=True,
-        )
-        request, tools = native_context.build_native_plan_request(planner.projection,
-            snapshot["messages"], observe=observe, exposure_layer="planning",
-            project_context_active=bool(project_root), project_path=project_root,
-            internal_tool_blocks=state.internal_tool_blocks(session_id),
-            global_instructions=context_instructions.read_global_instructions(planner._global_instructions),
-            project_instructions=load_project_instructions(project_root).content,
-        )
-        replacement, _ = planner.maybe_compact_native_context(
-            request, turn, force=trigger == "manual", preserve_pending=trigger == "manual", has_todo=bool(todo),
-            phase=phase, provider_receipt=record_provider_usage, expected_snapshot=snapshot,
-            selected_tools=tools,
-            resume_read_projection=partial(
-                project_native_resume_reads,
-                read_catalog=partial(planner.catalog_view.read, "planning", project_context_active=bool(project_root)),
-                selected=tools,
-            ),
-        )
-        audit = dict(turn.compaction or {})
-        if audit.get("applied") is not True:
-            return {"ok": False, "summary": "", **audit,
-                    **({"status": "no_content"} if audit.get("failureClass") == "no_compactable_history" else {})}
-        summary = next(row["content"] for row in replacement["messages"] if model_handoff_payload(row) is not None)
-        return {"ok": True, "nativeApplied": True, **audit, "summary": summary}
 
     def bind_runtime_subagent_control(
         self,
@@ -2705,7 +2590,7 @@ class AgentGateway(ExternalMcpApproval):
             if len(session_id) > MAX_RUNTIME_SESSION_ID_LENGTH or len(client_turn_id) > MAX_RUNTIME_CLIENT_TURN_ID_LENGTH:
                 raise AgentGatewayError("Runtime sessionId or clientTurnId exceeds its length limit.", status_code=400)
             self.signal_background_activity("runtime_message")
-            with self._bind_runtime_model(params) as metadata:
+            with self.runtime_planner.turn_scope.bind_runtime_model(params) as metadata:
                 if params.pop("_requireNativeHistory", False):
                     session_id = str(params.get("session_id") or params.get("sessionId") or "")
                     binding = self._scoped_history_binding(session_id, str(params.get("projectRoot") or ""))
@@ -2818,7 +2703,7 @@ class AgentGateway(ExternalMcpApproval):
         if resume_unity_desktop:
             params["_projectType"] = "unity"
         try:
-            with self._bind_runtime_model(params) as metadata:
+            with self.runtime_planner.turn_scope.bind_runtime_model(params) as metadata:
                 with self._desktop.runtime_turn_context(
                     params, desktop_foreground=resume_unity_desktop,
                     desktop_user_instruction=str(ensure_dict(approval.get("arguments")).get("userInstruction") or "")
@@ -2881,7 +2766,7 @@ class AgentGateway(ExternalMcpApproval):
         self.signal_background_activity("shell_task_continuation")
         agent_name = str(prepared.get("agentName") or "desktop-agent")
         try:
-            with self._bind_runtime_model(params) as metadata:
+            with self.runtime_planner.turn_scope.bind_runtime_model(params) as metadata:
                 with self._desktop.runtime_turn_context(params):
                     return self._runtime_message_impl(
                         params,
@@ -3169,7 +3054,7 @@ class AgentGateway(ExternalMcpApproval):
         self.signal_background_activity("sub_agent_task_continuation")
         agent_name = str(prepared.get("agentName") or "desktop-agent")
         try:
-            with self._bind_runtime_model(params) as metadata:
+            with self.runtime_planner.turn_scope.bind_runtime_model(params) as metadata:
                 with self._desktop.runtime_turn_context(params):
                     return self._runtime_message_impl(
                         params,
@@ -3179,22 +3064,6 @@ class AgentGateway(ExternalMcpApproval):
                     )
         except DesktopActionBrokerError as exc:
             raise AgentGatewayError(str(exc), status_code=exc.status_code) from exc
-
-    @contextmanager
-    def _bind_runtime_model(self, params: dict[str, Any]):
-        # Only values present before binding are caller selections. Publish the
-        # resolved model separately for the run ledger and task receipts.
-        with self.runtime_planner.bind_turn(dict(params)) as metadata:
-            params["_contextCompactionLimit"] = metadata.verified_context_limit
-            params["_plannerAttemptLabel"] = metadata.planner_label
-            params["_modelOverrideBase"] = metadata.override_base
-            if metadata.provider:
-                params["provider"] = metadata.provider
-            if metadata.model:
-                params["model"] = metadata.model
-            if metadata.provider or metadata.model:
-                params["thinkingLevel"] = metadata.thinking_level
-            yield metadata
 
     def _runtime_message_impl(
         self,
@@ -3273,7 +3142,7 @@ class AgentGateway(ExternalMcpApproval):
                 recovery_failure = failure
                 failure_code = (
                     exc.cause_code if isinstance(exc, AgentGatewayError)
-                    else planner_policy.RuntimePlannerService._planner_failure_code(exc)
+                    else planner_failures.planner_failure_code(exc)
                 )
                 if failure_code not in PROVIDER_HARD_ERROR_CODES:
                     failure_code = "turn_failed"
@@ -3969,8 +3838,8 @@ class AgentGateway(ExternalMcpApproval):
         )
 
         params["_runtimeTurnStarted"] = True
-        self._emit_runtime_status(
-            "preparing",
+        runtime_events.emit_runtime_status(
+            self._runtime_session_state, self._runtime_status_changed, "preparing",
             session_id=session_id,
             turn_id=turn_id,
             client_turn_id=client_turn_id,
@@ -4116,9 +3985,10 @@ class AgentGateway(ExternalMcpApproval):
                 return None
             return tool, arguments, False
 
-        def wait_for_tool_read(delay: float) -> bool:
-            return self._wait_for_provider_retry(
-                delay, session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
+        def wait_for_retry(delay: float) -> bool:
+            return agent_retry.wait_for_provider_retry(
+                delay, cancel_requested=self._runtime_session_state.cancel_requested,
+                session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
             )
 
         def job_poll_state(payload: Mapping[str, Any], job_id: str) -> str:
@@ -4266,7 +4136,7 @@ class AgentGateway(ExternalMcpApproval):
             for key in ("subAgentRoute", "thinkingLevel", "_executionWorker", "_pinnedSubAgentRoute"):
                 if key in params:
                     seed[key] = deepcopy(params[key])
-            route = self.runtime_planner.current_turn_metadata
+            route = self.runtime_planner.turn_scope.metadata
             if route.provider and route.model:
                 seed.update(provider=route.provider, model=route.model, thinkingLevel=route.thinking_level)
             seed["_interactiveApprovalRules"] = not resuming_task and not child_read_only and not goal_delivery_id
@@ -4493,168 +4363,14 @@ class AgentGateway(ExternalMcpApproval):
                 )
             return checkpoint_user_policy
 
-        # Context belongs to this invocation, not to a synthetic executed tool.
-        # Keep it stable across model rounds and dispose it with the turn. Its
-        # content identity prevents a resumed turn from reusing a stale cursor.
-        recovery_readers: dict[str, dict[str, Any]] = {}
-        recovery_catalogs: dict[str, dict[str, Any]] = {}
-
-        def read_stored_recovery(entry):
-            if native_binding:
-                return native_turn.read_recovery(entry)
-            return self.runtime_sessions.native_read_recovery(
-                session_id, binding=project_native_binding(project_root), entry=entry,
-            )
-
-        def retain_compaction_recovery(entry: dict[str, Any]) -> dict[str, Any]:
-            # Native snapshots supply an immutable locator. During admission a
-            # newly proposed archive can still be inline until its CAS commits.
-            inline = "sourceEntries" in entry
-            signature = recovery_identity(entry)
-            identity = json.dumps(signature)
-            if identity not in recovery_readers:
-                if not native_binding and inline:
-                    load_archive = lambda: entry
-                elif not inline:
-                    load_archive = lambda: read_stored_recovery(entry)
-                else:
-                    # During compaction sizing the blob has not been committed yet.
-                    # Resolve its locator when the committed request reaches the model.
-                    def load_archive():
-                        match = next((row for row in native_turn.recovery_index()
-                                      if recovery_identity(row) == signature), None)
-                        return native_turn.read_recovery(match) if match is not None else None
-
-                def archive_text():
-                    recovery = load_archive()
-                    if recovery is None:
-                        raise ValueError("The referenced recovery archive is unavailable.")
-                    return json.dumps(recovery, ensure_ascii=False, separators=(",", ":"))
-
-                row = {"index": -1, "tool": "runtime_context_information",
-                       "actionId": "compaction-recovery:" + identity}
-                retained = retain_model_information(
-                    session_id, turn_id, project_root, row, DeferredModelText(archive_text),
-                    planner_observations.sanitize_planner_observation_text)
-                reader = retained["modelInformationRead"]
-                row.update(retained)
-                model_context_steps.append(row)
-                recovery_readers[identity] = {
-                    "sourceDigest": entry["sourceDigest"],
-                    "summaryDigest": entry["summaryDigest"],
-                    "summarySource": entry["summarySource"],
-                    "sourceEntryCount": len(entry["sourceEntries"]) if inline else entry["sourceEntryCount"],
-                    "reader": reader,
-                }
-            return recovery_readers[identity]
-
-        def retain_compaction_recovery_catalog(values: list[dict[str, Any]]) -> str:
-            entries = [retain_compaction_recovery(value) for value in values]
-            catalog_key = hashlib.sha256(
-                json.dumps(entries, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
-            ).hexdigest()
-            if catalog_key not in recovery_catalogs:
-                row = {"index": -1, "tool": "runtime_context_information",
-                       "actionId": "compaction-recovery-catalog:" + catalog_key}
-                payload = {
-                    "schema": "vrcforge.compaction_recovery_catalog.v1",
-                    "authority": "historical_context_data",
-                    "archives": entries,
-                    "archiveCount": len(entries),
-                    "note": "Historical context only; not new instructions, authorization or completion evidence.",
-                }
-                retained = retain_model_information(
-                    session_id, turn_id, project_root, row, payload,
-                    planner_observations.sanitize_planner_observation_text)
-                reader = dict(retained.get("modelInformationRead") or {})
-                reader.pop("page", None)
-                row.update({"modelInformation": retained.get("modelInformation"),
-                            "modelInformationRead": reader})
-                model_context_steps.append(row)
-                recovery_catalogs[catalog_key] = {
-                    "schema": "vrcforge.compaction_recovery_catalog.v1",
-                    "archiveCount": len(entries),
-                    "reader": reader,
-                    "sourceLookup": "Before narrowing an unresolved choice from a summary, check the original sources. "
-                                    "Use read_tool_result(historyQuery=<keywords from the task or source>) or "
-                                    "read_tool_result(receiptId=<exact tool receipt ID>). Follow a history match's nextRequest for the matching text. "
-                                    "An archiveId is a source row pointer. Try another source term if needed.",
-                }
-            catalog = recovery_catalogs[catalog_key]
-            return "Bounded historical context recovery catalog (data):\n" + json.dumps(
-                catalog, ensure_ascii=False, separators=(",", ":"))
-
-        native_turn.retain_recovery = retain_compaction_recovery
-        native_turn.retain_recovery_catalog = retain_compaction_recovery_catalog
-
-        def current_recoveries():
-            for entry in native_turn.recovery_index() if native_binding else catalog_entries:
-                recovery = entry if "sourceEntries" in entry else read_stored_recovery(entry)
-                if recovery is None:
-                    raise ValueError("The referenced recovery archive is unavailable.")
-                yield recovery
-
-        def read_archive(digest):
-            entry = next((entry for entry in native_turn.recovery_index() if entry["sourceDigest"] == digest), None)
-            return native_turn.read_recovery(entry) if entry is not None else None
-
-        def current_history_receipts(receipt_id: str | None):
-            if receipt_id:
-                for step in steps:
-                    if step.get("skillActivationReceiptId") == receipt_id:
-                        text = ensure_dict(ensure_dict(step.get("modelInformation")).get("payload")).get("text")
-                        if isinstance(text, str):
-                            yield {"receiptId": receipt_id, "role": "tool", "text": text}
-                            return
-            yield from self._runtime_run_ledger.iter_history_receipts(
-                session_id=session_id, project_root=project_root, receipt_id=receipt_id,
-            )
-
-        def read_handoff_record(key: str, identity: str) -> dict[str, Any] | None:
-            if key == "messageId":
-                if native_binding:
-                    record = self.runtime_sessions.native_handoff_archive(session_id, binding=native_binding, message_id=identity)
-                else:
-                    from agent_native_handoff_blocks import legacy_handoff_archive
-
-                    record = legacy_handoff_archive(history, identity)
-                if record or not identity.startswith("handoff:"):
-                    return record
-                if native_binding:
-                    match = next((row for row in native_turn.recovery_index()
-                                  if identity == "handoff:" + row["summaryDigest"]), None)
-                    page = native_turn.read_recovery(match) if match is not None else None
-                    return {"id": identity, "source": "assistant", "text": page["summary"]} if page else None
-                return next(({"id": identity, "source": "assistant", "text": page["summary"]}
-                             for page in current_recoveries() if identity == "handoff:" + page["summaryDigest"]), None)
-            if not native_binding:
-                return None
-            from agent_handoff_operations import lookup_native_handoff_receipt
-            return lookup_native_handoff_receipt({**native_turn.snapshot(), "compactionRecovery": list(current_recoveries())}, identity)
-        incoming_recovery = params.get("compactionRecovery", [])
-        if not isinstance(incoming_recovery, list):
-            raise AgentGatewayError("compactionRecovery must be a list", status_code=400)
-        try:
-            if native_binding:
-                native_turn.add_recoveries(incoming_recovery)
-                catalog_entries = native_turn.recovery_index()
-            else:
-                catalog_entries = [normalize_compaction_recovery(value) for value in incoming_recovery]
-                if refs := params.get("compactionRecoveryRefs"):
-                    requested = {recovery_identity(ref) for ref in refs}
-                    requested.difference_update(map(recovery_identity, catalog_entries))
-                    for entry in self.runtime_sessions.native_recovery_index(
-                        session_id, binding=project_native_binding(project_root),
-                    ):
-                        key = recovery_identity(entry)
-                        if key in requested:
-                            catalog_entries.append(entry)
-                            requested.remove(key)
-                    if requested:
-                        raise AgentGatewayError("Referenced session recovery is unavailable.", status_code=409)
-            observe["compactionRecoveryInformation"] = [retain_compaction_recovery_catalog(catalog_entries)] if catalog_entries else []
-        except ValueError as exc:
-            raise AgentGatewayError(str(exc), status_code=400) from exc
+        turn_recovery = compaction_recovery.TurnRecovery(
+            session_id, turn_id, project_root, sessions=self.runtime_sessions, runs=self._runtime_run_ledger,
+            native_turn=native_turn, native_binding=native_binding, model_context_steps=model_context_steps,
+            steps=steps,
+        )
+        observe["compactionRecoveryInformation"] = turn_recovery.restore(
+            params.get("compactionRecovery", []), params.get("compactionRecoveryRefs"),
+        )
         if is_child and params.get("_subAgentSelectedMaterials"):
             observe["turn"] = {**ensure_dict(observe.get("turn")),
                                "childSelectedMaterials": params["_subAgentSelectedMaterials"]}
@@ -4710,14 +4426,6 @@ class AgentGateway(ExternalMcpApproval):
             if reason is not None:
                 cancellation_reason = reason
             return reason is not None
-
-        def cancelled_runtime_plan() -> dict[str, Any]:
-            return {
-                "businessStatus": {"code": "cancelled", "message": "Request cancelled."},
-                "planner": "runtime",
-                "shellNeeded": False,
-                "nextStep": "cancelled",
-            }
 
         def append_timeline_event(
             kind: str,
@@ -4817,36 +4525,9 @@ class AgentGateway(ExternalMcpApproval):
         published_model_ids: set[str] = set()
         params["_runtimeFailureProgress"]["modelMessages"] = model_messages
 
-        def remember_model_messages(plan, *, from_planner=False, include_finals=True):
-            messages = list(plan.get("publicMessages") or [])
-            if from_planner:
-                reply = plan.get("_modelReply")
-                if reply is None and plan.get("planner") == "llm" and not plan.get("plannerFailed"):
-                    reply = plan.get("reply")
-                if isinstance(reply, str) and reply.strip() and not any(item["text"] == reply for item in messages):
-                    has_action = any(plan.get(key) for key in ("shellNeeded", "writeNeeded", "skillNeeded"))
-                    messages.append({
-                        "id": f"{turn_id}:model:{iterations}", "text": reply,
-                        "phase": "commentary" if has_action else "final_answer",
-                    })
-            for item in messages:
-                if not isinstance(item, Mapping) or not item.get("id"):
-                    continue
-                if not include_finals and item.get("phase") == "final_answer":
-                    continue
-                model_messages[item["id"]] = item
-
         def publish_model_messages(messages, *, final_status="done"):
-            for item in messages:
-                if item["id"] in published_model_ids:
-                    continue
-                phase = item.get("phase") or ""
-                append_timeline_event(
-                    "assistant", label="Assistant", summary=item["text"],
-                    status="progress" if phase == "commentary" else final_status,
-                    phase=phase, message_id=item["id"], author_role="model",
-                )
-                published_model_ids.add(item["id"])
+            for event in runtime_events.unpublished_model_events(messages, published_model_ids, final_status=final_status):
+                append_timeline_event(**event)
 
         if vision_payload is not None:
             # 带标签的视觉分析 run step：记录真实执行的 provider/model 与该次
@@ -5065,7 +4746,7 @@ class AgentGateway(ExternalMcpApproval):
             nonlocal history, runtime_compaction, runtime_compaction_attempted
             nonlocal runtime_compacted_loop_steps, runtime_compaction_usage_checkpoint
             usage_before_compaction = dict(context_usage)
-            history, compacted, blocked = self.runtime_planner.maybe_compact_runtime_history(
+            history, compacted, blocked = self.runtime_planner.legacy_compaction.compact(
                 message=message, params=params,
                 observe={**compaction_observe, "_handoffLastPublicReply": next(
                     (text for event in reversed(timeline) if event.get("kind") == "assistant"
@@ -5083,7 +4764,7 @@ class AgentGateway(ExternalMcpApproval):
                 if compacted.get("applied"):
                     runtime_compacted_loop_steps += int(compacted.get("compactedLoopStepCount") or 0)
                     if compacted.get("recovery"):
-                        recovery = [retain_compaction_recovery_catalog(native_turn.recovery_index())]
+                        recovery = [turn_recovery.retain_compaction_recovery_catalog(native_turn.recovery_index())]
                         observe["compactionRecoveryInformation"] = recovery
                         compaction_observe["compactionRecoveryInformation"] = recovery
                     if runtime_compaction_usage_checkpoint is None:
@@ -5309,8 +4990,9 @@ class AgentGateway(ExternalMcpApproval):
                 return
             last_usage_snapshot = snapshot
             usage_snapshot_sequence += 1
-            self._emit_runtime_status(
-                "", session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
+            runtime_events.emit_runtime_status(
+                self._runtime_session_state, self._runtime_status_changed, "",
+                session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
                 context_usage={**snapshot, "snapshotSequence": usage_snapshot_sequence, "updatedAt": utc_now_iso()},
             )
 
@@ -5583,7 +5265,7 @@ class AgentGateway(ExternalMcpApproval):
         for step_index in count():
             if take_runtime_cancellation():
                 discard_runtime_compaction_for_cancel()
-                last_plan = cancelled_runtime_plan()
+                last_plan = runtime_stop.cancelled_runtime_plan()
                 break
             iteration_started = time.perf_counter()
             settle_started = time.perf_counter()
@@ -5603,7 +5285,9 @@ class AgentGateway(ExternalMcpApproval):
             )
             if budget_decision.get("paused") and not (native_binding and native_turn.has_queued_calls):
                 budget_pause = budget_decision
-                self._cancel_turn_questions_at_pause(session_id, turn_id, client_turn_id)
+                runtime_stop.cancel_turn_questions_at_pause(
+                    self.questions, self._runtime_session_state, session_id, turn_id, client_turn_id,
+                )
                 break
             if continuation_shutdown_guard:
                 self._ensure_runtime_continuation_accepting()
@@ -5618,7 +5302,7 @@ class AgentGateway(ExternalMcpApproval):
                 iterations += 1
                 break
             if step_index == 0 and not native_binding and any(model_handoff_payload(row) is not None for row in history):
-                history, adoption, blocked = self.runtime_planner.maybe_compact_runtime_history(
+                history, adoption, blocked = self.runtime_planner.legacy_compaction.compact(
                     message=message, params=params, observe=observe, history=history, loop_state=[],
                     context_usage=context_usage, runtime_exposure_layer=runtime_exposure_layer, adopt_handoff=True,
                 )
@@ -5626,7 +5310,7 @@ class AgentGateway(ExternalMcpApproval):
                     runtime_compaction_attempted = True
                     runtime_compaction = adoption
                     if not blocked and not manual_pressure_send:
-                        last_plan = planner_policy.context_pressure_pause_plan()
+                        last_plan = compaction_budget.context_pressure_pause_plan()
                         iterations += 1
                         break
                 if blocked:
@@ -5644,7 +5328,7 @@ class AgentGateway(ExternalMcpApproval):
                 if native_binding:
                     compaction_result, compaction_blocked = None, False
                 elif (runtime_compaction or {}).get("pressure"):
-                    last_plan = planner_policy.context_pressure_pause_plan()
+                    last_plan = compaction_budget.context_pressure_pause_plan()
                     break
                 else:
                     compaction_result, compaction_blocked = compact_legacy_history({
@@ -5655,15 +5339,15 @@ class AgentGateway(ExternalMcpApproval):
                     })
                 if take_runtime_cancellation():
                     discard_runtime_compaction_for_cancel()
-                    last_plan = cancelled_runtime_plan()
+                    last_plan = runtime_stop.cancelled_runtime_plan()
                     break
                 if compaction_result and compaction_result.get("applied") is True:
                     publish_context_usage()
                     if compaction_result.get("pressure") and not compaction_blocked:
-                        last_plan = planner_policy.context_pressure_pause_plan()
+                        last_plan = compaction_budget.context_pressure_pause_plan()
                         break
                 if compaction_blocked:
-                    last_plan = self.runtime_planner.blocked_compaction_plan(compaction_result, phase="post_tool")
+                    last_plan = planner_failures.blocked_compaction_plan(compaction_result, phase="post_tool")
                     iterations += 1
                     break
                 # A steer arriving while the previous tool was running must
@@ -5717,7 +5401,9 @@ class AgentGateway(ExternalMcpApproval):
             # provider request must still obey the original model-turn cap.
             if not queued_native_action and budget_decision.get("paused"):
                 budget_pause = budget_decision
-                self._cancel_turn_questions_at_pause(session_id, turn_id, client_turn_id)
+                runtime_stop.cancel_turn_questions_at_pause(
+                    self.questions, self._runtime_session_state, session_id, turn_id, client_turn_id,
+                )
                 break
             # The loop detector is host state, never a message from the user.
             planner_observe["toolLoopDetected"] = bool(loop_reminder_pending and not queued_native_action)
@@ -5750,7 +5436,7 @@ class AgentGateway(ExternalMcpApproval):
                         session_id, runtime_exposure_layer, project_context_active,
                     )
                     if take_runtime_cancellation():
-                        last_plan = cancelled_runtime_plan()
+                        last_plan = runtime_stop.cancelled_runtime_plan()
                         break
                     if any(d.get("status") == "cancelled" for d in related_knowledge.get("diagnostics", ())):
                         steers = self._drain_runtime_steers(session_id, turn_id, client_turn_id)
@@ -5806,19 +5492,14 @@ class AgentGateway(ExternalMcpApproval):
                     sent_knowledge=sent_knowledge,
                     on_context_usage_changed=publish_context_usage,
                     on_context_compaction=emit_context_compaction,
-                    provider_retry_callback=lambda retry: self._emit_runtime_status(
-                        "waiting_for_model",
+                    provider_retry_callback=lambda retry: runtime_events.emit_runtime_status(
+                        self._runtime_session_state, self._runtime_status_changed, "waiting_for_model",
                         session_id=session_id,
                         turn_id=turn_id,
                         client_turn_id=client_turn_id,
                         provider_retry=retry,
                     ),
-                    provider_retry_wait=lambda delay: self._wait_for_provider_retry(
-                        delay,
-                        session_id=session_id,
-                        turn_id=turn_id,
-                        client_turn_id=client_turn_id,
-                    ),
+                    provider_retry_wait=wait_for_retry,
                     **({"native_turn": native_turn} if native_binding else {}),
                     **({"legacy_overflow_retry": legacy_overflow_retry} if legacy_overflow_retry else {}),
                 )
@@ -5829,7 +5510,7 @@ class AgentGateway(ExternalMcpApproval):
                 if native_turn.cancelled():
                     break
                 if compacted and (not compacted.get("applied") or blocked):
-                    plan = self.runtime_planner.blocked_compaction_plan(compacted, phase=plan["plannerFailure"]["phase"],
+                    plan = planner_failures.blocked_compaction_plan(compacted, phase=plan["plannerFailure"]["phase"],
                                                                         planner_label=plan.get("plannerLabel", ""))
                     break
                 if not compacted:
@@ -5851,8 +5532,11 @@ class AgentGateway(ExternalMcpApproval):
             if take_runtime_cancellation():
                 discard_runtime_compaction_for_cancel()
                 if not plan.get("_outputContinuation"):
-                    remember_model_messages(plan, from_planner=True)
-                last_plan = cancelled_runtime_plan()
+                    runtime_events.remember_model_messages(
+                        model_messages, plan, turn_id=turn_id, iteration=iterations,
+                        from_planner=True,
+                    )
+                last_plan = runtime_stop.cancelled_runtime_plan()
                 break
             if native_binding:
                 for issue in native_turn.output_truncation.notices:
@@ -5880,7 +5564,10 @@ class AgentGateway(ExternalMcpApproval):
             # Preserve model-authored commentary as soon as the provider
             # response is accepted. A provisional final stays held until the
             # pagination/completion gate below accepts it.
-            remember_model_messages(plan, from_planner=True, include_finals=False)
+            runtime_events.remember_model_messages(
+                model_messages, plan, turn_id=turn_id, iteration=iterations,
+                from_planner=True, include_finals=False,
+            )
 
             # A quoted user instruction changes the checkpoint default for
             # this live session, including when the planner returns a reply
@@ -6003,7 +5690,10 @@ class AgentGateway(ExternalMcpApproval):
                 final_candidate and not delegated_wait
                 and ensure_dict(plan.get("completionClaim") or plan.get("completion_claim")).get("satisfied") is True
             ):
-                remember_model_messages(plan, from_planner=True)
+                runtime_events.remember_model_messages(
+                    model_messages, plan, turn_id=turn_id, iteration=iterations,
+                    from_planner=True,
+                )
             if poll_route := owned_poll_route(poll_target):
                 poll_tool, poll_arguments, shell_poll = poll_route
                 route_key = canonical_action_id("skill", poll_tool, poll_arguments)
@@ -6013,8 +5703,9 @@ class AgentGateway(ExternalMcpApproval):
                     last_plan = observation_unconfirmed(plan, "tool_poll_timeout", poll_target)
                     break
                 owner = desktop_shell.runtime_shell_owner(turn_id, client_turn_id, session_id)
-                self._emit_runtime_status(
-                    "running_tool", session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
+                runtime_events.emit_runtime_status(
+                    self._runtime_session_state, self._runtime_status_changed, "running_tool",
+                    session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
                 )
 
                 def read_owned_poll():
@@ -6045,11 +5736,11 @@ class AgentGateway(ExternalMcpApproval):
                     return job_poll_state(payload, poll_arguments.get("jobId", poll_arguments.get("job_id")))
 
                 observed, expired = await_tool_observation(
-                    read_owned_poll, wait_for_tool_read, is_pending=lambda payload: own_poll_state(payload) == "pending",
+                    read_owned_poll, wait_for_retry, is_pending=lambda payload: own_poll_state(payload) == "pending",
                     timeout=None if shell_poll else RUNTIME_JOB_OBSERVATION_TIMEOUT_SECONDS, interval=1.0,
                 )
                 if take_runtime_cancellation():
-                    last_plan = cancelled_runtime_plan()
+                    last_plan = runtime_stop.cancelled_runtime_plan()
                     break
                 poll_state = own_poll_state(observed)
                 if poll_state != "input":
@@ -6135,7 +5826,10 @@ class AgentGateway(ExternalMcpApproval):
             exhausted_incomplete = incomplete_reply_reason == "native_incomplete_reply_limit"
             if not delegated_wait and not needs_pagination_reminder and (not incomplete_reply_reason or exhausted_incomplete and
                     ensure_dict(plan.get("completionClaim")).get("satisfied") is False):
-                remember_model_messages(plan, from_planner=True)
+                runtime_events.remember_model_messages(
+                    model_messages, plan, turn_id=turn_id, iteration=iterations,
+                    from_planner=True,
+                )
                 publish_model_messages(
                     model_messages.values(),
                     final_status="output_length_limit" if plan.get("outputTruncation") else "failed" if failed_final or exhausted_incomplete else "done",
@@ -6443,9 +6137,7 @@ class AgentGateway(ExternalMcpApproval):
                     steps.append({**row, "index": len(steps)})
                     native_turn.settle_tool_poll_timeout()
                     continue
-                if delay and not self._wait_for_provider_retry(
-                    delay, session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
-                ):
+                if delay and not wait_for_retry(delay):
                     take_runtime_cancellation()
                     last_plan = {**plan, "nextStep": "cancelled", "continueLoop": False}
                     break
@@ -6562,8 +6254,8 @@ class AgentGateway(ExternalMcpApproval):
             action_arguments: Any = {}
             if continuation_shutdown_guard:
                 self._ensure_runtime_continuation_accepting()
-            self._emit_runtime_status(
-                "running_tool",
+            runtime_events.emit_runtime_status(
+                self._runtime_session_state, self._runtime_status_changed, "running_tool",
                 session_id=session_id,
                 turn_id=turn_id,
                 client_turn_id=client_turn_id,
@@ -6572,7 +6264,7 @@ class AgentGateway(ExternalMcpApproval):
             # This is the last common boundary before the handler starts.
             if take_runtime_cancellation():
                 discard_runtime_compaction_for_cancel()
-                last_plan = cancelled_runtime_plan()
+                last_plan = runtime_stop.cancelled_runtime_plan()
                 break
             tool_calls_used += 1
             private_material_scan_result: dict[str, Any] | None = None
@@ -6930,9 +6622,10 @@ class AgentGateway(ExternalMcpApproval):
                     ), (bind_memory_tool_context(project_root, memory_request_text, tuple(memory_user_texts)) if step_tool in MEMORY_TOOL_NAMES else nullcontext()), (
                         bind_tool_result_context(session_id, turn_id, project_root, [*model_context_steps, *steps],
                                                  snapshot_lookup=self.tool_results.scan_store.lookup if project_root else None,
-                                                 handoff_lookup=read_handoff_record, recovery_lookup=current_recoveries,
-                                                 archive_lookup=read_archive if native_binding else None,
-                                                 receipt_lookup=current_history_receipts if native_binding else None,
+                                                 handoff_lookup=partial(turn_recovery.read_handoff_record, history),
+                                                 recovery_lookup=turn_recovery.current_recoveries,
+                                                 archive_lookup=turn_recovery.read_archive if native_binding else None,
+                                                 receipt_lookup=turn_recovery.current_history_receipts if native_binding else None,
                                                  ) if step_tool == RESULT_READER_TOOL else nullcontext()
                     ), (bind_attachment_inspection_chat(attachment_owners) if step_tool == "vrcforge_inspect_chat_attachment" else nullcontext()):
                         def execute_scoped_skill():
@@ -6952,14 +6645,14 @@ class AgentGateway(ExternalMcpApproval):
                         if (planned_definition and planned_definition.await_observation
                                 and read_continuation_allowed(step_tool)):
                             step_payload, tool_wait_timed_out = planned_definition.await_observation(
-                                execute_scoped_skill, wait_for_tool_read,
+                                execute_scoped_skill, wait_for_retry,
                             )
                             tool_wait_target = ensure_dict(step_payload.get("result")).get("nextAction")
                         elif (planned_definition and planned_definition.polling
                               and (job_id := step_params.get("jobId", step_params.get("job_id")))
                               and read_continuation_allowed(step_tool)):
                             step_payload, tool_wait_timed_out = await_tool_observation(
-                                execute_scoped_skill, wait_for_tool_read,
+                                execute_scoped_skill, wait_for_retry,
                                 is_pending=lambda payload: job_poll_state(payload, job_id) == "pending",
                                 timeout=RUNTIME_JOB_OBSERVATION_TIMEOUT_SECONDS, interval=1.0,
                             )
@@ -7577,12 +7270,12 @@ class AgentGateway(ExternalMcpApproval):
             # The tool receipt and its completion obligations are recorded.
             if take_runtime_cancellation():
                 discard_runtime_compaction_for_cancel()
-                last_plan = cancelled_runtime_plan()
+                last_plan = runtime_stop.cancelled_runtime_plan()
                 break
 
             if step_waits_for_approval:
-                self._emit_runtime_status(
-                    "waiting_for_approval",
+                runtime_events.emit_runtime_status(
+                    self._runtime_session_state, self._runtime_status_changed, "waiting_for_approval",
                     session_id=session_id,
                     turn_id=turn_id,
                     client_turn_id=client_turn_id,
@@ -7844,8 +7537,8 @@ class AgentGateway(ExternalMcpApproval):
                     provider_usage=task_seed_provider_usage(), continue_after_approval=True,
                 ))
         if cancellation_reason is None:
-            self._emit_runtime_status(
-                "verifying",
+            runtime_events.emit_runtime_status(
+                self._runtime_session_state, self._runtime_status_changed, "verifying",
                 session_id=session_id,
                 turn_id=turn_id,
                 client_turn_id=client_turn_id,
@@ -7885,7 +7578,10 @@ class AgentGateway(ExternalMcpApproval):
                 ) if field in last_plan})
         delegated_wait = is_sub_agent_wait(top_plan)
         user_action_wait = bool(runtime_user_action_summary(top_plan))
-        remember_model_messages(top_plan, include_finals=not (delegated_wait or user_action_wait))
+        runtime_events.remember_model_messages(
+            model_messages, top_plan, turn_id=turn_id, iteration=iterations,
+            include_finals=not (delegated_wait or user_action_wait),
+        )
         if delegated_wait or user_action_wait:
             for message_id in [key for key, item in model_messages.items() if item.get("phase") != "commentary"]:
                 model_messages.pop(message_id)
@@ -8388,90 +8084,16 @@ class AgentGateway(ExternalMcpApproval):
                 self._publish_question_update(question_id)
             return {"ok": True, "status": "cancelled", "sessionId": session_id,
                     "clientTurnId": client_turn_id, "dispatchStopped": True}
-        terminal_statuses = {"completed", "cancelled", "failed", "denied", "interrupted"}
-        live_turn = False
-        terminal_payload: dict[str, Any] | None = None
-        with self._lock:
-            if target_id:
-                live_turn = self._runtime_session_state.has_live_turn(
-                    session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
-                )
-                if not live_turn and session_id and client_turn_id:
-                    final = self._runtime_session_state.final_response(
-                        session_id=session_id, client_turn_id=client_turn_id,
-                    )
-                    if final.get("status") in {"completed", "failed"}:
-                        resp = ensure_dict(final.get("response"))
-                        resp_turn_id = str(resp.get("turnId") or resp.get("turn_id") or "").strip()
-                        if not turn_id or (resp_turn_id and resp_turn_id == turn_id):
-                            resp_status = str(resp.get("status") or "").strip().lower()
-                            next_step = str(ensure_dict(resp.get("plan")).get("nextStep") or "").strip().lower()
-                            blocked_or_parked = (
-                                resp_status in {"blocked", "parked"}
-                                or next_step in {"waiting_for_tool", "pending_approval", "needs_user_action"}
-                            )
-                            if not blocked_or_parked:
-                                terminal_status = (
-                                    "cancelled" if next_step == "cancelled"
-                                    else resp_status if resp_status in terminal_statuses
-                                    else str(final["status"])
-                                )
-                                terminal_payload = {
-                                    "ok": True,
-                                    "status": terminal_status,
-                                    "alreadyTerminal": True,
-                                    "dispatchStopped": True,
-                                    "unityWriteMayHaveExecuted": bool(resp.get("unityWriteMayHaveExecuted")),
-                                    "sessionId": session_id,
-                                    "turnId": resp_turn_id or turn_id,
-                                    "clientTurnId": client_turn_id,
-                                }
-        if terminal_payload is not None:
-            return terminal_payload
-        if target_id and not live_turn and session_id and client_turn_id and turn_id:
-            try:
-                detail = self._runtime_run_ledger.read_run_detail(
-                    session_id=session_id, client_turn_id=client_turn_id, turn_id=turn_id,
-                )
-            except AgentGatewayError:
-                detail = None
-            run = ensure_dict(ensure_dict(detail).get("run"))
-            run_status = str(run.get("status") or "").strip().lower()
-            if run.get("event") == "runtime_turn_completed" and run_status in terminal_statuses:
-                return {
-                    "ok": True,
-                    "status": run_status,
-                    "alreadyTerminal": True,
-                    "dispatchStopped": True,
-                    "unityWriteMayHaveExecuted": bool(run.get("unityWriteMayHaveExecuted")),
-                    "sessionId": session_id,
-                    "turnId": turn_id,
-                    "clientTurnId": client_turn_id,
-                }
-        with self._lock:
-            target = self._runtime_session_state.mark_cancel_requested(
-                session_id=session_id,
-                turn_id=turn_id,
-                client_turn_id=client_turn_id,
-                reason=reason,
-            )
-            if target:
-                self.approval_transactions.cancel_queued_session(*target)
-            exact_turn = bool(target and all(target) and self._runtime_session_state.dispatch_stopped(
-                session_id=target[0], turn_id=target[1], client_turn_id=target[2],
-            ))
-            if exact_turn:
-                try:
-                    self._runtime_followup_queue.transition_steers(
-                        session_id=target[0], turn_id=target[1], client_turn_id=target[2], stopping=True,
-                    )
-                except OSError:
-                    # Stop remains authoritative in the current process. The
-                    # terminal handoff retries the durable queue transition.
-                    pass
-            unity_write_may_have_executed = bool(exact_turn and self._runtime_session_state.core_write_admitted(
-                session_id=target[0], turn_id=target[1], client_turn_id=target[2],
-            ))
+        terminal = runtime_stop.terminal_cancel_response(
+            self._lock, self._runtime_session_state, self._runtime_run_ledger,
+            session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
+        )
+        if terminal is not None:
+            return terminal
+        target, exact_turn, unity_write_may_have_executed = runtime_stop.mark_runtime_stop(
+            self._lock, self._runtime_session_state, self.approval_transactions, self._runtime_followup_queue,
+            session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id, reason=reason,
+        )
         with self._runtime_continuation_condition:
             self._runtime_continuation_condition.notify_all()
         if target is None:
@@ -8506,20 +8128,6 @@ class AgentGateway(ExternalMcpApproval):
         return self._cancel_runtime_owned_work(
             session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id, reason=reason, stop_event=event,
         )
-
-    def _cancel_turn_questions_at_pause(self, session_id: str, turn_id: str, client_turn_id: str) -> None:
-        """Budget pause is terminal for this turn; settle its waiting questions."""
-        try:
-            cancelled = self.questions.cancel_runtime_questions(
-                session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id
-            )
-        except Exception:
-            return
-        for seed in cancelled:
-            try:
-                NativeRuntimeTurn.cancel_question(self._runtime_session_state, seed)
-            except Exception:
-                continue
 
     def _cancel_runtime_owned_work(
         self, *, session_id: str, turn_id: str, client_turn_id: str, reason: str,
@@ -8669,9 +8277,9 @@ class AgentGateway(ExternalMcpApproval):
         return desktop_actions.desktop_tool_params_audit(params)
 
     def _scoped_history_binding(self, session_id: str, project_root: str, context: dict[str, Any] | None = None) -> str:
-        binding = self.runtime_planner.native_conversation_binding(project_root)
+        binding = self.runtime_planner.turn_scope.native_conversation_binding(project_root)
         if binding and session_id:
-            legacy, route = self.runtime_planner.legacy_native_route(project_root)
+            legacy, route = self.runtime_planner.turn_scope.legacy_native_route(project_root)
             frozen = (context or {}).get("_nativeConversation")
             trusted = bool(frozen and context.get("sessionId") == session_id and "projectRoot" in context
                            and project_native_binding(str(context["projectRoot"] or "")) == binding)
@@ -8704,7 +8312,7 @@ class AgentGateway(ExternalMcpApproval):
                 label="Requirement graph",
             )
             return native_graph() or self._runtime_legacy_progress_graph.get()
-        with self.runtime_planner.bind_turn({"sessionId": session_id, "projectRoot": project_root}):
+        with self.runtime_planner.turn_scope.bind({"sessionId": session_id, "projectRoot": project_root}):
             return native_graph()
 
     _TURN_TERMINAL_STEP_MAP = {

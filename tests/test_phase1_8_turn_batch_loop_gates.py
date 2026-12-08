@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.compaction import native as native_compaction
 
 import json
 import subprocess
@@ -8,8 +9,8 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.agent import retry as agent_retry
 import dashboard_server as dashboard
-import runtime_planner_service
 from agent_gateway import AgentGateway
 from agent_task_loop import TASK_LOOP_SCHEMA
 from context_compaction import compact_context
@@ -60,7 +61,7 @@ def test_compaction_at_85_keeps_pending_approval_and_manual_compaction_available
     gateway.bind_runtime_planner(planner)
     monkeypatch.setattr(dashboard, "RUNTIME_PLANNER", planner)
     monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(runtime_planner_service, "fit_handoff_post_context", lambda summary, blocks, fit_limit, _m: (summary, blocks, fit_limit + 1))
+    monkeypatch.setattr(native_compaction, "fit_handoff_post_context", lambda summary, blocks, fit_limit, _m: (summary, blocks, fit_limit + 1))
 
     session_id = "sess-ro-lock"
     gateway.approval_transactions.register_write_handler("vrcforge_test_ro_write", "Write", "high", lambda _a: {"status": "done"})
@@ -83,8 +84,8 @@ def test_compaction_at_85_keeps_pending_approval_and_manual_compaction_available
     )
     approval_id = created["approval"]["id"]
 
-    with planner.bind_turn({}):
-        binding = planner.native_conversation_binding(str(project))
+    with planner.turn_scope.bind({}):
+        binding = planner.turn_scope.native_conversation_binding(str(project))
     state = gateway.runtime_sessions
     for idx, msg in enumerate(("Start goal", "Old context", "Recent reply")):
         state.begin_native_turn(session_id, binding=binding, turn_id=f"t-{idx}", message=msg)
@@ -111,9 +112,13 @@ def test_compaction_at_85_keeps_pending_approval_and_manual_compaction_available
         "expected_project_root": str(project), "global_only": False,
     })
     assert approval.status_code == 200 and approval.json()["ok"], approval.text
-    with planner.bind_turn({}):
-        manual = gateway.compact_native_session(session_id, str(project), trigger="manual", phase="standalone",
-                                                record_provider_usage=lambda _usage: None)
+    with planner.turn_scope.bind({}):
+        manual = planner.native_compaction.compact_session(
+            session_id, str(project), trigger="manual", phase="standalone",
+            binding=gateway._scoped_history_binding(session_id, str(project)),
+            state=gateway.runtime_sessions, progress=gateway.progress, projection=planner.projection,
+            global_instructions=planner._global_instructions, record_provider_usage=lambda _usage: None,
+        )
     assert manual["ok"] is True and manual["pressure"] is True
     session_read = client.get(f"/api/app/agent/session/{session_id}")
     assert session_read.status_code == 200 and "sessionReadOnly" not in session_read.json()["session"]
@@ -253,7 +258,7 @@ def test_polling_import_20_times_not_flagged_as_loop(tmp_path: Path, monkeypatch
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     _bind_test_planner(gateway)
-    monkeypatch.setattr(gateway, "_wait_for_provider_retry", lambda *_a, **_kw: True)
+    monkeypatch.setattr(agent_retry, "wait_for_provider_retry", lambda *_a, **_kw: True)
     poll_count = 0
 
     def poll_handler(_params: dict) -> dict:

@@ -49,7 +49,8 @@ def test_runtime_message_marks_provider_setup_rejection_as_not_admitted(tmp_path
         raise AgentGatewayError("provider not configured", status_code=409)
         yield
     from types import SimpleNamespace
-    gateway._runtime_planner = SimpleNamespace(bind_turn=reject)
+    from backend.providers.turn_model import PlannerTurnScope
+    gateway._runtime_planner = SimpleNamespace(turn_scope=PlannerTurnScope(SimpleNamespace(bind=reject)))
     with pytest.raises(AgentGatewayError) as failure:
         gateway.runtime_message({"message": "task", "_runtimeAdmitted": True})
     assert failure.value.runtime_admitted is False

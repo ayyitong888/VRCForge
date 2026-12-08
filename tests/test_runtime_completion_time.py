@@ -163,7 +163,7 @@ def test_completion_model_uses_provider_receipt_not_configured_model(tmp_path, m
     if source == "foreground_completed":
         response = gateway.runtime_message(params)
     else:
-        with gateway.runtime_planner.bind_turn(params):
+        with gateway.runtime_planner.turn_scope.bind(params):
             response = gateway._runtime_message_impl(params, task_continuation={
                 "source": source,
                 "context": {"objective": "Finish", "sessionId": "native-session", "projectRoot": str(tmp_path)},

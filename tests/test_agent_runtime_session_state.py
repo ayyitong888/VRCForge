@@ -339,18 +339,18 @@ def test_cancel_markers_preserve_turn_precedence_and_single_consumption() -> Non
 
 def test_provider_request_indices_are_owned_by_bound_turn_not_usage() -> None:
     state, _lock = make_state()
-    assert state.next_provider_request_index() is None
+    assert state.capture_provider_scope().next_index() is None
     identity = {"sessionId": "s", "turnId": "t", "clientTurnId": "c"}
     state.set_stream_context(identity)
-    assert state.next_provider_request_index() == 1
+    assert state.capture_provider_scope().next_index() == 1
     state.set_stream_context(identity)
-    assert state.next_provider_request_index() == 2
+    assert state.capture_provider_scope().next_index() == 2
     state.clear_stream_context()
-    assert state.next_provider_request_index() is None
+    assert state.capture_provider_scope().next_index() is None
     state.set_stream_context(identity)
-    assert state.next_provider_request_index() == 3
+    assert state.capture_provider_scope().next_index() == 3
     state.set_stream_context({**identity, "turnId": "continuation"})
-    assert state.next_provider_request_index() == 1
+    assert state.capture_provider_scope().next_index() == 1
 
 
 def test_stream_context_is_turn_local_between_threads() -> None:

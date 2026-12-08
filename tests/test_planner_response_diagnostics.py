@@ -183,7 +183,7 @@ def test_repeated_empty_response_retains_diagnostics_and_stops_after_one_retry()
 
 
 def test_cancellation_in_correction_uses_original_error_propagation_and_keeps_usage():
-    from dashboard_server import RuntimePlannerProviderCancelledError
+    from backend.providers.errors import RuntimePlannerProviderCancelledError
     model = SequenceModel(response(BAD_JSON), RuntimePlannerProviderCancelledError("cancelled"))
     usage = {}
     with pytest.raises(RuntimePlannerProviderCancelledError):

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 import ntpath
 import os
 from atomic_file_replace import replace_with_retry
@@ -16,33 +15,16 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, Iterator, Mapping
-from urllib.parse import quote
+from backend.compaction import storage as recovery_storage
+from backend.sessions.history_format import NativeHistoryPersistenceError
 
 
-def recovery_identity(entry: Mapping[str, Any]) -> tuple[str, str, str]:
-    """Return the stable logical identity of one compaction recovery."""
-    return (entry["sourceDigest"], entry["summaryDigest"], entry["summarySource"])
-
-
-def merge_native_recoveries(existing: list[dict[str, Any]], incoming: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    from context_compaction import normalize_compaction_recovery
-
-    if not isinstance(incoming, list):
-        raise ValueError("native compaction recovery must be a list")
-    records = {recovery_identity(value): value for value in existing}
-    for value in incoming:
-        accepted = normalize_compaction_recovery(value)
-        records.setdefault(recovery_identity(accepted), accepted)
-    return list(records.values())
 
 
 def project_native_binding(project_root: str) -> str:
     project = ntpath.normcase(ntpath.normpath(project_root)) if project_root else ""
     return "project:v1:" + hashlib.sha256(project.encode()).hexdigest()
 
-
-class NativeHistoryPersistenceError(OSError):
-    """A local durable-history failure, never a Provider transport failure."""
 
 
 class NativeHistoryStore:
@@ -67,64 +49,11 @@ class NativeHistoryStore:
         session = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
         return self.directory / (session + ".read-roots.json")
 
-    def _recovery_path(self, session_id: str, entry: Mapping[str, Any]) -> Path:
-        session = hashlib.sha256(session_id.encode("utf-8")).hexdigest()
-        if "blobDigest" in entry:  # Existing snapshots retain their original filename.
-            suffix = entry["blobDigest"]
-            if len(suffix) != 64 or any(c not in "0123456789abcdef" for c in suffix):
-                raise NativeHistoryPersistenceError("Invalid native recovery blob address.")
-        else:
-            suffix = quote("-".join(recovery_identity(entry)), safe="")
-        return self.directory / (session + "-recovery-" + suffix + ".json")
-
-    def _prepare_snapshot(self, session_id: str, snapshot: dict[str, Any], *, migrating_on_read: bool) -> dict[str, Any]:
-        if "compactionRecovery" not in snapshot:
-            return snapshot
-        bodies = merge_native_recoveries([], snapshot["compactionRecovery"])
-        return self._archive_recoveries(session_id, {**snapshot, "compactionRecovery": bodies},
-                                        migrating_on_read=migrating_on_read)
-
     def prepare_snapshot(self, session_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
-        return self._prepare_snapshot(session_id, snapshot, migrating_on_read=False)
+        return recovery_storage.prepare_snapshot(self.directory, session_id, snapshot, write_atomic=self._write_atomic, migrating_on_read=False)
 
     def archive_recoveries(self, session_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
-        return self._archive_recoveries(session_id, snapshot, migrating_on_read=False)
-
-    def _archive_recoveries(self, session_id: str, snapshot: dict[str, Any],
-                            *, migrating_on_read: bool) -> dict[str, Any]:
-        """Move accepted bodies to cold storage and return their hot index."""
-        from agent_handoff_package_inventory import _recovery_package_inventories
-
-        index = {recovery_identity(entry): entry for entry in snapshot.get("compactionRecoveryIndex", ())}
-        # Resolve every destination before a failed optional write can return
-        # the admitted inline snapshot. Malformed legacy locators still fail.
-        destinations = []
-        for normalized in snapshot["compactionRecovery"]:
-            key = recovery_identity(normalized)
-            entry = index.get(key)
-            if entry is None:
-                entry = {field: normalized[field] for field in ("sourceDigest", "summaryDigest", "summarySource")}
-                entry["sourceEntryCount"] = len(normalized["sourceEntries"])
-            destinations.append((normalized, entry, self._recovery_path(session_id, entry)))
-        for normalized, entry, path in destinations:
-            if not path.is_file():
-                raw = json.dumps(normalized, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-                try:
-                    self._write_atomic(path, raw)
-                except OSError as exc:
-                    if not migrating_on_read:
-                        raise
-                    logging.getLogger(__name__).warning("Could not migrate inline native recovery: %s", exc)
-                    return snapshot
-            package_facts = _recovery_package_inventories(normalized)
-            if package_facts and "packageInventoryFacts" not in entry:
-                entry = {**entry, "packageInventoryFacts": package_facts}
-            index[recovery_identity(entry)] = entry
-        hot = dict(snapshot)
-        del hot["compactionRecovery"]
-        if index:
-            hot["compactionRecoveryIndex"] = list(index.values())
-        return hot
+        return recovery_storage.archive_recoveries(self.directory, session_id, snapshot, write_atomic=self._write_atomic, migrating_on_read=False)
 
     def load_general_read_roots(self, session_id: str) -> tuple[str, ...]:
         try:
@@ -208,11 +137,11 @@ class NativeHistoryStore:
         source = native.get("binding") if isinstance(native, dict) else None
         if not isinstance(source, str) or path != self._path(session_id, source) or (binding is not None and source != binding):
             raise ValueError("Saved native history binding is invalid")
-        value["native"] = self._prepare_snapshot(session_id, native, migrating_on_read=True)
+        value["native"] = recovery_storage.prepare_snapshot(self.directory, session_id, native, write_atomic=self._write_atomic, migrating_on_read=True)
         return value
 
     def read_recovery(self, session_id: str, binding: str, entry: Mapping[str, Any]) -> dict[str, Any]:
-        return json.loads(self._recovery_path(session_id, entry).read_bytes())
+        return json.loads(recovery_storage.recovery_path(self.directory, session_id, entry).read_bytes())
 
     def save(self, session_id: str, snapshot: dict[str, Any], selections: dict[str, Any]) -> None:
         hot = self.prepare_snapshot(session_id, snapshot)
@@ -286,7 +215,7 @@ class NativeHistoryStore:
         native = value.get("native")
         if not isinstance(native, dict) or str(reference.get("binding") or "") != native.get("binding"):
             raise ValueError("Saved approval native history binding is invalid")
-        value["native"] = self._prepare_snapshot(value["sessionId"], native, migrating_on_read=True)
+        value["native"] = recovery_storage.prepare_snapshot(self.directory, value["sessionId"], native, write_atomic=self._write_atomic, migrating_on_read=True)
         return value
 
     def delete(self, session_id: str) -> None:

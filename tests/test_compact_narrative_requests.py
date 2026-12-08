@@ -33,8 +33,8 @@ class NarrativeReplay:
 
 
 def resume(planner, turn, model):
-    with planner.bind_turn({}):
-        planner.maybe_compact_native_context(_request(planner, turn.snapshot()), turn, force=True)
+    with planner.turn_scope.bind({}):
+        planner.native_compaction.compact(_request(planner, turn.snapshot()), turn, force=True)
     assert turn.compaction["applied"]
     plan(planner, turn)
     request = model.requests[-1]
@@ -141,8 +141,8 @@ def test_large_prior_middle_reviewed_before_inheriting_notes_in_final_request():
     state, planner, model, turn = fixture(replay, prior=False, current="Check the preview and renderer.", limit=16_000)
     receipt(state, "read", "inspect", {"runtimeTool": "inspect"})
     state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": "Read the preview."})
-    with planner.bind_turn({}):
-        planner.maybe_compact_native_context(_request(planner, turn.snapshot()), turn, force=True)
+    with planner.turn_scope.bind({}):
+        planner.native_compaction.compact(_request(planner, turn.snapshot()), turn, force=True)
     assert turn.compaction["applied"]
     state.append_native_user("s", binding="b", input_id="confirmed", message="I confirmed the preview. Continue.")
     wire = resume(planner, turn, model)

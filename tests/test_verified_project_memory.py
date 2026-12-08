@@ -1,3 +1,4 @@
+from tests.compaction_fixture import make_compactor
 import json
 from types import SimpleNamespace
 
@@ -48,16 +49,16 @@ def test_compaction_admits_exact_receipts_after_snapshot_commit_without_second_p
                 "memoryCandidates": [*_handles(rows), {"kind": "project_fact", "key": rows[0]["key"], "receiptId": "fiction"}]}))
 
     config = SimpleNamespace(provider="openai", model="fixture", base_url="", api_type="", api_key="fixture")
-    compactor = dashboard._RuntimePlannerCompactor(SimpleNamespace(current_config=lambda: config), Model())
+    compactor = make_compactor(SimpleNamespace(current_config=lambda: config), Model(), gateway)
     state, planner, _, turn = fixture(compactor, prior=False, limit=32_000)
 
     def compact():
-        with planner.bind_turn({}):
+        with planner.turn_scope.bind({}):
             request = _request(planner, turn.snapshot())
             row = request["messages"][-1]
             payload = json.loads(row["content"][len(NATIVE_RUNTIME_STATE_PREFIX):])
             row["content"] = NATIVE_RUNTIME_STATE_PREFIX + json.dumps({**payload, "projectPath": project_root})
-            planner.maybe_compact_native_context(request, turn, force=True)
+            planner.native_compaction.compact(request, turn, force=True)
         assert turn.compaction["applied"] is True, turn.compaction
 
     old_path = "D:/Fixture Assets/晚礼服.unitypackage"

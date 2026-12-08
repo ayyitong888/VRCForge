@@ -17,6 +17,7 @@ from backend.tools.contracts import AgentGatewayError
 from background_goal_runtime import classify_runtime_plan_outcome, classify_runtime_step_failure, reported_read_action_ids
 from agent_runtime_event_projection import capture_timeline_from_steps, is_sub_agent_wait, project_runtime_turn_event
 from agent_tool_result_contract import SHELL_PREFLIGHT_REJECTION_CODES
+from provider_request_ledger import ProviderRequestLedger
 from ledger_archive import (
     LEDGER_ARCHIVE_RETENTION_DAYS,
     archive_jsonl_ledger,
@@ -495,6 +496,9 @@ class AgentRuntimeRunLedger:
     @property
     def shared_state_lock(self) -> AbstractContextManager[Any]:
         return self._ports.shared_state_lock
+
+    def provider_request_ledger(self) -> ProviderRequestLedger:
+        return ProviderRequestLedger(self.log_path.with_name("provider-requests.jsonl"), lock=self.shared_state_lock)
 
     def normalize_visual_accent(self, value: Any) -> str:
         return self._ports.normalize_visual_accent(value)

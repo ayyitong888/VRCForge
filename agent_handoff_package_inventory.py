@@ -3,7 +3,7 @@
 import json
 import re
 
-from context_compaction import NATIVE_TRANSACTION_PREFIX
+from backend.sessions.history_format import NATIVE_TRANSACTION_PREFIX
 
 
 _PACKAGE_TOOLS = {"vrcforge_inspect_outfit_package", "vrcforge_plan_outfit_import"}

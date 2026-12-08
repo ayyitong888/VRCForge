@@ -101,8 +101,8 @@ def test_early_load_scan_and_fresh_process_resume_keep_complete_definitions(tmp_
     for before, after in zip(model.requests, model.requests[1:]):
         prefix = before["messages"][:-1]
         assert after["messages"][:len(prefix)] == prefix
-    with gateway.runtime_planner.bind_turn({}):
-        binding = gateway.runtime_planner.native_conversation_binding(str(tmp_path))
+    with gateway.runtime_planner.turn_scope.bind({}):
+        binding = gateway.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
     saved = gateway.runtime_sessions.native_conversation("native-session", binding=binding)
     script = (
         "import json,sys; from pathlib import Path; "

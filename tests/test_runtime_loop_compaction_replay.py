@@ -1,10 +1,11 @@
+from backend.compaction import legacy as legacy_compaction
+from backend.agent.compaction import LegacyCompaction
 import json
 import re
 from unittest.mock import patch
 
 import pytest
 
-import runtime_planner_service
 from agent_handoff_graph import HANDOFF_GRAPH_SCHEMA
 from context_compaction import MODEL_HANDOFF_PREFIX
 from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
@@ -60,24 +61,24 @@ def test_legacy_runtime_compaction_offsets_prompt_or_pauses_at_trigger(monkeypat
     fixture.setUp()
     gateway = fixture.gateway
     planner = gateway.runtime_planner
-    original = (planner._model, planner._compactor, planner._turn, planner._desktop)
+    original = (planner._model, planner._compactor, planner.turn_scope.binding, planner._desktop)
     model = SequentialLegacyModel()
     compactor = DeterministicLegacyCompactor()
     if at_trigger:
         compactor.summary = json.dumps({"schema": HANDOFF_GRAPH_SCHEMA, "nodes": {
             "next": {"kind": "task", "text": "Keep the remaining task visible.", "status": "pending"},
         }, "edges": []})
-        real_fit = runtime_planner_service.fit_handoff_post_context
+        real_fit = legacy_compaction.fit_handoff_post_context
 
         def fit_at_trigger(summary, blocks, fit_limit, measure):
             summary, blocks, _ = real_fit(summary, blocks, fit_limit, measure)
             return summary, blocks, fit_limit + 1
 
-        monkeypatch.setattr(runtime_planner_service, "fit_handoff_post_context", fit_at_trigger)
-    original_maybe_compact = planner.maybe_compact_runtime_history
+        monkeypatch.setattr(legacy_compaction, "fit_handoff_post_context", fit_at_trigger)
+    original_maybe_compact = LegacyCompaction.compact
     compaction_inputs = []
 
-    def capture_compaction_state(**kwargs):
+    def capture_compaction_state(scope, **kwargs):
         loop_state = [dict(step) for step in kwargs.get("loop_state", [])]
         compaction_inputs.append(loop_state)
         if len(loop_state) < 4:
@@ -85,13 +86,13 @@ def test_legacy_runtime_compaction_offsets_prompt_or_pauses_at_trigger(monkeypat
         # This integration test fixes the compaction boundary to isolate gateway
         # prompt-offset wiring; automatic threshold behavior is covered by the
         # runtime planner service tests.
-        return original_maybe_compact(**kwargs)
+        return original_maybe_compact(scope, **kwargs)
 
     planner._model = model
     planner._compactor = compactor
-    planner._turn = FakeTurn(PlannerTurnMetadata(verified_context_limit=32_800))
+    planner.turn_scope.binding = FakeTurn(PlannerTurnMetadata(verified_context_limit=32_800))
     planner._desktop = FakeDesktop()
-    planner.maybe_compact_runtime_history = capture_compaction_state
+    monkeypatch.setattr(LegacyCompaction, "compact", capture_compaction_state)
     shell_results = [
         {"ok": True, "exitCode": 0, "stdout": "FIRST_OBSERVATION_MARKER " + "a" * 10_000},
         {"ok": True, "exitCode": 0, "stdout": "LATEST_OBSERVATION_MARKER " + "b" * 10_000},
@@ -181,7 +182,6 @@ def test_legacy_runtime_compaction_offsets_prompt_or_pauses_at_trigger(monkeypat
         assert len(completed) == 1
         assert completed[0]["stepCount"] == 5
     finally:
-        planner._model, planner._compactor, planner._turn, planner._desktop = original
-        planner.maybe_compact_runtime_history = original_maybe_compact
+        planner._model, planner._compactor, planner.turn_scope.binding, planner._desktop = original
         fixture.tearDown()
 AgentLoopP0Tests.__test__ = False

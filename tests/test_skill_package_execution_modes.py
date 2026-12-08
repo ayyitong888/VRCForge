@@ -11,7 +11,7 @@ import pytest
 from agent_gateway import AgentGateway
 from backend.external.config import AgentGatewayConfig
 from backend.skills.catalog import PROJECTED_SKILL_STATE_SCHEMA
-from approval_auto_review import review_auto_approval
+from backend.approval.review import review_auto_approval
 from external_installed_skill_registry import ExternalInstalledSkillRegistryService
 from backend.providers.errors import PlannerProviderNotConfiguredError
 from skill_packages import (

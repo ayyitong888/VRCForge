@@ -80,7 +80,7 @@ def test_legacy_completion_claim_uses_the_current_handoff_graph(tmp_path):
             }))
 
     gateway.runtime_planner._model = LegacyModel()
-    gateway.runtime_planner._turn = FakeTurn(PlannerTurnMetadata())
+    gateway.runtime_planner.turn_scope.binding = FakeTurn(PlannerTurnMetadata())
     result = run(gateway, tmp_path, projectRoot="", _projectContextActive=False, history=[
         {"role": "agent", "text": MODEL_HANDOFF_PREFIX + json.dumps(graph)},
     ])

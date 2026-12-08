@@ -1,3 +1,6 @@
+from backend.context import budget as context_budget
+from backend.providers.errors import RuntimePlannerProviderCancelledError
+from backend.providers.stream import extract_streaming_dialogue_text
 from backend.context import assembly as context_assembly
 from backend.context import observations
 from backend.context import prompt as legacy_prompt
@@ -593,7 +596,7 @@ class DashboardServerTests(unittest.TestCase):
         # TestClient shutdown closes the process-owned Provider planner. Each
         # unittest method models a fresh live App process, so reopen that owner
         # explicitly instead of weakening production shutdown fail-closed.
-        dashboard_server._RUNTIME_PLANNER_MODEL.start()
+        dashboard_server._RUNTIME_PLANNER_MODEL.workers.start()
         gateway = dashboard_server.AGENT_GATEWAY
         continuations_running = gateway._runtime_continuation_accepting
         def restore_continuations():
@@ -653,7 +656,7 @@ class DashboardServerTests(unittest.TestCase):
         )
         self.provider_config_patcher.start()
         self.provider_network_guard = patch(
-            "dashboard_server.request_llm_plan_with_metadata",
+            "vrchat_blendshape_agent.request_llm_plan_with_metadata",
             side_effect=AssertionError("test attempted an external Provider request"),
         )
         self.provider_network_guard.start()
@@ -1494,13 +1497,13 @@ class DashboardServerTests(unittest.TestCase):
         self.assertNotIn("dataUrl", compacted_ref)
 
     def test_extract_streaming_dialogue_text_does_not_stream_summary(self) -> None:
-        field, text = dashboard_server.extract_streaming_dialogue_text('{"action":"reply","summary":"hel')
+        field, text = extract_streaming_dialogue_text('{"action":"reply","summary":"hel')
 
         self.assertEqual(field, "")
         self.assertEqual(text, "")
 
     def test_extract_streaming_dialogue_text_prefers_reply(self) -> None:
-        field, text = dashboard_server.extract_streaming_dialogue_text(
+        field, text = extract_streaming_dialogue_text(
             '{"action":"reply","summary":"draft","reply":"final line"}'
         )
 
@@ -1508,7 +1511,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(text, "final line")
 
     def test_extract_streaming_dialogue_text_does_not_stream_tool_reply_or_summary(self) -> None:
-        field, text = dashboard_server.extract_streaming_dialogue_text(
+        field, text = extract_streaming_dialogue_text(
             '{"action":"skill","summary":"I will inspect the project.","reply":"tool preamble"}'
         )
 
@@ -1516,7 +1519,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(text, "")
 
     def test_extract_streaming_dialogue_text_skips_non_string_reply(self) -> None:
-        field, text = dashboard_server.extract_streaming_dialogue_text(
+        field, text = extract_streaming_dialogue_text(
             '{"action":"reply","reply":null,"summary":"visible"}'
         )
 
@@ -2537,7 +2540,7 @@ class DashboardServerTests(unittest.TestCase):
                 "current_api_config",
                 return_value=_test_runtime_provider_config(),
             ),
-            patch("dashboard_server.request_llm_plan_with_metadata", side_effect=plan_fn),
+            patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=plan_fn),
         ):
             with TestClient(dashboard_server.app) as client:
                 ordinary = client.post(
@@ -2579,7 +2582,7 @@ class DashboardServerTests(unittest.TestCase):
                 "current_api_config",
                 return_value=_test_runtime_provider_config(),
             ),
-            patch("dashboard_server.request_llm_plan_with_metadata", return_value=response),
+            patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", return_value=response),
         ):
             with TestClient(dashboard_server.app) as client:
                 forged = client.post(
@@ -5156,7 +5159,7 @@ class DashboardServerTests(unittest.TestCase):
                 )
 
             forwarded = runtime_message.call_args.args[0]
-            with dashboard_server.RUNTIME_PLANNER.bind_turn(forwarded) as matching_metadata:
+            with dashboard_server.RUNTIME_PLANNER.turn_scope.bind(forwarded) as matching_metadata:
                 self.assertEqual(matching_metadata.verified_context_limit, 64_000)
 
             mismatched = dashboard_server.AgentRuntimeMessageRequest.model_validate(
@@ -5168,7 +5171,7 @@ class DashboardServerTests(unittest.TestCase):
                 }
             )
             selected_params = dashboard_server.agent_runtime_request_payload(mismatched)
-            with dashboard_server.RUNTIME_PLANNER.bind_turn(selected_params) as selected_metadata:
+            with dashboard_server.RUNTIME_PLANNER.turn_scope.bind(selected_params) as selected_metadata:
                 self.assertEqual(selected_metadata.verified_context_limit, 64_000)
 
             # A valid session model override is not a binding mismatch. Exercise
@@ -5177,7 +5180,7 @@ class DashboardServerTests(unittest.TestCase):
                 dashboard_server.PROVIDER_CONFIGURATION,
                 "resolve_session_config",
                 return_value=configured,
-            ), dashboard_server.RUNTIME_PLANNER.bind_turn(selected_params) as mismatched_metadata:
+            ), dashboard_server.RUNTIME_PLANNER.turn_scope.bind(selected_params) as mismatched_metadata:
                 self.assertIsNone(mismatched_metadata.verified_context_limit)
 
         self.assertEqual(response.status_code, 200)
@@ -7123,7 +7126,7 @@ class DashboardServerTests(unittest.TestCase):
                 ),
             ),
             patch(
-                "dashboard_server.request_llm_plan_with_metadata",
+                "vrchat_blendshape_agent.request_llm_plan_with_metadata",
                 return_value=LlmPlanResponse(
                     text=json.dumps({"action": "reply", "reply": "hello from the fixture"}),
                     usage={},
@@ -7229,7 +7232,7 @@ class DashboardServerTests(unittest.TestCase):
                 "current_api_config",
                 return_value=_test_runtime_provider_config(),
             ),
-            patch("dashboard_server.request_llm_plan_with_metadata", side_effect=fake_request),
+            patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=fake_request),
         ):
             payload = dashboard_server.AGENT_GATEWAY.runtime_message(
                 {
@@ -7251,7 +7254,7 @@ class DashboardServerTests(unittest.TestCase):
         release_provider = threading.Event()
         result: dict[str, object] = {}
         errors: list[BaseException] = []
-        baseline_owners = dashboard_server._RUNTIME_PLANNER_MODEL.active_call_count()
+        baseline_owners = dashboard_server._RUNTIME_PLANNER_MODEL.workers.active_call_count()
 
         def fake_request(_settings, _prompt, *, stream_callback=None, **_kwargs) -> LlmPlanResponse:
             provider_started.set()
@@ -7284,7 +7287,7 @@ class DashboardServerTests(unittest.TestCase):
                 "current_api_config",
                 return_value=_test_runtime_provider_config(),
             ),
-            patch("dashboard_server.request_llm_plan_with_metadata", side_effect=fake_request),
+            patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=fake_request),
         ):
             deadline = time.monotonic() + 30.0
             caller = threading.Thread(target=run_turn, daemon=True)
@@ -7308,7 +7311,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(result["plan"]["nextStep"], "cancelled")
         self.assertFalse(result.get("steps"))
         self.assertEqual(
-            dashboard_server._RUNTIME_PLANNER_MODEL.active_call_count(),
+            dashboard_server._RUNTIME_PLANNER_MODEL.workers.active_call_count(),
             baseline_owners,
         )
 
@@ -7346,10 +7349,10 @@ class DashboardServerTests(unittest.TestCase):
                 "current_api_config",
                 return_value=_test_runtime_provider_config(),
             ),
-            patch.object(dashboard_server._RUNTIME_PLANNER_MODEL, "_FIRST_BYTE_TIMEOUT_SECONDS", None),
-            patch.object(dashboard_server._RUNTIME_PLANNER_MODEL, "_IDLE_TIMEOUT_SECONDS", 0.04),
-            patch.object(dashboard_server._RUNTIME_PLANNER_MODEL, "_OVERALL_TIMEOUT_SECONDS", None),
-            patch("dashboard_server.request_llm_plan_with_metadata", side_effect=fake_request),
+            patch.object(dashboard_server._RUNTIME_PLANNER_MODEL.workers, "_FIRST_BYTE_TIMEOUT_SECONDS", None),
+            patch.object(dashboard_server._RUNTIME_PLANNER_MODEL.workers, "_IDLE_TIMEOUT_SECONDS", 0.04),
+            patch.object(dashboard_server._RUNTIME_PLANNER_MODEL.workers, "_OVERALL_TIMEOUT_SECONDS", None),
+            patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=fake_request),
         ):
             payload = dashboard_server.AGENT_GATEWAY.runtime_message(
                 {
@@ -7366,7 +7369,7 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_provider_idle_five_of_five_closes_silent_transport_without_retry(self) -> None:
         client_turn_id = "client-provider-idle-timeout"
-        baseline_owners = dashboard_server._RUNTIME_PLANNER_MODEL.active_call_count()
+        baseline_owners = dashboard_server._RUNTIME_PLANNER_MODEL.workers.active_call_count()
         provider_calls = 0
         transport_closed = threading.Event()
         timing = {}
@@ -7388,7 +7391,7 @@ class DashboardServerTests(unittest.TestCase):
                 time.sleep(0.002)
             transport_closed.set()
             timing["transport_closed"] = time.monotonic()
-            raise dashboard_server.RuntimePlannerProviderCancelledError("fixture observed cancellation")
+            raise RuntimePlannerProviderCancelledError("fixture observed cancellation")
 
         started_at = time.monotonic()
         with (
@@ -7398,10 +7401,10 @@ class DashboardServerTests(unittest.TestCase):
                 "current_api_config",
                 return_value=_test_runtime_provider_config(),
             ),
-            patch.object(dashboard_server._RUNTIME_PLANNER_MODEL, "_FIRST_BYTE_TIMEOUT_SECONDS", None),
-            patch.object(dashboard_server._RUNTIME_PLANNER_MODEL, "_IDLE_TIMEOUT_SECONDS", 0.05),
-            patch.object(dashboard_server._RUNTIME_PLANNER_MODEL, "_OVERALL_TIMEOUT_SECONDS", None),
-            patch("dashboard_server.request_llm_plan_with_metadata", side_effect=fake_request),
+            patch.object(dashboard_server._RUNTIME_PLANNER_MODEL.workers, "_FIRST_BYTE_TIMEOUT_SECONDS", None),
+            patch.object(dashboard_server._RUNTIME_PLANNER_MODEL.workers, "_IDLE_TIMEOUT_SECONDS", 0.05),
+            patch.object(dashboard_server._RUNTIME_PLANNER_MODEL.workers, "_OVERALL_TIMEOUT_SECONDS", None),
+            patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=fake_request),
         ):
             payload = dashboard_server.AGENT_GATEWAY.runtime_message(
                 {
@@ -7426,7 +7429,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(provider_calls, 1, "an idle timeout must never auto-retry or replay the Provider call")
         self.assertTrue(transport_closed.is_set(), "the Provider transport must observe cancellation at 5/5")
         self.assertEqual(
-            dashboard_server._RUNTIME_PLANNER_MODEL.active_call_count(),
+            dashboard_server._RUNTIME_PLANNER_MODEL.workers.active_call_count(),
             baseline_owners,
             "the timed-out Provider worker must leave the active registry",
         )
@@ -8602,7 +8605,7 @@ class DashboardServerTests(unittest.TestCase):
             finally:
                 dashboard_server.AGENT_GATEWAY = original_gateway
 
-    @patch("dashboard_server.request_llm_plan_with_metadata")
+    @patch("vrchat_blendshape_agent.request_llm_plan_with_metadata")
     @patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config")
     def test_agent_runtime_message_includes_provider_reasoning_trace(
         self,
@@ -8633,7 +8636,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(payload["reasoning"]["collapsedDefault"])
         self.assertEqual(payload["reasoning"]["items"][0]["text"], "visible model thinking")
 
-    @patch("dashboard_server.request_llm_plan_with_metadata")
+    @patch("vrchat_blendshape_agent.request_llm_plan_with_metadata")
     @patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config")
     def test_agent_runtime_message_reports_provider_context_usage(
         self,
@@ -8685,7 +8688,7 @@ class DashboardServerTests(unittest.TestCase):
         usage: dict[str, object] = {}
 
         for tokens in (40_000, 45_000):
-            dashboard_server.RUNTIME_PLANNER.record_context_usage(
+            context_budget.record_context_usage(
                 usage,
                 "prompt",
                 [{"role": "user", "text": "history"}],
@@ -8723,7 +8726,7 @@ class DashboardServerTests(unittest.TestCase):
                 "peakTotalTokens",
             )
         }
-        dashboard_server.RUNTIME_PLANNER.record_context_usage(usage, "missing", [], None)
+        context_budget.record_context_usage(usage, "missing", [], None)
 
         self.assertEqual(usage["requestCount"], 3)
         self.assertFalse(usage["exact"])
@@ -8731,7 +8734,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual({key: usage[key] for key in measured_values}, measured_values)
 
     @patch("dashboard_server.EVENT_BUS.broadcast_from_sync")
-    @patch("dashboard_server.request_llm_plan_with_metadata")
+    @patch("vrchat_blendshape_agent.request_llm_plan_with_metadata")
     @patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config")
     def test_agent_runtime_stream_callback_keeps_explicit_reply_provisional(
         self,
@@ -8759,7 +8762,7 @@ class DashboardServerTests(unittest.TestCase):
             "clientTurnId": "client-stream",
         })
         try:
-            with dashboard_server.RUNTIME_PLANNER.bind_turn({}):
+            with dashboard_server.RUNTIME_PLANNER.turn_scope.bind({}):
                 payload = dashboard_server.RUNTIME_PLANNER.plan_agent_turn("hello", {}, {})
         finally:
             dashboard_server.AGENT_GATEWAY.runtime_sessions.clear_stream_context()
@@ -8772,7 +8775,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(all("textDelta" not in event and not event.get("done") for _, event in events))
 
     @patch("dashboard_server.EVENT_BUS.broadcast_from_sync")
-    @patch("dashboard_server.request_llm_plan_with_metadata")
+    @patch("vrchat_blendshape_agent.request_llm_plan_with_metadata")
     @patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config")
     def test_agent_runtime_stream_callback_does_not_publish_summary_or_reply_prefix(
         self,
@@ -8805,7 +8808,7 @@ class DashboardServerTests(unittest.TestCase):
             "clientTurnId": "client-stream-prefix",
         })
         try:
-            with dashboard_server.RUNTIME_PLANNER.bind_turn({}):
+            with dashboard_server.RUNTIME_PLANNER.turn_scope.bind({}):
                 payload = dashboard_server.RUNTIME_PLANNER.plan_agent_turn("hello", {}, {})
         finally:
             dashboard_server.AGENT_GATEWAY.runtime_sessions.clear_stream_context()
@@ -8841,7 +8844,7 @@ class DashboardServerTests(unittest.TestCase):
                     "current_api_config",
                     return_value=_test_runtime_provider_config(),
                 ),
-                patch("dashboard_server.request_llm_plan_with_metadata", side_effect=plan_fn),
+                patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=plan_fn),
             ):
                 payload = dashboard_server.AGENT_GATEWAY.runtime_message(
                     {
@@ -8902,7 +8905,7 @@ class DashboardServerTests(unittest.TestCase):
                     "current_api_config",
                     return_value=_test_runtime_provider_config(),
                 ),
-                patch("dashboard_server.request_llm_plan_with_metadata", side_effect=plan_fn),
+                patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=plan_fn),
             ):
                 dashboard_server.AGENT_GATEWAY.runtime_message(
                     {"message": "use scoped memory", "session_id": "sess-memory-project-a", "projectRoot": "ProjectA"}

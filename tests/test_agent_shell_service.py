@@ -1170,7 +1170,7 @@ def test_service_has_no_dynamic_host_or_compatibility_facade() -> None:
 @pytest.mark.parametrize("decision", ["allow", "deny", "unavailable", "callback_error"])
 def test_internal_auto_shell_uses_review_before_host_process(tmp_path: Path, decision: str) -> None:
     from agent_tool_result_contract import normalize_agent_tool_result
-    from approval_auto_review import review_auto_shell
+    from backend.approval.review import review_auto_shell
 
     process_owner = FakeProcessOwner()
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit", shell_process_ports=process_owner.ports())
@@ -1239,7 +1239,7 @@ def test_internal_auto_shell_uses_review_before_host_process(tmp_path: Path, dec
 def test_gateway_composes_shell_owner_and_consumes_the_approved_invocation_once(
     tmp_path: Path,
 ) -> None:
-    from approval_auto_review import ShellAutoReview
+    from backend.approval.review import ShellAutoReview
 
     process_owner = FakeProcessOwner()
     gateway = AgentGateway(

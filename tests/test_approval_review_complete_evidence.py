@@ -1,5 +1,5 @@
 import json
-from approval_auto_review import review_auto_approval
+from backend.approval.review import review_auto_approval
 
 
 def test_reviewer_sees_complete_safe_mutation_content_and_identifiers():

@@ -258,7 +258,7 @@ def test_mode_change_while_restored_turn_is_running_queues_its_own_mode(tmp_path
             "projectRoot": str(tmp_path), "planMode": active_mode,
             "exposureLayer": "planning" if active_mode else "execution",
         }
-        with gateway.runtime_planner.bind_turn(params):
+        with gateway.runtime_planner.turn_scope.bind(params):
             result.append(gateway._runtime_message_impl(
                 params, task_continuation={"context": context, "completion": {"status": "completed"}},
             ))

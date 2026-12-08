@@ -12,14 +12,8 @@ class ProviderSteeredError(RuntimeError):
         )
 
 
-def interrupt_for_steer(owner, state, context, *, enabled, join_seconds):
-    if not enabled or state.cancel_requested(
-        session_id=context.get("sessionId", ""), turn_id=context.get("turnId", ""),
-        client_turn_id=context.get("clientTurnId", ""),
-    ):
-        return
-    if not state.steer_pending(session_id=context.get("sessionId", ""),
-                               client_turn_id=context.get("clientTurnId", "")):
+def interrupt_for_steer(owner, signals, *, enabled, join_seconds):
+    if not enabled or signals.cancelled() or not signals.steer_pending():
         return
     owner.cancellation.set()
     # Do not release the owner or admit a replacement while its worker is alive.

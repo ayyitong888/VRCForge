@@ -11,7 +11,8 @@ from agent_handoff_graph import (
     ready_task_ids,
     serialize_handoff_graph,
 )
-from context_compaction import _Redactor, _redact_handoff_payload, compact_context
+from context_compaction import compact_context
+from backend.sessions.history_format import _Redactor, _redact_handoff_payload
 
 
 def test_native_resume_reads_use_catalog_alias_and_existing_owner():

@@ -1,5 +1,6 @@
 """Offline turn-scoped routing through the production per-request wrapper."""
 
+from tests.runtime_model_fixture import make_runtime_model
 import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -138,7 +139,7 @@ def test_dashboard_provider_worker_passes_same_state_to_real_wrapper(monkeypatch
     request, sent, clients, _ = wire(monkeypatch, [{"x-codex-turn-state": "A"}, {}])
     config = replace(_test_runtime_provider_config(), provider="chatgpt", api_key="account",
                      base_url="https://api.openai.com/v1", api_type="responses")
-    model = dashboard._RuntimePlannerModel(SimpleNamespace(current_config=lambda: config))
+    model = make_runtime_model(SimpleNamespace(current_config=lambda: config))
     sessions = dashboard.AGENT_GATEWAY.runtime_sessions
     previous_context = sessions.stream_context()
     sessions.set_stream_context({"sessionId": "session", "clientTurnId": "offline-header-turn"})
@@ -150,6 +151,6 @@ def test_dashboard_provider_worker_passes_same_state_to_real_wrapper(monkeypatch
             model.plan_native(native)
     finally:
         sessions.set_stream_context(previous_context)
-        assert model.shutdown()["ok"]
+        assert model.workers.shutdown()["ok"]
     assert [r["headers"].get("x-codex-turn-state") for r in sent] == [None, "A"]
     assert all(client.is_closed() for client in clients)

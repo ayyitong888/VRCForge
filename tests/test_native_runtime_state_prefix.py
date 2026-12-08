@@ -93,8 +93,8 @@ def test_compaction_preserves_sent_prefix_when_the_runtime_state_changes():
         "tool_calls": [{"id": "after-compact", "type": "function", "function": {"name": "read", "arguments": "{}"}}]})
     state.settle_native_call("s", binding="b", call_id="after-compact", content='{"status":"ok"}')
     state.append_native_user("s", binding="b", message="Keep the newer instruction.")
-    planner._turn = _Turn(PlannerTurnMetadata(verified_context_limit=500_000))
-    with planner.bind_turn({}):
+    planner.turn_scope.binding = _Turn(PlannerTurnMetadata(verified_context_limit=500_000))
+    with planner.turn_scope.bind({}):
         planner.plan_agent_turn("Continue checking", {}, {"runtime": {"executionMode": "auto"}}, native_turn=current)
     changed = wire(model.requests[-1])
     assert changed[:len(first_after)] == first_after

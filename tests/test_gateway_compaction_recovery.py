@@ -175,7 +175,7 @@ def test_stored_compaction_source_is_rebound_and_readable_in_each_turn():
                 ({"compactionRecovery": [recovery]}, PlannerTurnMetadata(native_binding="fixture-native")),
                 ({"compactionRecoveryRefs": [ref]}, PlannerTurnMetadata()),
             ]:
-                with patch.object(gateway.runtime_planner._turn, "bind", return_value=nullcontext(metadata)):
+                with patch.object(gateway.runtime_planner.turn_scope.binding, "bind", return_value=nullcontext(metadata)):
                     response = gateway.runtime_message({"message": "Recall the earlier facts",
                         "session_id": "recovery-reader", **payload})
                 assert response["plan"]["nextStep"] == "done"

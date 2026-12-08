@@ -45,7 +45,7 @@ def _finish(request):
 
 def _child_gateway(tmp_path, replies):
     gateway, model, invoked = setup_gateway(tmp_path, replies)
-    gateway.runtime_planner._turn = RecordingTurn()
+    gateway.runtime_planner.turn_scope.binding = RecordingTurn()
     return gateway, model, invoked
 
 
@@ -68,7 +68,7 @@ def test_child_uses_real_runtime_loop_for_two_readonly_tools_then_final(tmp_path
         _finish,
     ])
     result = _run(gateway, tmp_path)
-    assert gateway.runtime_planner._turn.requests[0]["model"] == "fixture-child-model"
+    assert gateway.runtime_planner.turn_scope.binding.requests[0]["model"] == "fixture-child-model"
     assert [item.get("path") for item in invoked] == ["a.txt", "b.txt"]
     assert len(model.requests) == 3
     assert result["ok"] is True
@@ -110,8 +110,8 @@ def test_child_input_credits_its_author_and_keeps_selected_materials_separate(tm
     messages = model.requests[0]["messages"]
     task_role = "user" if source == "user" else "system"
     task_message = next(item for item in messages if item["role"] == task_role and task in item["content"])
-    with gateway.runtime_planner.bind_turn({"model": "fixture-child-model", "projectRoot": str(tmp_path)}):
-        binding = gateway.runtime_planner.native_conversation_binding(str(tmp_path))
+    with gateway.runtime_planner.turn_scope.bind({"model": "fixture-child-model", "projectRoot": str(tmp_path)}):
+        binding = gateway.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
     snapshot = gateway._runtime_session_state.native_conversation("child-session-1", binding=binding)
     human = [snapshot["messages"][index]["content"] for index in snapshot["humanUserMessageIndices"]]
     assert human == ([task] if source == "user" else [])
@@ -227,7 +227,7 @@ def test_delegated_child_uses_parent_general_read_scope_not_model_text(tmp_path,
         assert not service._registry._threads[task_id].is_alive()
         task = service.get_task(task_id)["task"]
         assert task["projectPath"] == str(project)
-        assert child.runtime_planner._turn.requests[0]["projectRoot"] == str(project)
+        assert child.runtime_planner.turn_scope.binding.requests[0]["projectRoot"] == str(project)
         assert "generalReadRoots" not in task
         if granted:
             assert task["status"] == "completed" and reads[0]["text"] == "source bytes"
@@ -381,7 +381,7 @@ def test_outfit_inspection_delegates_native_child_and_delivers_exact_scanner_rec
         detail = service.get_task(task_id)["task"]
         assert detail["handler"] == "llm_readonly"
         assert detail["childSessionId"] and detail["childSessionId"] != "outfit-parent-session"
-        assert child.runtime_planner._turn.requests[0]["model"] == "fixture-child-model"
+        assert child.runtime_planner.turn_scope.binding.requests[0]["model"] == "fixture-child-model"
         first_child_request = child_model.requests[0]
         visible = _native_available_tool_names(first_child_request)
         assert inspect_tool in visible and "vrcforge_read_text_file" not in visible
@@ -552,8 +552,8 @@ def test_package_child_continues_owner_scoped_source_and_delivers_latest_invento
 
 def test_child_history_system_prompt_and_model_are_bound_without_parent_history(tmp_path):
     gateway, model, _ = _child_gateway(tmp_path, [_finish])
-    with gateway.runtime_planner.bind_turn({"model": "fixture-child-model", "projectRoot": str(tmp_path)}):
-        binding = gateway.runtime_planner.native_conversation_binding(str(tmp_path))
+    with gateway.runtime_planner.turn_scope.bind({"model": "fixture-child-model", "projectRoot": str(tmp_path)}):
+        binding = gateway.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
     gateway._runtime_session_state.begin_native_turn(
         "parent-session", binding=binding, turn_id="parent-turn",
         message="PARENT PRIVATE HISTORY SENTINEL")
@@ -565,7 +565,7 @@ def test_child_history_system_prompt_and_model_are_bound_without_parent_history(
     instructions = request["instructions"] if isinstance(request, dict) else request.instructions
     assert "Use evidence from both reads." in instructions
     assert context_instructions.read_global_instructions(gateway.runtime_planner._global_instructions) == parent_instructions
-    bound = gateway.runtime_planner._turn.requests[1]
+    bound = gateway.runtime_planner.turn_scope.binding.requests[1]
     assert bound.get("sessionId") == "child-session-1" or bound.get("session_id") == "child-session-1"
     assert gateway._runtime_session_state.native_conversation(
         "child-session-1", binding=binding) is not None

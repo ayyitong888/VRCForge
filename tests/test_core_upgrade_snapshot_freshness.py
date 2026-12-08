@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 import pytest
+from backend.agent import retry as agent_retry
 from backend.workspace import projects as workspace_projects
 from backend.unity import core_install
 from backend.workspace import processes as workspace_processes
@@ -310,7 +311,7 @@ def test_native_core_read_waits_without_replaying_installer(tmp_path, monkeypatc
     monkeypatch.setattr(cr, "await_core_upgrade_snapshot",
                         lambda read, wait: bounded_wait(read, wait, timeout=8, clock=lambda: clock[0]))
     gateway.register_tool(name, "Check Core.", "read/debug", read, await_observation=cr.await_core_upgrade_snapshot, write=False)
-    monkeypatch.setattr(gateway, "_wait_for_provider_retry", wait)
+    monkeypatch.setattr(agent_retry, "wait_for_provider_retry", wait)
     result = run(gateway, tmp_path / "project")
     assert len(set(reads)) == 1 and reads[0][1] == args["installedAt"]
     assert [step["tool"] for step in result["steps"]] == [name]

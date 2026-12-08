@@ -32,7 +32,8 @@ async def worker(root):
     from backend.sessions import transcripts
     from dashboard_api_models import ChatTranscriptsRequest
     from channel_runtime_adapter import ChannelRuntimeAdapter
-    from context_compaction import compact_context, normalize_compaction_recovery
+    from context_compaction import compact_context
+    from backend.sessions.history_format import normalize_compaction_recovery
     from telegram_dashboard_integration import make_telegram_runtime_factory
     from telegram_bot_commands import TelegramCommandDispatcher
     from telegram_bot_store import TelegramBotStore

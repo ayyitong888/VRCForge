@@ -65,8 +65,8 @@ def test_http_entry_runs_durable_child_with_selected_model_and_materials(tmp_pat
     gateway, model, _ = _child_gateway(tmp_path, [
         call("read-a", "vrcforge_read_text_file", {"path": "a.txt"}),
         call("read-b", "vrcforge_read_text_file", {"path": "b.txt"}), _finish])
-    with gateway.runtime_planner.bind_turn({"model": "fixture-child-model"}):
-        binding = gateway.runtime_planner.native_conversation_binding(str(tmp_path))
+    with gateway.runtime_planner.turn_scope.bind({"model": "fixture-child-model"}):
+        binding = gateway.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
     gateway.runtime_sessions.begin_native_turn("parent-session", binding=binding,
         turn_id="parent-turn", message="PARENT ENTRY PRIVATE SENTINEL")
     service = SubAgentCollaborationService(SubAgentCollaborationPorts(
@@ -99,7 +99,7 @@ def test_http_entry_runs_durable_child_with_selected_model_and_materials(tmp_pat
             assert task["childSessionId"] != "parent-session"
             assert service._registry._tasks[task_id].general_read_roots == (str(tmp_path),)
             assert "forged" not in str(task.get("paramsSummary"))
-            bound = gateway.runtime_planner._turn.requests[-1]
+            bound = gateway.runtime_planner.turn_scope.binding.requests[-1]
             assert bound["session_id"] == task["childSessionId"]
             assert "PARENT ENTRY PRIVATE SENTINEL" not in str(model.requests)
             assert "Summarize the selected evidence." in model.requests[0]["instructions"]

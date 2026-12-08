@@ -16,8 +16,8 @@ def seed_graph(gateway, session_id, project_root, *requirements):
         **{node_id: {"kind": kind, "text": text, "userRequirement": True, "evidence": evidence}
            for node_id, kind, text in requirements},
     }}, fold=False)
-    with gateway.runtime_planner.bind_turn({}):
-        binding = gateway.runtime_planner.native_conversation_binding(project_root)
+    with gateway.runtime_planner.turn_scope.bind({}):
+        binding = gateway.runtime_planner.turn_scope.native_conversation_binding(project_root)
     state = gateway.runtime_sessions
     state.begin_native_turn(session_id, binding=binding, turn_id="old", message="Finish the outfit")
     state.append_native_assistant(session_id, binding=binding,
@@ -160,7 +160,7 @@ def test_legacy_progress_tool_maps_decision_on_the_next_plan(tmp_path):
 
     model = Model()
     gateway.runtime_planner._model = model
-    gateway.runtime_planner._turn = FakeTurn(PlannerTurnMetadata())
+    gateway.runtime_planner.turn_scope.binding = FakeTurn(PlannerTurnMetadata())
     gateway.runtime_message({
         "message": "Continue", "sessionId": "general", "clientTurnId": "turn", "_projectContextActive": False,
         "history": [{"role": "agent", "text": MODEL_HANDOFF_PREFIX + json.dumps(graph)}], "maxAgenticTurns": 2,

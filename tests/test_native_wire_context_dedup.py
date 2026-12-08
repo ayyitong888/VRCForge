@@ -197,7 +197,7 @@ def test_compaction_reconstructs_merged_turn_context_after_deltas() -> None:
         "activeTodo": [{"id": "todo-1", "status": "in_progress"}],
         "investigationContext": {"recentResults": [{"actionId": "act-1"}]},
     }
-    with planner.bind_turn({}):
+    with planner.turn_scope.bind({}):
         planner.plan_agent_turn(
             "Write core",
             {"_internalToolBlocks": ["core"]},
@@ -215,7 +215,7 @@ def test_compaction_reconstructs_merged_turn_context_after_deltas() -> None:
         "activeTodo": [{"id": "todo-1", "status": "in_progress"}],
         "investigationContext": {"recentResults": [{"actionId": "act-2"}]},
     }
-    with planner.bind_turn({}):
+    with planner.turn_scope.bind({}):
         planner.plan_agent_turn(
             "Write core",
             {"_internalToolBlocks": ["core"]},
@@ -227,8 +227,8 @@ def test_compaction_reconstructs_merged_turn_context_after_deltas() -> None:
     assert len(slots2) == 2
     assert "activatedToolDefinitions" not in slots2[1]
 
-    with planner.bind_turn({}):
-        compacted_req, _ = planner.maybe_compact_native_context(req2, turn, force=True)
+    with planner.turn_scope.bind({}):
+        compacted_req, _ = planner.native_compaction.compact(req2, turn, force=True)
     assert turn.compaction["applied"] is True
     compacted_slots = _context_payloads(compacted_req["messages"], "runtimeContextTurn")
     assert len(compacted_slots) >= 1

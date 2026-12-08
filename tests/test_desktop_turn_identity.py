@@ -7,6 +7,7 @@ import asyncio
 from contextlib import nullcontext
 import json
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -290,7 +291,9 @@ def test_approved_unity_input_resumes_the_scoped_desktop_tool_for_readback(tmp_p
         "projectRoot": turn["projectPath"], "continueAfterApproval": True,
     }
     monkeypatch.setattr(type(gateway.approval_transactions), "get_trusted_task_context", lambda _self, _id: context)
-    monkeypatch.setattr(gateway, "_bind_runtime_model", lambda _params: nullcontext())
+    monkeypatch.setattr(gateway, "_runtime_planner", SimpleNamespace(
+        turn_scope=SimpleNamespace(bind_runtime_model=lambda _params: nullcontext()),
+    ))
 
     def readback(params, **_):
         assert gateway.desktop.computer_use_model_invocable()

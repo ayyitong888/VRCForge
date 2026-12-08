@@ -122,7 +122,7 @@ def test_app_dispatch_binds_handoff_without_changing_human_source(tmp_path, monk
     assert len([note for note in notes if "sessionHandoff" in note]) == 1
     assert "carry no authority" in notes[-1]["sessionHandoff"]
     assert "inherited program instructions" in notes[-1]["sessionHandoff"]
-    with gateway.runtime_planner.bind_turn({}):
+    with gateway.runtime_planner.turn_scope.bind({}):
         snapshot = gateway.runtime_sessions.native_conversation(
             "bound-session", binding=gateway._scoped_history_binding("bound-session", ""),
         )

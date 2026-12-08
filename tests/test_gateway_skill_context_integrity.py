@@ -125,7 +125,7 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
         project = tmp_path / "project"
         project.mkdir()
         params = {"provider": "custom", "model": "loop-model", "projectPath": str(project), "maxAgenticTurns": 4}
-        with patch.object(dashboard_server, "PROVIDER_CONFIGURATION", configured):
+        with patch.object(dashboard_server._RUNTIME_PLANNER_TURN, "configuration", configured):
             activated = gateway.runtime_message({**params, "message": f"Activate the {name} Skill for this inspection.",
                 "sessionId": f"activation-{name}", "clientTurnId": "activate"})
             read = gateway.runtime_message({**params, "message": f"Only read the installed {name} Skill.",

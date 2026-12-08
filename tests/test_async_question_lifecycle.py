@@ -661,7 +661,7 @@ def test_skip_older_question_during_newer_native_request(tmp_path, monkeypatch, 
     assert _run(gateway, tmp_path)["plan"]["nextStep"] == "needs_user_action"
     [question] = gateway.questions.list(session_id=session_id)["questions"]
     if native_history == "changed-provider":
-        monkeypatch.setattr(gateway.runtime_planner._turn, "bind", lambda _request: nullcontext(
+        monkeypatch.setattr(gateway.runtime_planner.turn_scope.binding, "bind", lambda _request: nullcontext(
             PlannerTurnMetadata(native_binding="fixture-independent-provider-route")))
     elif native_history == "compacted":
         binding = _binding(tmp_path)

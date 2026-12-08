@@ -13,9 +13,12 @@ def planner_source_paths(root):
         root / "runtime_planner_service.py",
         *sorted((root / "backend/context").glob("*.py")),
         *(root / path for path in (
-            "backend/agent/contracts.py", "backend/agent/responses.py",
+            "backend/agent/compaction.py", "backend/agent/contracts.py", "backend/agent/failures.py",
+            "backend/agent/responses.py", "backend/agent/retry.py",
             "backend/common/redaction.py", "backend/common/values.py",
-            "backend/compaction/handoff.py", "backend/providers/errors.py",
+            "backend/compaction/budget.py", "backend/compaction/handoff.py",
+            "backend/compaction/legacy.py", "backend/compaction/native.py",
+            "backend/providers/errors.py", "backend/providers/turn_model.py",
             "backend/tools/contracts.py", "backend/tools/schemas.py", "backend/tools/scoped_catalog.py",
         )),
     )

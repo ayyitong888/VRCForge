@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from backend.context.native import retained_tool_definitions
 from backend.agent.responses import classify_queued_call
 from agent_native_handoff_blocks import handoff_block_messages
-from agent_native_history_store import recovery_identity
+from backend.sessions.history_format import recovery_identity
 from agent_task_loop import SUB_AGENT_TASK_TOOLS
 from agent_user_path_context import human_indices, human_user_projection
 from agent_runtime_input import RuntimeInputSource, classify_steer

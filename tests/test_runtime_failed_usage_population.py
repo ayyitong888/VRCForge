@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.context import budget as context_budget
 
 import json
 
@@ -24,7 +25,7 @@ USAGE = {
 def _seeded_context() -> dict[str, object]:
     context: dict[str, object] = {}
     planner = service(model=FakeModel(PlannerModelResult(json.dumps({"action": "reply", "reply": "ok"}, ensure_ascii=False))))
-    planner.record_context_usage(context, "seed", [], USAGE)
+    context_budget.record_context_usage(context, "seed", [], USAGE)
     return context
 
 

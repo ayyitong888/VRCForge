@@ -115,7 +115,7 @@ def run_planning_continuation(gateway, tmp_path):
     context = {"objective": params["message"], "sessionId": "native-session",
                "clientTurnId": "native-turn", "projectRoot": str(tmp_path),
                "exposureLayer": "planning"}
-    with gateway.runtime_planner.bind_turn(params):
+    with gateway.runtime_planner.turn_scope.bind(params):
         return gateway._runtime_message_impl(
             params, task_continuation={"context": context, "completion": {"status": "completed"}},
         )

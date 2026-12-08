@@ -409,7 +409,7 @@ def test_real_native_planner_and_responses_input_receive_two_images_without_hist
     native = NativePlannerFixture([{"role": "user", "content": "Compare the scene and texture previews."}])
     usage = {}
 
-    with planner.bind_turn({"provider": "fixture", "model": "native"}):
+    with planner.turn_scope.bind({"provider": "fixture", "model": "native"}):
         planner.plan_agent_turn(
             "Compare the scene and texture previews.",
             {"projectPath": str(project)},

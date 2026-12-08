@@ -37,8 +37,8 @@ def test_legacy_keeps_history_when_summarizer_did_not_read_all_input(reason):
     history = [{"role": "user", "text": "Original task"}, {"role": "agent", "text": "older observations " * 5000},
                {"role": "user", "text": "Recent first input"}, {"role": "agent", "text": "Recent first reply"},
                {"role": "user", "text": "Recent second input"}, {"role": "agent", "text": "Recent second reply"}]
-    with planner.bind_turn({}):
-        changed, metadata, blocked = planner.maybe_compact_runtime_history(
+    with planner.turn_scope.bind({}):
+        changed, metadata, blocked = planner.legacy_compaction.compact(
             message="continue", params={"_contextCompactionLimit": 8000}, observe={},
             history=history, loop_state=[], context_usage={})
     assert changed == history
@@ -59,8 +59,8 @@ def test_legacy_compacts_current_turn_observations_without_changing_execution_st
     loop_state.append({"tool": "vrcforge_ask_user", "status": "pending", "actionId": "approval-1",
                        "result": {"questionId": "q-1"}})
     observe = {}
-    with planner.bind_turn({}):
-        changed, metadata, blocked = planner.maybe_compact_runtime_history(
+    with planner.turn_scope.bind({}):
+        changed, metadata, blocked = planner.legacy_compaction.compact(
             message="continue", params={"_contextCompactionLimit": 18_000}, observe=observe,
             history=[], loop_state=loop_state, context_usage={})
     assert metadata["applied"] is True
@@ -153,8 +153,8 @@ def test_legacy_compacts_returned_failed_results_but_preserves_unresolved_suffix
     ]
     before = deepcopy(loop_state)
     history = [{"role": "user", "text": "Original task retained exactly"}]
-    with planner.bind_turn({}):
-        changed, metadata, blocked = planner.maybe_compact_runtime_history(
+    with planner.turn_scope.bind({}):
+        changed, metadata, blocked = planner.legacy_compaction.compact(
             message="Continue after the read.", params={"_contextCompactionLimit": 12_000},
             observe={}, history=history, loop_state=loop_state, context_usage={})
 
@@ -220,8 +220,8 @@ def test_legacy_compaction_distinguishes_running_jobs_from_returned_failures(bar
         barrier_action_id = "still-running-action"
         loop_state.append({"tool": "unity_read", "actionId": barrier_action_id, **barrier})
     before = deepcopy(loop_state)
-    with planner.bind_turn({}):
-        changed, metadata, blocked = planner.maybe_compact_runtime_history(
+    with planner.turn_scope.bind({}):
+        changed, metadata, blocked = planner.legacy_compaction.compact(
             message="Continue the task.", params={"_contextCompactionLimit": 18_000},
             observe={}, history=[{"role": "user", "text": "Original task retained exactly"}],
             loop_state=loop_state, context_usage={})

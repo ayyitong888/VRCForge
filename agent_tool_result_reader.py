@@ -21,7 +21,7 @@ PAGE_SCHEMA = "vrcforge.tool_result_page.v1"
 MAX_PAGE_CHARS = 12000
 MAX_SCAN_SUMMARY_CHARS = 6000
 MAX_INLINE_SCAN_CHARS = 4000
-RECEIPT_ID_PATTERN = r"^[A-Za-z0-9_.:-]{1,256}$"
+from backend.sessions.history_format import RECEIPT_ID_PATTERN
 DEFAULT_PAGE_ITEMS = 6
 MAX_PAGE_ITEMS = 20
 _DEFAULT_RESULT_SOURCE = "result"

@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.agent import cancellation as runtime_stop
 from agent_gateway import AgentGateway
 from tests.execution_target_fixtures import project_identity
 from mcp_prompt_registry import McpPromptError
@@ -289,7 +290,7 @@ def test_budget_pause_cancels_waiting_turn_questions(tmp_path):
         "_runtimeTaskSeed": {"sessionId": "s-budget", "turnId": "t-budget", "clientTurnId": "ct-budget"},
     })
     assert gateway.questions.list(session_id="s-budget")
-    gateway._cancel_turn_questions_at_pause("s-budget", "t-budget", "ct-budget")
+    runtime_stop.cancel_turn_questions_at_pause(gateway.questions, gateway.runtime_sessions, "s-budget", "t-budget", "ct-budget")
     statuses = {
         str(item.get("status"))
         for item in gateway.questions._project(include_answered=True).values()
@@ -297,5 +298,5 @@ def test_budget_pause_cancels_waiting_turn_questions(tmp_path):
     }
     assert statuses == {"cancelled"}, statuses
     # Idempotent on repeat pauses and harmless without questions.
-    gateway._cancel_turn_questions_at_pause("s-budget", "t-budget", "ct-budget")
-    gateway._cancel_turn_questions_at_pause("other", "none", "none")
+    runtime_stop.cancel_turn_questions_at_pause(gateway.questions, gateway.runtime_sessions, "s-budget", "t-budget", "ct-budget")
+    runtime_stop.cancel_turn_questions_at_pause(gateway.questions, gateway.runtime_sessions, "other", "none", "none")

@@ -16,7 +16,7 @@ from pathlib import Path
 
 from agent_runtime_session_state import AgentRuntimeSessionState
 from native_request_composition import build_native_request_composition
-from runtime_planner_service import generated_message_digest
+from native_request_composition import generated_message_digest
 
 from tests.test_native_runtime_gateway import setup_gateway, run
 

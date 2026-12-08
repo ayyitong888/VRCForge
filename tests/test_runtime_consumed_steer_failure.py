@@ -127,8 +127,8 @@ def test_live_steer_binds_attachments_to_its_own_provider_input(tmp_path, steer_
         "payloadKind": "data_url", "dataUrl": initial_image,
     }])
     assert result["consumedSteerInputIds"] == ["steer-with-attachments"]
-    with gateway.runtime_planner.bind_turn({}):
-        binding = gateway.runtime_planner.native_conversation_binding(str(tmp_path))
+    with gateway.runtime_planner.turn_scope.bind({}):
+        binding = gateway.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
     snapshot = gateway.runtime_sessions.native_conversation("native-session", binding=binding)
     assert all(isinstance(item.get("content"), (str, type(None))) for item in snapshot["messages"])
     assert "data:image/" not in json.dumps(snapshot)

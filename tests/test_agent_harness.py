@@ -450,6 +450,8 @@ def test_production_harness_guards_do_not_embed_fixture_answers() -> None:
             ROOT / "agent_harness_journey.py",
             ROOT / "agent_task_loop.py",
             ROOT / "agent_tool_result_contract.py",
+            ROOT / "backend/agent/cancellation.py",
+            ROOT / "backend/agent/events.py",
             ROOT / "backend/agent/observe.py",
             ROOT / "backend/agent/steering.py",
             ROOT / "backend/external/gateway_catalog.py",

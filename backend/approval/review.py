@@ -5,9 +5,23 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from backend.providers.errors import PlannerProviderNotConfiguredError
+from backend.providers.turn_model import PreparedModel, ProviderWorkers, RuntimePlannerProviderTurnBinding
 from backend.common.redaction import copy_planner_value as redact_sensitive
 from context_compaction import redact_context_text, redact_user_context_text
 from diagnostic_privacy import _is_secret_key
+
+
+def request_approval_review(prompt: str, *, turn: RuntimePlannerProviderTurnBinding, workers: ProviderWorkers,
+                            sessions, runs, events) -> str:
+    """Use the active provider lease or open one for an out-of-turn review."""
+    model = PreparedModel(turn, workers, sessions.capture_provider_scope(), runs.provider_request_ledger(),
+                          events, runs.append)
+    try:
+        turn.current_config()
+    except RuntimeError:
+        with turn.bind({}):
+            return model.review(prompt).text
+    return model.review(prompt).text
 
 
 _AUTO_REVIEW_PROMPT_MAX_CHARS = 7_000

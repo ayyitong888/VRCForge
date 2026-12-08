@@ -1,4 +1,12 @@
 from __future__ import annotations
+from backend.compaction import summary as compaction_summary
+from tests.compaction_fixture import make_compactor
+from backend.providers.turn_model import RuntimePlannerProviderTurnBinding
+from tests.runtime_model_fixture import make_runtime_model
+from backend.providers.errors import RuntimePlannerProviderCancelledError
+from backend.providers.errors import RuntimePlannerProviderTimeoutError
+import vrchat_blendshape_agent as model_sdk
+from agent_runtime_session_state import RuntimeTurnSignals
 from backend.context import assembly as context_assembly
 from backend.context import observations
 from backend.context import prompt as legacy_prompt
@@ -138,8 +146,8 @@ def test_queued_mixed_batch_rechecks_installed_skill_and_original_admission(monk
 
 
 def test_compaction_provider_activity_keeps_its_phase_before_the_next_model_request():
-    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
-    model = dashboard_server._RuntimePlannerModel(binding)
+    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    model = make_runtime_model(binding)
     context = {"sessionId": "timed-session", "turnId": "timed-turn", "clientTurnId": "timed-client"}
     events = []
     telegram_phases = []
@@ -153,13 +161,13 @@ def test_compaction_provider_activity_keeps_its_phase_before_the_next_model_requ
         with (
             patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=fixture_config()),
             patch.object(dashboard_server.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()),
-            patch.object(dashboard_server, "request_llm_plan_with_metadata", side_effect=request) as provider,
+            patch.object(model_sdk, "request_llm_plan_with_metadata", side_effect=request) as provider,
             patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync", side_effect=lambda kind, payload: events.append((kind, payload))),
-            patch.object(dashboard_server, "TELEGRAM_SERVICE", SimpleNamespace(
-                observe_runtime_status=lambda payload: telegram_phases.append(payload["phase"]))),
+            patch.object(dashboard_server.RUNTIME_STATUS, "observe_phase",
+                         side_effect=lambda payload: telegram_phases.append(payload["phase"])),
             binding.bind({}),
         ):
-            model.plan("summarize", _deadline=time.monotonic() + 120)
+            model.prepare().plan("summarize", _deadline=time.monotonic() + 120)
             for _ in range(2):
                 model.plan_native({"instructions": "continue", "messages": [], "tools": []})
         assert provider.call_count == 3
@@ -172,15 +180,15 @@ def test_compaction_provider_activity_keeps_its_phase_before_the_next_model_requ
                            else [{"providerRequestStarted": True}, {"activity": True}])
         ]
     finally:
-        model.shutdown()
+        model.workers.shutdown()
         dashboard_server.AGENT_GATEWAY.runtime_sessions.clear_stream_context()
 
 
 @pytest.mark.parametrize("runtime_tail", [[], [{"role": "system", "content": 'Current runtime state (data): {"modelTurnBudget":{"maxModelTurns":36,"modelTurnsUsed":2,"remainingModelTurns":34}}'}]])
 @pytest.mark.parametrize("provider", ["custom", "chatgpt"])
 def test_native_model_reuses_provider_owner_and_keeps_replay_out_of_ui(runtime_tail, provider):
-    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
-    model = dashboard_server._RuntimePlannerModel(binding)
+    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    model = make_runtime_model(binding)
     receipt = {"role": "assistant", "content": None, "reasoning_content": "synthetic-private-replay",
                "tool_calls": [{"id": "call-native", "type": "function",
                                "function": {"name": "read_file", "arguments": "{}"}}]}
@@ -196,7 +204,7 @@ def test_native_model_reuses_provider_owner_and_keeps_replay_out_of_ui(runtime_t
     try:
         with (patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=replace(fixture_config(), provider=provider)),
               patch.object(dashboard_server.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()),
-              patch.object(dashboard_server, "request_llm_plan_with_metadata", side_effect=request),
+              patch.object(model_sdk, "request_llm_plan_with_metadata", side_effect=request),
               patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync", side_effect=lambda kind, payload: events.append(payload))):
             with binding.bind({}):
                 result = model.plan_native({"instructions": "short policy", "messages": [{"role": "user", "content": "read"}, *runtime_tail], "tools": []})
@@ -205,7 +213,7 @@ def test_native_model_reuses_provider_owner_and_keeps_replay_out_of_ui(runtime_t
         assert calls[0][1].get("session_id") == (context["sessionId"] if provider == "chatgpt" else None)
         assert result.assistant_message == receipt
         assert result.finish_reason == "tool_calls"
-        assert model.active_call_count() == 0
+        assert model.workers.active_call_count() == 0
         assert "synthetic-private-replay" not in repr(events)
         assert "synthetic-private-replay" not in repr(result)
     finally:
@@ -216,8 +224,8 @@ def test_provider_receipts_keep_unique_indices_when_first_usage_is_missing():
     from provider_request_metrics import RequestMetrics
     from native_request_composition import attach_native_request_composition
 
-    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
-    model = dashboard_server._RuntimePlannerModel(binding)
+    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    model = make_runtime_model(binding)
     records = []
     calls = []
 
@@ -234,7 +242,7 @@ def test_provider_receipts_keep_unique_indices_when_first_usage_is_missing():
     try:
         with (patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=fixture_config()),
               patch.object(dashboard_server.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()),
-              patch.object(dashboard_server, "request_llm_plan_with_metadata", side_effect=request),
+              patch.object(model_sdk, "request_llm_plan_with_metadata", side_effect=request),
               patch.object(type(dashboard_server.AGENT_GATEWAY.runtime_runs), "append", side_effect=records.append),
               patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync")):
             with binding.bind({}):
@@ -242,7 +250,7 @@ def test_provider_receipts_keep_unique_indices_when_first_usage_is_missing():
                     model.plan("first")
                 model.plan_native(attach_native_request_composition({
                     "instructions": "private-composition-text", "messages": [], "tools": []}))
-                model.plan("compact", _deadline=time.monotonic() + 30)
+                model.prepare().plan("compact", _deadline=time.monotonic() + 30)
         assert [r["requestIndex"] for r in records] == [1, 1, 2, 2, 3, 3]
         assert [r["phase"] for r in records] == ["planner"] * 2 + ["native"] * 2 + ["compaction"] * 2
         assert records[2]["metrics"]["nativeComposition"]["instructions"]["chars"] == len("private-composition-text")
@@ -253,14 +261,14 @@ def test_provider_receipts_keep_unique_indices_when_first_usage_is_missing():
         assert records[0]["metrics"]["requestId"] == records[1]["metrics"]["requestId"]
         assert records[0]["metrics"]["requestId"] != records[2]["metrics"]["requestId"]
     finally:
-        model.shutdown()
+        model.workers.shutdown()
         dashboard_server.AGENT_GATEWAY.runtime_sessions.clear_stream_context()
 
 
 def test_native_planner_leaf_writes_joinable_rows_for_write_and_scan_mock_transport(tmp_path, monkeypatch):
     """The real dashboard leaf must pass its durable ledger into native transport."""
-    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
-    model = dashboard_server._RuntimePlannerModel(binding)
+    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    model = make_runtime_model(binding)
     context = {
         "sessionId": "native-ledger-session",
         "turnId": "native-ledger-turn",
@@ -355,7 +363,7 @@ def test_native_planner_leaf_writes_joinable_rows_for_write_and_scan_mock_transp
         with (
             patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=fixture_config()),
             patch.object(dashboard_server.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()),
-            patch.object(dashboard_server, "request_llm_plan_with_metadata", side_effect=request),
+            patch.object(model_sdk, "request_llm_plan_with_metadata", side_effect=request),
             patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync"),
         ):
             with binding.bind({}):
@@ -392,12 +400,12 @@ def test_native_planner_leaf_writes_joinable_rows_for_write_and_scan_mock_transp
         assert scan_row["phases"] == ["预览"]
         assert "secret" not in repr(rows)
     finally:
-        model.shutdown()
+        model.workers.shutdown()
         dashboard_server.AGENT_GATEWAY.runtime_sessions.clear_stream_context()
 
 
 def test_provider_turn_binding_uses_frozen_native_route():
-    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
+    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
     config = fixture_config()
     with patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=config):
         with binding.bind({"native_binding": "client-forged", "api_type": "responses"}) as metadata:
@@ -439,15 +447,15 @@ def test_runtime_catalog_reads_one_config_snapshot_per_turn_and_keeps_planning_r
 
 @pytest.mark.parametrize("second_outcome", ["reply", "failed", "cancelled"])
 def test_each_model_call_starts_a_fresh_stream_boundary_even_for_format_retry(second_outcome):
-    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
-    model = dashboard_server._RuntimePlannerModel(binding)
+    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    model = make_runtime_model(binding)
     calls = []
     events = []
 
     def request(_settings, _prompt, *, stream_callback, **_kwargs):
         calls.append(_prompt)
         if len(calls) == 2 and second_outcome != "reply":
-            error = (dashboard_server.RuntimePlannerProviderCancelledError
+            error = (RuntimePlannerProviderCancelledError
                      if second_outcome == "cancelled" else RuntimeError)
             raise error("fixture stopped")
         text = '{"reply":"first invalid draft"' if len(calls) == 1 else '{"action":"reply","reply":"corrected reply"}'
@@ -459,7 +467,7 @@ def test_each_model_call_starts_a_fresh_stream_boundary_even_for_format_retry(se
     try:
         with (patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=fixture_config()),
               patch.object(dashboard_server.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()),
-              patch.object(dashboard_server, "request_llm_plan_with_metadata", side_effect=request),
+              patch.object(model_sdk, "request_llm_plan_with_metadata", side_effect=request),
               patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync", side_effect=lambda kind, payload: events.append((kind, payload)))):
             with binding.bind({}):
                 model.plan("first")
@@ -472,10 +480,10 @@ def test_each_model_call_starts_a_fresh_stream_boundary_even_for_format_retry(se
         expected = ["waiting_for_model", "waiting_for_model"]
         assert phases == expected
         assert all(payload["clientTurnId"] == context["clientTurnId"] for _, payload in events)
-        assert model.active_call_count() == 0
+        assert model.workers.active_call_count() == 0
         assert "fixture-secret-key" not in repr(events)
     finally:
-        model.shutdown()
+        model.workers.shutdown()
         dashboard_server.AGENT_GATEWAY.runtime_sessions.clear_stream_context()
 
 
@@ -485,8 +493,8 @@ def test_each_model_call_starts_a_fresh_stream_boundary_even_for_format_retry(se
     None,
 ])
 def test_planner_format_validation_never_publishes_attempt_as_assistant_body(first_response):
-    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
-    model = dashboard_server._RuntimePlannerModel(binding)
+    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    model = make_runtime_model(binding)
     final = '{"action":"reply","reply":"accepted answer"}'
     responses = iter([first_response, final] if first_response else [final])
     prompts, events = [], []
@@ -501,7 +509,7 @@ def test_planner_format_validation_never_publishes_attempt_as_assistant_body(fir
     try:
         with (patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=fixture_config()),
               patch.object(dashboard_server.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()),
-              patch.object(dashboard_server, "request_llm_plan_with_metadata", side_effect=request),
+              patch.object(model_sdk, "request_llm_plan_with_metadata", side_effect=request),
               patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync", side_effect=lambda kind, payload: events.append(payload))):
             with binding.bind({}):
                 plan = service(model=model)._llm_plan_agent_turn("hello", {}, [])
@@ -515,7 +523,7 @@ def test_planner_format_validation_never_publishes_attempt_as_assistant_body(fir
         assert "discarded draft" not in repr(events)
         assert '"action"' not in repr(events)
     finally:
-        model.shutdown()
+        model.workers.shutdown()
         dashboard_server.AGENT_GATEWAY.runtime_sessions.clear_stream_context()
 
 
@@ -566,7 +574,7 @@ def test_internal_tool_index_lists_only_tools_visible_in_the_requested_planner_l
 
 
 def test_binding_changes_selection_at_request_boundary_and_resets_in_finally() -> None:
-    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
+    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
     config = fixture_config()
 
     with patch.object(
@@ -599,7 +607,7 @@ def test_binding_changes_selection_at_request_boundary_and_resets_in_finally() -
 
 
 def test_pinned_sub_agent_route_survives_global_refresh() -> None:
-    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
+    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
     original = fixture_config()
     changed = replace(original, model="global-model", thinking_level="high")
     with patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=original) as current:
@@ -621,7 +629,7 @@ def test_pinned_sub_agent_route_survives_global_refresh() -> None:
 
 
 def test_untrusted_sub_agent_route_field_does_not_pin_main_turn() -> None:
-    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
+    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
     original = fixture_config()
     changed = replace(original, model="global-model", thinking_level="high")
     with patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=original) as current:
@@ -636,11 +644,11 @@ def test_untrusted_sub_agent_route_field_does_not_pin_main_turn() -> None:
 def test_binding_adopts_a_refreshed_catalog_without_replacing_configuration():
     from tests.test_provider_model_catalog_service import _service
 
-    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
+    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
     config = fixture_config()
     response = {"data": [{"id": config.model, "context_window": 64_000}]}
     catalog = _service(response=response)
-    with (patch.object(dashboard_server, "PROVIDER_MODEL_CATALOG", catalog),
+    with (patch.object(binding, "catalog", catalog),
           patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=config)):
         with binding.bind({}) as metadata:
             assert metadata.verified_context_limit == 64_000
@@ -668,7 +676,7 @@ def test_context_settings_take_effect_in_the_bound_turn_and_stay_with_the_model(
     monkeypatch.setattr(dashboard_server, "PROVIDER_MODEL_CATALOG", catalog)
     monkeypatch.setattr(dashboard_server.APP_AUTH, "authenticate_app_request", lambda request: None)
     client = TestClient(provider_http_app(preferences, catalog))
-    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
+    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
     target = {"provider": config.provider, "model": config.model}
     endpoint = "/api/app/models/context-window"
 
@@ -692,9 +700,9 @@ def test_context_settings_take_effect_in_the_bound_turn_and_stay_with_the_model(
 
 
 def test_model_and_compactor_share_the_exact_bound_config_without_projecting_secret() -> None:
-    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
-    model = dashboard_server._RuntimePlannerModel(binding)
-    compactor = dashboard_server._RuntimePlannerCompactor(binding, model)
+    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    model = make_runtime_model(binding)
+    compactor = make_compactor(binding, model, dashboard_server.AGENT_GATEWAY)
     config = fixture_config()
     settings = SimpleNamespace()
     compact_call: dict[str, object] = {}
@@ -715,7 +723,7 @@ def test_model_and_compactor_share_the_exact_bound_config_without_projecting_sec
             return_value=settings,
         ) as probe_settings,
         patch.object(
-            dashboard_server,
+            model_sdk,
             "request_llm_plan_with_metadata",
             return_value=LlmPlanResponse(
                 text='{"action":"reply","reply":"done"}',
@@ -723,7 +731,7 @@ def test_model_and_compactor_share_the_exact_bound_config_without_projecting_sec
                 usage={"exact": True, "inputTokens": 4, "outputTokens": 2},
             ),
         ),
-        patch.object(dashboard_server, "compact_context", side_effect=fake_compact_context),
+        patch.object(compaction_summary, "compact_context", side_effect=fake_compact_context),
     ):
         with binding.bind(
             {
@@ -750,15 +758,15 @@ def test_model_and_compactor_share_the_exact_bound_config_without_projecting_sec
 
 
 def test_compactor_uses_injected_model_owner_and_propagates_cancellation() -> None:
-    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
+    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
 
     class CancelledModel:
         def plan(self, prompt: str, *, _deadline=None, _usage_callback=None):
             assert prompt == "compact prompt"
             assert isinstance(_deadline, float)
-            raise dashboard_server.RuntimePlannerProviderCancelledError("cancelled")
+            raise RuntimePlannerProviderCancelledError("cancelled")
 
-    compactor = dashboard_server._RuntimePlannerCompactor(binding, CancelledModel())
+    compactor = make_compactor(binding, CancelledModel(), dashboard_server.AGENT_GATEWAY)
     config = fixture_config()
     settings = SimpleNamespace()
 
@@ -768,17 +776,17 @@ def test_compactor_uses_injected_model_owner_and_propagates_cancellation() -> No
     with (
         patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=config),
         patch.object(dashboard_server.PROVIDER_TEXT_PROBE, "probe_settings", return_value=settings),
-        patch.object(dashboard_server, "compact_context", side_effect=invoke_summarizer),
+        patch.object(compaction_summary, "compact_context", side_effect=invoke_summarizer),
         patch.object(dashboard_server, "request_llm_plan", return_value="wrong direct path"),
     ):
         with binding.bind({"provider": "custom", "model": "fixture-model", "_requestedContextLimit": 64_000}):
-            with pytest.raises(dashboard_server.RuntimePlannerProviderCancelledError, match="cancelled"):
+            with pytest.raises(RuntimePlannerProviderCancelledError, match="cancelled"):
                 compactor.compact(({"role": "user", "text": "history"},), {"targetTokens": 100})
 
 
 def test_model_worker_routes_three_visual_journey_samples_through_one_turn_owner() -> None:
-    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
-    model = dashboard_server._RuntimePlannerModel(binding)
+    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    model = make_runtime_model(binding)
     config = fixture_config()
     prompts: list[str] = []
     settings_seen: list[object] = []
@@ -818,7 +826,7 @@ def test_model_worker_routes_three_visual_journey_samples_through_one_turn_owner
             return_value=config,
         ) as current_api_config,
         patch.object(
-            dashboard_server,
+            model_sdk,
             "request_llm_plan_with_metadata",
             side_effect=request,
         ) as request_model,
@@ -828,8 +836,8 @@ def test_model_worker_routes_three_visual_journey_samples_through_one_turn_owner
             return_value=turn_context,
         ),
         patch.object(
-            type(dashboard_server.AGENT_GATEWAY.runtime_sessions),
-            "cancel_requested",
+            RuntimeTurnSignals,
+            "cancelled",
             return_value=False,
         ),
         patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync"),
@@ -853,13 +861,13 @@ def test_model_worker_routes_three_visual_journey_samples_through_one_turn_owner
     assert all(settings.llm_provider == config.provider for settings in settings_seen)
     assert all(settings.llm_model == config.model for settings in settings_seen)
     assert all(result.planner_label.endswith(config.model) for result in results)
-    assert model.active_call_count() == 0
+    assert model.workers.active_call_count() == 0
 
 
 def test_cancelled_turn_finishes_while_provider_transport_unwinds(monkeypatch) -> None:
     config = fixture_config()
-    model = dashboard_server._RuntimePlannerModel(SimpleNamespace(current_config=lambda: config))
-    model._CANCEL_JOIN_SECONDS = 5
+    model = make_runtime_model(SimpleNamespace(current_config=lambda: config))
+    model.workers._CANCEL_JOIN_SECONDS = 5
     started, cancel, signalled, release, stopped = (threading.Event() for _ in range(5))
     errors = []
 
@@ -879,8 +887,8 @@ def test_cancelled_turn_finishes_while_provider_transport_unwinds(monkeypatch) -
             stopped.set()
 
     monkeypatch.setattr(dashboard_server.PROVIDER_TEXT_PROBE, "probe_settings", lambda _: SimpleNamespace())
-    monkeypatch.setattr(dashboard_server, "request_llm_plan_with_metadata", request)
-    monkeypatch.setattr(model, "_runtime_cancel_requested", lambda _: cancel.is_set())
+    monkeypatch.setattr(model_sdk, "request_llm_plan_with_metadata", request)
+    monkeypatch.setattr(RuntimeTurnSignals, "cancelled", lambda _: cancel.is_set())
     thread = threading.Thread(target=run)
     thread.start()
     try:
@@ -888,16 +896,16 @@ def test_cancelled_turn_finishes_while_provider_transport_unwinds(monkeypatch) -
         cancel.set()
         assert signalled.wait(1)
         assert stopped.wait(1), "Stop must finish before the provider transport closes"
-        assert isinstance(errors[0], dashboard_server.RuntimePlannerProviderCancelledError)
-        assert model.active_call_count() == 1
+        assert isinstance(errors[0], RuntimePlannerProviderCancelledError)
+        assert model.workers.active_call_count() == 1
     finally:
         release.set()
         thread.join(3)
-        assert model.shutdown(1)["ok"]
+        assert model.workers.shutdown(1)["ok"]
 
 
 def test_four_cancelled_provider_workers_release_capacity_and_fifth_enters() -> None:
-    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
+    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
     config = fixture_config()
     calls = 0
     stop_requested = False
@@ -911,24 +919,24 @@ def test_four_cancelled_provider_workers_release_capacity_and_fifth_enters() -> 
     context = {"sessionId":"s", "turnId":"t", "clientTurnId":"c"}
     with patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=config), \
          patch.object(dashboard_server.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()), \
-         patch.object(dashboard_server, "request_llm_plan_with_metadata", side_effect=request), \
+         patch.object(model_sdk, "request_llm_plan_with_metadata", side_effect=request), \
          patch.object(type(dashboard_server.AGENT_GATEWAY.runtime_sessions), "stream_context", return_value=context), \
-         patch.object(type(dashboard_server.AGENT_GATEWAY.runtime_sessions), "cancel_requested", side_effect=lambda **_: stop_requested):
+         patch.object(RuntimeTurnSignals, "cancelled", side_effect=lambda: stop_requested):
         with binding.bind({"provider":"custom", "model":"fixture-model"}):
-            model = dashboard_server._RuntimePlannerModel(binding)
+            model = make_runtime_model(binding)
             for _ in range(5):
                 stop_requested = False
-                with pytest.raises(dashboard_server.RuntimePlannerProviderCancelledError):
+                with pytest.raises(RuntimePlannerProviderCancelledError):
                     model.plan("cancel")
                 deadline = time.monotonic() + 1
-                while model.active_call_count() and time.monotonic() < deadline:
+                while model.workers.active_call_count() and time.monotonic() < deadline:
                     time.sleep(0.005)
-                assert model.active_call_count() == 0
+                assert model.workers.active_call_count() == 0
     assert calls == 5
 
 
 def test_provider_activity_stops_publishing_on_accepted_runtime_cancel() -> None:
-    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
+    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
     config = fixture_config()
     context = {"sessionId": "s", "turnId": "t", "clientTurnId": "c"}
     stop_requested = False
@@ -937,22 +945,22 @@ def test_provider_activity_stops_publishing_on_accepted_runtime_cancel() -> None
         nonlocal stop_requested
         stream_activity_callback({"kind": "reasoning_activity"})
         stop_requested = True
-        with pytest.raises(dashboard_server.RuntimePlannerProviderCancelledError):
+        with pytest.raises(RuntimePlannerProviderCancelledError):
             stream_activity_callback({"kind": "reasoning_activity"})
         assert cancel_event.is_set()
-        raise dashboard_server.RuntimePlannerProviderCancelledError("transport stopped")
+        raise RuntimePlannerProviderCancelledError("transport stopped")
 
     with patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=config), \
          patch.object(dashboard_server.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()), \
-         patch.object(dashboard_server, "request_llm_plan_with_metadata", side_effect=request) as request_model, \
+         patch.object(model_sdk, "request_llm_plan_with_metadata", side_effect=request) as request_model, \
          patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync") as broadcast, \
          patch.object(type(dashboard_server.AGENT_GATEWAY.runtime_sessions), "stream_context", return_value=context), \
-         patch.object(type(dashboard_server.AGENT_GATEWAY.runtime_sessions), "cancel_requested", side_effect=lambda **_: stop_requested):
+         patch.object(RuntimeTurnSignals, "cancelled", side_effect=lambda: stop_requested):
         with binding.bind({"provider": "custom", "model": "fixture-model"}):
-            model = dashboard_server._RuntimePlannerModel(binding)
-            with pytest.raises(dashboard_server.RuntimePlannerProviderCancelledError):
+            model = make_runtime_model(binding)
+            with pytest.raises(RuntimePlannerProviderCancelledError):
                 model.plan("stop during a stream")
-            with pytest.raises(dashboard_server.RuntimePlannerProviderCancelledError):
+            with pytest.raises(RuntimePlannerProviderCancelledError):
                 model.plan("no next model request")
         assert request_model.call_count == 1
     assert sum(call.args[1].get("activity") is True for call in broadcast.call_args_list) == 1
@@ -960,7 +968,7 @@ def test_provider_activity_stops_publishing_on_accepted_runtime_cancel() -> None
 
 @pytest.mark.parametrize("phase,activity", [("first_byte", False), ("idle", True), ("overall", True)])
 def test_provider_deadline_errors_are_structured_and_reclaim_worker(phase: str, activity: bool) -> None:
-    binding = dashboard_server._RuntimePlannerProviderTurnBinding()
+    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
     config = fixture_config()
     context = {"sessionId":"s", "turnId":"t", "clientTurnId":"c"}
     def request(_settings, _prompt, *, stream_activity_callback=None, cancel_event=None, **_kwargs):
@@ -973,19 +981,19 @@ def test_provider_deadline_errors_are_structured_and_reclaim_worker(phase: str, 
         raise RuntimeError("closed")
     with patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=config), \
          patch.object(dashboard_server.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()), \
-         patch.object(dashboard_server, "request_llm_plan_with_metadata", side_effect=request), \
+         patch.object(model_sdk, "request_llm_plan_with_metadata", side_effect=request), \
          patch.object(type(dashboard_server.AGENT_GATEWAY.runtime_sessions), "stream_context", return_value=context), \
-         patch.object(type(dashboard_server.AGENT_GATEWAY.runtime_sessions), "cancel_requested", return_value=False):
+         patch.object(RuntimeTurnSignals, "cancelled", return_value=False):
         with binding.bind({"provider":"custom", "model":"fixture-model"}):
-            model = dashboard_server._RuntimePlannerModel(binding)
-            model._FIRST_BYTE_TIMEOUT_SECONDS = 0.03
-            model._IDLE_TIMEOUT_SECONDS = 0.03
-            model._OVERALL_TIMEOUT_SECONDS = 0.05
-            with pytest.raises(dashboard_server.RuntimePlannerProviderTimeoutError) as raised:
+            model = make_runtime_model(binding)
+            model.workers._FIRST_BYTE_TIMEOUT_SECONDS = 0.03
+            model.workers._IDLE_TIMEOUT_SECONDS = 0.03
+            model.workers._OVERALL_TIMEOUT_SECONDS = 0.05
+            with pytest.raises(RuntimePlannerProviderTimeoutError) as raised:
                 model.plan("timeout")
             assert raised.value.code == "provider_timeout"
             assert raised.value.phase == phase
-            assert model.active_call_count() == 0
+            assert model.workers.active_call_count() == 0
 
 
 def test_catalog_filters_only_visible_tools_and_keeps_full_routing_metadata() -> None:
