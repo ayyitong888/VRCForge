@@ -24,7 +24,7 @@ CAMEL = {"rendererPath": "Avatar/bra", "blendshapeName": "Fit", "targetWeight": 
 
 
 def test_registered_catalogue_exposes_actual_parameters_and_execution_identity():
-    import dashboard_server as server
+    from backend.host import composition as server
     catalog = {tool["name"]: tool for tool in
                server.AGENT_GATEWAY.build_external_mcp_tools("execution", tool_blocks=["*"])}
     for name in (PREVIEW, APPLY):
@@ -37,7 +37,7 @@ def test_registered_catalogue_exposes_actual_parameters_and_execution_identity()
 
 
 def test_apply_schema_matches_manual_parser_defaults_and_snake_case_fields():
-    import dashboard_server as server
+    from backend.host import composition as server
 
     schema = write_schema(APPLY)
     payload = {**BASE, "avatar": "Avatar", "adjustments": [{**ITEM, "previous_weight": None}]}
@@ -60,7 +60,7 @@ def test_apply_schema_matches_manual_parser_defaults_and_snake_case_fields():
 
 
 def test_agent_apply_preserves_explicit_mock_and_export_mode():
-    import dashboard_server as server
+    from backend.host import composition as server
 
     payload = {**BASE, "avatar": "Avatar", "adjustments": [ITEM],
                "source_mode": "custom_export", "mock_execute": True}
@@ -92,7 +92,7 @@ def test_apply_names_unsupported_avatar_field_before_avatar_selection(avatar_key
 @pytest.mark.parametrize("avatar_key", ["avatar", "avatarPath", "avatar_path"])
 @pytest.mark.parametrize("item", [ITEM, CAMEL])
 def test_preview_aliases_reach_actual_registered_handler(monkeypatch, avatar_key, item):
-    import dashboard_server as server
+    from backend.host import composition as server
     requests = []
     def load_export(settings, request):
         requests.append(request)

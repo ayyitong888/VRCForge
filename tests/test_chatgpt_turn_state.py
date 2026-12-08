@@ -134,7 +134,7 @@ def test_real_planner_attaches_owner_without_persisting_it():
 
 
 def test_dashboard_provider_worker_passes_same_state_to_real_wrapper(monkeypatch):
-    import dashboard_server as dashboard
+    from backend.host import composition as dashboard
     from tests.test_dashboard_server import _test_runtime_provider_config
     request, sent, clients, _ = wire(monkeypatch, [{"x-codex-turn-state": "A"}, {}])
     config = replace(_test_runtime_provider_config(), provider="chatgpt", api_key="account",

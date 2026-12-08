@@ -6,9 +6,9 @@ from copy import deepcopy
 from types import SimpleNamespace
 from agent_tool_result_contract import normalize_agent_tool_result
 
-import dashboard_server
+from backend.host import composition
 from backend.tools.catalog import EXTERNAL_AGENT_INTERNAL_TOOLS
-from agent_gateway import (
+from unity_tool_schema_projection import (
     canonical_unity_read_tool_input_schema,
     canonical_unity_write_tool_input_schema,
 )
@@ -54,12 +54,12 @@ def test_dashboard_parent_load_browses_direct_children_without_touching_session_
         raise AssertionError("routing-only parent reached runtime session state")
 
     monkeypatch.setattr(
-        type(dashboard_server.AGENT_GATEWAY.runtime_sessions),
+        type(composition.AGENT_GATEWAY.runtime_sessions),
         "load_internal_tool_block_selected",
         sentinel,
     )
     for parent in CANONICAL_TOOL_BLOCKS:
-        result = dashboard_server.INTERNAL_TOOL_BLOCKS.load(
+        result = composition.INTERNAL_TOOL_BLOCKS.load(
             {"sessionId": "internal-block-regression", "block": parent, "tools": []}
         )
         assert result["ok"] is True
@@ -82,9 +82,9 @@ def test_dashboard_parent_load_browses_direct_children_without_touching_session_
 def test_dashboard_empty_load_browses_roots_without_loading(monkeypatch) -> None:
     def forbidden(*args, **kwargs):
         raise AssertionError("root browsing must not change loaded tools")
-    monkeypatch.setattr(type(dashboard_server.AGENT_GATEWAY.runtime_sessions),
+    monkeypatch.setattr(type(composition.AGENT_GATEWAY.runtime_sessions),
                         "load_internal_tool_block_selected", forbidden)
-    result = dashboard_server.INTERNAL_TOOL_BLOCKS.load({"tools": []})
+    result = composition.INTERNAL_TOOL_BLOCKS.load({"tools": []})
     assert result["ok"] is True
     assert result.get("status") != "loaded"
     assert [entry["name"] for entry in result["blocks"]] == list(CANONICAL_TOOL_BLOCKS)
@@ -96,11 +96,11 @@ def test_dashboard_empty_load_browses_roots_without_loading(monkeypatch) -> None
 
 
 def test_dashboard_leaf_load_still_mutates_only_requested_session() -> None:
-    state = dashboard_server.AGENT_GATEWAY.runtime_sessions
+    state = composition.AGENT_GATEWAY.runtime_sessions
     session = "single-entry-leaf-regression"
     state.discard_session(session)
     try:
-        result = dashboard_server.INTERNAL_TOOL_BLOCKS.load({
+        result = composition.INTERNAL_TOOL_BLOCKS.load({
             "sessionId": session, "block": "research/web_research", "exposureLayer": "execution", "tools": ["web_fetch", "web_search"],
         })
         assert result["ok"] is True
@@ -114,10 +114,10 @@ def test_dashboard_leaf_load_still_mutates_only_requested_session() -> None:
 def test_dashboard_unknown_load_remains_rejected_without_state_mutation(monkeypatch) -> None:
     def forbidden(*args, **kwargs):
         raise AssertionError("invalid selection must not mutate load state")
-    monkeypatch.setattr(type(dashboard_server.AGENT_GATEWAY.runtime_sessions),
+    monkeypatch.setattr(type(composition.AGENT_GATEWAY.runtime_sessions),
                         "load_internal_tool_block_selected", forbidden)
     for selector in ("not-a-category", "research/not-a-leaf", "research/web_research/extra"):
-        result = dashboard_server.INTERNAL_TOOL_BLOCKS.load({"sessionId": "invalid-load", "block": selector, "tools": []})
+        result = composition.INTERNAL_TOOL_BLOCKS.load({"sessionId": "invalid-load", "block": selector, "tools": []})
         assert result["ok"] is False
         assert result["status"] == "failed"
         assert result["errorCode"] == "internal_tool_block_selector_invalid"
@@ -182,7 +182,7 @@ def test_legacy_unity_block_projection_keeps_the_external_owner() -> None:
 
 
 def test_planning_exposes_core_status_but_not_core_installer() -> None:
-    planning = dashboard_server.create_runtime_planner_catalog().read("planning")
+    planning = composition.create_runtime_planner_catalog().read("planning")
     visible = {tool.runtime_name: tool for tool in planning.visible_tools}
     routable = {tool.runtime_name: tool for tool in planning.routable_tools}
 
@@ -252,18 +252,18 @@ def test_internal_blocks_classify_general_tools_without_exposing_them_externally
         for name in CONVERSATION_TOOL_NAMES
     )
     assert CONVERSATION_TOOL_NAMES <= EXTERNAL_AGENT_INTERNAL_TOOLS
-    assert CONVERSATION_TOOL_NAMES <= set(dashboard_server.AGENT_GATEWAY._tools)
+    assert CONVERSATION_TOOL_NAMES <= set(composition.AGENT_GATEWAY._tools)
 
 
 def test_path_to_skill_creator_is_lazy_shared_and_reuses_controller_owners() -> None:
-    gateway = dashboard_server.AGENT_GATEWAY
+    gateway = composition.AGENT_GATEWAY
     preview_name = "vrcforge_preview_path_to_skill"
     write_name = "vrcforge_write_path_to_skill"
 
     preview = gateway._tools[preview_name]
     writer = gateway._write_handlers[write_name]
-    assert preview.handler.__self__ is dashboard_server.SKILL_PACKAGES.path_preview
-    assert writer.handler.__self__ is dashboard_server.SKILL_PACKAGES.path_write
+    assert preview.handler.__self__ is composition.SKILL_PACKAGES.path_preview
+    assert writer.handler.__self__ is composition.SKILL_PACKAGES.path_write
     assert writer.risk_level == "medium"
     assert writer.pre_write_checkpoint_required is True
     assert internal_tool_block_for_name(preview_name, "general") == "project_environment/files"
@@ -286,8 +286,8 @@ def test_path_to_skill_creator_is_lazy_shared_and_reuses_controller_owners() -> 
     assert preview_result["dryRun"] is True
     assert preview_result["manifest"]["id"] == "community.path-to-skill.internal-probe"
 
-    planning = dashboard_server.create_runtime_planner_catalog().read("planning")
-    execution = dashboard_server.create_runtime_planner_catalog().read("execution")
+    planning = composition.create_runtime_planner_catalog().read("planning")
+    execution = composition.create_runtime_planner_catalog().read("execution")
     planning_by_runtime = {tool.runtime_name: tool for tool in planning.visible_tools}
     execution_by_runtime = {tool.runtime_name: tool for tool in execution.visible_tools}
     planning_routable = {tool.runtime_name: tool for tool in planning.routable_tools}
@@ -332,7 +332,7 @@ def test_path_to_skill_creator_is_lazy_shared_and_reuses_controller_owners() -> 
 
 
 def test_vsk_creator_and_package_tools_share_internal_files_route() -> None:
-    catalog = dashboard_server.create_runtime_planner_catalog()
+    catalog = composition.create_runtime_planner_catalog()
     planning = {tool.runtime_name: tool for tool in catalog.read("planning").visible_tools}
     execution = {tool.runtime_name: tool for tool in catalog.read("execution").visible_tools}
 
@@ -351,7 +351,7 @@ def test_vsk_creator_and_package_tools_share_internal_files_route() -> None:
 
     external = {
         item["name"]: item
-        for item in dashboard_server.AGENT_GATEWAY.build_external_mcp_tools(
+        for item in composition.AGENT_GATEWAY.build_external_mcp_tools(
             "execution", tool_blocks=["skills/vsk"]
         )
     }
@@ -363,7 +363,7 @@ def test_vsk_creator_and_package_tools_share_internal_files_route() -> None:
         external[name]["description"] == execution[name].description
         for name in ("vrcforge_import_skill_package", "vrcforge_export_skill_package")
     )
-    external_creator = dashboard_server.AGENT_GATEWAY.build_external_mcp_tools(
+    external_creator = composition.AGENT_GATEWAY.build_external_mcp_tools(
         "execution", tool_blocks=["skills/installed"]
     )
     creator = next(item for item in external_creator if item["name"] == "vrcforge_create_installed_skill")
@@ -378,35 +378,35 @@ def test_shared_unity_facades_reuse_external_blocks_and_schemas_inside() -> None
         tool_set=SimpleNamespace(value="unity"),
     )
 
-    for tool in dashboard_server.AGENT_GATEWAY._tools.values():
-        external_block = dashboard_server.AGENT_GATEWAY.external_catalog.external_mcp_tool_block_for_name(
+    for tool in composition.AGENT_GATEWAY._tools.values():
+        external_block = composition.AGENT_GATEWAY.external_catalog.external_mcp_tool_block_for_name(
             tool.name,
             write=False,
         )
         if not external_block:
             continue
-        internal = scoped_catalog.planner_tool(dashboard_server.AGENT_GATEWAY.external_catalog, tool, projection(tool.name))
+        internal = scoped_catalog.planner_tool(composition.AGENT_GATEWAY.external_catalog, tool, projection(tool.name))
         assert internal.block == canonical_tool_owner(f"unity/{external_block}", internal.name)
-        canonical = dashboard_server.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(
+        canonical = composition.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(
             tool.name,
             write=False,
             block=external_block,
         )["inputSchema"]
         assert internal.input_schema == bounded_planner_tool_schema(canonical)
 
-    for handler in dashboard_server.AGENT_GATEWAY._write_handlers.values():
-        external_block = dashboard_server.AGENT_GATEWAY.external_catalog.external_mcp_tool_block_for_name(
+    for handler in composition.AGENT_GATEWAY._write_handlers.values():
+        external_block = composition.AGENT_GATEWAY.external_catalog.external_mcp_tool_block_for_name(
             handler.name,
             write=True,
         )
         if not external_block:
             continue
-        internal = scoped_catalog.planner_write_tool(dashboard_server.AGENT_GATEWAY.external_catalog,
+        internal = scoped_catalog.planner_write_tool(composition.AGENT_GATEWAY.external_catalog,
             handler,
             projection(handler.name),
         )
         assert internal.block == canonical_tool_owner(f"unity/{external_block}", internal.name)
-        canonical = dashboard_server.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(
+        canonical = composition.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(
             handler.name,
             write=True,
             block=external_block,
@@ -415,7 +415,7 @@ def test_shared_unity_facades_reuse_external_blocks_and_schemas_inside() -> None
 
 
 def test_external_block_projection_accepts_catalog_config_snapshot(monkeypatch) -> None:
-    gateway = dashboard_server.AGENT_GATEWAY
+    gateway = composition.AGENT_GATEWAY
     config = gateway.external_config.ensure_config()
     tool_name = next(iter(gateway._tools))
 
@@ -439,21 +439,21 @@ def test_five_atomic_facades_are_registered_for_both_internal_and_external_execu
         "vrcforge_set_material_shader",
         "vrcforge_build_parameter_bit_packed_clone",
     }
-    registered = dashboard_server.AGENT_GATEWAY.approval_transactions.registered_write_target_names()
+    registered = composition.AGENT_GATEWAY.approval_transactions.registered_write_target_names()
     assert expected <= registered
     assert all(
-        dashboard_server.AGENT_GATEWAY.external_catalog.external_mcp_tool_block_for_name(name, write=True)
+        composition.AGENT_GATEWAY.external_catalog.external_mcp_tool_block_for_name(name, write=True)
         for name in expected
     )
 
 
 def test_all_shared_unity_atoms_keep_internal_external_contract_parity() -> None:
-    gateway = dashboard_server.AGENT_GATEWAY
+    gateway = composition.AGENT_GATEWAY
     external_catalog = {
         item["name"]: item
         for item in gateway.build_external_mcp_tools("execution", tool_blocks=["*"])
     }
-    fresh_registry = scoped_catalog.build_runtime_profiled_tool_registry(*dashboard_server.AGENT_GATEWAY.external_catalog.registered_definitions())
+    fresh_registry = scoped_catalog.build_runtime_profiled_tool_registry(*composition.AGENT_GATEWAY.external_catalog.registered_definitions())
     projections = {
         item.internal_name: item
         for item in fresh_registry.project(
@@ -490,7 +490,7 @@ def test_all_shared_unity_atoms_keep_internal_external_contract_parity() -> None
 
     for name, tool in external_reads.items():
         projection = projections[name]
-        internal = scoped_catalog.planner_tool(dashboard_server.AGENT_GATEWAY.external_catalog, tool, projection)
+        internal = scoped_catalog.planner_tool(composition.AGENT_GATEWAY.external_catalog, tool, projection)
         assert getattr(projection.handler, "__func__", projection.handler) is getattr(tool.handler, "__func__", tool.handler)
         assert getattr(projection.handler, "__self__", None) is getattr(tool.handler, "__self__", None)
         assert internal.name.startswith("unity_")
@@ -511,7 +511,7 @@ def test_all_shared_unity_atoms_keep_internal_external_contract_parity() -> None
         if name in external_only:
             continue
         projection = projections[name]
-        internal = scoped_catalog.planner_write_tool(dashboard_server.AGENT_GATEWAY.external_catalog, handler, projection)
+        internal = scoped_catalog.planner_write_tool(composition.AGENT_GATEWAY.external_catalog, handler, projection)
         assert projection.handler is handler.handler
         assert internal.name.startswith("unity_")
         assert internal.runtime_name == name
@@ -544,12 +544,12 @@ def test_internal_shared_facades_reject_inputs_the_external_contract_rejects() -
         capabilities=(),
         tool_set=SimpleNamespace(value="unity"),
     )
-    handlers = dashboard_server.AGENT_GATEWAY._write_handlers
-    constraint = scoped_catalog.planner_write_tool(dashboard_server.AGENT_GATEWAY.external_catalog,
+    handlers = composition.AGENT_GATEWAY._write_handlers
+    constraint = scoped_catalog.planner_write_tool(composition.AGENT_GATEWAY.external_catalog,
         handlers["vrcforge_set_constraint_sources"],
         projection("vrcforge_set_constraint_sources"),
     )
-    rename = scoped_catalog.planner_write_tool(dashboard_server.AGENT_GATEWAY.external_catalog,
+    rename = scoped_catalog.planner_write_tool(composition.AGENT_GATEWAY.external_catalog,
         handlers["vrcforge_atomic_reference_rename"],
         projection("vrcforge_atomic_reference_rename"),
     )
@@ -621,9 +621,9 @@ def test_internal_schema_preserves_patterns_and_fx_delete_parameter_branch() -> 
 
 
 def test_registered_loaded_block_exposes_every_advertised_tool_schema():
-    planner = dashboard_server.AGENT_GATEWAY.turns._runtime_planner
+    planner = composition.AGENT_GATEWAY.turns._runtime_planner
     catalog = planner._catalog.read("planning", project_context_active=True)
-    leaves = scoped_catalog.internal_tool_block_leaves(dashboard_server.AGENT_GATEWAY.turns.runtime_planner.catalog_view.read("planning", project_context_active=True))
+    leaves = scoped_catalog.internal_tool_block_leaves(composition.AGENT_GATEWAY.turns.runtime_planner.catalog_view.read("planning", project_context_active=True))
     tree = build_internal_tool_block_tree(loaded_blocks=["core"], leaves=leaves)
     for branch in tree["blocks"]:
         for leaf in branch["children"]:
@@ -641,7 +641,7 @@ def test_registered_loaded_block_exposes_every_advertised_tool_schema():
 
 
 def test_cross_block_selection_reports_authoritative_owner_for_retry() -> None:
-    result = dashboard_server.INTERNAL_TOOL_BLOCKS.load({
+    result = composition.INTERNAL_TOOL_BLOCKS.load({
         "sessionId": "cross-block-owner-regression",
         "block": "behavior/parameters_menus_layers",
         "tools": ["unity_scan_avatar_items"],
@@ -658,7 +658,7 @@ def test_cross_block_selection_reports_authoritative_owner_for_retry() -> None:
 
 
 def test_planning_selection_of_hidden_write_requires_execution_mode() -> None:
-    result = dashboard_server.INTERNAL_TOOL_BLOCKS.load({
+    result = composition.INTERNAL_TOOL_BLOCKS.load({
         "sessionId": "planning-hidden-write-regression",
         "block": "project_environment/files",
         "tools": ["set_skill_package_enabled"],
@@ -675,7 +675,7 @@ def test_planning_selection_of_hidden_write_requires_execution_mode() -> None:
     assert result["commitState"] == "not_started"
     assert any("enter_execution" in action for action in result["nextActions"])
 
-    inventory = dashboard_server.INTERNAL_TOOL_BLOCKS.load({
+    inventory = composition.INTERNAL_TOOL_BLOCKS.load({
         "sessionId": "planning-package-inventory-regression",
         "block": "project_environment/assets_packages",
         "tools": ["list_skill_packages"],
@@ -689,7 +689,7 @@ def test_planning_selection_of_hidden_write_requires_execution_mode() -> None:
 
 
 def test_diagnostic_description_does_not_route_to_hidden_discovery_entry():
-    planner = dashboard_server.AGENT_GATEWAY.turns._runtime_planner
+    planner = composition.AGENT_GATEWAY.turns._runtime_planner
     catalog = planner._catalog.read("execution", project_context_active=True)
     tool = next(t for t in catalog.visible_tools if t.runtime_name == "vrcforge_unity_tools")
     assert "load_internal_tool_block" in tool.description
@@ -697,7 +697,7 @@ def test_diagnostic_description_does_not_route_to_hidden_discovery_entry():
 
 
 def test_legacy_navigation_uses_same_loader_for_browsing_and_loading():
-    planner = dashboard_server.AGENT_GATEWAY.turns._runtime_planner
+    planner = composition.AGENT_GATEWAY.turns._runtime_planner
     prompt = legacy_prompt.build_llm_plan_prompt(planner.projection, "Inspect only", [], exposure_layer="execution", project_context_active=True, internal_tool_blocks=["core"])
     assert "再用独立的工具块加载工具" not in prompt
     loader = next(line for line in prompt.splitlines() if line.startswith("- load_internal_tool_block "))

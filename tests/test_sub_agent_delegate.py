@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 import sub_agent_delegate
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from general_agent_tools import read_text_file
 from project_memory_index import scan_project_memory
 from sub_agent_delegate import (

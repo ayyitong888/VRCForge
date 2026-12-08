@@ -28,7 +28,7 @@ async def worker(root):
     def forbidden(*args, **kwargs):
         raise AssertionError("external network forbidden")
     socket.socket.connect = socket.create_connection = forbidden
-    import dashboard_server as server
+    from backend.host import composition as server
     from backend.sessions import transcripts
     from dashboard_api_models import ChatTranscriptsRequest
     from channel_runtime_adapter import ChannelRuntimeAdapter

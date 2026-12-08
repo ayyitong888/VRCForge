@@ -5,7 +5,7 @@ import pytest
 
 from backend.common import values as backend_values
 from backend.unity import scene as unity_scene
-import dashboard_server
+from backend.host import composition
 from unity_execution_plans_scene import build_scene_execution_plan
 
 
@@ -58,7 +58,7 @@ def test_scene_write_contract_carries_exact_ids_in_direct_and_approved_calls(mon
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda result: result)
     monkeypatch.setattr(unity_scene, "load_dashboard_settings", lambda *_: {})
     monkeypatch.setattr(unity_scene, "emit_log", lambda *_: None)
-    dashboard_server.AGENT_GATEWAY._write_handlers[target].handler(parameters)
+    composition.AGENT_GATEWAY._write_handlers[target].handler(parameters)
     assert calls == expected
 
 

@@ -16,7 +16,7 @@ from backend.application import projects as project_application
 from backend.sessions import attachments, project_index, transcripts as chat_transcripts
 from backend.workspace import projects as workspace_projects
 from backend.workspace import selection as workspace_selection
-import dashboard_server as server
+from backend.host import composition as server
 from backend.workspace import processes as workspace_processes
 import project_recycle
 from project_catalog_registration_service import ProjectCatalogRegistrationService
@@ -164,7 +164,7 @@ def test_recycle_route_requires_confirmation_and_only_removes_selected_project(t
 @pytest.mark.parametrize("registration", ["index", "prefs", "selection", "transcripts"])
 def test_unregister_registered_project_after_directory_loss(tmp_path, monkeypatch, registration):
     import chat_transcript_archive as archive
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from chat_attachment_vault import ChatAttachmentVault
 
     project = tmp_path / "removed-project"
@@ -328,7 +328,7 @@ def test_failed_purge_reports_remaining_files_at_staging_path(tmp_path, monkeypa
 
 def test_physical_recycle_retires_old_recoveries_and_checkpoints_without_blocking_failed_delete(tmp_path, monkeypatch):
     import shutil
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from project_lifecycle_service import ProjectLifecycleService
 
     project = unity_project(tmp_path / "SameName")

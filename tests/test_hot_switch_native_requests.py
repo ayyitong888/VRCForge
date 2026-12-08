@@ -4,7 +4,7 @@ from backend.context import instructions as context_instructions
 from dataclasses import replace
 import json
 
-import dashboard_server as host
+from backend.host import composition as host
 from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX, native_model_history
 from responses_native_protocol import build_responses_input
 from tests.test_native_context_compaction import Compactor, fixture

@@ -80,7 +80,7 @@ def _gateway_target(tmp_path):
 
 
 def test_gateway_tool_result_target_batch_persists_once_and_preserves_order(tmp_path, monkeypatch):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     calls = []
     original = gateway.resources.registry._persist_locked
@@ -102,7 +102,7 @@ def test_gateway_tool_result_target_batch_persists_once_and_preserves_order(tmp_
 
 
 def test_gateway_gesture_manager_result_persists_five_resources_once(tmp_path, monkeypatch):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     calls = []; original = gateway.resources.registry._persist_locked
     monkeypatch.setattr(gateway.resources.registry, "_persist_locked", lambda: (calls.append(1), original())[1])
@@ -122,7 +122,7 @@ def test_gateway_gesture_manager_result_persists_five_resources_once(tmp_path, m
 
 
 def test_gateway_batch_failure_keeps_result_and_registry_unchanged(tmp_path, monkeypatch):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     before = (gateway.resources.registry.generation, gateway.resources.registry.list(page_size=500))
     target = _gateway_target(tmp_path)

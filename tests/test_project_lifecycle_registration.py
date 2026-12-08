@@ -4,12 +4,12 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from backend.workspace import selection as workspace_selection
-import dashboard_server
-from agent_gateway import EXTERNAL_MCP_READ_TOOL_BLOCKS, EXTERNAL_MCP_WRITE_TOOL_BLOCKS
+from backend.host import composition
+from external_mcp_tool_blocks import EXTERNAL_MCP_READ_TOOL_BLOCKS, EXTERNAL_MCP_WRITE_TOOL_BLOCKS
 
 
 def test_project_lifecycle_tools_are_registered_for_external_mcp_execution() -> None:
-    write_handlers = dashboard_server.AGENT_GATEWAY._write_handlers
+    write_handlers = composition.AGENT_GATEWAY._write_handlers
     assert {
         "vrcforge_create_project",
         "vrcforge_register_project",
@@ -28,12 +28,12 @@ def test_project_lifecycle_tools_are_registered_for_external_mcp_execution() -> 
     assert write_handlers["vrcforge_rollback_project_lifecycle"].risk_level == "high"
     assert write_handlers["vrcforge_rollback_project_catalog_registration"].risk_level == "high"
 
-    status_tool = dashboard_server.AGENT_GATEWAY._tools["vrcforge_project_lifecycle_status"]
-    plan_tool = dashboard_server.AGENT_GATEWAY._tools["vrcforge_project_create_plan"]
-    catalog_status_tool = dashboard_server.AGENT_GATEWAY._tools[
+    status_tool = composition.AGENT_GATEWAY._tools["vrcforge_project_lifecycle_status"]
+    plan_tool = composition.AGENT_GATEWAY._tools["vrcforge_project_create_plan"]
+    catalog_status_tool = composition.AGENT_GATEWAY._tools[
         "vrcforge_project_catalog_registration_status"
     ]
-    external_index_tool = dashboard_server.AGENT_GATEWAY._tools[
+    external_index_tool = composition.AGENT_GATEWAY._tools[
         "vrcforge_external_tool_blocks"
     ]
     for tool in (status_tool, plan_tool, catalog_status_tool, external_index_tool):
@@ -63,7 +63,7 @@ def test_project_lifecycle_tools_are_registered_for_external_mcp_execution() -> 
 
 
 def test_external_tool_block_index_is_compact_and_loads_definitions_lazily() -> None:
-    index = dashboard_server.AGENT_GATEWAY.external_catalog.external_mcp_tool_block_index()
+    index = composition.AGENT_GATEWAY.external_catalog.external_mcp_tool_block_index()
 
     assert index["ok"] is True
     assert index["root"] == "external"

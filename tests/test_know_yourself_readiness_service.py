@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-import dashboard_server
+from backend.host import composition
 from backend.workspace import processes as workspace_processes
 from know_yourself_readiness_service import KnowYourselfReadinessPorts, KnowYourselfReadinessService
 
@@ -95,7 +95,7 @@ def _service(*, unity: dict[str, Any] | None = None, process_error: bool = False
 
 def test_know_yourself_service_has_explicit_read_only_ports_and_no_root_facade() -> None:
     source = (ROOT / "know_yourself_readiness_service.py").read_text(encoding="utf-8")
-    dashboard_source = (ROOT / "dashboard_server.py").read_text(encoding="utf-8")
+    dashboard_source = (ROOT / "backend/host/composition.py").read_text(encoding="utf-8")
     service = next(node for node in ast.parse(source).body if isinstance(node, ast.ClassDef) and node.name == "KnowYourselfReadinessService")
     assert {node.name for node in service.body if isinstance(node, ast.FunctionDef) and node.name != "__init__"} == {"know_yourself_sync"}
     assert "dashboard_server import" not in source
@@ -152,10 +152,10 @@ def test_know_yourself_service_skips_compile_when_unity_execution_is_blocked() -
 
 
 def test_dashboard_constructs_know_yourself_service_with_strict_process_port(monkeypatch) -> None:
-    assert isinstance(dashboard_server.KNOW_YOURSELF_READINESS, KnowYourselfReadinessService)
+    assert isinstance(composition.KNOW_YOURSELF_READINESS, KnowYourselfReadinessService)
     observed = []
     monkeypatch.setattr(workspace_processes, "list_running_unity_processes", lambda **kwargs: observed.append(kwargs) or [])
-    assert dashboard_server.KNOW_YOURSELF_READINESS._ports.list_running_unity_processes_strict() == []
+    assert composition.KNOW_YOURSELF_READINESS._ports.list_running_unity_processes_strict() == []
     assert observed == [{"require_discovery_evidence": True, "exclude_asset_import_workers": True}]
 
 

@@ -11,7 +11,7 @@ from backend.desktop.shell import runtime_shell_owner
 from backend.tools.contracts import AgentGatewayError
 from backend.desktop import agent_shell_pty_worker as shell_pty_worker
 from backend.desktop import agent_shell_process_supervisor as shell_process_module
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from backend.desktop.agent_shell_process_supervisor import (
     ShellProcessSupervisor,
     ShellSessionError,

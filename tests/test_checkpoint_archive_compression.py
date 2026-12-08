@@ -1,7 +1,7 @@
 import hashlib
 import zipfile
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 
 def test_archive_checkpoint_stores_compressed_asset_and_restores_bytes(tmp_path):

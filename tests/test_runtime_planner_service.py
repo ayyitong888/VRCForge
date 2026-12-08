@@ -1,4 +1,5 @@
 from __future__ import annotations
+import unity_tool_schema_projection
 from backend.compaction import native as native_compaction
 from backend.agent import failures as planner_failures
 from backend.agent import responses as planner_responses
@@ -17,7 +18,6 @@ from pathlib import Path
 
 import pytest
 
-import agent_gateway
 from tests.native_planner_fixture import NativePlannerFixture, make_native_planner_turn, planner_source_paths
 from agent_tool_result_reader import MAX_PAGE_CHARS, bind_tool_result_context, read_tool_result, result_continuation, retain_model_information
 from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING
@@ -1585,10 +1585,10 @@ def test_canonical_nested_tool_directory_reaches_the_actual_model_observation() 
 
 
 def test_parent_tool_block_observation_preserves_exact_leaf_load_actions() -> None:
-    import dashboard_server
+    from backend.host import composition
     from agent_tool_result_contract import normalize_agent_tool_result
 
-    result = dashboard_server.INTERNAL_TOOL_BLOCKS.load(
+    result = composition.INTERNAL_TOOL_BLOCKS.load(
         {"sessionId": "planner-parent-block-regression", "block": "diagnostics_build", "tools": []}
     )
     outcome = normalize_agent_tool_result(
@@ -1707,10 +1707,10 @@ def test_model_observation_preserves_complete_summary_through_shared_outlet() ->
 
 
 def test_file_observation_preserves_complete_content_and_pages_it(tmp_path) -> None:
-    import dashboard_server
+    from backend.host import composition
     target = tmp_path / "evidence.txt"
     target.write_text("header\n" + "a" * 700 + "\nTAIL_EVIDENCE\npassword=super-secret\n", encoding="utf-8")
-    result = dashboard_server.AGENT_GATEWAY._tools["vrcforge_read_text_file"].handler(
+    result = composition.AGENT_GATEWAY._tools["vrcforge_read_text_file"].handler(
         {"path": str(target), "maxOutputChars": 32000, "_generalAllowedRoots": [str(tmp_path)]}
     )
     step = {"tool": "vrcforge_read_text_file", "result": result}
@@ -2346,7 +2346,7 @@ def test_bounded_schema_preserves_all_callable_properties_and_constraints() -> N
 
 
 def test_real_get_asset_info_conditional_schema_survives_projection() -> None:
-    canonical = agent_gateway.canonical_unity_read_tool_input_schema(
+    canonical = unity_tool_schema_projection.canonical_unity_read_tool_input_schema(
         "vrcforge_get_asset_info"
     )
     bounded = bounded_planner_tool_schema(canonical)
@@ -3789,8 +3789,8 @@ def normalized(node: ast.FunctionDef) -> str:
 
 
 def test_gateway_and_dashboard_expose_only_one_typed_runtime_planner_root() -> None:
-    gateway_tree = ast.parse((ROOT / "agent_gateway.py").read_text(encoding="utf-8"))
-    dashboard_tree = ast.parse((ROOT / "dashboard_server.py").read_text(encoding="utf-8"))
+    gateway_tree = ast.parse((ROOT / "backend/host/gateway.py").read_text(encoding="utf-8"))
+    dashboard_tree = ast.parse((ROOT / "backend/host/composition.py").read_text(encoding="utf-8"))
     gateway_owner = next(
         item for item in gateway_tree.body if isinstance(item, ast.ClassDef) and item.name == "AgentGateway"
     )
@@ -3861,7 +3861,7 @@ def test_gateway_and_dashboard_expose_only_one_typed_runtime_planner_root() -> N
 
 
 def test_gateway_runtime_planner_binding_is_single_assignment(tmp_path: Path) -> None:
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     planner = service()

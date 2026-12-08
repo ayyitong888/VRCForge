@@ -12,7 +12,7 @@ import backend.approval.transactions as approval_transactions
 
 @pytest.fixture
 def case(tmp_path,monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
     root=tmp_path/'project'
     for folder in ('Assets','Packages','ProjectSettings'):(root/folder).mkdir(parents=True)
     for name in ('Assets/Main.unity','Assets/Main.unity.meta','Assets/Unrelated.mat','Assets/Unrelated.mat.meta'):(root/name).write_text(name)

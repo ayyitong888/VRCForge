@@ -8,7 +8,7 @@ from backend.tools.schemas import planner_tool_input_schema, validate_planner_to
 
 
 def test_loader_enum_comes_from_tree_and_root_example_omits_block():
-    import dashboard_server as host
+    from backend.host import composition as host
     request, _ = native_context.build_native_plan_request(host.RUNTIME_PLANNER.projection,
         [{"role": "user", "content": "offline"}], observe={}, exposure_layer="execution",
         project_context_active=True, project_path=None, internal_tool_blocks=(),
@@ -41,7 +41,7 @@ def test_block_enum_stays_fixed_across_turns_and_native_store_reload(tmp_path):
 
 
 def test_invalid_selector_error_includes_complete_legal_ids_without_loading():
-    import dashboard_server as host
+    from backend.host import composition as host
     result = host.INTERNAL_TOOL_BLOCKS.load({"sessionId": "invalid-block-report", "block": "unity", "tools": []})
     assert not result["ok"]
     assert result["errorCode"] == "internal_tool_block_selector_invalid"

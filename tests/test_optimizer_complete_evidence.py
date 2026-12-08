@@ -5,7 +5,7 @@ import pytest
 
 @pytest.mark.parametrize("padding", [0, 500])
 def test_registered_compression_keeps_puppet_evidence_after_display_limit(monkeypatch, tmp_path, padding):
-    import dashboard_server as dashboard
+    from backend.host import composition as dashboard
 
     controls = [{"parameterName": "Filler", "controlType": "Toggle"} for _ in range(padding)]
     controls.append({"parameterName": "ClothesToggle", "controlType": "TwoAxisPuppet",

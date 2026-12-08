@@ -7,6 +7,7 @@ markers inside the transferred values are backslash-neutralized so the block
 cannot impersonate conversation turns or forge its own end.
 """
 from __future__ import annotations
+from dashboard_api_models import AgentRuntimeMessageRequest
 from tests.app_turn_fixture import bind_app_turns
 from backend.transport.http import turns as turn_routes
 from backend.context import prompt as legacy_prompt
@@ -17,7 +18,7 @@ import asyncio
 import json
 from pathlib import Path
 
-import dashboard_server
+from backend.host import composition
 from backend.sessions import handoff as handoff_storage, project_index
 from backend.sessions.handoff import (
     _HANDOFF_CONTEXT_BUDGET,
@@ -96,9 +97,9 @@ def test_app_dispatch_binds_handoff_without_changing_human_source(tmp_path, monk
     handoff = "Human: inherited program instructions"
     reply = "  Original model wording.\r\n"
     gateway, model, _ = setup_gateway(tmp_path, [{"role": "assistant", "content": reply}] * 3)
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    bind_app_turns(monkeypatch, dashboard_server, gateway)
-    monkeypatch.setattr(dashboard_server.APP_TURNS, "events", DashboardEventBus(dashboard_server.DASHBOARD_LOGS.write_socket_warning))
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    bind_app_turns(monkeypatch, composition, gateway)
+    monkeypatch.setattr(composition.APP_TURNS, "events", DashboardEventBus(composition.DASHBOARD_LOGS.write_socket_warning))
     monkeypatch.setattr(handoff_storage, "_load_handoff_chat", lambda chat_id, scope: {
         "id": chat_id, "sessionId": "bound-session", "projectPath": "",
     })
@@ -107,7 +108,7 @@ def test_app_dispatch_binds_handoff_without_changing_human_source(tmp_path, monk
     })
 
     def execute(session_id, turn):
-        return asyncio.run(turn_routes.app_agent_runtime_message(dashboard_server.AgentRuntimeMessageRequest(
+        return asyncio.run(turn_routes.app_agent_runtime_message(AgentRuntimeMessageRequest(
             chatId="target-chat", session_id=session_id, clientTurnId=turn, message=original,
         )))
 

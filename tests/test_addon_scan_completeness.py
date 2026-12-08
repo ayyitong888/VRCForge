@@ -2,7 +2,7 @@ from dataclasses import replace
 from backend.unity import inspection
 import pytest
 from backend.common import values as backend_values
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 
 
 @pytest.mark.parametrize("framework", ["modular_avatar", "vrcfury"])

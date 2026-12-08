@@ -1,4 +1,5 @@
 from __future__ import annotations
+from dashboard_api_models import AgentCompactRequest
 from backend.transport.http import turns as turn_routes
 
 from backend.providers.errors import RuntimePlannerProviderCancelledError
@@ -10,7 +11,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-import dashboard_server
+from backend.host import composition
 from context_compaction import COMPACTION_SCHEMA, compact_context
 
 
@@ -439,7 +440,7 @@ class ContextCompactionRouteTests(unittest.TestCase):
         mock_settings.return_value = SimpleNamespace(llm_provider="deepseek", llm_api_key="fixture", llm_model="fixture")
         mock_provider.return_value = SimpleNamespace(text='{"nodes":{}}')
         original = "  Use the pinned attachment.\r\n"
-        request = dashboard_server.AgentCompactRequest(history=[
+        request = AgentCompactRequest(history=[
             {"role": "user", "text": original.strip() + "\nAttachment listing", "sourceText": original,
              "messageId": "source-user", "handoffAttachments": [
                  {"name": "material.png", "type": "image/png", "size": 128, "payloadHash": "fixture"},
@@ -467,7 +468,7 @@ class ContextCompactionRouteTests(unittest.TestCase):
             "unity_status_service.UnityStatusService.build_unity_status_snapshot",
             return_value={"connected": False, "error": "mocked"},
         ):
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.post(
                     "/api/app/agent/compact",
                     json={
@@ -496,7 +497,7 @@ class ContextCompactionRouteTests(unittest.TestCase):
 
     def test_manual_route_rejects_invalid_requested_route_without_model_call(self) -> None:
         with patch("vrchat_blendshape_agent.request_llm_plan_with_metadata") as provider:
-            response = TestClient(dashboard_server.app).post("/api/app/agent/compact", json={
+            response = TestClient(composition.app).post("/api/app/agent/compact", json={
                 "history": [{"role": "user", "text": "Preserve this goal"}],
                 "provider": "untrusted-client-provider", "model": "untrusted-client-model",
             })

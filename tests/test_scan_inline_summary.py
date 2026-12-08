@@ -94,7 +94,7 @@ def test_inline_projection_keeps_redaction_and_never_calls_missing_public_data_c
     summary = scan_result_summary(step(source), sanitize)
     rendered = json.dumps(summary)
     assert "secret-marker" not in rendered
-    from dashboard_server import DIAGNOSTICS
+    from backend.host.composition import DIAGNOSTICS
     assert summary["fields"]["materials"] == [{"name": "Face", "assetPath": source["materials"][0]["assetPath"]}]
     assert "C:/secret/outside" not in str(DIAGNOSTICS.archive.redact_support_payload(summary))
     assert summary["detailsOmitted"] is False
@@ -130,7 +130,7 @@ def test_source_continuation_never_exposes_secret_or_redacted_argument():
         else:
             assert summary["pagingControlsIncomplete"] is False
             assert summary["fields"]["nextRequest"] == source["nextRequest"]
-        from dashboard_server import DIAGNOSTICS
+        from backend.host.composition import DIAGNOSTICS
         exported = json.dumps(DIAGNOSTICS.archive.redact_support_payload(summary))
         assert "secret-marker" not in json.dumps(summary)
         assert "C:/private" not in exported

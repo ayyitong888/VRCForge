@@ -36,7 +36,7 @@ def test_read_discovery_and_approved_execution_are_separate_project_tools():
 
 
 def test_gateway_menu_plan_and_checkpoint_dispatch(monkeypatch, tmp_path):
-    import dashboard_server as server
+    from backend.host import composition as server
     handler = server.AGENT_GATEWAY._write_handlers["vrcforge_execute_unity_editor_menu"]
     args = {"projectPath": str(tmp_path), "menuItemPath": "GameObject/Plugin/Setup", "selectionGlobalObjectIds": []}
     assert handler.requires_approved_execution_context

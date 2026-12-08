@@ -55,7 +55,7 @@ def test_malformed_or_unknown_union_types_fail_closed(types):
 
 
 def test_real_unity_status_schema_accepts_project_path_string():
-    import dashboard_server as app
+    from backend.host import composition as app
 
     catalog = app.create_runtime_planner_catalog().read("planning", project_context_active=True)
     tool = next(tool for tool in catalog.visible_tools if tool.runtime_name == "vrcforge_unity_status")
@@ -68,7 +68,7 @@ def test_real_unity_status_schema_accepts_project_path_string():
     ("vrcforge_get_compile_errors", "maxErrors"),
 ])
 def test_real_integer_tool_schemas_accept_integral_float(tool_name, field):
-    import dashboard_server as app
+    from backend.host import composition as app
 
     catalog = app.create_runtime_planner_catalog().read("planning", project_context_active=True)
     tool = next(tool for tool in catalog.visible_tools if tool.runtime_name == tool_name)

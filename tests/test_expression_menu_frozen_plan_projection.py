@@ -23,7 +23,7 @@ def test_expression_menu_approved_asset_scope_reaches_core_and_frozen_plan() -> 
 
 def test_new_root_scene_scope_remains_sealed_through_preparation_and_checkpoint(tmp_path, monkeypatch):
     import pytest
-    import dashboard_server as server
+    from backend.host import composition as server
     from backend.tools.contracts import AgentGatewayError
     paths = ["Assets/Main.unity", "Assets/Menu.asset", "Assets/New/SubMenu.asset"]
     current = list(paths)

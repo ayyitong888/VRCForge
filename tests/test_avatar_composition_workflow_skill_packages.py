@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-import dashboard_server
+from backend.host import composition
 from backend.skills.catalog import parse_skill_markdown
 from skill_packages import (
     PackageCompatibilityError,
@@ -168,7 +168,7 @@ def test_avatar_composition_vsk_source_has_hard_179_acceptance_contract(
     assert hidden_internal_tools.isdisjoint(skill["allowedTools"])
     external_tools = {
         tool["name"]
-        for tool in dashboard_server.AGENT_GATEWAY.build_external_mcp_tools(
+        for tool in composition.AGENT_GATEWAY.build_external_mcp_tools(
             "execution", tool_blocks=["*"]
         )
     }

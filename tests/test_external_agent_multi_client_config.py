@@ -18,9 +18,9 @@ from connector_action_status import ConnectorActionStatusStore
 
 @pytest.fixture
 def controller(tmp_path: Path, monkeypatch):
-    import dashboard_server as app
+    from backend.host import composition as app
     import external_agent_connector_installer as installer
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     root = tmp_path / "app"
     (root / "tools").mkdir(parents=True)

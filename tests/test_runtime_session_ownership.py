@@ -8,7 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from backend.tools.contracts import AgentGatewayError
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts
 from agent_runtime_turn_identity import continuation_client_turn_id
 from dashboard_api_models import AgentRuntimeMessageRequest

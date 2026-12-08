@@ -35,6 +35,6 @@ def test_read_only_list_apps_shape_reaches_desktop_service() -> None:
 
 
 def test_desktop_description_documents_outer_action_and_read_only_example() -> None:
-    source = Path("dashboard_server.py").read_text(encoding="utf-8")
+    source = Path("backend/host/register_controls.py").read_text(encoding="utf-8")
     assert "{action: 'computer_use', params: {operation: 'list_apps'}}" in source
     assert "Start with the read-only list_apps example" in source

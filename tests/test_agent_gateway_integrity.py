@@ -20,14 +20,11 @@ from jsonschema import Draft202012Validator
 
 from backend.tools.contracts import AgentGatewayError
 from sub_agent_roles import SubAgentRole
-from agent_gateway import (
-    EXTERNAL_MCP_WRITE_TOOL_BLOCKS,
-    EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS,
-    EXTERNAL_MCP_READ_TOOL_BLOCKS,
-    UNITY_READ_TOOL_INPUT_SCHEMAS,
-    AgentGateway,
-    create_agent_mcp_app,
-)
+from external_mcp_tool_blocks import EXTERNAL_MCP_WRITE_TOOL_BLOCKS, EXTERNAL_MCP_READ_TOOL_BLOCKS
+from unity_write_input_schemas import EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS
+from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
+from backend.host.gateway import AgentGateway
+from external_mcp_approval import create_agent_mcp_app
 from backend.external.config import AgentGatewayConfig
 from agent_mcp_2026 import PROTOCOL_VERSION
 from approved_unity_execution import current_approved_unity_execution
@@ -343,17 +340,17 @@ def _external_gateway(tmp_path: Path, *, execution_mode: str = "approval") -> Ag
 
 
 def test_history_log_discovery_read_and_receipt_use_registered_handler(tmp_path: Path, monkeypatch) -> None:
-    import dashboard_server
+    from backend.host import composition
     from diagnostic_logging import DiagnosticLogManager
     from diagnostic_privacy import DiagnosticPrivacy
 
     name = "vrcforge_read_recent_logs"
-    registered = dashboard_server.AGENT_GATEWAY._tools[name]
+    registered = composition.AGENT_GATEWAY._tools[name]
     gateway = _external_gateway(tmp_path)
     privacy = DiagnosticPrivacy(tmp_path / "privacy")
     manager = DiagnosticLogManager(tmp_path / "logs", tmp_path / "diagnostics.json", privacy)
-    monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "manager", manager)
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(composition.DASHBOARD_LOGS, "manager", manager)
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
     gateway.register_tool(name, registered.description, registered.category, registered.handler, write=False)
     log = tmp_path / "logs" / "vrcforge_2026-09-12_01-02-03_1.log"
     log.parent.mkdir(parents=True)
@@ -3559,21 +3556,21 @@ def test_external_atomic_project_creation_handler_executes_without_fake_unity_ch
 
 
 def test_authenticated_stdio_presence_changes_broadcast_dashboard_component(tmp_path: Path, monkeypatch) -> None:
-    import dashboard_server
+    from backend.host import composition
     from starlette.testclient import TestClient
 
     gateway = _external_gateway(tmp_path)
-    monkeypatch.setattr(dashboard_server.WORKSPACE, "external_activity", gateway.external_mcp_activity_status)
+    monkeypatch.setattr(composition.WORKSPACE, "external_activity", gateway.external_mcp_activity_status)
     events = []
 
     async def broadcast(event_type, payload):
         events.append((event_type, payload))
 
-    monkeypatch.setattr(dashboard_server.EVENT_BUS, "broadcast", broadcast)
+    monkeypatch.setattr(composition.EVENT_BUS, "broadcast", broadcast)
     app = create_agent_mcp_app(
         gateway, on_connection_changed=partial(
-            dashboard_server.mcp_transport._notify_mcp_connection_changed, broadcast=broadcast,
-            connection_component=dashboard_server.WORKSPACE.build_external_agent_connection_component,
+            composition.mcp_transport._notify_mcp_connection_changed, broadcast=broadcast,
+            connection_component=composition.WORKSPACE.build_external_agent_connection_component,
         ),
     )
 

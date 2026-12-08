@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+from backend.unity import write_contract
 from pathlib import Path
 
 import pytest
 
-import dashboard_server
+from backend.host import composition
 from package_install_workflow_service import (
     PackageDetectionService,
     PackageInstallApprovedWriteHandler,
@@ -23,43 +24,43 @@ ROOT = Path(__file__).parents[1]
 
 def test_dashboard_composes_typed_package_lifecycle_and_approved_handler() -> None:
     assert isinstance(
-        dashboard_server.PACKAGE_MANAGER_DISCOVERY,
+        composition.PACKAGE_MANAGER_DISCOVERY,
         PackageManagerDiscoveryService,
     )
-    assert isinstance(dashboard_server.PACKAGE_DETECTION, PackageDetectionService)
+    assert isinstance(composition.PACKAGE_DETECTION, PackageDetectionService)
     assert isinstance(
-        dashboard_server.PACKAGE_INSTALL_WORKFLOWS,
+        composition.PACKAGE_INSTALL_WORKFLOWS,
         PackageInstallWorkflowService,
     )
     assert isinstance(
-        dashboard_server.VPM_PACKAGE_INSTALL_PREPARER,
+        composition.VPM_PACKAGE_INSTALL_PREPARER,
         VpmPackageInstallPreparer,
     )
     assert isinstance(
-        dashboard_server.VPM_PACKAGE_INSTALL_EXECUTOR,
+        composition.VPM_PACKAGE_INSTALL_EXECUTOR,
         VpmPackageInstallExecutor,
     )
     assert isinstance(
-        dashboard_server.PACKAGE_INSTALL_APPROVED_WRITE,
+        composition.PACKAGE_INSTALL_APPROVED_WRITE,
         PackageInstallApprovedWriteHandler,
     )
 
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers[  # noqa: SLF001
+    handler = composition.AGENT_GATEWAY._write_handlers[  # noqa: SLF001
         "vrcforge_install_vpm_package"
     ]
     assert (
         handler.request_preparer
-        is dashboard_server.PACKAGE_INSTALL_APPROVED_WRITE.prepare
+        is composition.PACKAGE_INSTALL_APPROVED_WRITE.prepare
     )
     assert handler.requires_approved_execution_context is False
     assert (
         "vrcforge_install_vpm_package"
-        not in dashboard_server.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
+        not in write_contract.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
     )
 
 
 def test_dashboard_has_no_package_lifecycle_facade_or_monkeypatch_seam() -> None:
-    source = (ROOT / "dashboard_server.py").read_text(encoding="utf-8")
+    source = (ROOT / "backend/host/composition.py").read_text(encoding="utf-8")
     for forbidden in (
         "VPM_PACKAGE_ID_RE",
         "KNOWN_VPM_CLI_NAMES",
@@ -122,7 +123,7 @@ def test_sealed_vpm_cli_identity_is_a_read_source_not_an_outside_project_write(
         },
     )
 
-    reason = dashboard_server.AGENT_GATEWAY.approval_transactions._write_auto_manual_approval_reason(  # noqa: SLF001
+    reason = composition.AGENT_GATEWAY.approval_transactions._write_auto_manual_approval_reason(  # noqa: SLF001
         "vrcforge_install_vpm_package",
         arguments,
         {"projectPath": str(project)},
@@ -130,7 +131,7 @@ def test_sealed_vpm_cli_identity_is_a_read_source_not_an_outside_project_write(
 
     assert reason == ""
     assert "outside the selected project" in (
-        dashboard_server.AGENT_GATEWAY.approval_transactions._write_auto_manual_approval_reason(  # noqa: SLF001
+        composition.AGENT_GATEWAY.approval_transactions._write_auto_manual_approval_reason(  # noqa: SLF001
             "vrcforge_install_vpm_package",
             {**arguments, "outputPath": str(tmp_path / "outside.asset")},
             {"projectPath": str(project)},

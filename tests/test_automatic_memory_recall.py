@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_memory_tools import register_memory_tools
 from agent_native_history_store import project_native_binding
 from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX, native_runtime_observation
@@ -175,7 +175,7 @@ def test_native_reply_attributes_only_current_cited_memories(tmp_path, scope):
 
 
 def test_native_reply_cites_an_older_memory_from_a_successful_list_receipt(tmp_path, monkeypatch):
-    import dashboard_server
+    from backend.host import composition
 
     older = {}
 
@@ -191,8 +191,8 @@ def test_native_reply_cites_an_older_memory_from_a_successful_list_receipt(tmp_p
         call("list-memory", "list_memory", {"query": "cerulean"}), answer,
     ])
     register_memory_tools(gateway, lambda _ids: None)
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(gateway.turns.runtime_planner, "_catalog", dashboard_server.create_runtime_planner_catalog())
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(gateway.turns.runtime_planner, "_catalog", composition.create_runtime_planner_catalog())
     older.update(gateway.memory_access.create({"text": "My palette is cerulean.", "scope": "user"})["memory"])
     for index in range(12):
         gateway.memory_access.create({"text": f"Newer preference {index}.", "scope": "user"})

@@ -1,4 +1,4 @@
-import dashboard_server
+from backend.host import composition
 
 from backend.context.observations import planner_read_output_evidence
 from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
@@ -8,7 +8,7 @@ def test_file_source_pages_keep_continuation_and_authorization_private(tmp_path)
     text = "Ordinary Unicode content 中文\n" * 40 + "COMPLETE_SOURCE_END\n"
     target = tmp_path / "source.txt"
     target.write_text(text, encoding="utf-8", newline="")
-    handler = dashboard_server.AGENT_GATEWAY._tools["vrcforge_read_text_file"].handler
+    handler = composition.AGENT_GATEWAY._tools["vrcforge_read_text_file"].handler
     args = {"path": str(target), "maxBytes": 64, "pageChars": 80}
     parts = []
     for _ in range(100):

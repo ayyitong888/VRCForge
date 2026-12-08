@@ -18,9 +18,9 @@ from backend.application.capture import request_supervised_vision_capture
 from backend.transport.http.vision import build_vision_http_router
 from backend.unity import capture, shaders
 from backend.common import values as backend_values
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 import backend.unity.results as unity_results
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from prepared_unity_execution import prepared_call
 
 

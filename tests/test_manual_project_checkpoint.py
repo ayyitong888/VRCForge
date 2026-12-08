@@ -4,7 +4,7 @@ import zipfile
 from pathlib import Path
 
 import backend.approval.recovery
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from external_mcp_tool_blocks import EXTERNAL_MCP_WRITE_TOOL_BLOCKS
 from mcp_tool_descriptor import write_runtime_identity_required
 from unity_tool_schema_projection import canonical_unity_write_tool_input_schema

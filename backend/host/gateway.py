@@ -1,127 +1,18 @@
+"""Construct the Gateway and bind its app-lifetime owners."""
+
 from __future__ import annotations
-from backend.context import assembly as context_assembly
 
-from dashboard_foundation import read_vrcforge_version
-from agent_builtin_skill_catalog import (
-    AVATAR_ENCRYPTION_TOOL_SPECS,
-    AVATAR_ENCRYPTION_TOOL_NAMES,
-    AVATAR_ENCRYPTION_READ_TOOL_NAMES,
-    AVATAR_ENCRYPTION_PLAN_TOOL_NAMES,
-    AVATAR_ENCRYPTION_STATUS_TOOL_NAMES,
-    AVATAR_ENCRYPTION_APPLY_REQUEST_TOOL_NAMES,
-    AVATAR_ENCRYPTION_REMOVE_REQUEST_TOOL_NAMES,
-    AVATAR_ENCRYPTION_DISALLOWED_WRITE_TOOLS,
-)
-
-from external_mcp_tool_blocks import (
-    EXTERNAL_MCP_DEFAULT_TOOL_BLOCK,
-    EXTERNAL_MCP_TOOL_BLOCK_BRANCHES,
-    EXTERNAL_MCP_TOOL_BLOCK_ROOTS,
-    EXTERNAL_MCP_TOOL_BLOCKS,
-    EXTERNAL_MCP_READ_TOOL_BLOCKS,
-    EXTERNAL_MCP_WRITE_TOOL_BLOCKS,
-)
-import asyncio
-import contextvars
-import json
-import os
-from atomic_file_replace import rotate_jsonl_if_large
-import re
-import secrets
-import shutil
-import subprocess
-import threading
-import time
-import zipfile
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+import contextvars
 from functools import partial
-from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
+from pathlib import Path
+import threading
+from typing import Any, Callable, Mapping, Sequence
 
-from agent_memory_store import AgentMemoryStore
-from backend.memory.evidence import validated_memory_evidence_for_applied_write
-from backend.application.memory import MemoryAccess
-from backend.memory.instructions import UserInstructions, inject_user_constraints, serialize_user_constraints, with_user_constraints
-from backend.memory.store import AcceptedMemory
-from agent_memory_tools import MEMORY_TOOL_NAMES, MEMORY_WRITE_TOOLS
-from agent_tool_result_reader import TOOL_NAME as RESULT_READER_TOOL, read_tool_result
-from agent_scan_result_store import ScanResultStore
-from know_yourself_skill import bind_know_yourself_caller
 import agent_command_safety as command_safety
-from backend.context import knowledge, observations as planner_observations
-from backend.common import paths as backend_paths
-from backend.common.atomic_io import (
-    flush_and_fsync,
-)
-from backend.common.redaction import (
-    redact_background_goal_persistence,
-    redact_runtime_tool_result,
-    redact_sensitive,
-    summarize_params,
-)
-from backend.common.state_lock import local_state_write_guard
-from backend.common.values import (
-    ensure_dict,
-    ensure_list,
-    ensure_string_list,
-    normalize_risk_level,
-    summarize_text,
-    utc_now_iso,
-)
-from backend.external.auth import authenticate
-from backend.external.config import (
-    AgentGatewayConfig,
-    ExternalConfigStore,
-    SHELL_PREFIX_APPROVAL_CATEGORY,
-    normalize_execution_mode,
-    normalize_project_category_allow_rules,
-    roslyn_available,
-)
-from backend.providers.vision import run_vision_analysis
-from backend.reflection import scheduler as review_scheduler
-from backend.skills import catalog as skill_catalog
-from backend.skills.catalog import _path_is_link_like
-from backend.application.external_agent import EXTERNAL_CHECKPOINT_RESTORE_TOOLS, ExternalAgentTools, RegisteredToolCalls
-from backend.tools.dispatch import ToolDispatch, reject_invalid_tool_arguments
-from backend.tools import catalog as tool_catalog, contracts as tool_contracts
-from backend.tools.catalog import EXTERNAL_AGENT_INTERNAL_TOOLS
-from backend.tools.contracts import (
-    EXPOSURE_LAYER_PLANNING,
-    EXPOSURE_LAYER_EXECUTION,
-    WRAPPER_ONLY_WRITE_TARGETS,
-    normalize_exposure_layer,
-    _gateway_tool_admission_error,
-    AgentDesktopGatewayError,
-    AgentGatewayError,
-    AgentTool,
-    AgentWriteHandler,
-    ToolHandler,
-)
-from agent_shell_service import (
-    SHELL_RUNNER_NATIVE as SHELL_OWNER_RUNNER_NATIVE,
-    SHELL_RUNNER_POWERSHELL as SHELL_OWNER_RUNNER_POWERSHELL,
-    AgentShellPorts,
-    AgentShellService,
-    ShellApprovalPorts,
-    ShellApprovalRequest,
-    ShellProcessPorts,
-    summarize_shell_result as summarize_owned_shell_result,
-)
-from backend.desktop import actions as desktop_actions, images as desktop_images, shell as desktop_shell
-from backend.desktop.agent_shell_process_supervisor import ShellSessionPorts
-
-if TYPE_CHECKING:
-    from backend.approval.transactions import AgentApprovalTransactionService
-    from backend.approval.recovery import AgentCheckpointRecoveryService
-from backend.tasks.goals import (
-    AgentGoalService,
-    GoalApprovalStatePorts,
-    GoalEventPorts,
-    GoalStorePorts,
-    scoped_goal_requirement_gaps,
-)
+from agent_memory_store import AgentMemoryStore
+from agent_memory_tools import MEMORY_WRITE_TOOLS
+from agent_native_history_store import NativeHistoryStore
 from agent_question_service import (
     AgentQuestionPersistence,
     AgentQuestionPersistencePorts,
@@ -130,182 +21,106 @@ from agent_question_service import (
     GoalQuestionResolutionPort,
     RuntimeQuestionResolutionPort,
 )
-from backend.application.progress import ProgressWrites
-from backend.common.records import EventJournal
-from backend.tasks.progress import (
-    AgentProgressDomain,
-    require_agent_item_scope,
-)
-from desktop_computer_use_service import DesktopComputerUsePorts, DesktopComputerUseService
-from desktop_worker import DesktopActionBrokerError
-from optimization_service import (
-    OPTIMIZATION_GATEWAY_TOOL_NAMES,
-    OPTIMIZATION_TOOL_DEFINITIONS,
-    STABLE_OPTIMIZATION_APPLY_REQUEST_GATEWAY_NAMES,
-)
-from path_to_skill_controller import PATH_TO_SKILL_PREVIEW_INPUT_SCHEMA, PATH_TO_SKILL_WRITE_INPUT_SCHEMA
-from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts
-from agent_investigation_context import investigation_context
-from agent_runtime_turn_identity import (
-    continuation_client_turn_id,
-    continuation_identity,
-    dispatch_turn_id,
-)
-from agent_native_history_store import NativeHistoryStore, project_native_binding
 from agent_runtime_native_turn import NativeRuntimeTurn
-from agent_progress_evidence import accepted_receipt
-from channel_project_selection import TOOL_NAME as PROJECT_SELECTION_TOOL, register_channel_project_selection
-from backend.sessions.queue import (
-    AgentRuntimeFollowupQueue,
-    FollowupQueuePorts,
+from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts
+from agent_runtime_skill_executor import AgentRuntimeSkillExecutor, AgentRuntimeSkillExecutorPorts
+from agent_scan_result_store import ScanResultStore
+from agent_shell_service import (
+    AgentShellPorts,
+    AgentShellService,
+    ShellApprovalPorts,
+    ShellProcessPorts,
 )
-from backend.sessions import admission as session_admission, runs as session_runs
-from backend.sessions.runs import AgentRuntimeRunLedger, AgentRuntimeRunLedgerPorts
-from agent_runtime_event_projection import project_runtime_turn_event
-from agent_runtime_skill_executor import (
-    AgentRuntimeSkillExecutor,
-    AgentRuntimeSkillExecutorPorts,
-)
-from agent_task_loop import (
-    SUB_AGENT_TASK_TOOLS,
-    repair_legacy_subagent_batch_identities,
-    AgentTaskLoop,
-    approval_task_context,
-    prepare_approval_task_continuation,
-    prepare_shell_task_continuation,
-    prepare_sub_agent_task_continuation,
-)
-from checkpoint_user_policy import (
-    bind_approved_write,
-)
-from agent_tool_result_contract import (
-    normalize_agent_tool_result,
-)
-from external_tool_result_contract import (
-    build_external_tool_error,
-    external_exception_details,
-    external_exception_raw_result,
-    external_write_failure_view,
-    is_mcp_error_status,
-    PAGE_PROGRESS_FIELDS,
-    strip_deleted_status_fields,
-)
-from agent_general_no_progress import (
-    LOOP_REMINDER,
-    general_read_observation_key,
-)
-from backend.common.paths import authorized_path
-from backend.agent.planner import RuntimePlannerService
-from backend.agent.turns import TurnEngine
+from agent_task_loop import AgentTaskLoop
+from agent_tool_result_reader import TOOL_NAME as RESULT_READER_TOOL, read_tool_result
+from atomic_file_replace import rotate_jsonl_if_large
+from backend.agent.cancellation import TurnCancellation
 from backend.agent.continuations import RuntimeContinuations
-from backend.host.registry import GatewayRegistry
-from backend.application.registry import RegistryProjection
+from backend.agent.events import QuestionUpdates
+from backend.agent.planner import RuntimePlannerService
+from backend.agent.steering import RuntimeSteering
+from backend.agent.tool_actions import invoke_runtime_tool
+from backend.agent.turn_scope import TurnScope
+from backend.agent.turns import TurnEngine
+from backend.application.external_agent import ExternalAgentTools, RegisteredToolCalls
 from backend.application.external_project_scope import ExternalProjectScope
 from backend.application.external_tool_reads import ExternalToolReader
-from backend.tools.audit import tool_params_audit
-from backend.agent.steering import RuntimeSteering
-from backend.agent.cancellation import TurnCancellation
-from backend.agent.turn_scope import TurnScope, _RUNTIME_TASK_LINK_AUTHORITY
-from backend.agent.events import QuestionUpdates
-from backend.tools.schemas import validate_planner_tool_arguments
-from tool_effect import ToolEffect
-from approved_unity_execution import (
-    bind_approved_unity_execution,
-    build_approved_unity_execution_plan,
-    create_approved_unity_execution_plan,
-    validate_approved_unity_execution_plan,
-)
-from external_mcp_approval import ExternalMcpApproval, create_agent_mcp_app
-from external_mcp_knowledge import ExternalKnowledge
-from backend.external.catalog import (
-    external_mcp_activity_status, external_mcp_visible_value,
-)
-from backend.external.gateway_catalog import (
-    ExternalMcpGatewayCatalog, _external_tool_requires_project_path, normalize_external_mcp_tool_blocks,
-    project_external_descriptors,
-)
-from unity_mcp_core_client import (
-    capture_unity_mcp_core_call_audits,
-    list_connected_project_roots,
-)
-from execution_target import normalize_project_root, project_root_key, validate_execution_target
-from outfit_import_receipt import (
-    OUTFIT_IMPORT_PLAN_TOOL, OUTFIT_IMPORT_TOOL, package_preview_receipt,
-)
-from mcp_tool_descriptor import (
-    canonical_mcp_tool_name,
-    identity_scope,
-)
-from backend.external.resources import ExternalResources
-from backend.tools.results import ToolResults
-from backend.workspace.guard import PROJECT_PATH_KEYS, WorkspaceGuard
-from backend.workspace.projects import extract_project_root
-from mcp_resource_registry import McpResourceRegistry
-from mcp_prompt_registry import McpPromptRegistry
-from operation_context import bind_operation_context
+from backend.application.memory import MemoryAccess
+from backend.application.progress import ProgressWrites
+from backend.application.registry import RegistryProjection
 from backend.approval.audit import AuditService
-from backend.approval.checkpoints import PROJECT_CHAT_CHECKPOINT_TARGET, is_unity_project_root
+from backend.approval.checkpoints import is_unity_project_root
 from backend.approval.settings import AdvancedSettings
+from backend.common.atomic_io import flush_and_fsync
+from backend.common.records import EventJournal
+from backend.common.redaction import (
+    redact_background_goal_persistence,
+    redact_runtime_tool_result,
+    redact_sensitive,
+    summarize_params,
+)
+from backend.common.state_lock import local_state_write_guard
+from backend.common.values import ensure_string_list, summarize_text, utc_now_iso
+from backend.context import assembly as context_assembly
+from backend.context import knowledge, observations as planner_observations
+from backend.desktop import images as desktop_images, shell as desktop_shell
+from backend.desktop.agent_shell_process_supervisor import ShellSessionPorts
+from backend.external.auth import authenticate
+from backend.external.config import (
+    ExternalConfigStore,
+    normalize_execution_mode,
+    normalize_project_category_allow_rules,
+    roslyn_available,
+)
+from backend.external.gateway_catalog import ExternalMcpGatewayCatalog
+from backend.external.resources import ExternalResources
+from backend.host.registry import GatewayRegistry
+from backend.memory.evidence import validated_memory_evidence_for_applied_write
+from backend.memory.instructions import (
+    UserInstructions,
+    inject_user_constraints,
+    with_user_constraints,
+)
+from backend.memory.store import AcceptedMemory
+from backend.providers.vision import run_vision_analysis
+from backend.reflection import scheduler as review_scheduler
+from backend.sessions.queue import AgentRuntimeFollowupQueue, FollowupQueuePorts
+from backend.sessions.runs import AgentRuntimeRunLedger, AgentRuntimeRunLedgerPorts
+from backend.skills import catalog as skill_catalog
+from backend.tasks.goals import (
+    AgentGoalService,
+    GoalApprovalStatePorts,
+    GoalEventPorts,
+    GoalStorePorts,
+    scoped_goal_requirement_gaps,
+)
+from backend.tasks.progress import AgentProgressDomain
+from backend.tools import contracts as tool_contracts
+from backend.tools.audit import tool_params_audit
+from backend.tools.contracts import (
+    EXPOSURE_LAYER_EXECUTION,
+    AgentDesktopGatewayError,
+    AgentGatewayError,
+)
+from backend.tools.dispatch import ToolDispatch, reject_invalid_tool_arguments
+from backend.tools.results import ToolResults
+from backend.tools.schemas import validate_planner_tool_arguments
+from backend.workspace.guard import WorkspaceGuard
+from channel_project_selection import register_channel_project_selection
+from desktop_computer_use_service import DesktopComputerUsePorts, DesktopComputerUseService
+from external_mcp_approval import ExternalMcpApproval
+from external_mcp_knowledge import ExternalKnowledge
+from mcp_prompt_registry import McpPromptRegistry
+from mcp_resource_registry import McpResourceRegistry
+from unity_mcp_core_client import list_connected_project_roots
 
 
-CONTEXT_USAGE_SCHEMA = "vrcforge.context_usage.v1"
-RUNTIME_CONTEXT_COMPACTION_SCHEMA = "vrcforge.runtime_context_compaction.v1"
-RUNTIME_CONTEXT_COMPACTION_TRIGGER_RATIO = 0.85
-RUNTIME_CONTEXT_COMPACTION_HARD_RATIO = 0.95
-# Runtime observation status is a bounded, read-only tool in its own category;
-# its start operation remains a supervised write handler.
 RUNTIME_DIRECT_SKILL_CATEGORIES = {"read/debug", "plan/preview", "runtime/observation"}
-# Interactive work stops on the model's final assistant response. Automation
-# may explicitly set maxAgenticTurns; tool calls remain telemetry only and
-# completion remains Runtime-verified.
-# The external MCP view is a block-scoped projection of the same registered
-# Tool definitions and handlers used by the internal Agent. Chat, memory,
-# generic file/Web access, planner controls, and runtime-management tools stay
-# internal-only; shared Unity atoms must never be re-described independently.
-
-
-# The texture-import preview and apply endpoints are two views of the same
-# atomic operation. Keep one public schema so internal/external agents cannot
-# drift into guessing different field names for the shared Core handler.
-from unity_shared_input_schemas import (
-    TEXTURE_IMPORT_SETTINGS_PUBLIC_INPUT_SCHEMA,
-    _PROJECT_PATH_PROPERTY,
-    _AVATAR_PATH_PROPERTY,
-    MATERIAL_TEXTURE_ASSIGNMENT_PUBLIC_INPUT_SCHEMA,
-    RENDERER_MATERIAL_SLOT_PUBLIC_INPUT_SCHEMA,
-    SCENE_OBJECT_DUPLICATE_PUBLIC_INPUT_SCHEMA,
-    SCENE_ASSET_DUPLICATE_PUBLIC_INPUT_SCHEMA,
-    AVATAR_DESCRIPTOR_WRITE_PUBLIC_INPUT_SCHEMA,
-    ANIMATION_CURVE_WRITE_PUBLIC_INPUT_SCHEMA,
-    EXPRESSION_PARAMETERS_MANAGE_PUBLIC_INPUT_SCHEMA,
-    EXPRESSION_MENU_MANAGE_PUBLIC_INPUT_SCHEMA,
-    MANAGE_FX_ANIMATOR_PUBLIC_INPUT_SCHEMA,
-)
-
-
-# Unity read schemas are shared by the internal and external tool catalogues.
-# Keeping only the task-disambiguating fields here makes lazy-loaded blocks
-# useful without inflating every agent turn with handler implementation detail.
-from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
-
-from unity_write_input_schemas import EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS
-
-
-from unity_tool_schema_projection import (
-    _with_execution_target_schema,
-    canonical_unity_read_tool_input_schema,
-    canonical_unity_write_tool_input_schema,
-)
-
-
-from backend.agent.tool_actions import GENERAL_READ_TOOLS as _EXTERNAL_GENERAL_READ_TOOLS, invoke_runtime_tool
-
-
-# Goal 唤醒调度的护栏：重复间隔必须落在 [5 分钟, 7 天]，
-# 防止误配置把网关变成高频自动执行器。
 
 
 class AgentGateway(ExternalMcpApproval, GatewayRegistry):
+    """Compose process-lifetime services over a single shared gateway state lock."""
+
     def __init__(
         self,
         config_path: Path,
@@ -678,73 +493,6 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
             runtime_run_append=self._runtime_run_ledger.append,
         )
 
-        def find_pending_shell_approval(session_id: str, turn_id: str) -> dict[str, Any] | None:
-            with self._lock:
-                return next(
-                    (
-                        approval
-                        for approval in self._approvals.values()
-                        if approval.get("status") == "pending"
-                        and approval.get("targetTool") == "vrcforge_shell_execute"
-                        and approval.get("sessionId") == session_id
-                        and approval.get("turnId") == turn_id
-                    ),
-                    None,
-                )
-
-        def create_shell_approval(request: ShellApprovalRequest) -> dict[str, Any]:
-            task_context = approval_task_context(
-                request.task_context,
-                tool=request.target_tool,
-                arguments=request.arguments,
-            )
-            if task_context is not None and isinstance(
-                task_context.get("checkpointUserPolicy"), Mapping
-            ):
-                task_context["operationId"] = request.task_context.get("operationId")
-                bound_policy = bind_approved_write(
-                    task_context.get("checkpointUserPolicy"),
-                    task_context,
-                    target_tool=request.target_tool,
-                    requested_arguments=ensure_dict(task_context.get("requestedArguments")),
-                    approved_arguments=request.arguments,
-                    approved_project_root=str(extract_project_root(request.arguments) or ""),
-                )
-                if bound_policy is None:
-                    task_context.pop("checkpointUserPolicy", None)
-                else:
-                    task_context["checkpointUserPolicy"] = bound_policy
-            return self.approval_transactions._new_approval(
-                agent_name=request.agent_name,
-                target_tool=request.target_tool,
-                arguments=request.arguments,
-                reason=request.reason,
-                preview=request.preview,
-                risk_level=request.risk_level,
-                user_constraints=request.user_constraints,
-                requires_explicit_approval=request.requires_explicit_approval,
-                explicit_approval_reason=request.explicit_approval_reason,
-                goal_delivery_id=request.goal_delivery_id,
-                task_context=task_context,
-                saved_rule_scope=(
-                    {"category": SHELL_PREFIX_APPROVAL_CATEGORY, "prefix": list(request.saved_rule_scope)}
-                    if request.saved_rule_scope else None
-                ),
-            )
-
-        def update_shell_approval_metadata(approval_id: str, metadata: dict[str, Any]) -> None:
-            with self._lock:
-                stored = self._approvals.get(approval_id)
-                if stored is not None:
-                    stored.update(metadata)
-
-        def find_shell_approval(approval_id: str) -> dict[str, Any] | None:
-            with self._lock:
-                approval = self._approvals.get(approval_id)
-            return approval or self.approval_transactions._load_approval_from_audit(approval_id)
-
-
-
         # The service owns every child process for the gateway lifetime. Its
         # authority is limited to the caller-supplied cwd, approval identity is
         # still owned by the approval transaction service, and Dashboard owns
@@ -752,10 +500,10 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
         self.shell = AgentShellService(
             AgentShellPorts(
                 approvals=ShellApprovalPorts(
-                    find_pending_shell=find_pending_shell_approval,
-                    create=create_shell_approval,
-                    update_metadata=update_shell_approval_metadata,
-                    find=find_shell_approval,
+                    find_pending_shell=self.approval_transactions.find_pending_shell_approval,
+                    create=self.approval_transactions.create_shell_approval,
+                    update_metadata=self.approval_transactions.update_shell_approval_metadata,
+                    find=self.approval_transactions.find_shell_approval,
                     apply=lambda approval_id: self.approval_transactions.apply_approved({"approval_id": approval_id}),
                     auto_enabled=self.approval_transactions.auto_approval_enabled,
                     auto_execute=self.approval_transactions._auto_execute_approval,
@@ -902,7 +650,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
                 ensure_string_list=ensure_string_list,
                 build_runtime_skill_payload=skill_catalog.build_runtime_skill_payload,
                 invoke_tool=partial(invoke_runtime_tool, self._tool_agent_context, self._tool_owner_context),
-                pending_approval=lambda key: (find_shell_approval(key) or {}).get("status") == "pending",
+                pending_approval=lambda key: (self.approval_transactions.find_shell_approval(key) or {}).get("status") == "pending",
                 blocked_skills=frozenset(tool_contracts.RUNTIME_BLOCKED_SKILLS),
                 direct_categories=frozenset(RUNTIME_DIRECT_SKILL_CATEGORIES),
                 direct_write_tools=frozenset({"vrcforge_shell_process"}) | MEMORY_WRITE_TOOLS,
@@ -1019,7 +767,6 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
         if self._project_selection_request is not None:
             register_channel_project_selection(self.register_tool, self.continuations.request_runtime_project_selection, self._project_selection_request)
 
-
     @property
     def audit_dir(self) -> Path:
         return self.audit.data_path()
@@ -1027,7 +774,6 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
     @property
     def desktop(self) -> DesktopComputerUseService:
         return self._desktop
-
 
     @property
     def runtime_sessions(self) -> AgentRuntimeSessionState:
@@ -1052,10 +798,8 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
         self.turns._worker_turn_settled = worker_turn_settled
         self.turns._runtime_subagent_parent_delivery_pending = parent_delivery_pending
 
-
     def bind_runtime_subagent_adoption(self, get_task: Callable[[str], dict[str, Any]]) -> None:
         self.turns._runtime_subagent_adopted_task = get_task
-
 
     @property
     def runtime_runs(self) -> AgentRuntimeRunLedger:
@@ -1064,7 +808,6 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
     @property
     def runtime_skills(self) -> AgentRuntimeSkillExecutor:
         return self._runtime_skill_executor
-
 
     def bind_runtime_planner(self, planner: RuntimePlannerService) -> None:
         if not isinstance(planner, RuntimePlannerService):

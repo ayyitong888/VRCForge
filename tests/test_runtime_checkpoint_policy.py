@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from approved_unity_execution import (
     create_approved_unity_execution_plan,
     current_approved_unity_execution,

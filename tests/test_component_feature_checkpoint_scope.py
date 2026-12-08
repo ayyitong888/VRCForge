@@ -19,7 +19,7 @@ TOOL = "vrcforge_create_component_feature"
 
 @pytest.fixture
 def case(tmp_path, monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
 
     root = tmp_path / "project"
     for folder in ("Assets", "Packages", "ProjectSettings"):

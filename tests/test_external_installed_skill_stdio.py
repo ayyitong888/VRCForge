@@ -7,7 +7,7 @@ from typing import Iterator
 
 import pytest
 
-import dashboard_server
+from backend.host import composition
 from backend.external.config import AgentGatewayConfig
 from backend.skills.catalog import render_skill_markdown
 from agent_mcp_2026 import PROTOCOL_VERSION
@@ -17,7 +17,7 @@ from tools import vrcforge_agent_mcp_stdio as stdio
 
 @contextmanager
 def isolated_gateway(root: Path) -> Iterator[None]:
-    gateway = dashboard_server.AGENT_GATEWAY
+    gateway = composition.AGENT_GATEWAY
     original_config = gateway.external_config.path
     original_audit = gateway.audit_dir
     configure_paths(gateway, root / "config" / "agent_gateway.json", root / "audit")
@@ -29,9 +29,9 @@ def isolated_gateway(root: Path) -> Iterator[None]:
         )
     )
     try:
-        with dashboard_server.SKILL_PACKAGE_WRITE_LOCK, gateway.skills.write_lock:
+        with composition.SKILL_PACKAGE_WRITE_LOCK, gateway.skills.write_lock:
             delivered = deliver_bundled_guide(
-                dashboard_server.SKILL_PACKAGES.projection, gateway.skills.user_skills_dir, version="1.9.1"
+                composition.SKILL_PACKAGES.projection, gateway.skills.user_skills_dir, version="1.9.1"
             )
         assert delivered["status"] == "application-owned"
         skill_dir = root / "skills" / "installed-stdio-skill"
@@ -65,7 +65,7 @@ def test_installed_skill_stdio_branch_loads_only_when_requested(
     monkeypatch: pytest.MonkeyPatch,
     exposure_layer: str,
 ) -> None:
-    gateway = dashboard_server.AGENT_GATEWAY
+    gateway = composition.AGENT_GATEWAY
 
     class GatewayBridge:
         @staticmethod

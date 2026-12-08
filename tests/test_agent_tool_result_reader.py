@@ -165,17 +165,17 @@ def test_real_gateway_issues_current_turn_ref_and_reader_recovers_tail_parameter
 
 
 def test_reader_is_fresh_core_read_in_both_contexts_and_layers():
-    import dashboard_server
+    from backend.host import composition
     for project in (False, True):
         for layer in ("planning", "execution"):
-            catalog = dashboard_server.create_runtime_planner_catalog().read(layer, project_context_active=project)
+            catalog = composition.create_runtime_planner_catalog().read(layer, project_context_active=project)
             tool = next(item for item in catalog.visible_tools if item.runtime_name == TOOL_NAME)
             assert tool.block == "core" and not tool.write
             assert set(tool.input_schema["properties"]) - {"promptSkillProvenance"} == {
                 "resultRef", "messageId", "executionId", "source", "jsonPointer", "offset", "limit",
                 "textOffset", "matchNameOrPath", "historyQuery", "archiveId", "receiptId",
             }
-            prompt = legacy_prompt.build_llm_plan_prompt(dashboard_server.AGENT_GATEWAY.turns.runtime_planner.projection,
+            prompt = legacy_prompt.build_llm_plan_prompt(composition.AGENT_GATEWAY.turns.runtime_planner.projection,
                 "Read omitted data", [], exposure_layer=layer, project_context_active=project, internal_tool_blocks=["core"])
             assert "- read_tool_result" in prompt
 
@@ -508,7 +508,7 @@ def test_missing_result_field_returns_bounded_legal_pointer_hints():
 
 
 def test_live_reader_schema_exposes_executable_bounds_and_rejects_r2_mistakes():
-    import dashboard_server
+    from backend.host import composition
     from backend.tools.schemas import validate_planner_tool_arguments
     from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
 
@@ -522,7 +522,7 @@ def test_live_reader_schema_exposes_executable_bounds_and_rejects_r2_mistakes():
     assert schema["properties"]["offset"]["minimum"] == 0
     assert "RFC6901" in schema["properties"]["jsonPointer"]["description"]
     assert "~1" in schema["properties"]["jsonPointer"]["description"]
-    catalog = dashboard_server.create_runtime_planner_catalog().read("planning", project_context_active=True)
+    catalog = composition.create_runtime_planner_catalog().read("planning", project_context_active=True)
     actual = next(tool for tool in catalog.visible_tools if tool.runtime_name == TOOL_NAME)
     valid = {"resultRef": "result_" + "a" * 32, "jsonPointer": "/parameters", "offset": 6, "limit": 20}
     assert validate_planner_tool_arguments(actual.input_schema, valid)["ok"]

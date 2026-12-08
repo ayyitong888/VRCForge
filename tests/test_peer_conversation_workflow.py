@@ -1,4 +1,5 @@
 from __future__ import annotations
+from dashboard_api_models import AgentRuntimeMessageRequest
 from backend.transport.http import turns as turn_routes
 
 from backend.transport.ws import DashboardEventBus
@@ -13,7 +14,7 @@ import pytest
 
 from backend.sessions import handoff as session_handoff_storage
 from backend.sessions import project_index as chat_project_index
-import dashboard_server as host
+from backend.host import composition as host
 from cross_session_conversation_service import CrossSessionConversationService
 from tests.cross_session_fixture import bind_cross_session
 from tests.test_native_runtime_gateway import call, setup_gateway
@@ -227,7 +228,7 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
         host.EVENT_BUS.set_loop(asyncio.get_running_loop())
         service.start()
         try:
-            result = await turn_routes.app_agent_runtime_message(host.AgentRuntimeMessageRequest(
+            result = await turn_routes.app_agent_runtime_message(AgentRuntimeMessageRequest(
                 message="Leave a note for the glossary chat." if idle_note else
                         "Ask the existing glossary chat to verify its wording and summarize its answer.",
                 session_id=source_session, chatId=source_id, clientTurnId="request-glossary",
@@ -241,7 +242,7 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
             saved = session_handoff_storage._load_handoff_chat(target_id, workspace)
             note = next(item for item in saved["items"] if item.get("forwardedByAgent") is True)
             assert note["forwardedFrom"]["sourceChatId"] == source_id
-            return await turn_routes.app_agent_runtime_message(host.AgentRuntimeMessageRequest(
+            return await turn_routes.app_agent_runtime_message(AgentRuntimeMessageRequest(
                 message="What notes did I receive?", session_id=target_session, chatId=target_id,
                 clientTurnId="next-user-turn", projectPath=workspace, projectType="general",
                 history=service._history_before(saved, "next-user-turn"),

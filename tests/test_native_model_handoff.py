@@ -760,7 +760,7 @@ def test_native_narrative_adds_machine_frontier_without_replaying_the_full_plan(
 
 
 def test_native_narrative_only_quotes_current_writes_from_the_owning_recovery_log(tmp_path):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
     recovery = gateway.checkpoint_recovery
@@ -778,7 +778,7 @@ def test_native_narrative_only_quotes_current_writes_from_the_owning_recovery_lo
 
 
 def test_pending_handoff_reconciles_only_exact_verified_runtime_receipt(tmp_path):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
     recovery = gateway.checkpoint_recovery
@@ -828,7 +828,7 @@ def test_pending_handoff_reconciles_only_exact_verified_runtime_receipt(tmp_path
 
 
 def test_pending_handoff_keeps_receipt_with_wrong_scope_or_unverified_asset(tmp_path):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
     recovery = gateway.checkpoint_recovery

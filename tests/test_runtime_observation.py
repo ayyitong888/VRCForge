@@ -91,7 +91,7 @@ def test_completed_step_receipts_must_match_requested_steps(tmp_path):
     with pytest.raises(ValueError): domain.validate_result(receipt, request)
 
 def test_registered_public_contract():
-    import dashboard_server as ds
+    from backend.host import composition as ds
     from unity_mcp_tool_contract import EXPECTED_TOOL_NAMES,READ_ONLY_TOOL_NAMES
     from mcp_tool_descriptor import identity_scope
     assert "vrc_get_runtime_observation" in READ_ONLY_TOOL_NAMES
@@ -104,7 +104,7 @@ def test_registered_public_contract():
 
 
 def test_public_catalog_has_both_bounded_tools():
-    import dashboard_server as ds
+    from backend.host import composition as ds
     tools=ds.AGENT_GATEWAY.build_external_mcp_tools("execution", ["*"])
     by_name={tool["name"]:tool for tool in tools}
     for name in ("vrcforge_start_runtime_observation", "vrcforge_get_runtime_observation"):
@@ -117,7 +117,7 @@ def test_public_catalog_has_both_bounded_tools():
     assert set(steps["items"]["required"]) == {"timeSeconds", "parameterName", "value"}
 
 def test_prepared_handler_keeps_parameter_steps(monkeypatch):
-    import dashboard_server as ds
+    from backend.host import composition as ds
     requested = {**args(), "parameterSteps": [{"timeSeconds": .1, "parameterName": "Other", "value": 1}]}
     prepared, _ = observation.prepare_runtime_observation_request(requested, None)
     assert prepared["parameterSteps"] == requested["parameterSteps"]

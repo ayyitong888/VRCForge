@@ -4,10 +4,10 @@ from hashlib import sha256
 import json
 from types import SimpleNamespace
 
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from backend.sessions.history_format import normalize_compaction_recovery
 
 

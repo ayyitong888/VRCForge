@@ -3,7 +3,7 @@ from tests.app_turn_fixture import bind_tool_blocks
 import pytest
 from backend.tools import scoped_catalog
 
-import dashboard_server
+from backend.host import composition
 from internal_tool_blocks import CANONICAL_TOOL_LEAVES
 from backend.tools.schemas import planner_tool_input_schema, validate_planner_tool_arguments
 
@@ -11,12 +11,12 @@ from backend.tools.schemas import planner_tool_input_schema, validate_planner_to
 def test_leaf_browse_does_not_load_and_retains_complete_names(monkeypatch):
     def forbidden(*args, **kwargs):
         raise AssertionError('browsing must not mutate selected tools')
-    monkeypatch.setattr(type(dashboard_server.AGENT_GATEWAY.runtime_sessions),
+    monkeypatch.setattr(type(composition.AGENT_GATEWAY.runtime_sessions),
                         'load_internal_tool_block_selected', forbidden)
     for leaf in CANONICAL_TOOL_LEAVES:
         args = {'block': leaf, 'tools': [], 'allTools': False, 'exposureLayer': 'execution', 'projectContextActive': True}
-        expected = dashboard_server.INTERNAL_TOOL_BLOCKS.inventory(args)['tree']['tools']
-        result = dashboard_server.INTERNAL_TOOL_BLOCKS.load(args)
+        expected = composition.INTERNAL_TOOL_BLOCKS.inventory(args)['tree']['tools']
+        result = composition.INTERNAL_TOOL_BLOCKS.load(args)
         assert result['view'] == 'selected_leaf'
         assert result['tree']['tools'] == expected
         assert result['loadedBlocks'] == ['core']
@@ -24,17 +24,17 @@ def test_leaf_browse_does_not_load_and_retains_complete_names(monkeypatch):
 
 
 def test_named_subset_browse_and_explicit_whole_load():
-    state = dashboard_server.AGENT_GATEWAY.runtime_sessions
+    state = composition.AGENT_GATEWAY.runtime_sessions
     session = 'browse-default-selection-regression'
     state.discard_session(session)
     args = {'sessionId': session, 'block': 'project_environment/files', 'exposureLayer': 'execution'}
     try:
-        subset = dashboard_server.INTERNAL_TOOL_BLOCKS.load({**args, 'tools': ['read_installed_skill'], 'allTools': False})
+        subset = composition.INTERNAL_TOOL_BLOCKS.load({**args, 'tools': ['read_installed_skill'], 'allTools': False})
         assert subset['selectedTools'] == ['read_installed_skill']
-        dashboard_server.INTERNAL_TOOL_BLOCKS.load({**args, 'tools': []})
+        composition.INTERNAL_TOOL_BLOCKS.load({**args, 'tools': []})
         assert state.internal_tool_selections(session) == {'project_environment/files': ['read_installed_skill']}
-        names = [row['name'] for row in dashboard_server.INTERNAL_TOOL_BLOCKS.inventory(args)['tree']['tools']]
-        whole = dashboard_server.INTERNAL_TOOL_BLOCKS.load({**args, 'tools': names})
+        names = [row['name'] for row in composition.INTERNAL_TOOL_BLOCKS.inventory(args)['tree']['tools']]
+        whole = composition.INTERNAL_TOOL_BLOCKS.load({**args, 'tools': names})
         assert set(whole['selectedTools']) == set(names)
     finally:
         state.discard_session(session)
@@ -54,9 +54,9 @@ def test_named_subset_browse_and_explicit_whole_load():
 def test_invalid_whole_load_never_mutates(args, monkeypatch):
     def forbidden(*args, **kwargs):
         raise AssertionError('invalid request mutated selections')
-    monkeypatch.setattr(type(dashboard_server.AGENT_GATEWAY.runtime_sessions),
+    monkeypatch.setattr(type(composition.AGENT_GATEWAY.runtime_sessions),
                         'load_internal_tool_block_selected', forbidden)
-    result = dashboard_server.INTERNAL_TOOL_BLOCKS.load(args)
+    result = composition.INTERNAL_TOOL_BLOCKS.load(args)
     assert result['ok'] is False
     assert result['mutationStarted'] is False
 
@@ -73,7 +73,7 @@ def test_schema_requires_tools_and_has_copyable_examples():
 
 
 def test_explicit_all_tools_loads_only_visible_current_leaf(monkeypatch):
-    state = dashboard_server.AGENT_GATEWAY.runtime_sessions
+    state = composition.AGENT_GATEWAY.runtime_sessions
     session = 'explicit-all-leaf-regression'
     leaf = 'project_environment/files'
     def current_catalog(self, exposure, **kwargs):
@@ -90,7 +90,7 @@ def test_explicit_all_tools_loads_only_visible_current_leaf(monkeypatch):
     monkeypatch.setattr(scoped_catalog, 'internal_tool_block_leaves', visible)
     state.discard_session(session)
     try:
-        result = dashboard_server.INTERNAL_TOOL_BLOCKS.load({
+        result = composition.INTERNAL_TOOL_BLOCKS.load({
             'sessionId': session, 'block': leaf, 'tools': [], 'allTools': True,
             'exposureLayer': 'planning',
         })
@@ -109,7 +109,7 @@ def test_explicit_all_tools_loads_only_visible_current_leaf(monkeypatch):
     {'block': 'project_environment/files', 'allTools': 1},
 ])
 def test_all_tools_invalid_boundary_rejected(extra):
-    result = dashboard_server.INTERNAL_TOOL_BLOCKS.load({'tools': [], **extra})
+    result = composition.INTERNAL_TOOL_BLOCKS.load({'tools': [], **extra})
     assert result['ok'] is False
     assert result['mutationStarted'] is False
 
@@ -129,7 +129,7 @@ def test_native_loop_rejects_omission_then_loads_only_corrected_names(tmp_path, 
         PlannerTool('read_text_file', 'Read.', 'read', runtime_name='vrcforge_read_text_file', block=leaf, write=False),
         PlannerTool('unused_read', 'Unrelated read.', 'read', runtime_name='vrcforge_unused_read', block=leaf, write=False),
     )
-    monkeypatch.setattr(dashboard_server, 'AGENT_GATEWAY', gateway)
+    monkeypatch.setattr(composition, 'AGENT_GATEWAY', gateway)
     monkeypatch.setattr(scoped_catalog, 'internal_tool_block_leaves', lambda *args, **kwargs: [
         {'name': 'read_text_file', 'block': leaf, 'mode': 'read'},
         {'name': 'unused_read', 'block': leaf, 'mode': 'read'},
@@ -137,10 +137,10 @@ def test_native_loop_rejects_omission_then_loads_only_corrected_names(tmp_path, 
     dispatched = []
     def load(args):
         dispatched.append(args)
-        return dashboard_server.INTERNAL_TOOL_BLOCKS.load(args)
+        return composition.INTERNAL_TOOL_BLOCKS.load(args)
     gateway.register_tool('vrcforge_load_internal_tool_block', 'When to use: browse. When NOT to use: write.', 'read/debug', load, effect="session")
     gateway.turns._runtime_planner._catalog = FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=tools, routable_tools=tools))
-    bind_tool_blocks(monkeypatch, dashboard_server, gateway)
+    bind_tool_blocks(monkeypatch, composition, gateway)
     model.replies = iter([
         call('missing', 'load_internal_tool_block', {'block': leaf}),
         call('browse', 'load_internal_tool_block', {'block': leaf, 'tools': []}),

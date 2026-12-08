@@ -5,7 +5,7 @@ import pytest
 from jsonschema import Draft202012Validator
 from backend.common import values as backend_values
 from backend.unity import scene as unity_scene
-import dashboard_server
+from backend.host import composition
 from mcp_tool_descriptor import identity_scope, standardize_tool_descriptor
 from unity_tool_schema_projection import canonical_unity_write_tool_input_schema
 from unity_execution_plans_scene import build_scene_execution_plan, sibling_index_arguments
@@ -32,7 +32,7 @@ def test_reparent_preserves_exact_index_through_public_and_approved_callbacks(in
         return backend_values.McpResult(0, '', '', {'structuredContent': {'ok': True}})
 
     monkeypatch.setattr(unity_scene, 'invoke_unity_mcp', invoke)
-    assert dashboard_server.AGENT_GATEWAY._write_handlers['vrcforge_reparent_gameobject'].handler(params)['ok']
+    assert composition.AGENT_GATEWAY._write_handlers['vrcforge_reparent_gameobject'].handler(params)['ok']
     assert calls==plan
     assert identity_scope('vrcforge_reparent_gameobject',write=True,arguments=params)=='object'
 

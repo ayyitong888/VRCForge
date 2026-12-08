@@ -2,7 +2,7 @@
 from copy import deepcopy
 
 import pytest
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from external_mcp_result_projection import project_result
 from test_external_mcp_apply_recovery import _gateway, _project, _register, _prepared
 

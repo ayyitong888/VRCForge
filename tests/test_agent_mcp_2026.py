@@ -13,7 +13,8 @@ from execution_target import project_root_key
 
 from backend.tools.contracts import AgentGatewayError
 from agent_mcp_2026 import PROTOCOL_VERSION, Mcp2026Router, create_asgi_app, run_stdio_loop
-from agent_gateway import AgentGateway, create_agent_mcp_app
+from backend.host.gateway import AgentGateway
+from external_mcp_approval import create_agent_mcp_app
 from dashboard_foundation import read_vrcforge_version
 
 
@@ -911,7 +912,7 @@ def test_routed_gateway_error_keeps_unknown_commit_state():
 
 
 def test_receipt_lookup_by_operation_id_is_bound_to_current_session(tmp_path):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from backend.external.resource_contract import McpWriteReceiptUnavailable
 
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")

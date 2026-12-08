@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from backend.tools.contracts import AgentGatewayError
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from backend.approval.review import review_auto_approval
 from tests.external_mcp_approval_support import review_external_proposal
 

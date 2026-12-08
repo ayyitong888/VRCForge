@@ -888,7 +888,7 @@ def test_skill_lock_validate_uses_package_integrity_contract(tmp_path: Path) -> 
 def test_skill_init_write_exports_installs_projects_and_loads_as_request_only(
     tmp_path: Path,
 ) -> None:
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from backend.skills.catalog import (
         PROJECTED_SKILL_STATE_MAX_BYTES,
         PROJECTED_SKILL_STATE_NAME,

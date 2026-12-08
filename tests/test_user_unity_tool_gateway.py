@@ -12,9 +12,9 @@ import json
 
 import pytest
 from backend.common.values import McpResult
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 from skill_packages import PackageDisabledError, PackageSecurityError
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from user_unity_tool_gateway import execution_plan, invoke_user_tool, list_user_tools
 from approved_unity_execution import current_approved_unity_execution
 from user_unity_tool_service import UserUnityToolService

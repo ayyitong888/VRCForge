@@ -2,7 +2,7 @@ from backend.unity import checkpoint_io
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 import dashboard_server as server
 
 def test_exact_archive_scope_reaches_prepare_and_stays_exact(tmp_path):

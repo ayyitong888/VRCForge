@@ -1,3 +1,5 @@
+from dashboard_api_models import AgentRuntimeMessageRequest
+from fastapi import HTTPException
 from backend.transport.http import turns as turn_routes
 import asyncio
 import json
@@ -6,7 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from backend.tools.contracts import AgentGatewayError
-import dashboard_server
+from backend.host import composition
 from agent_runtime_event_projection import project_runtime_turn_event
 from parameter_bit_packing import APPROVAL_SCHEMA, RESULT_SCHEMA
 from backend.agent.planner import RuntimePlannerService
@@ -153,10 +155,10 @@ def test_plan_mode_rejection_retains_model_commentary_and_never_fabricates_a_fin
     (ConnectionError("transport disconnected"), 502, "hardError", "provider_connection_failed"),
 ])
 def test_dashboard_http_status_does_not_turn_business_failures_into_hard_errors(error, status, channel, code):
-    request = dashboard_server.AgentRuntimeMessageRequest(message="Continue", session_id="fixture")
+    request = AgentRuntimeMessageRequest(message="Continue", session_id="fixture")
     with (
-        patch.object(dashboard_server.AGENT_GATEWAY.turns, "run_turn", side_effect=error),
-        pytest.raises(dashboard_server.HTTPException) as caught,
+        patch.object(composition.AGENT_GATEWAY.turns, "run_turn", side_effect=error),
+        pytest.raises(HTTPException) as caught,
     ):
         asyncio.run(turn_routes.app_agent_runtime_message(request))
     assert caught.value.status_code == status

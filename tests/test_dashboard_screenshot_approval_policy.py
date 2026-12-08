@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from backend.unity import write_contract
+import unity_write_input_schemas
 import ast
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,21 +10,20 @@ import pytest
 
 from backend.unity import capture as unity_capture, vision_audit
 from backend.common import values as backend_values
-import agent_gateway
 from tests.external_mcp_approval_support import target_effect_verified
 from dashboard_api_models import VisionAuditMultiRequest
-import dashboard_server
+from backend.host import composition
 import backend.unity.results as unity_results
 from prepared_unity_execution import PREPARED_UNITY_EXECUTION_ARGUMENT_KEY, prepared_call
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = (ROOT / "dashboard_server.py").read_text(encoding="utf-8")
+SOURCE = (ROOT / "backend/unity/capture.py").read_text(encoding="utf-8")
 TUNING_SOURCE = (ROOT / "backend" / "unity" / "tuning.py").read_text(encoding="utf-8")
 
 
 def test_external_capture_schema_exposes_strict_face_or_avatar_framing() -> None:
-    schema = agent_gateway.EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_capture_screenshot"]
+    schema = unity_write_input_schemas.EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_capture_screenshot"]
 
     assert schema["additionalProperties"] is False
     assert schema["required"] == ["projectPath"]
@@ -42,7 +43,7 @@ def test_screenshot_tools_are_registered_as_approved_context_writes_not_direct_r
     write_source = (ROOT / "backend/host/register_writes.py").read_text(encoding="utf-8")
     registry = ast.parse(write_source)
     for tool_name in ("vrcforge_capture_screenshot", "vrcforge_capture_multi_screenshot"):
-        assert tool_name not in dashboard_server.AGENT_GATEWAY._tools
+        assert tool_name not in composition.AGENT_GATEWAY._tools
         registration = next(
             node
             for node in ast.walk(registry)
@@ -59,27 +60,27 @@ def test_screenshot_tools_are_registered_as_approved_context_writes_not_direct_r
         assert "approved_execution_plan_builder=build_prepared_execution_plan" in block
         assert 'approval_category="visual-capture"' in block
         assert "allow_future_category=True" in block
-        assert tool_name in dashboard_server.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
-        handler = dashboard_server.AGENT_GATEWAY._write_handlers[tool_name]
+        assert tool_name in write_contract.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
+        handler = composition.AGENT_GATEWAY._write_handlers[tool_name]
         assert handler.pre_write_checkpoint_required is False
         assert handler.checkpoint_prepare_handler is None
         assert handler.approval_category == "visual-capture"
         assert handler.allow_future_category is True
-    assert "vrcforge_vision_audit" in dashboard_server.AGENT_GATEWAY._tools
-    assert "vrcforge_vision_audit_multi" in dashboard_server.AGENT_GATEWAY._tools
+    assert "vrcforge_vision_audit" in composition.AGENT_GATEWAY._tools
+    assert "vrcforge_vision_audit_multi" in composition.AGENT_GATEWAY._tools
 
 
 def test_capture_manifest_is_local_artifact_only_and_unity_asset_writes_keep_checkpoint() -> None:
-    capture_handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_capture_screenshot"]
-    capture_policy = dashboard_server.AGENT_GATEWAY.approval_transactions._write_handler_rollback_policy(capture_handler)
+    capture_handler = composition.AGENT_GATEWAY._write_handlers["vrcforge_capture_screenshot"]
+    capture_policy = composition.AGENT_GATEWAY.approval_transactions._write_handler_rollback_policy(capture_handler)
     assert capture_policy["kind"] == "local_artifact_overwrite"
     assert capture_policy["required"] is False
     assert capture_policy["preWriteCheckpointRequired"] is False
     assert capture_policy["checkpointScope"] == []
     assert capture_policy["artifactRoots"] == ["dashboard/latest"]
 
-    asset_handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_set_material_shader"]
-    asset_policy = dashboard_server.AGENT_GATEWAY.approval_transactions._write_handler_rollback_policy(asset_handler)
+    asset_handler = composition.AGENT_GATEWAY._write_handlers["vrcforge_set_material_shader"]
+    asset_policy = composition.AGENT_GATEWAY.approval_transactions._write_handler_rollback_policy(asset_handler)
     assert asset_handler.pre_write_checkpoint_required is True
     assert asset_policy["kind"] == "unity_project_checkpoint"
     assert asset_policy["preWriteCheckpointRequired"] is True
@@ -230,7 +231,7 @@ def test_multi_capture_defaults_to_five_level_named_angles() -> None:
     assert preview["angles"] == expected
     assert [Path(prepared_call(prepared, index)[1]["outputPath"]).stem.removeprefix("vision_") for index in range(5)] == expected
     assert VisionAuditMultiRequest(imagePaths=[]).angles == expected
-    schema = agent_gateway.EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_capture_multi_screenshot"]
+    schema = unity_write_input_schemas.EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_capture_multi_screenshot"]
     assert schema["properties"]["angles"]["default"] == expected
     assert schema["properties"]["angles"]["maxItems"] == 5
 
@@ -325,9 +326,9 @@ def test_single_capture_handler_accepts_windows_slash_normalization_and_requires
     output_path.parent.mkdir(parents=True)
     output_path.write_bytes(b"png")
 
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(unity_capture, "load_dashboard_settings", lambda _request: SimpleNamespace())
     monkeypatch.setattr(
-        dashboard_server,
+        unity_capture,
         "invoke_unity_mcp",
         lambda _settings, _tool, _arguments, preserve_tool_error=False: backend_values.McpResult(
             exit_code=0,
@@ -337,7 +338,7 @@ def test_single_capture_handler_accepts_windows_slash_normalization_and_requires
         ),
     )
 
-    result = dashboard_server.capture_avatar_screenshot_approved_sync(prepared)
+    result = unity_capture.capture_avatar_screenshot_approved_sync(prepared)
 
     assert result["ok"] is True
     assert Path(result["imagePath"]) == output_path.resolve()
@@ -360,9 +361,9 @@ def test_single_capture_handler_strips_execution_target_before_request_validatio
     output_path = tmp_path / "latest" / "vision_capture.png"
     output_path.parent.mkdir(parents=True)
     output_path.write_bytes(b"png")
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(unity_capture, "load_dashboard_settings", lambda _request: SimpleNamespace())
     monkeypatch.setattr(
-        dashboard_server,
+        unity_capture,
         "invoke_unity_mcp",
         lambda _settings, _tool, _arguments, preserve_tool_error=False: backend_values.McpResult(
             exit_code=0,
@@ -372,7 +373,7 @@ def test_single_capture_handler_strips_execution_target_before_request_validatio
         ),
     )
 
-    result = dashboard_server.capture_avatar_screenshot_approved_sync(prepared)
+    result = unity_capture.capture_avatar_screenshot_approved_sync(prepared)
 
     assert result["ok"] is True
     assert Path(result["imagePath"]) == output_path.resolve()
@@ -394,9 +395,9 @@ def test_single_capture_handler_reads_back_frozen_rotation_and_scope(tmp_path, m
     output_path.parent.mkdir(parents=True)
     output_path.write_bytes(b"png")
 
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(unity_capture, "load_dashboard_settings", lambda _request: SimpleNamespace())
     monkeypatch.setattr(
-        dashboard_server,
+        unity_capture,
         "invoke_unity_mcp",
         lambda _settings, _tool, arguments, preserve_tool_error=False: backend_values.McpResult(
             exit_code=0,
@@ -414,7 +415,7 @@ def test_single_capture_handler_reads_back_frozen_rotation_and_scope(tmp_path, m
         ),
     )
 
-    result = dashboard_server.capture_avatar_screenshot_approved_sync(prepared)
+    result = unity_capture.capture_avatar_screenshot_approved_sync(prepared)
 
     assert result["ok"] is True
     assert result["rotation"] == {"pitch": -90.0, "yaw": 0.0, "roll": 0.0}
@@ -438,9 +439,9 @@ def test_single_capture_handler_propagates_core_failure_and_never_reuses_stale_i
         "commitState": "unknown",
     }
 
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(unity_capture, "load_dashboard_settings", lambda _request: SimpleNamespace())
     monkeypatch.setattr(
-        dashboard_server,
+        unity_capture,
         "invoke_unity_mcp",
         lambda _settings, _tool, _arguments, preserve_tool_error=False: backend_values.McpResult(
             exit_code=1,
@@ -450,7 +451,7 @@ def test_single_capture_handler_propagates_core_failure_and_never_reuses_stale_i
         ),
     )
 
-    result = dashboard_server.capture_avatar_screenshot_approved_sync(prepared)
+    result = unity_capture.capture_avatar_screenshot_approved_sync(prepared)
 
     assert result["ok"] is False
     assert result["status"] == "failed"
@@ -463,7 +464,7 @@ def test_multi_capture_handler_issues_one_task_owned_managed_receipt(tmp_path, m
     monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
     managed = tmp_path / "latest"
     managed.mkdir(parents=True)
-    authority = dashboard_server.ManagedVisualCaptureAuthority(managed)
+    authority = composition.ManagedVisualCaptureAuthority(managed)
     monkeypatch.setattr(vision_audit, "MANAGED_VISUAL_CAPTURE_AUTHORITY", authority)
     binding = {
         "taskId": "task-1",
@@ -472,7 +473,7 @@ def test_multi_capture_handler_issues_one_task_owned_managed_receipt(tmp_path, m
         "requestedActionId": "action-capture-1",
     }
     monkeypatch.setattr(
-        dashboard_server,
+        unity_capture,
         "current_approved_unity_execution",
         lambda: SimpleNamespace(diagnostic_context=lambda: dict(binding)),
     )
@@ -483,12 +484,12 @@ def test_multi_capture_handler_issues_one_task_owned_managed_receipt(tmp_path, m
         (managed / f"vision_{angle}.png").write_bytes(angle.encode("ascii"))
 
     monkeypatch.setattr(
-        dashboard_server,
+        unity_capture,
         "load_dashboard_settings",
         lambda _request: SimpleNamespace(unity_project_path="D:/Unity/Project"),
     )
     monkeypatch.setattr(
-        dashboard_server,
+        unity_capture,
         "invoke_unity_mcp",
         lambda _settings, _tool, arguments, preserve_tool_error=False: backend_values.McpResult(
             exit_code=0,
@@ -498,7 +499,7 @@ def test_multi_capture_handler_issues_one_task_owned_managed_receipt(tmp_path, m
         ),
     )
 
-    result = dashboard_server.capture_avatar_multi_screenshot_approved_sync(prepared)
+    result = unity_capture.capture_avatar_multi_screenshot_approved_sync(prepared)
     consumed = authority.consume(result["captureReceipt"], binding=binding)
 
     assert result["ok"] is True
@@ -525,12 +526,12 @@ def test_multi_capture_handler_strips_execution_target_before_request_validation
     output_path.parent.mkdir(parents=True)
     output_path.write_bytes(b"png")
     monkeypatch.setattr(
-        dashboard_server,
+        unity_capture,
         "load_dashboard_settings",
         lambda _request: SimpleNamespace(unity_project_path=r"D:\Unity\Avatar"),
     )
     monkeypatch.setattr(
-        dashboard_server,
+        unity_capture,
         "invoke_unity_mcp",
         lambda _settings, _tool, _arguments, preserve_tool_error=False: backend_values.McpResult(
             exit_code=0,
@@ -540,7 +541,7 @@ def test_multi_capture_handler_strips_execution_target_before_request_validation
         ),
     )
 
-    result = dashboard_server.capture_avatar_multi_screenshot_approved_sync(prepared)
+    result = unity_capture.capture_avatar_multi_screenshot_approved_sync(prepared)
 
     assert result["ok"] is True
     assert result["data"]["angles"] == ["front"]
@@ -550,7 +551,7 @@ def test_multi_capture_runs_each_angle_and_preserves_first_core_failure(tmp_path
     monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
     prepared, _preview = unity_capture.prepare_capture_multi_screenshot_request({}, None)
     monkeypatch.setattr(
-        dashboard_server,
+        unity_capture,
         "load_dashboard_settings",
         lambda _request: SimpleNamespace(unity_project_path="D:/Unity/Project"),
     )
@@ -587,8 +588,8 @@ def test_multi_capture_runs_each_angle_and_preserves_first_core_failure(tmp_path
             payload={"data": {"imagePath": str(output_path)}},
         )
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
-    result = dashboard_server.capture_avatar_multi_screenshot_approved_sync(prepared)
+    monkeypatch.setattr(unity_capture, "invoke_unity_mcp", invoke)
+    result = unity_capture.capture_avatar_multi_screenshot_approved_sync(prepared)
 
     assert calls == ["front", "side_left", "side_right", "back", "bottom"]
     assert result["ok"] is False
@@ -661,7 +662,7 @@ def test_named_angles_are_level_and_external_schema_has_strict_free_camera_branc
     prepared, _preview = unity_capture.prepare_capture_screenshot_request({"angle": "back"}, None)
     call = prepared["_vrcforge_prepared_unity_execution"]["calls"][0]["arguments"]
     assert call["pitch"] == 0.0
-    schema = agent_gateway.EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_capture_screenshot"]
+    schema = unity_write_input_schemas.EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_capture_screenshot"]
     assert schema["additionalProperties"] is False
     assert schema["properties"]["cameraPosition"]["$ref"] == "#/$defs/vector3"
 
@@ -720,7 +721,7 @@ def test_free_capture_requires_and_returns_strict_real_camera_evidence(tmp_path,
     output_path = tmp_path / "latest" / "vision_capture.png"
     output_path.parent.mkdir(parents=True)
     output_path.write_bytes(b"png")
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(unity_capture, "load_dashboard_settings", lambda _request: SimpleNamespace())
 
     def invoke(_settings, _tool, arguments, preserve_tool_error=False):
         return backend_values.McpResult(
@@ -730,8 +731,8 @@ def test_free_capture_requires_and_returns_strict_real_camera_evidence(tmp_path,
             payload={"data": {"imagePath": arguments["outputPath"], "cameraEvidence": _free_camera_evidence(arguments)}},
         )
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
-    result = dashboard_server.capture_avatar_screenshot_approved_sync(prepared)
+    monkeypatch.setattr(unity_capture, "invoke_unity_mcp", invoke)
+    result = unity_capture.capture_avatar_screenshot_approved_sync(prepared)
     assert result["cameraEvidence"]["position"] == {"x": 0.0, "y": 1.0, "z": 2.0}
     assert result["cameraEvidence"]["matrixOrder"] == "row_major"
 
@@ -752,16 +753,16 @@ def test_free_capture_rejects_camera_readback_drift(tmp_path, monkeypatch) -> No
     output_path = tmp_path / "latest" / "vision_capture.png"
     output_path.parent.mkdir(parents=True)
     output_path.write_bytes(b"png")
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(unity_capture, "load_dashboard_settings", lambda _request: SimpleNamespace())
 
     def invoke(_settings, _tool, arguments, preserve_tool_error=False):
         evidence = _free_camera_evidence(arguments)
         evidence["position"] = {"x": 9.0, "y": 1.0, "z": 2.0}
         return backend_values.McpResult(exit_code=0, stdout="ok", stderr="", payload={"data": {"imagePath": arguments["outputPath"], "cameraEvidence": evidence}})
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(unity_capture, "invoke_unity_mcp", invoke)
     with pytest.raises(RuntimeError, match="position outside"):
-        dashboard_server.capture_avatar_screenshot_approved_sync(prepared)
+        unity_capture.capture_avatar_screenshot_approved_sync(prepared)
 
 
 def test_free_capture_accepts_look_rotation_up_for_pitched_camera() -> None:

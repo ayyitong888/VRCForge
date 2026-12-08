@@ -22,7 +22,7 @@ const api = read("src/lib/api/agent-runtime.ts");
 const rustCommands = read("src-tauri/src/commands.rs");
 const rustMain = read("src-tauri/src/main.rs");
 const capability = JSON.parse(read("src-tauri/capabilities/main-window.json"));
-const backend = read("dashboard_server.py");
+const backend = read("backend/transport/http/goals.py");
 
 assert.match(hook, /useGoalWake\(\{/);
 assert.match(hook, /fetchAgentGoalBackgroundState\(endpoint\)/);
@@ -132,8 +132,8 @@ assert.match(rustCommands, /pub async fn defer_agent_goal_delivery/);
 assert.match(rustMain, /tauri_plugin_notification::init\(\)/);
 assert.match(rustMain, /defer_agent_goal_delivery/);
 assert.ok(capability.permissions.includes("notification:default"));
-assert.match(backend, /@app\.get\("\/api\/app\/agent\/goals\/background"\)/);
-assert.match(backend, /@app\.post\("\/api\/app\/agent\/goals\/background\/ack"\)/);
+assert.match(backend, /@deliveries\.get\("\/api\/app\/agent\/goals\/background"\)/);
+assert.match(backend, /@deliveries\.post\("\/api\/app\/agent\/goals\/background\/ack"\)/);
 
 const skippedStart = runController.indexOf("response.backgroundGoalSkipped === true");
 const skippedEnd = runController.indexOf("const elapsedSeconds", skippedStart);

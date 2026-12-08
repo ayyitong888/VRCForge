@@ -1,4 +1,5 @@
 from __future__ import annotations
+from dashboard_api_models import AgentRuntimeMessageRequest
 from backend.transport.http import turns as turn_routes
 
 from backend.transport.ws import DashboardEventBus
@@ -10,7 +11,7 @@ from unittest.mock import Mock
 import pytest
 
 from backend.agent import turn_input
-import dashboard_server as host
+from backend.host import composition as host
 from tests.cross_session_fixture import bind_cross_session
 from tests.test_native_runtime_gateway import call, setup_gateway
 
@@ -41,7 +42,7 @@ def test_reference_text_does_not_expand_relay_filesystem_scope(tmp_path, monkeyp
             "clientTurnId": turn_id, "message": message,
         })
         queue = {"followupQueueId": entry["queueId"], "followupLaneId": "target-chat"}
-    request = host.AgentRuntimeMessageRequest(
+    request = AgentRuntimeMessageRequest(
         message=message, session_id="target-session", chatId="target-chat",
         clientTurnId=turn_id, projectPath=str(workspace), projectType="general", **queue,
     )

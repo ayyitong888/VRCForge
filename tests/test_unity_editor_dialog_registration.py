@@ -1,6 +1,6 @@
 def test_native_dialog_tools_are_exposed_without_a_core_binding():
-    import dashboard_server as host
-    from agent_gateway import canonical_unity_write_tool_input_schema
+    from backend.host import composition as host
+    from unity_tool_schema_projection import canonical_unity_write_tool_input_schema
 
     read_name = "vrcforge_inspect_unity_editor_dialogs"
     write_name = "vrcforge_handle_unity_editor_dialog"
@@ -43,7 +43,7 @@ def test_native_dialog_tools_are_exposed_without_a_core_binding():
 
 
 def test_dialog_policy_inherits_the_original_operation_checkpoint():
-    import dashboard_server as host
+    from backend.host import composition as host
 
     handler = host.AGENT_GATEWAY._write_handlers["vrcforge_handle_unity_editor_dialog"]
     assert "unsaved in-memory scene or Editor changes" in handler.description
@@ -63,7 +63,7 @@ def test_dialog_policy_inherits_the_original_operation_checkpoint():
 
 def test_registered_dialog_inspector_runs_from_product_agent(monkeypatch, tmp_path):
     import json
-    import dashboard_server as host
+    from backend.host import composition as host
     import unity_editor_dialog_tools as dialogs
 
     project = tmp_path / "UnityProject"

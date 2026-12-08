@@ -13,7 +13,7 @@ import pytest
 
 from backend.tools.contracts import AgentGatewayError
 import agent_skill_registry
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from backend.external.config import AgentGatewayConfig
 from backend.skills.catalog import render_skill_markdown
 from agent_skill_registry import (
@@ -669,7 +669,7 @@ def test_planning_registry_and_check_contract_are_preserved() -> None:
 
 
 def test_gateway_old_facades_and_host_proxy_are_gone() -> None:
-    gateway_tree = ast.parse((REPO_ROOT / "agent_gateway.py").read_text(encoding="utf-8-sig"))
+    gateway_tree = ast.parse((REPO_ROOT / "backend/host/gateway.py").read_text(encoding="utf-8-sig"))
     gateway_class = next(
         node
         for node in gateway_tree.body

@@ -68,7 +68,7 @@ def test_network_timeout_is_not_an_http_response(monkeypatch):
 
 
 def test_tools_registered_with_read_schemas_and_existing_diagnostic_blocks(tmp_path):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from external_mcp_tool_blocks import EXTERNAL_MCP_READ_TOOL_BLOCKS
     from internal_tool_blocks import INTERNAL_GENERAL_TOOL_NAMES
     from unity_tool_schema_projection import canonical_unity_read_tool_input_schema

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from tests.test_checkpoint_archive_management import make_archives
 from tests.test_external_checkpoint_choice import arguments, call, fixture_gateway
 

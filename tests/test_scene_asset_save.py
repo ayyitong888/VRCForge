@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.unity import write_contract
 from backend.unity import approved_writes, checkpoint_footprint
 
 from backend.unity import asset_previews
@@ -9,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from backend.common import values as backend_values
-import dashboard_server
+from backend.host import composition
 from scene_asset_save import (
     APPROVAL_SCHEMA,
     OPERATION,
@@ -303,7 +304,7 @@ def test_apply_receipt_requires_exact_committed_readback(tmp_path: Path) -> None
 
 
 def test_external_facade_is_medium_risk_checkpointed_and_uses_one_core_write() -> None:
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_save_new_scene"]
+    handler = composition.AGENT_GATEWAY._write_handlers["vrcforge_save_new_scene"]
     assert handler.risk_level == "medium"
     assert handler.request_preparer is approved_writes.prepare_save_new_scene_request
     assert handler.checkpoint_prepare_handler is checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync
@@ -312,8 +313,8 @@ def test_external_facade_is_medium_risk_checkpointed_and_uses_one_core_write() -
     assert "when-to-use:" in handler.description
     assert "when-NOT-to-use:" in handler.description
     assert "Negative example:" in handler.description
-    assert "vrcforge_save_new_scene" in dashboard_server.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
-    assert TOOL_NAME in dashboard_server.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
+    assert "vrcforge_save_new_scene" in write_contract.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
+    assert TOOL_NAME in write_contract.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
 
 
 def test_unity_source_saves_existing_unsaved_scene_without_replacing_it() -> None:

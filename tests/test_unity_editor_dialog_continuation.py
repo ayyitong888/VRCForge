@@ -12,7 +12,7 @@ from unittest.mock import Mock
 import pytest
 
 from backend.tools.contracts import AgentGatewayError
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 import unity_editor_dialog_tools as dialogs
 
 

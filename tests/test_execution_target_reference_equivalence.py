@@ -12,10 +12,10 @@ from types import SimpleNamespace
 import pytest
 
 from backend.unity import animation, inspection, shaders as unity_shaders
-import dashboard_server
+from backend.host import composition
 import backend.unity.tuning as tuning
 import backend.unity.results as unity_results
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from execution_target import (
     EXECUTION_TARGET_SCHEMA,
     canonical_namespace,
@@ -87,7 +87,7 @@ def _live_target(project_root: Path, *, scope: str) -> dict:
 
 
 def _gateway_with_registered_handlers(tmp_path: Path, monkeypatch) -> AgentGateway:
-    source = dashboard_server.AGENT_GATEWAY
+    source = composition.AGENT_GATEWAY
     gateway = AgentGateway(tmp_path / "config" / "gateway.json", tmp_path / "audit")
     for name in _REGISTERED_TOOL_NAMES:
         registered = source._tools[name]
@@ -101,7 +101,7 @@ def _gateway_with_registered_handlers(tmp_path: Path, monkeypatch) -> AgentGatew
             requires_user_activation=registered.requires_user_activation,
         )
         assert gateway._tools[name].handler is registered.handler
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(gateway.external_config, "ensure_config", lambda: SimpleNamespace())
     return gateway
 
@@ -118,7 +118,7 @@ def _patch_dashboard_io(monkeypatch, tmp_path: Path, unity_calls: list[tuple]) -
         lambda prefix, _avatar_path, suffix: tmp_path / f"{prefix}.{suffix}",
     )
     monkeypatch.setattr(unity_results, "write_dashboard_json_artifact", lambda *_args: None)
-    monkeypatch.setattr(dashboard_server.DASHBOARD_LOGS, "emit_log", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(composition.DASHBOARD_LOGS, "emit_log", lambda *_args, **_kwargs: None)
 
     def invoke(_settings, tool_name, arguments, execution_context=None, **_kwargs):
         unity_calls.append((

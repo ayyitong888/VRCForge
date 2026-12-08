@@ -24,7 +24,7 @@ def test_register_and_scope():
 
 
 def test_real_gateway_registration_trusted_scope_and_external_rejection(tmp_path):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from backend.agent.turn_scope import _RUNTIME_TASK_LINK_AUTHORITY
 
     seen = []
@@ -56,8 +56,8 @@ def test_real_gateway_registration_trusted_scope_and_external_rejection(tmp_path
 def _native_gateway(tmp_path, monkeypatch, callback, model_arguments=None):
     """Use the App's real catalog and runtime, replacing only the provider port."""
     import copy
-    import dashboard_server as host
-    from agent_gateway import AgentGateway
+    from backend.host import composition as host
+    from backend.host.gateway import AgentGateway
     from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
     from backend.agent.planner import RuntimePlannerService
     from tests.test_runtime_planner_service import FakeDesktop, FakeTurn, native_tool_call
@@ -257,7 +257,7 @@ def test_native_project_selection_does_not_accept_model_owned_scope(tmp_path, mo
 
 @pytest.mark.parametrize("layer", ["planning", "execution"])
 def test_project_selection_catalog_requires_channel_scope_and_no_selected_project(tmp_path, monkeypatch, layer):
-    import dashboard_server as host
+    from backend.host import composition as host
     from channel_project_selection import bind_channel_project_selection, channel_project_selection_available
 
     _native_gateway(tmp_path, monkeypatch, lambda scope: {"status": "needs_user_action"})

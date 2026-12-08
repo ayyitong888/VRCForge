@@ -1,6 +1,7 @@
 """The default five-angle capture survives a transient provider failure."""
+from dashboard_api_models import ManagedVisionAuditMultiRequest, VisionCaptureMultiRequest
 from backend.unity import vision_audit
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 from agent_visual_capture_evidence import ManagedVisualCaptureAuthority
 from test_agent_visual_capture_evidence import TASK_BINDING
 
@@ -8,7 +9,7 @@ from test_agent_visual_capture_evidence import TASK_BINDING
 def test_default_capture_can_retry_all_five_frozen_images(tmp_path, monkeypatch):
     authority = ManagedVisualCaptureAuthority(tmp_path)
     captures = []
-    for angle in dashboard.VisionCaptureMultiRequest().angles:
+    for angle in VisionCaptureMultiRequest().angles:
         path = tmp_path / f"{angle}.png"
         path.write_bytes(angle.encode())
         captures.append({"imagePath": str(path), "angle": angle})
@@ -20,7 +21,7 @@ def test_default_capture_can_retry_all_five_frozen_images(tmp_path, monkeypatch)
         }}]
     })
     result = vision_audit.audit_managed_avatar_multi_screenshot_sync(
-        dashboard.ManagedVisionAuditMultiRequest(captureReceipt=issued["captureReceipt"]),
+        ManagedVisionAuditMultiRequest(captureReceipt=issued["captureReceipt"]),
         task_binding=TASK_BINDING,
     )
     assert result["ok"] is False

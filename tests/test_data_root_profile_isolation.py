@@ -29,7 +29,7 @@ def test_pytest_isolates_inherited_dashboard_profile_before_collection(tmp_path)
 import os
 from pathlib import Path
 
-import dashboard_server as server
+from backend.host import composition as server
 from backend.workspace import selection as workspace_selection
 import vrcforge_runtime_paths as paths
 from tools.vrcforge_agent_mcp_stdio import VRCForgeBridge

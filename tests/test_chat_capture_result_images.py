@@ -69,7 +69,7 @@ def test_original_capture_receipt_projects_and_authorizes_without_model_markdown
     assert all(_matching_chat_response(wrong, response['sessionId'], response['clientTurnId'], uri) is None for uri in uris)
 
 def test_file_route_requires_app_auth_and_exact_stored_tool_result(tmp_path, monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
     from fastapi.testclient import TestClient
     project = tmp_path / 'project'
     project.mkdir()

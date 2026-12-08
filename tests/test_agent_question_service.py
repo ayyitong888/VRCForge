@@ -248,7 +248,7 @@ def test_question_notification_urgency_comes_from_runtime_wait_not_caller_label(
 def test_question_service_preserves_scope_and_answer_exactly_once(tmp_path: Path) -> None:
     shared_lock = threading.RLock()
     from datetime import datetime, timedelta, timezone
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     store = gateway.goal._store

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from backend.sessions import project_index as chat_project_index
 from backend.sessions import repair as chat_repair
-import dashboard_server
+from backend.host import composition
 from project_chat_store_read_service import inspect_project_chat_store
 
 
@@ -65,7 +65,7 @@ def test_inspection_distinguishes_healthy_and_missing_store() -> None:
 def test_inspection_rejects_unknown_project_and_is_planning_discoverable() -> None:
     rejected = inspect_project_chat_store({"projectPath": "C:/does/not/exist"}, resolve_project_root=chat_project_index.resolve_chat_project_root, target_factory=_target)
     assert rejected == {"ok": False, "status": "invalid_project_root", "changed": False}
-    descriptor = next(item for item in dashboard_server.AGENT_GATEWAY.build_external_mcp_tools("planning", ["assets"]) if item["name"] == "vrcforge_inspect_project_chat_store")
+    descriptor = next(item for item in composition.AGENT_GATEWAY.build_external_mcp_tools("planning", ["assets"]) if item["name"] == "vrcforge_inspect_project_chat_store")
     assert descriptor["write"] is False
     assert descriptor["inputSchema"]["required"] == ["projectPath"]
     assert "chat" not in str(descriptor.get("outputSchema") or {}).lower()
@@ -75,7 +75,7 @@ def test_public_inspection_hint_is_accepted_by_real_repair_handler(tmp_path):
     root = _project(tmp_path)
     store = root / ".vrcforge" / "chat-transcripts.json"
     store.write_bytes(b'{"version":1,"chats":[broken')
-    handler = dashboard_server.AGENT_GATEWAY._tools["vrcforge_inspect_project_chat_store"]
+    handler = composition.AGENT_GATEWAY._tools["vrcforge_inspect_project_chat_store"]
     inspected = handler.handler({"projectPath": str(root)})
     hint = dict(inspected["repairHint"])
     hint.pop("tool")

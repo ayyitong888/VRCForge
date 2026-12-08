@@ -1,14 +1,14 @@
 from backend.host.settings import configure_paths
 import pytest
 
-import dashboard_server
+from backend.host import composition
 from backend.external.config import AgentGatewayConfig
 from tools import vrcforge_agent_mcp_stdio as stdio
 
 
 @pytest.mark.parametrize("layer", ["planning", "execution"])
 def test_standard_router_loads_runtime_observation_in_gm_leaf(tmp_path, monkeypatch, layer):
-    gateway = dashboard_server.AGENT_GATEWAY
+    gateway = composition.AGENT_GATEWAY
     old_config, old_audit = gateway.external_config.path, gateway.audit_dir
     configure_paths(gateway, tmp_path / "config.json", tmp_path / "audit")
     gateway.external_config.save_config(AgentGatewayConfig(enabled=True, require_token=False,

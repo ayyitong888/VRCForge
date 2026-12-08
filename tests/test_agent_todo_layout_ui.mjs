@@ -12,7 +12,7 @@ const [app, sidebar, sections, todo, runtimeUi, activity, appSidebar, workspaceH
   readFile(resolve(root, "src", "components", "runtime", "runtime-activity-panel.tsx"), "utf8"),
   readFile(resolve(root, "src", "components", "sidebar", "app-sidebar.tsx"), "utf8"),
   readFile(resolve(root, "src", "components", "workspace", "workspace-header.tsx"), "utf8"),
-  readFile(resolve(root, "dashboard_server.py"), "utf8"),
+  readFile(resolve(root, "backend/host/register_controls.py"), "utf8"),
   readFile(resolve(root, "src", "locales", "zh-CN.json"), "utf8"),
   readFile(resolve(root, "src", "locales", "en-US.json"), "utf8"),
 ]);

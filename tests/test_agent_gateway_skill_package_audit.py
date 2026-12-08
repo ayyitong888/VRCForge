@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from skill_packages import SkillPackageService
 
 

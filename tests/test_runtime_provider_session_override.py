@@ -9,8 +9,8 @@ from vrchat_blendshape_agent import LlmPlanResponse
 
 import pytest
 
-import dashboard_server as host
-from agent_gateway import AgentGateway
+from backend.host import composition as host
+from backend.host.gateway import AgentGateway
 from backend.providers.configuration_service import ProviderApiConfig
 from backend.agent.planner import RuntimePlannerService
 from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop

@@ -4,7 +4,7 @@ import asyncio
 from pathlib import Path
 
 from agent_mcp_2026 import Mcp2026Router, PROTOCOL_VERSION
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from mcp_tool_descriptor import standardize_tool_descriptor
 from tests.external_mcp_approval_support import review_external_proposal
 

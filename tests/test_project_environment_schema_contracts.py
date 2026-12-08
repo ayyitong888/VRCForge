@@ -8,7 +8,7 @@ from backend.external.gateway_catalog import _external_project_input_schema
 NAMES = 'diagnose_package_install_errors export_interrupted_apply_incident_bundle list_checkpoints package_manager_status scan_modular_avatar scan_vrcfury unity_status unity_tools core_upgrade_status create_project install_unity_core project_catalog_registration_status project_create_plan register_project register_project_catalog restore_unity_core rollback_project_catalog_registration rollback_project_lifecycle scan_project_index select_project'.split()
 @pytest.fixture(scope='module')
 def catalog():
-    import dashboard_server as d
+    from backend.host import composition as d
     return d.AGENT_GATEWAY, {t['name']:t for t in d.AGENT_GATEWAY.build_external_mcp_tools('execution', tool_blocks=['*'])}
 
 @pytest.mark.parametrize('suffix', NAMES)
@@ -61,7 +61,7 @@ def test_application_project_writes_preserve_registered_identity_policy(catalog)
 
 
 def test_projectless_setup_block_exposes_only_host_lifecycle_tools():
-    import dashboard_server as dashboard
+    from backend.host import composition as dashboard
 
     block = "project_environment/assets_packages"
     params = {

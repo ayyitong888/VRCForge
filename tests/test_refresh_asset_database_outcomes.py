@@ -5,9 +5,9 @@ from pathlib import Path
 import pytest
 
 from backend.common import values as backend_values
-import dashboard_server
+from backend.host import composition
 from agent_tool_result_contract import normalize_agent_tool_result
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_completion_verifier import UnityConsoleCompletionVerifier
 
 
@@ -201,7 +201,7 @@ def test_package_resolution_refresh_passes_actual_external_write_completion_guar
     for folder in ("Assets", "Packages", "ProjectSettings"):
         (project / folder).mkdir(parents=True)
     name = "vrcforge_refresh_asset_database"
-    gateway._write_handlers[name] = copy(dashboard_server.AGENT_GATEWAY._write_handlers[name])
+    gateway._write_handlers[name] = copy(composition.AGENT_GATEWAY._write_handlers[name])
     service = gateway.approval_transactions
     snapshot = {
         "ok": True, "isCompiling": False, "captureComplete": True,
@@ -220,7 +220,7 @@ def test_package_resolution_refresh_passes_actual_external_write_completion_guar
         }
 
     verifier = UnityConsoleCompletionVerifier(read_snapshot, timeout_seconds=2, sleep=lambda _: None)
-    monkeypatch.setattr(dashboard_server.UNITY_CONSOLE_COMPLETION_VERIFIER, "finalize", verifier.finalize)
+    monkeypatch.setattr(composition.UNITY_CONSOLE_COMPLETION_VERIFIER, "finalize", verifier.finalize)
     monkeypatch.setattr(type(service), "_create_pre_write_checkpoint", lambda *_: {
         "ok": True, "status": "ready", "id": "ckpt_refresh", "projectRoot": str(project),
     })

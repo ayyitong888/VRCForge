@@ -250,7 +250,7 @@ def test_backend_projects_core_identity_into_text_resource(monkeypatch, tmp_path
     {"includePreview": True},
 ])
 def test_backend_preserves_core_asset_failure_before_derived_read(monkeypatch, tmp_path, derived_params):
-    import dashboard_server as server
+    from backend.host import composition as server
 
     root, info = _project(tmp_path, "unused")
     missing_asset = "Assets/VRCForgeGenerated/FinalAvatar/Wardrobe/Shaders/IndependentDiagnostic/DiagnosticCutout.lilcontainer"

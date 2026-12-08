@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-import dashboard_server as server
+from backend.host import composition as server
 from backend.agent import loop as turn_loop
 from agent_task_loop import canonical_action_id
 from background_goal_runtime import RuntimeLaneBudget

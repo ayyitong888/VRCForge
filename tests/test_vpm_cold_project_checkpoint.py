@@ -4,7 +4,7 @@ import subprocess
 import pytest
 
 from backend.workspace import processes as workspace_processes
-import dashboard_server as server
+from backend.host import composition as server
 from test_external_mcp_apply_recovery import _gateway, _project
 
 

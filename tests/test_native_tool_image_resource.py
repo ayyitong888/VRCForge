@@ -3,7 +3,7 @@ from copy import deepcopy
 
 import pytest
 from backend.unity import scene as unity_scene
-import dashboard_server as server
+from backend.host import composition as server
 from test_texture_asset_preview import preview_env, ASSET
 
 

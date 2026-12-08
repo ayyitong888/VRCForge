@@ -41,8 +41,8 @@ def test_restore_and_replay_public_fields_reach_actual_models():
 
 
 def test_registered_public_catalogue_exposes_business_fields_and_identity():
- import dashboard_server
- catalogue = {tool["name"]: tool for tool in dashboard_server.AGENT_GATEWAY.build_external_mcp_tools("execution", tool_blocks=["*"])}
+ from backend.host import composition
+ catalogue = {tool["name"]: tool for tool in composition.AGENT_GATEWAY.build_external_mcp_tools("execution", tool_blocks=["*"])}
  for name, field in [("vrcforge_preview_material_shader_assignment", "shaderName"), ("vrcforge_restore_shader_tuning", "avatarPath"), ("vrcforge_reapply_shader_tuning_history", "historyId"), ("vrcforge_apply_shader_tuning_preset", "presetId")]:
   schema = catalogue[name]["inputSchema"]
   assert field in schema["properties"]

@@ -7,7 +7,8 @@ from backend.tools.contracts import AgentGatewayError
 from backend.approval.recovery import AgentCheckpointRecoveryService
 from backend.approval.transactions import AgentApprovalTransactionService
 import backend.approval.transactions as approval_transactions
-from agent_gateway import AgentGateway, build_approved_unity_execution_plan
+from backend.host.gateway import AgentGateway
+from approved_unity_execution import build_approved_unity_execution_plan
 from agent_scan_result_store import ScanResultStore
 from approved_unity_execution import ApprovedUnityExecutionClaimError, current_approved_unity_execution
 

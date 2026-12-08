@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 from backend.common import values as backend_values
-import dashboard_server
+from backend.host import composition
 from wardrobe_outfit_workflow_service import (
     normalize_setup_outfit_terminal_payload,
     setup_outfit_timeout_payload,
@@ -32,8 +32,8 @@ def test_setup_outfit_wait_uses_the_narrow_app_poll_lane(monkeypatch) -> None:
             },
         )
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
-    result = dashboard_server.SETUP_OUTFIT_APPROVED_WRITE.wait_for_existing_job(
+    monkeypatch.setattr(composition, "invoke_unity_mcp", invoke)
+    result = composition.SETUP_OUTFIT_APPROVED_WRITE.wait_for_existing_job(
         SimpleNamespace(unity_mcp_timeout_seconds=5),
         {
             "setupOutfitPollIntervalSeconds": 0,
@@ -96,7 +96,7 @@ def test_setup_outfit_wait_rejects_incomplete_completed_receipt(monkeypatch) -> 
     )
 
     monkeypatch.setattr(
-        dashboard_server,
+        composition,
         "invoke_unity_mcp",
         lambda *_args, **_kwargs: backend_values.McpResult(
             exit_code=0,
@@ -105,7 +105,7 @@ def test_setup_outfit_wait_rejects_incomplete_completed_receipt(monkeypatch) -> 
             payload={"data": next(responses)},
         ),
     )
-    result = dashboard_server.SETUP_OUTFIT_APPROVED_WRITE.wait_for_existing_job(
+    result = composition.SETUP_OUTFIT_APPROVED_WRITE.wait_for_existing_job(
         SimpleNamespace(unity_mcp_timeout_seconds=5),
         {
             "setupOutfitPollIntervalSeconds": 0,
@@ -173,8 +173,8 @@ def test_setup_outfit_wait_preserves_running_authority_across_bare_unavailable(m
             payload={"data": next(responses)},
         )
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
-    result = dashboard_server.SETUP_OUTFIT_APPROVED_WRITE.wait_for_existing_job(
+    monkeypatch.setattr(composition, "invoke_unity_mcp", invoke)
+    result = composition.SETUP_OUTFIT_APPROVED_WRITE.wait_for_existing_job(
         SimpleNamespace(unity_mcp_timeout_seconds=5),
         {
             "setupOutfitPollIntervalSeconds": 0,

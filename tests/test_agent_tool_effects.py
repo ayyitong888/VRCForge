@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-import dashboard_server
-from agent_gateway import AgentGateway
+from backend.host import composition
+from backend.host.gateway import AgentGateway
 from agent_mcp_2026 import PROTOCOL_VERSION, Mcp2026Router
 from agent_mcp_standard import LATEST_PROTOCOL_VERSION, McpStandardRouter
 from tool_effect import ToolEffect
@@ -29,7 +29,7 @@ def test_all_first_party_registration_sites_declare_an_effect() -> None:
 
 
 def test_all_first_party_runtime_tools_and_projections_share_the_declared_effect() -> None:
-    gateway = dashboard_server.AGENT_GATEWAY
+    gateway = composition.AGENT_GATEWAY
     config = gateway.external_config.ensure_config()
     assert gateway._tools and gateway._write_handlers
     assert all(tool.effect is not None for tool in gateway._tools.values())
@@ -40,7 +40,7 @@ def test_all_first_party_runtime_tools_and_projections_share_the_declared_effect
         descriptor = gateway.external_catalog.shared_agent_tool_descriptor(handler.name, write=True, config=config)
         assert descriptor["effect"] == descriptor["_meta"]["effect"] == "write", handler.name
     for project_context in (True, False):
-        catalog = dashboard_server.create_runtime_planner_catalog().read(
+        catalog = composition.create_runtime_planner_catalog().read(
             "execution", project_context_active=project_context,
         )
         for tool in catalog.routable_tools:
@@ -50,7 +50,7 @@ def test_all_first_party_runtime_tools_and_projections_share_the_declared_effect
 
 
 def test_session_changes_have_a_separate_effect_from_reads_and_approved_writes() -> None:
-    tools = dashboard_server.AGENT_GATEWAY._tools
+    tools = composition.AGENT_GATEWAY._tools
     for name in (
         "vrcforge_progress_replace",
         "vrcforge_progress_create",
@@ -195,7 +195,7 @@ def test_external_app_artifact_tools_keep_their_existing_direct_lane(name: str, 
 
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
     _set_mode(gateway, "approval")
-    registered = dashboard_server.AGENT_GATEWAY._tools[name]
+    registered = composition.AGENT_GATEWAY._tools[name]
     calls = []
     gateway.register_tool(name, registered.description, registered.category, lambda args: calls.append(args) or {
         "ok": True, "message": "The App artifact was written.",

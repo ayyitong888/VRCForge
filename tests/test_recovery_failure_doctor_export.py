@@ -4,7 +4,7 @@ import zipfile
 from fastapi.testclient import TestClient
 
 from dashboard_api_models import SupportBundleRequest
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 from diagnostic_privacy import DiagnosticPrivacy
 
 

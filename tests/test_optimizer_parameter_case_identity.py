@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import pytest
 
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 
 
 @pytest.mark.parametrize("suffix", ["inventory", "compressibility_plan"])

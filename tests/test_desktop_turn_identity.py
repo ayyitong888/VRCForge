@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend.tools.contracts import AgentGatewayError
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_approval_policy import mandatory_write_confirmation
 from desktop_worker import EmbeddedDesktopWorker
 
@@ -44,20 +44,20 @@ def foreground_unity_turn(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(("foreground", "plan_mode", "visible"), [(True, False, True), (True, True, False), (False, False, False)])
 def test_unity_desktop_visibility_is_host_owned_without_developer_setup(tmp_path, monkeypatch, foreground, plan_mode, visible):
-    import dashboard_server
+    from backend.host import composition
 
     gateway, turn = foreground_unity_turn(tmp_path, monkeypatch)
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    dashboard_server.register_agent_gateway_tools()
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    composition.register_agent_gateway_tools()
     registry = scoped_catalog.build_runtime_profiled_tool_registry(*gateway.external_catalog.registered_definitions())
-    monkeypatch.setattr(dashboard_server, "_RUNTIME_PROFILED_TOOL_REGISTRY", registry)
+    monkeypatch.setattr(composition, "_RUNTIME_PROFILED_TOOL_REGISTRY", registry)
     config = gateway.external_config.ensure_config()
     assert config.developer_options_enabled is False
     assert config.computer_use_enabled is False
     with gateway.desktop.runtime_turn_context({**turn, "planMode": plan_mode}, desktop_foreground=foreground):
         assert gateway.desktop.computer_use_model_invocable(config) is visible
         layer = "planning" if plan_mode else "execution"
-        catalog = dashboard_server.create_runtime_planner_catalog().read(layer, project_context_active=True)
+        catalog = composition.create_runtime_planner_catalog().read(layer, project_context_active=True)
         _, default_tools = tool_selection.select_plan_tools(catalog, ["core"], {}, project_context_active=True)
         assert any(tool.name == "agent_desktop_action" for tool in default_tools) is visible
     assert gateway.desktop.computer_use_model_invocable(config) is False
@@ -72,18 +72,18 @@ def test_unity_desktop_visibility_is_host_owned_without_developer_setup(tmp_path
 def test_question_answer_matches_composer_tool_visibility(
     tmp_path, monkeypatch, app_answer, plan_mode, project_type, desktop_visible,
 ):
-    import dashboard_server
+    from backend.host import composition
     from agent_task_loop import TASK_LOOP_SCHEMA
     from dashboard_api_models import AgentQuestionAnswerRequest
     from tests.test_dashboard_server import bind_test_runtime_planner
 
     gateway, turn = foreground_unity_turn(tmp_path, monkeypatch)
     bind_test_runtime_planner(gateway, lambda _prompt: {"text": "{}"})
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(dashboard_server.QUESTION_ANSWERS, "questions", gateway.questions)
-    dashboard_server.register_agent_gateway_tools()
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(composition.QUESTION_ANSWERS, "questions", gateway.questions)
+    composition.register_agent_gateway_tools()
     registry = scoped_catalog.build_runtime_profiled_tool_registry(*gateway.external_catalog.registered_definitions())
-    monkeypatch.setattr(dashboard_server, "_RUNTIME_PROFILED_TOOL_REGISTRY", registry)
+    monkeypatch.setattr(composition, "_RUNTIME_PROFILED_TOOL_REGISTRY", registry)
     session_id = turn["sessionId"]
     project_root = turn["projectPath"]
     leaf = "project_environment/assets_packages"
@@ -95,12 +95,12 @@ def test_question_answer_matches_composer_tool_visibility(
     async def discard_broadcast(_name, _payload):
         pass
 
-    monkeypatch.setattr(dashboard_server.EVENT_BUS, "broadcast", discard_broadcast)
+    monkeypatch.setattr(composition.EVENT_BUS, "broadcast", discard_broadcast)
 
     def capture(params, **_kwargs):
         active = params["_projectContextActive"]
         layer = "planning" if params["planMode"] else "execution"
-        catalog = dashboard_server.create_runtime_planner_catalog().read(layer, project_context_active=active)
+        catalog = composition.create_runtime_planner_catalog().read(layer, project_context_active=active)
         selections = gateway.runtime_sessions.internal_tool_selections(session_id)
         _, tools = tool_selection.select_plan_tools(
             catalog, gateway.runtime_sessions.internal_tool_blocks(session_id),
@@ -132,11 +132,11 @@ def test_question_answer_matches_composer_tool_visibility(
     answer = {"answer": "你去看看是什么情况", "sessionId": session_id, "projectRoot": project_root}
     try:
         if app_answer:
-            result = asyncio.run(dashboard_server.question_routes.app_answer_agent_question(
+            result = asyncio.run(composition.question_routes.app_answer_agent_question(
                 question["questionId"], AgentQuestionAnswerRequest.model_validate(answer),
             ))
         else:
-            result = asyncio.run(dashboard_server.TELEGRAM_ACTIONS.answer_question(question["questionId"], answer))
+            result = asyncio.run(composition.TELEGRAM_ACTIONS.answer_question(question["questionId"], answer))
         assert result["runtimeContinuation"]["status"] == "queued"
         assert ready.wait(5)
         assert len(snapshots) == 2
@@ -187,11 +187,11 @@ def test_unity_observation_routes_only_to_bound_editor_and_input_requires_confir
 
 
 def test_registered_unity_input_requests_manual_approval_in_full_permission(tmp_path, monkeypatch):
-    import dashboard_server
+    from backend.host import composition
 
     gateway, turn = foreground_unity_turn(tmp_path, monkeypatch)
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    dashboard_server.register_agent_gateway_tools()
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    composition.register_agent_gateway_tools()
     config = gateway.external_config.ensure_config()
     config.execution_mode = "roslyn_full_auto"
     gateway.external_config.save_config(config)
@@ -211,16 +211,16 @@ def test_registered_unity_input_requests_manual_approval_in_full_permission(tmp_
 
 @pytest.mark.parametrize("operation", ["list_windows", "click"])
 def test_native_desktop_observation_completes_and_input_links_approval(tmp_path, monkeypatch, operation):
-    import dashboard_server
+    from backend.host import composition
     from backend.agent.planner import RuntimePlannerService
     from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, finish
 
     gateway, turn = foreground_unity_turn(tmp_path, monkeypatch)
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(checkpoint_io, "prepare_unity_checkpoint_sync", lambda _root: {"ok": True})
-    dashboard_server.register_agent_gateway_tools()
+    composition.register_agent_gateway_tools()
     registry = scoped_catalog.build_runtime_profiled_tool_registry(*gateway.external_catalog.registered_definitions())
-    monkeypatch.setattr(dashboard_server, "_RUNTIME_PROFILED_TOOL_REGISTRY", registry)
+    monkeypatch.setattr(composition, "_RUNTIME_PROFILED_TOOL_REGISTRY", registry)
     params = {"operation": operation}
     if operation == "click":
         params.update(windowHandle=101, screenshotId="screen-1", x=14, y=21)
@@ -258,7 +258,7 @@ def test_native_desktop_observation_completes_and_input_links_approval(tmp_path,
         replies.append(readback_after_approval)
     model = NativeModel([*replies, finish])
     gateway.bind_runtime_planner(RuntimePlannerService(
-        catalog=dashboard_server.create_runtime_planner_catalog(), desktop=RuntimePlannerDesktopObservation(dashboard_server.AGENT_GATEWAY.desktop.desktop_action_observation),
+        catalog=composition.create_runtime_planner_catalog(), desktop=RuntimePlannerDesktopObservation(composition.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=model, turn=NativeTurn(),
     ))
     monkeypatch.setattr(gateway.desktop, "request_desktop_action", dispatch_input)

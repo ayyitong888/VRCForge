@@ -13,7 +13,7 @@ MENU='vrcforge_manage_expression_menu'
 ASSET='Assets/Menu.asset'
 
 def _prepare(monkeypatch,root,*,action='update',extra=None,plan_changes=None):
-    import dashboard_server as server
+    from backend.host import composition as server
     plan={'action':action,'targetMenuExists':True,'targetMenuAssetPath':ASSET,'checkpointAssetPaths':[ASSET],'newMenuAssetPaths':[]}
     plan.update(plan_changes or {})
     monkeypatch.setattr(animation,'manage_expression_menu_sync',lambda *a,**kw:{'ok':True,'plan':plan})

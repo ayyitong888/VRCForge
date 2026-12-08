@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from dashboard_server import DIAGNOSTICS
+from backend.host.composition import DIAGNOSTICS
 from agent_runtime_native_turn import NativeRuntimeTurn
 from backend.agent.planner import RuntimePlannerService
 from tests.test_native_runtime_gateway import setup_gateway

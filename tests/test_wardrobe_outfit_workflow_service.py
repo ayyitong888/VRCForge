@@ -558,13 +558,13 @@ def test_clothing_fx_approved_owner_has_only_frozen_fixed_ports() -> None:
 
 
 def test_dashboard_composes_clothing_fx_reads_without_legacy_facades() -> None:
-    tree = ast.parse((REPO_ROOT / "dashboard_server.py").read_text(encoding="utf-8"))
+    tree = ast.parse((REPO_ROOT / "backend/host/composition.py").read_text(encoding="utf-8"))
     bindings = {
         node.name
         for node in tree.body
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
     }
-    source = (REPO_ROOT / "dashboard_server.py").read_text(encoding="utf-8")
+    source = (REPO_ROOT / "backend/host/composition.py").read_text(encoding="utf-8")
 
     assert "scan_clothes_sync" not in bindings
     assert "generate_clothing_fx_sync" not in bindings
@@ -572,7 +572,7 @@ def test_dashboard_composes_clothing_fx_reads_without_legacy_facades() -> None:
 
 
 def test_dashboard_has_no_outfit_read_import_or_dead_wrapper_facades() -> None:
-    source = (REPO_ROOT / "dashboard_server.py").read_text(encoding="utf-8")
+    source = (REPO_ROOT / "backend/host/composition.py").read_text(encoding="utf-8")
     write_registrations = (REPO_ROOT / "backend/host/register_writes.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     bindings = {

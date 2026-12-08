@@ -16,6 +16,7 @@ from backend.unity import (
     import_jobs as unity_import_jobs,
     scene as unity_scene,
 )
+from backend.unity.write_contract import REQUIRED_VRCFORGE_UNITY_TOOLS
 from backend.workspace.connection import build_agent_connection_request
 from constraint_source_write import TOOL_NAME as CONSTRAINT_SOURCE_TOOL
 from dashboard_api_models import ConnectionRequest
@@ -61,7 +62,6 @@ from vrchat_blendshape_agent import Settings, invoke_unity_mcp
 
 
 lookup_write_handler: Callable[[str], AgentWriteHandler | None]
-REQUIRED_VRCFORGE_UNITY_TOOLS: tuple[str, ...]
 load_dashboard_settings: Callable[[ConnectionRequest], Settings]
 
 

@@ -5,7 +5,7 @@ import pytest
 from backend.agent.settlement import accept_user_adjustment_receipt
 from backend.desktop.shell import runtime_shell_owner
 from backend.tools.contracts import AgentWriteHandler
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from tests.test_dashboard_server import bind_test_runtime_planner
 
 

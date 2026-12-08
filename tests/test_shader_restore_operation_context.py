@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 import pytest
 from backend.unity import shaders as unity_shaders
-import dashboard_server as d
+from backend.host import composition as d
 import backend.unity.tuning as tuning
 from operation_context import bind_operation_context
 from test_shader_persisted_receipt import receipt
@@ -31,10 +31,10 @@ def test_restore_retains_external_context_scope(monkeypatch,drift):
     with bind_operation_context("restore-test",target):
         if drift:
             with pytest.raises(Exception,match="outside the bound scene/Avatar"):
-                d.restore_shader_material_plan_approved_sync(prepared)
+                unity_shaders.restore_shader_material_plan_approved_sync(prepared)
             assert calls==[] and len(stack[avatar])==1
         else:
-            result=d.restore_shader_material_plan_approved_sync(prepared)
+            result=unity_shaders.restore_shader_material_plan_approved_sync(prepared)
             assert result["ok"] is True and result["persistedReadback"] is True
             assert len(calls)==1 and stack[avatar]==[]
     assert len(scans)==2

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import mimetypes
+import os
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,6 +13,9 @@ from typing import Any, Callable, Mapping, Protocol
 from pydantic import ValidationError
 
 from agent_visual_capture_evidence import ManagedVisualCaptureError
+from approved_unity_execution import current_approved_unity_execution
+from backend.common import values as backend_values
+from backend.common.values import ensure_dict_payload
 from backend.unity import results as unity_results, shaders, tuning as avatar_tuning, vision_audit
 from backend.unity.capture_angles import ANGLE_CAMERA_ROTATIONS, normalize_capture_angles
 from backend.unity.results import UnityOperationRejected
@@ -20,8 +24,8 @@ from dashboard_api_models import (
     AgentVisionAuditRequest, VisionAuditRequest, VisionCaptureMultiRequest, VisionCaptureRequest,
     VisionCaptureStatusRequest,
 )
-from prepared_unity_execution import PREPARED_UNITY_EXECUTION_ARGUMENT_KEY, install_prepared_calls
-from vrchat_blendshape_agent import Settings, UnityMcpError
+from prepared_unity_execution import PREPARED_UNITY_EXECUTION_ARGUMENT_KEY, install_prepared_calls, prepared_call
+from vrchat_blendshape_agent import Settings, UnityMcpError, invoke_unity_mcp
 
 
 class RecordCapture(Protocol):
@@ -36,6 +40,9 @@ class ApprovedCapturePorts:
     record_capture: RecordCapture
 
 
+APPROVED_CAPTURE_PORTS: ApprovedCapturePorts
+to_artifact_url: Callable[[str, Path], str]
+emit_log: Callable[[str, str, str, dict[str, Any]], None]
 load_dashboard_settings: Callable[[Any], Settings]
 
 _VISION_CAPTURE_RESERVED_ARGUMENTS = {
@@ -345,3 +352,206 @@ def audit_latest_managed_screenshot_for_agent(params: dict[str, Any]) -> dict[st
         }
     payload = audit_avatar_screenshot_sync(VisionAuditRequest())
     return {"ok": payload["ok"], "audit": payload["audit"]}
+
+
+def _execute_prepared_scene_view_capture(
+    arguments: dict[str, Any],
+    request: VisionCaptureRequest | VisionCaptureMultiRequest,
+    expected_calls: list[tuple[str, dict[str, Any]]],
+    angles: list[str],
+) -> dict[str, Any]:
+    settings = load_dashboard_settings(request)
+    captures: list[dict[str, Any]] = []
+    failures: list[dict[str, Any]] = []
+    first_failure: dict[str, Any] | None = None
+    active_plan = current_approved_unity_execution()
+    start_index = int(getattr(active_plan, "next_index", 0) or 0) if active_plan is not None else 0
+    for index, (expected_tool, expected_arguments) in enumerate(expected_calls):
+        tool_name, tool_arguments = prepared_call(arguments, index)
+        if tool_name != expected_tool or tool_arguments != expected_arguments:
+            raise RuntimeError("Prepared screenshot Core call drifted after approval.")
+        if index < start_index:
+            prior_path = Path(expected_arguments["outputPath"]).resolve()
+            if prior_path.is_file() and prior_path.stat().st_size > 0:
+                captures.append({
+                    "imagePath": str(prior_path),
+                    "imageUrl": to_artifact_url(str(prior_path), unity_results.DASHBOARD_ARTIFACTS_DIR),
+                    "capture": {"imagePath": str(prior_path)},
+                    "rotation": {},
+                    "captureScope": str(expected_arguments["captureScope"]).strip().lower(),
+                    **({"angle": angles[index]} if angles else {}),
+                })
+            continue
+        result = invoke_unity_mcp(settings, tool_name, tool_arguments, preserve_tool_error=True)
+        payload = ensure_dict_payload(backend_values.extract_tool_result_payload(result), "vision capture")
+        if result.exit_code != 0 or payload.get("ok") is False or payload.get("success") is False:
+            payload.setdefault("ok", False)
+            payload.setdefault("status", "failed")
+            failure_angle = angles[index] if angles else None
+            failure_record = {
+                "index": index,
+                **({"angle": failure_angle} if failure_angle else {}),
+                "result": payload,
+            }
+            failures.append(failure_record)
+            if first_failure is None:
+                first_failure = payload
+            if active_plan is not None:
+                break
+            continue
+        image_path = str(payload.get("imagePath") or expected_arguments["outputPath"])
+        approved_path = Path(expected_arguments["outputPath"]).resolve()
+        returned_path = Path(image_path).resolve()
+        if os.path.normcase(str(returned_path)) != os.path.normcase(str(approved_path)):
+            raise RuntimeError("Unity returned a screenshot path outside the approved capture plan.")
+        if not approved_path.is_file() or approved_path.stat().st_size <= 0:
+            raise RuntimeError("Unity did not create the approved screenshot artifact.")
+        image_path = str(approved_path)
+        reported_rotation: dict[str, float] = {}
+        if expected_arguments.get("cameraMode") != "free":
+            for field in ("pitch", "yaw", "roll"):
+                expected_value = float(expected_arguments[field])
+                reported_value = float(payload.get(field, expected_value))
+                if not math.isclose(reported_value, expected_value, rel_tol=0.0, abs_tol=0.0001):
+                    raise RuntimeError(f"Unity returned screenshot {field} outside the approved capture plan.")
+                reported_rotation[field] = reported_value
+        reported_scope = str(payload.get("captureScope") or expected_arguments["captureScope"]).strip().lower()
+        if reported_scope != expected_arguments["captureScope"]:
+            raise RuntimeError("Unity returned a screenshot scope outside the approved capture plan.")
+        camera_evidence = _require_camera_evidence(payload, expected_arguments)
+        capture = {
+            "imagePath": image_path,
+            "imageUrl": to_artifact_url(image_path, unity_results.DASHBOARD_ARTIFACTS_DIR),
+            "capture": payload,
+            "rotation": reported_rotation,
+            "captureScope": reported_scope,
+        }
+        if camera_evidence is not None:
+            capture["cameraEvidence"] = camera_evidence
+        if angles:
+            angle = angles[index]
+            capture["angle"] = angle
+        captures.append(capture)
+        # The approved capture owner publishes immutable pixels. Native input
+        # only receives the receipt, never an arbitrary filesystem path.
+        execution = current_approved_unity_execution()
+        binding = execution.diagnostic_context() if execution else {}
+        context_id = APPROVED_CAPTURE_PORTS.resource_context_id()
+        if context_id and binding.get("sessionId") and binding.get("approvalId"):
+            capture["preview"] = APPROVED_CAPTURE_PORTS.publish_preview(
+                approved_path,
+                str(settings.unity_project_path), binding, context_id,
+            )
+    if first_failure is not None:
+        failure = dict(first_failure)
+        failure["captures"] = captures
+        failure["failures"] = failures
+        failure["completedCount"] = len(captures)
+        failure["failedCount"] = len(failures)
+        return failure
+    if not captures:
+        raise RuntimeError("Prepared screenshot plan contains no Core calls.")
+    avatar_tuning.DASHBOARD_RUNTIME.latest_screenshot_path = captures[0]["imagePath"]
+    avatar_tuning.DASHBOARD_RUNTIME.latest_screenshot_url = captures[0]["imageUrl"]
+    # Retain this approved execution's bytes, never another session's latest image.
+    try:
+        execution = current_approved_unity_execution()
+        binding = execution.diagnostic_context() if execution else {}
+        session, approval = binding.get("sessionId"), binding.get("approvalId")
+        image_path = Path(captures[0]["imagePath"])
+        if session and approval and image_path.resolve().parent == _vision_capture_output_path("preview.png").parent:
+            with image_path.open("rb") as preview_handle:
+                image = preview_handle.read(8 * 1024 * 1024 + 1)
+            APPROVED_CAPTURE_PORTS.record_capture(project=str(load_dashboard_settings(request).unity_project_path),
+                session=str(session), approval=str(approval), image=image)
+    except Exception:
+        emit_log("warn", "telegram", "Approved capture could not be retained for remote preview.", {})
+    return {"ok": True, "captures": captures}
+
+
+def capture_avatar_screenshot_approved_sync(arguments: dict[str, Any]) -> dict[str, Any]:
+    request_arguments = {
+        key: value
+        for key, value in arguments.items()
+        if key not in {"rotation", "executionTarget"} and not key.startswith("_vrcforge_")
+    }
+    request = VisionCaptureRequest(**request_arguments)
+    angle = normalize_capture_angles([request.angle])[0] if request.angle else None
+    expected = _scene_view_capture_call(
+        request,
+        _vision_capture_output_path("vision_capture.png"),
+        angle=angle,
+    )
+    with APPROVED_CAPTURE_PORTS.desktop_capture_lease():
+        payload = _execute_prepared_scene_view_capture(
+            arguments,
+            request,
+            [("vrc_capture_scene_view", expected)],
+            [angle] if angle else [],
+        )
+    if payload.get("ok") is False:
+        return payload
+    capture = payload["captures"][0]
+    emit_log("success", "vision", "Screenshot captured through approval.", {"imagePath": capture["imagePath"]})
+    return {
+        "ok": True,
+        "mutationStarted": True,
+        "committed": True,
+        "commitState": "complete",
+        "commitStateKnown": True,
+        "readbackVerified": True,
+        **capture,
+    }
+
+
+def capture_avatar_multi_screenshot_approved_sync(arguments: dict[str, Any]) -> dict[str, Any]:
+    request_arguments = {
+        key: value
+        for key, value in arguments.items()
+        if key != "executionTarget" and not key.startswith("_vrcforge_")
+    }
+    request = VisionCaptureMultiRequest(**request_arguments)
+    angles = normalize_capture_angles(request.angles)
+    expected_calls = [
+        ("vrc_capture_scene_view", _scene_view_capture_call(request, _vision_capture_output_path(f"vision_{angle}.png"), angle=angle))
+        for angle in angles
+    ]
+    payload = _execute_prepared_scene_view_capture(arguments, request, expected_calls, angles)
+    if payload.get("ok") is False:
+        return payload
+    settings = load_dashboard_settings(request)
+    execution_plan = current_approved_unity_execution()
+    execution_context = execution_plan.diagnostic_context() if execution_plan else {}
+    binding = {
+        key: str(execution_context.get(key) or "").strip()
+        for key in ("taskId", "sessionId", "approvalId", "requestedActionId")
+    }
+    capability = (
+        vision_audit.MANAGED_VISUAL_CAPTURE_AUTHORITY.issue(
+            payload["captures"],
+            project_path=settings.unity_project_path,
+            avatar_path=request.avatar_path,
+            binding=binding,
+        )
+        if all(binding.values())
+        else {}
+    )
+    emit_log("success", "vision", "Multi-angle screenshots captured through approval.", {"angles": angles, "count": len(payload["captures"])})
+    return {
+        "mutationStarted": True,
+        "committed": True,
+        "commitState": "complete",
+        "commitStateKnown": True,
+        "readbackVerified": True,
+        **payload,
+        **capability,
+        "data": (
+            {
+                "captureReceipt": capability["captureReceipt"],
+                "captureEvidenceId": capability["captureEvidenceId"],
+                "angles": capability["angles"],
+            }
+            if capability
+            else {"angles": angles}
+        ),
+    }

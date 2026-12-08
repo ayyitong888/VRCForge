@@ -10,8 +10,8 @@ from typing import Any
 
 import pytest
 
-import dashboard_server
-from agent_gateway import AgentGateway
+from backend.host import composition
+from backend.host.gateway import AgentGateway
 from approved_unity_execution import current_approved_unity_execution
 
 
@@ -217,7 +217,7 @@ def test_double_approve_and_double_apply_execute_once_and_return_cached_receipt(
     )
 
     decisions = replace(
-        dashboard_server.APPROVAL_DECISIONS, transactions=gateway.approval_transactions,
+        composition.APPROVAL_DECISIONS, transactions=gateway.approval_transactions,
         goals=gateway.goal, desktop=gateway.desktop, shell=gateway.shell, continuations=gateway.continuations,
     )
     monkeypatch.setattr(gateway.desktop, "dismiss_unity_desktop_confirmation", lambda _aid: None)

@@ -8,7 +8,7 @@ import pytest
 
 from backend.approval.transactions import _checkpoint_archive_files_for_write
 import backend.approval.transactions as approval_transactions
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 
 CONTROLLER = "Assets/Generated/FX.controller"

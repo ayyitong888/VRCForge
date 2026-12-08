@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
-import dashboard_server
+from backend.host import composition
 from backend.providers.configuration_service import ProviderApiConfig
 from backend.agent.planner import RuntimePlannerService
 
@@ -14,11 +14,11 @@ def test_continuation_uses_host_model_capacity_when_client_limit_missing(request
     # A saved question may predate frontend model discovery. It must still
     # participate in the same backend pre-sampling guard as ordinary turns.
     config = ProviderApiConfig(provider="chatgpt", api_key="fixture-account", model="gpt-6.1-sol", base_url="")
-    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
     request = {"provider": config.provider, "model": config.model, "_requestedContextLimit": requested}
     planner = RuntimePlannerService(catalog=None, desktop=None, turn=binding)
-    with patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=config), patch.object(
-        dashboard_server.PROVIDER_MODEL_CATALOG, "resolve_context_limit", return_value=500_000, create=True,
+    with patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config", return_value=config), patch.object(
+        composition.PROVIDER_MODEL_CATALOG, "resolve_context_limit", return_value=500_000, create=True,
     ):
         with planner.turn_scope.bind(request) as metadata:
             assert metadata.verified_context_limit == expected
@@ -32,9 +32,9 @@ def test_continuation_uses_host_model_capacity_when_client_limit_missing(request
 
 def test_unmatched_client_limit_does_not_override_host_capacity():
     config = ProviderApiConfig(provider="custom", api_key="fixture", model="fixture-model", base_url="")
-    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
-    with patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=config), patch.object(
-        dashboard_server.PROVIDER_MODEL_CATALOG, "resolve_context_limit", return_value=128_000, create=True,
+    binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
+    with patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config", return_value=config), patch.object(
+        composition.PROVIDER_MODEL_CATALOG, "resolve_context_limit", return_value=128_000, create=True,
     ):
         with binding.bind({"_requestedContextLimit": 1_000_000}) as metadata:
             assert metadata.verified_context_limit == 128_000
@@ -45,10 +45,10 @@ def test_missing_client_limit_compacts_before_first_native_request_and_keeps_use
 
     compactor = Compactor()
     state, planner, model, turn = fixture(compactor, current="Keep the accepted model unchanged.")
-    planner.turn_scope.binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    planner.turn_scope.binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
     config = ProviderApiConfig(provider="custom", api_key="fixture", model="fixture-model", base_url="")
-    with patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=config), patch.object(
-        dashboard_server.PROVIDER_MODEL_CATALOG, "resolve_context_limit", return_value=8_000,
+    with patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config", return_value=config), patch.object(
+        composition.PROVIDER_MODEL_CATALOG, "resolve_context_limit", return_value=8_000,
     ):
         with planner.turn_scope.bind({"provider": config.provider, "model": config.model, "_requestedContextLimit": None}):
             result = planner.plan_agent_turn("Keep the accepted model unchanged.", {}, {}, native_turn=turn, context_usage={})

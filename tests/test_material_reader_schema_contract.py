@@ -5,7 +5,7 @@ from backend.unity import editor as unity_editor
 from jsonschema import Draft202012Validator
 
 from backend.common import values as backend_values
-import dashboard_server as server
+from backend.host import composition as server
 from dashboard_api_models import ShaderMaterialScanRequest
 
 

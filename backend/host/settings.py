@@ -8,6 +8,9 @@ from agent_native_history_store import NativeHistoryStore
 from agent_scan_result_store import ScanResultStore
 from backend.unity import parameters as unity_parameters, results as unity_results
 from backend.unity import shaders as unity_shaders, tuning as avatar_tuning
+from backend.workspace import selection as workspace_selection
+from runtime_settings_safety import load_runtime_settings_safely, read_runtime_settings_document_safely
+from vrchat_blendshape_agent import load_settings
 
 
 def configure_dashboard_paths() -> tuple[Path, Path, Path, Path]:
@@ -36,3 +39,15 @@ def configure_paths(gateway, config_path: Path, audit_dir: Path) -> None:
         gateway._approvals.clear()
         gateway._runtime_session_state.configure_native_store(NativeHistoryStore(audit_dir / "native-history"))
         gateway._desktop.configure_paths(audit_dir)
+
+
+def initial_workspace_selection(configuration) -> workspace_selection.DashboardState:
+    settings_path = runtime_paths.RUNTIME_SETTINGS_PATH
+    settings = load_runtime_settings_safely(
+        settings_path,
+        llm_override=configuration.serialize_api_config(include_secret=True, include_context_window=False),
+        loader=load_settings,
+    )
+    return workspace_selection.load_initial_dashboard_state(
+        settings_path, settings, read_runtime_settings_document_safely(settings_path),
+    )

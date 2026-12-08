@@ -5,7 +5,7 @@ from pathlib import Path
 import threading
 
 from sub_agent_roles import SubAgentRole
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from background_goal_runtime import RuntimeLaneBudget
 from sub_agent_collaboration_service import SubAgentCollaborationPorts, SubAgentCollaborationService, SubAgentExecutionPorts
 from sub_agent_delegate import build_sub_agent_role_handlers, build_sub_agent_roles
@@ -109,7 +109,7 @@ def test_parent_stop_while_report_is_pending_delivers_cancel_instead_of_report(t
 
 def test_service_has_no_dashboard_host_or_dynamic_lookup_seam() -> None:
     source = Path("sub_agent_collaboration_service.py").read_text(encoding="utf-8")
-    dashboard_source = Path("dashboard_server.py").read_text(encoding="utf-8")
+    dashboard_source = Path("backend/host/composition.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
 
     assert "dashboard_server" not in source

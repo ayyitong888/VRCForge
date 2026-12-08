@@ -841,7 +841,7 @@ def test_face_history_failure_keeps_successful_artifacts_and_warns(
 
 def test_dashboard_avatar_wiring_has_no_legacy_roots_or_monkeypatch_tests() -> None:
     root = Path(__file__).resolve().parents[1]
-    source = (root / "dashboard_server.py").read_text(encoding="utf-8")
+    source = (root / "backend/host/composition.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     module_functions = {
         node.name

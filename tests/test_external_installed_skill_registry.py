@@ -8,14 +8,14 @@ from typing import Iterator
 
 import pytest
 
-import dashboard_server
+from backend.host import composition
 from backend.external.config import AgentGatewayConfig
 from backend.skills.catalog import render_skill_markdown
 
 
 @contextmanager
 def isolated_installed_skill_gateway(root: Path) -> Iterator[Path]:
-    gateway = dashboard_server.AGENT_GATEWAY
+    gateway = composition.AGENT_GATEWAY
     original_config_path = gateway.external_config.path
     original_audit_dir = gateway.audit_dir
     configure_paths(gateway, root / "config" / "agent_gateway.json", root / "audit")
@@ -65,12 +65,12 @@ def write_installed_skill(
 
 
 def external_result(tool: str, params: dict[str, object] | None = None) -> dict[str, object]:
-    return dashboard_server.AGENT_GATEWAY.external_tools.call_external_mcp_tool(tool, params or {})
+    return composition.AGENT_GATEWAY.external_tools.call_external_mcp_tool(tool, params or {})
 
 
 def test_installed_skill_tools_are_lazy_read_only_in_both_exposure_layers(tmp_path: Path) -> None:
     with isolated_installed_skill_gateway(tmp_path):
-        gateway = dashboard_server.AGENT_GATEWAY
+        gateway = composition.AGENT_GATEWAY
         expected = {"vrcforge_list_installed_skills", "vrcforge_read_installed_skill", "vrcforge_get_knowledge_context"}
 
         for layer in ("planning", "execution"):
@@ -168,7 +168,7 @@ def test_installed_skill_instructions_and_one_support_file_load_independently(
         assert "storagePath" not in result
         assert str(tmp_path) not in str(result)
 
-        registry = dashboard_server.AGENT_GATEWAY.skills
+        registry = composition.AGENT_GATEWAY.skills
         original_loader = registry._load_runtime_skill_support_files
         selected_files: list[list[str]] = []
 
@@ -268,7 +268,7 @@ def test_external_skill_discovery_preserves_the_runtime_support_file_limit(
         )
         internal = next(
             skill
-            for skill in dashboard_server.AGENT_GATEWAY.skills.build_skill_registry()["skills"]
+            for skill in composition.AGENT_GATEWAY.skills.build_skill_registry()["skills"]
             if skill.get("name") == "avatar-head-transplant"
         )
 
@@ -338,7 +338,7 @@ def test_external_agent_creates_and_immediately_installs_one_shared_registry_ski
         assert "storagePath" not in str(created["result"])
         assert (tmp_path / "skills" / "agent-created-workflow" / "SKILL.md").is_file()
 
-        internal = dashboard_server.AGENT_GATEWAY.skills.build_skill_registry()
+        internal = composition.AGENT_GATEWAY.skills.build_skill_registry()
         assert any(item["name"] == "agent-created-workflow" for item in internal["skills"])
         external = external_result("vrcforge_list_installed_skills")
         assert {item["name"] for item in external["result"]["skills"]} == bundled | {"agent-created-workflow"}
@@ -455,7 +455,7 @@ def test_external_agent_creates_installs_disables_and_reenables_vsk(
             "vrcforge_read_installed_skill", {"name": "agent-captured-workflow"}
         )
         assert restored["status"] == "ok"
-        internal = dashboard_server.AGENT_GATEWAY.skills.build_skill_registry()
+        internal = composition.AGENT_GATEWAY.skills.build_skill_registry()
         assert any(
             item["name"] == "agent-captured-workflow"
             and item["enabled"] is True

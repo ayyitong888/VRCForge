@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 
 from sub_agent_roles import SubAgentRole
 from backend.transport.http import subagents as subagent_routes
-import dashboard_server as server
+from backend.host import composition as server
 from sub_agent_collaboration_service import SubAgentCollaborationService
 from sub_agent_tasks import SubAgentTaskRegistry
 

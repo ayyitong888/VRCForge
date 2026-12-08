@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 import backend.approval.recovery
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 
 def _gateway(tmp_path: Path, execution_mode: str) -> AgentGateway:

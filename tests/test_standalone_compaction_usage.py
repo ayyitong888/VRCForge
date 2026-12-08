@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 from dashboard_api_models import AgentCompactRequest
 from context_compaction import MODEL_HANDOFF_PREFIX
 from backend.agent.contracts import PlannerModelResult

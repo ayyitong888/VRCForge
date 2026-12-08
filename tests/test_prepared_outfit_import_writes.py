@@ -16,7 +16,7 @@ import pytest
 
 from backend.common import values as backend_values
 from backend.workspace import connection as workspace_connection
-import dashboard_server
+from backend.host import composition
 from backend.transport.errors import to_http_exception
 import vrcforge_runtime_paths as runtime_paths
 from outfit_import_planner import build_outfit_import_plan
@@ -170,8 +170,8 @@ def _preparer(tmp_path: Path, plan: dict) -> PreparedOutfitImportPreparer:
             capture_directory=lambda path, label: capture_directory(path, label=label),
             prepare_loose_import=prepare_loose_outfit_import,
             prepare_zip_member=prepare_zip_member_materialization,
-            normalize_archive_name=dashboard_server.normalize_archive_name,
-            digest=dashboard_server.shader_evidence_sha256,
+            normalize_archive_name=composition.normalize_archive_name,
+            digest=composition.shader_evidence_sha256,
             ensure_dict=backend_values.ensure_dict_payload,
             nonce_hex=secrets.token_hex,
             temp_parent=tmp_path / "isolated-import-temp",
@@ -241,7 +241,7 @@ def _approved(
 ) -> PreparedOutfitImportApprovedWriteService:
     return PreparedOutfitImportApprovedWriteService(
         PreparedOutfitImportApprovedWritePorts(
-            digest=dashboard_server.shader_evidence_sha256,
+            digest=composition.shader_evidence_sha256,
             verify_project_identity=import_jobs._verify_prepared_import_project_identity,
             require_evidence=import_jobs._require_prepared_import_evidence,
             execute_loose_import=execute_loose_outfit_import,
@@ -251,12 +251,12 @@ def _approved(
                 identity, digest, label=label
             ),
             verify_directory=lambda identity, label: verify_directory(identity, label=label),
-            load_settings=lambda arguments: dashboard_server.load_dashboard_settings(
+            load_settings=lambda arguments: composition.load_dashboard_settings(
                 workspace_connection.build_agent_connection_request(arguments)
             ),
             start_import=lambda settings, arguments: backend_values.ensure_dict_payload(
                 backend_values.extract_tool_result_payload(
-                    dashboard_server.invoke_unity_mcp(
+                    composition.invoke_unity_mcp(
                         settings, "vrc_import_unitypackage", arguments
                     )
                 ),
@@ -264,7 +264,7 @@ def _approved(
             ),
             poll_import=lambda settings, job_id: backend_values.ensure_dict_payload(
                 backend_values.extract_tool_result_payload(
-                    dashboard_server.invoke_unity_mcp(
+                    composition.invoke_unity_mcp(
                         settings,
                         "vrc_import_unitypackage",
                         {"jobId": job_id},
@@ -275,7 +275,7 @@ def _approved(
             ),
             refresh_assets=lambda settings, arguments: backend_values.ensure_dict_payload(
                 backend_values.extract_tool_result_payload(
-                    dashboard_server.invoke_unity_mcp(
+                    composition.invoke_unity_mcp(
                         settings, "vrc_refresh_asset_database", arguments
                     )
                 ),
@@ -285,9 +285,9 @@ def _approved(
             sleep=time.sleep,
             timeout_seconds=lambda: timeout_seconds,
             poll_seconds=lambda: poll_seconds,
-            log=dashboard_server.DASHBOARD_LOGS.emit_log,
+            log=composition.DASHBOARD_LOGS.emit_log,
             map_error=to_http_exception,
-            handled_errors=(RuntimeError, dashboard_server.UnityMcpError, ValueError),
+            handled_errors=(RuntimeError, composition.UnityMcpError, ValueError),
             verify_imported_asset_content=verify_imported_asset_content,
             supports_avatar_texture_refresh=lambda _settings: supports_avatar_texture_refresh,
         )
@@ -319,7 +319,7 @@ def test_execute_uses_target_index_and_real_content_callback_after_import(
     plan = _plan(project, package)
     plan["plan"]["expectedAssetPaths"] = ["Assets/Outfits/Folder", "Assets/Outfits/Dress.prefab"]
     prepared, _ = _prepare(tmp_path, plan, {"packagePath": str(package), "projectPath": str(project)})
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    monkeypatch.setattr(composition, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
     start_arguments: dict = {}
 
     def invoke(_settings, tool, arguments, **_kwargs):
@@ -330,7 +330,7 @@ def test_execute_uses_target_index_and_real_content_callback_after_import(
             return _completed_import(start_arguments)
         return backend_values.McpResult(0, "", "", {"ok": True})
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(composition, "invoke_unity_mcp", invoke)
     result = _approved(
         verify_imported_asset_content=lambda package_path, project_path, asset_paths: verify_unitypackage_asset_content(
             package_path, project_path, asset_paths,
@@ -346,7 +346,7 @@ def test_execute_uses_target_index_and_real_content_callback_after_import(
     assert result["contentReadback"]["verified"] is True
     assert result["contentReadback"]["checked"] == 2
     assert result["readbackVerified"] is True
-    public = dashboard_server.AGENT_GATEWAY._external_mcp_write_result(  # noqa: SLF001 - public projection regression.
+    public = composition.AGENT_GATEWAY._external_mcp_write_result(  # noqa: SLF001 - public projection regression.
         "vrcforge_import_outfit_package", {**result, "result": result}
     )
     assert public["committed"] is True
@@ -428,7 +428,7 @@ def test_execute_rejects_file_entry_without_asset_payload_after_import(
         member.size = len(data)
         archive.addfile(member, io.BytesIO(data))
     prepared, _ = _prepare(tmp_path, _plan(project, package), {"packagePath": str(package), "projectPath": str(project)})
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    monkeypatch.setattr(composition, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
     start_arguments: dict = {}
 
     def invoke(_settings, tool, arguments, **_kwargs):
@@ -439,7 +439,7 @@ def test_execute_rejects_file_entry_without_asset_payload_after_import(
             return _completed_import(start_arguments)
         return backend_values.McpResult(0, "", "", {"ok": True})
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(composition, "invoke_unity_mcp", invoke)
     result = _approved(
         verify_imported_asset_content=lambda package_path, project_path, asset_paths: verify_unitypackage_asset_content(
             package_path, project_path, asset_paths,
@@ -523,7 +523,7 @@ def test_prepared_outfit_confirmation_names_overwrite_risk_and_not_source_path(
 
     assert "overwrite 3 existing Unity asset paths" in reason
     assert "outside the selected project" not in reason
-    generic_reason = dashboard_server.AGENT_GATEWAY.approval_transactions._write_auto_manual_approval_reason(  # noqa: SLF001
+    generic_reason = composition.AGENT_GATEWAY.approval_transactions._write_auto_manual_approval_reason(  # noqa: SLF001
         "vrcforge_import_outfit_package",
         prepared,
         preview,
@@ -548,7 +548,7 @@ def test_medium_import_fails_before_mutation_if_target_appears(
     target.write_text("appeared after preparation", encoding="utf-8")
     invoked = []
     monkeypatch.setattr(
-        dashboard_server,
+        composition,
         "invoke_unity_mcp",
         lambda *_args, **_kwargs: invoked.append(True),
     )
@@ -577,7 +577,7 @@ def test_prepared_import_rejects_source_drift_before_core(tmp_path: Path, monkey
         calls.append((tool, Path(arguments["unityPackagePath"]).read_bytes()))
         return backend_values.McpResult(0, "", "", {"ok": False, "error": "invalid package",
             "mutationStarted": False, "committed": False, "commitState": "not_started"})
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", observe)
+    monkeypatch.setattr(composition, "invoke_unity_mcp", observe)
     result = _approved().execute(prepared)
     assert calls == [("vrc_import_unitypackage", b"changed")]
     assert result["ok"] is False and result["committed"] is False
@@ -593,7 +593,7 @@ def test_prepared_import_executes_exact_calls_and_verifies_receipts(tmp_path: Pa
         _plan(project, package),
         {"packagePath": str(package), "projectPath": str(project)},
     )
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    monkeypatch.setattr(composition, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
     calls: list[tuple[str, dict]] = []
     start_arguments: dict = {}
 
@@ -611,7 +611,7 @@ def test_prepared_import_executes_exact_calls_and_verifies_receipts(tmp_path: Pa
             return completed
         return backend_values.McpResult(0, "", "", {"ok": True})
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(composition, "invoke_unity_mcp", invoke)
     result = _approved().execute(prepared)
     assert result["ok"] is True
     assert [call for call in calls if "unityPackagePath" in call[1] or call[0] == "vrc_refresh_asset_database"] == build_prepared_execution_plan(prepared)
@@ -673,8 +673,8 @@ def test_prepared_import_rejects_wrong_sha_or_size_receipt(tmp_path: Path, monke
         _plan(project, package),
         {"packagePath": str(package), "projectPath": str(project)},
     )
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda _settings, tool, arguments, **_kwargs: backend_values.McpResult(0, "", "", {**_pending_import(arguments).payload, "unityPackagePath": "different.unitypackage"}) if tool == "vrc_import_unitypackage" else backend_values.McpResult(0, "", "", {"ok": True}))
+    monkeypatch.setattr(composition, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    monkeypatch.setattr(composition, "invoke_unity_mcp", lambda _settings, tool, arguments, **_kwargs: backend_values.McpResult(0, "", "", {**_pending_import(arguments).payload, "unityPackagePath": "different.unitypackage"}) if tool == "vrc_import_unitypackage" else backend_values.McpResult(0, "", "", {"ok": True}))
     result = _approved().execute(prepared)
     assert result["ok"] is False
     assert result["committed"] is True
@@ -695,7 +695,7 @@ def test_malformed_expected_size_after_core_requires_recovery(
         {"packagePath": str(package), "projectPath": str(project)},
     )
     monkeypatch.setattr(
-        dashboard_server,
+        composition,
         "load_dashboard_settings",
         lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30),
     )
@@ -710,7 +710,7 @@ def test_malformed_expected_size_after_core_requires_recovery(
             )
         raise AssertionError("refresh must not run")
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(composition, "invoke_unity_mcp", invoke)
     result = _approved().execute(prepared)
     assert result["ok"] is False
     assert result["committed"] is True
@@ -729,7 +729,7 @@ def test_prepared_import_rejects_project_directory_identity_drift_before_core(tm
     )
     (project / "Packages").rmdir()
     (project / "Packages").mkdir()
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *_args: (_ for _ in ()).throw(AssertionError("Core must not run")))
+    monkeypatch.setattr(composition, "invoke_unity_mcp", lambda *_args: (_ for _ in ()).throw(AssertionError("Core must not run")))
     result = _approved().execute(prepared)
     assert result["ok"] is False
     assert result["failureLayer"] == "project_identity_verification"
@@ -769,7 +769,7 @@ def test_prepared_import_second_core_uncertainty_requires_recovery(tmp_path: Pat
         plan,
         {"packagePath": str(target), "projectPath": str(project)},
     )
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    monkeypatch.setattr(composition, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
     call_count = 0
 
     starts: list[dict] = []
@@ -792,11 +792,11 @@ def test_prepared_import_second_core_uncertainty_requires_recovery(tmp_path: Pat
                     failure_phase="editor_window_probe",
                     details={"editorBlocker": {"available": False, "probeError": {"message": "Unity control text timed out"}}},
                 )
-            raise dashboard_server.UnityMcpError("lost receipt")
+            raise composition.UnityMcpError("lost receipt")
         starts.append(dict(arguments))
         return _pending_import(arguments)
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(composition, "invoke_unity_mcp", invoke)
     result = _approved().execute(prepared)
     assert result["ok"] is False
     assert result["committed"] is True
@@ -804,7 +804,7 @@ def test_prepared_import_second_core_uncertainty_requires_recovery(tmp_path: Pat
     assert result["checkpointRecoveryRequired"] is True
     assert len(result["unityImports"]) == 1
     if preflight_failed:
-        from agent_gateway import AgentGateway
+        from backend.host.gateway import AgentGateway
 
         gateway = AgentGateway.__new__(AgentGateway)
         receipt = gateway._external_mcp_write_result("vrcforge_import_outfit_package", {"ok": False, "result": result})
@@ -823,7 +823,7 @@ def test_archive_preparation_rejection_preserves_core_stack_and_no_dispatch_fact
     project, package = _project(tmp_path), tmp_path / "Dress.unitypackage"
     package.write_bytes(b"package")
     prepared, _ = _prepare(tmp_path, _plan(project, package), {"packagePath": str(package), "projectPath": str(project)})
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    monkeypatch.setattr(composition, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
     calls = []
     error = "UnityPackage asset targets changed since approval: fixture/pathname => Assets/Foo."
     diagnostic = {"handlerException": {"stackTrace": "at VRCForge.Editor.UnityPackageImporterTool.PrepareImportArchive"}}
@@ -836,7 +836,7 @@ def test_archive_preparation_rejection_preserves_core_stack_and_no_dispatch_fact
                      "committed": False, "commitState": "not_started", "diagnostics": diagnostic},
         }})
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(composition, "invoke_unity_mcp", invoke)
     result = _approved().execute(prepared)
 
     assert calls == [build_prepared_execution_plan(prepared)[0]]
@@ -855,7 +855,7 @@ def test_prepared_import_timeout_never_retries_write_or_runs_refresh(tmp_path: P
         _plan(project, package),
         {"packagePath": str(package), "projectPath": str(project)},
     )
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    monkeypatch.setattr(composition, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
     calls: list[tuple[str, dict]] = []
 
     def invoke(_settings, tool, arguments, **_kwargs):
@@ -863,7 +863,7 @@ def test_prepared_import_timeout_never_retries_write_or_runs_refresh(tmp_path: P
         assert tool == "vrc_import_unitypackage" and "unityPackagePath" in arguments
         return _pending_import(arguments)
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(composition, "invoke_unity_mcp", invoke)
     result = _approved(timeout_seconds=0.0).execute(prepared)
     assert result["ok"] is False
     assert result["commitState"] == "unknown"
@@ -894,7 +894,7 @@ def test_prepared_import_nonterminal_failure_preserves_unity_job_state(
         {"packagePath": str(package), "projectPath": str(project)},
     )
     monkeypatch.setattr(
-        dashboard_server,
+        composition,
         "load_dashboard_settings",
         lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30),
     )
@@ -918,7 +918,7 @@ def test_prepared_import_nonterminal_failure_preserves_unity_job_state(
             "reason": "asset readback is still pending",
         })
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(composition, "invoke_unity_mcp", invoke)
     result = _approved(poll_seconds=0.0).execute(prepared)
     assert result["ok"] is False
     assert result["failureLayer"] == "unity_core_job_polling"
@@ -943,21 +943,21 @@ def test_prepared_import_poll_transport_error_never_retries_write(tmp_path: Path
         _plan(project, package),
         {"packagePath": str(package), "projectPath": str(project)},
     )
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    monkeypatch.setattr(composition, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
     calls: list[tuple[str, dict]] = []
 
     def invoke(_settings, tool, arguments, **_kwargs):
         calls.append((tool, arguments))
         if "unityPackagePath" in arguments:
             return _pending_import(arguments)
-        raise dashboard_server.UnityMcpError(
+        raise composition.UnityMcpError(
             "poll transport lost",
             cause_code="unity_core_connection_failed",
             retryable=False,
             core_tool="vrc_import_unitypackage",
         )
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(composition, "invoke_unity_mcp", invoke)
     result = _approved(poll_seconds=0.0).execute(prepared)
     assert result["ok"] is False
     assert result["commitState"] == "unknown"
@@ -995,7 +995,7 @@ def test_prepared_import_waits_for_an_already_submitted_job_after_a_transient_co
         {"packagePath": str(package), "projectPath": str(project)},
     )
     monkeypatch.setattr(
-        dashboard_server,
+        composition,
         "load_dashboard_settings",
         lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30),
     )
@@ -1011,7 +1011,7 @@ def test_prepared_import_waits_for_an_already_submitted_job_after_a_transient_co
             return _pending_import(arguments)
         polls += 1
         if polls <= 2:
-            raise dashboard_server.UnityMcpError(
+            raise composition.UnityMcpError(
                 "The Core status read is temporarily unavailable.",
                 cause_code=cause_code,
                 retryable=cause_code != "unity_core_timeout",
@@ -1019,7 +1019,7 @@ def test_prepared_import_waits_for_an_already_submitted_job_after_a_transient_co
             )
         return _completed_import(starts[0], arguments["jobId"])
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(composition, "invoke_unity_mcp", invoke)
     result = _approved(poll_seconds=0.0).execute(prepared)
 
     assert result["ok"] is True
@@ -1206,7 +1206,7 @@ def test_nested_zip_and_loose_branches_are_prepared_and_execute_exactly(tmp_path
     temporary_package = Path(nested_call[1]["unityPackagePath"])
     assert not temporary_package.exists()
 
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
+    monkeypatch.setattr(composition, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30))
 
     start_arguments: dict = {}
 
@@ -1219,7 +1219,7 @@ def test_nested_zip_and_loose_branches_are_prepared_and_execute_exactly(tmp_path
             return _completed_import(start_arguments)
         return backend_values.McpResult(0, "", "", {"ok": True})
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(composition, "invoke_unity_mcp", invoke)
     result = _approved().execute(prepared)
     assert result["ok"] is True
     assert "nextTool" not in result and "nextAction" not in result
@@ -1309,7 +1309,7 @@ def test_loose_post_copy_identity_failure_returns_partial_recovery(
         fail_second,
     )
     monkeypatch.setattr(
-        dashboard_server,
+        composition,
         "invoke_unity_mcp",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError("refresh must not run")
@@ -1361,7 +1361,7 @@ def test_loose_import_reports_each_missing_file_as_partial(tmp_path, monkeypatch
             raise RuntimeError("Unity disconnected during refresh.")
         return backend_values.McpResult(0, "", "", {"ok": True})
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", refresh)
+    monkeypatch.setattr(composition, "invoke_unity_mcp", refresh)
     result = _approved().execute(prepared)
     outcome = normalize_agent_tool_result(result, write=True, fallback_summary="Load outfit folder")
 
@@ -1403,7 +1403,7 @@ def test_completed_import_refresh_failure_has_explicit_partial_state(
         {"packagePath": str(package), "projectPath": str(project)},
     )
     monkeypatch.setattr(
-        dashboard_server,
+        composition,
         "load_dashboard_settings",
         lambda _request: SimpleNamespace(unity_mcp_timeout_seconds=30),
     )
@@ -1433,7 +1433,7 @@ def test_completed_import_refresh_failure_has_explicit_partial_state(
             0, "", "", {"ok": False, "error": "refresh failed"}
         )
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(composition, "invoke_unity_mcp", invoke)
     result = _approved().execute(prepared)
     assert result["ok"] is False
     assert result["committed"] is True
@@ -1464,14 +1464,14 @@ def test_loose_texture_import_completed_refresh_without_compilation_is_not_faile
         "readyToApply": True, "kind": "loose_prefab_copy", "projectPath": str(project),
         "targetFolder": "Assets/VRCForge/ImportedOutfits", "source": {"path": str(loose)},
     }}, {"packagePath": str(loose), "projectPath": str(project)})
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings",
+    monkeypatch.setattr(composition, "load_dashboard_settings",
                         lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
     raw = {"job_id": JOB_ID, "status": "done", "after": {
         "is_compiling": False, "is_updating": False,
         "compile": {"isCompiling": False, "captureComplete": False,
                     "errorCount": 0, "source": "compilation_pipeline", "capturedAt": ""},
     }}
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *_args, **_kwargs:
+    monkeypatch.setattr(composition, "invoke_unity_mcp", lambda *_args, **_kwargs:
                         backend_values.McpResult(0, "", "", import_jobs.normalize_refresh_asset_database_outcome(raw)))
     result = _approved().execute(prepared)
     assert result["ok"] is True
@@ -1485,7 +1485,7 @@ def test_completed_import_forwards_the_distinct_refresh_resume_call(tmp_path, mo
     package.write_bytes(b"package")
     prepared, _ = _prepare(tmp_path, _plan(project, package),
                            {"packagePath": str(package), "projectPath": str(project)})
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings",
+    monkeypatch.setattr(composition, "load_dashboard_settings",
                         lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
     refresh_id = "c" * 32
     next_action = {"tool": "vrcforge_get_refresh_asset_database_status",
@@ -1498,7 +1498,7 @@ def test_completed_import_forwards_the_distinct_refresh_resume_call(tmp_path, mo
         return backend_values.McpResult(0, "", "", {"ok": False, "status": "pending",
                             "job_id": refresh_id, "nextAction": next_action})
 
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(composition, "invoke_unity_mcp", invoke)
     result = _approved().execute(prepared)
     assert result["completedImportJobIds"] == [JOB_ID]
     assert result["commitState"] == "partial"
@@ -1531,14 +1531,14 @@ def test_new_avatar_texture_import_requires_streaming_readback(
     )
     assert checkpoint["ok"] is True
     assert {target, target + ".meta"} <= set(checkpoint["assetFootprint"]["archiveAbsentFiles"])
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings",
+    monkeypatch.setattr(composition, "load_dashboard_settings",
                         lambda _: SimpleNamespace(unity_mcp_timeout_seconds=30))
     rows = [{
         "assetPath": target, "mipmapEnabled": True,
         "streamingMipmaps": True, "mipmapCount": 10,
     }]
     raw = {"ok": True, "after": {"avatarTextureReadback": rows if outcome == "verified" else []}}
-    monkeypatch.setattr(dashboard_server, "invoke_unity_mcp", lambda *_args, **_kwargs:
+    monkeypatch.setattr(composition, "invoke_unity_mcp", lambda *_args, **_kwargs:
                         backend_values.McpResult(0, "", "", raw))
     result = _approved(supports_avatar_texture_refresh=outcome != "old_core").execute(prepared)
     assert result["ok"] is (outcome == "verified")
@@ -1557,16 +1557,16 @@ def test_new_avatar_texture_import_requires_streaming_readback(
 
 def test_preparer_rejects_reserved_and_handler_is_bound() -> None:
     with pytest.raises(RuntimeError, match="reserved"):
-        dashboard_server.PREPARED_OUTFIT_IMPORT_PREPARER.prepare(
+        composition.PREPARED_OUTFIT_IMPORT_PREPARER.prepare(
             {PREPARED_UNITY_EXECUTION_ARGUMENT_KEY: None},
             None,
         )
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_import_outfit_package"]  # noqa: SLF001
+    handler = composition.AGENT_GATEWAY._write_handlers["vrcforge_import_outfit_package"]  # noqa: SLF001
     assert handler.risk_level == "medium"
     assert handler.risk_level_resolver is classify_prepared_outfit_import_risk
     assert handler.manual_approval_resolver is prepared_outfit_import_manual_confirmation_reason
-    assert handler.request_preparer == dashboard_server.PREPARED_OUTFIT_IMPORT_PREPARER.prepare
-    assert handler.handler == dashboard_server.PREPARED_OUTFIT_IMPORT_APPROVED_WRITE.execute
+    assert handler.request_preparer == composition.PREPARED_OUTFIT_IMPORT_PREPARER.prepare
+    assert handler.handler == composition.PREPARED_OUTFIT_IMPORT_APPROVED_WRITE.execute
     assert handler.requires_approved_execution_context is True
     assert handler.approved_execution_plan_builder is build_prepared_execution_plan
     assert handler.verification_profile == "unity_asset_write_console"

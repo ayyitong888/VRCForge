@@ -6,7 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 import backend.unity.tuning as tuning
 from prepared_unity_execution import prepared_call
 from test_avatar_tuning_state_service import _prepared_service

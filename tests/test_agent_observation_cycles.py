@@ -6,7 +6,7 @@ from threading import Event
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_general_no_progress import LOOP_REMINDER
 from agent_runtime_session_state import NATIVE_RUNTIME_STATE_PREFIX
 from responses_native_protocol import build_responses_input

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from backend.workspace import selection as workspace_selection
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 import pytest
 from agent_unity_path_guard import UnityPathGuard
 from backend.workspace import guard as workspace_guard

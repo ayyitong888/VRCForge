@@ -324,7 +324,7 @@ def test_secret_bearing_recovery_with_self_consistent_raw_digest_is_not_trusted(
     projected = json.loads(snapshot_response(snapshot, {'snapshotPage': '1'})['text'])
     assert projected['_validatedCompactionRecoveryPaths'] == ['/chats/0/items/0/compactionRecovery/0']
     assert projected['chats'] == snapshot['chats']
-    from dashboard_server import DIAGNOSTICS
+    from backend.host.composition import DIAGNOSTICS
     exported = DIAGNOSTICS.archive.redact_support_payload(projected)
     assert 'not-a-real-credential' not in json.dumps(exported)
     assert 'safe summary' in json.dumps(exported)

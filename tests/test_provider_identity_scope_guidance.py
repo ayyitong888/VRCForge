@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import dashboard_server as host
+from backend.host import composition as host
 from backend.external.config import AgentGatewayConfig
 from chatgpt_integration.adapter import ChatGPTResponsesAdapter
 from backend.tools.contracts import PlannerCatalogSnapshot

@@ -1,10 +1,11 @@
+from backend.unity import write_contract
 from backend.unity import inspection
 import re
 from pathlib import Path
 from unittest.mock import patch
 
 from backend.common import values as backend_values
-import dashboard_server
+from backend.host import composition
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -80,7 +81,7 @@ def test_gateway_rejects_code_only_core_error_even_with_zero_exit_code() -> None
 
 
 def test_gateway_maps_transport_exception_to_confirmed_no_write_failure() -> None:
-    failure = dashboard_server.UnityMcpError(
+    failure = composition.UnityMcpError(
         "Unity Core is unavailable.",
         cause_code="unity_core_unavailable",
         retryable=True,
@@ -241,8 +242,8 @@ def test_tool_stays_on_the_read_only_atomic_surface() -> None:
     source = CORE_TOOL.read_text(encoding="utf-8")
 
     assert "Access = VRCForgeCommandAccess.ReadOnly" in source
-    assert '"vrcforge_scan_inbound_reference_closure"' not in dashboard_server.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
-    assert "vrc_scan_inbound_reference_closure" not in dashboard_server.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
+    assert '"vrcforge_scan_inbound_reference_closure"' not in write_contract.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
+    assert "vrc_scan_inbound_reference_closure" not in write_contract.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
 
 
 def test_core_startup_uses_the_registered_read_only_access_for_inbound_reference_scan() -> None:

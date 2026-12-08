@@ -1,4 +1,5 @@
 from __future__ import annotations
+from dashboard_api_models import AgentRuntimeMessageRequest
 from backend.transport.http import turns as turn_routes
 
 from backend.transport.ws import DashboardEventBus
@@ -8,7 +9,7 @@ from unittest.mock import Mock
 
 from backend.sessions import handoff as session_handoff_storage
 from backend.sessions import project_index as chat_project_index
-import dashboard_server as host
+from backend.host import composition as host
 from tests.cross_session_fixture import bind_cross_session
 from tests.test_native_runtime_gateway import setup_gateway
 
@@ -38,7 +39,7 @@ def test_expired_relay_lease_recovers_existing_terminal_result_without_dispatch(
     monkeypatch.setattr(host, "TELEGRAM_SERVICE", Mock())
     monkeypatch.setattr(host, "EVENT_BUS", DashboardEventBus(host.DASHBOARD_LOGS.write_socket_warning))
     bind_cross_session(monkeypatch, host, restored)
-    request = host.AgentRuntimeMessageRequest(message=input_text, session_id=session_id, chatId=lane,
+    request = AgentRuntimeMessageRequest(message=input_text, session_id=session_id, chatId=lane,
                                              clientTurnId=turn_id, followupQueueId=queued["queueId"], followupLaneId=lane)
     recovered = asyncio.run(host.APP_TURNS.execute(request, human_user_message=False))
     assert recovered["plan"]["reply"] == reply
@@ -109,7 +110,7 @@ def test_restarted_wake_chain_reaches_model_tool_and_human_restarts_it(tmp_path,
     bind_tool_blocks(monkeypatch, host, restored)
 
     def run_queued(project=None):
-        return asyncio.run(turn_routes.app_agent_runtime_message(host.AgentRuntimeMessageRequest(
+        return asyncio.run(turn_routes.app_agent_runtime_message(AgentRuntimeMessageRequest(
             chatId="b", session_id="session-b", clientTurnId=turn_id,
             message="tampered foreground request", followupQueueId=queue_id, followupLaneId="b",
             projectPath=project,
@@ -127,7 +128,7 @@ def test_restarted_wake_chain_reaches_model_tool_and_human_restarts_it(tmp_path,
     assert restored.turns.steering.list_runtime_followups(session_id="a") == []
     assert restored.turns.steering.list_runtime_followups(session_id="b")[0]["status"] == "acked"
 
-    manual = asyncio.run(turn_routes.app_agent_runtime_message(host.AgentRuntimeMessageRequest(
+    manual = asyncio.run(turn_routes.app_agent_runtime_message(AgentRuntimeMessageRequest(
         chatId="b", session_id="session-b", clientTurnId="manual-b", message="Please ask A for a second check.",
     )))
     assert manual["plan"]["reply"] == reply["content"], (manual["plan"], outcomes)

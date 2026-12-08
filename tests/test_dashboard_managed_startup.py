@@ -1,7 +1,9 @@
 """The managed listener serves its handshake while recovery owns runtime state."""
 
+from backend.transport.http.system import APP_INTERNAL_SHUTDOWN_PATH
 from backend.host import lifecycle as host_lifecycle
 from backend.host import server as host_server
+from backend.transport import auth as transport_auth
 import asyncio
 import hashlib
 import hmac
@@ -17,7 +19,7 @@ from fastapi import HTTPException
 
 @pytest.fixture
 def managed_runtime(monkeypatch):
-    import dashboard_server as dashboard
+    from backend.host import composition as dashboard
 
     server = SimpleNamespace(should_exit=False)
     monkeypatch.setattr(host_server, "CURRENT_UVICORN_SERVER", server)
@@ -52,7 +54,7 @@ def test_handshake_and_auth_work_while_stateful_requests_wait(managed_runtime, m
 
         monkeypatch.setattr(host_lifecycle, "on_startup", recover)
         monkeypatch.setattr(dashboard.WORKSPACE, "build_agentic_app_bootstrap_payload", read_bootstrap)
-        monkeypatch.setattr(dashboard, "authenticate_agent_request", authenticate_mcp)
+        monkeypatch.setattr(transport_auth, "authenticate", authenticate_mcp)
         await asyncio.wait_for(host_lifecycle.start_dashboard_runtime(), 1)
         await asyncio.wait_for(recovery_started.wait(), 1)
         task = host_lifecycle.DASHBOARD_RUNTIME_STARTUP_TASK
@@ -96,25 +98,26 @@ def test_authenticated_shutdown_blocks_work_waiting_for_recovery(managed_runtime
     async def scenario():
         finish_recovery = asyncio.Event()
         request_is_waiting = asyncio.Event()
-        startup_error = host_lifecycle.dashboard_runtime_startup_error
+        shield = asyncio.shield
 
         async def recover():
             await finish_recovery.wait()
 
-        async def observe_wait():
-            request_is_waiting.set()
-            return await startup_error()
+        def observe_wait(task):
+            if task is host_lifecycle.DASHBOARD_RUNTIME_STARTUP_TASK:
+                request_is_waiting.set()
+            return shield(task)
 
         def unexpected_read(**_options):
             pytest.fail("Closing runtime admitted a request queued during recovery")
 
         monkeypatch.setattr(host_lifecycle, "on_startup", recover)
-        monkeypatch.setattr(host_lifecycle, "dashboard_runtime_startup_error", observe_wait)
+        monkeypatch.setattr(asyncio, "shield", observe_wait)
         monkeypatch.setattr(dashboard.WORKSPACE, "build_agentic_app_bootstrap_payload", unexpected_read)
         await host_lifecycle.start_dashboard_runtime()
         task = host_lifecycle.DASHBOARD_RUNTIME_STARTUP_TASK
         headers = {"Authorization": "Bearer offline-startup-token"}
-        path = dashboard.APP_INTERNAL_SHUTDOWN_PATH
+        path = APP_INTERNAL_SHUTDOWN_PATH
         proof = hmac.new(b"offline-startup-token", f"vrcforge.tauri-ipc-bridge.v1\nPOST\n{path}".encode(), hashlib.sha256).hexdigest()
         transport = httpx.ASGITransport(app=dashboard.app, client=("127.0.0.1", 12345))
         async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
@@ -180,7 +183,7 @@ import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 from backend.host import lifecycle as host_lifecycle, server as host_server
 from backend.workspace import selection as workspace_selection
 

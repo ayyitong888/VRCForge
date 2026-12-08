@@ -4,14 +4,14 @@ import ast
 from copy import deepcopy
 from pathlib import Path
 
-import agent_gateway
+from backend.external import gateway_catalog
 import unity_tool_schema_projection as projection
 from mcp_tool_descriptor import identity_scope, read_runtime_identity_required, standardize_tool_descriptor
 
 
 def test_gateway_exports_the_same_canonical_projection_functions() -> None:
-    for name in ("_with_execution_target_schema", "canonical_unity_read_tool_input_schema", "canonical_unity_write_tool_input_schema"):
-        assert getattr(agent_gateway, name) is getattr(projection, name)
+    for name in ("canonical_unity_read_tool_input_schema", "canonical_unity_write_tool_input_schema"):
+        assert getattr(gateway_catalog, name) is getattr(projection, name)
     tree = ast.parse(Path(projection.__file__).read_text(encoding="utf-8"))
     assert {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)} == {
         "__future__", "backend.tools", "copy", "typing", "mcp_tool_descriptor", "unity_read_input_schemas", "outfit_import_receipt", "unity_write_input_schemas",
@@ -49,7 +49,7 @@ def test_projection_never_mutates_shared_nested_schemas() -> None:
 def test_planner_schema_fallback_remains_late_bound(monkeypatch) -> None:
     hint = {"type": "object", "properties": {"projectPath": {"type": "string"}}, "required": ["projectPath"]}
     monkeypatch.setattr(projection.planner_schemas, "planner_tool_input_schema", lambda _name: hint)
-    result = agent_gateway.canonical_unity_write_tool_input_schema("newly_registered_tool")
+    result = gateway_catalog.canonical_unity_write_tool_input_schema("newly_registered_tool")
     assert result["required"] == ["projectPath"]
     assert "executionTarget" not in hint["properties"]
 

@@ -4,7 +4,7 @@ from backend.unity import checkpoint_footprint, checkpoint_io
 from backend.unity import editor as unity_editor
 from pathlib import Path
 import dashboard_server as server
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 
 SCENE_PATH = "Assets/Avatars/FullRun.unity"

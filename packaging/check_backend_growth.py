@@ -30,7 +30,7 @@ def main() -> int:
     failed = False
     for path in PATHS:
         before, after = physical_lines(base, path), physical_lines(tip, path)
-        message = f"{path}: {before if before is not None else 'absent'} -> {after if after is not None else 'absent'}"
+        message = f"{path}: {before or 0} -> {after or 0}"
         if before is None and after is not None:
             message += " (retired path restored)"
             failed = True

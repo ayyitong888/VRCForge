@@ -6,7 +6,7 @@ import pytest
 
 from backend.common import values as backend_values
 from backend.reflection.scheduler import memory_review_background_blocker
-import dashboard_server as server
+from backend.host import composition as server
 from apply_recovery_recheck import probe_recovery_recheck
 from fastapi.testclient import TestClient
 from tests.test_phase1_7_interrupted_recovery_settlement import _make_gateway, _make_project

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from external_tool_result_contract import build_external_tool_error
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 
 def _core_failure_data() -> dict:

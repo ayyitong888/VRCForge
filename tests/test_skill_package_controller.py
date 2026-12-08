@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from backend.tools.contracts import AgentGatewayError
-import dashboard_server
+from backend.host import composition
 from backend.approval.checkpoints import LOCAL_STATE_CHECKPOINT_TARGETS
 from skill_package_controller import (
     SkillPackageController,
@@ -70,7 +70,7 @@ def _ports(service: Any, calls: list[object]) -> SkillPackageControllerPorts:
 
 
 def test_controller_has_typed_ports_direct_routes_and_registry_handlers() -> None:
-    dashboard_source = (ROOT / "dashboard_server.py").read_text(encoding="utf-8")
+    dashboard_source = (ROOT / "backend/host/composition.py").read_text(encoding="utf-8")
     package_source = (ROOT / "backend/skills/packages.py").read_text(encoding="utf-8")
     routes_source = (ROOT / "backend/transport/http/skills.py").read_text(encoding="utf-8")
     write_registrations = (ROOT / "backend/host/register_writes.py").read_text(encoding="utf-8")
@@ -119,22 +119,22 @@ def test_controller_has_typed_ports_direct_routes_and_registry_handlers() -> Non
     ):
         assert forbidden not in owner_source
 
-    owner = dashboard_server.SKILL_PACKAGES.controller
+    owner = composition.SKILL_PACKAGES.controller
     ports = owner._ports  # noqa: SLF001 - composition identity gate.
-    assert ports.make_service == dashboard_server.SKILL_PACKAGES.skill_package_service
-    assert ports.write_lock is dashboard_server.SKILL_PACKAGE_WRITE_LOCK
+    assert ports.make_service == composition.SKILL_PACKAGES.skill_package_service
+    assert ports.write_lock is composition.SKILL_PACKAGE_WRITE_LOCK
     assert ports.project_installed_skill.__defaults__ == (
-        dashboard_server.SKILL_PACKAGES.projection,
+        composition.SKILL_PACKAGES.projection,
     )
     assert (
         ports.set_projected_skill_enabled.__defaults__
-        == (dashboard_server.SKILL_PACKAGES.projection,)
+        == (composition.SKILL_PACKAGES.projection,)
     )
     assert ports.delete_projected_skill.__self__ is (
-        dashboard_server.SKILL_PACKAGES.projection
+        composition.SKILL_PACKAGES.projection
     )
     assert ports.delete_projected_skill.__func__ is type(
-        dashboard_server.SKILL_PACKAGES.projection
+        composition.SKILL_PACKAGES.projection
     ).delete_transaction
     assert ports.make_bad_request.__defaults__ == (AgentGatewayError,)
 
@@ -143,7 +143,7 @@ def test_controller_has_typed_ports_direct_routes_and_registry_handlers() -> Non
         "vrcforge_set_skill_package_enabled": "set_enabled",
         "vrcforge_uninstall_skill_package": "uninstall",
     }.items():
-        registration = dashboard_server.AGENT_GATEWAY._write_handlers[target]  # noqa: SLF001 - registry identity gate.
+        registration = composition.AGENT_GATEWAY._write_handlers[target]  # noqa: SLF001 - registry identity gate.
         handler = registration.handler
         assert handler.__self__ is owner
         assert handler.__func__ is getattr(type(owner), method_name)
@@ -158,7 +158,7 @@ def test_controller_has_typed_ports_direct_routes_and_registry_handlers() -> Non
         assert registration.approval_category == ""
         assert registration.allow_future_category is False
         assert target in LOCAL_STATE_CHECKPOINT_TARGETS
-    restore = dashboard_server.AGENT_GATEWAY._write_handlers[  # noqa: SLF001 - restore remains Gateway-owned.
+    restore = composition.AGENT_GATEWAY._write_handlers[  # noqa: SLF001 - restore remains Gateway-owned.
         "vrcforge_restore_checkpoint"
     ].handler
     assert getattr(restore, "__self__", None) is not owner

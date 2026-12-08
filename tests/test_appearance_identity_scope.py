@@ -37,7 +37,7 @@ def test_same_material_id_does_not_authorize_other_avatar(kind):
 
 @pytest.mark.parametrize("scope",["avatar","component"])
 def test_restore_prepared_scan_and_success_preserve_existing_component(monkeypatch,scope):
- import dashboard_server as d
+ from backend.host import composition as d
  from types import SimpleNamespace
  from prepared_unity_execution import build_prepared_execution_plan
  from test_shader_persisted_receipt import receipt
@@ -51,12 +51,12 @@ def test_restore_prepared_scan_and_success_preserve_existing_component(monkeypat
  args={**target(scope),"avatarPath":"Scene/A"}
  prepared,_=unity_shaders.prepare_shader_material_restore_request(args,None)
  assert [row[0] for row in build_prepared_execution_plan(prepared)]==["vrc_scan_avatar_materials","vrc_apply_material_tuning"]
- assert d.restore_shader_material_plan_approved_sync(prepared)["verified"] is True
+ assert unity_shaders.restore_shader_material_plan_approved_sync(prepared)["verified"] is True
  assert len(scans)==2 and not tuning.DASHBOARD_RUNTIME.shader_undo_stack["Scene/A"]
 
 
 def test_restore_same_material_id_in_other_scene_rejects_before_write(monkeypatch):
- import dashboard_server as d
+ from backend.host import composition as d
  from types import SimpleNamespace
  changes=[{"material_id":"same","semantic_property":"smoothness","after":0.2}]
  monkeypatch.setattr(tuning.DASHBOARD_RUNTIME,"shader_undo_stack",{"Scene/A":[changes]})
@@ -66,7 +66,7 @@ def test_restore_same_material_id_in_other_scene_rejects_before_write(monkeypatc
  prepared,_=unity_shaders.prepare_shader_material_restore_request({**target(),"avatarPath":"Scene/A"},None)
  facts["materials"][0]["renderer_scene_guid"]="2"*32
  monkeypatch.setattr(unity_shaders,"apply_shader_material_tuning_direct",lambda *a:pytest.fail("Wrong scene must not write"))
- with pytest.raises(Exception,match="outside"):d.restore_shader_material_plan_approved_sync(prepared)
+ with pytest.raises(Exception,match="outside"):unity_shaders.restore_shader_material_plan_approved_sync(prepared)
  assert tuning.DASHBOARD_RUNTIME.shader_undo_stack["Scene/A"]==[changes]
 
 
@@ -86,7 +86,7 @@ def test_semantic_public_metadata_preserves_detailed_targets():
 
 @pytest.mark.parametrize("scope",["avatar","component"])
 def test_apply_prepared_target_material_facts_and_receipt(monkeypatch,scope):
- import dashboard_server as d
+ from backend.host import composition as d
  from test_prepared_shader_tuning_writes import _state, _arguments, _core_applied_result
  state=_state();facts=inventory();facts["materials"][0]["material_id"]="mat_skin";state["scopeInventory"]=facts
  monkeypatch.setattr(unity_shaders,"_prepare_shader_tuning_apply_state",lambda request:state)
@@ -94,6 +94,6 @@ def test_apply_prepared_target_material_facts_and_receipt(monkeypatch,scope):
  result=_core_applied_result();result["avatarPath"]="Scene/A"
  monkeypatch.setattr(unity_shaders,"apply_shader_material_tuning_direct",lambda *a:result)
  prepared,_=unity_shaders.prepare_shader_material_apply_request({**_arguments(),**target(scope)},None)
- assert d.apply_shader_material_plan_approved_sync(prepared)["verified"] is True
+ assert unity_shaders.apply_shader_material_plan_approved_sync(prepared)["verified"] is True
  facts["materials"][0]["renderer_component_id"]="changed"
- with pytest.raises(Exception,match="scope.*drifted"):d.apply_shader_material_plan_approved_sync(prepared)
+ with pytest.raises(Exception,match="scope.*drifted"):unity_shaders.apply_shader_material_plan_approved_sync(prepared)

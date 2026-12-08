@@ -1,4 +1,6 @@
 from __future__ import annotations
+from backend.unity import write_contract
+from backend.unity import write_previews
 from backend.unity import approved_writes
 
 from copy import deepcopy
@@ -9,8 +11,8 @@ import pytest
 
 from backend.common import values as backend_values
 from backend.tools.contracts import AgentGatewayError
-import dashboard_server
-from agent_gateway import AgentGateway
+from backend.host import composition
+from backend.host.gateway import AgentGateway
 from material_shader_assignment import (
     APPROVAL_PREVIEW_SCHEMA,
     MaterialShaderAssignmentError,
@@ -563,7 +565,7 @@ def test_registered_plan_tool_returns_the_same_authoritative_preview() -> None:
         patch("backend.unity.asset_previews.load_dashboard_settings"),
         patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=result) as invoke,
     ):
-        preview = dashboard_server.preview_material_shader_assignment_sync(
+        preview = write_previews.preview_material_shader_assignment_sync(
             {
                 "projectPath": str(project),
                 "rendererPath": "Body",
@@ -576,8 +578,8 @@ def test_registered_plan_tool_returns_the_same_authoritative_preview() -> None:
     assert preview["preview"]["schema"] == APPROVAL_PREVIEW_SCHEMA
     assert invoke.call_args.args[1] == "vrc_set_material_shader"
     assert invoke.call_args.args[2]["preview"] is True
-    assert "vrc_set_material_shader" in dashboard_server.REQUIRED_VRCFORGE_UNITY_TOOLS
-    assert "vrcforge_preview_material_shader_assignment" in dashboard_server.AGENT_GATEWAY._tools
+    assert "vrc_set_material_shader" in write_contract.REQUIRED_VRCFORGE_UNITY_TOOLS
+    assert "vrcforge_preview_material_shader_assignment" in composition.AGENT_GATEWAY._tools
 
 def test_shader_approval_accepts_impact_facts_without_a_commitment():
     payload = preview_payload()

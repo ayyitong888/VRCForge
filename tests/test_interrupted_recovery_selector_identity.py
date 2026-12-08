@@ -3,9 +3,9 @@ from dataclasses import replace
 from unittest.mock import Mock
 import pytest
 from backend.tools.contracts import AgentGatewayError
-import dashboard_server as d
+from backend.host import composition as d
 import backend.approval.recovery as domain
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 TOOLS=['vrcforge_resolve_interrupted_apply_recovery','vrcforge_preview_interrupted_apply_recovery','vrcforge_export_interrupted_apply_incident_bundle']
 

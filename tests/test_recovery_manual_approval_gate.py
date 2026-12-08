@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 
 import backend.approval.recovery
-import dashboard_server
+from backend.host import composition
 from agent_approval_policy import OWNED_ROLLBACK_ARGUMENT
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_task_loop import TASK_LOOP_SCHEMA
 from dashboard_api_models import AgentApprovalScopeRequest
 from tests.test_recovery_safety_scope import scoped_incident
@@ -120,7 +120,7 @@ def test_checkpoint_restore_reuses_only_the_approved_incident_scope(tmp_path, mo
     assert controller.read_text(encoding="utf-8") == "partially saved controller"
     if changed_scope is None:
         decisions = replace(
-            dashboard_server.APPROVAL_DECISIONS, transactions=gateway.approval_transactions,
+            composition.APPROVAL_DECISIONS, transactions=gateway.approval_transactions,
             goals=gateway.goal, desktop=gateway.desktop, shell=gateway.shell, continuations=gateway.continuations,
         )
         approval_id = result["approval"]["id"]

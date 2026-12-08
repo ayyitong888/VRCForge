@@ -1,21 +1,23 @@
 from __future__ import annotations
+import external_mcp_tool_blocks
+import unity_tool_schema_projection
+import unity_write_input_schemas
 from unity_execution_plans_scene import build_scene_execution_plan
 
 from types import SimpleNamespace
 from pathlib import Path
 
 from backend.unity import scene as unity_scene
-import agent_gateway
 from backend.unity import skinning as unity_skinning
-import dashboard_server
+from backend.host import composition
 import unity_mcp_tool_contract
 from backend.approval.transactions import _build_recovery_readback_hint
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 
 def test_remap_schema_is_shared_and_exposed_in_avatar_block() -> None:
-    source_schema = agent_gateway.EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_remap_skinned_mesh_bone"]
-    schema = agent_gateway.canonical_unity_write_tool_input_schema("vrcforge_remap_skinned_mesh_bone")
+    source_schema = unity_write_input_schemas.EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_remap_skinned_mesh_bone"]
+    schema = unity_tool_schema_projection.canonical_unity_write_tool_input_schema("vrcforge_remap_skinned_mesh_bone")
     assert schema["additionalProperties"] is False
     assert schema["required"] == [
         "projectPath", "gameObjectPath", "componentIndex", "boneIndex",
@@ -23,8 +25,8 @@ def test_remap_schema_is_shared_and_exposed_in_avatar_block() -> None:
     ]
     assert set(source_schema["properties"]) < set(schema["properties"])
     assert set(schema["properties"]) - set(source_schema["properties"]) == {"checkpointChoice"}
-    assert "vrcforge_remap_skinned_mesh_bone" in agent_gateway.EXTERNAL_MCP_WRITE_TOOL_BLOCKS["avatar"]
-    assert "vrcforge_remap_skinned_mesh_bone" in dashboard_server.AGENT_GATEWAY.approval_transactions.registered_write_target_names()
+    assert "vrcforge_remap_skinned_mesh_bone" in external_mcp_tool_blocks.EXTERNAL_MCP_WRITE_TOOL_BLOCKS["avatar"]
+    assert "vrcforge_remap_skinned_mesh_bone" in composition.AGENT_GATEWAY.approval_transactions.registered_write_target_names()
     from pathlib import Path
     core_contract = (Path(__file__).resolve().parents[1] / "Assets/VRCForge/Editor/MCP/VRCForgeMcpToolContract.cs").read_text()
     assert f'ToolContractVersion = "{unity_mcp_tool_contract.TOOL_CONTRACT_VERSION}"' in core_contract
@@ -209,7 +211,7 @@ def _remap_recovery(
 
 def test_original_remap_recovery_is_settled_by_exact_component_slot_and_paths(monkeypatch, tmp_path: Path) -> None:
     (tmp_path / "Assets").mkdir()
-    monkeypatch.setattr(dashboard_server.RECOVERY_READBACK, "unity_status", SimpleNamespace(
+    monkeypatch.setattr(composition.RECOVERY_READBACK, "unity_status", SimpleNamespace(
         build_unity_status_snapshot=lambda project_root: {"connected": True}))
     monkeypatch.setattr(unity_scene, "get_gameobject_sync", lambda params: {
         "ok": True, "gameObjectPath": params["gameObjectPath"],
@@ -245,7 +247,7 @@ def test_original_remap_recovery_is_settled_by_exact_component_slot_and_paths(mo
         "object": {"exactHierarchyPath": "Avatar/Tail", "globalObjectId": "object-tail"},
         "component": {"type": "UnityEngine.SkinnedMeshRenderer", "globalObjectId": "component-1"},
     }
-    result = dashboard_server.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(recovery)
+    result = composition.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(recovery)
     assert result["status"] == "done"
     assert result["needsUserAttention"] is False
     assert result["readback"]["boneIndex"] == 183
@@ -253,7 +255,7 @@ def test_original_remap_recovery_is_settled_by_exact_component_slot_and_paths(mo
 
 def test_remap_recovery_distinguishes_not_executed_and_unresolved_slot(monkeypatch, tmp_path: Path) -> None:
     (tmp_path / "Assets").mkdir()
-    monkeypatch.setattr(dashboard_server.RECOVERY_READBACK, "unity_status", SimpleNamespace(
+    monkeypatch.setattr(composition.RECOVERY_READBACK, "unity_status", SimpleNamespace(
         build_unity_status_snapshot=lambda project_root: {"connected": True}))
     monkeypatch.setattr(unity_scene, "get_gameobject_sync", lambda params: {
         "ok": True, "gameObjectPath": params["gameObjectPath"],
@@ -265,7 +267,7 @@ def test_remap_recovery_distinguishes_not_executed_and_unresolved_slot(monkeypat
         "meshName": "Ear Mesh", "allUsedBonesResolved": True,
         "usedBones": [{"index": 145, "gameObjectPath": "Donor/Armature/Hips/Spine/Chest/Neck/Head/EarRoot"}],
     })
-    not_executed = dashboard_server.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(
+    not_executed = composition.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(
         _remap_recovery(
             tmp_path,
             game_object_path="Avatar/Ears",
@@ -282,7 +284,7 @@ def test_remap_recovery_distinguishes_not_executed_and_unresolved_slot(monkeypat
         "meshName": "Ear Mesh", "allUsedBonesResolved": True,
         "usedBones": [{"index": 145, "gameObjectPath": "Avatar/Armature/Hips/Spine/Chest/Neck/Head/New_Ear_Rig"}],
     })
-    done = dashboard_server.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(
+    done = composition.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(
         _remap_recovery(
             tmp_path,
             game_object_path="Avatar/Ears",
@@ -299,7 +301,7 @@ def test_remap_recovery_distinguishes_not_executed_and_unresolved_slot(monkeypat
         "meshName": "Ear Mesh", "allUsedBonesResolved": True,
         "usedBones": [{"index": 145, "gameObjectPath": "Avatar/Armature/Hips/Spine/Chest/Neck/Head/Unexpected"}],
     })
-    unresolved = dashboard_server.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(
+    unresolved = composition.RECOVERY_READBACK.probe_interrupted_apply_recovery_readback(
         _remap_recovery(
             tmp_path,
             game_object_path="Avatar/Ears",

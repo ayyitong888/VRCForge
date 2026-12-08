@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from execution_target import (
     EXECUTION_TARGET_SCHEMA,
     ExecutionTargetError,

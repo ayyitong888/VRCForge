@@ -131,7 +131,7 @@ static void Main(string[] args){
             assert outcome["nextAction"] == payload["nextAction"]
     assert counts == {"missing": 4, "blank": 8, "snapshot": 8}
 
-    from agent_gateway import create_agent_mcp_app
+    from external_mcp_approval import create_agent_mcp_app
     from tests.test_native_runtime_gateway import setup_gateway, call, run
     from tests.test_internal_external_tool_result_parity import TOOL_NAME, _mcp_2026_tool_call
 

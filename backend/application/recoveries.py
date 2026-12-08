@@ -9,6 +9,7 @@ from backend.approval.transactions import AgentApprovalTransactionService
 from backend.common import values as backend_values
 from backend.common.values import ensure_dict, ensure_dict_payload
 from backend.tools.contracts import AgentGatewayError
+from backend.unity import job_status as unity_job_status
 from backend.workspace.connection import build_agent_connection_request
 from dashboard_api_models import ConnectionRequest
 from vrchat_blendshape_agent import Settings, invoke_unity_mcp
@@ -80,4 +81,13 @@ async def request_interrupted_recovery_restore(
         "preview": preview, "agent_name": "desktop-agent",
     })
     await broadcast("agentApprovals", {"approvals": [display_approval(row) for row in list_approvals()]})
+    return payload
+
+
+def get_unitypackage_import_status_sync(params: dict[str, Any], *, approvals: AgentApprovalTransactionService) -> dict[str, Any]:
+    payload = unity_job_status._read_unitypackage_import_status_sync(params)
+    if payload.get("status") == "completed":
+        reconciled = approvals.reconcile_unitypackage_import_recovery(params, payload)
+        if reconciled:
+            payload["reconciledRecoveries"] = reconciled
     return payload

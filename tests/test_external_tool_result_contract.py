@@ -165,7 +165,7 @@ def test_external_retry_disposition_is_consistent_with_effect_evidence():
 
 
 def test_mcp_write_projection_does_not_reapply_stale_outer_retryability(tmp_path):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     response = gateway._external_mcp_write_result("vrcforge_write_asset", {

@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_runtime_event_projection import project_runtime_turn_event
 from chat_snapshot_transport import snapshot_page
 from dashboard_api_models import ChatTranscriptsRequest

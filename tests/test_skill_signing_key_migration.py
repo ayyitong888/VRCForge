@@ -198,9 +198,9 @@ def test_dashboard_routes_use_expected_paths_aliases_and_redact_password(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import dashboard_server
+    from backend.host import composition
 
-    paths = {route.path: route.endpoint for route in dashboard_server.app.routes if hasattr(route, "endpoint")}
+    paths = {route.path: route.endpoint for route in composition.app.routes if hasattr(route, "endpoint")}
     assert "/api/app/skill-packages/official-key" in paths
     assert "/api/app/skill-packages/official-key/export" in paths
     assert "/api/app/skill-packages/official-key/import" in paths
@@ -208,7 +208,7 @@ def test_dashboard_routes_use_expected_paths_aliases_and_redact_password(
     source_root = tmp_path / "source"
     source_service, _, pair = make_owner(source_root, create_key=True, publisher="VRCForge Studio")
     monkeypatch.setattr(runtime_paths, "DATA_DIR", source_root)
-    monkeypatch.setattr(dashboard_server.SKILL_PACKAGES, "skill_package_service", lambda: source_service)
+    monkeypatch.setattr(composition.SKILL_PACKAGES, "skill_package_service", lambda: source_service)
     assert paths["/api/app/skill-packages/official-key"]()["key"]["fingerprint"] == pair.fingerprint
     backup = tmp_path / "route-backup.json"
     export_request = OfficialSkillSigningKeyExportRequest.model_validate(
@@ -221,7 +221,7 @@ def test_dashboard_routes_use_expected_paths_aliases_and_redact_password(
     target_root = tmp_path / "target"
     target_service, _, _ = make_owner(target_root)
     monkeypatch.setattr(runtime_paths, "DATA_DIR", target_root)
-    monkeypatch.setattr(dashboard_server.SKILL_PACKAGES, "skill_package_service", lambda: target_service)
+    monkeypatch.setattr(composition.SKILL_PACKAGES, "skill_package_service", lambda: target_service)
     import_request = OfficialSkillSigningKeyImportRequest.model_validate(
         {"backupPath": str(backup), "passphrase": PASSPHRASE, "replace": False}
     )

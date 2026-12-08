@@ -104,7 +104,7 @@ def test_original_persisted_capture_restore_and_image_authorization(monkeypatch,
     assert len(uris) == 12
     assert 'scene-capture-preview' not in json.dumps(response)
     registry = McpResourceRegistry(registry_dir)
-    import dashboard_server as server
+    from backend.host import composition as server
     monkeypatch.setattr(server, 'AGENT_GATEWAY', SimpleNamespace(resources=SimpleNamespace(registry=registry), runtime_runs=instance))
     monkeypatch.setattr(session_handoff_storage, '_load_handoff_chat', lambda chat_id, scope: chat
                         if chat_id == chat['id'] and scope == chat['projectPath'] else None)

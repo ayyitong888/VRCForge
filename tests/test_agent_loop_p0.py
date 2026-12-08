@@ -35,7 +35,7 @@ from fastapi.testclient import TestClient
 from backend.common import redaction, values as backend_values
 from backend.tools import contracts as tool_contracts
 from backend.workspace import guard as workspace_guard
-import dashboard_server
+from backend.host import composition
 from backend.tasks.questions import find_current_pending_question
 from approved_unity_execution import current_approved_unity_execution
 from agent_harness_journey import RuntimeJourneyReceiptAuthority
@@ -67,13 +67,13 @@ def provider_plan_fixture(test):
 
 class AgentLoopP0Tests(unittest.TestCase):
     def setUp(self) -> None:
-        self.gateway = dashboard_server.AGENT_GATEWAY
+        self.gateway = composition.AGENT_GATEWAY
         # Keep the provider lane local to this fixture.  The runtime planner
         # now resolves its provider configuration before invoking the patched
         # request seam; without this, these tests stop at provider admission
         # and never exercise their existing mocked planner responses.
         self.fixture_provider_config = patch.object(
-            dashboard_server.PROVIDER_CONFIGURATION,
+            composition.PROVIDER_CONFIGURATION,
             "current_api_config",
             return_value=ProviderApiConfig(
                 provider="openai",
@@ -84,21 +84,21 @@ class AgentLoopP0Tests(unittest.TestCase):
         )
         self.fixture_provider_config_mock = self.fixture_provider_config.start()
         # These fixtures script the main plan. Keep its optional directory selection offline too.
-        selection = patch.object(dashboard_server._RUNTIME_PLANNER_MODEL, "select_knowledge",
+        selection = patch.object(composition._RUNTIME_PLANNER_MODEL, "select_knowledge",
                                  return_value=PlannerModelResult("{}"))
         selection.start()
         self.addCleanup(selection.stop)
         # Planner calls are mocked below, including turns with a provider override.
         # Resolve their metadata without contacting an unrelated provider catalogue.
         fixture_catalog = patch.object(
-            dashboard_server.PROVIDER_MODEL_CATALOG, "resolve_context_limit", return_value=None
+            composition.PROVIDER_MODEL_CATALOG, "resolve_context_limit", return_value=None
         )
         fixture_catalog.start()
         self.addCleanup(fixture_catalog.stop)
         # TestClient shutdown closes the process-owned Provider planner. Each
         # unittest method models a fresh live App process, so reopen that owner
         # explicitly instead of weakening production shutdown fail-closed.
-        dashboard_server._RUNTIME_PLANNER_MODEL.workers.start()
+        composition._RUNTIME_PLANNER_MODEL.workers.start()
         self.gateway.shell.start()
         self.temp_dir = tempfile.TemporaryDirectory()
         root = Path(self.temp_dir.name)
@@ -223,7 +223,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                                       finish_reason="stop")
 
         with patch.object(gateway.turns.runtime_planner.turn_scope, "native_conversation_binding", return_value="fixture-native-binding"), \
-             patch.object(dashboard_server._RUNTIME_PLANNER_MODEL, "plan_native", side_effect=native_response):
+             patch.object(composition._RUNTIME_PLANNER_MODEL, "plan_native", side_effect=native_response):
             first = gateway.turns.run_turn({
                 "message": first_request, "session_id": target_session,
                 "client_turn_id": "native-queue-only-seed-turn",
@@ -364,7 +364,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             "action": "reply", "reply": "I could not select the right tool to inspect the outfit.",
             "completion_claim": {"satisfied": False}, "continueLoop": False,
         }
-        with patch.object(dashboard_server._RUNTIME_PLANNER_MODEL, "plan", side_effect=[
+        with patch.object(composition._RUNTIME_PLANNER_MODEL, "plan", side_effect=[
             PlannerModelResult(text=json.dumps(choice), usage={}, reasoning={}, planner_label="fixture")
             for choice in (wrong, wrong, incomplete)
         ]) as model:
@@ -437,7 +437,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                                     read_scope=read_scope, restored_absent_paths=restored_absent_paths)
 
         with patch.object(
-            dashboard_server._RUNTIME_PLANNER_MODEL,
+            composition._RUNTIME_PLANNER_MODEL,
             "plan",
             side_effect=lambda prompt: PlannerModelResult(
                 text=json.dumps((planner_prompts.append(prompt) or next(plans))),
@@ -504,7 +504,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             ]
         )
         with patch.object(
-            dashboard_server._RUNTIME_PLANNER_MODEL,
+            composition._RUNTIME_PLANNER_MODEL,
             "plan",
             side_effect=lambda _prompt: PlannerModelResult(
                 text=json.dumps(next(plans)), usage={}, reasoning={}, planner_label="fixture"
@@ -543,7 +543,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             {"action": "reply", "reply": "Discovery corrected; no write performed.",
              "completion_claim": {"satisfied": True, "evidence_action_ids": [action_id]}},
         ])
-        with patch.object(dashboard_server._RUNTIME_PLANNER_MODEL, "plan", side_effect=lambda _prompt:
+        with patch.object(composition._RUNTIME_PLANNER_MODEL, "plan", side_effect=lambda _prompt:
             PlannerModelResult(text=json.dumps(next(plans)), usage={}, reasoning={}, planner_label="fixture")):
             result = self.gateway.turns.run_turn({
                 "message": "Discover available diagnostics", "provider": "openai", "model": "fixture",
@@ -597,7 +597,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             }},
         ])
         with patch.object(
-            dashboard_server._RUNTIME_PLANNER_MODEL,
+            composition._RUNTIME_PLANNER_MODEL,
             "plan",
             side_effect=lambda _prompt: PlannerModelResult(
                 text=json.dumps(next(plans)), usage={}, reasoning={}, planner_label="fixture"
@@ -639,7 +639,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             ]
         )
         with patch.object(
-            dashboard_server._RUNTIME_PLANNER_MODEL,
+            composition._RUNTIME_PLANNER_MODEL,
             "plan",
             side_effect=lambda _prompt: PlannerModelResult(
                 text=json.dumps(next(plans)),
@@ -833,7 +833,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         with patch.object(
             gateway.turns.runtime_planner, "plan_agent_turn", side_effect=plan_write
         ), patch("backend.unity.scene.invoke_unity_mcp") as invoke_unity:
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.post(
                     "/api/app/agent/message",
                     json={
@@ -878,7 +878,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             side_effect=lambda _owner, tool, params, agent_name=None, owner_id="", *,
             read_scope=None, restored_absent_paths=frozenset(): fake_skill(tool, params, agent_name),
         ):
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.post(
                     "/api/app/agent/message",
                     json={
@@ -967,7 +967,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             autospec=True,
             side_effect=AssertionError("an explicit scene-root target must not scan avatars"),
         ):
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.post(
                     "/api/app/agent/message",
                     json={
@@ -1053,7 +1053,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             claim.complete()
             return applied_result
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             initial = client.post(
                 "/api/app/agent/message",
                 json={
@@ -1261,7 +1261,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         try:
             with patch.object(gateway.turns.runtime_planner, "plan_agent_turn", side_effect=plan_turn), \
                  patch.object(gateway.continuations, "resume_runtime_task_after_approval", side_effect=resume_with_context_observation), \
-                 TestClient(dashboard_server.app) as client:
+                 TestClient(composition.app) as client:
                 initial_response = client.post("/api/app/agent/message", json={
                     "message": "Perform the approved test action and inspect the bound project.",
                     "projectPath": project_root,
@@ -1302,7 +1302,7 @@ class AgentLoopP0Tests(unittest.TestCase):
     @provider_plan_fixture
     def test_rejected_write_returns_to_the_original_task_as_needs_user_action(self) -> None:
         project = self._unity_project()
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             initial = client.post(
                 "/api/app/agent/message",
                 json={
@@ -1331,7 +1331,7 @@ class AgentLoopP0Tests(unittest.TestCase):
     @provider_plan_fixture
     def test_failed_approved_handler_returns_to_the_original_task_without_replay(self) -> None:
         project = self._unity_project()
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             initial = client.post(
                 "/api/app/agent/message",
                 json={
@@ -1744,7 +1744,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         import shutil
         from bundled_skill_delivery import SKILL_NAME
 
-        source = Path(dashboard_server.__file__).parent / "examples/skill-packages/vrcforge-first-run-guide"
+        source = Path(__file__).resolve().parents[1] / "examples/skill-packages/vrcforge-first-run-guide"
         shutil.copytree(source, self.gateway.skills.user_skills_dir / SKILL_NAME)
         arguments = {"projectPath": str(Path(self.temp_dir.name)), "avatarPath": "FinalAvatar"}
         action_id = canonical_action_id("skill", "vrcforge_scan_wardrobe", arguments)
@@ -1918,7 +1918,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             claim.complete()
             return applied_result
 
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             initial = client.post(
                 "/api/app/agent/message",
                 json={
@@ -1958,7 +1958,7 @@ class AgentLoopP0Tests(unittest.TestCase):
     def test_blocked_approved_write_can_be_rejected_before_retry(self) -> None:
         gateway = self.gateway
         project = self._unity_project()
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             initial = client.post(
                 "/api/app/agent/message",
                 json={
@@ -2028,7 +2028,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             side_effect=lambda _owner, tool, params, agent_name=None, owner_id="", *,
             read_scope=None, restored_absent_paths=frozenset(): fake_skill(tool, params, agent_name),
         ):
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.post(
                     "/api/app/agent/message",
                     json={"message": "add a new object to the model"},
@@ -2061,7 +2061,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             "shellParams": {"cwd": self.temp_dir.name}, "continueLoop": True, "nextStep": "call_shell",
         }
         with patch.object(
-            dashboard_server.PROVIDER_MODEL_CATALOG, "resolve_context_limit", return_value=100_000,
+            composition.PROVIDER_MODEL_CATALOG, "resolve_context_limit", return_value=100_000,
         ), patch.object(
             gateway.turns.runtime_planner, "plan_agent_turn",
             side_effect=[dict(plan), dict(plan), {"planner": "llm", "reply": "Done", "nextStep": "done"}],
@@ -2091,7 +2091,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             "vrchat_blendshape_agent.request_llm_plan_with_metadata",
             side_effect=RuntimeError("no provider connected"),
         ):
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.post(
                     "/api/app/agent/message",
                     json={"message": "just chat with me about the weather"},
@@ -2136,7 +2136,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             }
 
         with patch.object(gateway.shell, "execute", side_effect=execute_shell):
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.post(
                     "/api/app/agent/message",
                     json={
@@ -2303,7 +2303,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         with patch(
             "vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=fake_llm
         ), patch.object(
-            type(dashboard_server.SUB_AGENT_COLLABORATION),
+            type(composition.SUB_AGENT_COLLABORATION),
             "create_task",
             autospec=True,
             side_effect=create_task,
@@ -2363,7 +2363,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             }
 
         with patch.object(
-            type(dashboard_server.SUB_AGENT_COLLABORATION),
+            type(composition.SUB_AGENT_COLLABORATION),
             "create_task",
             autospec=True,
             side_effect=create_task,
@@ -2536,7 +2536,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             return LlmPlanResponse(text=text, reasoning={}, usage={})
 
         with patch.object(model_sdk, "request_llm_plan_with_metadata", side_effect=request), patch.object(
-            dashboard_server.EVENT_BUS, "broadcast_from_sync", side_effect=lambda kind, payload: events.append((kind, payload)),
+            composition.EVENT_BUS, "broadcast_from_sync", side_effect=lambda kind, payload: events.append((kind, payload)),
         ), patch.object(self.gateway.shell, "execute", return_value={
             "ok": True, "status": "executed", "sessionId": "stream-gate-shell",
             "session": {"sessionId": "stream-gate-shell", "status": "finished"},
@@ -3303,7 +3303,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 autospec=True,
                 side_effect=fake_skill,
             ):
-                with TestClient(dashboard_server.app) as client:
+                with TestClient(composition.app) as client:
                     response = client.post(
                         "/api/app/agent/message",
                         json={
@@ -3395,7 +3395,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         }), patch.object(
             type(gateway.runtime_skills), "execute", autospec=True, side_effect=fake_skill,
         ):
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.post(
                     "/api/app/agent/message",
                     json={
@@ -3468,7 +3468,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 autospec=True,
                 side_effect=fake_skill,
             ):
-                with TestClient(dashboard_server.app) as client:
+                with TestClient(composition.app) as client:
                     response = client.post(
                         "/api/app/agent/message",
                         json={
@@ -3525,7 +3525,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                     "result": {"ok": False, "error": "shell failed"},
                 },
             ):
-                with TestClient(dashboard_server.app) as client:
+                with TestClient(composition.app) as client:
                     response = client.post(
                         "/api/app/agent/message",
                         json={
@@ -3617,7 +3617,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 autospec=True,
                 side_effect=fake_skill,
             ):
-                with TestClient(dashboard_server.app) as client:
+                with TestClient(composition.app) as client:
                     response = client.post(
                         "/api/app/agent/message",
                         json={
@@ -3707,7 +3707,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 autospec=True,
                 side_effect=fake_skill,
             ):
-                with TestClient(dashboard_server.app) as client:
+                with TestClient(composition.app) as client:
                     response = client.post(
                         "/api/app/agent/message",
                         json={
@@ -3737,7 +3737,7 @@ class AgentLoopP0Tests(unittest.TestCase):
     def test_provider_model_followup_replies_without_tooling(self) -> None:
         gateway = self.gateway
         with patch.object(type(gateway.runtime_skills), "execute", autospec=True) as execute_skill:
-            with TestClient(dashboard_server.app) as client:
+            with TestClient(composition.app) as client:
                 response = client.post(
                     "/api/app/agent/message",
                     json={
@@ -4144,7 +4144,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             )
 
         with patch.object(
-            dashboard_server.PROVIDER_CONFIGURATION,
+            composition.PROVIDER_CONFIGURATION,
             "current_api_config",
             return_value=ProviderApiConfig(
                 provider="openai",
@@ -4153,7 +4153,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 model="gpt-4o",
             ),
         ), patch.object(
-            dashboard_server.PROVIDER_CONFIGURATION,
+            composition.PROVIDER_CONFIGURATION,
             "current_vision_config",
             return_value=SimpleNamespace(
                 provider="",
@@ -4163,7 +4163,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 enabled=False,
             ),
         ), patch.object(
-            dashboard_server._RUNTIME_PLANNER_MODEL,
+            composition._RUNTIME_PLANNER_MODEL,
             "plan",
             side_effect=plan_visual_journey,
         ) as request_model:
@@ -4436,7 +4436,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                     return {"tool": tool_name, "status": "executed", "result": raw,
                             "outcome": {"status": "ok", "summary": "observed"}}
 
-                with patch.object(dashboard_server.PROVIDER_MODEL_CATALOG, "resolve_context_limit", return_value=65536), patch.object(
+                with patch.object(composition.PROVIDER_MODEL_CATALOG, "resolve_context_limit", return_value=65536), patch.object(
                     gateway.turns.runtime_planner, "plan_agent_turn", side_effect=lambda *_a, **_k: next(plans),
                 ), patch.object(
                     type(gateway.runtime_skills), "execute", autospec=True, side_effect=execute,
@@ -4543,7 +4543,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             )
 
         with patch.object(
-            dashboard_server.PROVIDER_CONFIGURATION,
+            composition.PROVIDER_CONFIGURATION,
             "current_api_config",
             return_value=ProviderApiConfig(
                 provider="deepseek",
@@ -4552,7 +4552,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 model="deepseek-chat",
             ),
         ), patch.object(
-            dashboard_server.PROVIDER_CONFIGURATION,
+            composition.PROVIDER_CONFIGURATION,
             "current_vision_config",
             return_value=SimpleNamespace(
                 provider="",
@@ -4562,7 +4562,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 enabled=False,
             ),
         ), patch.object(
-            dashboard_server._RUNTIME_PLANNER_MODEL,
+            composition._RUNTIME_PLANNER_MODEL,
             "plan",
             side_effect=plan_visual_failure,
         ) as request_model:
@@ -4689,7 +4689,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         approval_count = len(gateway.approval_transactions.list_approvals())
 
         with patch.object(
-            dashboard_server.PROVIDER_CONFIGURATION,
+            composition.PROVIDER_CONFIGURATION,
             "current_api_config",
             return_value=ProviderApiConfig(
                 provider="",
@@ -4698,7 +4698,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 model="",
             ),
         ), patch.object(
-            dashboard_server.PROVIDER_CONFIGURATION,
+            composition.PROVIDER_CONFIGURATION,
             "current_vision_config",
             return_value=SimpleNamespace(
                 provider="",
@@ -4750,7 +4750,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         approval_count = len(gateway.approval_transactions.list_approvals())
 
         with patch.object(
-            dashboard_server.PROVIDER_CONFIGURATION,
+            composition.PROVIDER_CONFIGURATION,
             "current_api_config",
             return_value=ProviderApiConfig(
                 provider="",
@@ -4839,7 +4839,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         project = self._unity_project()
         model_tool_name = next(
             tool.name
-            for tool in dashboard_server.create_runtime_planner_catalog().read(
+            for tool in composition.create_runtime_planner_catalog().read(
                 "execution", project_context_active=True
             ).routable_tools
             if tool.runtime_name == "vrcforge_create_gameobject"
@@ -5253,7 +5253,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(gateway.runtime_sessions.checkpoint_choice("checkpoint-correction-session")["mode"], "skip")
 
     def _app_user_message(self, payload):
-        client = TestClient(dashboard_server.app)
+        client = TestClient(composition.app)
         self.addCleanup(client.close)
         response = client.post("/api/app/agent/message", json=payload)
         self.assertEqual(response.status_code, 200, response.text)

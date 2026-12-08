@@ -7,7 +7,7 @@ from zipfile import ZipFile
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_unity_path_guard import UnityPathGuard
 from tests.test_agent_shell_service import service
 
@@ -509,7 +509,7 @@ def test_user_requested_irreversible_executes_directly_under_full_permission_and
 
 
 def test_shell_tool_schema_and_description_advertise_direct_user_requested_irreversible():
-    import dashboard_server
+    from backend.host import composition
     from backend.tools.schemas import planner_tool_input_schema
 
     schema = planner_tool_input_schema("vrcforge_execute_shell")
@@ -518,7 +518,7 @@ def test_shell_tool_schema_and_description_advertise_direct_user_requested_irrev
     assert "userRequestBasis" in props
     assert "without asking again or refusing" in props["userRequestedIrreversible"]["description"]
 
-    registered = dashboard_server.AGENT_GATEWAY._tools["vrcforge_execute_shell"]
+    registered = composition.AGENT_GATEWAY._tools["vrcforge_execute_shell"]
     assert "git reset --hard" in registered.description
     assert "refs/tags" in registered.description and "refs/stash" in registered.description
     assert "do not ask the user again and do not refuse" in registered.description

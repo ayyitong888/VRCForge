@@ -4,7 +4,7 @@ from unittest.mock import call, patch
 
 import pytest
 
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 from backend.unity import shaders as unity_shaders, tuning
 from external_mcp_tool_blocks import EXTERNAL_MCP_READ_TOOL_BLOCKS
 from internal_tool_blocks import canonical_tool_owner

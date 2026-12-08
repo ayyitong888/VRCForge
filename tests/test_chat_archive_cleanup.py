@@ -1,9 +1,10 @@
+from dashboard_api_models import ChatTranscriptsRequest
 import json
 
 from backend.common import atomic_io
 from backend.sessions import project_index as chat_project_index
 from backend.sessions import transcripts
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 from chat_transcript_archive import ARCHIVE_REF_KEY, blob_path
 from fastapi import HTTPException
 import pytest
@@ -27,14 +28,14 @@ def test_committed_chat_delete_prunes_its_archive_blob(tmp_path, monkeypatch):
     }
 
     created, _chats, _groups = transcripts.write_chat_transcripts_storage(
-        dashboard.ChatTranscriptsRequest(chats=[chat]),
+        ChatTranscriptsRequest(chats=[chat]),
     )
     ref = json.loads(store.read_text(encoding="utf-8"))["chats"][0]["items"][0][ARCHIVE_REF_KEY]
     archived_body = blob_path(store, ref["digest"])
     assert archived_body.is_file()
 
     deleted, _chats, _groups = transcripts.write_chat_transcripts_storage(
-        dashboard.ChatTranscriptsRequest(chats=[], sourceRevisions=created["sourceRevisions"]),
+        ChatTranscriptsRequest(chats=[], sourceRevisions=created["sourceRevisions"]),
     )
 
     assert json.loads(store.read_text(encoding="utf-8"))["chats"] == []
@@ -59,7 +60,7 @@ def test_failed_chat_snapshot_commit_preserves_previous_archive_blob(tmp_path, m
         }],
     }
     created, _chats, _groups = transcripts.write_chat_transcripts_storage(
-        dashboard.ChatTranscriptsRequest(chats=[chat]),
+        ChatTranscriptsRequest(chats=[chat]),
     )
     original = store.read_bytes()
     ref = json.loads(original)["chats"][0]["items"][0][ARCHIVE_REF_KEY]
@@ -74,7 +75,7 @@ def test_failed_chat_snapshot_commit_preserves_previous_archive_blob(tmp_path, m
     monkeypatch.setattr(atomic_io, "atomic_write_text", fail_transcript_write)
     with pytest.raises(HTTPException) as failure:
         transcripts.write_chat_transcripts_storage(
-            dashboard.ChatTranscriptsRequest(chats=[], sourceRevisions=created["sourceRevisions"]),
+            ChatTranscriptsRequest(chats=[], sourceRevisions=created["sourceRevisions"]),
         )
 
     assert failure.value.status_code == 500
@@ -103,14 +104,14 @@ def test_committed_removal_of_last_project_chat_prunes_project_archive_blob(tmp_
         }],
     }
     created, _chats, _groups = transcripts.write_chat_transcripts_storage(
-        dashboard.ChatTranscriptsRequest(chats=[chat]),
+        ChatTranscriptsRequest(chats=[chat]),
     )
     ref = json.loads(project_store.read_text(encoding="utf-8"))["chats"][0]["items"][0][ARCHIVE_REF_KEY]
     archived_body = blob_path(project_store, ref["digest"])
     assert archived_body.is_file()
 
     deleted, _chats, _groups = transcripts.write_chat_transcripts_storage(
-        dashboard.ChatTranscriptsRequest(chats=[], sourceRevisions=created["sourceRevisions"]),
+        ChatTranscriptsRequest(chats=[], sourceRevisions=created["sourceRevisions"]),
     )
 
     assert not project_store.exists()

@@ -11,8 +11,8 @@ import pytest
 
 from backend.unity import scene as unity_scene
 import backend.approval.transactions as transactions
-import dashboard_server as ds
-from agent_gateway import AgentGateway
+from backend.host import composition as ds
+from backend.host.gateway import AgentGateway
 from prepared_file_imports import capture_regular_file
 from prepared_outfit_import_workflow_service import _journal_import_progress
 from prepared_unity_execution import build_prepared_execution_plan, install_prepared_calls
@@ -55,7 +55,7 @@ def _approve_and_apply(gateway: AgentGateway, tool: str, args: dict, *, session_
 
 
 def test_delete_recovery_only_accepts_a_confirmed_absence(monkeypatch, tmp_path):
-    import dashboard_server as ds
+    from backend.host import composition as ds
     from types import SimpleNamespace
 
     monkeypatch.setattr(ds.RECOVERY_READBACK, "unity_status", SimpleNamespace(build_unity_status_snapshot=lambda **_: {"connected": True}))

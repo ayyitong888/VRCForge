@@ -8,7 +8,7 @@ EXPECTED = {'vrcforge_apply_parameter_optimization': ['avatarPath', 'dry_run', '
 
 @pytest.fixture(scope="module")
 def descriptors():
-    import dashboard_server as server
+    from backend.host import composition as server
     gateway = server.AGENT_GATEWAY
     external = {item["name"]: item for item in gateway.build_external_mcp_tools("execution", tool_blocks=["*"])}
     return gateway, external

@@ -138,7 +138,7 @@ def test_standalone_press_reports_actual_button_without_claiming_checkpoint(cont
 
 @pytest.mark.parametrize("execution_mode", ["roslyn_full_auto", "approval"])
 def test_standalone_reload_uses_generic_approval_without_core_binding(context, monkeypatch, tmp_path, execution_mode):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     project, windows, click, _source, lookup = context
     windows[0]["controls"][1]["text"] = "Reload"
@@ -268,7 +268,8 @@ def test_dismiss_does_not_close_owned_custom_editor_window(context):
 
 def test_external_mcp_dismiss_uses_native_lane_without_core(context, monkeypatch, tmp_path):
     import jsonschema
-    from agent_gateway import AgentGateway, canonical_unity_write_tool_input_schema
+    from backend.host.gateway import AgentGateway
+    from unity_tool_schema_projection import canonical_unity_write_tool_input_schema
     project, windows, click, _source, lookup = context
     for folder in ("Assets", "Packages", "ProjectSettings"):
         (project / folder).mkdir(exist_ok=True)

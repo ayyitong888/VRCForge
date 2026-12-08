@@ -2,7 +2,7 @@ from tests.compaction_fixture import make_compactor
 import json
 from types import SimpleNamespace
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_handoff_folding import pack_native_handoff
 from agent_handoff_graph import parse_handoff_graph, serialize_handoff_graph
 from agent_native_handoff_blocks import NATIVE_MACHINE_HANDOFF_ID
@@ -11,10 +11,10 @@ from tests.test_native_model_handoff import _request
 
 
 def test_first_compaction_indexes_completed_native_receipts_and_archives_older_pages(tmp_path, monkeypatch):
-    import dashboard_server
+    from backend.host import composition
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
 
     class SummaryModel:
         def plan(self, _prompt, **_kwargs):

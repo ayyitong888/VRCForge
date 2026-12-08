@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from backend.common import values as backend_values
-import dashboard_server
+from backend.host import composition
 
 
 def _settings():
@@ -31,7 +31,7 @@ def test_prepared_refresh_wiring_polls_existing_core_job_and_accepts_done_withou
         return backend_values.McpResult(0, "", "", {"structuredContent": body})
 
     monkeypatch.setattr(import_jobs, "invoke_unity_mcp", invoke)
-    result = dashboard_server.PREPARED_OUTFIT_IMPORT_APPROVED_WRITE._ports.refresh_assets(
+    result = composition.PREPARED_OUTFIT_IMPORT_APPROVED_WRITE._ports.refresh_assets(
         _settings(), {"projectPath": "D:/Fixture", "resolvePackages": False, "packageResolveTimeoutSeconds": 120}
     )
     assert result["ok"] is True and result["status"] == "done" and result["completionKnown"] is True
@@ -55,6 +55,6 @@ def test_prepared_refresh_wiring_reports_terminal_compile_failure(monkeypatch):
         }})
 
     monkeypatch.setattr(import_jobs, "invoke_unity_mcp", invoke)
-    result = dashboard_server.PREPARED_OUTFIT_IMPORT_APPROVED_WRITE._ports.refresh_assets(_settings(), {"projectPath": "D:/Fixture", "resolvePackages": False, "packageResolveTimeoutSeconds": 120})
+    result = composition.PREPARED_OUTFIT_IMPORT_APPROVED_WRITE._ports.refresh_assets(_settings(), {"projectPath": "D:/Fixture", "resolvePackages": False, "packageResolveTimeoutSeconds": 120})
     assert result["ok"] is False and result["status"] == "failed" and result["completionKnown"] is True
     assert calls == ["vrc_refresh_asset_database", "vrc_poll_job"]

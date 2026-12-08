@@ -1,4 +1,5 @@
 from __future__ import annotations
+import external_mcp_tool_blocks
 from backend.unity import approved_writes
 
 import json
@@ -9,8 +10,7 @@ import pytest
 
 from backend.common import values as backend_values
 from backend.tools import contracts as tool_contracts
-import agent_gateway
-import dashboard_server
+from backend.host import composition
 from authoritative_unity_writes import prepare_authoritative_unity_write
 from backend.approval.transactions import _explicit_write_preconditions, _verify_prepared_write_preconditions
 from external_tool_result_contract import build_external_tool_error
@@ -297,7 +297,7 @@ def test_core_and_external_registry_include_only_the_atomic_copy_surface() -> No
     # Verify actual block membership after its definitions move to a leaf owner.
     gateway = json.dumps({
         block: sorted(names)
-        for block, names in agent_gateway.EXTERNAL_MCP_READ_TOOL_BLOCKS.items()
+        for block, names in external_mcp_tool_blocks.EXTERNAL_MCP_READ_TOOL_BLOCKS.items()
     })
     tool = (root / "Assets/VRCForge/Editor/Generic/DuplicateProjectAssetTool.cs").read_text(encoding="utf-8")
 
@@ -308,7 +308,7 @@ def test_core_and_external_registry_include_only_the_atomic_copy_surface() -> No
     assert len(commands) == EXPECTED_TOOL_COUNT + len(internal_reads)
     assert commands[TOOL_NAME] == ("VRCForge.Editor.DuplicateProjectAssetTool", "RequiresApproval")
     assert "PreviewMode = VRCForgePreviewMode.Explicit" in tool
-    assert "vrcforge_duplicate_project_asset" in dashboard_server.AGENT_GATEWAY._write_handlers
+    assert "vrcforge_duplicate_project_asset" in composition.AGENT_GATEWAY._write_handlers
     assert '"vrcforge_preview_project_asset_duplicate"' in gateway
     assert "AssetDatabase.CopyAsset" in tool
     assert "AssetDatabase.MoveAsset" not in tool
@@ -319,7 +319,7 @@ def test_core_and_external_registry_include_only_the_atomic_copy_surface() -> No
 
 
 def test_external_copy_handler_binds_the_exact_core_execution_plan() -> None:
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers[  # noqa: SLF001
+    handler = composition.AGENT_GATEWAY._write_handlers[  # noqa: SLF001
         "vrcforge_duplicate_project_asset"
     ]
     canonical, _approval = bind_authoritative_preview(wrapper(), preview_payload())
@@ -643,10 +643,10 @@ def test_classified_folder_apply_verifies_exact_created_chain():
 
 
 def test_asset_copy_and_checkpoint_tool_descriptions_match_actual_modes():
-    copy_description = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_duplicate_project_asset"].description
+    copy_description = composition.AGENT_GATEWAY._write_handlers["vrcforge_duplicate_project_asset"].description
     assert "Single-copy mode may preview and create missing destination parent folders" in copy_description
     assert "Batch copies (1..128) require existing destination parent folders" in copy_description
-    checkpoint_description = dashboard_server.AGENT_GATEWAY._tools["vrcforge_list_checkpoints"].description
+    checkpoint_description = composition.AGENT_GATEWAY._tools["vrcforge_list_checkpoints"].description
     assert "git checkpoints" not in checkpoint_description.lower()
     assert "project-file archives" in checkpoint_description
     assert "local-state archives" in checkpoint_description

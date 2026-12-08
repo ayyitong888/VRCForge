@@ -11,6 +11,7 @@ from typing import Any, Callable, Literal, Mapping
 
 from backend.common import values as backend_values
 from backend.common.values import dedupe_strings, ensure_dict_payload, ensure_list_payload, normalize_string_list
+from backend.tools.contracts import AgentGatewayError
 from backend.unity import editor, results as unity_results, scene, tuning as avatar_tuning, vision_audit
 from backend.unity.results import UnityOperationRejected
 from dashboard_api_models import (
@@ -29,14 +30,17 @@ from prepared_shader_tuning_writes import (
     canonical_storage_value as shader_storage_value,
     require_avatar_material_scope,
     require_exact_evidence as require_exact_shader_evidence,
+    require_shader_receipt_avatar,
     shader_scope_scan_arguments,
 )
-from prepared_unity_execution import PREPARED_UNITY_EXECUTION_ARGUMENT_KEY, install_prepared_calls
+from prepared_unity_execution import PREPARED_UNITY_EXECUTION_ARGUMENT_KEY, install_prepared_calls, prepared_call, prepared_evidence
 from shader_material_inventory import project_selected_material_summary, require_material_inventory
 from vrchat_blendshape_agent import (
     Settings, UnityMcpError, create_material_tuning_plan, create_shader_visual_review,
     invoke_unity_mcp, provider_display_name,
 )
+
+map_write_error: Callable[[Exception], Exception]
 
 
 load_dashboard_settings: Callable[[Any], Settings]
@@ -1176,3 +1180,184 @@ def preview_agent_shader_apply(params: dict[str, Any]) -> dict[str, Any]:
             "params": state["coreArguments"],
         },
     }
+
+
+def apply_shader_material_plan_approved_sync(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Execute only the approval-sealed shader call after a fresh fact scan."""
+    core_write_started = False
+    try:
+        request = ShaderMaterialApplyRequest(**arguments)
+        evidence = prepared_evidence(arguments)
+        if not isinstance(evidence, dict):
+            raise RuntimeError("Prepared shader evidence is invalid.")
+        state = _prepare_shader_tuning_apply_state(request)
+        scope_facts = require_avatar_material_scope(arguments, state["avatarPath"], state.get("scopeInventory"), state["validatedChanges"])
+        if evidence.get("avatarPath") != state["avatarPath"]:
+            raise RuntimeError("Prepared shader avatar selection drifted after approval.")
+        if evidence.get("historyId") != (request.history_id or ""):
+            raise RuntimeError("Prepared shader history target drifted after approval.")
+        require_exact_shader_evidence(evidence.get("scopeFacts"), scope_facts, "selected material scope")
+        tool_name, tool_arguments = prepared_call(arguments, 1)
+        if tool_name != "vrc_apply_material_tuning":
+            raise RuntimeError("Prepared shader Core call is invalid.")
+        if _shader_change_targets(tool_arguments["changes"]) != _shader_change_targets(state["validatedChanges"]):
+            raise RuntimeError("Prepared shader target values drifted after approval.")
+        core_write_started = True
+        result = apply_shader_material_tuning_direct(state["settings"], state["avatarPath"], tool_arguments["changes"])
+        if result.get("ok") is False:
+            raise RuntimeError(result.get("error") or "Shader material apply was rejected by Unity Core.")
+        require_shader_receipt_avatar(arguments, state["avatarPath"], result)
+        applied = require_shader_apply_readback(result, tool_arguments["changes"])
+        skipped = [*state["skippedChanges"], *list(result.get("skipped") or [])]
+        backup_changes = build_shader_restore_changes(applied)
+        if backup_changes:
+            with SHADER_UNDO_LOCK:
+                avatar_tuning.DASHBOARD_RUNTIME.shader_undo_stack.setdefault(state["avatarPath"], []).append(backup_changes)
+                undo_depth = len(avatar_tuning.DASHBOARD_RUNTIME.shader_undo_stack.get(state["avatarPath"], []))
+        else:
+            with SHADER_UNDO_LOCK:
+                undo_depth = len(avatar_tuning.DASHBOARD_RUNTIME.shader_undo_stack.get(state["avatarPath"], []))
+        committed_warning = ""
+        if request.history_id:
+            try:
+                mark_shader_tuning_history_applied(request.history_id)
+            except Exception as exc:  # Core already committed; do not make retry appear safe.
+                committed_warning = f"Unity changes committed, but history metadata was not updated: {exc}"
+        response = {
+            **shader_verified_receipt_fields(result),
+            "ok": True,
+            "avatarPath": state["avatarPath"],
+            "result": result,
+            "appliedChanges": applied,
+            "skippedChanges": skipped,
+            "warnings": state["warnings"],
+            "undoDepth": undo_depth,
+        }
+        if committed_warning:
+            response.update({"committed": True, "committedWithWarning": True, "warning": committed_warning})
+        return response
+    except (RuntimeError, UnityMcpError, ValueError) as exc:
+        emit_log("error", "shader", "Failed to apply shader material tuning.", {"error": str(exc)})
+        if not core_write_started:
+            exc = AgentGatewayError(
+                str(exc),
+                cause_code="prepared_shader_prewrite_rejected",
+                failure_layer="external_mcp_write_execution",
+                failure_phase="before_unity_core_call",
+                operation_kind="write",
+                tool="vrcforge_apply_shader_tuning",
+                tool_routing_started=False,
+                mutation_started=False,
+                committed=False,
+                commit_state="not_started",
+            )
+        raise map_write_error(exc) from exc
+
+
+def restore_shader_material_plan_approved_sync(arguments: dict[str, Any]) -> dict[str, Any]:
+    try:
+        from prepared_shader_tuning_writes import _arguments_with_effective_target
+        arguments = _arguments_with_effective_target(arguments)
+        request = ShaderMaterialRestoreRequest(**arguments)
+        evidence = prepared_evidence(arguments)
+        if not isinstance(evidence, dict):
+            raise RuntimeError("Prepared shader restore evidence is invalid.")
+        avatar_path = (request.avatar_path or avatar_tuning.DASHBOARD_RUNTIME.current_avatar_path or "").strip()
+        if avatar_path != evidence.get("avatarPath"):
+            raise RuntimeError("Prepared shader restore avatar drifted after approval.")
+        with SHADER_UNDO_LOCK:
+            stack = avatar_tuning.DASHBOARD_RUNTIME.shader_undo_stack.get(avatar_path) or []
+            has_scope = arguments.get("executionTarget") is not None
+            tool_name, tool_arguments = prepared_call(arguments, 1 if has_scope else 0)
+            if tool_name != "vrc_apply_material_tuning" or tool_arguments.get("avatarPath") != avatar_path:
+                raise RuntimeError("Prepared shader restore Core call is invalid.")
+            restore_changes = tool_arguments["changes"]
+            require_avatar_material_scope(arguments, avatar_path)
+            scope_facts = None
+            if arguments.get("executionTarget") is not None:
+                scan_arguments = shader_scope_scan_arguments(avatar_path, restore_changes)
+                scan_tool, sealed_scan = prepared_call(arguments, 0)
+                if scan_tool != "vrc_scan_avatar_materials":
+                    raise RuntimeError("Prepared shader restore scope scan is invalid.")
+                require_exact_shader_evidence(sealed_scan, scan_arguments, "restore scope scan")
+                inventory = scan_shader_materials_direct(load_dashboard_settings(request), avatar_path,
+                    material_ids=scan_arguments["materialIds"], include_textures=False)
+                scope_facts = require_avatar_material_scope(arguments, avatar_path, inventory, restore_changes)
+            settings = load_dashboard_settings(request)
+            result = apply_shader_material_tuning_direct(settings, avatar_path, restore_changes)
+            if result.get("ok") is False:
+                raise RuntimeError(result.get("error") or "Shader material restore was rejected by Unity Core.")
+            require_shader_receipt_avatar(arguments, avatar_path, result)
+            applied = require_shader_apply_readback(result, restore_changes)
+            skipped = list(result.get("skipped") or [])
+            # A failed Core call leaves the undo point intact.  Only success consumes it.
+            for index in range(len(stack) - 1, -1, -1):
+                if stack[index] == restore_changes:
+                    del stack[index]
+                    break
+            undo_depth = len(stack)
+        return {**shader_verified_receipt_fields(result), "ok": True, "avatarPath": avatar_path, "result": result, "restoredChanges": applied, "skippedChanges": skipped, "undoDepth": undo_depth}
+    except (RuntimeError, UnityMcpError, ValueError) as exc:
+        emit_log("error", "shader", "Failed to restore shader material tuning.", {"error": str(exc)})
+        raise map_write_error(exc) from exc
+
+
+def _apply_saved_shader_tuning_approved_sync(arguments: dict[str, Any], source_type: str) -> dict[str, Any]:
+    try:
+        request = ShaderMaterialPlanRequest(**arguments)
+        evidence = prepared_evidence(arguments)
+        if not isinstance(evidence, dict) or evidence.get("sourceType") != source_type:
+            raise RuntimeError("Prepared saved shader evidence is invalid.")
+        source_id, saved_payload = _saved_shader_source_from_arguments(arguments, source_type)
+        if source_id != evidence.get("sourceId"):
+            raise RuntimeError("Prepared saved shader source record drifted after approval.")
+        linked_history_id = str(evidence.get("linkedHistoryId") or "")
+        state = _prepare_saved_shader_tuning_state(request, saved_payload, source_type)
+        scope_facts = require_avatar_material_scope(arguments, state["avatarPath"], state.get("scopeInventory"), state["validatedChanges"])
+        if state["avatarPath"] != evidence.get("avatarPath"):
+            raise RuntimeError("Prepared saved shader avatar selection drifted after approval.")
+        require_exact_shader_evidence(evidence.get("scopeFacts"), scope_facts, "selected material scope")
+        tool_name, tool_arguments = prepared_call(arguments)
+        if tool_name != "vrc_apply_material_tuning":
+            raise RuntimeError("Prepared saved shader Core call is invalid.")
+        if _shader_change_targets(tool_arguments["changes"]) != _shader_change_targets(state["validatedChanges"]):
+            raise RuntimeError("Prepared shader target values drifted after approval.")
+        result = apply_shader_material_tuning_direct(state["settings"], state["avatarPath"], tool_arguments["changes"])
+        if result.get("ok") is False:
+            raise RuntimeError(result.get("error") or "Saved shader replay was rejected by Unity Core.")
+        require_shader_receipt_avatar(arguments, state["avatarPath"], result)
+        applied = require_shader_apply_readback(result, tool_arguments["changes"])
+        restore_changes = build_shader_restore_changes(applied)
+        if restore_changes:
+            with SHADER_UNDO_LOCK:
+                avatar_tuning.DASHBOARD_RUNTIME.shader_undo_stack.setdefault(state["avatarPath"], []).append(restore_changes)
+                undo_depth = len(avatar_tuning.DASHBOARD_RUNTIME.shader_undo_stack.get(state["avatarPath"], []))
+        else:
+            with SHADER_UNDO_LOCK:
+                undo_depth = len(avatar_tuning.DASHBOARD_RUNTIME.shader_undo_stack.get(state["avatarPath"], []))
+        metadata_warning = _mark_saved_shader_metadata(source_type, source_id, linked_history_id)
+        response = {
+            **shader_verified_receipt_fields(result),
+            "ok": True,
+            "sourceType": source_type,
+            "avatarPath": state["avatarPath"],
+            "result": result,
+            "appliedChanges": applied,
+            "skippedChanges": [*state["skippedChanges"], *list(result.get("skipped") or [])],
+            "warnings": state["warnings"],
+            "undoDepth": undo_depth,
+        }
+        if metadata_warning:
+            response.update({"committed": True, "committedWithWarning": True, "warning": metadata_warning})
+        return response
+    except (RuntimeError, UnityMcpError, ValueError) as exc:
+        emit_log("error", "shader", "Failed to apply saved shader tuning.", {"error": str(exc)})
+        raise map_write_error(exc) from exc
+
+
+def reapply_shader_tuning_history_approved_sync(arguments: dict[str, Any]) -> dict[str, Any]:
+    return _apply_saved_shader_tuning_approved_sync(arguments, "history")
+
+
+def apply_shader_tuning_preset_approved_sync(arguments: dict[str, Any]) -> dict[str, Any]:
+    return _apply_saved_shader_tuning_approved_sync(arguments, "preset")

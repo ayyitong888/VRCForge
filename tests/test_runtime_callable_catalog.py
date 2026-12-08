@@ -2,7 +2,7 @@ from backend.agent import responses as planner_responses
 from backend.tools import scoped_catalog
 import pytest
 
-import dashboard_server as host
+from backend.host import composition as host
 from backend.tools.contracts import RUNTIME_BLOCKED_SKILLS
 from backend.tools.schemas import validate_planner_tool_arguments
 from tests.test_runtime_planner_service import native_call

@@ -7,8 +7,8 @@ import re
 import pytest
 from fastapi.testclient import TestClient
 
-import dashboard_server as dashboard
-from agent_gateway import AgentGateway
+from backend.host import composition as dashboard
+from backend.host.gateway import AgentGateway
 from agent_handoff_folding import task_narrative
 from agent_handoff_graph import parse_handoff_graph
 from agent_runtime_input import RuntimeInputSource

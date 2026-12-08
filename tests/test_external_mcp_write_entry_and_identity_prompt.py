@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from backend.agent import cancellation as runtime_stop
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from tests.execution_target_fixtures import project_identity
 from mcp_prompt_registry import McpPromptError
 from backend.external.resource_contract import McpResourceError
@@ -280,7 +280,7 @@ def test_exception_cause_chain_messages_are_bounded():
 
 
 def test_budget_pause_cancels_waiting_turn_questions(tmp_path):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "cfg.json", tmp_path / "audit")
     gateway.questions.create({

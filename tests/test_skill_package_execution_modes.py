@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from backend.external.config import AgentGatewayConfig
 from backend.skills.catalog import PROJECTED_SKILL_STATE_SCHEMA
 from backend.approval.review import review_auto_approval

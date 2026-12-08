@@ -15,8 +15,8 @@ from tests.test_runtime_planner_service import service
 @pytest.fixture
 def catalog_leaves():
     # Use the real registered catalog/handler inventory, not a hand-maintained list.
-    import dashboard_server
-    return scoped_catalog.internal_tool_block_leaves(dashboard_server.AGENT_GATEWAY.turns.runtime_planner.catalog_view.read('execution', project_context_active=True))
+    from backend.host import composition
+    return scoped_catalog.internal_tool_block_leaves(composition.AGENT_GATEWAY.turns.runtime_planner.catalog_view.read('execution', project_context_active=True))
 
 
 def raw_directory(leaves, selector=None):
@@ -158,7 +158,7 @@ def test_unknown_directory_shape_retains_unique_fields():
 
 @pytest.mark.parametrize("direct_leaf", [False, True])
 def test_actual_native_requests_browse_load_and_execute_without_global_directory(tmp_path, monkeypatch, direct_leaf):
-    import dashboard_server as d
+    from backend.host import composition as d
     from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
     from backend.context.observations import planner_tool_usage_description
     from tests.test_runtime_planner_service import FakeCatalog

@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-import dashboard_server
+from backend.host import composition
 from unity_write_input_schemas import EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS
 from wardrobe_outfit_workflow_service import (
     finalize_add_modular_avatar_component_verification,
@@ -385,7 +385,7 @@ def test_structured_field_rejects_nested_incomplete_marker() -> None:
 
 
 def test_registered_write_handler_uses_readback_finalizer() -> None:
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_add_modular_avatar_component"]
+    handler = composition.AGENT_GATEWAY._write_handlers["vrcforge_add_modular_avatar_component"]
     assert handler.verification_finalize_handler is not None
 
 

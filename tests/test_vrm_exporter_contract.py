@@ -1,9 +1,10 @@
+from backend.unity import write_contract
 from backend.unity import approved_writes
 from pathlib import Path
 
 from agent_builtin_skill_catalog import BUILTIN_SKILL_OVERRIDES
-import agent_gateway
-import dashboard_server
+from backend.host import gateway as gateway_host
+from backend.host import composition
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,10 +53,10 @@ def test_vrm_export_restricts_output_and_validates_vrm1_content_before_replace()
 
 
 def test_vrm_export_is_registered_as_a_medium_risk_approved_static_unity_write():
-    assert "vrc_export_vrm" in dashboard_server.REQUIRED_VRCFORGE_UNITY_TOOLS
-    assert "vrc_export_vrm" in dashboard_server.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
-    dashboard_server.register_agent_gateway_tools()
-    write_handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_export_vrm"]
+    assert "vrc_export_vrm" in write_contract.REQUIRED_VRCFORGE_UNITY_TOOLS
+    assert "vrc_export_vrm" in write_contract.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
+    composition.register_agent_gateway_tools()
+    write_handler = composition.AGENT_GATEWAY._write_handlers["vrcforge_export_vrm"]
     assert write_handler.risk_level == "medium"
     assert write_handler.risk_level_resolver is not None
     assert write_handler.risk_level_resolver({"overwrite": False}) == "medium"
@@ -67,10 +68,10 @@ def test_vrm_export_is_registered_as_a_medium_risk_approved_static_unity_write()
     assert "confirmRights=true" in override["inputs"][0]
     assert "does not replace" in override["backupRestore"]
 
-    config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
+    config = composition.AGENT_GATEWAY.external_config.ensure_config()
     skills = {
         skill["name"]: skill
-        for skill in dashboard_server.AGENT_GATEWAY.skills.build_skill_registry(
+        for skill in composition.AGENT_GATEWAY.skills.build_skill_registry(
             config
         )["skills"]
         if skill.get("source") == "builtin"
@@ -90,7 +91,7 @@ def test_vrm_export_is_registered_as_a_medium_risk_approved_static_unity_write()
 
 
 def test_vrm_write_handler_only_delegates_to_the_static_allowlisted_unity_tool(monkeypatch):
-    dashboard_server.register_agent_gateway_tools()
+    composition.register_agent_gateway_tools()
     calls = []
     monkeypatch.setattr(
         approved_writes,
@@ -104,7 +105,7 @@ def test_vrm_write_handler_only_delegates_to_the_static_allowlisted_unity_tool(m
         "confirmRights": True,
         "outputPath": "Assets/VRCForge/Exports/avatar.vrm",
     }
-    result = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_export_vrm"].handler(
+    result = composition.AGENT_GATEWAY._write_handlers["vrcforge_export_vrm"].handler(
         arguments
     )
 
@@ -113,8 +114,8 @@ def test_vrm_write_handler_only_delegates_to_the_static_allowlisted_unity_tool(m
 
 
 def test_vrm_overwrite_escalates_to_high_risk_and_blocks_auto_approval(tmp_path):
-    source_handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_export_vrm"]
-    gateway = agent_gateway.AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
+    source_handler = composition.AGENT_GATEWAY._write_handlers["vrcforge_export_vrm"]
+    gateway = gateway_host.AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
     gateway.approval_transactions.register_write_handler(
         "vrcforge_export_vrm",
         source_handler.description,

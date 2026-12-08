@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-import dashboard_server
-from agent_gateway import AgentGateway
+from backend.host import composition
+from backend.host.gateway import AgentGateway
 from backend.skills.catalog import parse_skill_markdown
 from dashboard_api_models import SkillPackageExportRequest
 from skill_packages import SkillPackageError, SkillPackageService
@@ -18,7 +18,7 @@ from tests.test_skill_package_projection_service import _projection
 @pytest.fixture
 def creator_gateway(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("VRCFORGE_USER_DATA_DIR", raising=False)
-    gateway = dashboard_server.AGENT_GATEWAY
+    gateway = composition.AGENT_GATEWAY
     previous = gateway.external_config.path, gateway.audit_dir
     configure_paths(gateway, tmp_path / "creator" / "config.json", tmp_path / "creator" / "audit")
     try:
@@ -46,7 +46,7 @@ def test_creator_edit_dev_export_install_preserves_declared_reference(
     gateway.skills.update_user_skill("creator-roundtrip", {"title": "Edited Creator Skill"})
     skill_bytes = (source / "SKILL.md").read_bytes()
     package = tmp_path / "creator.vsk"
-    export = next(r.endpoint for r in dashboard_server.app.routes if r.name == "app_export_skill_package")
+    export = next(r.endpoint for r in composition.app.routes if r.name == "app_export_skill_package")
     result = export(SkillPackageExportRequest(
         skillName="creator-roundtrip", outputPath=str(package),
     ))
@@ -84,7 +84,7 @@ def test_creator_export_invalid_declared_reference_leaves_no_package(
     })
     output = tmp_path / "invalid.vsk"
     with pytest.raises(SkillPackageError):
-        dashboard_server.SKILL_PACKAGES.export_skill_package_sync({"skillName": "invalid-reference", "outputPath": str(output)})
+        composition.SKILL_PACKAGES.export_skill_package_sync({"skillName": "invalid-reference", "outputPath": str(output)})
     assert not output.exists()
 
 
@@ -113,9 +113,9 @@ def test_imported_vsk_export_preserves_original_manifest_and_declared_files(
     original = service.export_dev(source, tmp_path / "original.vsk").package_path
     installed = service.install(original)
     _projection(gateway.skills.user_skills_dir).project_installed(installed.installed_path, installed.preview.manifest)
-    monkeypatch.setattr(dashboard_server.SKILL_PACKAGES, "skill_package_service", lambda: service)
+    monkeypatch.setattr(composition.SKILL_PACKAGES, "skill_package_service", lambda: service)
     output = tmp_path / "roundtrip.vsk"
-    exported = dashboard_server.SKILL_PACKAGES.export_skill_package_sync({"skillName": "original-roundtrip", "outputPath": str(output)})
+    exported = composition.SKILL_PACKAGES.export_skill_package_sync({"skillName": "original-roundtrip", "outputPath": str(output)})
     assert exported["exported"]["manifest"] == manifest
     with zipfile.ZipFile(output) as archive:
         assert archive.read("instructions/SKILL.md") == skill_bytes

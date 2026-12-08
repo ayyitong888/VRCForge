@@ -10,7 +10,7 @@ const app = fs.readFileSync("src/App.tsx", "utf8");
 const commands = fs.readFileSync("src-tauri/src/commands.rs", "utf8");
 const tauriMain = fs.readFileSync("src-tauri/src/main.rs", "utf8");
 const service = fs.readFileSync("app_update_service.py", "utf8");
-const gateway = fs.readFileSync("agent_gateway.py", "utf8");
+const gateway = fs.readFileSync("backend/host/gateway.py", "utf8");
 const preferences = fs.readFileSync("src/lib/app-preferences.ts", "utf8");
 const tauriConfig = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8"));
 

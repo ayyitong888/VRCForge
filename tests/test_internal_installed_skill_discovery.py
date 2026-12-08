@@ -19,7 +19,7 @@ from backend.agent.planner import RuntimePlannerService
 
 @pytest.fixture
 def installed_guide(tmp_path):
-    import dashboard_server as app
+    from backend.host import composition as app
     gateway = app.AGENT_GATEWAY
     previous = gateway.external_config.path, gateway.audit_dir
     configure_paths(gateway, tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")

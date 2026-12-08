@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 
 from backend.tools.contracts import AgentGatewayError
-import dashboard_server
-from agent_gateway import AgentGateway
+from backend.host import composition
+from backend.host.gateway import AgentGateway
 from backend.skills.catalog import (
     runtime_skill_package_audit_context,
     parse_skill_markdown,
@@ -66,7 +66,7 @@ def _controller(
 ) -> SkillPackageController:
     return SkillPackageController(
         replace(
-            dashboard_server.SKILL_PACKAGES.controller._ports,  # noqa: SLF001 - local typed transaction fixture.
+            composition.SKILL_PACKAGES.controller._ports,  # noqa: SLF001 - local typed transaction fixture.
             make_service=lambda: service,
             project_installed_skill=lambda installed, manifest, enabled: (
                 projection.project_installed(
@@ -89,7 +89,7 @@ def _governance(
 ) -> SkillPackageGovernanceService:
     return SkillPackageGovernanceService(
         replace(
-            dashboard_server.SKILL_PACKAGES.governance._ports,  # noqa: SLF001 - local typed transaction fixture.
+            composition.SKILL_PACKAGES.governance._ports,  # noqa: SLF001 - local typed transaction fixture.
             make_service=lambda: service,
             disable_projected_skills=lambda manifests: (
                 projection.set_enabled_batch(manifests, False)

@@ -19,7 +19,7 @@ from skill_packages import SkillPackageService
 
 @pytest.fixture
 def docs_profile(tmp_path, monkeypatch):
-    import dashboard_server as app
+    from backend.host import composition as app
 
     monkeypatch.delenv("VRCFORGE_USER_DATA_DIR", raising=False)
     gateway = app.AGENT_GATEWAY

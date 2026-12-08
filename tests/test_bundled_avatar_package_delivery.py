@@ -27,7 +27,7 @@ SOURCES = [*sorted(path for path in (ROOT / "artifacts/skills").glob("vrcforge-a
 
 @pytest.fixture
 def profile(tmp_path, monkeypatch):
-    import dashboard_server as app
+    from backend.host import composition as app
 
     gateway = app.AGENT_GATEWAY
     previous = gateway.external_config.path, gateway.audit_dir

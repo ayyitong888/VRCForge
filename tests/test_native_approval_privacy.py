@@ -3,7 +3,7 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_task_loop import TASK_LOOP_SCHEMA, approval_task_context
 from backend.application.approvals import public_approval_http_payload
 

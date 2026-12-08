@@ -46,7 +46,7 @@ async def _worker(root):
     socket.socket.connect = forbidden_network
     socket.create_connection = forbidden_network
     import httpx
-    import dashboard_server as server
+    from backend.host import composition as server
     from dashboard_api_models import AgentRuntimeMessageRequest
     assert server.APP_AUTH.required
     assert server.runtime_paths.USER_DATA_DIR == root

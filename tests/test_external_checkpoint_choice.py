@@ -9,7 +9,7 @@ import pytest
 
 from backend.tools.contracts import AgentGatewayError
 from backend.approval.transactions import AgentApprovalTransactionService
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from tests.external_mcp_approval_support import review_external_proposal
 
 

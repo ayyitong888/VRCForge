@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 from backend.providers.configuration_service import ProviderApiConfig
 from provider_test_integration_service import ProviderTextProbeRunner, ProviderProbeSdkPorts
 from tests.test_provider_test_integration_service import _probe_policy

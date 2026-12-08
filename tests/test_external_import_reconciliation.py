@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 import backend.approval.transactions as transactions
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from prepared_outfit_import_workflow_service import _journal_import_progress
 from prepared_unity_execution import install_prepared_calls, build_prepared_execution_plan
 from unity_import_recovery import import_operation_journal_path

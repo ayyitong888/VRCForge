@@ -139,7 +139,7 @@ def test_plan_queue_envelope_survives_reload(tmp_path):
 @pytest.mark.parametrize("route", [{"provider": "custom", "model": "worker", "thinkingLevel": "high"}, None])
 def test_queue_admission_reload_and_dispatch_retain_orchestrator_route(tmp_path, monkeypatch, route, queue_routes):
     from unittest.mock import Mock
-    import dashboard_server as host
+    from backend.host import composition as host
 
     gateway, _, _ = setup_gateway(tmp_path, [])
     monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
@@ -165,7 +165,7 @@ def test_queue_admission_reload_and_dispatch_retain_orchestrator_route(tmp_path,
 
 
 def test_queue_steers_only_matching_active_orchestrator_route(tmp_path, monkeypatch, queue_routes):
-    import dashboard_server as host
+    from backend.host import composition as host
 
     entered, release = threading.Event(), threading.Event()
     def provider(_request):
@@ -200,7 +200,7 @@ def test_queue_steers_only_matching_active_orchestrator_route(tmp_path, monkeypa
 @pytest.mark.parametrize("saved_mode,replay_mode", [(True, None), (True, False), (False, True)])
 def test_queued_replay_uses_persisted_plan_mode(tmp_path, monkeypatch, saved_mode, replay_mode):
     from unittest.mock import Mock
-    import dashboard_server as host
+    from backend.host import composition as host
 
     gateway, _, _ = setup_gateway(tmp_path, [])
     queued = gateway.turns.steering.enqueue_runtime_followup({
@@ -242,7 +242,7 @@ def test_same_chat_execute_after_explicit_plan_exit_runs_authorized_request(tmp_
 
 @pytest.mark.parametrize("active_mode", [False, True])
 def test_mode_change_while_restored_turn_is_running_queues_its_own_mode(tmp_path, monkeypatch, active_mode, queue_routes):
-    import dashboard_server as host
+    from backend.host import composition as host
 
     entered, release = threading.Event(), threading.Event()
     result = []

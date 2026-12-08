@@ -7,7 +7,8 @@ from threading import Event
 import httpx
 from starlette.testclient import TestClient
 
-from agent_gateway import AgentGateway, create_agent_mcp_app
+from backend.host.gateway import AgentGateway
+from external_mcp_approval import create_agent_mcp_app
 from agent_mcp_2026 import PROTOCOL_VERSION
 from agent_mcp_standard import LATEST_PROTOCOL_VERSION, run_standard_stdio_loop
 from tests.external_mcp_approval_support import review_external_proposal

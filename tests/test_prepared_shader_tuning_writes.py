@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from dashboard_api_models import ShaderMaterialApplyRequest
+from fastapi import HTTPException
 from types import SimpleNamespace
 
 import pytest
 
 from backend.unity import shaders as unity_shaders
-import dashboard_server
+from backend.host import composition
 import backend.unity.tuning as tuning
 from test_shader_persisted_receipt import receipt
 from prepared_unity_execution import PREPARED_UNITY_EXECUTION_ARGUMENT_KEY, build_prepared_execution_plan
@@ -110,7 +112,7 @@ def test_apply_preparer_seals_real_validated_core_call(monkeypatch: pytest.Monke
 def test_apply_state_scans_current_inventory_and_ignores_caller_inventory(monkeypatch: pytest.MonkeyPatch) -> None:
     scanned = {"materials": [{"material_id": "live"}]}
     seen: dict[str, object] = {}
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(unity_shaders, "load_dashboard_settings", lambda _request: SimpleNamespace())
     def scan(_settings, _avatar, *, material_ids=None, include_textures=True):
         seen["materialIds"] = material_ids
         seen["includeTextures"] = include_textures
@@ -125,7 +127,7 @@ def test_apply_state_scans_current_inventory_and_ignores_caller_inventory(monkey
         return {"validatedChanges": [{"material_id": "live", "semantic_property": "smoothness", "before": 0.2, "after": 0.8}], "skippedChanges": [], "warnings": []}
 
     monkeypatch.setattr(unity_shaders, "validate_shader_material_tuning_plan", validate)
-    state = unity_shaders._prepare_shader_tuning_apply_state(dashboard_server.ShaderMaterialApplyRequest(**_arguments()))
+    state = unity_shaders._prepare_shader_tuning_apply_state(ShaderMaterialApplyRequest(**_arguments()))
     assert seen["inventory"] is scanned
     assert seen["materialIds"] == ["mat_skin"]
     assert seen["includeTextures"] is False
@@ -175,7 +177,7 @@ def test_preview_shader_apply_uses_the_write_validator(monkeypatch: pytest.Monke
 
 
 def test_apply_state_reports_skipped_validation_reasons(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(unity_shaders, "load_dashboard_settings", lambda _request: SimpleNamespace())
     monkeypatch.setattr(
         unity_shaders,
         "scan_shader_materials_direct",
@@ -195,7 +197,7 @@ def test_apply_state_reports_skipped_validation_reasons(monkeypatch: pytest.Monk
 
     with pytest.raises(RuntimeError, match="Unknown material_id: mat_stale"):
         unity_shaders._prepare_shader_tuning_apply_state(
-            dashboard_server.ShaderMaterialApplyRequest(
+            ShaderMaterialApplyRequest(
                 avatar_path="Scene/A",
                 changes=[
                     {"material_id": "mat_stale", "semantic_property": "outline_width", "after": 0.0}
@@ -211,8 +213,8 @@ def test_apply_rejects_live_validation_drift_before_core(monkeypatch: pytest.Mon
     monkeypatch.setattr(unity_shaders, "apply_shader_material_tuning_direct", lambda *_args: (_ for _ in ()).throw(AssertionError("Core must not run")))
     tuning.DASHBOARD_RUNTIME.shader_undo_stack.clear()
 
-    with pytest.raises(dashboard_server.HTTPException, match="drifted") as exc_info:
-        dashboard_server.apply_shader_material_plan_approved_sync(prepared)
+    with pytest.raises(HTTPException, match="drifted") as exc_info:
+        unity_shaders.apply_shader_material_plan_approved_sync(prepared)
     external = exc_info.value.external_error
     assert external["mutationStarted"] is False
     assert external["committed"] is False
@@ -235,7 +237,7 @@ def test_apply_uses_sealed_call_and_pushes_undo_only_after_success(monkeypatch: 
     )
     tuning.DASHBOARD_RUNTIME.shader_undo_stack.clear()
 
-    result = dashboard_server.apply_shader_material_plan_approved_sync(prepared)
+    result = unity_shaders.apply_shader_material_plan_approved_sync(prepared)
     assert result["verified"] is True and result["persistedReadback"] is True
     assert result["commitState"] == "committed" and result["readback"]
     assert calls == [("Scene/A", state["coreArguments"]["changes"])]
@@ -253,7 +255,7 @@ def test_apply_core_failure_does_not_create_undo_or_history_metadata(monkeypatch
     tuning.DASHBOARD_RUNTIME.shader_undo_stack.clear()
 
     with pytest.raises(Exception, match="Core failed"):
-        dashboard_server.apply_shader_material_plan_approved_sync(prepared)
+        unity_shaders.apply_shader_material_plan_approved_sync(prepared)
     assert tuning.DASHBOARD_RUNTIME.shader_undo_stack == {}
     assert mark_calls == []
 
@@ -266,7 +268,7 @@ def test_apply_core_error_payload_does_not_create_undo(monkeypatch: pytest.Monke
     tuning.DASHBOARD_RUNTIME.shader_undo_stack.clear()
 
     with pytest.raises(Exception, match="rejected"):
-        dashboard_server.apply_shader_material_plan_approved_sync(prepared)
+        unity_shaders.apply_shader_material_plan_approved_sync(prepared)
     assert tuning.DASHBOARD_RUNTIME.shader_undo_stack == {}
 
 
@@ -278,7 +280,7 @@ def test_apply_partial_core_readback_requires_recovery(monkeypatch: pytest.Monke
     tuning.DASHBOARD_RUNTIME.shader_undo_stack.clear()
 
     with pytest.raises(Exception, match="partial shader material write"):
-        dashboard_server.apply_shader_material_plan_approved_sync(prepared)
+        unity_shaders.apply_shader_material_plan_approved_sync(prepared)
     assert tuning.DASHBOARD_RUNTIME.shader_undo_stack == {}
 
 
@@ -289,7 +291,7 @@ def test_apply_post_core_history_failure_is_committed_warning(monkeypatch: pytes
     monkeypatch.setattr(unity_shaders, "apply_shader_material_tuning_direct", lambda *_args: _core_applied_result())
     monkeypatch.setattr(unity_shaders, "mark_shader_tuning_history_applied", lambda _value: (_ for _ in ()).throw(OSError("disk full")))
 
-    result = dashboard_server.apply_shader_material_plan_approved_sync(prepared)
+    result = unity_shaders.apply_shader_material_plan_approved_sync(prepared)
     assert result["verified"] is True and result["persistedReadback"] is True
     assert result["commitState"] == "committed" and result["readback"]
     assert result["committed"] is True
@@ -303,10 +305,10 @@ def test_restore_holds_top_on_failure_and_consumes_only_exact_peek(monkeypatch: 
     tuning.DASHBOARD_RUNTIME.shader_undo_stack.clear()
     tuning.DASHBOARD_RUNTIME.shader_undo_stack[avatar] = [top]
     prepared, _ = unity_shaders.prepare_shader_material_restore_request({"avatar_path": avatar}, None)
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(unity_shaders, "load_dashboard_settings", lambda _request: SimpleNamespace())
     monkeypatch.setattr(unity_shaders, "apply_shader_material_tuning_direct", lambda *_args: (_ for _ in ()).throw(RuntimeError("Core failed")))
     with pytest.raises(Exception, match="Core failed"):
-        dashboard_server.restore_shader_material_plan_approved_sync(prepared)
+        unity_shaders.restore_shader_material_plan_approved_sync(prepared)
     assert tuning.DASHBOARD_RUNTIME.shader_undo_stack[avatar] == [top]
 
     calls: list[list[dict]] = []
@@ -315,7 +317,7 @@ def test_restore_holds_top_on_failure_and_consumes_only_exact_peek(monkeypatch: 
         "apply_shader_material_tuning_direct",
         lambda _settings, _avatar, changes: calls.append(changes) or _core_applied_result(before=0.2, after=0.2),
     )
-    result = dashboard_server.restore_shader_material_plan_approved_sync(prepared)
+    result = unity_shaders.restore_shader_material_plan_approved_sync(prepared)
     assert result["verified"] is True and result["persistedReadback"] is True
     assert result["commitState"] == "committed" and result["readback"]
     assert calls == [top]
@@ -331,10 +333,10 @@ def test_restore_rejects_stack_drift_before_core(monkeypatch: pytest.MonkeyPatch
     prepared, _ = unity_shaders.prepare_shader_material_restore_request({"avatar_path": avatar}, None)
     stack.append(later)
     calls = []
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(unity_shaders, "load_dashboard_settings", lambda _request: SimpleNamespace())
     monkeypatch.setattr(unity_shaders, "apply_shader_material_tuning_direct",
                         lambda _settings, _avatar, changes: calls.append(changes) or _core_applied_result(before=0.2, after=0.2))
-    result = dashboard_server.restore_shader_material_plan_approved_sync(prepared)
+    result = unity_shaders.restore_shader_material_plan_approved_sync(prepared)
     assert result["verified"] and calls == [approved]
     assert stack == [later]
 
@@ -344,7 +346,7 @@ def test_shader_handlers_are_bound_to_prepared_execution() -> None:
         ("vrcforge_apply_shader_tuning", unity_shaders.prepare_shader_material_apply_request),
         ("vrcforge_restore_shader_tuning", unity_shaders.prepare_shader_material_restore_request),
     ):
-        handler = dashboard_server.AGENT_GATEWAY._write_handlers[target]  # noqa: SLF001
+        handler = composition.AGENT_GATEWAY._write_handlers[target]  # noqa: SLF001
         assert handler.request_preparer is preparer
         assert handler.requires_approved_execution_context is True
         assert handler.approved_execution_plan_builder is build_prepared_execution_plan

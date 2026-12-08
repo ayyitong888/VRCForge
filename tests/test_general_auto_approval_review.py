@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import dashboard_server
+from backend.host import composition
 from backend.approval.policy import write_handler_allows_future_category
 from backend.providers.configuration_service import ProviderApiConfig
 from backend.providers.turn_model import PreparedModel
@@ -16,14 +16,14 @@ def test_dashboard_auto_review_uses_bound_provider_and_tool_free_request(monkeyp
         api_type="auto",
     )
     observed: dict[str, object] = {}
-    monkeypatch.setattr(dashboard_server._RUNTIME_PLANNER_TURN, "current_config", lambda: active)
+    monkeypatch.setattr(composition._RUNTIME_PLANNER_TURN, "current_config", lambda: active)
 
     def review(_model, prompt):
         observed["prompt"] = prompt
         return SimpleNamespace(text='{"decision":"allow_auto"}')
 
     monkeypatch.setattr(PreparedModel, "review", review)
-    decision = dashboard_server.AGENT_GATEWAY.approval_transactions.auto_approval_reviewer(
+    decision = composition.AGENT_GATEWAY.approval_transactions.auto_approval_reviewer(
         {
             "targetTool": "vrcforge_write_file",
             "riskLevel": "medium",
@@ -48,19 +48,19 @@ def test_dashboard_auto_review_fails_closed_when_reviewer_errors(monkeypatch) ->
         model="google/gemini-2.5-flash",
         api_type="auto",
     )
-    monkeypatch.setattr(dashboard_server._RUNTIME_PLANNER_TURN, "current_config", lambda: active)
+    monkeypatch.setattr(composition._RUNTIME_PLANNER_TURN, "current_config", lambda: active)
 
     def fail_review(_model, _prompt):
         raise RuntimeError("reviewer unavailable")
 
     monkeypatch.setattr(PreparedModel, "review", fail_review)
-    assert dashboard_server.AGENT_GATEWAY.approval_transactions.auto_approval_reviewer(
+    assert composition.AGENT_GATEWAY.approval_transactions.auto_approval_reviewer(
         {"targetTool": "vrcforge_write_file", "arguments": {}}
     ) == "unavailable"
 
 
 def test_general_manual_approvals_offer_once_reject_and_remembered_category() -> None:
-    handlers = dashboard_server.AGENT_GATEWAY.approval_transactions._ports.state.write_handlers
+    handlers = composition.AGENT_GATEWAY.approval_transactions._ports.state.write_handlers
     for target in (
         "vrcforge_edit_file",
         "vrcforge_write_file",

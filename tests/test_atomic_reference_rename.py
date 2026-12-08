@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.unity import write_previews
 from backend.unity import approved_writes, checkpoint_footprint
 
 import json
@@ -12,8 +13,8 @@ from fastapi.testclient import TestClient
 
 from backend.common import values as backend_values
 from backend.unity import asset_previews
-import dashboard_server
-from agent_gateway import AgentGateway
+from backend.host import composition
+from backend.host.gateway import AgentGateway
 from approved_unity_execution import current_approved_unity_execution
 from atomic_reference_rename import (
     APPROVAL_PREVIEW_SCHEMA,
@@ -452,7 +453,7 @@ def test_authoritative_preview_binds_target_without_digest_preconditions_and_kee
     (parameter_request(), "previewDefinitionAssetGuid", "definitionAssetGuid"),
 ])
 def test_checkpoint_uses_original_rename_target(tmp_path, monkeypatch, request_data, field, key):
-    import dashboard_server
+    from backend.host import composition
     from backend.approval.transactions import _checkpoint_failure_result
     from external_tool_result_contract import build_external_tool_error
 
@@ -468,7 +469,7 @@ def test_checkpoint_uses_original_rename_target(tmp_path, monkeypatch, request_d
                 "message": "Target changed", "data": {"status": "not_executed", "reason": "target_changed",
                                                       "mutationStarted": False}}}
     monkeypatch.setattr(asset_previews, "_invoke_authoritative_unity_preview", core)
-    prepared, _ = dashboard_server.prepare_atomic_reference_rename_request(
+    prepared, _ = write_previews.prepare_atomic_reference_rename_request(
         {**request_data, "projectPath": str(tmp_path), field: "untrusted"}, None)
     result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
     assert len(calls) == 1 and field not in calls[0]
@@ -479,7 +480,7 @@ def test_checkpoint_uses_original_rename_target(tmp_path, monkeypatch, request_d
 
 
 def test_checkpoint_accepts_reopened_scene_and_keeps_original_rename_binding(tmp_path, monkeypatch):
-    import dashboard_server
+    from backend.host import composition
 
     (tmp_path / "Assets").mkdir()
     payload = preview_payload(object_request())
@@ -493,7 +494,7 @@ def test_checkpoint_accepts_reopened_scene_and_keeps_original_rename_binding(tmp
                                                       "previewTargetId": -999}
         return payload
     monkeypatch.setattr(asset_previews, "_invoke_authoritative_unity_preview", core)
-    prepared, _ = dashboard_server.prepare_atomic_reference_rename_request(
+    prepared, _ = write_previews.prepare_atomic_reference_rename_request(
         {**object_request(), "projectPath": str(tmp_path)}, None)
     result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(tmp_path, prepared)
     assert result["ok"] is True
@@ -819,17 +820,17 @@ def test_dashboard_fastapi_preview_request_approval_and_apply_are_one_bound_chai
     )
     gateway.approval_transactions.checkpoint_prepare_handler = lambda _root: {"ok": True}
     monkeypatch.setattr(
-        dashboard_server.AGENT_GATEWAY.external_config, "ensure_config", gateway.external_config.ensure_config,
+        composition.AGENT_GATEWAY.external_config, "ensure_config", gateway.external_config.ensure_config,
     )
-    requests = dashboard_server.EXTERNAL_AGENT_REQUESTS
+    requests = composition.EXTERNAL_AGENT_REQUESTS
     monkeypatch.setattr(requests, "calls", gateway.tool_calls)
     monkeypatch.setattr(requests, "guard_project_scope", gateway.external_project_scope.bind)
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(dashboard_server.APPROVAL_DECISIONS, "transactions", gateway.approval_transactions)
-    monkeypatch.setattr(dashboard_server.APPROVAL_DECISIONS, "continuations", gateway.continuations)
-    monkeypatch.setattr(dashboard_server.APPROVAL_DECISIONS, "goals", gateway.goal)
-    monkeypatch.setattr(dashboard_server.APPROVAL_DECISIONS, "runs", gateway.runtime_runs)
-    dashboard_server.register_agent_gateway_tools()
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(composition.APPROVAL_DECISIONS, "transactions", gateway.approval_transactions)
+    monkeypatch.setattr(composition.APPROVAL_DECISIONS, "continuations", gateway.continuations)
+    monkeypatch.setattr(composition.APPROVAL_DECISIONS, "goals", gateway.goal)
+    monkeypatch.setattr(composition.APPROVAL_DECISIONS, "runs", gateway.runtime_runs)
+    composition.register_agent_gateway_tools()
     config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "approval"
@@ -865,7 +866,7 @@ def test_dashboard_fastapi_preview_request_approval_and_apply_are_one_bound_chai
         ) as invoke,
         patch.object(asset_previews, "invoke_unity_mcp", new=invoke),
     ):
-        client = TestClient(dashboard_server.app)
+        client = TestClient(composition.app)
         try:
             preview_response = client.post(
                 "/api/agent/tool/vrcforge_preview_atomic_reference_rename",

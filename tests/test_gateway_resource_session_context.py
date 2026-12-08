@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from backend.external.resource_contract import McpResourceError
 from tests.test_dashboard_server import bind_test_runtime_planner
 from tests.test_execution_target import _target
@@ -95,7 +95,7 @@ def test_approved_resource_context_restores_only_internal_session_when_context_i
 
 def test_stateless_http_gateway_interleaves_application_contexts_and_shares_explicit_history(tmp_path):
     import httpx
-    from agent_gateway import create_agent_mcp_app
+    from external_mcp_approval import create_agent_mcp_app
     from agent_mcp_2026 import PROTOCOL_VERSION
     from external_mcp_http import CLIENT_CONTEXT_META_KEY, encode_mcp_name
     from tests.test_agent_gateway_integrity import _external_gateway

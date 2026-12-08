@@ -6,7 +6,7 @@ from time import monotonic
 
 import pytest
 
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 from backend.agent.contracts import PlannerModelResult
 from tests.test_native_runtime_gateway import setup_gateway, run, call
 from tests.test_runtime_planner_dashboard_wiring import fixture_config

@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from atomic_file_replace import iter_jsonl_generations, rotate_jsonl_if_large
 
 

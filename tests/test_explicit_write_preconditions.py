@@ -1,7 +1,7 @@
 from copy import deepcopy
 import pytest
 from backend.tools.contracts import AgentGatewayError
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from test_project_asset_copy import wrapper, preview_payload, missing_folder_preview
 from project_asset_copy import bind_authoritative_preview, ProjectAssetCopyError
 

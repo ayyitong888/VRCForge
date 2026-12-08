@@ -1,3 +1,4 @@
+from dashboard_api_models import AgentRuntimeMessageRequest
 from backend.application.turns import TurnRequestError
 import asyncio
 import time
@@ -7,8 +8,8 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-import dashboard_server
-from agent_gateway import AgentGateway
+from backend.host import composition
+from backend.host.gateway import AgentGateway
 from backend.sessions.runs import AgentRuntimeRunLedger
 
 
@@ -20,11 +21,11 @@ class DashboardRuntimeLoopTests(unittest.TestCase):
                 queue = AgentGateway(root / "config.json", root / "audit").turns.steering
                 inserted = queue.enqueue_runtime_followup({"sessionId": "lane", "runtimeSessionId": "right-session",
                                                            "clientTurnId": "right-client", "message": "fixture"})
-                with (patch.object(dashboard_server.APP_TURNS, "queue", queue),
-                      patch.object(dashboard_server.AGENT_GATEWAY.turns, "run_turn") as run):
+                with (patch.object(composition.APP_TURNS, "queue", queue),
+                      patch.object(composition.AGENT_GATEWAY.turns, "run_turn") as run):
                     with self.assertRaises(TurnRequestError) as failure:
-                        asyncio.run(dashboard_server.APP_TURNS.execute(
-                            dashboard_server.AgentRuntimeMessageRequest(message="fixture", session_id=session_id,
+                        asyncio.run(composition.APP_TURNS.execute(
+                            AgentRuntimeMessageRequest(message="fixture", session_id=session_id,
                                 client_turn_id=client_turn_id, followup_queue_id=inserted["queueId"], followup_lane_id="lane"),
                             human_user_message=False,
                         ))
@@ -61,7 +62,7 @@ class DashboardRuntimeLoopTests(unittest.TestCase):
                 before_projection = heartbeat_count
                 with (
                     patch.object(
-                        dashboard_server.AGENT_GATEWAY.turns,
+                        composition.AGENT_GATEWAY.turns,
                         "run_turn",
                         return_value={"sessionId": "test-session", "turnId": "test-turn"},
                     ),
@@ -71,21 +72,21 @@ class DashboardRuntimeLoopTests(unittest.TestCase):
                         return_value=None,
                     ),
                     patch.object(AgentRuntimeRunLedger, "list_runs", side_effect=slow_list_runs) as list_runs,
-                    patch.object(dashboard_server.EVENT_BUS, "broadcast", new=AsyncMock()),
-                    patch.object(dashboard_server.APP_TURNS, "notify_foreground"),
+                    patch.object(composition.EVENT_BUS, "broadcast", new=AsyncMock()),
+                    patch.object(composition.APP_TURNS, "notify_foreground"),
                     patch.object(
-                        dashboard_server.TURN_COMPLETION,
+                        composition.TURN_COMPLETION,
                         "attach",
                         side_effect=lambda payload: payload,
                     ),
                     patch.object(
-                        type(dashboard_server.AGENT_GATEWAY.approval_transactions),
+                        type(composition.AGENT_GATEWAY.approval_transactions),
                         "list_approvals",
                         return_value=[],
                     ),
                 ):
-                    payload = await dashboard_server.APP_TURNS.execute(
-                        dashboard_server.AgentRuntimeMessageRequest(
+                    payload = await composition.APP_TURNS.execute(
+                        AgentRuntimeMessageRequest(
                             message="synthetic event-loop regression",
                             session_id="test-session",
                         ),
@@ -132,16 +133,16 @@ class DashboardRuntimeLoopTests(unittest.TestCase):
                 await asyncio.sleep(0.03)
                 before_recovery = heartbeat_count
                 with (
-                    patch.object(dashboard_server.AGENT_GATEWAY.turns, "run_turn", side_effect=fail_runtime),
+                    patch.object(composition.AGENT_GATEWAY.turns, "run_turn", side_effect=fail_runtime),
                     patch.object(
-                        dashboard_server.APP_TURNS, "read_session",
+                        composition.APP_TURNS, "read_session",
                         side_effect=slow_get_runtime_session,
                     ) as get_runtime_session,
-                    patch.object(dashboard_server.APP_TURNS, "queue", queue),
+                    patch.object(composition.APP_TURNS, "queue", queue),
                 ):
                     with self.assertRaisesRegex(RuntimeError, "synthetic runtime failure"):
-                        await dashboard_server.APP_TURNS.execute(
-                            dashboard_server.AgentRuntimeMessageRequest(
+                        await composition.APP_TURNS.execute(
+                            AgentRuntimeMessageRequest(
                                 message="synthetic followup failure",
                                 session_id="followup-session",
                                 client_turn_id="client-turn",

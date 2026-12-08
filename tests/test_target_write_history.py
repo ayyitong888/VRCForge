@@ -83,7 +83,7 @@ def test_gateway_does_not_expire_unmet_write_after_more_continuations(tmp_path):
 
 
 def test_approval_preview_and_reviewer_receive_only_same_session_target_failures(tmp_path):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from backend.approval.review import review_auto_approval
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")

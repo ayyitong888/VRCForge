@@ -1,4 +1,6 @@
 from __future__ import annotations
+from backend.unity import write_contract
+from backend.unity import write_previews
 from backend.unity import approved_writes, backup, checkpoint_footprint
 
 from backend.unity import asset_previews
@@ -9,8 +11,8 @@ from unittest.mock import patch
 import pytest
 
 from backend.common import values as backend_values
-import dashboard_server
-from agent_gateway import AgentGateway
+from backend.host import composition
+from backend.host.gateway import AgentGateway
 from atomic_reference_rename import TOOL_NAME as ATOMIC_REFERENCE_RENAME_TOOL_NAME
 from parameter_bit_packing import TOOL_NAME as PARAMETER_BIT_PACKING_TOOL_NAME
 from material_shader_assignment import TOOL_NAME as MATERIAL_SHADER_ASSIGNMENT_TOOL_NAME
@@ -245,7 +247,7 @@ def _component_feature_payload(project: Path) -> dict:
                 "preserveWorldTransform": False,
             },
             _duplicate_payload,
-            lambda values: dashboard_server.preview_scene_object_copy_sync(values, DUPLICATE_TOOL_NAME),
+            lambda values: write_previews.preview_scene_object_copy_sync(values, DUPLICATE_TOOL_NAME),
             "expectedDestinationPath",
         ),
         (
@@ -256,7 +258,7 @@ def _component_feature_payload(project: Path) -> dict:
                 "prefabAssetPath": "Assets/VRCForgeGenerated/Prefabs/Accessory.prefab",
             },
             _prefab_payload,
-            lambda values: dashboard_server.preview_scene_object_copy_sync(values, PREFAB_TOOL_NAME),
+            lambda values: write_previews.preview_scene_object_copy_sync(values, PREFAB_TOOL_NAME),
             "expectedStagingRootGuid",
         ),
     ],
@@ -326,7 +328,7 @@ def test_texture_plan_and_approval_use_one_authoritative_mapping(tmp_path: Path)
         patch("backend.unity.asset_previews.load_dashboard_settings"),
         patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=result) as invoke,
     ):
-        plan = dashboard_server.preview_texture_import_settings_sync(deepcopy(params))
+        plan = write_previews.preview_texture_import_settings_sync(deepcopy(params))
         prepared, approval = approved_writes.prepare_unity_mcp_write_request(
             build_texture_wrapper(deepcopy(params)),
             {"spoofed": True},
@@ -369,7 +371,7 @@ def test_constraint_plan_and_approval_use_one_authoritative_mapping(tmp_path: Pa
         patch("backend.unity.asset_previews.load_dashboard_settings"),
         patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=result) as invoke,
     ):
-        plan = dashboard_server.preview_constraint_sources_sync(deepcopy(params))
+        plan = write_previews.preview_constraint_sources_sync(deepcopy(params))
         prepared, approval = approved_writes.prepare_unity_mcp_write_request(
             build_constraint_wrapper(deepcopy(params)),
             {"spoofed": True},
@@ -420,7 +422,7 @@ def test_component_feature_plan_and_approval_use_one_authoritative_mapping(
         patch("backend.unity.asset_previews.load_dashboard_settings"),
         patch("backend.unity.asset_previews.invoke_unity_mcp", return_value=result) as invoke,
     ):
-        plan = dashboard_server.preview_component_feature_sync(deepcopy(params))
+        plan = write_previews.preview_component_feature_sync(deepcopy(params))
         prepared, approval = approved_writes.prepare_unity_mcp_write_request(
             build_component_feature_wrapper(deepcopy(params)),
             {"spoofed": True},
@@ -450,8 +452,8 @@ def test_component_feature_plan_and_approval_use_one_authoritative_mapping(
 
 
 def test_new_write_protocols_are_required_allowlisted_and_registered() -> None:
-    assert dashboard_server.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST.issubset(
-        dashboard_server.REQUIRED_VRCFORGE_UNITY_TOOLS
+    assert write_contract.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST.issubset(
+        write_contract.REQUIRED_VRCFORGE_UNITY_TOOLS
     )
 
 
@@ -481,7 +483,7 @@ def test_duplicate_scene_object_plan_claim_rejection_is_confirmed_no_write() -> 
         "toolName": "vrc_duplicate_scene_object",
         "arguments": {"sourceScenePath": "Assets/A.unity", "sourceObjectPath": "Avatar/Body"},
     }
-    failure = dashboard_server.UnityMcpError(
+    failure = composition.UnityMcpError(
         "Approved Unity execution arguments do not match the frozen plan.",
         cause_code="approved_execution_claim_rejected",
         core_tool="vrc_duplicate_scene_object",
@@ -533,7 +535,7 @@ def test_duplicate_preview_preserves_managed_peer_error_state(tmp_path: Path) ->
             },
         ),
     ):
-        result = dashboard_server.preview_scene_object_copy_sync(params, DUPLICATE_TOOL_NAME)
+        result = write_previews.preview_scene_object_copy_sync(params, DUPLICATE_TOOL_NAME)
 
     assert result["ok"] is False
     assert result["failureLayer"] == "unity_core_preview"
@@ -553,8 +555,8 @@ def test_duplicate_preview_preserves_managed_peer_error_state(tmp_path: Path) ->
         PARAMETER_BIT_PACKING_TOOL_NAME,
         ATOMIC_REFERENCE_RENAME_TOOL_NAME,
     ):
-        assert tool_name in dashboard_server.REQUIRED_VRCFORGE_UNITY_TOOLS
-        assert tool_name in dashboard_server.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
+        assert tool_name in write_contract.REQUIRED_VRCFORGE_UNITY_TOOLS
+        assert tool_name in write_contract.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
     for plan_tool in (
         "vrcforge_preview_scene_object_duplicate",
         "vrcforge_preview_scene_object_prefab",
@@ -564,15 +566,15 @@ def test_duplicate_preview_preserves_managed_peer_error_state(tmp_path: Path) ->
         "vrcforge_preview_parameter_bit_packing",
         "vrcforge_preview_atomic_reference_rename",
     ):
-        assert plan_tool in dashboard_server.AGENT_GATEWAY._tools
+        assert plan_tool in composition.AGENT_GATEWAY._tools
 
-    texture_handler = dashboard_server.AGENT_GATEWAY._write_handlers[
+    texture_handler = composition.AGENT_GATEWAY._write_handlers[
         "vrcforge_set_texture_import_settings"
     ]
     assert texture_handler.risk_level == "medium"
     assert (
         texture_handler.request_preparer
-        is dashboard_server.prepare_texture_import_settings_request
+        is write_previews.prepare_texture_import_settings_request
     )
     assert texture_handler.handler is approved_writes.unity_mcp_write_sync
     assert texture_handler.requires_approved_execution_context is True
@@ -581,13 +583,13 @@ def test_duplicate_preview_preserves_managed_peer_error_state(tmp_path: Path) ->
         is approved_writes.build_unity_mcp_write_execution_plan
     )
 
-    component_handler = dashboard_server.AGENT_GATEWAY._write_handlers[
+    component_handler = composition.AGENT_GATEWAY._write_handlers[
         "vrcforge_create_component_feature"
     ]
     assert component_handler.risk_level == "medium"
     assert (
         component_handler.request_preparer
-        is dashboard_server.prepare_component_feature_request
+        is write_previews.prepare_component_feature_request
     )
     assert component_handler.handler is approved_writes.unity_mcp_write_sync
     assert component_handler.requires_approved_execution_context is True
@@ -601,7 +603,7 @@ def test_duplicate_preview_preserves_managed_peer_error_state(tmp_path: Path) ->
     assert "when not to use" in description
     assert "negative example" in description
 
-    write_handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_unity_mcp_write"]
+    write_handler = composition.AGENT_GATEWAY._write_handlers["vrcforge_unity_mcp_write"]
     assert write_handler.manual_approval_resolver is approved_writes.unity_mcp_manual_approval_reason
     assert (
         write_handler.checkpoint_prepare_handler
@@ -611,8 +613,8 @@ def test_duplicate_preview_preserves_managed_peer_error_state(tmp_path: Path) ->
         "vrcforge_capture_screenshot",
         "vrcforge_capture_multi_screenshot",
     }
-    for target_name in dashboard_server.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS:
-        target = dashboard_server.AGENT_GATEWAY._write_handlers[target_name]
+    for target_name in write_contract.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS:
+        target = composition.AGENT_GATEWAY._write_handlers[target_name]
         if target_name in managed_artifact_targets:
             assert target.checkpoint_prepare_handler is None
         else:
@@ -673,7 +675,7 @@ def test_core_write_handlers_are_approval_gated_with_exact_frozen_plans(
     arguments: dict[str, object],
     expected_plan: list[tuple[str, dict[str, object]]],
 ) -> None:
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers[target_name]
+    handler = composition.AGENT_GATEWAY._write_handlers[target_name]
     assert handler.requires_approved_execution_context is True
     assert handler.approved_execution_plan_builder is not None
     assert handler.approved_execution_plan_builder(arguments) == expected_plan
@@ -696,7 +698,7 @@ def test_tuning_dry_runs_cannot_be_frozen_as_approved_core_plans(
     target_name: str,
     arguments: dict[str, object],
 ) -> None:
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers[target_name]
+    handler = composition.AGENT_GATEWAY._write_handlers[target_name]
     assert handler.approved_execution_plan_builder is not None
     with pytest.raises(ValueError, match="dry_run=false"):
         handler.approved_execution_plan_builder(arguments)

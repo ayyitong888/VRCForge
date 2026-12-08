@@ -1,14 +1,14 @@
 from backend.unity import observation
 from backend.unity import shaders as unity_shaders
 from backend.common import values as backend_values
-import dashboard_server as ds
+from backend.host import composition as ds
 import pytest
 from tests.external_mcp_approval_support import review_external_proposal, target_effect_verified
 
 
 def test_gm_completion_has_independent_receipt(monkeypatch):
-    monkeypatch.setattr(ds, "gesture_manager_status_sync", lambda args: {"ok": True, "isPlayMode": True, "managers": [{"avatarPath": "Scene/Avatar", "moduleConnected": True, "managerPath": "Scene/GM"}]})
-    result = ds.gesture_manager_enter_play_mode_finalize({"projectPath": "D:/Project", "avatarPath": "Scene/Avatar"}, {}, {"ok": True})
+    monkeypatch.setattr(observation, "gesture_manager_status_sync", lambda args: {"ok": True, "isPlayMode": True, "managers": [{"avatarPath": "Scene/Avatar", "moduleConnected": True, "managerPath": "Scene/GM"}]})
+    result = observation.gesture_manager_enter_play_mode_finalize({"projectPath": "D:/Project", "avatarPath": "Scene/Avatar"}, {}, {"ok": True})
     assert result.get("verified") is True
     assert result["readback"]["avatarPath"] == "Scene/Avatar"
 
@@ -22,21 +22,21 @@ def test_gm_completion_refreshes_project_target_after_play_reload(monkeypatch):
     refreshed = {**arguments, "executionTarget": fresh_target}
     seen = []
 
-    monkeypatch.setattr(ds, "fresh_play_mode_readback_arguments", lambda current, _discover: refreshed)
+    monkeypatch.setattr(observation, "fresh_play_mode_readback_arguments", lambda current, _discover: refreshed)
 
     @contextmanager
     def readback(current):
         seen.append(current)
         yield {"verified": True}
 
-    monkeypatch.setattr(ds, "bound_editor_readback", readback)
-    monkeypatch.setattr(ds, "gesture_manager_status_sync", lambda _args: {
+    monkeypatch.setattr(observation, "bound_editor_readback", readback)
+    monkeypatch.setattr(observation, "gesture_manager_status_sync", lambda _args: {
         "ok": True,
         "isPlayMode": True,
         "managers": [{"avatarPath": "Avatar", "moduleConnected": True, "managerPath": "GestureManager"}],
     })
 
-    result = ds.gesture_manager_enter_play_mode_finalize(arguments, {}, {"ok": True})
+    result = observation.gesture_manager_enter_play_mode_finalize(arguments, {}, {"ok": True})
 
     assert result["verified"] is True
     assert seen == [refreshed]
@@ -119,9 +119,9 @@ def test_bound_read_rejects_wrong_editor_before_poll(monkeypatch):
     def reject(*args, **kwargs):
         raise ValueError("wrong project/editor PID")
     monkeypatch.setattr(domain, "validate_execution_target", reject)
-    monkeypatch.setattr(ds, "gesture_manager_status_sync", lambda args: pytest.fail("must not poll another Editor"))
+    monkeypatch.setattr(observation, "gesture_manager_status_sync", lambda args: pytest.fail("must not poll another Editor"))
     with pytest.raises(ValueError, match="wrong project/editor PID"):
-        ds.gesture_manager_enter_play_mode_finalize({"executionTarget": {}, "projectPath": "D:/Other", "avatarPath": "Avatar"}, {}, {"ok": True})
+        observation.gesture_manager_enter_play_mode_finalize({"executionTarget": {}, "projectPath": "D:/Other", "avatarPath": "Avatar"}, {}, {"ok": True})
 
 
 def test_bound_read_validates_execution_target_once_before_poll(monkeypatch):
@@ -131,8 +131,8 @@ def test_bound_read_validates_execution_target_once_before_poll(monkeypatch):
         calls.append(1)
         return {"editor": {"unityPid": 12}}
     monkeypatch.setattr(domain, "validate_execution_target", validate)
-    monkeypatch.setattr(ds, "gesture_manager_status_sync", lambda args: {"ok": True, "isPlayMode": True, "managers": [{"avatarPath": "Avatar", "moduleConnected": True}]})
-    receipt = ds.gesture_manager_enter_play_mode_finalize({"executionTarget": {"avatar": {"exactHierarchyPath": "Avatar"}}, "projectPath": "D:/Project", "avatarPath": "Avatar"}, {}, {"ok": True})
+    monkeypatch.setattr(observation, "gesture_manager_status_sync", lambda args: {"ok": True, "isPlayMode": True, "managers": [{"avatarPath": "Avatar", "moduleConnected": True}]})
+    receipt = observation.gesture_manager_enter_play_mode_finalize({"executionTarget": {"avatar": {"exactHierarchyPath": "Avatar"}}, "projectPath": "D:/Project", "avatarPath": "Avatar"}, {}, {"ok": True})
     assert calls == [1]
     assert receipt["verified"] is True
 
@@ -149,9 +149,9 @@ def test_bound_read_keeps_exact_transport_target(monkeypatch):
 
 def test_gm_delayed_connection_failure_is_preserved(monkeypatch):
     states = iter([{"ok": True, "isPlayMode": False}, {"ok": True, "enterPlayModeErrorCode": "late_failure", "enterPlayModeError": "Module rejected Avatar"}])
-    monkeypatch.setattr(ds, "gesture_manager_status_sync", lambda args: next(states))
+    monkeypatch.setattr(observation, "gesture_manager_status_sync", lambda args: next(states))
     monkeypatch.setattr(ds.time, "sleep", lambda seconds: None)
-    result = ds.gesture_manager_enter_play_mode_finalize({"projectPath": "D:/Project", "avatarPath": "Avatar"}, {}, {"ok": True})
+    result = observation.gesture_manager_enter_play_mode_finalize({"projectPath": "D:/Project", "avatarPath": "Avatar"}, {}, {"ok": True})
     assert result["errorCode"] == "late_failure"
     assert result.get("verified") is not True
 

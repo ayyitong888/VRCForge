@@ -84,7 +84,7 @@ return failures==0?0:1;
     pytest.param("vrcforge_scan_thry_avatar_performance", id="scan_thry_avatar_performance_sync"),
 ])
 def test_performance_gateway_preserves_exact_avatar_path(tmp_path, tool):
-    import dashboard_server as app
+    from backend.host import composition as app
     observed = []
     with (
         patch.object(inspection, "load_dashboard_settings"),

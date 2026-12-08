@@ -3,7 +3,7 @@ from backend.context import prompt as legacy_prompt
 from copy import deepcopy
 import json
 import pytest
-import dashboard_server as d
+from backend.host import composition as d
 from agent_task_loop import AgentTaskLoop
 from backend.agent.planner import RuntimePlannerService
 

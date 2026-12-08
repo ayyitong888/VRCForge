@@ -12,11 +12,12 @@ import pytest
 from backend.workspace import projects as workspace_projects
 from backend.tools import contracts as tool_contracts
 from tests.app_turn_fixture import bind_tool_blocks
-import dashboard_server
+from backend.host import composition
 from backend.unity import core_install
 from backend.workspace import processes as workspace_processes
 import vrcforge_runtime_paths as runtime_paths
-from agent_gateway import AgentGateway, EXTERNAL_MCP_WRITE_TOOL_BLOCKS
+from backend.host.gateway import AgentGateway
+from external_mcp_tool_blocks import EXTERNAL_MCP_WRITE_TOOL_BLOCKS
 
 
 def _write_verified_payload(root: Path, *, integrity_valid: bool = True) -> Path:
@@ -93,15 +94,15 @@ def test_native_avatar_task_can_bootstrap_core_without_a_unity_connection(monkey
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     model = NativeModel([])
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    dashboard_server.register_agent_gateway_tools()
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    composition.register_agent_gateway_tools()
     gateway.bind_runtime_planner(RuntimePlannerService(
-        catalog=dashboard_server.create_runtime_planner_catalog(),
-        desktop=RuntimePlannerDesktopObservation(dashboard_server.AGENT_GATEWAY.desktop.desktop_action_observation),
+        catalog=composition.create_runtime_planner_catalog(),
+        desktop=RuntimePlannerDesktopObservation(composition.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=model,
         turn=NativeTurn(),
     ))
-    bind_tool_blocks(monkeypatch, dashboard_server, gateway)
+    bind_tool_blocks(monkeypatch, composition, gateway)
     _set_mode(gateway, "roslyn_full_auto")
     project_path = project.as_posix()
     args = {"projectPath": project_path}
@@ -279,7 +280,7 @@ def test_missing_core_version_is_rejected_before_project_write(monkeypatch, tmp_
 
 
 def test_verified_unity_core_install_is_one_external_project_write() -> None:
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers[  # noqa: SLF001
+    handler = composition.AGENT_GATEWAY._write_handlers[  # noqa: SLF001
         "vrcforge_install_unity_core"
     ]
     assert handler.risk_level == "high"
@@ -436,7 +437,7 @@ def test_failed_manual_core_restore_compensates_from_its_own_safety_copy(
 
 
 def test_manual_core_restore_is_one_high_risk_external_project_write() -> None:
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers[  # noqa: SLF001
+    handler = composition.AGENT_GATEWAY._write_handlers[  # noqa: SLF001
         "vrcforge_restore_unity_core"
     ]
     assert handler.risk_level == "high"

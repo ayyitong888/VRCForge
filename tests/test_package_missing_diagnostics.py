@@ -6,7 +6,7 @@ from package_install_workflow_service import PackageInstallWorkflowService
 
 @pytest.fixture
 def empty_project_service(tmp_path):
-    import dashboard_server as app
+    from backend.host import composition as app
 
     project = tmp_path / "Empty Unity Project"
     for directory in ("Assets", "Packages", "ProjectSettings"):
@@ -130,7 +130,7 @@ def test_locked_recovery_preserves_folder_owned_by_another_package(empty_project
 
 
 def test_shared_diagnosis_facts_survive_external_mcp_projection(empty_project_service, monkeypatch):
-    import dashboard_server as app
+    from backend.host import composition as app
     from agent_mcp_2026 import Mcp2026Router, PROTOCOL_VERSION
     from external_mcp_tool_blocks import EXTERNAL_MCP_READ_TOOL_BLOCKS
 

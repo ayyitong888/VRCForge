@@ -1,4 +1,5 @@
 """Replay actual registered plans through the shared internal/external checkpoint dispatcher."""
+from backend.unity import write_contract
 from backend.unity import checkpoint_footprint, checkpoint_io
 
 from backend.unity import animation
@@ -6,7 +7,7 @@ from copy import deepcopy
 from dataclasses import replace
 
 import pytest
-import dashboard_server as server
+from backend.host import composition as server
 from test_component_property_checkpoint_scope import case as property_case
 
 
@@ -40,7 +41,7 @@ def test_registered_project_writes_prepare_without_inventing_nested_tool_name(pr
     original=deepcopy(arguments)
     handler=server.AGENT_GATEWAY._write_handlers[tool]
     plan=handler.approved_execution_plan_builder(arguments)
-    assert plan and all(name in server.REQUIRED_VRCFORGE_UNITY_TOOLS for name,_ in plan)
+    assert plan and all(name in write_contract.REQUIRED_VRCFORGE_UNITY_TOOLS for name,_ in plan)
     result=handler.checkpoint_prepare_handler(root,{**arguments,'_checkpointTargetTool':tool})
     assert result['ok'] is True,result
     assert calls==[(root,None)]

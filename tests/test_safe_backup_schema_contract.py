@@ -3,7 +3,7 @@ import pytest
 
 from unity_write_input_schemas import EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS
 from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
 
 

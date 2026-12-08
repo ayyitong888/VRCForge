@@ -19,7 +19,7 @@ from unittest.mock import patch
 from PIL import Image
 
 from backend.tools.contracts import AgentGatewayError
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from backend.desktop.images import desktop_screenshot_attachment
 from desktop_computer_use_service import DesktopComputerUseService
 from desktop_apps import WindowsAppCatalog
@@ -742,12 +742,12 @@ class DesktopExecutorTests(unittest.TestCase):
         self.assertIn("A settings window is visible", observation)
 
     def _app_screenshot_fixture(self, temp_dir: str, core_capture, *, execution_mode: str = "approval"):
-        import dashboard_server
+        from backend.host import composition
         import vrchat_blendshape_agent
         from fastapi.testclient import TestClient
 
         root = Path(temp_dir)
-        gateway = dashboard_server.AGENT_GATEWAY
+        gateway = composition.AGENT_GATEWAY
         patches = ExitStack()
         patches.callback(configure_paths, gateway, gateway.external_config.path, gateway.audit_dir)
         configure_paths(gateway, root / "config.json", root / "audit")
@@ -757,10 +757,10 @@ class DesktopExecutorTests(unittest.TestCase):
         config.roslyn_risk_acknowledged = execution_mode == "roslyn_full_auto"
         gateway.external_config.save_config(config)
         token = "fixture-app-session-token"
-        patches.enter_context(patch.object(dashboard_server.APP_AUTH, "required", True))
-        patches.enter_context(patch.object(dashboard_server.APP_AUTH, "session_token", token))
+        patches.enter_context(patch.object(composition.APP_AUTH, "required", True))
+        patches.enter_context(patch.object(composition.APP_AUTH, "session_token", token))
         patches.enter_context(patch.object(vrchat_blendshape_agent, "UnityMcpCoreClient", core_capture))
-        client = TestClient(dashboard_server.app)
+        client = TestClient(composition.app)
         patches.callback(client.close)
         return gateway, client, token, patches
 

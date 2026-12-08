@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.unity import write_previews
 from backend.unity import checkpoint_io
 
 import copy
@@ -12,8 +13,8 @@ from fastapi.testclient import TestClient
 from backend.unity import editor as unity_editor, inspection, optimization, scene as unity_scene
 from backend.common import values as backend_values
 from backend.tools import contracts as tool_contracts
-import dashboard_server
-from agent_gateway import AgentGateway
+from backend.host import composition
+from backend.host.gateway import AgentGateway
 from dashboard_api_models import OptimizationApplyRequest, OptimizationPlanRequest, OptimizationValidationDeltaRequest
 from backend.external.config import AgentGatewayConfig
 from optimization_apply_preview import OptimizationApplyPreviewService
@@ -133,7 +134,7 @@ def set_gateway_approval_config(
 
 
 def test_dashboard_composes_one_typed_optimization_owner() -> None:
-    owner = dashboard_server.OPTIMIZATION
+    owner = composition.OPTIMIZATION
 
     assert isinstance(owner, OptimizationWorkflowService)
     assert isinstance(
@@ -147,12 +148,12 @@ def test_dashboard_composes_one_typed_optimization_owner() -> None:
         "OPTIMIZATION_WORKFLOWS",
         "_preview_optimizer_parameter_bit_packing",
     ):
-        assert not hasattr(dashboard_server, retired)
+        assert not hasattr(composition, retired)
 
 
 def test_optimization_routes_dispatch_to_composed_workflow(monkeypatch, tmp_path: Path) -> None:
     workflow = create_autospec(OptimizationWorkflowService, instance=True)
-    monkeypatch.setattr(dashboard_server, "OPTIMIZATION", workflow)
+    monkeypatch.setattr(composition, "OPTIMIZATION", workflow)
     for method in (workflow.build_plan, workflow.build_tool, workflow.build_validation_delta,
                    workflow.list_proofs, workflow.read_proof):
         method.return_value = {"ok": True}
@@ -161,7 +162,7 @@ def test_optimization_routes_dispatch_to_composed_workflow(monkeypatch, tmp_path
     screenshot.write_bytes(b"proof image")
     workflow.proof_screenshot_path.return_value = screenshot
 
-    client = TestClient(dashboard_server.app)
+    client = TestClient(composition.app)
     base = "/api/app/optimization"
     assert client.post(f"{base}/plan", json={"avatarPath": "Avatar"}).json() == {"ok": True}
     assert client.post(f"{base}/tool", json={"tool": "probe", "avatarPath": "Avatar"}).json() == {"ok": True}
@@ -186,7 +187,7 @@ def test_optimization_routes_dispatch_to_composed_workflow(monkeypatch, tmp_path
 
 
 def test_optimization_gateway_handlers_bind_exact_owner_methods(monkeypatch) -> None:
-    owner = dashboard_server.OPTIMIZATION
+    owner = composition.OPTIMIZATION
     for tool_name, method_name, category in (
         ("vrcforge_optimization_plan", "build_plan", "plan/preview"),
         (
@@ -195,7 +196,7 @@ def test_optimization_gateway_handlers_bind_exact_owner_methods(monkeypatch) -> 
             "read/debug",
         ),
     ):
-        tool = dashboard_server.AGENT_GATEWAY._tools[tool_name]
+        tool = composition.AGENT_GATEWAY._tools[tool_name]
         assert tool.handler.__self__ is owner
         assert tool.handler.__func__ is getattr(OptimizationWorkflowService, method_name)
         assert tool.category == category
@@ -216,7 +217,7 @@ def test_optimization_gateway_handlers_bind_exact_owner_methods(monkeypatch) -> 
     monkeypatch.setattr(owner, "build_tool", fake.build_tool)
     monkeypatch.setattr(owner, "request_apply", fake.request_apply)
     for definition in OPTIMIZATION_TOOL_DEFINITIONS:
-        tool = dashboard_server.AGENT_GATEWAY._tools[definition["gatewayName"]]
+        tool = composition.AGENT_GATEWAY._tools[definition["gatewayName"]]
         assert tool.category == definition["category"]
         assert tool.write is False
         assert tool.handler({"probe": True}) == {"ok": True}
@@ -226,7 +227,7 @@ def test_optimization_gateway_handlers_bind_exact_owner_methods(monkeypatch) -> 
             {"probe": True},
         )
     for definition in STABLE_OPTIMIZATION_APPLY_REQUEST_DEFINITIONS:
-        tool = dashboard_server.AGENT_GATEWAY._tools[definition["gatewayName"]]
+        tool = composition.AGENT_GATEWAY._tools[definition["gatewayName"]]
         assert tool.category == "supervised-write"
         assert tool.write is True
         assert tool.handler({"probe": True, "agentName": "probe-agent"}) == {
@@ -258,9 +259,9 @@ def package_workflow_for_test(
         PackageInstallWorkflowPorts(
             selected_project_path=lambda: str(project),
             locate_managers=lambda: managers,
-            detect_package=dashboard_server.PACKAGE_DETECTION.detect,
+            detect_package=composition.PACKAGE_DETECTION.detect,
             addon_frameworks=inspection.ADDON_FRAMEWORKS,
-            optimizer_dependencies=dashboard_server.OPTIMIZER_DEPENDENCIES,
+            optimizer_dependencies=composition.OPTIMIZER_DEPENDENCIES,
             summarize_debug=lambda value: value,
             read_compile_errors=lambda _params: {"ok": True, "errors": []},
             redact_support=lambda value: value,
@@ -278,7 +279,7 @@ def package_executor_without_process(
 
     return VpmPackageInstallExecutor(
         VpmPackageInstallExecutionPorts(
-            detect_package=dashboard_server.PACKAGE_DETECTION.detect,
+            detect_package=composition.PACKAGE_DETECTION.detect,
             process_environment=dict,
             run_install_process=forbidden_process,
         )
@@ -762,10 +763,10 @@ def test_mcp_projection_exposes_read_plan_without_direct_apply(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config = replace(
-        dashboard_server.AGENT_GATEWAY.external_config.ensure_config(),
+        composition.AGENT_GATEWAY.external_config.ensure_config(),
     )
-    set_gateway_approval_config(monkeypatch, dashboard_server.AGENT_GATEWAY, config)
-    manifest = dashboard_server.AGENT_GATEWAY.build_manifest()
+    set_gateway_approval_config(monkeypatch, composition.AGENT_GATEWAY, config)
+    manifest = composition.AGENT_GATEWAY.build_manifest()
     tool_names = {tool["name"] for tool in manifest["tools"]}
     write_targets = {target["name"] for target in manifest["writeTargets"]}
 
@@ -789,7 +790,7 @@ def test_mcp_projection_exposes_read_plan_without_direct_apply(
     assert "vrcforge_configure_optimizer_component" not in write_targets
     assert "vrcforge_install_vpm_package" not in write_targets
 
-    registry = dashboard_server.AGENT_GATEWAY.registry_projection.build_tool_registry()
+    registry = composition.AGENT_GATEWAY.registry_projection.build_tool_registry()
     optimization_entries = [entry for entry in registry["tools"] if entry["name"].startswith("vrcforge_optimization")]
     assert optimization_entries
     assert all(entry["category"] == "optimization" for entry in optimization_entries)
@@ -810,10 +811,10 @@ def test_optimizer_apply_requests_are_stable_request_tools_without_direct_apply(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config = replace(
-        dashboard_server.AGENT_GATEWAY.external_config.ensure_config(),
+        composition.AGENT_GATEWAY.external_config.ensure_config(),
     )
-    set_gateway_approval_config(monkeypatch, dashboard_server.AGENT_GATEWAY, config)
-    manifest = dashboard_server.AGENT_GATEWAY.build_manifest()
+    set_gateway_approval_config(monkeypatch, composition.AGENT_GATEWAY, config)
+    manifest = composition.AGENT_GATEWAY.build_manifest()
     tool_names = {tool["name"] for tool in manifest["tools"]}
     unstable = set(OPTIMIZATION_APPLY_REQUEST_GATEWAY_NAMES) - set(STABLE_OPTIMIZATION_APPLY_REQUEST_GATEWAY_NAMES)
 
@@ -826,7 +827,7 @@ def test_optimizer_apply_requests_are_stable_request_tools_without_direct_apply(
 
 
 def test_avatar_optimization_skill_group_contains_stable_request_tools_only() -> None:
-    skills = dashboard_server.AGENT_GATEWAY.skills.build_skill_registry()["skills"]
+    skills = composition.AGENT_GATEWAY.skills.build_skill_registry()["skills"]
     group = next(skill for skill in skills if skill["name"] == "avatar-optimization-skills")
     allowed = set(group["allowedTools"])
 
@@ -879,7 +880,7 @@ def test_optimization_validation_delta_reports_improvement_and_rollback_match() 
         ],
     }
 
-    delta = dashboard_server.OPTIMIZATION.build_validation_delta(
+    delta = composition.OPTIMIZATION.build_validation_delta(
         {
             "optimizerTool": "optimization.lac.apply-request",
             "checkpointId": "ckpt_test",
@@ -929,7 +930,7 @@ def test_optimization_validation_delta_flags_regression_and_rollback_drift() -> 
         "findings": [{"section": "Materials", "severity": "Warning", "title": "New rollback warning", "source": "materials"}],
     }
 
-    delta = dashboard_server.OPTIMIZATION.build_validation_delta(
+    delta = composition.OPTIMIZATION.build_validation_delta(
         {
             "optimizerTool": "optimization.meshia.simplify-apply-request",
             "beforeValidation": before,
@@ -947,11 +948,11 @@ def test_optimization_validation_delta_flags_regression_and_rollback_drift() -> 
 def test_wrapper_only_optimizer_targets_reject_generic_apply_request(monkeypatch) -> None:
     set_gateway_approval_config(
         monkeypatch,
-        dashboard_server.AGENT_GATEWAY,
+        composition.AGENT_GATEWAY,
         AgentGatewayConfig(enabled=True),
     )
     with pytest.raises(tool_contracts.AgentGatewayError, match="dedicated VRCForge request tool"):
-        dashboard_server.AGENT_GATEWAY.approval_transactions.create_apply_request(
+        composition.AGENT_GATEWAY.approval_transactions.create_apply_request(
             {
                 "target_tool": "vrcforge_configure_optimizer_component",
                 "arguments": {},
@@ -965,11 +966,11 @@ def test_optimizer_apply_request_requires_explicit_approval_even_in_auto_mode(mo
     project = tmp_path / "UnityProject"
     make_unity_project(project)
     install_package(project, "dev.limitex.avatar-compressor", "0.8.0")
-    original_approvals = dict(dashboard_server.AGENT_GATEWAY._approvals)
-    dashboard_server.AGENT_GATEWAY._approvals.clear()
+    original_approvals = dict(composition.AGENT_GATEWAY._approvals)
+    composition.AGENT_GATEWAY._approvals.clear()
     set_gateway_approval_config(
         monkeypatch,
-        dashboard_server.AGENT_GATEWAY,
+        composition.AGENT_GATEWAY,
         AgentGatewayConfig(enabled=True, execution_mode="auto"),
     )
     monkeypatch.setattr(
@@ -978,7 +979,7 @@ def test_optimizer_apply_request_requires_explicit_approval_even_in_auto_mode(mo
         lambda _params: {"ok": True, "components": [{"type": "AvatarOptimizer"}]},
     )
     try:
-        payload = dashboard_server.OPTIMIZATION.request_apply(
+        payload = composition.OPTIMIZATION.request_apply(
             {
                 "tool": "optimization.lac.apply-request",
                 "projectPath": str(project),
@@ -998,20 +999,20 @@ def test_optimizer_apply_request_requires_explicit_approval_even_in_auto_mode(mo
         assert approval["autoApprovalBlocked"] is True
         assert "Optimizer apply requests" in approval["explicitApprovalReason"]
     finally:
-        dashboard_server.AGENT_GATEWAY._approvals.clear()
-        dashboard_server.AGENT_GATEWAY._approvals.update(original_approvals)
+        composition.AGENT_GATEWAY._approvals.clear()
+        composition.AGENT_GATEWAY._approvals.update(original_approvals)
 
 
 def test_non_optimizer_apply_request_can_still_auto_approve(monkeypatch, tmp_path: Path) -> None:
     project = tmp_path / "UnityProject"
     make_unity_project(project)
-    original_approvals = dict(dashboard_server.AGENT_GATEWAY._approvals)
-    original_handlers = dict(dashboard_server.AGENT_GATEWAY._write_handlers)
-    original_prepare = dashboard_server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler
-    original_reviewer = dashboard_server.AGENT_GATEWAY.approval_transactions.auto_approval_reviewer
-    dashboard_server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = lambda _root: {"ok": True}
-    dashboard_server.AGENT_GATEWAY._approvals.clear()
-    dashboard_server.AGENT_GATEWAY.approval_transactions.auto_approval_reviewer = lambda _approval: "allow_auto"
+    original_approvals = dict(composition.AGENT_GATEWAY._approvals)
+    original_handlers = dict(composition.AGENT_GATEWAY._write_handlers)
+    original_prepare = composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler
+    original_reviewer = composition.AGENT_GATEWAY.approval_transactions.auto_approval_reviewer
+    composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = lambda _root: {"ok": True}
+    composition.AGENT_GATEWAY._approvals.clear()
+    composition.AGENT_GATEWAY.approval_transactions.auto_approval_reviewer = lambda _approval: "allow_auto"
     calls: list[dict] = []
 
     def write_handler(args: dict) -> dict:
@@ -1020,17 +1021,17 @@ def test_non_optimizer_apply_request_can_still_auto_approve(monkeypatch, tmp_pat
 
     set_gateway_approval_config(
         monkeypatch,
-        dashboard_server.AGENT_GATEWAY,
+        composition.AGENT_GATEWAY,
         AgentGatewayConfig(enabled=True, execution_mode="auto"),
     )
     try:
-        dashboard_server.AGENT_GATEWAY.approval_transactions.register_write_handler(
+        composition.AGENT_GATEWAY.approval_transactions.register_write_handler(
             "vrcforge_test_auto_write",
             "Test auto write.",
             "high",
             write_handler,
         )
-        payload = dashboard_server.AGENT_GATEWAY.approval_transactions.create_apply_request(
+        payload = composition.AGENT_GATEWAY.approval_transactions.create_apply_request(
             {
                 "target_tool": "vrcforge_test_auto_write",
                 "arguments": {"projectRoot": str(project), "value": "kept"},
@@ -1046,21 +1047,21 @@ def test_non_optimizer_apply_request_can_still_auto_approve(monkeypatch, tmp_pat
         assert calls[0]["value"] == "kept"
         assert calls[0]["projectRoot"] == str(project)
     finally:
-        dashboard_server.AGENT_GATEWAY._approvals.clear()
-        dashboard_server.AGENT_GATEWAY._approvals.update(original_approvals)
-        dashboard_server.AGENT_GATEWAY._write_handlers = original_handlers
-        dashboard_server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = original_prepare
-        dashboard_server.AGENT_GATEWAY.approval_transactions.auto_approval_reviewer = original_reviewer
+        composition.AGENT_GATEWAY._approvals.clear()
+        composition.AGENT_GATEWAY._approvals.update(original_approvals)
+        composition.AGENT_GATEWAY._write_handlers = original_handlers
+        composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = original_prepare
+        composition.AGENT_GATEWAY.approval_transactions.auto_approval_reviewer = original_reviewer
 
 
 def test_full_permission_overrides_explicit_approval_with_checkpoint(monkeypatch, tmp_path: Path) -> None:
     project = tmp_path / "UnityProject"
     make_unity_project(project)
-    original_approvals = dict(dashboard_server.AGENT_GATEWAY._approvals)
-    original_handlers = dict(dashboard_server.AGENT_GATEWAY._write_handlers)
-    original_prepare = dashboard_server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler
+    original_approvals = dict(composition.AGENT_GATEWAY._approvals)
+    original_handlers = dict(composition.AGENT_GATEWAY._write_handlers)
+    original_prepare = composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler
     prepared_roots: list[Path] = []
-    dashboard_server.AGENT_GATEWAY._approvals.clear()
+    composition.AGENT_GATEWAY._approvals.clear()
     calls: list[dict] = []
 
     def prepare_checkpoint(root: Path) -> dict:
@@ -1071,23 +1072,23 @@ def test_full_permission_overrides_explicit_approval_with_checkpoint(monkeypatch
         calls.append(args)
         return {"ok": True, "value": args.get("value")}
 
-    dashboard_server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = prepare_checkpoint
+    composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = prepare_checkpoint
     set_gateway_approval_config(
         monkeypatch,
-        dashboard_server.AGENT_GATEWAY,
+        composition.AGENT_GATEWAY,
         AgentGatewayConfig(
             enabled=True,
             execution_mode="roslyn_full_auto",
         ),
     )
     try:
-        dashboard_server.AGENT_GATEWAY.approval_transactions.register_write_handler(
+        composition.AGENT_GATEWAY.approval_transactions.register_write_handler(
             "vrcforge_test_full_permission_write",
             "Test full permission write.",
             "critical",
             write_handler,
         )
-        payload = dashboard_server.AGENT_GATEWAY.approval_transactions.create_apply_request(
+        payload = composition.AGENT_GATEWAY.approval_transactions.create_apply_request(
             {
                 "target_tool": "vrcforge_test_full_permission_write",
                 "arguments": {"projectRoot": str(project), "value": "kept"},
@@ -1107,10 +1108,10 @@ def test_full_permission_overrides_explicit_approval_with_checkpoint(monkeypatch
         assert calls[0]["value"] == "kept"
         assert prepared_roots == [project.resolve()]
     finally:
-        dashboard_server.AGENT_GATEWAY._approvals.clear()
-        dashboard_server.AGENT_GATEWAY._approvals.update(original_approvals)
-        dashboard_server.AGENT_GATEWAY._write_handlers = original_handlers
-        dashboard_server.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = original_prepare
+        composition.AGENT_GATEWAY._approvals.clear()
+        composition.AGENT_GATEWAY._approvals.update(original_approvals)
+        composition.AGENT_GATEWAY._write_handlers = original_handlers
+        composition.AGENT_GATEWAY.approval_transactions.checkpoint_prepare_handler = original_prepare
 
 
 def test_stable_apply_request_preview_is_lightweight_and_ready_for_installed_dependency(tmp_path: Path) -> None:
@@ -1118,7 +1119,7 @@ def test_stable_apply_request_preview_is_lightweight_and_ready_for_installed_dep
     make_unity_project(project)
     install_package(project, "dev.limitex.avatar-compressor", "0.8.0")
 
-    payload = dashboard_server.OPTIMIZATION.build_apply_preview(
+    payload = composition.OPTIMIZATION.build_apply_preview(
         {
             "tool": "optimization.lac.apply-request",
             "projectPath": str(project),
@@ -1139,7 +1140,7 @@ def test_ttt_apply_request_is_stable_but_requires_confirmed_material_paths(tmp_p
     make_unity_project(project)
     install_package(project, "net.rs64.tex-trans-tool", "1.1.0-beta.8")
 
-    blocked = dashboard_server.OPTIMIZATION.build_apply_preview(
+    blocked = composition.OPTIMIZATION.build_apply_preview(
         {
             "tool": "optimization.ttt.atlas-apply-request",
             "projectPath": str(project),
@@ -1153,7 +1154,7 @@ def test_ttt_apply_request_is_stable_but_requires_confirmed_material_paths(tmp_p
     assert blocked["readyToRequest"] is False
     assert any("material asset paths" in reason for reason in blocked["blockedReasons"])
 
-    ready = dashboard_server.OPTIMIZATION.build_apply_preview(
+    ready = composition.OPTIMIZATION.build_apply_preview(
         {
             "tool": "optimization.ttt.atlas-apply-request",
             "projectPath": str(project),
@@ -1173,7 +1174,7 @@ def test_meshia_apply_request_targets_renderer_and_blocks_aggressive_ratios(tmp_
     make_unity_project(project)
     install_package(project, "com.ramtype0.meshia.mesh-simplification", "3.2.0")
 
-    missing_renderer = dashboard_server.OPTIMIZATION.build_apply_preview(
+    missing_renderer = composition.OPTIMIZATION.build_apply_preview(
         {
             "tool": "optimization.meshia.simplify-apply-request",
             "projectPath": str(project),
@@ -1185,7 +1186,7 @@ def test_meshia_apply_request_targets_renderer_and_blocks_aggressive_ratios(tmp_
     assert missing_renderer["readyToRequest"] is False
     assert any("rendererPath" in reason for reason in missing_renderer["blockedReasons"])
 
-    aggressive = dashboard_server.OPTIMIZATION.build_apply_preview(
+    aggressive = composition.OPTIMIZATION.build_apply_preview(
         {
             "tool": "optimization.meshia.simplify-apply-request",
             "projectPath": str(project),
@@ -1197,7 +1198,7 @@ def test_meshia_apply_request_targets_renderer_and_blocks_aggressive_ratios(tmp_
     assert aggressive["readyToRequest"] is False
     assert any("experimental" in reason for reason in aggressive["blockedReasons"])
 
-    ready = dashboard_server.OPTIMIZATION.build_apply_preview(
+    ready = composition.OPTIMIZATION.build_apply_preview(
         {
             "tool": "optimization.meshia.simplify-apply-request",
             "projectPath": str(project),
@@ -1227,7 +1228,7 @@ def test_configure_optimizer_component_uses_prepared_core_calls(monkeypatch, tmp
     monkeypatch.setattr(optimization, "invoke_unity_mcp", invoke)
     monkeypatch.setattr(unity_editor, "read_component_property_sync", lambda _params: {"ok": True, "propertyValue": {"Kind": "RelativeVertexCount", "Value": 0.9}})
 
-    registration = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_configure_optimizer_component"]
+    registration = composition.AGENT_GATEWAY._write_handlers["vrcforge_configure_optimizer_component"]
     assert registration.request_preparer is optimization.prepare_configure_optimizer_component_request
     assert registration.handler is optimization.configure_optimizer_component_sync
     prepared, _ = registration.request_preparer(
@@ -1324,12 +1325,12 @@ def test_vrcfury_parameter_request_uses_authoritative_clone_writer(
 
     observed: list[dict] = []
     monkeypatch.setattr(
-        dashboard_server,
+        write_previews,
         "preview_parameter_bit_packing_sync",
         lambda params: observed.append(params) or {"ok": True, "preview": {"schema": "vrcforge.parameter_bit_packing_approval.v1"}},
     )
 
-    payload = dashboard_server.OPTIMIZATION.build_apply_preview(
+    payload = composition.OPTIMIZATION.build_apply_preview(
         {
             "tool": "optimization.vrcfury.parameter-compressor-apply-request",
             "projectPath": str(project),
@@ -1381,7 +1382,7 @@ def test_parameter_request_with_missing_selector_returns_a_blocked_preview(
     install_package(project, "com.vrcfury.vrcfury", "1.1334.0")
     preview_calls: list[dict] = []
     monkeypatch.setattr(
-        dashboard_server,
+        write_previews,
         "preview_parameter_bit_packing_sync",
         lambda params: preview_calls.append(params) or {"ok": True, "preview": {}},
     )
@@ -1395,7 +1396,7 @@ def test_parameter_request_with_missing_selector_returns_a_blocked_preview(
     }
     params.pop(missing_field)
 
-    payload = dashboard_server.OPTIMIZATION.build_apply_preview(params)
+    payload = composition.OPTIMIZATION.build_apply_preview(params)
 
     assert payload["readyToRequest"] is False
     assert payload["hardGate"]["status"] == "blocked"
@@ -1414,9 +1415,9 @@ def test_parameter_authoritative_preview_error_is_returned_as_a_blocker(
     def fail_preview(_params: dict) -> dict:
         raise tool_contracts.AgentGatewayError("Authoritative preview is unavailable.")
 
-    monkeypatch.setattr(dashboard_server, "preview_parameter_bit_packing_sync", fail_preview)
+    monkeypatch.setattr(write_previews, "preview_parameter_bit_packing_sync", fail_preview)
 
-    payload = dashboard_server.OPTIMIZATION.build_apply_preview(
+    payload = composition.OPTIMIZATION.build_apply_preview(
         {
             "tool": "optimization.vrcfury.parameter-compressor-apply-request",
             "projectPath": str(project),
@@ -1476,10 +1477,10 @@ def test_parameter_optimizer_entry_reprepares_then_runs_the_approved_canonical_w
     config.enabled = True
     config.execution_mode = "auto"
     gateway.external_config.save_config(config)
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
     initial_previews: list[dict] = []
     monkeypatch.setattr(
-        dashboard_server,
+        write_previews,
         "preview_parameter_bit_packing_sync",
         lambda params: initial_previews.append(copy.deepcopy(params))
         or {
@@ -1493,7 +1494,7 @@ def test_parameter_optimizer_entry_reprepares_then_runs_the_approved_canonical_w
 
     owner = OptimizationWorkflowService(
         replace(
-            dashboard_server.OPTIMIZATION._ports,
+            composition.OPTIMIZATION._ports,
             create_apply_request=gateway.approval_transactions.create_apply_request,
         )
     )
@@ -1540,7 +1541,7 @@ def test_hidden_body_and_physbone_apply_surfaces_are_blocked_with_hard_gates(tmp
     make_unity_project(project)
     install_package(project, "com.anatawa12.avatar-optimizer", "1.8.0")
 
-    hidden_body = dashboard_server.OPTIMIZATION.build_apply_preview(
+    hidden_body = composition.OPTIMIZATION.build_apply_preview(
         {
             "tool": "optimization.aao.hidden-body-cut-apply-request",
             "projectPath": str(project),
@@ -1548,7 +1549,7 @@ def test_hidden_body_and_physbone_apply_surfaces_are_blocked_with_hard_gates(tmp
             "targetProfile": "pc_conservative",
         }
     )
-    physbone = dashboard_server.OPTIMIZATION.build_apply_preview(
+    physbone = composition.OPTIMIZATION.build_apply_preview(
         {
             "tool": "optimization.aao.physbone-cleanup-apply-request",
             "projectPath": str(project),
@@ -1805,7 +1806,7 @@ def test_legacy_repository_install_branch_is_absent(monkeypatch, tmp_path: Path)
 
     assert result["ok"] is False
     assert calls == []
-    assert not hasattr(dashboard_server, "install_vpm_package_legacy_sync")
+    assert not hasattr(composition, "install_vpm_package_legacy_sync")
 
 
 def test_public_optimization_docs_include_roadmap_sequence() -> None:

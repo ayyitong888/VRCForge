@@ -14,7 +14,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 # Response-surface files whose non-retention lines must stay schema-only.
 GATED_FILES = (
-    REPO / "dashboard_server.py",
+    REPO / "backend/host/composition.py",
     *sorted((REPO / "backend" / "transport").rglob("*.py")),
     REPO / "backend" / "application" / "workspace.py",
     REPO / "backend" / "application" / "approvals.py",
@@ -74,7 +74,7 @@ def test_approval_error_keeps_domain_detail_and_scrubs_credential_text(monkeypat
     from fastapi import HTTPException
     from backend.transport.http.approvals import build_decisions_router
     from backend.tools.contracts import AgentGatewayError
-    import dashboard_server as server
+    from backend.host import composition as server
 
     def refuse(*_args, **_kwargs):
         raise AgentGatewayError(

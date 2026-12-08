@@ -11,7 +11,7 @@ from backend.external.resource_contract import McpResourceError
 from mcp_resource_registry import McpResourceRegistry
 from scene_capture_preview import publish_scene_capture_preview
 from backend.sessions import handoff as session_handoff_storage
-import dashboard_server as server
+from backend.host import composition as server
 from starlette.requests import Request
 from fastapi.testclient import TestClient
 

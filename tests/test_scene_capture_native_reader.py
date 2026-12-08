@@ -11,7 +11,7 @@ from PIL import Image
 
 from backend.unity import capture as unity_capture, vision_audit
 from backend.common import values as backend_values
-import dashboard_server as server
+from backend.host import composition as server
 import backend.unity.results as unity_results
 from mcp_resource_registry import McpResourceRegistry
 from native_tool_images import collect_tool_images
@@ -174,9 +174,9 @@ def test_approved_capture_restores_runtime_resource_scope_and_projects_complete_
     })
     monkeypatch.setattr(gateway.resources, "registry", registry)
     monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", artifacts)
-    monkeypatch.setattr(server, "current_approved_unity_execution", lambda: execution)
-    monkeypatch.setattr(server, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_project_path=str(project)))
-    monkeypatch.setattr(server, "APPROVED_CAPTURE_PORTS", replace(server.APPROVED_CAPTURE_PORTS, record_capture=lambda **_kwargs: True))
+    monkeypatch.setattr(unity_capture, "current_approved_unity_execution", lambda: execution)
+    monkeypatch.setattr(unity_capture, "load_dashboard_settings", lambda _request: SimpleNamespace(unity_project_path=str(project)))
+    monkeypatch.setattr(unity_capture, "APPROVED_CAPTURE_PORTS", replace(unity_capture.APPROVED_CAPTURE_PORTS, record_capture=lambda **_kwargs: True))
     prepared, _ = unity_capture.prepare_capture_screenshot_request({"projectPath": str(project)}, None)
 
     def capture(_settings, _tool, arguments, preserve_tool_error=False):
@@ -187,11 +187,11 @@ def test_approved_capture_restores_runtime_resource_scope_and_projects_complete_
             exit_code=0, stdout="ok", stderr="", payload={"data": {"imagePath": str(output)}}
         )
 
-    monkeypatch.setattr(server, "invoke_unity_mcp", capture)
+    monkeypatch.setattr(unity_capture, "invoke_unity_mcp", capture)
     assert gateway.resources.context.get() is None
     with gateway.resources.approved_resource_context(approval):
         assert gateway.resources.context.get() == context_id
-        result = server.capture_avatar_screenshot_approved_sync(prepared)
+        result = unity_capture.capture_avatar_screenshot_approved_sync(prepared)
 
     assert result["ok"] is True
     assert result["preview"]["schema"] == "vrcforge.scene_capture_preview.v1"

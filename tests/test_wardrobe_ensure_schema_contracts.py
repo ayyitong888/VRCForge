@@ -18,7 +18,7 @@ FIELDS = {
 
 @pytest.fixture(scope="module")
 def descriptors():
-    import dashboard_server as server
+    from backend.host import composition as server
     gateway = server.AGENT_GATEWAY
     return gateway, {x["name"]: x for x in gateway.build_external_mcp_tools("execution", tool_blocks=["*"])}
 
@@ -57,7 +57,7 @@ def test_creation_keeps_default_and_legacy_paths_and_order_are_accepted(descript
 
 
 def test_ensure_aliases_keep_defaults_except_write_defaults(descriptors):
-    import dashboard_server as server
+    from backend.host import composition as server
     _, catalog = descriptors
     identity = {"projectPath": "X:/FixtureProject", "executionTarget": {"schema": "vrcforge.execution_target.v1", "namespace": {}, "scope": {}, "project": {}, "editor": {}}}
     args = {**identity, "projectPath": "X:/FixtureProject", "layer_name": "Wardrobe", "state_name": "Dress", "parameter_name": "Clothes"}

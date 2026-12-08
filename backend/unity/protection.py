@@ -755,3 +755,13 @@ def infer_avatar_path_from_inventory(inventory: dict[str, Any]) -> str:
         if isinstance(material, dict) and material.get("avatar_path"):
             return str(material.get("avatar_path") or "")
     return ""
+
+
+def apply_avatar_encryption_sync(params: dict[str, Any]) -> dict[str, Any]:
+    params = dict(params or {})
+    return call_avatar_encryption_addon("apply", params)
+
+
+def remove_avatar_encryption_sync(params: dict[str, Any]) -> dict[str, Any]:
+    params = dict(params or {})
+    return call_avatar_encryption_addon("remove", params)

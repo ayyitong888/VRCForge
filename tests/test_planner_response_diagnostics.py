@@ -45,7 +45,7 @@ def test_diagnostics_redact_secrets_and_bound_preview_and_selected_keys():
     assert result["stage"] == "action_validation"
     assert len(result["preview"]) <= 1200
     assert result["selectedKeys"] == ["action", secret, "reply"]
-    from dashboard_server import DIAGNOSTICS
+    from backend.host.composition import DIAGNOSTICS
     exported = DIAGNOSTICS.archive.redact_support_payload(result)
     assert secret not in json.dumps(exported)
     assert exported["selectedKeys"] == ["action", "[REDACTED]", "reply"]

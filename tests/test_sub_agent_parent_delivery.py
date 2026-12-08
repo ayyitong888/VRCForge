@@ -9,7 +9,7 @@ from copy import deepcopy
 import pytest
 
 from tests.app_turn_fixture import bind_app_turns
-import dashboard_server as server
+from backend.host import composition as server
 from background_goal_runtime import RuntimeLaneBudget
 from backend.agent.contracts import PlannerModelResult
 from sub_agent_collaboration_service import (

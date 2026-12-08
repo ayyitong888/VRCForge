@@ -236,7 +236,7 @@ def test_shader_vision_protection_owner_has_no_direct_execution_or_migration_sea
 
 def _registration_calls(name: str) -> str:
     paths = [
-        ROOT / "dashboard_server.py",
+        ROOT / "backend/host/composition.py",
         ROOT / "backend/tools/general.py",
         *(ROOT / "backend/host").glob("register_*.py"),
     ]
@@ -253,7 +253,7 @@ def _registration_calls(name: str) -> str:
 
 
 def test_dashboard_routes_and_mcp_entries_use_the_typed_controller_only() -> None:
-    import dashboard_server as dashboard
+    from backend.host import composition as dashboard
     from backend.unity import capture
 
     endpoints = {route.name: route.endpoint for route in dashboard.app.routes if hasattr(route, "endpoint")}
@@ -318,7 +318,7 @@ def test_dashboard_routes_and_mcp_entries_use_the_typed_controller_only() -> Non
 
 
 def test_dashboard_keeps_only_approved_execution_roots_and_raw_capture_request_port() -> None:
-    source = (ROOT / "dashboard_server.py").read_text(encoding="utf-8")
+    source = (ROOT / "backend/host/composition.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     bindings = {
         node.name

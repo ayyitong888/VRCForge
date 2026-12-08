@@ -445,7 +445,7 @@ def test_production_harness_guards_do_not_embed_fixture_answers() -> None:
     production_sources = "\n".join(
         path.read_text(encoding="utf-8")
         for path in (
-            ROOT / "agent_gateway.py",
+            ROOT / "backend/host/gateway.py",
             ROOT / "agent_harness.py",
             ROOT / "agent_harness_journey.py",
             ROOT / "agent_task_loop.py",

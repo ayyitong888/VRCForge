@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_public_toggle_preserves_verified_core_receipt(monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
     payload = {'objectPath': 'Avatar/Hat', 'active': True, 'saved': True,
                'verified': True, 'persistedReadback': True,
                'readback': {'persisted': True, 'data': {'active': True}}}
@@ -30,7 +30,7 @@ def test_public_toggle_preserves_verified_core_receipt(monkeypatch):
 
 
 def test_public_toggle_can_explicitly_use_ephemeral_editor_state(monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
     payload = {'objectPath': 'Avatar/Hat', 'active': False, 'saved': False, 'pending': True}
     calls = []
     monkeypatch.setattr(backup, 'load_dashboard_settings', lambda *_: object())
@@ -46,8 +46,8 @@ def test_public_toggle_can_explicitly_use_ephemeral_editor_state(monkeypatch):
 
 
 def test_ephemeral_toggle_uses_real_approval_apply_without_checkpoint(tmp_path, monkeypatch):
-    import dashboard_server as server
-    from agent_gateway import AgentGateway
+    from backend.host import composition as server
+    from backend.host.gateway import AgentGateway
 
     project = tmp_path / "UnityProject"
     (project / "Assets").mkdir(parents=True)
@@ -102,7 +102,7 @@ def test_ephemeral_toggle_uses_real_approval_apply_without_checkpoint(tmp_path, 
 
 
 def test_toggle_schema_and_descriptions_reach_internal_and_external_agents():
-    import dashboard_server as server
+    from backend.host import composition as server
 
     external = {
         tool["name"]: tool
@@ -112,7 +112,7 @@ def test_toggle_schema_and_descriptions_reach_internal_and_external_agents():
     for name in ("vrcforge_toggle_scene_object", "vrcforge_set_gameobject_active"):
         assert name in external
         assert name in internal
-        from agent_gateway import _external_project_input_schema
+        from backend.external.gateway_catalog import _external_project_input_schema
         public_schema = external[name]["inputSchema"]
         assert public_schema == _external_project_input_schema(name, internal[name]["inputsSchema"])
         assert "projectPath" in public_schema["required"]

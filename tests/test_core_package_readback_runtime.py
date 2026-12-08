@@ -2,7 +2,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 import pytest
-import dashboard_server as d
+from backend.host import composition as d
 import unity_status_service as s
 import unity_editor_window_probe as w
 from unity_mcp_core_client import UnityMcpCoreError

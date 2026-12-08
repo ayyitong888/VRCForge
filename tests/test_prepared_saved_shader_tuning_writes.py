@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend.unity import shaders as unity_shaders
-import dashboard_server
+from backend.host import composition
 import backend.unity.tuning as tuning
 from test_shader_persisted_receipt import receipt
 from prepared_unity_execution import PREPARED_UNITY_EXECUTION_ARGUMENT_KEY, build_prepared_execution_plan
@@ -71,7 +71,7 @@ def test_history_replay_applies_the_approved_values(monkeypatch: pytest.MonkeyPa
     live["changes"][0]["after"] = 0.7
     applied = []
     monkeypatch.setattr(unity_shaders, "apply_shader_material_tuning_direct", lambda _settings, _avatar, changes: applied.extend(changes) or _core_applied_result())
-    result = dashboard_server.reapply_shader_tuning_history_approved_sync(prepared)
+    result = unity_shaders.reapply_shader_tuning_history_approved_sync(prepared)
     assert result["verified"] and applied == _state()["validatedChanges"]
 
 
@@ -84,7 +84,7 @@ def test_history_live_validation_drift_rejected_before_core(monkeypatch: pytest.
     monkeypatch.setattr(unity_shaders, "_prepare_saved_shader_tuning_state", lambda _request, _saved, _type: changed)
     monkeypatch.setattr(unity_shaders, "apply_shader_material_tuning_direct", lambda *_args: (_ for _ in ()).throw(AssertionError("Core must not run")))
     with pytest.raises(Exception, match="target values drifted"):
-        dashboard_server.reapply_shader_tuning_history_approved_sync(prepared)
+        unity_shaders.reapply_shader_tuning_history_approved_sync(prepared)
 
 
 def test_history_core_failure_keeps_undo_and_metadata_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -95,7 +95,7 @@ def test_history_core_failure_keeps_undo_and_metadata_unchanged(monkeypatch: pyt
     monkeypatch.setattr(unity_shaders, "mark_shader_tuning_history_applied", lambda value: mark_calls.append(value))
     tuning.DASHBOARD_RUNTIME.shader_undo_stack.clear()
     with pytest.raises(Exception, match="Core failed"):
-        dashboard_server.reapply_shader_tuning_history_approved_sync(prepared)
+        unity_shaders.reapply_shader_tuning_history_approved_sync(prepared)
     assert tuning.DASHBOARD_RUNTIME.shader_undo_stack == {}
     assert mark_calls == []
 
@@ -113,7 +113,7 @@ def test_preset_success_marks_linked_history_and_preset_after_core(monkeypatch: 
     monkeypatch.setattr(unity_shaders, "mark_shader_tuning_history_applied", lambda value: metadata.append(("history", value)))
     monkeypatch.setattr(unity_shaders, "mark_shader_tuning_preset_applied", lambda value: metadata.append(("preset", value)))
     tuning.DASHBOARD_RUNTIME.shader_undo_stack.clear()
-    result = dashboard_server.apply_shader_tuning_preset_approved_sync(prepared)
+    result = unity_shaders.apply_shader_tuning_preset_approved_sync(prepared)
     assert result["verified"] is True and result["persistedReadback"] is True
     assert result["commitState"] == "committed" and result["readback"]
     assert calls == ["core"]
@@ -131,7 +131,7 @@ def test_preset_replay_keeps_approved_values_after_linked_history_changes(monkey
     history["changes"][0]["after"] = 0.5
     applied = []
     monkeypatch.setattr(unity_shaders, "apply_shader_material_tuning_direct", lambda _settings, _avatar, changes: applied.extend(changes) or _core_applied_result())
-    result = dashboard_server.apply_shader_tuning_preset_approved_sync(prepared)
+    result = unity_shaders.apply_shader_tuning_preset_approved_sync(prepared)
     assert result["verified"] and applied == _state()["validatedChanges"]
 
 
@@ -140,7 +140,7 @@ def test_metadata_failure_returns_committed_warning(monkeypatch: pytest.MonkeyPa
     prepared, _ = unity_shaders.prepare_reapply_shader_tuning_history_request({"historyId": "hist"}, None)
     monkeypatch.setattr(unity_shaders, "apply_shader_material_tuning_direct", lambda *_args: _core_applied_result())
     monkeypatch.setattr(unity_shaders, "mark_shader_tuning_history_applied", lambda _value: (_ for _ in ()).throw(OSError("disk full")))
-    result = dashboard_server.reapply_shader_tuning_history_approved_sync(prepared)
+    result = unity_shaders.reapply_shader_tuning_history_approved_sync(prepared)
     assert result["verified"] is True and result["persistedReadback"] is True
     assert result["commitState"] == "committed" and result["readback"]
     assert result["committed"] is True
@@ -164,7 +164,7 @@ def test_saved_shader_handlers_are_bound_to_prepared_execution() -> None:
         ("vrcforge_reapply_shader_tuning_history", unity_shaders.prepare_reapply_shader_tuning_history_request),
         ("vrcforge_apply_shader_tuning_preset", unity_shaders.prepare_apply_shader_tuning_preset_request),
     ):
-        handler = dashboard_server.AGENT_GATEWAY._write_handlers[target]  # noqa: SLF001
+        handler = composition.AGENT_GATEWAY._write_handlers[target]  # noqa: SLF001
         assert handler.request_preparer is preparer
         assert handler.requires_approved_execution_context is True
         assert handler.approved_execution_plan_builder is build_prepared_execution_plan

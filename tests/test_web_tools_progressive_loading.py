@@ -8,7 +8,7 @@ from copy import deepcopy
 
 import pytest
 
-import dashboard_server as host
+from backend.host import composition as host
 from agent_runtime_native_turn import NativeRuntimeTurn
 from backend.agent.contracts import PlannerModelResult
 from backend.agent.planner import RuntimePlannerService

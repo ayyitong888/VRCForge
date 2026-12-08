@@ -1,7 +1,7 @@
 """Managed audit argument validation must not consume capture capabilities."""
 import pytest
 from backend.unity import capture as unity_capture, vision_audit
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 from backend.tools.schemas import planner_tool_input_schema, validate_planner_tool_arguments
 from backend.context.observations import managed_multi_capture_receipt, managed_multi_visual_audit_consumed_without_retry
 from unity_tool_schema_projection import canonical_unity_read_tool_input_schema

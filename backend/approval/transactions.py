@@ -15,9 +15,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from contextlib import AbstractContextManager, contextmanager, nullcontext
-from typing import Any, Callable, Iterator, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping
 
-from backend.external.config import AgentGatewayConfig, normalize_execution_mode
+from backend.external.config import AgentGatewayConfig, SHELL_PREFIX_APPROVAL_CATEGORY, normalize_execution_mode
 from backend.common.atomic_io import atomic_write_durable_json as atomic_write_json, stable_hash
 from backend.common.redaction import redact_sensitive, summarize_params
 from backend.common.values import (
@@ -90,6 +90,10 @@ from checkpoint_user_policy import bind_approved_write, bind_external_checkpoint
 from operation_context import bind_operation_context
 from unity_mcp_core_client import bind_runtime_core_write_settlement
 from mcp_tool_descriptor import identity_scope
+
+
+if TYPE_CHECKING:
+    from agent_shell_service import ShellApprovalRequest
 
 
 def _noop_scan_invalidation(_project_root: str, _reason: str) -> None:
@@ -3747,6 +3751,73 @@ class AgentApprovalTransactionService:
                 if item.get("status") != "expired"
             ]
             return [redact_sensitive(item) for item in filtered]
+
+    def find_pending_shell_approval(self, session_id: str, turn_id: str) -> dict[str, Any] | None:
+        with self._ports.state.shared_state_lock:
+            return next(
+                (
+                    copy.deepcopy(approval)
+                    for approval in self._ports.state.approvals.values()
+                    if approval.get("status") == "pending"
+                    and approval.get("targetTool") == "vrcforge_shell_execute"
+                    and approval.get("sessionId") == session_id
+                    and approval.get("turnId") == turn_id
+                ),
+                None,
+            )
+
+    def create_shell_approval(self, request: ShellApprovalRequest) -> dict[str, Any]:
+        task_context = approval_task_context(
+            request.task_context,
+            tool=request.target_tool,
+            arguments=request.arguments,
+        )
+        if task_context is not None and isinstance(
+            task_context.get("checkpointUserPolicy"), Mapping
+        ):
+            task_context["operationId"] = request.task_context.get("operationId")
+            bound_policy = bind_approved_write(
+                task_context.get("checkpointUserPolicy"),
+                task_context,
+                target_tool=request.target_tool,
+                requested_arguments=ensure_dict(task_context.get("requestedArguments")),
+                approved_arguments=request.arguments,
+                approved_project_root=str(extract_project_root(request.arguments) or ""),
+            )
+            if bound_policy is None:
+                task_context.pop("checkpointUserPolicy", None)
+            else:
+                task_context["checkpointUserPolicy"] = bound_policy
+        return self._new_approval(
+            agent_name=request.agent_name,
+            target_tool=request.target_tool,
+            arguments=request.arguments,
+            reason=request.reason,
+            preview=request.preview,
+            risk_level=request.risk_level,
+            user_constraints=request.user_constraints,
+            requires_explicit_approval=request.requires_explicit_approval,
+            explicit_approval_reason=request.explicit_approval_reason,
+            goal_delivery_id=request.goal_delivery_id,
+            task_context=task_context,
+            saved_rule_scope=(
+                {"category": SHELL_PREFIX_APPROVAL_CATEGORY, "prefix": list(request.saved_rule_scope)}
+                if request.saved_rule_scope else None
+            ),
+        )
+
+    def update_shell_approval_metadata(self, approval_id: str, metadata: dict[str, Any]) -> None:
+        with self._ports.state.shared_state_lock:
+            stored = self._ports.state.approvals.get(approval_id)
+            if stored is not None:
+                stored.update(metadata)
+
+    def find_shell_approval(self, approval_id: str) -> dict[str, Any] | None:
+        with self._ports.state.shared_state_lock:
+            approval = self._ports.state.approvals.get(approval_id)
+            if approval:
+                return copy.deepcopy(approval)
+        return self._load_approval_from_audit(approval_id)
 
     def get_native_dialog_source_approval(self, approval_id: str) -> dict[str, Any] | None:
         """Return the active parent operation's existing checkpoint, never an old approval."""

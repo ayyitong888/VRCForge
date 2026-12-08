@@ -12,6 +12,9 @@ class AgentMcpMount:
     def __init__(self) -> None:
         self.app = None
 
+    def publish(self, app) -> None:
+        self.app = app
+
     async def __call__(self, scope, receive, send) -> None:
         if self.app is None:
             response = JSONResponse({"ok": False, "error": "Agent MCP app is not ready."}, status_code=503)

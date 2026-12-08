@@ -8,8 +8,8 @@ import pytest
 
 from backend.unity import shaders as unity_shaders
 from backend.tools.contracts import AgentGatewayError
-import dashboard_server as ds
-from agent_gateway import AgentGateway
+from backend.host import composition as ds
+from backend.host.gateway import AgentGateway
 from execution_target import canonical_namespace
 from tests.test_execution_target_reference_equivalence import _live_target
 
@@ -49,7 +49,7 @@ def test_registered_play_request_freezes_reference_before_domain_reload(tmp_path
     fresh["editor"]["coreInstanceId"] = contents["instanceId"]
     fresh["namespace"] = canonical_namespace(fresh)
     monkeypatch.setattr(unity_editor, "list_execution_targets_sync", lambda _args: {"ok": True, "targets": [fresh]})
-    monkeypatch.setattr(ds, "gesture_manager_status_sync", lambda _args: {
+    monkeypatch.setattr(observation, "gesture_manager_status_sync", lambda _args: {
         "ok": True, "isPlayMode": True, "managers": [{"avatarPath": "Root/Avatar", "moduleConnected": True, "managerPath": "GM"}],
     })
     monkeypatch.setattr(observation, "load_dashboard_settings", lambda _args: object())
@@ -64,7 +64,7 @@ def test_registered_gm_preparer_rejects_target_for_another_project(tmp_path, mon
     from execution_target import ExecutionTargetError
 
     gateway, target = _registered_fixture(tmp_path, monkeypatch)
-    monkeypatch.setattr(ds, "gesture_manager_status_sync", lambda _args: pytest.fail("must not poll mismatched project"))
+    monkeypatch.setattr(observation, "gesture_manager_status_sync", lambda _args: pytest.fail("must not poll mismatched project"))
     other = tmp_path / "OtherProject"
     other.mkdir()
     with pytest.raises(ExecutionTargetError, match="does not match"):

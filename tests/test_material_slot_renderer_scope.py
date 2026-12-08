@@ -50,7 +50,7 @@ def test_machine_absolute_paths_are_not_emitted_as_renderer_identity():
 
 def test_registered_atlas_keeps_renderer_identity_through_validation_projection(monkeypatch, tmp_path):
     from backend.unity import validation
-    import dashboard_server as dashboard
+    from backend.host import composition as dashboard
     exact = "Workspace/FinalAvatar/Accessories/Meshes/Body"
     payload = {"projectPath": "C:/Users/private/project", "materials": [
         {"renderer_path": exact, "material_name": f"Mat{i}", "slot_index": i,
@@ -74,7 +74,7 @@ def test_registered_atlas_keeps_renderer_identity_through_validation_projection(
 
 def test_material_projection_only_preserves_legal_renderer_hierarchy_paths():
     from backend.unity import validation
-    import dashboard_server as dashboard
+    from backend.host import composition as dashboard
     from backend.unity.validation_report_summary import material_source_payload
     raw = {"materials": [{"rendererPath": value} for value in
            ["C:/Users/private/Mesh", "//host/share/Mesh", "/Users/private/Mesh", ".../Mesh", "../Mesh", "Assets/Avatar/Mesh"]],

@@ -71,7 +71,7 @@ def test_question_handoffs_filter_credentials_without_rewriting_local_source(tmp
 
 @pytest.mark.parametrize("kind", ["decision", "visual_checkpoint"])
 def test_answer_reaches_production_planner_model_port_without_credentials(tmp_path, kind):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from tests.test_dashboard_server import bind_test_runtime_planner
 
     prompts = []

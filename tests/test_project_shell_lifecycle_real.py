@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from backend.tools.contracts import AgentGatewayError
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="requires the Windows process Job owner")
 

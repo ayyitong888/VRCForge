@@ -3,7 +3,7 @@ from __future__ import annotations
 import jsonschema
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from backend.tools.schemas import bounded_planner_tool_schema
 from sub_agent_delegate import build_sub_agent_roles
 

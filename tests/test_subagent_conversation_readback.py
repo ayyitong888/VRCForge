@@ -4,7 +4,7 @@ import json
 
 from fastapi.testclient import TestClient
 
-import dashboard_server as server
+from backend.host import composition as server
 from backend.sessions.runs import AgentRuntimeRunLedger
 from background_goal_runtime import RuntimeLaneBudget
 from tests.subagent_execution_fixture import subagent_execution

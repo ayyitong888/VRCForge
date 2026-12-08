@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 from backend.unity import shaders as unity_shaders
-import dashboard_server
+from backend.host import composition
 from dashboard_api_models import ShaderMaterialScanRequest
 
 
@@ -11,7 +11,7 @@ def test_selected_material_scan_summary_is_scoped_and_keeps_global_source_summar
         Path("tests/fixtures/scan_materials_scope_880.json").read_text(encoding="utf-8")
     )
     monkeypatch.setattr(
-        dashboard_server,
+        composition,
         "load_dashboard_settings",
         lambda _: type("Settings", (), {"unity_mcp_timeout_seconds": 30})(),
     )

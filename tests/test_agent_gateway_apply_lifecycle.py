@@ -8,9 +8,7 @@ import pytest
 
 from backend.tools.contracts import AgentGatewayError
 import approved_unity_execution
-from agent_gateway import (
-    AgentGateway,
-)
+from backend.host.gateway import AgentGateway
 from backend.unity.results import confirmed_atomic_rollback_failure
 from agent_general_no_progress import LOOP_REMIND_THRESHOLD, LOOP_STOP_THRESHOLD
 from agent_visual_capture_evidence import VisualAuditProgress

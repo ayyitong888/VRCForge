@@ -1,7 +1,7 @@
 from __future__ import annotations
 from backend.tools import scoped_catalog
 
-import dashboard_server
+from backend.host import composition
 import pytest
 
 from internal_tool_blocks import (
@@ -55,7 +55,7 @@ def test_directory_projection_and_runtime_catalog_agree() -> None:
     for runtime_name, expected_owner in _OWNER_CONTRACT.items():
         assert runtime_name in by_leaf[expected_owner]
 
-    catalog = dashboard_server.create_runtime_planner_catalog().read(
+    catalog = composition.create_runtime_planner_catalog().read(
         "execution", project_context_active=True
     )
     actual = {tool.runtime_name: tool.block for tool in catalog.routable_tools}
@@ -117,7 +117,7 @@ def test_core_tools_remain_resident_but_are_not_claimed_by_lazy_leaves() -> None
         internal_tool_block_for_name("vrcforge_" + name, "unity") == "core"
         for name in core_names
     )
-    catalog = dashboard_server.create_runtime_planner_catalog().read(
+    catalog = composition.create_runtime_planner_catalog().read(
         "planning", project_context_active=True
     )
     actual = {tool.runtime_name: tool.block for tool in catalog.visible_tools}
@@ -141,7 +141,7 @@ def test_core_tools_remain_resident_but_are_not_claimed_by_lazy_leaves() -> None
 def test_full_catalog_reaches_the_same_non_core_leaf(
     exposure_layer: str, project_context_active: bool
 ) -> None:
-    catalog = dashboard_server.create_runtime_planner_catalog().read(
+    catalog = composition.create_runtime_planner_catalog().read(
         exposure_layer, project_context_active=project_context_active
     )
     expected = {
@@ -155,7 +155,7 @@ def test_full_catalog_reaches_the_same_non_core_leaf(
         for tool in catalog.visible_tools
         if tool.block == "core"
     }
-    leaves = scoped_catalog.internal_tool_block_leaves(dashboard_server.AGENT_GATEWAY.turns.runtime_planner.catalog_view.read(
+    leaves = scoped_catalog.internal_tool_block_leaves(composition.AGENT_GATEWAY.turns.runtime_planner.catalog_view.read(
         exposure_layer, project_context_active=project_context_active
     ))
     directory = build_internal_tool_block_tree(
@@ -180,28 +180,28 @@ def test_full_catalog_reaches_the_same_non_core_leaf(
 
 
 def test_desktop_directory_reports_settings_and_turn_grant_separately(tmp_path, monkeypatch):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     isolated = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "_desktop", isolated.desktop)
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.external_config, "ensure_config", isolated.external_config.ensure_config)
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.external_catalog, "desktop", isolated.desktop)
-    monkeypatch.setattr(dashboard_server.INTERNAL_TOOL_BLOCKS, "catalog", dashboard_server.create_runtime_planner_catalog())
-    monkeypatch.setattr(dashboard_server.INTERNAL_TOOL_BLOCKS, "desktop", isolated.desktop)
+    monkeypatch.setattr(composition.AGENT_GATEWAY, "_desktop", isolated.desktop)
+    monkeypatch.setattr(composition.AGENT_GATEWAY.external_config, "ensure_config", isolated.external_config.ensure_config)
+    monkeypatch.setattr(composition.AGENT_GATEWAY.external_catalog, "desktop", isolated.desktop)
+    monkeypatch.setattr(composition.INTERNAL_TOOL_BLOCKS, "catalog", composition.create_runtime_planner_catalog())
+    monkeypatch.setattr(composition.INTERNAL_TOOL_BLOCKS, "desktop", isolated.desktop)
     name = "agent_desktop_action"
     owner = "core"
     params = {"block": owner, "tools": [name], "exposureLayer": "execution"}
     config = isolated.external_config.ensure_config()
     config.computer_use_enabled = False
     isolated.external_config.save_config(config)
-    disabled = dashboard_server.INTERNAL_TOOL_BLOCKS.load(params)
+    disabled = composition.INTERNAL_TOOL_BLOCKS.load(params)
     assert disabled["errorCode"] == "computer_use_activation_required"
     assert "disabled" in disabled["error"]
     assert disabled["expectedBlock"] == owner and disabled["mutationStarted"] is False
 
     config.developer_options_enabled = config.computer_use_enabled = True
     isolated.external_config.save_config(config)
-    denied = dashboard_server.INTERNAL_TOOL_BLOCKS.load(params)
+    denied = composition.INTERNAL_TOOL_BLOCKS.load(params)
     assert "no user-issued" in denied["error"]
     assert "/desktop" in denied["nextActions"][-1]
 
@@ -210,6 +210,6 @@ def test_desktop_directory_reports_settings_and_turn_grant_separately(tmp_path, 
     with isolated.desktop.runtime_turn_context({
         **scope, "_computerUseRequested": True, "_computerUseGrantId": grant["grantId"]
     }):
-        shown = dashboard_server.INTERNAL_TOOL_BLOCKS.inventory(params)
+        shown = composition.INTERNAL_TOOL_BLOCKS.inventory(params)
         assert name in {tool["name"] for tool in shown["tree"]["tools"]}
-    assert dashboard_server.INTERNAL_TOOL_BLOCKS.load(params)["error"] == denied["error"]
+    assert composition.INTERNAL_TOOL_BLOCKS.load(params)["error"] == denied["error"]

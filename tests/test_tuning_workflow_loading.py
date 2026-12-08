@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-import dashboard_server
+from backend.host import composition
 
 
 @pytest.mark.parametrize(
@@ -18,7 +18,7 @@ def test_tuning_workflow_load_does_not_auto_invoke_planner(
     monkeypatch: pytest.MonkeyPatch, skill_name: str, planner_tool: str
 ) -> None:
     """Loading a workflow exposes instructions; planning is an explicit model action."""
-    executor = dashboard_server.AGENT_GATEWAY.runtime_skills
+    executor = composition.AGENT_GATEWAY.runtime_skills
     original_ports = executor._ports
     invoked: list[str] = []
 

@@ -13,7 +13,7 @@ from contextlib import nullcontext
 
 import pytest
 
-import dashboard_server as server
+from backend.host import composition as server
 from background_goal_runtime import RuntimeLaneBudget
 from general_agent_tools import read_text_file
 from outfit_package_inspector import inspect_outfit_package

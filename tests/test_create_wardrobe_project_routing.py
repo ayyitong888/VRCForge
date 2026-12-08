@@ -22,7 +22,7 @@ from wardrobe_outfit_workflow_service import (
 @pytest.mark.parametrize("project_key", ["projectPath", "project_path", "projectRoot", "project_root"])
 @pytest.mark.parametrize("preview", [True, False])
 def test_create_preview_routes_every_primitive_to_explicit_project(monkeypatch, tmp_path, project_key, preview):
-    import dashboard_server as dashboard
+    from backend.host import composition as dashboard
 
     selected = str(tmp_path / "selected-other")
     requested = str(tmp_path / "requested")
@@ -59,7 +59,7 @@ def test_actual_wire_create_preview_routes_explicit_project(monkeypatch):
     fixture = os.environ.get("VRCFORGE_WARDROBE_WIRE_FIXTURE")
     if not fixture:
         pytest.skip("optional private real-wire replay fixture")
-    import dashboard_server as dashboard
+    from backend.host import composition as dashboard
 
     arguments = json.loads(Path(fixture).read_text(encoding="utf-8"))[0]["arguments"]
     requested = arguments["projectPath"]

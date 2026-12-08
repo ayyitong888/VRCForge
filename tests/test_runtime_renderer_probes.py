@@ -12,7 +12,7 @@ def probes():
 
 
 def test_probe_request_forwarding_and_legacy(tmp_path, monkeypatch):
-    import dashboard_server as ds
+    from backend.host import composition as ds
     requested = {**args(), "rendererProbes": probes()}
     prepared, _ = observation.prepare_runtime_observation_request(requested, None)
     assert prepared["rendererProbes"] == probes()
@@ -28,7 +28,7 @@ def test_probe_request_forwarding_and_legacy(tmp_path, monkeypatch):
 
 
 def test_public_probe_schema():
-    import dashboard_server as ds
+    from backend.host import composition as ds
     rows = ds.AGENT_GATEWAY.build_external_mcp_tools("execution", ["*"])
     schema = next(row for row in rows if row["name"] == "vrcforge_start_runtime_observation")["inputSchema"]
     probe = schema["properties"]["rendererProbes"]
@@ -71,7 +71,7 @@ def test_complete_probe_frame_coverage_required(tmp_path):
 
 
 def test_public_get_and_png_resource_preserve_probes(tmp_path, monkeypatch):
-    import dashboard_server as ds
+    from backend.host import composition as ds
     from mcp_resource_registry import McpResourceRegistry
     from contextlib import nullcontext
     core_root = tmp_path / "core"

@@ -4,7 +4,7 @@ from copy import deepcopy
 
 import pytest
 
-import dashboard_server as server
+from backend.host import composition as server
 import vrchat_blendshape_agent as agent
 from approved_unity_execution import bind_approved_unity_execution, create_approved_unity_execution_plan
 from test_approved_unity_execution import _context, _descriptor, _settings
@@ -83,7 +83,7 @@ def test_checkpoint_scope_adds_the_exact_expected_path_to_frozen_request():
 
 @pytest.mark.parametrize("prior_call", [False, True])
 def test_preroute_rejection_recovery_uses_operation_facts(tmp_path, prior_call):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from test_agent_gateway_apply_lifecycle import create_project, approved_write
     from unity_mcp_core_client import _record_unity_mcp_core_call_audit
     project = create_project(tmp_path)

@@ -3,8 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import agent_gateway
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from backend.external.resource_contract import McpResourceError
 from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 

@@ -4,7 +4,7 @@ import zipfile
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from authoritative_unity_writes import prepare_authoritative_unity_write
 from backend.approval.checkpoints import capture_created_asset_post_state
 from unity_asset_move import (

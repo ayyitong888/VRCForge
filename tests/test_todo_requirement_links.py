@@ -26,7 +26,7 @@ def seed_graph(gateway, session_id, project_root, *requirements):
 
 
 def test_requirement_ids_round_trip_through_app_and_preserve_scope(tmp_path):
-    import dashboard_server as dashboard
+    from backend.host import composition as dashboard
     from fastapi import FastAPI
     from backend.providers.configuration_service import ProviderApiConfig
     from backend.transport.http.progress import build_progress_router

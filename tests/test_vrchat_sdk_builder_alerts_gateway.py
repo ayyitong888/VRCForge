@@ -3,12 +3,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from backend.common import values as backend_values
-import dashboard_server
-from agent_gateway import (
-    EXTERNAL_MCP_READ_TOOL_BLOCKS,
-    EXTERNAL_MCP_WRITE_TOOL_BLOCKS,
-    UNITY_READ_TOOL_INPUT_SCHEMAS,
-)
+from backend.host import composition
+from external_mcp_tool_blocks import EXTERNAL_MCP_READ_TOOL_BLOCKS, EXTERNAL_MCP_WRITE_TOOL_BLOCKS
+from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 from internal_tool_blocks import internal_tool_block_for_name
 
 
@@ -21,7 +18,7 @@ def test_sdk_builder_alert_reader_is_one_shared_lazy_diagnostics_tool() -> None:
         TOOL_NAME not in tools
         for tools in EXTERNAL_MCP_WRITE_TOOL_BLOCKS.values()
     )
-    assert dashboard_server.AGENT_GATEWAY.external_catalog.external_mcp_tool_block_for_name(
+    assert composition.AGENT_GATEWAY.external_catalog.external_mcp_tool_block_for_name(
         TOOL_NAME, write=False
     ) == "diagnostics"
     assert internal_tool_block_for_name(TOOL_NAME, "unity") == "diagnostics_build/build_runtime"

@@ -1,7 +1,7 @@
 import zipfile
 from pathlib import Path
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from checkpoint_storage_baseline import verify_duplicate_candidates
 
 

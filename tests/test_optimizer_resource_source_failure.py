@@ -1,7 +1,7 @@
 """Registered resource audit handlers must propagate failed evidence sources."""
 from dataclasses import replace
 import pytest
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 
 @pytest.mark.parametrize('suffix,source', [
  ('texture_vram_audit','materials'), ('lac_profile_plan','materials'),

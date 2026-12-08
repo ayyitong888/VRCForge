@@ -12,7 +12,7 @@ from typing import Iterator
 
 import pytest
 
-import dashboard_server
+from backend.host import composition
 from backend.agent.planner import RuntimePlannerService
 from vrchat_blendshape_agent import (
     Settings,
@@ -450,7 +450,7 @@ def test_custom_site_four_protocol_clients_use_only_the_configured_origin() -> N
     with _custom_protocol_server(records) as base_url:
         results = {}
         for api_type in ("responses", "chat_completions", "messages", "generate_content"):
-            results[api_type] = dashboard_server.PROVIDER_TEXT_PROBE.probe(
+            results[api_type] = composition.PROVIDER_TEXT_PROBE.probe(
                 ProviderApiConfig(
                     provider="custom",
                     api_key="test-custom-key",
@@ -479,7 +479,7 @@ def test_custom_protocol_clients_do_not_follow_cross_origin_redirects_with_key()
     with _cross_origin_redirect_servers(source_records, target_records) as base_url:
         for api_type in ("responses", "chat_completions", "messages", "generate_content"):
             with pytest.raises(Exception) as exc_info:
-                dashboard_server.PROVIDER_TEXT_PROBE.probe(
+                composition.PROVIDER_TEXT_PROBE.probe(
                     ProviderApiConfig(
                         provider="custom",
                         api_key="redirect-test-key",

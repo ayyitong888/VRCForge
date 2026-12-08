@@ -1,10 +1,11 @@
+from backend.unity import write_contract
 from unity_execution_plans_scene import build_ensure_animator_state_request, build_ensure_expression_menu_control_request, build_ensure_expression_parameter_request
 from backend.unity import backup
 import random
 
 import pytest
 
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 import unity_execution_plans_workflows as workflow_plans
 from unity_execution_plans_workflows import build_workflow_execution_plan
 from wardrobe_outfit_workflow_service import (
@@ -251,7 +252,7 @@ def test_create_wardrobe_freezes_the_three_exact_core_calls() -> None:
 
 
 def test_create_wardrobe_is_workflow_only_not_a_generic_core_write() -> None:
-    assert "vrc_create_wardrobe" not in dashboard.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
+    assert "vrc_create_wardrobe" not in write_contract.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
     assert [name for name, _ in build_workflow_execution_plan(
         "vrcforge_create_wardrobe", {"avatarPath": "Avatar", "parameterName": "Clothes"}
     )] == [

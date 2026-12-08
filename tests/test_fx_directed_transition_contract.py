@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 import jsonschema
-import dashboard_server
+from backend.host import composition
 from unity_execution_plans_scene import build_scene_execution_plan
 
 import unity_read_input_schemas
@@ -122,6 +122,6 @@ def test_fx_single_and_batch_schema_describes_creation_boundaries():
         jsonschema.validate({key: value for key, value in batch.items() if key != "controllerPath"}, schema)
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate({**batch, "avatarPath": "Milltina"}, schema)
-    assert "single ensure_state creates a missing layer and state" in dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_manage_fx_animator"].description
-    assert "Batch mode requires controllerPath and existing unambiguous layers" in dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_manage_fx_animator"].description
+    assert "single ensure_state creates a missing layer and state" in composition.AGENT_GATEWAY._write_handlers["vrcforge_manage_fx_animator"].description
+    assert "Batch mode requires controllerPath and existing unambiguous layers" in composition.AGENT_GATEWAY._write_handlers["vrcforge_manage_fx_animator"].description
     assert unity_read_input_schemas.UNITY_READ_TOOL_INPUT_SCHEMAS["vrcforge_preview_manage_fx_animator"] is schema

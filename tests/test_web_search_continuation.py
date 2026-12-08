@@ -55,11 +55,11 @@ def test_offset_reads_without_prior_cached_search():
     assert len(http.calls)==1
 
 def test_registered_search_adapter_forwards_continuation(monkeypatch):
-    import dashboard_server
+    from backend.host import composition
     html = ''.join(f'<a class="result__a" href="https://example.test/{i}">Result {i}</a>' for i in range(7))
     http = FakeClient(FakeResponse(html.encode(), headers={"content-type": "text/html"}))
     monkeypatch.setattr(general, "general_web_search", lambda query, **kwargs: web_search(query, client=http, **kwargs))
-    handler = dashboard_server.AGENT_GATEWAY._tools["vrcforge_web_search"].handler
+    handler = composition.AGENT_GATEWAY._tools["vrcforge_web_search"].handler
     first = handler({"query": "sample", "maxResults": 5})
     second = handler(first["nextRequest"])
     assert [row["title"] for row in second["results"]] == ["Result 5", "Result 6"]

@@ -35,7 +35,7 @@ def test_result_read_continuation_uses_catalog_planner_name_without_changing_run
 @pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("project_active", [False, True])
 def test_observation_projects_catalog_name_without_mutating_retained_result(page, native, project_active):
-    from dashboard_server import create_runtime_planner_catalog
+    from backend.host.composition import create_runtime_planner_catalog
 
     service = RuntimePlannerService(catalog=create_runtime_planner_catalog(), desktop=None)
     step = {

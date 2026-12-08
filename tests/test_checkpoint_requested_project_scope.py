@@ -1,7 +1,7 @@
 """Actual checkpoint service, persisted record and archive; no Unity fixture."""
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 
 @pytest.mark.parametrize("operation", ["preview", "restore"])

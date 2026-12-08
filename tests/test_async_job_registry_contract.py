@@ -16,7 +16,7 @@ import backend.unity.job_status as job_status
 
 @pytest.fixture(autouse=True)
 def non_saving_core_capability(monkeypatch):
-    import dashboard_server
+    from backend.host import composition
     import backend.unity.import_jobs as import_jobs
 
     class Core:
@@ -113,7 +113,7 @@ def test_refresh_keeps_response_release_order_and_completes_from_fresh_readback(
 
 
 def test_dashboard_refresh_starts_then_polls_the_same_job(monkeypatch) -> None:
-    import dashboard_server
+    from backend.host import composition
 
     calls: list[tuple[str, dict[str, object]]] = []
     job_id = "b" * 32
@@ -192,7 +192,7 @@ def test_dashboard_refresh_starts_then_polls_the_same_job(monkeypatch) -> None:
 
 @pytest.mark.parametrize("cause_code", ["unity_core_starting", "unity_core_connection_failed"])
 def test_dashboard_refresh_retries_poll_when_core_is_starting(monkeypatch, cause_code) -> None:
-    import dashboard_server
+    from backend.host import composition
 
     calls: list[str] = []
     sleeps: list[float] = []
@@ -204,7 +204,7 @@ def test_dashboard_refresh_retries_poll_when_core_is_starting(monkeypatch, cause
 
     monkeypatch.setattr(import_jobs, "load_dashboard_settings", lambda _request: Settings())
     monkeypatch.setattr(import_jobs, "build_agent_connection_request", lambda _params: {})
-    monkeypatch.setattr(dashboard_server.time, "sleep", lambda seconds: sleeps.append(seconds))
+    monkeypatch.setattr(composition.time, "sleep", lambda seconds: sleeps.append(seconds))
 
     def invoke(_settings, tool_name, _arguments, **_kwargs):
         calls.append(tool_name)
@@ -212,7 +212,7 @@ def test_dashboard_refresh_retries_poll_when_core_is_starting(monkeypatch, cause
             return backend_values.McpResult(0, "", "", {"job_id": job_id, "status": "queued"})
         if calls.count("vrc_poll_job") == 1:
             assert _arguments == {"job_id": job_id}
-            raise dashboard_server.UnityMcpError(
+            raise composition.UnityMcpError(
                 "Core descriptor is temporarily absent during domain reload.",
                 cause_code=cause_code,
                 retryable=True,
@@ -242,7 +242,7 @@ def test_dashboard_refresh_retries_poll_when_core_is_starting(monkeypatch, cause
     ("unity_editor_window_probe_failed", "VRCForge could not inspect the target Unity editor for a blocking Reload dialog. No Core tool was called."),
 ])
 def test_dashboard_refresh_does_not_retry_non_reload_poll_error(monkeypatch, cause_code, error_message) -> None:
-    import dashboard_server
+    from backend.host import composition
 
     calls: list[str] = []
     job_id = "d" * 32
@@ -258,7 +258,7 @@ def test_dashboard_refresh_does_not_retry_non_reload_poll_error(monkeypatch, cau
         calls.append(tool_name)
         if tool_name == "vrc_refresh_asset_database":
             return backend_values.McpResult(0, "", "", {"job_id": job_id, "status": "queued"})
-        raise dashboard_server.UnityMcpError(
+        raise composition.UnityMcpError(
             error_message,
             cause_code=cause_code,
             retryable=False,
@@ -282,7 +282,7 @@ def test_dashboard_refresh_does_not_retry_non_reload_poll_error(monkeypatch, cau
     }
     assert calls == ["vrc_refresh_asset_database", "vrc_poll_job"]
     from agent_tool_result_contract import normalize_agent_tool_result
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     internal = normalize_agent_tool_result(result, fallback_summary="Refresh observation failed", write=True)
     external = AgentGateway._external_mcp_write_result(AgentGateway.__new__(AgentGateway),
         "vrcforge_refresh_asset_database", {"ok": False, "result": result})["outcome"]
@@ -299,7 +299,7 @@ def test_dashboard_refresh_does_not_retry_non_reload_poll_error(monkeypatch, cau
     ("failed", {"code": "refresh_failed", "message": "Asset import failed.", "retryable": False}),
 ])
 def test_unified_poll_preserves_confirmed_terminal_status(monkeypatch, status, error):
-    import dashboard_server
+    from backend.host import composition
 
     job_id = "f" * 32
     payload = {"job_id": job_id, "status": status, "error": error}
@@ -314,7 +314,7 @@ def test_unified_poll_preserves_confirmed_terminal_status(monkeypatch, status, e
 
 
 def test_unified_poll_bounded_wait_keeps_running_job_unknown(monkeypatch):
-    import dashboard_server
+    from backend.host import composition
 
     ticks = iter([0.0, 0.0, 1.0])
     monkeypatch.setattr(import_jobs.time, "monotonic", lambda: next(ticks))
@@ -336,7 +336,7 @@ def test_unified_poll_bounded_wait_keeps_running_job_unknown(monkeypatch):
 @pytest.mark.parametrize("foreign", [{"job_id": "b" * 32}, {}, {"job_id": "a" * 32, "tool": "vrc_set_property"}])
 def test_refresh_resumes_original_job_after_mismatched_or_unidentified_receipt(monkeypatch, foreign):
     from types import SimpleNamespace
-    import dashboard_server as ds
+    from backend.host import composition as ds
 
     path = "D:/isolated"
     job_id = "a" * 32
@@ -376,7 +376,7 @@ def test_refresh_resumes_original_job_after_mismatched_or_unidentified_receipt(m
                                   "vrcforge_get_build_test_status", "vrcforge_get_avatar_upload_status"])
 @pytest.mark.parametrize("reply", [{"jobId": "b" * 32}, {}])
 def test_status_queries_reject_foreign_or_missing_identity_before_adopting_terminal_result(monkeypatch, tool, reply):
-    import dashboard_server as ds
+    from backend.host import composition as ds
 
     monkeypatch.setattr("execution_target.validate_execution_target", lambda *args, **kwargs: None)
     for owner in (job_status, build):
@@ -390,7 +390,7 @@ def test_status_queries_reject_foreign_or_missing_identity_before_adopting_termi
 
 
 def test_retryable_poll_connection_failure_still_respects_deadline(monkeypatch):
-    import dashboard_server
+    from backend.host import composition
 
     ticks = iter([0.0, 0.0, 0.0, 2.0])
     sleeps = []
@@ -401,7 +401,7 @@ def test_retryable_poll_connection_failure_still_respects_deadline(monkeypatch):
 
     def disconnected(_settings, name, arguments, **_kwargs):
         calls.append((name, arguments))
-        raise dashboard_server.UnityMcpError(
+        raise composition.UnityMcpError(
             "Unity MCP Core connection failed during reload.",
             cause_code="unity_core_connection_failed", retryable=True, core_tool=name)
 
@@ -430,7 +430,7 @@ def test_retryable_poll_connection_failure_still_respects_deadline(monkeypatch):
 def test_dashboard_refresh_fallback_preserves_incomplete_and_failed_compile_states(
     monkeypatch, compile_payload, expected_status, expected_verification
 ) -> None:
-    import dashboard_server
+    from backend.host import composition
 
     job_id = "e" * 32
     calls: list[str] = []
@@ -470,7 +470,7 @@ def test_dashboard_refresh_fallback_preserves_incomplete_and_failed_compile_stat
 
 
 def test_dashboard_refresh_does_not_use_transport_complete_as_job_completion(monkeypatch) -> None:
-    import dashboard_server
+    from backend.host import composition
 
     job_id = "f" * 32
     calls: list[str] = []

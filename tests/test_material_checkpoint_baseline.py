@@ -1,13 +1,15 @@
+from material_texture_assignment import TOOL_NAME as MATERIAL_TEXTURE_ASSIGNMENT_TOOL
+from material_shader_assignment import TOOL_NAME as MATERIAL_SHADER_ASSIGNMENT_TOOL
 from backend.unity import approved_writes, checkpoint_footprint, checkpoint_io
 from types import SimpleNamespace
 import pytest
 from backend.common import values as backend_values
-import dashboard_server as server
+from backend.host import composition as server
 
 
 @pytest.mark.parametrize("mutation_started", [None, False, True])
 def test_material_checkpoint_preserves_real_core_rejection(tmp_path, monkeypatch, mutation_started):
-    args = {"projectPath": str(tmp_path), "toolName": server.MATERIAL_TEXTURE_ASSIGNMENT_TOOL,
+    args = {"projectPath": str(tmp_path), "toolName": MATERIAL_TEXTURE_ASSIGNMENT_TOOL,
             "arguments": {"materialAssetPath": "Assets/Clothes.mat"}}
     monkeypatch.setattr(approved_writes, "prepare_unity_mcp_write_request", lambda *_: pytest.fail("checkpoint cannot refresh the approved preview"))
     monkeypatch.setattr(checkpoint_footprint, "load_dashboard_settings", lambda *_: object())
@@ -28,7 +30,7 @@ def test_material_checkpoint_preserves_real_core_rejection(tmp_path, monkeypatch
 @pytest.mark.parametrize("valid", [True, False])
 def test_single_material_checkpoint_captures_readonly_baseline(tmp_path, monkeypatch, valid):
     path = "Assets/Clothes.mat"
-    arguments = {"projectPath": str(tmp_path), "toolName": server.MATERIAL_TEXTURE_ASSIGNMENT_TOOL,
+    arguments = {"projectPath": str(tmp_path), "toolName": MATERIAL_TEXTURE_ASSIGNMENT_TOOL,
                  "arguments": {"materialAssetPath": path, "propertyName": "_MainTex"}}
     monkeypatch.setattr(approved_writes, "prepare_unity_mcp_write_request", lambda *_: pytest.fail("checkpoint cannot refresh the approved preview"))
     monkeypatch.setattr(checkpoint_footprint, "load_dashboard_settings", lambda *_: SimpleNamespace())
@@ -45,7 +47,7 @@ def test_single_material_checkpoint_captures_readonly_baseline(tmp_path, monkeyp
     assert result["ok"] is valid
     assert result.get("assetBaselineRequired") is (True if valid else None)
 
-@pytest.mark.parametrize("tool", [server.MATERIAL_TEXTURE_ASSIGNMENT_TOOL, server.MATERIAL_SHADER_ASSIGNMENT_TOOL])
+@pytest.mark.parametrize("tool", [MATERIAL_TEXTURE_ASSIGNMENT_TOOL, MATERIAL_SHADER_ASSIGNMENT_TOOL])
 @pytest.mark.parametrize("mode", ["batch128", "duplicates", "renderer", "missing", "traversal"])
 def test_material_checkpoint_exact_footprint(tmp_path, monkeypatch, tool, mode):
     expected = [f"Assets/M{i:03}.mat" for i in range(128)] if mode == "batch128" else ["Assets/One.mat"]

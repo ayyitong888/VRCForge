@@ -7,7 +7,7 @@ import threading
 import pytest
 from fastapi import HTTPException
 
-import dashboard_server as host
+from backend.host import composition as host
 from dashboard_api_models import AgentQuestionAnswerRequest
 from background_goal_runtime import RuntimeLaneBudget
 from tests.subagent_execution_fixture import subagent_execution

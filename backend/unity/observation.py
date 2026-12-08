@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 load_dashboard_settings: Callable[[Any], Settings]
 to_artifact_url: Callable[[str, Path], str]
 resource_registry: McpResourceRegistry | None
+reconcile_gesture_manager_pending_recovery: Callable[[dict[str, Any], dict[str, Any]], Any]
 
 GESTURE_MANAGER_ENTER_PLAY_MODE_TIMEOUT_SECONDS = 45.0
 GESTURE_MANAGER_ENTER_PLAY_MODE_POLL_SECONDS = 0.25
@@ -332,3 +333,196 @@ def set_play_mode_sync(params: dict[str, Any]) -> dict[str, Any]:
     payload["assetRollbackClaimed"] = False
     payload.setdefault("ok", True)
     return payload
+
+
+def gesture_manager_status_sync(params: dict[str, Any]) -> dict[str, Any]:
+    params = params or {}
+    include_parameters = bool(params.get("include_parameters", params.get("includeParameters", False)))
+    parameter_names = params.get("parameter_names", params.get("parameterNames", []))
+    if not isinstance(parameter_names, list):
+        return {
+            "ok": False,
+            "errorCode": "gesture_manager_parameter_names_invalid",
+            "error": "parameterNames must be an array of exact parameter names.",
+            "failureLayer": "external_tool_arguments",
+            "failurePhase": "argument_validation",
+            "toolRoutingStarted": False,
+            "mutationStarted": False,
+            "committed": False,
+            "commitState": "not_started",
+            "commitStateKnown": True,
+        }
+    parameter_names = [str(item).strip() for item in parameter_names if str(item).strip()]
+    if len(parameter_names) > 128:
+        return {
+            "ok": False,
+            "errorCode": "gesture_manager_parameter_names_too_many",
+            "error": "parameterNames accepts at most 128 exact names per call.",
+            "failureLayer": "external_tool_arguments",
+            "failurePhase": "argument_validation",
+            "toolRoutingStarted": False,
+            "mutationStarted": False,
+            "committed": False,
+            "commitState": "not_started",
+            "commitStateKnown": True,
+        }
+    parameter_prefix = str(params.get("parameter_prefix", params.get("parameterPrefix", "")) or "").strip()
+    if len(parameter_prefix) > 256:
+        return {
+            "ok": False,
+            "errorCode": "gesture_manager_parameter_prefix_too_long",
+            "error": "parameterPrefix accepts at most 256 characters.",
+            "failureLayer": "external_tool_arguments",
+            "failurePhase": "argument_validation",
+            "toolRoutingStarted": False,
+            "mutationStarted": False,
+            "committed": False,
+            "commitState": "not_started",
+            "commitStateKnown": True,
+        }
+    settings = load_dashboard_settings(build_agent_connection_request(params))
+    payload = ensure_dict_payload(
+        backend_values.extract_tool_result_payload(
+            invoke_unity_mcp(
+                settings,
+                "vrc_capture_scene_view",
+                {
+                    "statusOnly": True,
+                    "requirePlayMode": False,
+                    "avatarPath": str(params.get("avatar_path") or params.get("avatarPath") or ""),
+                    "includeGestureManagerParameters": include_parameters,
+                    "gestureManagerParameterNames": parameter_names,
+                    "gestureManagerParameterPrefix": parameter_prefix,
+                },
+                preserve_tool_error=True,
+            )
+        ),
+        "Gesture Manager runtime status",
+    )
+    status = payload.get("gestureManager")
+    if not isinstance(status, dict):
+        return {
+            "ok": False,
+            "errorCode": "gesture_manager_runtime_status_unavailable",
+            "error": "The running Unity Core does not expose Gesture Manager runtime status.",
+            "failureLayer": "unity_core_capability",
+            "failurePhase": "runtime_status_read",
+            "toolRoutingStarted": True,
+            "mutationStarted": False,
+            "committed": False,
+            "commitState": "not_started",
+            "commitStateKnown": True,
+            "captureStatus": payload,
+        }
+    requested_avatar = str(params.get("avatar_path") or params.get("avatarPath") or "").strip("/")
+    if requested_avatar:
+        managers = [
+            item for item in status.get("managers", [])
+            if isinstance(item, dict)
+            and str(item.get("avatarPath") or "").strip("/") == requested_avatar
+        ]
+        status = {**status, "managerCount": len(managers), "detected": bool(managers), "managers": managers}
+    result = {"ok": True, **status}
+    reconcile_gesture_manager_pending_recovery(params, result)
+    return result
+
+
+def gesture_manager_enter_play_mode_finalize(
+    arguments: dict[str, Any],
+    _baseline: dict[str, Any],
+    result: Any,
+) -> dict[str, Any]:
+    """Wait outside the one-use Core plan and return only GM connection identity."""
+
+    initial = dict(result) if isinstance(result, dict) else {"ok": False, "error": str(result)}
+    if initial.get("ok") is False:
+        return initial
+
+    avatar_path = str(
+        arguments.get("avatar_path") or arguments.get("avatarPath") or initial.get("avatarPath") or ""
+    ).strip("/")
+    deadline = time.monotonic() + GESTURE_MANAGER_ENTER_PLAY_MODE_TIMEOUT_SECONDS
+    last_status: dict[str, Any] = {}
+    last_exception: UnityMcpError | None = None
+    while time.monotonic() <= deadline:
+        try:
+            # Entering Play Mode can domain-reload Unity and replace only the
+            # Core instance identity.  Refresh the project-scoped target before
+            # readback so the postcondition validates the live Core, while the
+            # project/PID/process lifetime remains unchanged.
+            readback_arguments = fresh_play_mode_readback_arguments(
+                arguments, unity_editor.list_execution_targets_sync
+            )
+            with bound_editor_readback(readback_arguments) as identity_verification:
+                status = gesture_manager_status_sync(
+                    {**readback_arguments, "avatarPath": avatar_path, "includeParameters": False}
+                )
+            last_status = dict(status) if isinstance(status, dict) else {}
+            last_exception = None
+        except UnityMcpError as exc:
+            last_exception = exc
+            last_status = {}
+        else:
+            entry_error_code = str(last_status.get("enterPlayModeErrorCode") or "").strip()
+            if entry_error_code:
+                return dict(ok=False, **build_external_tool_error(
+                    error=str(last_status.get("enterPlayModeError") or "Gesture Manager module connection failed."),
+                    error_code=entry_error_code,
+                    failure_layer="unity_core_gesture_manager",
+                    failure_phase="module_connection_readback",
+                    operation_kind="write",
+                    tool="vrcforge_gesture_manager_enter_play_mode",
+                    tool_routing_started=True,
+                    mutation_started=True,
+                    committed=False,
+                    commit_state="partial",
+                    retryable=False,
+                    checkpoint_recovery_required=False,
+                    temporary_cleanup_required=False,
+                    raw_result=last_status,
+                ))
+
+            managers = last_status.get("managers")
+            managers = managers if isinstance(managers, list) else []
+            connected = [
+                item for item in managers
+                if isinstance(item, dict)
+                and item.get("moduleConnected") is True
+                and (
+                    not avatar_path
+                    or str(item.get("avatarPath") or "").strip("/") == avatar_path
+                )
+            ]
+            if last_status.get("ok") is not False and last_status.get("isPlayMode") is True and len(connected) == 1:
+                manager = connected[0]
+                return verified_editor_receipt({
+                    "ok": True,
+                    "isPlayMode": True,
+                    "packageDetected": bool(last_status.get("packageDetected")),
+                    "packageVersion": str(last_status.get("packageVersion") or ""),
+                    "managerCount": 1,
+                    "managerPath": str(manager.get("managerPath") or ""),
+                    "avatarPath": str(manager.get("avatarPath") or ""),
+                    "moduleConnected": True,
+                    "moduleType": str(manager.get("moduleType") or ""),
+                }, initial, identity_verification)
+
+        time.sleep(GESTURE_MANAGER_ENTER_PLAY_MODE_POLL_SECONDS)
+
+    return dict(ok=False, **build_external_tool_error(
+        error="Gesture Manager did not report one connected target avatar before the bounded wait expired.",
+        error_code="gesture_manager_connection_readback_timeout",
+        failure_layer="unity_core_gesture_manager",
+        failure_phase="module_connection_readback",
+        operation_kind="write",
+        tool="vrcforge_gesture_manager_enter_play_mode",
+        tool_routing_started=True,
+        mutation_started=True,
+        committed=None,
+        commit_state="unknown",
+        retryable=False,
+        checkpoint_recovery_required=False,
+        temporary_cleanup_required=False,
+        raw_result=last_status or None,
+        exception=last_exception,
+    ))

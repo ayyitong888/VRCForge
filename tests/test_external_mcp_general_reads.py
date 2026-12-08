@@ -6,8 +6,8 @@ import json
 import pytest
 
 from backend.tools.contracts import AgentGatewayError
-from agent_gateway import AgentGateway
-import dashboard_server
+from backend.host.gateway import AgentGateway
+from backend.host import composition
 
 
 NAMES = {
@@ -24,7 +24,7 @@ def _gateway(tmp_path: Path) -> AgentGateway:
     config.enabled = True
     gateway.external_config.save_config(config)
     for name in NAMES:
-        product_tool = dashboard_server.AGENT_GATEWAY._tools[name]
+        product_tool = composition.AGENT_GATEWAY._tools[name]
         gateway.register_tool(name, product_tool.description, product_tool.category, product_tool.handler, write=False)
     return gateway
 

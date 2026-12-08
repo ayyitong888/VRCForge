@@ -8,13 +8,13 @@ from types import SimpleNamespace
 import pytest
 
 from backend.common import values as backend_values
-import dashboard_server
+from backend.host import composition
 from backend.unity import animation
 import backend.unity.parameters as parameters
 import backend.unity.outfits as outfits
 from agent_approval_policy import OWNED_ROLLBACK_ARGUMENT
 from dashboard_api_models import ParameterApplyOptimizationRequest
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_task_loop import TASK_LOOP_SCHEMA
 from approved_unity_execution import current_approved_unity_execution
 from prepared_unity_execution import (
@@ -127,7 +127,7 @@ def test_rollback_preparer_rejects_caller_injected_internal_seal(monkeypatch: py
 
 
 def test_rollback_registration_uses_preparer_and_sealed_plan() -> None:
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_rollback_parameters"]  # noqa: SLF001
+    handler = composition.AGENT_GATEWAY._write_handlers["vrcforge_rollback_parameters"]  # noqa: SLF001
     assert handler.request_preparer is parameters.prepare_rollback_parameter_optimization_request
     assert handler.requires_approved_execution_context is True
     assert handler.approved_execution_plan_builder is build_prepared_execution_plan
@@ -212,7 +212,7 @@ def test_real_parameter_rollback_requires_manual_grant_before_reusing_its_catego
     # A stale app selection must not determine where the owned rollback takes its checkpoint.
     gateway.checkpoint_recovery.checkpoint_project_root_resolver = lambda: str(tmp_path / "OtherProject")
     for name in ("vrcforge_apply_parameter_optimization", "vrcforge_rollback_parameters"):
-        handler = dashboard_server.AGENT_GATEWAY._write_handlers[name]
+        handler = composition.AGENT_GATEWAY._write_handlers[name]
         service.register_write_handler(name, handler.description, handler.risk_level, handler.handler,
                                        request_preparer=handler.request_preparer,
                                        requires_approved_execution_context=handler.requires_approved_execution_context,

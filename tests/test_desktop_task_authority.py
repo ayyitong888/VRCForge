@@ -28,7 +28,7 @@ def _human(turn, message):
     "打开资源管理器，再核对 VCC 的工程",
 ])
 def test_authenticated_composer_application_permission_uses_mode(tmp_path, monkeypatch, message, mode):
-    import dashboard_server as dashboard
+    from backend.host import composition as dashboard
     from dashboard_api_models import AdvancedSettingsRequest, AgentRuntimeMessageRequest
     from tests.test_dashboard_server import bind_test_runtime_planner
 

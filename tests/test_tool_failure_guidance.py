@@ -169,9 +169,9 @@ def test_specific_failed_read_route_wins_over_catalogue_fallback():
 
 
 def test_every_registered_write_tool_exit_path_maps_to_valid_status_without_warning():
-    import dashboard_server
+    from backend.host import composition
 
-    handlers = dict(dashboard_server.AGENT_GATEWAY.approval_transactions._ports.state.write_handlers)
+    handlers = dict(composition.AGENT_GATEWAY.approval_transactions._ports.state.write_handlers)
     assert handlers, "Expected registered write handlers in AGENT_GATEWAY"
 
     exit_samples = (
@@ -200,7 +200,7 @@ def test_every_registered_write_tool_exit_path_maps_to_valid_status_without_warn
                 assert receipt["status"] == expected_status, (tool_name, expected_status, receipt)
                 assert receipt["status"] in WRITE_STATUS_SET
                 assert not (set(receipt) & DELETED_STATUS_FIELDS), (tool_name, set(receipt) & DELETED_STATUS_FIELDS)
-                wrapped = dashboard_server.AGENT_GATEWAY._external_mcp_write_result(tool_name, receipt)
+                wrapped = composition.AGENT_GATEWAY._external_mcp_write_result(tool_name, receipt)
                 assert wrapped["status"] == expected_status, (tool_name, expected_status, wrapped)
                 assert wrapped["status"] in WRITE_STATUS_SET
                 assert not (set(wrapped) & DELETED_STATUS_FIELDS), (tool_name, set(wrapped) & DELETED_STATUS_FIELDS)

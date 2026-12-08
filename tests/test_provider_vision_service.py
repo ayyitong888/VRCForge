@@ -724,7 +724,7 @@ def test_provider_vision_sdk_runner_shapes_anthropic_request_through_typed_fake(
 
 
 def test_dashboard_composes_typed_provider_vision_without_root_facades() -> None:
-    dashboard_source = (ROOT / "dashboard_server.py").read_text(encoding="utf-8")
+    dashboard_source = (ROOT / "backend/host/composition.py").read_text(encoding="utf-8")
     assert "from provider_vision_service import (" in dashboard_source
     assert "vision_audit.PROVIDER_VISION = ProviderVisionService(" in dashboard_source
     assert "AGENT_GATEWAY.turns.vision_analyze_fn = vision_audit.PROVIDER_VISION.analyze" in dashboard_source

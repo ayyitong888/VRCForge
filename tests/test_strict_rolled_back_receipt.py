@@ -3,7 +3,7 @@ import pytest
 from backend.common import values as backend_values
 import dashboard_server  # Compose the registered Unity write capabilities.
 from backend.unity import approved_writes
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from test_agent_gateway_apply_lifecycle import create_project, approved_write
 from tests.external_mcp_approval_support import review_external_proposal
 

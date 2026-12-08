@@ -1,3 +1,4 @@
+import unity_tool_schema_projection
 from pathlib import Path
 import pytest
 from project_asset_copy import build_wrapper_arguments, build_preview_arguments
@@ -64,8 +65,7 @@ def test_batch_seal_rejects_stale_or_unverified_preview(kind):
 
 
 def test_copy_public_schema_is_conditional_and_bounded():
- import agent_gateway
- for name,build in [("vrcforge_duplicate_project_asset",agent_gateway.canonical_unity_write_tool_input_schema),("vrcforge_preview_project_asset_duplicate",agent_gateway.canonical_unity_read_tool_input_schema)]:
+ for name,build in [("vrcforge_duplicate_project_asset",unity_tool_schema_projection.canonical_unity_write_tool_input_schema),("vrcforge_preview_project_asset_duplicate",unity_tool_schema_projection.canonical_unity_read_tool_input_schema)]:
   schema=build(name)
   assert schema["properties"]["copies"]["maxItems"]==128
   assert schema["oneOf"][0]["required"]==["sourceAssetPath","destinationAssetPath"]

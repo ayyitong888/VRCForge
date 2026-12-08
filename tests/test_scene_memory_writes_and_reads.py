@@ -13,10 +13,10 @@ import pytest
 import agent_progress_evidence
 import agent_task_loop
 from backend.unity import scene as unity_scene
-import dashboard_server
+from backend.host import composition
 import execution_target
 from backend.approval.transactions import _domain_write_receipt
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_tool_result_contract import native_success_receipt, normalize_agent_tool_result
 from authoritative_unity_writes import validated_unity_write_receipt_fields
 from component_feature_write import (
@@ -704,7 +704,7 @@ def test_point2_all_three_read_tools_prefer_unity_live_memory_when_open(
         return SimpleNamespace(payload={"ok": True, "assetPath": "Assets/Main.unity", "guid": "1" * 32, **live_payload})
 
     monkeypatch.setattr(unity_scene, "invoke_unity_mcp", fake_invoke)
-    info_live = dashboard_server.AGENT_GATEWAY._tools["vrcforge_get_asset_info"].handler(
+    info_live = composition.AGENT_GATEWAY._tools["vrcforge_get_asset_info"].handler(
         {
             "projectPath": str(project),
             "assetPath": "Assets/Main.unity",
@@ -727,14 +727,14 @@ def test_point2_all_three_read_tools_prefer_unity_live_memory_when_open(
         "invoke_unity_mcp",
         lambda _s, _t, _r: SimpleNamespace(payload={"ok": True, "assetPath": "Assets/Main.unity", "guid": "1" * 32, "isOpenInEditor": False}),
     )
-    info_disk = dashboard_server.AGENT_GATEWAY._tools["vrcforge_get_asset_info"].handler(
+    info_disk = composition.AGENT_GATEWAY._tools["vrcforge_get_asset_info"].handler(
         {"projectPath": str(project), "assetPath": "Assets/Main.unity", "includeText": True}
     )
     assert info_disk.get("source") != "unity_live_memory"
     assert "stale_broken_disk_yaml" in info_disk["text"]["text"]
 
     # 3. vrcforge_read_text_file
-    read_handler = dashboard_server.AGENT_GATEWAY._tools["vrcforge_read_text_file"].handler
+    read_handler = composition.AGENT_GATEWAY._tools["vrcforge_read_text_file"].handler
     monkeypatch.setattr(unity_scene, "_inspect_open_unity_asset_in_memory", lambda _root, _rel: live_payload)
     read_live = read_handler(
         {

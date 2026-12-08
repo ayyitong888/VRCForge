@@ -7,7 +7,7 @@ import pytest
 
 @pytest.fixture
 def checkpoint_server(tmp_path, monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
 
     root = tmp_path / "project"
     for folder in ("Assets", "Packages", "ProjectSettings"):
@@ -162,7 +162,7 @@ def test_user_tool_install_revalidates_prepared_package_before_full_project_chec
 
 def test_explicit_none_uses_the_core_full_project_checkpoint_contract(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    import dashboard_server as server
+    from backend.host import composition as server
 
     calls = []
     monkeypatch.setattr(checkpoint_io, "UnityMcpCoreClient", lambda *a, **k: SimpleNamespace(

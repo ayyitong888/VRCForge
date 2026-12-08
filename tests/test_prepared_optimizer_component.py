@@ -6,7 +6,7 @@ import pytest
 
 from backend.unity import editor as unity_editor, optimization, scene as unity_scene
 from backend.common import values as backend_values
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 from prepared_unity_execution import (
     PREPARED_UNITY_EXECUTION_ARGUMENT_KEY,
     build_prepared_execution_plan,

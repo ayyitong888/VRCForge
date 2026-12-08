@@ -4,7 +4,7 @@ from copy import deepcopy
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from execution_target import EXECUTION_TARGET_SCHEMA
 from outfit_import_planner import IMPORT_PLAN_SCHEMA
 from outfit_import_receipt import OUTFIT_IMPORT_PLAN_TOOL, OUTFIT_IMPORT_TOOL

@@ -11,8 +11,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.agent import retry as agent_retry
-import dashboard_server as dashboard
-from agent_gateway import AgentGateway
+from backend.host import composition as dashboard
+from backend.host.gateway import AgentGateway
 from agent_task_loop import TASK_LOOP_SCHEMA
 from context_compaction import compact_context
 from backend.agent.contracts import PlannerTurnMetadata

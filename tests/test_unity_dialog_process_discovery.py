@@ -85,7 +85,7 @@ def test_dialog_discovery_ignores_import_workers_but_keeps_editor_ambiguity(proc
 
 
 def test_import_worker_alone_does_not_make_project_look_open(process_snapshot):
-    import dashboard_server as host
+    from backend.host import composition as host
     from backend.unity import checkpoint_io
 
     project, processes = process_snapshot

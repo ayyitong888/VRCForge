@@ -8,11 +8,11 @@ from fastapi import BackgroundTasks
 import pytest
 
 from dashboard_api_models import AgentRuntimeQueueRequest
-import dashboard_server
+from backend.host import composition
 
 
 def post_endpoint(path):
-    return next(route.endpoint for route in dashboard_server.app.routes
+    return next(route.endpoint for route in composition.app.routes
                 if route.path == path and "POST" in route.methods)
 
 
@@ -33,9 +33,9 @@ def test_runtime_mutation_does_not_block_event_loop(operation, monkeypatch):
 
         gateway = SimpleNamespace(turns=SimpleNamespace(cancellation=SimpleNamespace(request_runtime_cancel=slow_result)), runtime_runs=SimpleNamespace(list_runs=lambda **kwargs: {}))
         queue = SimpleNamespace(submit_runtime_steer=slow_result, enqueue_runtime_followup=slow_result)
-        monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-        monkeypatch.setattr(dashboard_server, "RUNTIME_QUEUE_PORT", queue)
-        monkeypatch.setattr(dashboard_server.EVENT_BUS, "broadcast", AsyncMock())
+        monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+        monkeypatch.setattr(composition, "RUNTIME_QUEUE_PORT", queue)
+        monkeypatch.setattr(composition.EVENT_BUS, "broadcast", AsyncMock())
         if operation == "cancel":
             route = post_endpoint("/api/app/agent/runs/cancel")
             request = SimpleNamespace(session_id="session", turn_id="turn", client_turn_id="cid", reason="user stop")
@@ -74,8 +74,8 @@ def test_runtime_cancel_acknowledges_stop_before_owned_work_cleanup(monkeypatch)
         gateway = SimpleNamespace(turns=SimpleNamespace(cancellation=SimpleNamespace(request_runtime_cancel=request_stop)))
         background = BackgroundTasks()
         notifications = []
-        monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-        monkeypatch.setattr(dashboard_server.EVENT_BUS, "broadcast_from_sync", lambda *event: notifications.append(event))
+        monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+        monkeypatch.setattr(composition.EVENT_BUS, "broadcast_from_sync", lambda *event: notifications.append(event))
         route = post_endpoint("/api/app/agent/runs/cancel")
         request = SimpleNamespace(session_id="session", turn_id="turn", client_turn_id="cid", reason="user_stop")
         payload = await route(request, background)

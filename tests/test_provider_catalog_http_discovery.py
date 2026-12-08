@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
-import dashboard_server as server
+from backend.host import composition as server
 from backend.providers.model_catalog_service import ProviderModelCatalogService, ProviderModelCatalogPolicyPorts, ProviderModelCatalogSdkPorts
 from tests.provider_http_app import provider_http_app
 from model_provider_adapters import provider_model_descriptor

@@ -1,5 +1,6 @@
 """Registered renderer checkpoint scope and real filesystem archive, no Unity."""
 
+from backend.unity import write_previews
 from backend.unity import asset_previews
 from copy import deepcopy
 from dataclasses import replace
@@ -14,7 +15,7 @@ TOOL='vrcforge_set_renderer_material_slot'
 
 @pytest.mark.parametrize('batch',[False,True])
 def test_registered_prepare_and_archive_use_only_approved_scene(tmp_path,monkeypatch,batch):
-    import dashboard_server as server
+    from backend.host import composition as server
     root=tmp_path/'project'
     for folder in ('Assets','Packages','ProjectSettings'):(root/folder).mkdir(parents=True)
     preview=batch_preview() if batch else _preview()
@@ -24,7 +25,7 @@ def test_registered_prepare_and_archive_use_only_approved_scene(tmp_path,monkeyp
     params['projectPath']=str(root)
     if batch:params['executionTarget']['scene']['absolutePath']=str(root/scene)
     monkeypatch.setattr(asset_previews,'_invoke_authoritative_unity_preview',lambda *a:deepcopy(preview))
-    canonical,_=server.prepare_renderer_material_slot_request(params,None)
+    canonical,_=write_previews.prepare_renderer_material_slot_request(params,None)
     monkeypatch.setattr(asset_previews, "_invoke_authoritative_unity_preview", lambda *_: pytest.fail("checkpoint cannot refresh the approved preview"))
     handler=server.AGENT_GATEWAY._write_handlers[TOOL]
     prepared=handler.checkpoint_prepare_handler(root,{**canonical,'_checkpointTargetTool':TOOL})

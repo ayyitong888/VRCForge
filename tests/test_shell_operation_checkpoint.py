@@ -5,7 +5,7 @@ import sys
 import textwrap
 from pathlib import Path
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 
 def _project(tmp_path: Path) -> tuple[Path, AgentGateway]:

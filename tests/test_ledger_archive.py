@@ -7,7 +7,7 @@ from pathlib import Path
 import threading
 
 from sub_agent_roles import SubAgentRole
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from ledger_archive import (
     LEDGER_ARCHIVE_CHECK_INTERVAL_SECONDS,
     LEDGER_ARCHIVE_RETENTION_DAYS,

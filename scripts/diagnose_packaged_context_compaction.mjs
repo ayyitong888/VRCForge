@@ -904,14 +904,14 @@ async function configureLoopbackProvider(cdp, port) {
 async function staticContract(report) {
   const files = [
     "src/hooks/use-context-compaction-controller.ts", "src/hooks/use-chat-run-controller.ts", "src/lib/chat-compaction-state.ts",
-    "src/lib/context-compaction.ts", "context_compaction.py", "agent_gateway.py", "dashboard_server.py", "src-tauri/src/commands.rs",
+    "src/lib/context-compaction.ts", "context_compaction.py", "backend/agent/loop.py", "backend/transport/http/turns.py", "src-tauri/src/commands.rs",
     "src/lib/attachment-payloads.ts", "src/lib/chat-thread.ts",
   ];
   const source = Object.fromEntries(await Promise.all(files.map(async (path) => [path, await readFile(resolve(repoRoot, path), "utf8")] )));
   const required = [
     ["controller state machine", source[files[0]], "compactChat"], ["pre-turn controller", source[files[0]], "prepareTurnContext"],
     ["restart normalization", source[files[2]], "normalizeRestoredCompaction"], ["75/85/90/95 policy", source[files[3]], "CONTEXT_COMPACTION_PREFIRE_RATIO"],
-    ["structured compaction backend", source[files[4]], "COMPACTION_SCHEMA"], ["post-tool runtime boundary", source[files[5]], "_maybe_compact_runtime_history"],
+    ["structured compaction backend", source[files[4]], "COMPACTION_SCHEMA"], ["post-tool runtime boundary", source[files[5]], 'blocked_compaction_plan(compaction_result, phase="post_tool")'],
     ["Tauri compact command", source[files[7]], "compact_agent_history"], ["backend compact route", source[files[6]], "/api/app/agent/compact"],
     ["compacted attachment reference capture", source[files[8]], "collectCompactedAttachmentReferences"],
     ["compacted attachment vault retention", source[files[8]], "referencedAttachmentPayloadVault"],

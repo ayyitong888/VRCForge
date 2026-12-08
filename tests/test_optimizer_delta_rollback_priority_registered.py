@@ -1,6 +1,6 @@
 """A supplied rollback drift cannot be hidden by an improved optimizer step."""
 import pytest
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 from test_optimization_validation_delta import report
 
 

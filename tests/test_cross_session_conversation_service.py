@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from cross_session_conversation_service import (
     CrossSessionConversationError,
     CrossSessionConversationService,

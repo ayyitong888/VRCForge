@@ -61,7 +61,7 @@ def test_actual_core_preview_is_readonly_and_all_guards_are_sealed(tmp_path):
 
 
 def test_registered_read_and_approval_share_authoritative_preview(tmp_path, monkeypatch):
-    import dashboard_server as host
+    from backend.host import composition as host
     arguments, payload = values(tmp_path)
     calls = []
     monkeypatch.setattr(asset_previews, "_invoke_authoritative_unity_preview", lambda params, tool, request:

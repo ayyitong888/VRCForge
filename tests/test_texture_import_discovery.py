@@ -1,5 +1,5 @@
 """External texture import must be discoverable as project asset work."""
-import dashboard_server as d
+from backend.host import composition as d
 from tool_discovery_search import search_tool_leaves
 
 ASSETS='project_environment/assets_packages'

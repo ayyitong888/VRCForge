@@ -20,7 +20,7 @@ from dashboard_api_models import ShaderMaterialScanRequest
 
 
 CONTRACT_PATH = Path(__file__).parent / "fixtures" / "dashboard_composition_contract_v1.json"
-ROOT_SOURCE_PATH = Path(__file__).parents[1] / "dashboard_server.py"
+ROOT_SOURCE_PATH = Path(__file__).parents[1] / "backend/host/composition.py"
 EVENT_SOURCE_PATHS = (
     Path(__file__).parents[1] / "backend" / "application" / "workspace.py",
     Path(__file__).parents[1] / "backend" / "workspace" / "readiness.py",

@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from backend.approval.recovery_values import APPLY_RECOVERY_SCHEMA
 
 

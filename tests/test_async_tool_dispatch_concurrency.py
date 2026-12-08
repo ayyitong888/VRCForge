@@ -4,7 +4,7 @@ import asyncio
 import threading
 import time
 
-import dashboard_server
+from backend.host import composition
 from backend.transport.http import external_agent
 from dashboard_api_models import AgentToolRequest
 
@@ -25,8 +25,8 @@ def test_agent_tool_http_dispatch_overlaps_slow_callbacks(monkeypatch) -> None:
         time.sleep(0.02)
         return {"ok": True, "projectPath": params["projectPath"]}
 
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.tool_calls, "call_tool", slow_call)
-    call_agent_tool = next(route.endpoint for route in dashboard_server.app.routes if route.name == "call_agent_tool")
+    monkeypatch.setattr(composition.AGENT_GATEWAY.tool_calls, "call_tool", slow_call)
+    call_agent_tool = next(route.endpoint for route in composition.app.routes if route.name == "call_agent_tool")
 
     async def run() -> list[dict]:
         requests = [

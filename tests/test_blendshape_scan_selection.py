@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 import jsonschema
 import pytest
-import dashboard_server as server
+from backend.host import composition as server
 import backend.unity.tuning as tuning
 from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 

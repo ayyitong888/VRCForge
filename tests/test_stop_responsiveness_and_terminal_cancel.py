@@ -8,7 +8,7 @@ import threading
 import time
 from types import SimpleNamespace
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 import responses_native_protocol
 from unity_mcp_core_auth import UnityMcpCoreConnection, UnityMcpCoreError
 import unity_mcp_core_client

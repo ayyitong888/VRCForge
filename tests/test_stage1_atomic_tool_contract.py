@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from backend.unity import write_contract
+import external_mcp_tool_blocks
 from pathlib import Path
 
-import agent_gateway
-import dashboard_server
+from backend.host import composition
 import unity_mcp_tool_contract
 from stage1_atomic_writes import (
     SCENE_SAVE_TOOL,
@@ -35,12 +36,12 @@ STAGE1_CORE_TOOLS = {
 
 def test_stage1_tools_are_registered_once_in_the_existing_lazy_tree() -> None:
     for name, block in STAGE1_PUBLIC_TOOLS.items():
-        assert name in agent_gateway.EXTERNAL_MCP_WRITE_TOOL_BLOCKS[block]
-        assert name in dashboard_server.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
-        assert name in dashboard_server.AGENT_GATEWAY._write_handlers
+        assert name in external_mcp_tool_blocks.EXTERNAL_MCP_WRITE_TOOL_BLOCKS[block]
+        assert name in write_contract.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
+        assert name in composition.AGENT_GATEWAY._write_handlers
 
-    assert "vrcforge_save_current_scene" not in dashboard_server.AGENT_GATEWAY._write_handlers
-    assert dashboard_server.AGENT_GATEWAY.external_catalog.resolve_external_mcp_tool_name(
+    assert "vrcforge_save_current_scene" not in composition.AGENT_GATEWAY._write_handlers
+    assert composition.AGENT_GATEWAY.external_catalog.resolve_external_mcp_tool_name(
         "vrcforge_save_current_scene"
     ) == "vrcforge_scene_save"
 
@@ -63,7 +64,7 @@ def test_stage1_core_contract_contains_real_handlers() -> None:
 
 def test_stage1_descriptors_tell_an_agent_when_to_use_and_when_not_to_use() -> None:
     for name in STAGE1_PUBLIC_TOOLS:
-        descriptor = dashboard_server.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(
+        descriptor = composition.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(
             name,
             write=True,
             exposure_layer="execution",
@@ -79,7 +80,7 @@ def test_stage1_descriptors_tell_an_agent_when_to_use_and_when_not_to_use() -> N
         assert "projectPath" in descriptor["inputSchema"]["properties"]
         assert "executionTarget" not in descriptor["inputSchema"].get("required", [])
 
-    canonical = dashboard_server.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(
+    canonical = composition.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(
         "vrcforge_scene_save",
         write=True,
     )
@@ -87,16 +88,16 @@ def test_stage1_descriptors_tell_an_agent_when_to_use_and_when_not_to_use() -> N
 
 
 def test_stage1_internal_and_external_agents_share_one_descriptor_source() -> None:
-    internal = dashboard_server.create_runtime_planner_catalog().read(
+    internal = composition.create_runtime_planner_catalog().read(
         "execution",
         project_context_active=True,
     )
     internal_by_runtime = {tool.runtime_name: tool for tool in internal.routable_tools}
     external = {
         tool["name"]: tool
-        for tool in dashboard_server.AGENT_GATEWAY.build_external_mcp_tools(
+        for tool in composition.AGENT_GATEWAY.build_external_mcp_tools(
             "execution",
-            tool_blocks=set(agent_gateway.EXTERNAL_MCP_TOOL_BLOCKS),
+            tool_blocks=set(external_mcp_tool_blocks.EXTERNAL_MCP_TOOL_BLOCKS),
         )
     }
     for name in STAGE1_PUBLIC_TOOLS:
@@ -120,7 +121,7 @@ def test_stage1_identity_scope_matches_each_tools_real_target() -> None:
         "vrcforge_user_adjustment_handoff": "object",
     }
     for name, scope in expected.items():
-        descriptor = dashboard_server.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(
+        descriptor = composition.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(
             name,
             write=True,
         )
@@ -128,9 +129,9 @@ def test_stage1_identity_scope_matches_each_tools_real_target() -> None:
 
 
 def test_stage1_write_tools_are_hidden_from_planning_exposure() -> None:
-    planning = dashboard_server.AGENT_GATEWAY.build_external_mcp_tools(
+    planning = composition.AGENT_GATEWAY.build_external_mcp_tools(
         exposure_layer="planning",
-        tool_blocks=set(agent_gateway.EXTERNAL_MCP_TOOL_BLOCKS),
+        tool_blocks=set(external_mcp_tool_blocks.EXTERNAL_MCP_TOOL_BLOCKS),
     )
     names = {tool["name"] for tool in planning}
     assert names.isdisjoint(STAGE1_PUBLIC_TOOLS)

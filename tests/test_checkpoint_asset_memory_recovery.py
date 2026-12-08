@@ -33,7 +33,7 @@ def test_zero_disk_diff_needs_exact_asset_reload_receipt(tmp_path, monkeypatch, 
     resolved = []
     monkeypatch.setattr(type(gateway.approval_transactions), "_resolve_apply_recoveries_for_checkpoint",
                         lambda *a, **kw: resolved.append(True) or [])
-    import dashboard_server as server
+    from backend.host import composition as server
     from backend.approval.transactions import _domain_write_receipt
     from agent_tool_result_contract import normalize_agent_tool_result
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
@@ -57,7 +57,7 @@ def test_zero_disk_diff_needs_exact_asset_reload_receipt(tmp_path, monkeypatch, 
 
 
 def test_registered_menu_checkpoint_uses_preview_exact_paths(tmp_path, monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
     handler = server.AGENT_GATEWAY._write_handlers["vrcforge_manage_expression_menu"]
     assert handler.checkpoint_prepare_handler is checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync
     seen = []
@@ -70,7 +70,7 @@ def test_registered_menu_checkpoint_uses_preview_exact_paths(tmp_path, monkeypat
 
 
 def test_menu_checkpoint_refuses_missing_preview_footprint(tmp_path, monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
     monkeypatch.setattr(animation, "manage_expression_menu_sync", lambda *a, **kw: {"ok": True, "plan": {"rootMenuPath": "Assets/Root.asset"}})
     monkeypatch.setattr(checkpoint_io, "prepare_unity_checkpoint_sync", lambda *a: pytest.fail("must not guess the target from root or logical path"))
     assert checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(tmp_path, {"_checkpointTargetTool": "vrcforge_manage_expression_menu"})["ok"] is False
@@ -94,7 +94,7 @@ def test_archive_restore_without_asset_baseline_reports_its_settlement(tmp_path,
         path.write_text("created after checkpoint", encoding="utf-8")
     service.checkpoint_restore_prepare_handler = lambda _, **kwargs: {"ok": True, "scenes": []}
     service.checkpoint_restore_handler = lambda *_: {"ok": reload_ok}
-    import dashboard_server as server
+    from backend.host import composition as server
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
     server.register_agent_gateway_tools()
     handler = gateway._write_handlers["vrcforge_restore_checkpoint"].handler

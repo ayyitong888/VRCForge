@@ -7,7 +7,7 @@ import pytest
 import time
 from contextlib import nullcontext
 
-import dashboard_server as server
+from backend.host import composition as server
 from background_goal_runtime import RuntimeLaneBudget
 from fastapi.testclient import TestClient
 from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata

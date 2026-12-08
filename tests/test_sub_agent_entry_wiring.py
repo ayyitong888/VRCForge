@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from sub_agent_roles import SubAgentRole
 from functools import partial
 from backend.application.subagents import resolve_model_route
-import dashboard_server as server
+from backend.host import composition as server
 from background_goal_runtime import RuntimeLaneBudget
 from tests.subagent_execution_fixture import subagent_execution
 from sub_agent_collaboration_service import SubAgentCollaborationPorts, SubAgentCollaborationService

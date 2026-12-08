@@ -6,11 +6,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from backend.unity import editor as unity_editor
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 
 def test_component_recovery_reads_the_core_property_value(monkeypatch, tmp_path):
-    import dashboard_server as server
+    from backend.host import composition as server
 
     hint = {"gameObjectPath": "Avatar/Tail", "componentType": "UnityEngine.SkinnedMeshRenderer",
             "componentIndex": 0, "propertyPath": "enabled", "value": False}

@@ -84,7 +84,7 @@ def test_owned_shell_process_output_reaches_model_and_retained_pages(native: boo
 
 
 def test_running_process_reads_settle_without_reusing_a_write_receipt(tmp_path, monkeypatch):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop
     from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, finish
 

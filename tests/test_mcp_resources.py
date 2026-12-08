@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_mcp_2026 import Mcp2026Router, PROTOCOL_VERSION
 from agent_mcp_standard import LATEST_PROTOCOL_VERSION, McpStandardRouter
 from backend.external.resource_contract import McpResourceError

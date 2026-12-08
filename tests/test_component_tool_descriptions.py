@@ -2,7 +2,7 @@
 
 
 def test_lazy_component_tool_discovery_explains_safe_add_paths():
-    import dashboard_server as server
+    from backend.host import composition as server
 
     gateway = server.AGENT_GATEWAY
     # Exercise the same block-scoped registry used for external Agent discovery.

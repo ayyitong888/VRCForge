@@ -12,8 +12,9 @@ import pytest
 
 from backend.tools.contracts import AgentGatewayError
 from backend.approval.transactions import AgentApprovalTransactionService, ApprovalGoalPorts
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from backend.agent.settlement import explicit_corrective_tool_failure
+from agent_shell_service import ShellApprovalRequest
 
 
 REPO_ROOT = Path(__file__).parents[1]
@@ -21,6 +22,32 @@ REPO_ROOT = Path(__file__).parents[1]
 
 def _gateway(root: Path) -> AgentGateway:
     return AgentGateway(root / "config.json", root / "audit")
+
+
+def test_shell_approval_reads_return_independent_snapshots(tmp_path: Path) -> None:
+    approvals = _gateway(tmp_path).shell._ports.approvals
+    created = approvals.create(ShellApprovalRequest(
+        agent_name="fixture", target_tool="vrcforge_shell_execute",
+        arguments={"command": "echo fixture", "env": {"FIXTURE": "original"}},
+        reason="fixture", preview={}, risk_level="high", user_constraints=None,
+        requires_explicit_approval=True, explicit_approval_reason="fixture", goal_delivery_id="",
+    ))
+    approval_id = created["id"]
+    approvals.update_metadata(approval_id, {"sessionId": "session", "turnId": "turn"})
+    assert "turnId" not in created
+    assert created["arguments"]["environmentNames"] == ["FIXTURE"]
+
+    pending = approvals.find_pending_shell("session", "turn")
+    by_id = approvals.find(approval_id)
+    assert pending is not None and by_id is not None
+    assert pending == by_id
+    pending["arguments"]["env"]["FIXTURE"] = "modified"
+    by_id["status"] = "rejected"
+
+    current = approvals.find_pending_shell("session", "turn")
+    assert current is not None
+    assert current["status"] == "pending"
+    assert current["arguments"]["env"] == {"FIXTURE": "original"}
 
 
 def test_full_permission_history_survives_downgrade_and_restart_without_acknowledgement(tmp_path: Path) -> None:
@@ -364,7 +391,7 @@ def test_auto_reviewer_receives_raw_owner_execution_target_while_public_receipt_
         assert reviewed
         assert reviewed[0]["arguments"]["executionTarget"] == target
         assert requested["approval"]["arguments"]["executionTarget"] == target
-        from dashboard_server import DIAGNOSTICS
+        from backend.host.composition import DIAGNOSTICS
         exported = DIAGNOSTICS.archive.redact_support_payload(requested)["approval"]["arguments"]["executionTarget"]
         assert exported["actionId"] == target["actionId"]
         assert exported["project"]["root"] != target["project"]["root"]
@@ -675,7 +702,7 @@ def test_approval_transaction_hooks_remain_late_bound_after_construction() -> No
 
 
 def test_approval_transaction_owner_retires_gateway_facades_and_impl_names() -> None:
-    gateway_class = _class_definition(REPO_ROOT / "agent_gateway.py", "AgentGateway")
+    gateway_class = _class_definition(REPO_ROOT / "backend/host/gateway.py", "AgentGateway")
     service_class = _class_definition(
         REPO_ROOT / "backend/approval/transactions.py",
         "AgentApprovalTransactionService",

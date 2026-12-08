@@ -3,8 +3,8 @@ from __future__ import annotations
 from backend.unity import observation
 from types import SimpleNamespace
 
-import dashboard_server as ds
-from agent_gateway import AgentGateway
+from backend.host import composition as ds
+from backend.host.gateway import AgentGateway
 
 
 def test_pending_observation_status_uses_registered_runtime_read_route(monkeypatch, tmp_path):

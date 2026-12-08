@@ -12,8 +12,8 @@ from backend.tools.contracts import AgentGatewayError
 from backend.sessions import transcripts
 from backend.transport.http import chats as chat_routes
 from backend.sessions import project_index as chat_project_index
-import dashboard_server
-from agent_gateway import AgentGateway
+from backend.host import composition
+from backend.host.gateway import AgentGateway
 from dashboard_api_models import ChatTranscriptsRequest
 from session_store_integrity import scan_session_store
 
@@ -24,7 +24,7 @@ def _delete(chat_id: str) -> dict:
 
 def _isolated_gateway(monkeypatch, tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit", load_mcp_resources=False)
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(chat_project_index, "chat_transcripts_path", lambda: tmp_path / "chat-transcripts.json")
     monkeypatch.setattr(chat_project_index, "chat_project_index_path", lambda: tmp_path / "chat-projects.json")
     return gateway
@@ -161,7 +161,7 @@ def test_delete_uses_one_validated_index_snapshot_per_lock_epoch(monkeypatch, tm
 
 
 def test_delete_chat_discards_runtime_session_and_is_idempotent() -> None:
-    sessions = dashboard_server.AGENT_GATEWAY.runtime_sessions
+    sessions = composition.AGENT_GATEWAY.runtime_sessions
     sessions._sessions["chat-sess-test"] = {"id": "chat-sess-test", "turns": []}
     assert sessions.get_session("chat-sess-test") is not None
 
@@ -180,9 +180,9 @@ def test_delete_unknown_chat_is_a_noop_success() -> None:
 
 
 def _patch_delete_ports(monkeypatch, sessions, request_cancel, idle_guard):
-    monkeypatch.setattr(dashboard_server.chat_actions, "sessions", lambda: sessions)
-    monkeypatch.setattr(dashboard_server.chat_actions, "cancel", request_cancel)
-    monkeypatch.setattr(dashboard_server.chat_actions, "idle_guard", idle_guard)
+    monkeypatch.setattr(composition.chat_actions, "sessions", lambda: sessions)
+    monkeypatch.setattr(composition.chat_actions, "cancel", request_cancel)
+    monkeypatch.setattr(composition.chat_actions, "idle_guard", idle_guard)
 
 
 def test_delete_cancels_and_waits_under_idle_guard_before_discard(monkeypatch):

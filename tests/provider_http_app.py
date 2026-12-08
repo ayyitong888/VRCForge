@@ -1,7 +1,7 @@
 """Compose the production provider routes with isolated configuration and catalog owners."""
 from fastapi import FastAPI
 
-import dashboard_server as server
+from backend.host import composition as server
 from backend.providers.configuration_service import ProviderConfigurationService
 from backend.providers.model_catalog_service import ProviderModelCatalogService
 from backend.transport.http.providers import build_configuration_router, build_provider_tools_router

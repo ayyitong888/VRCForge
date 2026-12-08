@@ -46,7 +46,7 @@ def test_preview_apply_and_frozen_plan_keep_exact_existing_instance():
 
 
 def test_existing_instance_update_reuses_registered_scene_only_checkpoint(tmp_path, monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
     from test_scene_workflow_checkpoint_scope import _target
 
     root = tmp_path / "project"

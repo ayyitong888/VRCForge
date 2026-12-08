@@ -12,7 +12,7 @@ from typing import Iterator
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from asset_text_resources import publish_asset_text
 from backend.unity.footprint import validate_asset_footprint
 from checkpoint_unity_evidence import capture_project_disk_snapshot

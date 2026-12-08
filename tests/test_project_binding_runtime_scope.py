@@ -10,10 +10,8 @@ from backend.transport.auth import authenticate_agent_request
 
 from backend.tools.contracts import AgentGatewayError
 from backend.workspace.guard import bind_runtime_unity_project
-from agent_gateway import (
-    UNITY_READ_TOOL_INPUT_SCHEMAS,
-    canonical_unity_read_tool_input_schema,
-)
+from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
+from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
 
 
 def test_optional_unity_read_is_bound_to_runtime_project() -> None:
@@ -150,7 +148,7 @@ def test_optional_project_read_schemas_are_known_and_project_bindable() -> None:
 
 
 def test_external_optional_project_read_fails_closed_after_two_scopes(tmp_path) -> None:
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     gateway.external_project_scope.bind(  # noqa: SLF001 - focused policy test
@@ -170,7 +168,7 @@ def test_external_optional_project_read_fails_closed_after_two_scopes(tmp_path) 
 @pytest.mark.parametrize("registered_scope_count", [0, 1])
 @pytest.mark.parametrize("tool_name", ["vrcforge_scan_blendshapes", "vrcforge_apply_blendshapes"])
 def test_external_project_path_is_explicit_even_with_a_single_scope(tmp_path, tool_name, registered_scope_count):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     project = str(tmp_path / "project")
@@ -187,7 +185,7 @@ def test_external_project_path_is_explicit_even_with_a_single_scope(tmp_path, to
 
 
 def test_external_project_scope_rejects_conflicting_path_aliases(tmp_path):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     with pytest.raises(AgentGatewayError, match="same project"):
@@ -197,7 +195,7 @@ def test_external_project_scope_rejects_conflicting_path_aliases(tmp_path):
 
 
 def test_external_project_scope_preserves_explicit_nested_paths_and_rejects_relative_paths(tmp_path):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     with pytest.raises(AgentGatewayError, match="absolute projectPath"):
@@ -215,8 +213,8 @@ def test_external_project_scope_preserves_explicit_nested_paths_and_rejects_rela
 def test_legacy_external_tool_endpoint_rejects_missing_project(tmp_path, monkeypatch, tool_name, params):
     from fastapi.testclient import TestClient
 
-    from agent_gateway import AgentGateway
-    import dashboard_server
+    from backend.host.gateway import AgentGateway
+    from backend.host import composition
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     config = gateway.external_config.ensure_config()
@@ -227,7 +225,7 @@ def test_legacy_external_tool_endpoint_rejects_missing_project(tmp_path, monkeyp
     from backend.transport.http.external_agent import build_external_tools_router
 
     actions = replace(
-        dashboard_server.EXTERNAL_AGENT_REQUESTS, calls=gateway.tool_calls,
+        composition.EXTERNAL_AGENT_REQUESTS, calls=gateway.tool_calls,
         transactions=gateway.approval_transactions, guard_project_scope=gateway.external_project_scope.bind,
     )
     app = FastAPI()
@@ -248,7 +246,7 @@ def test_legacy_external_tool_endpoint_rejects_missing_project(tmp_path, monkeyp
 
 
 def test_global_project_catalog_status_bypasses_optional_project_scope_guard(tmp_path) -> None:
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     gateway.workspace_guard.register_runtime_project_scope(r"D:\Projects\A")
@@ -260,7 +258,7 @@ def test_global_project_catalog_status_bypasses_optional_project_scope_guard(tmp
 
 
 def test_internal_scopes_also_make_external_optional_read_fail_closed(tmp_path) -> None:
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     gateway.workspace_guard.register_runtime_project_scope(r"D:\Projects\A")
@@ -271,7 +269,7 @@ def test_internal_scopes_also_make_external_optional_read_fail_closed(tmp_path) 
 
 @pytest.mark.parametrize("conflicting", [False, True])
 def test_two_connected_projects_refuse_missing_or_conflicting_paths_with_project_facts(tmp_path, conflicting):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     roots = [str(tmp_path / name) for name in ("Unity A", "Unity B")]
@@ -285,7 +283,7 @@ def test_two_connected_projects_refuse_missing_or_conflicting_paths_with_project
     assert receipt["toolRoutingStarted"] is False and receipt["mutationStarted"] is False
 
 def test_single_connected_project_supplies_the_missing_project_path(tmp_path):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from backend.external.gateway_catalog import _external_project_input_schema
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
@@ -302,7 +300,7 @@ def test_single_connected_project_supplies_the_missing_project_path(tmp_path):
 def test_project_scope_error_preserves_not_executed_over_http_and_stdio(tmp_path, monkeypatch):
     from starlette.testclient import TestClient
 
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from agent_mcp_2026 import Mcp2026Router, PROTOCOL_VERSION, create_asgi_app
     from agent_mcp_standard import LATEST_PROTOCOL_VERSION, McpStandardRouter
     from tools.vrcforge_agent_mcp_stdio import ExternalHttpBridgeError, VRCForgeBridge
@@ -346,7 +344,7 @@ def test_project_scope_error_preserves_not_executed_over_http_and_stdio(tmp_path
     assert result["structuredContent"]["mutationStarted"] is False
 
 def test_connected_projects_require_explicit_path_even_for_known_unity_checkpoint(tmp_path):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     roots = [str(tmp_path / name) for name in ("Unity A", "Unity B")]

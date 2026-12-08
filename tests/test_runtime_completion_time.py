@@ -1,4 +1,5 @@
 """Terminal timestamps use durable run time across delivery and reconnect."""
+from dashboard_api_models import AgentRuntimeMessageRequest
 from tests.app_turn_fixture import bind_app_turns
 from backend.transport.http import turns as turn_routes
 
@@ -11,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend.tools.contracts import AgentGatewayError
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_runtime_event_projection import project_runtime_turn_event
 from tests.test_agent_runtime_run_ledger import make_ledger
 from tests.test_native_runtime_gateway import run, setup_gateway
@@ -111,7 +112,7 @@ def test_gateway_http_terminal_and_replay_share_one_time(tmp_path, cancel):
 
 
 def test_app_completion_broadcast_uses_same_time_as_http_and_frozen_response(tmp_path, monkeypatch):
-    import dashboard_server
+    from backend.host import composition
 
     gateway, _, _ = setup_gateway(tmp_path, [{"role": "assistant", "content": "Finished"}])
     published = []
@@ -119,13 +120,13 @@ def test_app_completion_broadcast_uses_same_time_as_http_and_frozen_response(tmp
     async def broadcast(name, payload):
         published.append((name, payload))
 
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    bind_app_turns(monkeypatch, dashboard_server, gateway)
-    monkeypatch.setattr(dashboard_server.APP_TURNS, "events", SimpleNamespace(broadcast=broadcast))
-    monkeypatch.setattr(dashboard_server.APP_TURNS, "notify_foreground", lambda _: None)
-    monkeypatch.setattr(dashboard_server.TURN_COMPLETION, "attach", lambda payload: payload)
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    bind_app_turns(monkeypatch, composition, gateway)
+    monkeypatch.setattr(composition.APP_TURNS, "events", SimpleNamespace(broadcast=broadcast))
+    monkeypatch.setattr(composition.APP_TURNS, "notify_foreground", lambda _: None)
+    monkeypatch.setattr(composition.TURN_COMPLETION, "attach", lambda payload: payload)
     response = asyncio.run(turn_routes.app_agent_runtime_message(
-        dashboard_server.AgentRuntimeMessageRequest(
+        AgentRuntimeMessageRequest(
             message="Finish", session_id="native-session", client_turn_id="native-turn",
             project_root=str(tmp_path), max_agentic_turns=5,
         )

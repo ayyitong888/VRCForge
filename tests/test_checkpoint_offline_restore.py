@@ -5,8 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from backend.workspace import processes as workspace_processes
-import dashboard_server
-from agent_gateway import AgentGateway
+from backend.host import composition
+from backend.host.gateway import AgentGateway
 
 
 def _checkpoint_fixture(tmp_path: Path):
@@ -49,7 +49,7 @@ def test_dashboard_restore_uses_disk_only_after_proving_editor_closed(tmp_path, 
     )
     monkeypatch.setattr(
         checkpoint_io, "invoke_unity_mcp",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(dashboard_server.UnityMcpError("Core is offline")),
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(composition.UnityMcpError("Core is offline")),
     )
     (project / "Assets" / "fixture.txt").write_text("changed on disk", encoding="utf-8")
     (project / "Packages" / "manifest.json").write_text('{"dependencies":{"changed":true}}', encoding="utf-8")
@@ -91,7 +91,7 @@ def test_dashboard_restore_does_not_treat_unknown_unity_process_as_offline(tmp_p
     )
     monkeypatch.setattr(
         checkpoint_io, "invoke_unity_mcp",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(dashboard_server.UnityMcpError("Core is offline")),
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(composition.UnityMcpError("Core is offline")),
     )
     changed = project / "Assets" / "fixture.txt"
     changed.write_text("preserve while editor ownership is unknown", encoding="utf-8")

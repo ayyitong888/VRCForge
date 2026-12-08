@@ -45,6 +45,7 @@ CERTIFI_CA_BUNDLE_PATH = "backend/_internal/certifi/cacert.pem"
 BASELINE_FILE = Path(__file__).with_name("release_sensitive_string_baseline.json")
 SOURCE_INPUT_DIRECTORIES = (
     Path("Assets") / "VRCForge",
+    Path("backend"),
     Path("dashboard"),
     Path("installer"),
     Path("launcher"),

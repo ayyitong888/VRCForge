@@ -11,7 +11,7 @@ import pytest
 from PIL import Image
 
 from backend.unity import scene as unity_scene
-import dashboard_server as server
+from backend.host import composition as server
 from native_tool_images import collect_tool_images
 from responses_native_protocol import build_responses_input
 from scene_capture_preview import publish_scene_capture_preview

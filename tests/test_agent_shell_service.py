@@ -19,7 +19,7 @@ import agent_shell_service
 
 
 from agent_command_safety import is_path_within, strip_quotes, tokenize_command
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_shell_service import (
     AgentShellError,
     AgentShellPorts,
@@ -1315,7 +1315,7 @@ def test_gateway_composes_shell_owner_and_consumes_the_approved_invocation_once(
 
 def test_manual_shell_card_grants_one_project_and_structured_prefix(tmp_path, monkeypatch):
     import asyncio
-    import dashboard_server
+    from backend.host import composition
     from agent_task_loop import TASK_LOOP_SCHEMA
     from dashboard_api_models import AgentApprovalScopeRequest
 
@@ -1323,7 +1323,7 @@ def test_manual_shell_card_grants_one_project_and_structured_prefix(tmp_path, mo
         pytest.skip("PowerShell parser is required for Shell prefix approval")
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     decisions = replace(
-        dashboard_server.APPROVAL_DECISIONS, transactions=gateway.approval_transactions,
+        composition.APPROVAL_DECISIONS, transactions=gateway.approval_transactions,
         goals=gateway.goal, desktop=gateway.desktop, shell=gateway.shell, continuations=gateway.continuations,
     )
     config = gateway.external_config.ensure_config()
@@ -1406,11 +1406,11 @@ def test_manual_shell_card_grants_one_project_and_structured_prefix(tmp_path, mo
 
 
 def test_shell_owner_wiring_has_no_gateway_compatibility_surface() -> None:
-    import agent_gateway
+    from backend.host import gateway as gateway_host
 
     root = Path(__file__).resolve().parents[1]
-    gateway_source = (root / "agent_gateway.py").read_text(encoding="utf-8")
-    dashboard_source = (root / "dashboard_server.py").read_text(encoding="utf-8")
+    gateway_source = (root / "backend/host/gateway.py").read_text(encoding="utf-8")
+    dashboard_source = (root / "backend/host/composition.py").read_text(encoding="utf-8")
     lifecycle_source = (root / "backend/host/lifecycle.py").read_text(encoding="utf-8")
     approval_source = (root / "backend/approval/transactions.py").read_text(encoding="utf-8")
 
@@ -1437,4 +1437,4 @@ def test_shell_owner_wiring_has_no_gateway_compatibility_surface() -> None:
         "is_path_within",
         "looks_like_absolute_path",
     ):
-        assert not hasattr(agent_gateway, legacy_global)
+        assert not hasattr(gateway_host, legacy_global)

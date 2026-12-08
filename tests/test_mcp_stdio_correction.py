@@ -1,3 +1,4 @@
+import unity_tool_schema_projection
 import json
 
 import pytest
@@ -168,7 +169,7 @@ def test_http_name_header_roundtrips_from_bridge(monkeypatch, tmp_path, method, 
     ],
 )
 def test_external_blendshape_argument_error_precedes_unity_dispatch(tmp_path, monkeypatch, invalid, field, hint, expected):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
     config = gateway.external_config.ensure_config()
@@ -199,16 +200,16 @@ def test_external_blendshape_argument_error_precedes_unity_dispatch(tmp_path, mo
 
 
 def test_external_project_guard_and_argument_correction_share_schema(tmp_path, monkeypatch):
-    import agent_gateway
+    from backend.host import gateway as gateway_host
     from backend.application import external_agent
 
-    gateway = agent_gateway.AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    gateway = gateway_host.AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     config = gateway.external_config.ensure_config()
     config.enabled = True
     gateway.external_config.save_config(config)
     name = "vrcforge_scan_blendshapes"
     gateway.register_tool(name, "Scan blendshapes", "avatar", lambda _: {}, write=False)
-    project_schema = agent_gateway.canonical_unity_read_tool_input_schema(name)
+    project_schema = unity_tool_schema_projection.canonical_unity_read_tool_input_schema(name)
     projected = []
 
     def project(tool):
@@ -216,7 +217,6 @@ def test_external_project_guard_and_argument_correction_share_schema(tmp_path, m
         return project_schema
 
     monkeypatch.setattr(external_agent, "canonical_unity_read_tool_input_schema", project)
-    monkeypatch.setattr(agent_gateway, "canonical_unity_read_tool_input_schema", project)
     response = gateway.external_tools.call_external_mcp_tool(name, {"project_path": str(tmp_path), "scope": "wrong"})
     assert response["recoveryAction"] == "fix_and_retry"
     assert response["issues"][0]["path"] == "scope"
@@ -224,7 +224,8 @@ def test_external_project_guard_and_argument_correction_share_schema(tmp_path, m
 
 
 def test_external_write_branch_error_returns_tool_result_before_target_binding(tmp_path, monkeypatch):
-    from agent_gateway import AgentGateway, create_agent_mcp_app
+    from backend.host.gateway import AgentGateway
+    from external_mcp_approval import create_agent_mcp_app
     from starlette.testclient import TestClient
 
     gateway = AgentGateway(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")

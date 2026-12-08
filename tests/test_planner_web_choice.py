@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import dashboard_server as app
+from backend.host import composition as app
 from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX
 from internal_tool_blocks import internal_tool_block_for_name
 from backend.tools.contracts import PlannerCatalogSnapshot

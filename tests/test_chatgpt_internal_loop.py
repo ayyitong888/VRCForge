@@ -4,7 +4,7 @@ from copy import deepcopy
 import json
 from types import SimpleNamespace
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from chatgpt_integration.adapter import ChatGPTResponsesAdapter
 from backend.agent.contracts import PlannerModelResult
 from backend.agent.planner import RuntimePlannerService

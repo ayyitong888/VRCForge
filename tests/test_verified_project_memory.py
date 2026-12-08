@@ -2,7 +2,7 @@ from tests.compaction_fixture import make_compactor
 import json
 from types import SimpleNamespace
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_memory_store import AGENT_MEMORY_SCHEMA, project_memory_is_default_safe
 from agent_receipt_facts import extract_receipt_facts
 from agent_runtime_session_state import NATIVE_RUNTIME_STATE_PREFIX
@@ -33,7 +33,7 @@ def _append_package_receipt(state, receipt_id, action_id, data, *, failed=False,
 
 
 def test_compaction_admits_exact_receipts_after_snapshot_commit_without_second_provider_call(tmp_path, monkeypatch):
-    import dashboard_server as dashboard
+    from backend.host import composition as dashboard
 
     project_root = str(tmp_path)
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")

@@ -5,7 +5,7 @@ from contextlib import contextmanager
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 
 @contextmanager

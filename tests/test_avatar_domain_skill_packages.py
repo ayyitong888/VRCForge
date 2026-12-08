@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-import dashboard_server
+from backend.host import composition
 from backend.skills.catalog import RUNTIME_SKILL_SUPPORT_MAX_FILES, parse_skill_markdown
 from skill_packages import SkillPackageService
 from test_skill_package_projection_service import _projection
@@ -73,7 +73,7 @@ def test_avatar_domain_skills_are_agentic_bounded_and_use_real_tools(
     workflow = _json(root / manifest["entrypoints"]["workflow"])
     external_execution = {
         tool["name"]
-        for tool in dashboard_server.AGENT_GATEWAY.build_external_mcp_tools(
+        for tool in composition.AGENT_GATEWAY.build_external_mcp_tools(
             "execution", tool_blocks=["*"]
         )
     }
@@ -95,7 +95,7 @@ def test_avatar_domain_skills_are_agentic_bounded_and_use_real_tools(
     assert set(skill["supportFiles"]) == expected_support_files
     internal_execution = {
         tool.runtime_name
-        for tool in dashboard_server.create_runtime_planner_catalog().read(
+        for tool in composition.create_runtime_planner_catalog().read(
             "execution", project_context_active=True,
         ).routable_tools
     }
@@ -127,7 +127,7 @@ def test_avatar_domain_skills_are_agentic_bounded_and_use_real_tools(
     if read_only:
         planning_tools = {
             tool["name"]
-            for tool in dashboard_server.AGENT_GATEWAY.build_external_mcp_tools(
+            for tool in composition.AGENT_GATEWAY.build_external_mcp_tools(
                 "planning", tool_blocks=["*"]
             )
         }
@@ -210,7 +210,7 @@ def test_avatar_authoring_packages_start_with_local_author_evidence(
     assert set(BOOTH_EVIDENCE_LOCAL_READ_TOOLS) <= set(skill["allowedTools"])
     assert set(BOOTH_EVIDENCE_LOCAL_READ_TOOLS) <= {
         tool["name"]
-        for tool in dashboard_server.AGENT_GATEWAY.build_external_mcp_tools(
+        for tool in composition.AGENT_GATEWAY.build_external_mcp_tools(
             "planning", tool_blocks=["*"]
         )
     }
@@ -227,7 +227,7 @@ def test_avatar_authoring_packages_start_with_local_author_evidence(
 def test_booth_web_and_image_readers_are_internal_only_in_public_mcp_inventory() -> None:
     public = {
         tool["name"]
-        for tool in dashboard_server.AGENT_GATEWAY.build_external_mcp_tools(
+        for tool in composition.AGENT_GATEWAY.build_external_mcp_tools(
             "execution", tool_blocks=["*"]
         )
     }

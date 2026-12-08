@@ -287,7 +287,7 @@ def test_skill_exit_refuses_pending_action_without_changing_policy():
 def test_skill_exit_cannot_rewrite_persisted_pending_approval(tmp_path):
     import copy
     import pytest
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     gateway.approval_transactions.register_write_handler(

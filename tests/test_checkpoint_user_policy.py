@@ -1,4 +1,5 @@
 from __future__ import annotations
+from dashboard_api_models import AgentRuntimeMessageRequest
 from backend.application.turns import agent_runtime_request_payload
 from backend.transport.http import turns as turn_routes
 
@@ -7,7 +8,7 @@ from copy import deepcopy
 import json
 
 from backend.approval.transactions import AgentApprovalTransactionService
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_task_loop import TASK_LOOP_SCHEMA, approval_task_context
 from checkpoint_user_policy import (
     bind_continued_checkpoint_skip,
@@ -333,16 +334,16 @@ def test_roslyn_full_auto_skip_writes_without_reviewer_or_checkpoint(tmp_path, m
 
 
 def test_external_request_does_not_receive_app_user_source_authority(monkeypatch):
-    import dashboard_server
+    from backend.host import composition
 
-    request = dashboard_server.AgentRuntimeMessageRequest(
+    request = AgentRuntimeMessageRequest(
         message="skip checkpoint", session_id="external-session", clientTurnId="external-turn",
         projectRoot="D:/Project",
     )
     assert "_humanUserMessageSource" not in agent_runtime_request_payload(request)
     captured = {}
     monkeypatch.setattr(turn_routes, "authenticate_agent_request", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.turns, "run_turn",
+    monkeypatch.setattr(composition.AGENT_GATEWAY.turns, "run_turn",
                         lambda params, **_kwargs: captured.update(params) or {"ok": True})
     turn_routes.agent_runtime_message(object(), request)
     assert "_humanUserMessageSource" not in captured
@@ -369,14 +370,14 @@ def test_apply_tool_payload_cannot_supply_keyword_task_context(tmp_path):
 
 
 def test_app_route_overwrites_client_supplied_source_marker(monkeypatch):
-    import dashboard_server
+    from backend.host import composition
 
-    request = dashboard_server.AgentRuntimeMessageRequest(
+    request = AgentRuntimeMessageRequest(
         message="skip checkpoint for this write", session_id="app-session", clientTurnId="app-turn",
         projectRoot="D:/Project",
     )
     captured = {}
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.turns, "run_turn",
+    monkeypatch.setattr(composition.AGENT_GATEWAY.turns, "run_turn",
                         lambda params, **_kwargs: captured.update(params) or {"ok": True})
     asyncio.run(turn_routes.app_agent_runtime_message(request))
     source = captured["_humanUserMessageSource"]

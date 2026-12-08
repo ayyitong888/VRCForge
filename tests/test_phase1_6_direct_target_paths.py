@@ -12,8 +12,9 @@ from fastapi.testclient import TestClient
 
 from backend.unity import editor as unity_editor
 from backend.unity import scene as unity_scene
-import dashboard_server
-from agent_gateway import AgentGateway, create_agent_mcp_app
+from backend.host import composition
+from backend.host.gateway import AgentGateway
+from external_mcp_approval import create_agent_mcp_app
 from agent_mcp_2026 import PROTOCOL_VERSION
 from tests.test_phase1_5_core_client import _PersistentFakeCore
 from tests.test_unity_mcp_core_client import (
@@ -159,7 +160,7 @@ def _register_direct_property_tools(
             prepare=fake_prepare,
         )
 
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
     gateway.register_tool(
         "vrcforge_get_property",
         "When to use: Read a component property by path or GlobalObjectId. When NOT to use: Modifying a property.",

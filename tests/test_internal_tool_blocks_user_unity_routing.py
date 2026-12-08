@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import dashboard_server
+from backend.host import composition
 
 from internal_tool_blocks import build_internal_tool_block_tree, canonical_tool_block_description
 
@@ -37,7 +37,7 @@ def test_compile_logs_execution_description_keeps_approval_boundary() -> None:
 
 
 def test_planning_keeps_user_unity_invocation_write_gated() -> None:
-    catalog = dashboard_server.create_runtime_planner_catalog().read("planning")
+    catalog = composition.create_runtime_planner_catalog().read("planning")
     visible = {tool.runtime_name: tool for tool in catalog.visible_tools}
     routable = {tool.runtime_name: tool for tool in catalog.routable_tools}
 

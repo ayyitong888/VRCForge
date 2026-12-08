@@ -1,3 +1,4 @@
+from dashboard_api_models import ShaderMaterialPlanRequest
 from backend.unity import inspection
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -6,7 +7,7 @@ import pytest
 from fastapi import HTTPException
 
 from backend.unity import shaders as unity_shaders
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 from dashboard_api_models import ShaderMaterialScanRequest
 import backend.unity.results as unity_results
 from external_tool_result_contract import build_external_tool_error
@@ -78,7 +79,7 @@ def test_failed_supplied_inventory_never_reaches_planner_or_history(monkeypatch)
     monkeypatch.setattr(unity_shaders, "save_shader_tuning_history_record", history)
     with pytest.raises(HTTPException):
         dashboard.SHADER_VISION_PROTECTION.generate_shader_material_plan(
-            dashboard.ShaderMaterialPlanRequest(
+            ShaderMaterialPlanRequest(
                 avatar_path="Avatar", instruction="Add dissolve", inventory=FAILURE,
             )
         )

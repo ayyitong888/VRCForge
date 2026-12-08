@@ -16,7 +16,7 @@ import pytest
 import backend.approval.recovery
 from backend.approval.recovery import AgentCheckpointRecoveryService
 from backend.approval.recovery_values import APPLY_RECOVERY_SCHEMA
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 
 REPO_ROOT = Path(__file__).parents[1]
@@ -858,7 +858,7 @@ def test_checkpoint_recovery_hooks_remain_late_bound_after_construction() -> Non
 
 
 def test_checkpoint_recovery_owner_retires_gateway_facades_and_impl_names() -> None:
-    gateway_class = _class_definition(REPO_ROOT / "agent_gateway.py", "AgentGateway")
+    gateway_class = _class_definition(REPO_ROOT / "backend/host/gateway.py", "AgentGateway")
     service_class = _class_definition(
         REPO_ROOT / "backend/approval/recovery.py",
         "AgentCheckpointRecoveryService",

@@ -33,7 +33,7 @@ def test_source_task_loop_shell_failure_plan_has_explicit_field():
 def test_real_subprocess_timeout_producer_response_is_saved_and_not_replayed(tmp_path, monkeypatch):
     import agent_shell_service
     import dashboard_server as server
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from agent_task_loop import AgentTaskLoop
     from backend.sessions import project_index as chat_project_index, transcripts
     from backend.transport.http import chats as chat_routes

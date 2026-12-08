@@ -1,5 +1,5 @@
 """Existing component reads must be discoverable before proportion changes."""
-import dashboard_server as host
+from backend.host import composition as host
 from tool_discovery_search import search_tool_leaves
 
 

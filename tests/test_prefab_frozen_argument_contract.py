@@ -6,7 +6,7 @@ import pytest
 
 from backend.common import values as backend_values
 import backend.unity.import_jobs as import_jobs
-import dashboard_server as server
+from backend.host import composition as server
 from approved_unity_execution import ApprovedUnityExecutionClaimError, create_approved_unity_execution_plan
 
 

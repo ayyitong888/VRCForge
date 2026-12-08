@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.unity import write_contract
 from backend.unity import approved_writes
 
 from backend.unity import asset_previews
@@ -6,7 +7,7 @@ from backend.unity import asset_previews
 from pathlib import Path
 
 from backend.tools import contracts as tool_contracts
-import dashboard_server
+from backend.host import composition
 import pytest
 from authoritative_unity_writes import AuthoritativeUnityWriteError, prepare_authoritative_unity_write
 from scene_asset_save_current import (
@@ -166,7 +167,7 @@ def test_external_preview_rejection_preserves_core_reason_at_gateway_boundary(
             None,
         )
 
-    rejected = dashboard_server.AGENT_GATEWAY._external_mcp_no_write_error(
+    rejected = composition.AGENT_GATEWAY._external_mcp_no_write_error(
         "vrcforge_save_current_scene",
         "write_preparation",
         captured.value,
@@ -212,7 +213,7 @@ def test_external_preview_rejection_exposes_nested_unity_core_reason(
             None,
         )
 
-    rejected = dashboard_server.AGENT_GATEWAY._external_mcp_no_write_error(
+    rejected = composition.AGENT_GATEWAY._external_mcp_no_write_error(
         "vrcforge_save_current_scene",
         "write_preparation",
         captured.value,
@@ -255,7 +256,7 @@ def test_apply_receipt_requires_committed_clean_scene_and_unchanged_metadata(tmp
 
 
 def test_external_facade_exposes_canonical_high_risk_scene_save() -> None:
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_scene_save"]
+    handler = composition.AGENT_GATEWAY._write_handlers["vrcforge_scene_save"]
     assert TOOL_NAME == "vrc_save_current_scene"
     assert handler.risk_level == "high"
     assert handler.request_preparer is not approved_writes.prepare_save_current_scene_request
@@ -264,13 +265,13 @@ def test_external_facade_exposes_canonical_high_risk_scene_save() -> None:
     assert "When to use:" in handler.description
     assert "When NOT to use:" in handler.description
     assert "Negative example:" in handler.description
-    assert "vrcforge_scene_save" in dashboard_server.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
-    assert dashboard_server.AGENT_GATEWAY.external_catalog.resolve_external_mcp_tool_name(
+    assert "vrcforge_scene_save" in write_contract.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
+    assert composition.AGENT_GATEWAY.external_catalog.resolve_external_mcp_tool_name(
         "vrcforge_save_current_scene"
     ) == "vrcforge_scene_save"
-    assert "vrcforge_save_current_scene" not in dashboard_server.AGENT_GATEWAY._write_handlers
-    assert TOOL_NAME in dashboard_server.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
-    tools = dashboard_server.AGENT_GATEWAY.build_external_mcp_tools(
+    assert "vrcforge_save_current_scene" not in composition.AGENT_GATEWAY._write_handlers
+    assert TOOL_NAME in write_contract.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
+    tools = composition.AGENT_GATEWAY.build_external_mcp_tools(
         exposure_layer="execution",
         tool_blocks=["avatar"],
     )

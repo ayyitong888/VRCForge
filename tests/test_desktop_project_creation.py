@@ -12,7 +12,7 @@ from backend.workspace import processes as workspace_processes
 from backend.workspace import projects as workspace_projects
 from backend.workspace import selection as workspace_selection
 from backend.unity import core_install
-import dashboard_server as server
+from backend.host import composition as server
 import project_manager_registration as managers
 from project_lifecycle_service import ProjectLifecycleError, ProjectLifecycleService
 from backend.workspace.snapshot_selection_service import ProjectSnapshotSelectionService

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from backend.tools.contracts import AgentGatewayError
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_question_service import AgentQuestionServiceError
 from execution_target import EXECUTION_TARGET_SCHEMA, canonical_namespace
 from tests.execution_target_fixtures import project_identity

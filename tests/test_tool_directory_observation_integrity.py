@@ -67,7 +67,7 @@ def test_directory_excludes_private_schema_and_redacts_secrets():
     text = json.dumps(result)
     assert "privateSchema" not in text
     assert result["blocks"][0]["description"] == original["blocks"][0]["description"]
-    from dashboard_server import DIAGNOSTICS
+    from backend.host.composition import DIAGNOSTICS
     safe_export = json.dumps(DIAGNOSTICS.archive.redact_support_payload(result))
     assert "fixture-secret" not in safe_export
     assert "Use when authorized." in safe_export

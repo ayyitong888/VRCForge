@@ -4,7 +4,7 @@ import pytest
 
 from backend.common import values as backend_values
 from backend.unity import build
-import dashboard_server
+from backend.host import composition
 from agent_tool_result_contract import normalize_agent_tool_result
 
 
@@ -164,7 +164,7 @@ def test_sync_uses_original_request_platforms_instead_of_core_projection(
     )
     monkeypatch.setattr(backend_values, "extract_tool_result_payload", lambda payload: payload)
 
-    result = dashboard_server.AGENT_GATEWAY._tools["vrcforge_avatar_upload_readiness"].handler(
+    result = composition.AGENT_GATEWAY._tools["vrcforge_avatar_upload_readiness"].handler(
         {"platforms": ["Android"]}
     )
 

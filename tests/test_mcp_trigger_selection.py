@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dashboard_api_models import McpSelectionAcceptanceRequest
 from dataclasses import dataclass
 
 import pytest
@@ -7,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from backend.tools.scoped_catalog import mcp_trigger_selection_config_binding
-import dashboard_server
+from backend.host import composition
 from mcp_trigger_selection import SelectionReceiptAuthority, plan_mcp_tool_selection, tools_for_exposure_layer
 from backend.providers.configuration_service import ProviderApiConfig
 from backend.transport.http.external_agent import build_external_catalog_router
@@ -140,7 +141,7 @@ def test_app_tool_registry_preserves_default_and_honors_exposure_query() -> None
         return {"exposureLayer": exposure_layer}
 
     app = FastAPI()
-    gateway = dashboard_server.AGENT_GATEWAY
+    gateway = composition.AGENT_GATEWAY
     app.include_router(build_external_catalog_router(
         gateway.external_config, gateway.skills, manifest=gateway.build_manifest,
         tool_registry=build_registry, health=gateway.build_health,
@@ -338,7 +339,7 @@ def test_typed_selection_receipt_rejects_changed_provider_configuration() -> Non
 
 
 def test_app_selection_routes_require_app_session_and_consume_typed_receipt(monkeypatch) -> None:
-    config = dashboard_server.PROVIDER_CONFIGURATION.current_api_config()
+    config = composition.PROVIDER_CONFIGURATION.current_api_config()
     binding = mcp_trigger_selection_config_binding(config)
     authority = SelectionReceiptAuthority()
     result = {"toolCalls": ["vrc_get_gameobject"], "actionKind": "skill"}
@@ -351,10 +352,10 @@ def test_app_selection_routes_require_app_session_and_consume_typed_receipt(monk
         config_digest=binding[2],
         resolved_api_type=binding[3],
     )
-    monkeypatch.setattr(dashboard_server.MCP_SELECTION, "receipts", authority)
-    monkeypatch.setattr(dashboard_server.APP_AUTH, "required", True)
-    monkeypatch.setattr(dashboard_server.APP_AUTH, "session_token", "selection-route-test-token")
-    client = TestClient(dashboard_server.app)
+    monkeypatch.setattr(composition.MCP_SELECTION, "receipts", authority)
+    monkeypatch.setattr(composition.APP_AUTH, "required", True)
+    monkeypatch.setattr(composition.APP_AUTH, "session_token", "selection-route-test-token")
+    client = TestClient(composition.app)
     payload = {"message": "Read Main Camera", "visibleTools": TOOLS}
 
     assert client.post("/api/app/provider/mcp-selection", json=payload).status_code == 401
@@ -396,7 +397,7 @@ def test_selection_only_rejects_unknown_multi_or_malformed_calls(response: str) 
 
 
 def test_app_selection_request_accepts_the_bounded_full_gateway_catalog() -> None:
-    request = dashboard_server.McpSelectionAcceptanceRequest(
+    request = McpSelectionAcceptanceRequest(
         message="Inspect the selected avatar.",
         visibleTools=[
             {

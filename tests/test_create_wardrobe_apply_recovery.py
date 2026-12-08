@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from wardrobe_outfit_workflow_service import (
     CreateWardrobeApprovedWritePorts,
     CreateWardrobeApprovedWriteService,

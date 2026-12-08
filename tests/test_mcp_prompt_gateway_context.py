@@ -1,7 +1,7 @@
 """Gateway/Prompt adapter regressions; identities here are fixtures, not live Unity proof."""
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from execution_target import reported_prompt_provenance
 from tests.execution_target_fixtures import project_identity
 from mcp_prompt_registry import McpPromptError

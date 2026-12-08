@@ -13,7 +13,7 @@ from execution_target import (
 from tests.execution_target_fixtures import project_identity
 from mcp_tool_descriptor import identity_scope
 from mcp_tool_descriptor import standardize_tool_descriptor
-import dashboard_server
+from backend.host import composition
 from stage1_atomic_writes import SCENE_TRANSITION_TOOL
 
 
@@ -148,10 +148,10 @@ def test_registered_set_active_then_save_replays_stateful_core_without_dropping_
         monkeypatch.setattr(owner, "load_dashboard_settings", lambda _request: SimpleNamespace(
             unity_mcp_timeout_seconds=30, unity_mcp_retries=0,
         ))
-    transition_handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_scene_transition"]
+    transition_handler = composition.AGENT_GATEWAY._write_handlers["vrcforge_scene_transition"]
     guidance = transition_handler.description
     assert "dirty loaded scene" in guidance and "set_active" in guidance and "vrcforge_scene_save" in guidance
-    save_handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_scene_save"]
+    save_handler = composition.AGENT_GATEWAY._write_handlers["vrcforge_scene_save"]
     transition, _ = transition_handler.request_preparer(
         {"projectPath": str(tmp_path), "arguments": {"action": "set_active", "scenePath": "Assets/Dirty.unity"}},
         None,

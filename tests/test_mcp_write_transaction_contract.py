@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from operation_context import current_operation_context
 from tests.external_mcp_approval_support import review_external_proposal
 

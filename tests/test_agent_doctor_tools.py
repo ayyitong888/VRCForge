@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend.tools.contracts import AgentGatewayError
-import dashboard_server as ds
+from backend.host import composition as ds
 from doctor_service import DoctorRule, DoctorService, DoctorServiceError
 from tests.test_phase1_7_interrupted_recovery_settlement import _make_gateway
 

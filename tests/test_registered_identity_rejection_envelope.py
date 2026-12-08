@@ -11,7 +11,7 @@ from operation_context import ensure_operation_result
 @pytest.fixture
 def registered_rejection(monkeypatch, tmp_path):
     from backend.external.config import AgentGatewayConfig
-    import dashboard_server as server
+    from backend.host import composition as server
 
     gateway = server.AGENT_GATEWAY
     config = AgentGatewayConfig(enabled=True)

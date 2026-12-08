@@ -4,7 +4,7 @@ from unittest.mock import Mock
 import pytest
 
 from backend.unity import validation
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 
 
 @pytest.mark.parametrize("available", [True, False])

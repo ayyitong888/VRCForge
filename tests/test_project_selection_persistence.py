@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from backend.workspace import selection as workspace_selection
 from backend.common import values as backend_values
-import dashboard_server
+from backend.host import composition, settings
 
 
 def make_unity_project(root: Path) -> Path:
@@ -30,20 +30,20 @@ def test_app_state_selection_persists_and_loads_on_restart(tmp_path: Path, monke
     original_instance = workspace_selection.DASHBOARD_STATE.unity_instance
     expected = backend_values.normalize_path_string(str(project.resolve()))
     try:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post("/api/state", json={"projectPath": str(project)})
 
         assert response.status_code == 200, response.text
         assert response.json()["selectedProjectPath"] == expected
         persisted = json.loads(selection_path.read_text(encoding="utf-8"))
-        assert persisted["schema"] == dashboard_server.PROJECT_SELECTION_SCHEMA
+        assert persisted["schema"] == composition.PROJECT_SELECTION_SCHEMA
         assert persisted["selectedProjectPath"] == expected
         assert isinstance(persisted.get("updatedAt"), str)
         assert persisted["updatedAt"].strip()
 
         workspace_selection.DASHBOARD_STATE.selected_project_path = ""
         workspace_selection.DASHBOARD_STATE.unity_instance = ""
-        restarted = dashboard_server._initial_workspace_selection()
+        restarted = settings.initial_workspace_selection(composition.PROVIDER_CONFIGURATION)
         assert restarted.selected_project_path == expected
         assert restarted.unity_instance == project.name
     finally:
@@ -57,7 +57,7 @@ def test_empty_selection_is_explicitly_persisted_without_guessing(tmp_path: Path
     original_project = workspace_selection.DASHBOARD_STATE.selected_project_path
     original_instance = workspace_selection.DASHBOARD_STATE.unity_instance
     try:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post("/api/state", json={"projectPath": ""})
 
         assert response.status_code == 200, response.text
@@ -89,7 +89,7 @@ def test_invalid_selection_does_not_replace_current_or_persisted_state(tmp_path:
     workspace_selection.DASHBOARD_STATE.selected_project_path = expected
     workspace_selection.DASHBOARD_STATE.unity_instance = project.name
     try:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             response = client.post("/api/state", json={"projectPath": str(tmp_path / "missing")})
 
         assert response.status_code == 400

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dashboard_foundation import read_vrcforge_version
 from backend.host import lifecycle as host_lifecycle
 from backend.host.settings import configure_paths
 import json
@@ -23,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.fixture
 def app_profile(tmp_path):
-    import dashboard_server as app
+    from backend.host import composition as app
 
     gateway = app.AGENT_GATEWAY
     previous = gateway.external_config.path, gateway.audit_dir
@@ -145,7 +146,7 @@ def test_app_upgrade_uses_new_source_and_preserves_owned_old_projection(app_prof
 def test_signed_trusted_installed_projection_is_verified_before_exemption(app_profile, tmp_path):
     app, gateway, root = app_profile
     source = delivery.bundled_source_dir()
-    version = app.read_vrcforge_version()
+    version = read_vrcforge_version()
     service = SkillPackageService(root / "skill-packages", vrcforge_version=version)
     key_pair = service.generate_signing_keypair()
     package = service.export_release(source, tmp_path / "official.vsk", key_pair.private_key_pem).package_path
@@ -178,12 +179,12 @@ def test_signed_trusted_installed_projection_is_verified_before_exemption(app_pr
 def test_forged_registry_row_cannot_authorize_legacy_projection(app_profile):
     app, gateway, root = app_profile
     source = delivery.bundled_source_dir()
-    manifest = delivery._manifest(source, app.read_vrcforge_version())
+    manifest = delivery._manifest(source, read_vrcforge_version())
     ports = app.SKILL_PACKAGES.projection._ports
     app.SKILL_PACKAGES.projection._ports = replace(ports, validate_projection_name=lambda _name: None)
     app.SKILL_PACKAGES.projection.project_installed(source, manifest, enabled=True)
     app.SKILL_PACKAGES.projection._ports = ports
-    service = SkillPackageService(root / "skill-packages", vrcforge_version=app.read_vrcforge_version())
+    service = SkillPackageService(root / "skill-packages", vrcforge_version=read_vrcforge_version())
     registry = service.load_registry()
     registry["skills"][delivery.PACKAGE_ID] = {
         "id": delivery.PACKAGE_ID, "version": manifest["version"], "enabled": True,
@@ -193,7 +194,7 @@ def test_forged_registry_row_cannot_authorize_legacy_projection(app_profile):
     service.registry_path.write_text(json.dumps(registry), encoding="utf-8")
     projected = gateway.skills.user_skills_dir / delivery.SKILL_NAME / "SKILL.md"
     skill = {
-        **next(item for item in delivery.application_skills(app.read_vrcforge_version()) if item["packageId"] == delivery.PACKAGE_ID),
+        **next(item for item in delivery.application_skills(read_vrcforge_version()) if item["packageId"] == delivery.PACKAGE_ID),
         "storagePath": str(projected),
     }
     assert not delivery.is_exact_legacy_projection(skill, root / "skill-packages")

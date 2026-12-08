@@ -14,7 +14,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from unity_mcp_core_client import (
     MAX_FRAME_BYTES,
     MODERN_PROTOCOL_VERSION,
@@ -476,7 +476,7 @@ def _previous_contract_handler(connection, seen):
 def test_gameobject_read_reports_a_modal_waits_for_progress_and_honors_stop(core_files, monkeypatch, editor_state):
     from contextlib import nullcontext
 
-    import dashboard_server as host
+    from backend.host import composition as host
     import unity_editor_window_probe as windows
     import unity_mcp_core_client as core
     from agent_task_loop import _bounded_outcome

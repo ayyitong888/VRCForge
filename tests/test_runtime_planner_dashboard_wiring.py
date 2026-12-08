@@ -28,7 +28,7 @@ import pytest
 from test_runtime_planner_service import service
 
 from backend.common.values import McpResult
-import dashboard_server
+from backend.host import composition
 from backend.agent.planner import RuntimePlannerService
 from agent_task_loop import AgentTaskLoop
 from backend.providers.configuration_service import ProviderApiConfig
@@ -45,7 +45,7 @@ from vrchat_blendshape_agent import LlmPlanResponse
 def offline_model_capacity(monkeypatch):
     # These wiring tests stub model transport; catalog transport is independent
     # and is exercised in test_provider_model_catalog_service.
-    monkeypatch.setattr(dashboard_server.PROVIDER_MODEL_CATALOG, "resolve_context_limit", lambda config, **kwargs: None)
+    monkeypatch.setattr(composition.PROVIDER_MODEL_CATALOG, "resolve_context_limit", lambda config, **kwargs: None)
 
 
 def test_real_compile_mcp_result_exposes_typed_diagnostic_to_next_planner_turn():
@@ -86,9 +86,9 @@ def test_direct_asset_query_validation_does_not_wait_for_installed_skill_files(m
     def unexpected_read(*args, **kwargs):
         pytest.fail("An already selected Unity tool only needs its registered schema")
 
-    monkeypatch.setattr(type(dashboard_server.AGENT_GATEWAY.skills), "build_skill_registry", unexpected_read)
+    monkeypatch.setattr(type(composition.AGENT_GATEWAY.skills), "build_skill_registry", unexpected_read)
     args = {"projectPath": "Example", "query": "City_Noir", "typeName": "Prefab", "folder": "Assets", "limit": 50}
-    planner = dashboard_server.AGENT_GATEWAY.turns.runtime_planner
+    planner = composition.AGENT_GATEWAY.turns.runtime_planner
     assert planner.validate_tool_arguments("unity_find_assets", args, exposure_layer="execution")["ok"]
     assert not planner.validate_tool_arguments("unity_find_assets", {"unknown": True}, exposure_layer="execution")["ok"]
 
@@ -100,8 +100,8 @@ def test_queued_asset_queries_route_without_reading_installed_skills(monkeypatch
     def unexpected_read(*args, **kwargs):
         pytest.fail("Queued direct calls must not rebuild the installed Skill catalogue")
 
-    monkeypatch.setattr(type(dashboard_server.AGENT_GATEWAY.skills), "build_skill_registry", unexpected_read)
-    planner = RuntimePlannerService(catalog=dashboard_server.create_runtime_planner_catalog(), desktop=None, model=object())
+    monkeypatch.setattr(type(composition.AGENT_GATEWAY.skills), "build_skill_registry", unexpected_read)
+    planner = RuntimePlannerService(catalog=composition.create_runtime_planner_catalog(), desktop=None, model=object())
     turn = make_native_planner_turn(planner, "Find the two assets")
     args = {"query": "City_Noir", "typeName": "Prefab", "folder": "Assets", "limit": 50}
     calls = [
@@ -123,9 +123,9 @@ def test_queued_mixed_batch_rechecks_installed_skill_and_original_admission(monk
 
     guide = "my-outfit-guide"
     row = {"name": guide, "source": "user", "skillType": "package", "enabled": True}
-    monkeypatch.setattr(type(dashboard_server.AGENT_GATEWAY.skills), "build_skill_registry",
+    monkeypatch.setattr(type(composition.AGENT_GATEWAY.skills), "build_skill_registry",
                         lambda *a, **kw: {"skills": [row.copy()]})
-    planner = RuntimePlannerService(catalog=dashboard_server.create_runtime_planner_catalog(), desktop=None, model=object())
+    planner = RuntimePlannerService(catalog=composition.create_runtime_planner_catalog(), desktop=None, model=object())
     def route(names, admitted):
         turn = make_native_planner_turn(planner, "Read the selected items")
         calls = [{"id": name, "type": "function", "function": {"name": "call_tool",
@@ -145,7 +145,7 @@ def test_queued_mixed_batch_rechecks_installed_skill_and_original_admission(monk
 
 
 def test_compaction_provider_activity_keeps_its_phase_before_the_next_model_request():
-    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
     model = make_runtime_model(binding)
     context = {"sessionId": "timed-session", "turnId": "timed-turn", "clientTurnId": "timed-client"}
     events = []
@@ -155,14 +155,14 @@ def test_compaction_provider_activity_keeps_its_phase_before_the_next_model_requ
         stream_activity_callback({"kind": "reasoning_activity"})
         return LlmPlanResponse(text="fixture reply", usage={}, reasoning={})
 
-    dashboard_server.AGENT_GATEWAY.runtime_sessions.set_stream_context(context)
+    composition.AGENT_GATEWAY.runtime_sessions.set_stream_context(context)
     try:
         with (
-            patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=fixture_config()),
-            patch.object(dashboard_server.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()),
+            patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config", return_value=fixture_config()),
+            patch.object(composition.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()),
             patch.object(model_sdk, "request_llm_plan_with_metadata", side_effect=request) as provider,
-            patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync", side_effect=lambda kind, payload: events.append((kind, payload))),
-            patch.object(dashboard_server.RUNTIME_STATUS, "observe_phase",
+            patch.object(composition.EVENT_BUS, "broadcast_from_sync", side_effect=lambda kind, payload: events.append((kind, payload))),
+            patch.object(composition.RUNTIME_STATUS, "observe_phase",
                          side_effect=lambda payload: telegram_phases.append(payload["phase"])),
             binding.bind({}),
         ):
@@ -180,13 +180,13 @@ def test_compaction_provider_activity_keeps_its_phase_before_the_next_model_requ
         ]
     finally:
         model.workers.shutdown()
-        dashboard_server.AGENT_GATEWAY.runtime_sessions.clear_stream_context()
+        composition.AGENT_GATEWAY.runtime_sessions.clear_stream_context()
 
 
 @pytest.mark.parametrize("runtime_tail", [[], [{"role": "system", "content": 'Current runtime state (data): {"modelTurnBudget":{"maxModelTurns":36,"modelTurnsUsed":2,"remainingModelTurns":34}}'}]])
 @pytest.mark.parametrize("provider", ["custom", "chatgpt"])
 def test_native_model_reuses_provider_owner_and_keeps_replay_out_of_ui(runtime_tail, provider):
-    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
     model = make_runtime_model(binding)
     receipt = {"role": "assistant", "content": None, "reasoning_content": "synthetic-private-replay",
                "tool_calls": [{"id": "call-native", "type": "function",
@@ -199,12 +199,12 @@ def test_native_model_reuses_provider_owner_and_keeps_replay_out_of_ui(runtime_t
         return LlmPlanResponse("", {}, assistant_message=receipt, finish_reason="tool_calls")
 
     context = {"sessionId": "native-owner", "turnId": "turn-native", "clientTurnId": "client-native"}
-    dashboard_server.AGENT_GATEWAY.runtime_sessions.set_stream_context(context)
+    composition.AGENT_GATEWAY.runtime_sessions.set_stream_context(context)
     try:
-        with (patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=replace(fixture_config(), provider=provider)),
-              patch.object(dashboard_server.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()),
+        with (patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config", return_value=replace(fixture_config(), provider=provider)),
+              patch.object(composition.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()),
               patch.object(model_sdk, "request_llm_plan_with_metadata", side_effect=request),
-              patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync", side_effect=lambda kind, payload: events.append(payload))):
+              patch.object(composition.EVENT_BUS, "broadcast_from_sync", side_effect=lambda kind, payload: events.append(payload))):
             with binding.bind({}):
                 result = model.plan_native({"instructions": "short policy", "messages": [{"role": "user", "content": "read"}, *runtime_tail], "tools": []})
         assert calls[0][1]["native_messages"] == [{"role": "system", "content": "short policy"}, {"role": "user", "content": "read"}, *runtime_tail]
@@ -216,14 +216,14 @@ def test_native_model_reuses_provider_owner_and_keeps_replay_out_of_ui(runtime_t
         assert "synthetic-private-replay" not in repr(events)
         assert "synthetic-private-replay" not in repr(result)
     finally:
-        dashboard_server.AGENT_GATEWAY.runtime_sessions.clear_stream_context()
+        composition.AGENT_GATEWAY.runtime_sessions.clear_stream_context()
 
 
 def test_provider_receipts_keep_unique_indices_when_first_usage_is_missing():
     from provider_request_metrics import RequestMetrics
     from native_request_composition import attach_native_request_composition
 
-    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
     model = make_runtime_model(binding)
     records = []
     calls = []
@@ -237,13 +237,13 @@ def test_provider_receipts_keep_unique_indices_when_first_usage_is_missing():
         return LlmPlanResponse(text="ok", reasoning={}, usage={})
 
     context = {"sessionId": "index-session", "turnId": "index-turn", "clientTurnId": "index-client"}
-    dashboard_server.AGENT_GATEWAY.runtime_sessions.set_stream_context(context)
+    composition.AGENT_GATEWAY.runtime_sessions.set_stream_context(context)
     try:
-        with (patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=fixture_config()),
-              patch.object(dashboard_server.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()),
+        with (patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config", return_value=fixture_config()),
+              patch.object(composition.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()),
               patch.object(model_sdk, "request_llm_plan_with_metadata", side_effect=request),
-              patch.object(type(dashboard_server.AGENT_GATEWAY.runtime_runs), "append", side_effect=records.append),
-              patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync")):
+              patch.object(type(composition.AGENT_GATEWAY.runtime_runs), "append", side_effect=records.append),
+              patch.object(composition.EVENT_BUS, "broadcast_from_sync")):
             with binding.bind({}):
                 with pytest.raises(RuntimeError, match="fixture failed"):
                     model.plan("first")
@@ -261,12 +261,12 @@ def test_provider_receipts_keep_unique_indices_when_first_usage_is_missing():
         assert records[0]["metrics"]["requestId"] != records[2]["metrics"]["requestId"]
     finally:
         model.workers.shutdown()
-        dashboard_server.AGENT_GATEWAY.runtime_sessions.clear_stream_context()
+        composition.AGENT_GATEWAY.runtime_sessions.clear_stream_context()
 
 
 def test_native_planner_leaf_writes_joinable_rows_for_write_and_scan_mock_transport(tmp_path, monkeypatch):
     """The real dashboard leaf must pass its durable ledger into native transport."""
-    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
     model = make_runtime_model(binding)
     context = {
         "sessionId": "native-ledger-session",
@@ -356,14 +356,14 @@ def test_native_planner_leaf_writes_joinable_rows_for_write_and_scan_mock_transp
             "firstApprovalRequestIds": ["approval-physical-1"],
         },
     }
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.audit, "path", tmp_path / "approvals.jsonl")
-    dashboard_server.AGENT_GATEWAY.runtime_sessions.set_stream_context(context)
+    monkeypatch.setattr(composition.AGENT_GATEWAY.audit, "path", tmp_path / "approvals.jsonl")
+    composition.AGENT_GATEWAY.runtime_sessions.set_stream_context(context)
     try:
         with (
-            patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=fixture_config()),
-            patch.object(dashboard_server.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()),
+            patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config", return_value=fixture_config()),
+            patch.object(composition.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()),
             patch.object(model_sdk, "request_llm_plan_with_metadata", side_effect=request),
-            patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync"),
+            patch.object(composition.EVENT_BUS, "broadcast_from_sync"),
         ):
             with binding.bind({}):
                 results = [model.plan_native(native_request), model.plan_native(native_request)]
@@ -400,28 +400,28 @@ def test_native_planner_leaf_writes_joinable_rows_for_write_and_scan_mock_transp
         assert "secret" not in repr(rows)
     finally:
         model.workers.shutdown()
-        dashboard_server.AGENT_GATEWAY.runtime_sessions.clear_stream_context()
+        composition.AGENT_GATEWAY.runtime_sessions.clear_stream_context()
 
 
 def test_provider_turn_binding_uses_frozen_native_route():
-    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
     config = fixture_config()
-    with patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=config):
+    with patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config", return_value=config):
         with binding.bind({"native_binding": "client-forged", "api_type": "responses"}) as metadata:
             assert metadata.native_binding == config.native_binding()
     automatic = replace(config, api_type="auto")
-    with patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=automatic):
+    with patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config", return_value=automatic):
         with binding.bind({}) as metadata:
             assert metadata.native_binding == automatic.native_binding()
             assert metadata.native_binding
     non_native = replace(config, api_type=None)
-    with patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=non_native):
+    with patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config", return_value=non_native):
         with binding.bind({}) as metadata:
             assert metadata.native_binding == ""
 
 
 def test_runtime_catalog_reads_one_config_snapshot_per_turn_and_keeps_planning_read_only(monkeypatch):
-    gateway = dashboard_server.AGENT_GATEWAY
+    gateway = composition.AGENT_GATEWAY
     original_ensure_config = gateway.external_config.ensure_config
     config = original_ensure_config()
     config_reads = 0
@@ -432,7 +432,7 @@ def test_runtime_catalog_reads_one_config_snapshot_per_turn_and_keeps_planning_r
         return config
 
     monkeypatch.setattr(gateway.external_config, "ensure_config", current_config)
-    catalog = dashboard_server.create_runtime_planner_catalog()
+    catalog = composition.create_runtime_planner_catalog()
 
     first = catalog.read(EXPOSURE_LAYER_EXECUTION)
     first_read_count = config_reads
@@ -446,7 +446,7 @@ def test_runtime_catalog_reads_one_config_snapshot_per_turn_and_keeps_planning_r
 
 @pytest.mark.parametrize("second_outcome", ["reply", "failed", "cancelled"])
 def test_each_model_call_starts_a_fresh_stream_boundary_even_for_format_retry(second_outcome):
-    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
     model = make_runtime_model(binding)
     calls = []
     events = []
@@ -462,12 +462,12 @@ def test_each_model_call_starts_a_fresh_stream_boundary_even_for_format_retry(se
         return LlmPlanResponse(text=text, reasoning={}, usage={})
 
     context = {"sessionId": "stream-boundary", "turnId": "turn-boundary", "clientTurnId": "client-boundary"}
-    dashboard_server.AGENT_GATEWAY.runtime_sessions.set_stream_context(context)
+    composition.AGENT_GATEWAY.runtime_sessions.set_stream_context(context)
     try:
-        with (patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=fixture_config()),
-              patch.object(dashboard_server.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()),
+        with (patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config", return_value=fixture_config()),
+              patch.object(composition.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()),
               patch.object(model_sdk, "request_llm_plan_with_metadata", side_effect=request),
-              patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync", side_effect=lambda kind, payload: events.append((kind, payload)))):
+              patch.object(composition.EVENT_BUS, "broadcast_from_sync", side_effect=lambda kind, payload: events.append((kind, payload)))):
             with binding.bind({}):
                 model.plan("first")
                 if second_outcome == "reply":
@@ -483,7 +483,7 @@ def test_each_model_call_starts_a_fresh_stream_boundary_even_for_format_retry(se
         assert "fixture-secret-key" not in repr(events)
     finally:
         model.workers.shutdown()
-        dashboard_server.AGENT_GATEWAY.runtime_sessions.clear_stream_context()
+        composition.AGENT_GATEWAY.runtime_sessions.clear_stream_context()
 
 
 @pytest.mark.parametrize("first_response", [
@@ -492,7 +492,7 @@ def test_each_model_call_starts_a_fresh_stream_boundary_even_for_format_retry(se
     None,
 ])
 def test_planner_format_validation_never_publishes_attempt_as_assistant_body(first_response):
-    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
     model = make_runtime_model(binding)
     final = '{"action":"reply","reply":"accepted answer"}'
     responses = iter([first_response, final] if first_response else [final])
@@ -504,12 +504,12 @@ def test_planner_format_validation_never_publishes_attempt_as_assistant_body(fir
         stream_callback(text)
         return LlmPlanResponse(text=text, reasoning={}, usage={})
 
-    dashboard_server.AGENT_GATEWAY.runtime_sessions.set_stream_context({"clientTurnId": "format-publication"})
+    composition.AGENT_GATEWAY.runtime_sessions.set_stream_context({"clientTurnId": "format-publication"})
     try:
-        with (patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=fixture_config()),
-              patch.object(dashboard_server.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()),
+        with (patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config", return_value=fixture_config()),
+              patch.object(composition.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()),
               patch.object(model_sdk, "request_llm_plan_with_metadata", side_effect=request),
-              patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync", side_effect=lambda kind, payload: events.append(payload))):
+              patch.object(composition.EVENT_BUS, "broadcast_from_sync", side_effect=lambda kind, payload: events.append(payload))):
             with binding.bind({}):
                 plan = service(model=model)._llm_plan_agent_turn("hello", {}, [])
         assert plan["reply"] == "accepted answer"
@@ -523,7 +523,7 @@ def test_planner_format_validation_never_publishes_attempt_as_assistant_body(fir
         assert '"action"' not in repr(events)
     finally:
         model.workers.shutdown()
-        dashboard_server.AGENT_GATEWAY.runtime_sessions.clear_stream_context()
+        composition.AGENT_GATEWAY.runtime_sessions.clear_stream_context()
 
 
 def test_internal_tool_index_lists_only_tools_visible_in_the_requested_planner_layer() -> None:
@@ -555,7 +555,7 @@ def test_internal_tool_index_lists_only_tools_visible_in_the_requested_planner_l
         "read",
         return_value=snapshot,
     ) as read:
-        inventory = dashboard_server.INTERNAL_TOOL_BLOCKS.inventory(
+        inventory = composition.INTERNAL_TOOL_BLOCKS.inventory(
             {
                 "sessionId": "index-layer-test",
                 "block": "diagnostics",
@@ -573,11 +573,11 @@ def test_internal_tool_index_lists_only_tools_visible_in_the_requested_planner_l
 
 
 def test_binding_changes_selection_at_request_boundary_and_resets_in_finally() -> None:
-    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
     config = fixture_config()
 
     with patch.object(
-        dashboard_server.PROVIDER_CONFIGURATION,
+        composition.PROVIDER_CONFIGURATION,
         "current_api_config",
         return_value=config,
     ) as current_api_config:
@@ -606,10 +606,10 @@ def test_binding_changes_selection_at_request_boundary_and_resets_in_finally() -
 
 
 def test_pinned_sub_agent_route_survives_global_refresh() -> None:
-    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
     original = fixture_config()
     changed = replace(original, model="global-model", thinking_level="high")
-    with patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=original) as current:
+    with patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config", return_value=original) as current:
         with binding.bind({
             "provider": original.provider, "model": "child-model", "thinkingLevel": "default",
             "subAgentRoute": {"provider": original.provider, "model": "child-model", "thinkingLevel": "default"},
@@ -628,10 +628,10 @@ def test_pinned_sub_agent_route_survives_global_refresh() -> None:
 
 
 def test_untrusted_sub_agent_route_field_does_not_pin_main_turn() -> None:
-    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
     original = fixture_config()
     changed = replace(original, model="global-model", thinking_level="high")
-    with patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=original) as current:
+    with patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config", return_value=original) as current:
         with binding.bind({"provider": original.provider,
                            "subAgentRoute": {"provider": original.provider, "model": "main-model", "thinkingLevel": "default"}}):
             current.return_value = changed
@@ -643,12 +643,12 @@ def test_untrusted_sub_agent_route_field_does_not_pin_main_turn() -> None:
 def test_binding_adopts_a_refreshed_catalog_without_replacing_configuration():
     from tests.test_provider_model_catalog_service import _service
 
-    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
     config = fixture_config()
     response = {"data": [{"id": config.model, "context_window": 64_000}]}
     catalog = _service(response=response)
     with (patch.object(binding, "catalog", catalog),
-          patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=config)):
+          patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config", return_value=config)):
         with binding.bind({}) as metadata:
             assert metadata.verified_context_limit == 64_000
             response["data"][0]["context_window"] = 32_000
@@ -665,17 +665,17 @@ def test_context_settings_take_effect_in_the_bound_turn_and_stay_with_the_model(
     from tests.test_provider_model_catalog_service import _service
 
     config = replace(fixture_config(), thinking_level="")
-    old = dashboard_server.PROVIDER_CONFIGURATION
+    old = composition.PROVIDER_CONFIGURATION
     persistence = replace(old._persistence, config_path=tmp_path / "config.json")
-    preferences = dashboard_server.ProviderConfigurationService(persistence, old._policy, threading.RLock())
+    preferences = composition.ProviderConfigurationService(persistence, old._policy, threading.RLock())
     preferences.save_api_config(config)
     catalog = _service(response={"data": [{"id": config.model, "context_window": 32_000},
                                           {"id": "other-model", "context_window": 96_000}]})
-    monkeypatch.setattr(dashboard_server, "PROVIDER_CONFIGURATION", preferences)
-    monkeypatch.setattr(dashboard_server, "PROVIDER_MODEL_CATALOG", catalog)
-    monkeypatch.setattr(dashboard_server.APP_AUTH, "authenticate_app_request", lambda request: None)
+    monkeypatch.setattr(composition, "PROVIDER_CONFIGURATION", preferences)
+    monkeypatch.setattr(composition, "PROVIDER_MODEL_CATALOG", catalog)
+    monkeypatch.setattr(composition.APP_AUTH, "authenticate_app_request", lambda request: None)
     client = TestClient(provider_http_app(preferences, catalog))
-    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
     target = {"provider": config.provider, "model": config.model}
     endpoint = "/api/app/models/context-window"
 
@@ -688,7 +688,7 @@ def test_context_settings_take_effect_in_the_bound_turn_and_stay_with_the_model(
         applied = client.put(endpoint, json={**target, "contextWindow": "32000001"}).json()
         assert applied["contextWindow"] == "32000001" and applied["contextWindowSource"] == "user"
         assert binding.refresh_request().verified_context_limit == 32_000_001
-        reopened = dashboard_server.ProviderConfigurationService(persistence, old._policy, threading.RLock())
+        reopened = composition.ProviderConfigurationService(persistence, old._policy, threading.RLock())
         assert reopened.model_context_window(config.provider, config.model) == 32_000_001
         with binding.bind({"provider": config.provider, "model": "other-model"}) as other:
             assert other.verified_context_limit == 96_000
@@ -699,9 +699,9 @@ def test_context_settings_take_effect_in_the_bound_turn_and_stay_with_the_model(
 
 
 def test_model_and_compactor_share_the_exact_bound_config_without_projecting_secret() -> None:
-    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
     model = make_runtime_model(binding)
-    compactor = make_compactor(binding, model, dashboard_server.AGENT_GATEWAY)
+    compactor = make_compactor(binding, model, composition.AGENT_GATEWAY)
     config = fixture_config()
     settings = SimpleNamespace()
     compact_call: dict[str, object] = {}
@@ -712,12 +712,12 @@ def test_model_and_compactor_share_the_exact_bound_config_without_projecting_sec
 
     with (
         patch.object(
-            dashboard_server.PROVIDER_CONFIGURATION,
+            composition.PROVIDER_CONFIGURATION,
             "current_api_config",
             return_value=config,
         ) as current_api_config,
         patch.object(
-            dashboard_server.PROVIDER_TEXT_PROBE,
+            composition.PROVIDER_TEXT_PROBE,
             "probe_settings",
             return_value=settings,
         ) as probe_settings,
@@ -757,7 +757,7 @@ def test_model_and_compactor_share_the_exact_bound_config_without_projecting_sec
 
 
 def test_compactor_uses_injected_model_owner_and_propagates_cancellation() -> None:
-    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
 
     class CancelledModel:
         def plan(self, prompt: str, *, _deadline=None, _usage_callback=None):
@@ -765,7 +765,7 @@ def test_compactor_uses_injected_model_owner_and_propagates_cancellation() -> No
             assert isinstance(_deadline, float)
             raise RuntimePlannerProviderCancelledError("cancelled")
 
-    compactor = make_compactor(binding, CancelledModel(), dashboard_server.AGENT_GATEWAY)
+    compactor = make_compactor(binding, CancelledModel(), composition.AGENT_GATEWAY)
     config = fixture_config()
     settings = SimpleNamespace()
 
@@ -773,10 +773,10 @@ def test_compactor_uses_injected_model_owner_and_propagates_cancellation() -> No
         return kwargs["summarizer"]("compact prompt")
 
     with (
-        patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=config),
-        patch.object(dashboard_server.PROVIDER_TEXT_PROBE, "probe_settings", return_value=settings),
+        patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config", return_value=config),
+        patch.object(composition.PROVIDER_TEXT_PROBE, "probe_settings", return_value=settings),
         patch.object(compaction_summary, "compact_context", side_effect=invoke_summarizer),
-        patch.object(dashboard_server, "request_llm_plan", return_value="wrong direct path"),
+        patch.object(composition, "request_llm_plan", return_value="wrong direct path"),
     ):
         with binding.bind({"provider": "custom", "model": "fixture-model", "_requestedContextLimit": 64_000}):
             with pytest.raises(RuntimePlannerProviderCancelledError, match="cancelled"):
@@ -784,7 +784,7 @@ def test_compactor_uses_injected_model_owner_and_propagates_cancellation() -> No
 
 
 def test_model_worker_routes_three_visual_journey_samples_through_one_turn_owner() -> None:
-    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
     model = make_runtime_model(binding)
     config = fixture_config()
     prompts: list[str] = []
@@ -820,7 +820,7 @@ def test_model_worker_routes_three_visual_journey_samples_through_one_turn_owner
     }
     with (
         patch.object(
-            dashboard_server.PROVIDER_CONFIGURATION,
+            composition.PROVIDER_CONFIGURATION,
             "current_api_config",
             return_value=config,
         ) as current_api_config,
@@ -830,7 +830,7 @@ def test_model_worker_routes_three_visual_journey_samples_through_one_turn_owner
             side_effect=request,
         ) as request_model,
         patch.object(
-            type(dashboard_server.AGENT_GATEWAY.runtime_sessions),
+            type(composition.AGENT_GATEWAY.runtime_sessions),
             "stream_context",
             return_value=turn_context,
         ),
@@ -839,7 +839,7 @@ def test_model_worker_routes_three_visual_journey_samples_through_one_turn_owner
             "cancelled",
             return_value=False,
         ),
-        patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync"),
+        patch.object(composition.EVENT_BUS, "broadcast_from_sync"),
     ):
         with binding.bind(
             {
@@ -885,7 +885,7 @@ def test_cancelled_turn_finishes_while_provider_transport_unwinds(monkeypatch) -
         finally:
             stopped.set()
 
-    monkeypatch.setattr(dashboard_server.PROVIDER_TEXT_PROBE, "probe_settings", lambda _: SimpleNamespace())
+    monkeypatch.setattr(composition.PROVIDER_TEXT_PROBE, "probe_settings", lambda _: SimpleNamespace())
     monkeypatch.setattr(model_sdk, "request_llm_plan_with_metadata", request)
     monkeypatch.setattr(RuntimeTurnSignals, "cancelled", lambda _: cancel.is_set())
     thread = threading.Thread(target=run)
@@ -904,7 +904,7 @@ def test_cancelled_turn_finishes_while_provider_transport_unwinds(monkeypatch) -
 
 
 def test_four_cancelled_provider_workers_release_capacity_and_fifth_enters() -> None:
-    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
     config = fixture_config()
     calls = 0
     stop_requested = False
@@ -916,10 +916,10 @@ def test_four_cancelled_provider_workers_release_capacity_and_fifth_enters() -> 
             time.sleep(0.001)
         raise RuntimeError("cancelled")
     context = {"sessionId":"s", "turnId":"t", "clientTurnId":"c"}
-    with patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=config), \
-         patch.object(dashboard_server.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()), \
+    with patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config", return_value=config), \
+         patch.object(composition.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()), \
          patch.object(model_sdk, "request_llm_plan_with_metadata", side_effect=request), \
-         patch.object(type(dashboard_server.AGENT_GATEWAY.runtime_sessions), "stream_context", return_value=context), \
+         patch.object(type(composition.AGENT_GATEWAY.runtime_sessions), "stream_context", return_value=context), \
          patch.object(RuntimeTurnSignals, "cancelled", side_effect=lambda: stop_requested):
         with binding.bind({"provider":"custom", "model":"fixture-model"}):
             model = make_runtime_model(binding)
@@ -935,7 +935,7 @@ def test_four_cancelled_provider_workers_release_capacity_and_fifth_enters() -> 
 
 
 def test_provider_activity_stops_publishing_on_accepted_runtime_cancel() -> None:
-    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
     config = fixture_config()
     context = {"sessionId": "s", "turnId": "t", "clientTurnId": "c"}
     stop_requested = False
@@ -949,11 +949,11 @@ def test_provider_activity_stops_publishing_on_accepted_runtime_cancel() -> None
         assert cancel_event.is_set()
         raise RuntimePlannerProviderCancelledError("transport stopped")
 
-    with patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=config), \
-         patch.object(dashboard_server.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()), \
+    with patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config", return_value=config), \
+         patch.object(composition.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()), \
          patch.object(model_sdk, "request_llm_plan_with_metadata", side_effect=request) as request_model, \
-         patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync") as broadcast, \
-         patch.object(type(dashboard_server.AGENT_GATEWAY.runtime_sessions), "stream_context", return_value=context), \
+         patch.object(composition.EVENT_BUS, "broadcast_from_sync") as broadcast, \
+         patch.object(type(composition.AGENT_GATEWAY.runtime_sessions), "stream_context", return_value=context), \
          patch.object(RuntimeTurnSignals, "cancelled", side_effect=lambda: stop_requested):
         with binding.bind({"provider": "custom", "model": "fixture-model"}):
             model = make_runtime_model(binding)
@@ -967,7 +967,7 @@ def test_provider_activity_stops_publishing_on_accepted_runtime_cancel() -> None
 
 @pytest.mark.parametrize("phase,activity", [("first_byte", False), ("idle", True), ("overall", True)])
 def test_provider_deadline_errors_are_structured_and_reclaim_worker(phase: str, activity: bool) -> None:
-    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
     config = fixture_config()
     context = {"sessionId":"s", "turnId":"t", "clientTurnId":"c"}
     def request(_settings, _prompt, *, stream_activity_callback=None, cancel_event=None, **_kwargs):
@@ -978,10 +978,10 @@ def test_provider_deadline_errors_are_structured_and_reclaim_worker(phase: str, 
                 stream_activity_callback({"kind":"reasoning_activity"})
             time.sleep(0.005)
         raise RuntimeError("closed")
-    with patch.object(dashboard_server.PROVIDER_CONFIGURATION, "current_api_config", return_value=config), \
-         patch.object(dashboard_server.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()), \
+    with patch.object(composition.PROVIDER_CONFIGURATION, "current_api_config", return_value=config), \
+         patch.object(composition.PROVIDER_TEXT_PROBE, "probe_settings", return_value=SimpleNamespace()), \
          patch.object(model_sdk, "request_llm_plan_with_metadata", side_effect=request), \
-         patch.object(type(dashboard_server.AGENT_GATEWAY.runtime_sessions), "stream_context", return_value=context), \
+         patch.object(type(composition.AGENT_GATEWAY.runtime_sessions), "stream_context", return_value=context), \
          patch.object(RuntimeTurnSignals, "cancelled", return_value=False):
         with binding.bind({"provider":"custom", "model":"fixture-model"}):
             model = make_runtime_model(binding)
@@ -996,10 +996,10 @@ def test_provider_deadline_errors_are_structured_and_reclaim_worker(phase: str, 
 
 
 def test_catalog_filters_only_visible_tools_and_keeps_full_routing_metadata() -> None:
-    catalog = dashboard_server.create_runtime_planner_catalog()
+    catalog = composition.create_runtime_planner_catalog()
     planning = catalog.read(EXPOSURE_LAYER_PLANNING)
     execution = catalog.read(EXPOSURE_LAYER_EXECUTION)
-    gateway = dashboard_server.AGENT_GATEWAY
+    gateway = composition.AGENT_GATEWAY
     config = gateway.external_config.ensure_config()
 
     expected_planning = {
@@ -1058,7 +1058,7 @@ def test_catalog_filters_only_visible_tools_and_keeps_full_routing_metadata() ->
         (CapabilityProfile.UNITY_PROJECT, execution),
     ):
         aliases: dict[str, set[str]] = {}
-        for item in dashboard_server._RUNTIME_PROFILED_TOOL_REGISTRY.project(profile):
+        for item in composition._RUNTIME_PROFILED_TOOL_REGISTRY.project(profile):
             aliases.setdefault(item.internal_name, set()).add(item.model_name)
         assert all(item.name in aliases[item.runtime_name] for item in snapshot.visible_tools)
         assert all(item.name in aliases[item.runtime_name] for item in snapshot.routable_tools)
@@ -1070,7 +1070,7 @@ def test_catalog_filters_only_visible_tools_and_keeps_full_routing_metadata() ->
 
 
 def test_no_project_catalog_exposes_only_general_agent_capabilities() -> None:
-    catalog = dashboard_server.create_runtime_planner_catalog()
+    catalog = composition.create_runtime_planner_catalog()
 
     planning = catalog.read(
         EXPOSURE_LAYER_PLANNING,
@@ -1112,8 +1112,8 @@ def test_no_project_catalog_exposes_only_general_agent_capabilities() -> None:
 
 
 def test_app_planner_tool_registry_uses_profiled_model_names() -> None:
-    with dashboard_server.AGENT_GATEWAY.turns.scope._bind_runtime_skill_scope(AgentTaskLoop("Inspect tool registry")):
-        handler = dashboard_server.AGENT_GATEWAY._tools["vrcforge_tool_registry"].handler
+    with composition.AGENT_GATEWAY.turns.scope._bind_runtime_skill_scope(AgentTaskLoop("Inspect tool registry")):
+        handler = composition.AGENT_GATEWAY._tools["vrcforge_tool_registry"].handler
         registries = [handler({
             "exposureLayer": exposure,
             "projectContextActive": project_active,
@@ -1132,7 +1132,7 @@ def test_app_planner_tool_registry_uses_profiled_model_names() -> None:
 
 
 def test_external_tool_registry_keeps_internal_names() -> None:
-    handler = dashboard_server.AGENT_GATEWAY._tools["vrcforge_tool_registry"].handler
+    handler = composition.AGENT_GATEWAY._tools["vrcforge_tool_registry"].handler
     registry = handler({
         "exposureLayer": "planning",
         "_appPlannerProjection": True,
@@ -1144,12 +1144,12 @@ def test_external_tool_registry_keeps_internal_names() -> None:
 
 def test_internal_indexed_catalog_loads_per_session_without_leaking_to_external_mcp() -> None:
     session_id = "internal-tree-regression"
-    root = dashboard_server.INTERNAL_TOOL_BLOCKS.inventory(
+    root = composition.INTERNAL_TOOL_BLOCKS.inventory(
         {"sessionId": session_id, "projectContextActive": True}
     )
     assert root["loadedBlocks"] == ["core"]
 
-    branch = dashboard_server.INTERNAL_TOOL_BLOCKS.inventory(
+    branch = composition.INTERNAL_TOOL_BLOCKS.inventory(
         {"sessionId": session_id, "block": "behavior", "projectContextActive": True}
     )
     assert branch["tree"]["name"] == "behavior"
@@ -1160,12 +1160,12 @@ def test_internal_indexed_catalog_loads_per_session_without_leaking_to_external_
         "behavior/interaction_generated_systems",
     ]
 
-    loaded = dashboard_server.INTERNAL_TOOL_BLOCKS.load(
+    loaded = composition.INTERNAL_TOOL_BLOCKS.load(
         {"sessionId": session_id, "block": "integrations/vrcfury", "tools": ["unity_scan_vrcfury"], "projectContextActive": True}
     )
     assert loaded["loadedBlocks"] == ["behavior/interaction_generated_systems", "core"]
     assert loaded["block"] == "behavior/interaction_generated_systems"
-    integrations = dashboard_server.INTERNAL_TOOL_BLOCKS.inventory(
+    integrations = composition.INTERNAL_TOOL_BLOCKS.inventory(
         {"sessionId": session_id, "block": "integrations/vrcfury", "projectContextActive": True}
     )
     assert integrations["tree"]["name"] == "behavior/interaction_generated_systems"
@@ -1176,7 +1176,7 @@ def test_internal_indexed_catalog_loads_per_session_without_leaking_to_external_
 
     external_names = {
         item["name"]
-        for item in dashboard_server.AGENT_GATEWAY.build_external_mcp_tools(
+        for item in composition.AGENT_GATEWAY.build_external_mcp_tools(
             "execution", tool_blocks=["*"]
         )
     }
@@ -1188,13 +1188,13 @@ def test_internal_indexed_catalog_loads_per_session_without_leaking_to_external_
 
 
 def test_internal_catalog_labels_core_tools_as_core_for_exact_load() -> None:
-    leaves = scoped_catalog.internal_tool_block_leaves(dashboard_server.AGENT_GATEWAY.turns.runtime_planner.catalog_view.read(
+    leaves = scoped_catalog.internal_tool_block_leaves(composition.AGENT_GATEWAY.turns.runtime_planner.catalog_view.read(
         "execution", project_context_active=True,
     ))
     health = next(item for item in leaves if item["name"] == "find_files")
     assert health["block"] == "core"
     session_id = "core-exact-load-regression"
-    loaded = dashboard_server.INTERNAL_TOOL_BLOCKS.load({
+    loaded = composition.INTERNAL_TOOL_BLOCKS.load({
         "sessionId": session_id,
         "block": "diagnostics_build/compile_logs",
         "tools": ["find_files"],
@@ -1203,7 +1203,7 @@ def test_internal_catalog_labels_core_tools_as_core_for_exact_load() -> None:
     })
     assert loaded["ok"] is False
     assert loaded["mutationStarted"] is False
-    core_loaded = dashboard_server.INTERNAL_TOOL_BLOCKS.load({
+    core_loaded = composition.INTERNAL_TOOL_BLOCKS.load({
         "sessionId": session_id,
         "block": "core",
         "tools": ["find_files"],
@@ -1216,8 +1216,8 @@ def test_internal_catalog_labels_core_tools_as_core_for_exact_load() -> None:
 
 def test_no_project_planner_prompt_is_general_and_omits_unity_tools() -> None:
     planner = RuntimePlannerService(
-        catalog=dashboard_server.create_runtime_planner_catalog(),
-        desktop=RuntimePlannerDesktopObservation(dashboard_server.AGENT_GATEWAY.desktop.desktop_action_observation),
+        catalog=composition.create_runtime_planner_catalog(),
+        desktop=RuntimePlannerDesktopObservation(composition.AGENT_GATEWAY.desktop.desktop_action_observation),
     )
 
     prompt = legacy_prompt.build_llm_plan_prompt(planner.projection,
@@ -1250,8 +1250,8 @@ def test_no_project_planner_can_select_know_yourself_readiness() -> None:
             )
 
     planner = RuntimePlannerService(
-        catalog=dashboard_server.create_runtime_planner_catalog(),
-        desktop=RuntimePlannerDesktopObservation(dashboard_server.AGENT_GATEWAY.desktop.desktop_action_observation),
+        catalog=composition.create_runtime_planner_catalog(),
+        desktop=RuntimePlannerDesktopObservation(composition.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=Model(),
     )
 
@@ -1268,8 +1268,8 @@ def test_no_project_planner_can_select_know_yourself_readiness() -> None:
 
 def test_connection_help_prompt_uses_docs_without_a_fixed_readiness_entrypoint() -> None:
     planner = RuntimePlannerService(
-        catalog=dashboard_server.create_runtime_planner_catalog(),
-        desktop=RuntimePlannerDesktopObservation(dashboard_server.AGENT_GATEWAY.desktop.desktop_action_observation),
+        catalog=composition.create_runtime_planner_catalog(),
+        desktop=RuntimePlannerDesktopObservation(composition.AGENT_GATEWAY.desktop.desktop_action_observation),
     )
 
     prompt = legacy_prompt.build_llm_plan_prompt(planner.projection,
@@ -1295,8 +1295,8 @@ def test_no_project_planner_rejects_unity_tool_while_project_turn_keeps_it() -> 
             )
 
     planner = RuntimePlannerService(
-        catalog=dashboard_server.create_runtime_planner_catalog(),
-        desktop=RuntimePlannerDesktopObservation(dashboard_server.AGENT_GATEWAY.desktop.desktop_action_observation),
+        catalog=composition.create_runtime_planner_catalog(),
+        desktop=RuntimePlannerDesktopObservation(composition.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=Model(),
     )
 
@@ -1379,15 +1379,15 @@ def test_catalog_exposes_visual_audit_for_any_configured_vision_capability(
     expected_visible: bool,
 ) -> None:
     with patch.object(
-        dashboard_server.PROVIDER_CONFIGURATION,
+        composition.PROVIDER_CONFIGURATION,
         "current_api_config",
         return_value=provider_config,
     ), patch.object(
-        dashboard_server.PROVIDER_CONFIGURATION,
+        composition.PROVIDER_CONFIGURATION,
         "current_vision_config",
         return_value=vision_config,
     ):
-        planning = dashboard_server.create_runtime_planner_catalog().read(
+        planning = composition.create_runtime_planner_catalog().read(
             EXPOSURE_LAYER_PLANNING
         )
 

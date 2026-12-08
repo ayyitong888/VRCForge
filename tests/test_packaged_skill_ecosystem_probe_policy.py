@@ -17,7 +17,7 @@ def test_packaged_skill_probe_observes_projected_write_skills_in_execution_layer
 
 
 def test_agent_skill_route_remains_default_planning_for_product_callers() -> None:
-    dashboard_source = (ROOT / "dashboard_server.py").read_text(encoding="utf-8")
+    dashboard_source = (ROOT / "backend/host/composition.py").read_text(encoding="utf-8")
     source = (ROOT / "backend/transport/http/external_agent.py").read_text(encoding="utf-8")
     route = source.split("def read_agent_skills(", 1)[1].split("@router.", 1)[0]
 

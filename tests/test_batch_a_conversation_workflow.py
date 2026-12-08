@@ -1,3 +1,4 @@
+from dashboard_api_models import AgentRuntimeMessageRequest
 from backend.transport.http import turns as turn_routes
 from backend.transport.ws import DashboardEventBus
 
@@ -12,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from backend.workspace import projects as workspace_projects
 from backend.sessions import handoff as handoff_storage, project_index, transcripts
-import dashboard_server as host
+from backend.host import composition as host
 from tests.cross_session_fixture import bind_cross_session
 from tests.test_native_runtime_gateway import call, setup_gateway
 
@@ -99,7 +100,7 @@ def test_one_step_app_handoff_consumes_only_separate_runtime_context(app_workflo
     assert card["handoffSource"] == "user" and card["summary"]["summary"] == handoff
     assert model.requests == [] and invoked == []
 
-    result = asyncio.run(turn_routes.app_agent_runtime_message(host.AgentRuntimeMessageRequest(
+    result = asyncio.run(turn_routes.app_agent_runtime_message(AgentRuntimeMessageRequest(
         message=human, session_id=created["sessionId"], chatId=created["chatId"], clientTurnId="first-human",
         projectPath=str(destination), projectType="general",
     )))
@@ -194,7 +195,7 @@ def test_model_tools_create_handoff_and_fork_without_starting_child(app_workflow
     monkeypatch.setattr(host.CROSS_SESSION, "invoke", capture_tool)
     gateway.turns.runtime_planner._catalog = host.create_runtime_planner_catalog()
     bind_tool_blocks(monkeypatch, host, gateway)
-    response = asyncio.run(turn_routes.app_agent_runtime_message(host.AgentRuntimeMessageRequest(
+    response = asyncio.run(turn_routes.app_agent_runtime_message(AgentRuntimeMessageRequest(
         message="Prepare a follow-up chat and keep a branch.", session_id=parent["sessionId"], chatId=parent["id"],
         clientTurnId="source-tools-turn", projectPath=parent["projectPath"], projectType="general", maxAgenticTurns=6,
     )))

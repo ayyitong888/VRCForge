@@ -6,7 +6,7 @@ from external_mcp_result_projection import project_result
 
 @pytest.fixture
 def scan(monkeypatch):
-    import dashboard_server as d
+    from backend.host import composition as d
     rows=[{'material_id':f'Avatar/Dress{i}::slot0','material_name':f'Dress{i}','renderer_path':f'Avatar/Dress{i}','shader_name':'lilToon','shader_family':'lilToon','properties':{'large':'x'*15000}} for i in range(316)]
     monkeypatch.setattr(unity_shaders,'load_dashboard_settings',lambda _:None)
     monkeypatch.setattr(unity_shaders,'emit_log',lambda *a,**kw:None)
@@ -53,7 +53,7 @@ def test_oversized_index_row_reports_terminal_error_not_stuck_cursor(scan):
 
 
 def test_schema_matches_model_and_public_internal_projection():
-    import dashboard_server as d
+    from backend.host import composition as d
     from dashboard_api_models import ShaderMaterialScanRequest
     schema=d.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor('vrcforge_scan_materials',write=False)['inputSchema']
     tools={x['name']:x for x in d.AGENT_GATEWAY.build_external_mcp_tools('execution',tool_blocks=['*'])}

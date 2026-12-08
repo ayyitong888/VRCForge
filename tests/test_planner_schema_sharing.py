@@ -114,11 +114,11 @@ def test_property_factoring_preserves_local_reference_scopes_and_small_contracts
 
 
 def test_registered_catalog_prompt_sharing_round_trips_every_selected_contract():
-    import dashboard_server
+    from backend.host import composition
     from planner_schema_sharing import _shared_planner_schema_defs, _planner_schema_without_shared_defs
 
     for layer in ("planning", "execution"):
-        catalog = dashboard_server.create_runtime_planner_catalog().read(layer, project_context_active=True)
+        catalog = composition.create_runtime_planner_catalog().read(layer, project_context_active=True)
         selected = [tool for tool in catalog.visible_tools
                     if not (tool.requires_user_activation and not catalog.computer_use_model_invocable)
                     and tool.runtime_name != "vrcforge_list_internal_tool_blocks"]

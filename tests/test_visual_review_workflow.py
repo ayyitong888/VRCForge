@@ -1,4 +1,5 @@
 """Offline native runtime review from a verified write to the linked human verdict."""
+from dashboard_api_models import ManagedVisionAuditMultiRequest
 from backend.unity import backup
 
 from backend.unity import outfits
@@ -9,7 +10,7 @@ import pytest
 from PIL import Image
 
 from backend.unity import vision_audit
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 from tests.test_native_permission_modes import _set_mode, _write_gateway_for_mode
 from tests.test_native_context_compaction import runtime_contexts
 from tests.test_native_runtime_gateway import call, run
@@ -110,7 +111,7 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
         monkeypatch.setattr(vision_audit.PROVIDER_VISION, "analyze_prompt", analyze)
 
         def audit(params):
-            return vision_audit.audit_managed_avatar_multi_screenshot_sync(dashboard.ManagedVisionAuditMultiRequest(
+            return vision_audit.audit_managed_avatar_multi_screenshot_sync(ManagedVisionAuditMultiRequest(
                 captureReceipt=params["captureReceipt"], verificationQuestion=params["verificationQuestion"],
             ), task_binding=binding)
         gateway.register_tool(AUDIT, "Audit a managed capture.", "read/debug", audit, write=False)

@@ -64,7 +64,7 @@ def test_single_fbx_file_still_requires_folder_context(tmp_path):
 
 
 def test_loose_folder_preview_lists_all_files_and_routes_code_to_full_checkpoint(tmp_path, monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
     from prepared_unity_execution import prepared_evidence
 
     project, source = fixture(tmp_path, ("README", "Extra.cs", "Plugin.dll", "Extra.cs.meta"))
@@ -109,8 +109,8 @@ def test_truncated_model_folder_cannot_become_a_single_model_selection(tmp_path)
 
 
 def test_registered_fbx_preparer_reaches_exact_approval_checkpoint_files(tmp_path, monkeypatch):
-    import dashboard_server as server
-    from agent_gateway import AgentGateway
+    from backend.host import composition as server
+    from backend.host.gateway import AgentGateway
     from prepared_unity_execution import build_prepared_execution_plan, prepared_evidence
 
     project, source = fixture(tmp_path)
@@ -170,7 +170,7 @@ def test_registered_fbx_preparer_reaches_exact_approval_checkpoint_files(tmp_pat
 
 @pytest.mark.parametrize("case", ["empty", "valid", "mesh_on_second_page"])
 def test_prepared_fbx_import_requires_unity_renderer_mesh_readback(tmp_path, monkeypatch, case):
-    import dashboard_server as server
+    from backend.host import composition as server
 
     project, source = fixture(tmp_path)
     path = f"{TARGET}/{MODEL}"

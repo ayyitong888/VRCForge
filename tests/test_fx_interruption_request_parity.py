@@ -2,7 +2,7 @@ from backend.unity import animation
 from types import SimpleNamespace
 
 import pytest
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 
 
 @pytest.mark.parametrize('preview', [False, True])

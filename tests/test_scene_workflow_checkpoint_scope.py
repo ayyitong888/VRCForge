@@ -246,7 +246,7 @@ def test_installation_checkpoint_revalidates_scene_after_preparation(scene_case,
 
 def test_installation_checkpoint_archive_does_not_fall_back_to_whole_project(scene_case):
     import zipfile
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from unity_scene_workflow_checkpoint import prepare_add_outfit_checkpoint
     for folder in ("Packages","ProjectSettings"):
         (scene_case/folder).mkdir()

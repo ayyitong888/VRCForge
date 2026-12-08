@@ -2,7 +2,7 @@ from backend.unity import checkpoint_io
 from copy import copy
 import pytest
 from backend.common import values as backend_values
-import dashboard_server as server
+from backend.host import composition as server
 import backend.unity.import_jobs as import_jobs
 from agent_completion_verifier import UnityConsoleCompletionVerifier
 from test_console_baseline_provenance import snapshot

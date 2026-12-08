@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 
 def test_browser_action_without_executor_is_not_reported_as_executed(tmp_path: Path) -> None:

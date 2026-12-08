@@ -8,7 +8,7 @@ import threading
 
 from backend.sessions import handoff as session_handoff_storage
 from backend.sessions import project_index as chat_project_index
-import dashboard_server as host
+from backend.host import composition as host
 from tests.cross_session_fixture import bind_cross_session
 from tests.test_native_runtime_gateway import setup_gateway
 

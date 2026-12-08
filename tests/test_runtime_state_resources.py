@@ -138,7 +138,7 @@ def test_historical_resource_does_not_replace_or_promote_pending(tmp_path):
 def test_actual_gateway_finalizer_default_is_compact_and_complete(tmp_path,monkeypatch):
     import hashlib
     from PIL import Image
-    import dashboard_server as ds
+    from backend.host import composition as ds
     from test_mcp_write_transaction_contract import _gateway
     source=live_shape()["result"]
     completed=copy.deepcopy(source["completionVerification"])
@@ -176,7 +176,7 @@ def test_actual_gateway_finalizer_default_is_compact_and_complete(tmp_path,monke
 
 
 def test_public_mode_schema_and_prepare_do_not_forward_projection_to_core(tmp_path):
-    import dashboard_server as ds
+    from backend.host import composition as ds
     import runtime_observation as domain
     from test_runtime_observation import args
     prepared=domain.prepare_request(args(),tmp_path)
@@ -256,7 +256,7 @@ def test_resource_layer_selection_is_rejected_instead_of_silently_ignored(tmp_pa
 
 
 def test_public_mcp_read_projection_exposes_selector_error_without_mutation(tmp_path):
-    from agent_gateway import create_agent_mcp_app
+    from external_mcp_approval import create_agent_mcp_app
     from runtime_state_resources import StateSelectionError
     from test_agent_gateway_integrity import _external_gateway, _external_mcp_call
     gateway = _external_gateway(tmp_path / "gateway")
@@ -282,7 +282,7 @@ def test_public_mcp_read_projection_exposes_selector_error_without_mutation(tmp_
 
 @pytest.mark.parametrize("frames", [pytest.param("__missing__"), None, []])
 def test_runtime_status_preserves_core_unavailable_error_before_state_selection(monkeypatch, frames):
-    import dashboard_server as ds
+    from backend.host import composition as ds
 
     core_error = {
         "ok": False,
@@ -309,7 +309,7 @@ def test_runtime_status_preserves_core_unavailable_error_before_state_selection(
 
 
 def test_validation_precedes_projection_and_publication(tmp_path,monkeypatch):
-    import dashboard_server as ds
+    from backend.host import composition as ds
     from test_mcp_write_transaction_contract import _gateway
     gateway=_gateway(tmp_path/"gateway")
     monkeypatch.setattr(observation, "resource_registry", gateway.resources.registry)

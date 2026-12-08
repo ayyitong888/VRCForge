@@ -9,7 +9,7 @@ from pathlib import Path
 from backend.sessions import project_index as chat_project_index
 from backend.sessions import repair as chat_repair
 import dashboard_server
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 
 def unity_fixture(root: Path) -> Path:

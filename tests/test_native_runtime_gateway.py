@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from backend.agent.settlement import explicit_corrective_tool_failure
 from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
 from backend.agent.planner import RuntimePlannerService

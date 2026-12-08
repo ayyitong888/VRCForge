@@ -44,7 +44,7 @@ def write_store(path, chats):
 
 @pytest.fixture
 def chat_store(tmp_path, monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
 
     app_path = tmp_path / "app" / "chat-transcripts.json"
     index_path = app_path.with_name("chat-projects.json")
@@ -210,7 +210,7 @@ def test_single_delete_acknowledges_project_chat_already_removed_from_disk(chat_
 
 
 def test_unmounted_project_allows_healthy_writes_but_preserves_its_index_and_app_chat(chat_store, monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
 
     client, app_path, index_path, project, _, _ = chat_store
     project.rmdir()
@@ -309,7 +309,7 @@ def test_branch_edit_failure_recovers_removed_archived_and_inline_tools(chat_sto
 
 
 def test_single_patch_in_place_reads_only_its_store_and_reuses_archive(chat_store, monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
 
     client, _, index_path, project, project_path, _ = chat_store
     other = project.with_name("another_project")
@@ -483,7 +483,7 @@ def test_create_registers_new_project_and_rejects_cross_scope_duplicate(chat_sto
 
 @pytest.mark.parametrize("operation", ["create", "patch", "move", "delete"])
 def test_single_save_replays_committed_receipt_without_repeating_side_effects(chat_store, monkeypatch, operation):
-    import dashboard_server as server
+    from backend.host import composition as server
 
     client, app_path, _, project, _, _ = chat_store
     chat = {"id": "selected", "title": "Selected", "items": [user("message")]}
@@ -521,7 +521,7 @@ def test_single_save_replays_committed_receipt_without_repeating_side_effects(ch
 
 
 def test_single_save_returns_receipt_before_notifications(chat_store, monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
 
     async def save():
         request = SingleChatTranscriptRequest(
@@ -646,7 +646,7 @@ def test_single_delete_preserves_conflicting_same_id_sources(chat_store):
 
 
 def test_duplicate_source_coalescing_rolls_back_all_sources_on_write_failure(chat_store, monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
 
     client, app_path, index_path, _, project_path, _ = chat_store
     duplicate_chat_sources(chat_store)
@@ -695,7 +695,7 @@ def test_display_page_resolves_repeated_action_from_exact_archived_message(chat_
 
 
 def test_completed_real_gateway_turn_saves_from_light_response_and_reopens_exact_tool(chat_store, tmp_path, monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
     from tests.test_native_runtime_gateway import call, run, setup_gateway
 
     client, path, _, _, _, _ = chat_store
@@ -763,7 +763,7 @@ def test_long_steps_only_legacy_chat_pages_keep_original_detail_ordinal(chat_sto
 
 
 def test_following_send_recovers_lightweight_prior_turn_before_chat_ack(chat_store, tmp_path, monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
 
     _, path, *_ = chat_store
     write_store(path, [{"id": "chat", "title": "Chat", "sessionId": "s", "items": [user("u")]}])
@@ -809,7 +809,7 @@ def test_fork_of_context_projection_owns_full_source_step_and_recovery(chat_stor
 
 def test_overview_and_background_projection_from_same_large_tools(chat_store, tmp_path, monkeypatch):
     from types import SimpleNamespace
-    import dashboard_server as server
+    from backend.host import composition as server
     from tests.test_agent_runtime_run_ledger import make_ledger
 
     client, *_ = chat_store

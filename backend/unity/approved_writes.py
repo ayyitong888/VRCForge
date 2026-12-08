@@ -26,6 +26,7 @@ from backend.unity.results import (
     confirmed_atomic_rollback_failure,
     mcp_transport_failure_cause,
 )
+from backend.unity.write_contract import VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
 from backend.workspace.connection import build_agent_connection_request
 from dashboard_api_models import ConnectionRequest
 from parameter_bit_packing import TOOL_NAME as PARAMETER_BIT_PACKING_TOOL
@@ -47,7 +48,6 @@ from vrchat_blendshape_agent import Settings, invoke_unity_mcp
 
 
 UNITY_CONSOLE_COMPLETION_VERIFIER: UnityConsoleCompletionVerifier
-VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST: frozenset[str]
 load_dashboard_settings: Callable[[ConnectionRequest], Settings]
 
 

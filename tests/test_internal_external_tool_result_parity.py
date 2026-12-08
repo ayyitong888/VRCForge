@@ -6,7 +6,8 @@ from pathlib import Path
 
 import httpx
 
-from agent_gateway import AgentGateway, create_agent_mcp_app
+from backend.host.gateway import AgentGateway
+from external_mcp_approval import create_agent_mcp_app
 from agent_mcp_2026 import PROTOCOL_VERSION
 from agent_tool_result_contract import normalize_agent_tool_result
 from external_tool_result_contract import build_external_tool_error

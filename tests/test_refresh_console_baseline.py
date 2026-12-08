@@ -1,6 +1,6 @@
 from backend.unity import import_jobs
 import pytest
-import dashboard_server as server
+from backend.host import composition as server
 from agent_completion_verifier import UnityConsoleCompletionVerifier
 from test_console_baseline_provenance import snapshot, WARNING
 

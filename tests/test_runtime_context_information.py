@@ -49,7 +49,7 @@ def test_context_whitelists_public_fields_and_keeps_data_trust_labels():
         "memory": {"items": [{"scope": "user", "kind": "fact", "text": "Accepted fact", "embedding": "PRIVATE_EMBEDDING"}]}}
     text = context_assembly.message_with_runtime_context(planner().projection, "Exact user content", observe)
     assert text.startswith("Exact user content") and TAIL in text
-    from dashboard_server import DIAGNOSTICS
+    from backend.host.composition import DIAGNOSTICS
     assert "api_key=PRIVATE_CONTEXT_SECRET" in text
     for excluded in ("PRIVATE_IMAGE_BYTES", "PRIVATE_EMBEDDING"):
         assert excluded not in text

@@ -1,6 +1,6 @@
 """Shell checkpoint dispatch must use the installed callback contract."""
 from backend.unity import checkpoint_io
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 
 def test_registered_checkpoint_callback_keeps_default_and_exact_scope(tmp_path, monkeypatch):

@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_memory_store import AgentMemoryStore
 from background_goal_runtime import ProviderPreflightCache, RuntimeLaneBudget
 from memory_review_composition import (

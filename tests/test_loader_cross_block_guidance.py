@@ -1,6 +1,6 @@
 """Cross-block loader rejections must report the authoritative owner block."""
 from backend.tools import scoped_catalog
-import dashboard_server
+from backend.host import composition
 from concurrent.futures import ThreadPoolExecutor
 
 
@@ -11,13 +11,13 @@ SHAPES = "unity_scan_blendshapes"
 
 
 def _execution_leaves():
-    return scoped_catalog.internal_tool_block_leaves(dashboard_server.AGENT_GATEWAY.turns.runtime_planner.catalog_view.read(
+    return scoped_catalog.internal_tool_block_leaves(composition.AGENT_GATEWAY.turns.runtime_planner.catalog_view.read(
         "execution", project_context_active=True
     ))
 
 
 def _load(session_id, block, tools):
-    return dashboard_server.INTERNAL_TOOL_BLOCKS.load({
+    return composition.INTERNAL_TOOL_BLOCKS.load({
         "sessionId": session_id,
         "block": block,
         "tools": tools,
@@ -78,14 +78,14 @@ def test_mixed_avatar_load_returns_independently_executable_leaf_calls():
         assert "exact requested tools" not in str(result.get("nextActions"))
         for call in result["loadCalls"]:
             assert _load("", **call["arguments"])["selectedTools"] == call["arguments"]["tools"]
-        observation = dashboard_server.RUNTIME_PLANNER.projection.observe_result({
+        observation = composition.RUNTIME_PLANNER.projection.observe_result({
             "tool": "vrcforge_load_internal_tool_block", "status": "failed", "result": result,
         }, project_context_active=True)
         assert observation["loadCalls"] == result["loadCalls"]
 
 
 def test_planning_does_not_suggest_loading_unavailable_write():
-    result = dashboard_server.INTERNAL_TOOL_BLOCKS.load({
+    result = composition.INTERNAL_TOOL_BLOCKS.load({
         "block": HIERARCHY, "tools": [ITEMS, SHAPES, "unity_apply_blendshapes"],
         "exposureLayer": "planning", "projectContextActive": True,
     })
@@ -95,7 +95,7 @@ def test_planning_does_not_suggest_loading_unavailable_write():
 
 
 def test_overlapping_loads_report_only_their_own_selection(monkeypatch):
-    sessions = dashboard_server.AGENT_GATEWAY.runtime_sessions
+    sessions = composition.AGENT_GATEWAY.runtime_sessions
     monkeypatch.setattr(type(sessions), "_load_native", lambda *_: None)
     monkeypatch.setattr(type(sessions), "_save_native_selection", lambda *_: None)
     session = "parallel-cross-block-regression"

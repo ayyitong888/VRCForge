@@ -85,7 +85,7 @@ class Probe { static int Main() {
 
 
 def test_state_precondition_reaches_preview_and_frozen_write(monkeypatch):
-    import dashboard_server as d
+    from backend.host import composition as d
     from unity_shared_input_schemas import MANAGE_FX_ANIMATOR_PUBLIC_INPUT_SCHEMA
     args = {"projectPath": "/fixture", "controllerPath": "Assets/Test.controller", "action": "update_state",
             "layerName": "Left Hand", "stateName": "Fist", "speed": .75,
@@ -105,7 +105,7 @@ def test_state_precondition_reaches_preview_and_frozen_write(monkeypatch):
 
 
 def test_native_preview_exposes_before_after_without_a_result_read(tmp_path, monkeypatch):
-    import dashboard_server as d
+    from backend.host import composition as d
     from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
     for name in ("Assets", "Packages", "ProjectSettings"):
         (tmp_path / name).mkdir()

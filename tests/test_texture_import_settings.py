@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from agent_gateway import EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS, UNITY_READ_TOOL_INPUT_SCHEMAS
+from unity_write_input_schemas import EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS
+from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 from texture_import_settings import (
     APPROVAL_PREVIEW_SCHEMA,
     RESULT_SCHEMA,

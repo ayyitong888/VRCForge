@@ -3,8 +3,8 @@ from copy import copy, deepcopy
 
 import pytest
 
-import dashboard_server
-from agent_gateway import AgentGateway
+from backend.host import composition
+from backend.host.gateway import AgentGateway
 from agent_task_loop import AgentTaskLoop
 
 
@@ -36,7 +36,7 @@ def dispatch_case(tmp_path, monkeypatch):
     config.enabled = True
     config.execution_mode = "auto"
     gateway.external_config.save_config(config)
-    gateway._write_handlers[MENU] = copy(dashboard_server.AGENT_GATEWAY._write_handlers[MENU])
+    gateway._write_handlers[MENU] = copy(composition.AGENT_GATEWAY._write_handlers[MENU])
     service = gateway.approval_transactions
     receipts = {MENU: _invoked_menu()}
     calls = []

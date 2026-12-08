@@ -1,6 +1,6 @@
 from dataclasses import replace
 import pytest
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 
 @pytest.mark.parametrize('source', ['parameters','materials','avatar_items','performance_pc','menu','fx'])
 def test_report_does_not_recommend_optimization_after_scan_failure(monkeypatch, source):

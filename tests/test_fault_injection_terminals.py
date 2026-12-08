@@ -338,12 +338,12 @@ def test_crashed_native_pending_normalizes_for_next_request(tmp_path: Path) -> N
 
 def test_websocket_drop_does_not_block_turn_settlement(tmp_path: Path) -> None:
     """A dead dashboard client cannot hold settlement or the following turn."""
-    import dashboard_server
+    from backend.host import composition
     import asyncio
     from tests.test_native_runtime_gateway import call, run
     from tests.test_native_permission_modes import _write_gateway_for_mode
 
-    bus = DashboardEventBus(dashboard_server.DASHBOARD_LOGS.write_socket_warning)
+    bus = DashboardEventBus(composition.DASHBOARD_LOGS.write_socket_warning)
 
     class DeadClient:
         async def send_json(self, _message):

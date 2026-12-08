@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-import dashboard_server
-from agent_gateway import (
-    EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS,
+from backend.unity import write_contract
+from backend.host import composition
+from unity_write_input_schemas import EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS
+from unity_tool_schema_projection import (
     canonical_unity_read_tool_input_schema,
     canonical_unity_write_tool_input_schema,
 )
@@ -64,7 +65,7 @@ def test_ordinary_face_tracking_installation_is_separate_from_head_transplant() 
 
 
 def test_composition_workflows_are_valid_internal_skills_and_share_only_external_unity_tools() -> None:
-    internal_manifest = dashboard_server.AGENT_GATEWAY.build_manifest("execution")
+    internal_manifest = composition.AGENT_GATEWAY.build_manifest("execution")
     internal_skills = {
         skill["name"]: skill for skill in internal_manifest["skills"]
         if skill["name"] in EXPECTED_NAMES
@@ -75,7 +76,7 @@ def test_composition_workflows_are_valid_internal_skills_and_share_only_external
 
     external_names = {
         tool["name"]
-        for tool in dashboard_server.AGENT_GATEWAY.build_external_mcp_tools(
+        for tool in composition.AGENT_GATEWAY.build_external_mcp_tools(
             "execution", tool_blocks=["*"]
         )
     }
@@ -84,7 +85,7 @@ def test_composition_workflows_are_valid_internal_skills_and_share_only_external
 
 
 def test_composition_workflow_definitions_project_unchanged_into_internal_agent_skills() -> None:
-    internal_manifest = dashboard_server.AGENT_GATEWAY.build_manifest("execution")
+    internal_manifest = composition.AGENT_GATEWAY.build_manifest("execution")
     internal_by_name = {
         skill["name"]: skill for skill in internal_manifest["skills"]
         if skill["name"] in EXPECTED_NAMES
@@ -124,7 +125,7 @@ def test_builtin_composition_runtime_payload_keeps_structured_contracts(tmp_path
         skill["name"]: skill for skill in AVATAR_COMPOSITION_WORKFLOW_SKILLS
     }
 
-    executor = dashboard_server.AGENT_GATEWAY.runtime_skills
+    executor = composition.AGENT_GATEWAY.runtime_skills
     with isolated_installed_skill_gateway(tmp_path):
         monkeypatch.setattr(
             type(executor), "_execute_skill_entrypoint",
@@ -156,7 +157,7 @@ def test_builtin_composition_runtime_payload_keeps_structured_contracts(tmp_path
 
 
 def test_composition_workflow_atoms_have_internal_external_contract_parity() -> None:
-    gateway = dashboard_server.AGENT_GATEWAY
+    gateway = composition.AGENT_GATEWAY
     workflow_names = {
         tool_name
         for skill in AVATAR_COMPOSITION_WORKFLOW_SKILLS
@@ -168,13 +169,13 @@ def test_composition_workflow_atoms_have_internal_external_contract_parity() -> 
     }
     internal_by_name = {
         tool.runtime_name: tool
-        for tool in dashboard_server.create_runtime_planner_catalog().read(
+        for tool in composition.create_runtime_planner_catalog().read(
             "execution", project_context_active=True
         ).routable_tools
     }
     projections = {
         projection.internal_name: projection
-        for projection in dashboard_server._RUNTIME_PROFILED_TOOL_REGISTRY.project(
+        for projection in composition._RUNTIME_PROFILED_TOOL_REGISTRY.project(
             CapabilityProfile.UNITY_PROJECT
         )
     }
@@ -199,7 +200,7 @@ def test_composition_workflow_atoms_have_internal_external_contract_parity() -> 
         if is_write:
             handler = gateway._write_handlers[name]
             canonical_schema = canonical_unity_write_tool_input_schema(name)
-            assert name in dashboard_server.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
+            assert name in write_contract.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS
             assert projection.handler is handler.handler
         else:
             tool = gateway._tools[name]

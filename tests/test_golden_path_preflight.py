@@ -14,7 +14,7 @@ import backend.unity.import_jobs as import_jobs
 from backend.tools import contracts as tool_contracts
 from sub_agent_roles import SubAgentRole
 from backend.transport.http import subagents as subagent_routes
-import dashboard_server
+from backend.host import composition
 from sub_agent_collaboration_service import SubAgentCollaborationService
 from sub_agent_tasks import SubAgentTaskRegistry
 
@@ -56,7 +56,7 @@ def test_golden_path_preflight_app_endpoints_and_gateway_registration(tmp_path: 
     original_index_dir = workspace_projects.PROJECT_MEMORY_INDEX_DIR
     workspace_projects.PROJECT_MEMORY_INDEX_DIR = tmp_path / "indexes"
     try:
-        with TestClient(dashboard_server.app) as client:
+        with TestClient(composition.app) as client:
             index_response = client.post("/api/app/project-index/scan", json={"projectPath": str(project)})
             null_index_response = client.post(
                 "/api/app/project-index/scan",
@@ -98,7 +98,7 @@ def test_golden_path_preflight_app_endpoints_and_gateway_registration(tmp_path: 
     assert plan_payload["plan"]["writeTarget"] == "vrcforge_import_outfit_package"
     assert "SECRET_ASSET_BYTES" not in str(plan_payload)
 
-    manifest = dashboard_server.AGENT_GATEWAY.build_manifest()
+    manifest = composition.AGENT_GATEWAY.build_manifest()
     tool_names = {tool["name"] for tool in manifest["tools"]}
     write_targets = {target["name"] for target in manifest["writeTargets"]}
     assert "vrcforge_scan_project_index" in tool_names
@@ -226,7 +226,7 @@ def test_loose_outfit_target_folder_cannot_escape_assets(tmp_path: Path, target:
     loose.mkdir()
     (loose / "Dress.prefab").write_text("fixture", encoding="utf-8")
 
-    with TestClient(dashboard_server.app) as client:
+    with TestClient(composition.app) as client:
         response = client.post("/api/app/outfit-imports/plan", json={
             "packagePath": str(loose), "projectPath": str(project), "targetFolder": target,
         })
@@ -250,7 +250,7 @@ def test_loose_outfit_accepts_legacy_assets_prefix_in_preview_and_prepare(tmp_pa
     (loose / "Dress.prefab").write_text("fixture", encoding="utf-8")
     target = "/Assets/External"
 
-    with TestClient(dashboard_server.app) as client:
+    with TestClient(composition.app) as client:
         response = client.post("/api/app/outfit-imports/plan", json={
             "packagePath": str(loose), "projectPath": str(project), "targetFolder": target,
         })
@@ -304,19 +304,19 @@ def test_sub_agent_endpoint_runs_project_index_worker(tmp_path: Path, monkeypatc
         tmp_path / "sub-agents",
         roles=[SubAgentRole("project_index_review", "Project", "Read local project index.")],
         handlers={
-            "project_index_review": dashboard_server.build_sub_agent_role_handlers(
-                dashboard_server.AGENT_GATEWAY.runtime_skills
+            "project_index_review": composition.build_sub_agent_role_handlers(
+                composition.AGENT_GATEWAY.runtime_skills
             )["project_index_review"]
         },
     )
     monkeypatch.setattr(
-        dashboard_server,
+        composition,
         "SUB_AGENT_COLLABORATION",
         SubAgentCollaborationService.from_registry_for_testing(registry),
     )
-    monkeypatch.setattr(subagent_routes, "queries", dashboard_server.SUB_AGENT_COLLABORATION)
+    monkeypatch.setattr(subagent_routes, "queries", composition.SUB_AGENT_COLLABORATION)
 
-    with TestClient(dashboard_server.app) as client:
+    with TestClient(composition.app) as client:
         created = client.post(
             "/api/app/sub-agents",
             json={
@@ -349,19 +349,19 @@ def test_sub_agent_endpoint_runs_selected_context_worker(tmp_path: Path, monkeyp
         tmp_path / "sub-agents",
         roles=[SubAgentRole("selected_context_review", "Selection", "Review selected text.")],
         handlers={
-            "selected_context_review": dashboard_server.build_sub_agent_role_handlers(
-                dashboard_server.AGENT_GATEWAY.runtime_skills
+            "selected_context_review": composition.build_sub_agent_role_handlers(
+                composition.AGENT_GATEWAY.runtime_skills
             )["selected_context_review"]
         },
     )
     monkeypatch.setattr(
-        dashboard_server,
+        composition,
         "SUB_AGENT_COLLABORATION",
         SubAgentCollaborationService.from_registry_for_testing(registry),
     )
-    monkeypatch.setattr(subagent_routes, "queries", dashboard_server.SUB_AGENT_COLLABORATION)
+    monkeypatch.setattr(subagent_routes, "queries", composition.SUB_AGENT_COLLABORATION)
 
-    with TestClient(dashboard_server.app) as client:
+    with TestClient(composition.app) as client:
         created = client.post(
             "/api/app/sub-agents",
             json={
@@ -388,7 +388,7 @@ def test_sub_agent_endpoint_runs_selected_context_worker(tmp_path: Path, monkeyp
 
 
 def test_tool_registry_v1_exposes_read_tools_and_supervised_writes() -> None:
-    registry = dashboard_server.AGENT_GATEWAY.registry_projection.build_tool_registry()
+    registry = composition.AGENT_GATEWAY.registry_projection.build_tool_registry()
     assert registry["ok"] is True
     assert registry["schema"] == "vrcforge.tool_registry.v1"
     by_name = {tool["name"]: tool for tool in registry["tools"]}

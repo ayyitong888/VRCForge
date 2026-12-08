@@ -7,7 +7,7 @@ import pytest
 
 from backend.tools.contracts import AgentGatewayError
 import approved_unity_execution
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 
 def _gateway(tmp_path: Path) -> AgentGateway:

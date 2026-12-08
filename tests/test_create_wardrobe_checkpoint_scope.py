@@ -8,7 +8,7 @@ import pytest
 
 @pytest.fixture
 def wardrobe_case(tmp_path, monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
     root = tmp_path / "project"
     (root / "Assets").mkdir(parents=True)
     for name in ("Params.asset", "FX.controller", "Menu.asset", "Nested.asset", "Main.unity"):
@@ -133,7 +133,7 @@ def test_sealed_expected_paths_reach_exact_primitive_requests(wardrobe_case):
 
 def test_checkpoint_archive_covers_existing_graph_and_records_new_outputs(wardrobe_case, tmp_path):
     import zipfile
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     server, root, arguments, target, paths, inspected = wardrobe_case
     (root / "Assets/Unrelated.asset").write_text("unrelated")
     result = checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync(root, arguments)

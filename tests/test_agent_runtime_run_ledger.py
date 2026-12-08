@@ -17,7 +17,7 @@ from unittest.mock import patch
 import pytest
 
 from backend.sessions import runs as ledger_module
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from backend.sessions.runs import AgentRuntimeRunLedger, AgentRuntimeRunLedgerPorts
 from agent_task_loop import AgentTaskLoop, prepare_shell_task_continuation
 from backend.tools.contracts import PlannerCatalogSnapshot
@@ -464,7 +464,7 @@ def test_visible_progress_survives_forced_process_termination(tmp_path: Path) ->
     script = """
 import json, sys, time
 from pathlib import Path
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 root = Path(sys.argv[1])
 gateway = AgentGateway(root / 'config.json', root / 'audit')
 gateway.runtime_runs.append({'event': 'runtime_turn_started', 'status': 'running',

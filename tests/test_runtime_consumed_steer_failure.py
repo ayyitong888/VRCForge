@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_runtime_native_turn import NativeRuntimeTurn
 
 

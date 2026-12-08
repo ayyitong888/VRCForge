@@ -12,8 +12,8 @@ import time
 
 import pytest
 
-import dashboard_server as dashboard
-from agent_gateway import AgentGateway
+from backend.host import composition as dashboard
+from backend.host.gateway import AgentGateway
 from backend.agent.contracts import PlannerModelResult
 from test_runtime_planner_dashboard_wiring import fixture_config
 from test_dashboard_server import bind_test_runtime_planner

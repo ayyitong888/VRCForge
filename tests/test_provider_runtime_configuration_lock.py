@@ -6,7 +6,7 @@ from threading import Event, Thread
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from backend.providers.configuration_service import ProviderConfigurationBusyError
 from tests.test_provider_configuration_service import _owner
 
@@ -34,12 +34,12 @@ def test_active_turn_rejects_binding_changes_before_disk_write(tmp_path, field, 
 
 
 def test_reasoning_save_keeps_current_production_turn_snapshot(monkeypatch, tmp_path):
-    import dashboard_server
+    from backend.host import composition
     from types import SimpleNamespace
     owner, _ = setup_owner(tmp_path)
-    monkeypatch.setattr(dashboard_server, "PROVIDER_CONFIGURATION", owner)
-    monkeypatch.setattr(dashboard_server, "PROVIDER_MODEL_CATALOG", SimpleNamespace(resolve_context_limit=lambda _: 1024))
-    binding = RuntimePlannerProviderTurnBinding(dashboard_server.PROVIDER_CONFIGURATION, dashboard_server.PROVIDER_MODEL_CATALOG)
+    monkeypatch.setattr(composition, "PROVIDER_CONFIGURATION", owner)
+    monkeypatch.setattr(composition, "PROVIDER_MODEL_CATALOG", SimpleNamespace(resolve_context_limit=lambda _: 1024))
+    binding = RuntimePlannerProviderTurnBinding(composition.PROVIDER_CONFIGURATION, composition.PROVIDER_MODEL_CATALOG)
     with binding.bind({}):
         original = binding.current_config()
         with owner.configuration_change(api_config=replace(original, thinking_level="high")):

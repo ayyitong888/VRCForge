@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend.common import values as backend_values
-import dashboard_server
+from backend.host import composition
 import backend.unity.import_jobs as import_jobs
 from agent_task_loop import AgentTaskLoop
 from agent_tool_result_contract import normalize_agent_tool_result
@@ -22,7 +22,7 @@ JOB_ID = "5" * 32
 @pytest.fixture
 def pending_case(dispatch_case):
     gateway, service, menu_args, receipts, calls, checkpoints = dispatch_case
-    gateway._write_handlers[BUILD_TEST] = copy(dashboard_server.AGENT_GATEWAY._write_handlers[BUILD_TEST])
+    gateway._write_handlers[BUILD_TEST] = copy(composition.AGENT_GATEWAY._write_handlers[BUILD_TEST])
     service.register_write_handler(
         GENERIC_JOB, "Start one background task and inspect the same job.", "medium", lambda _: receipts[GENERIC_JOB],
         requires_approved_execution_context=True,

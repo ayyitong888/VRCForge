@@ -1,7 +1,7 @@
 from backend.agent import loop as turn_loop
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 
 OWNER = {"session_id": "runtime", "turn_id": "server", "client_turn_id": "client"}

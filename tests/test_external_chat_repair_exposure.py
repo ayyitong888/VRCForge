@@ -9,7 +9,7 @@ import pytest
 from backend.sessions import project_index as chat_project_index
 from backend.sessions import repair as chat_repair
 import dashboard_server
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING
 from session_store_integrity import SessionStoreTarget, verify_session_store_repair
 from tests.external_mcp_approval_support import review_external_proposal, target_effect_verified

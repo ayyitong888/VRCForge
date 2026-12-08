@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_task_loop import AgentTaskLoop
 from desktop_executor import DesktopExecutorError
 from desktop_worker import EmbeddedDesktopWorker
@@ -76,16 +76,16 @@ def test_preflight_rejection_does_not_block_later_success_or_become_success_evid
 
 
 def test_gateway_recovers_after_desktop_preflight_failure(tmp_path, monkeypatch):
-    import dashboard_server
+    from backend.host import composition
     from backend.agent.planner import RuntimePlannerService
     from tests.test_desktop_turn_identity import foreground_unity_turn
     from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, finish
 
     gateway, turn = foreground_unity_turn(tmp_path, monkeypatch)
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    dashboard_server.register_agent_gateway_tools()
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+    composition.register_agent_gateway_tools()
     registry = scoped_catalog.build_runtime_profiled_tool_registry(*gateway.external_catalog.registered_definitions())
-    monkeypatch.setattr(dashboard_server, "_RUNTIME_PROFILED_TOOL_REGISTRY", registry)
+    monkeypatch.setattr(composition, "_RUNTIME_PROFILED_TOOL_REGISTRY", registry)
 
     def dispatch(request, **_scope):
         if request["params"]["operation"] == "focus_window":
@@ -102,7 +102,7 @@ def test_gateway_recovers_after_desktop_preflight_failure(tmp_path, monkeypatch)
         finish,
     ])
     gateway.bind_runtime_planner(RuntimePlannerService(
-        catalog=dashboard_server.create_runtime_planner_catalog(), desktop=RuntimePlannerDesktopObservation(dashboard_server.AGENT_GATEWAY.desktop.desktop_action_observation),
+        catalog=composition.create_runtime_planner_catalog(), desktop=RuntimePlannerDesktopObservation(composition.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=model, turn=NativeTurn(),
     ))
     result = gateway.turns.run_turn({**turn, "message": "Identify the current Unity window."}, desktop_foreground=True)

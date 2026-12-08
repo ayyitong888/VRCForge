@@ -22,6 +22,8 @@ from backend.tools.contracts import AgentGatewayError
 from backend.workspace import processes as workspace_processes
 from backend.workspace import projects as workspace_projects
 from backend.workspace import selection as workspace_selection
+from backend.workspace import readiness as workspace_readiness
+from dashboard_api_models import ConnectionRequest
 from chat_attachment_vault import ChatAttachmentVaultError
 from chat_transcript_archive import prune_unreferenced_blobs as prune_chat_archive_blobs
 from project_recycle import ProjectRemoval, classify_project_path, inspect_project_for_removal, remove_project_folder
@@ -260,3 +262,17 @@ async def recycle_project(
             result.get("cleanupWarning", "") + " Some runtime history could not be cleared safely."
         ).strip()
     return result
+
+
+def workspace_project_snapshot(*, load_settings, unity_status) -> dict[str, Any]:
+    catalogue_scan = workspace_projects.scan_project_catalogues()
+    running = workspace_processes.discover_running_unity_projects()
+    registered_paths = registered_project_paths()
+    status = workspace_readiness.CURRENT_UNITY_STATUS
+    if status is None:
+        try:
+            settings = load_settings(ConnectionRequest(settings_path=str(workspace_selection.DASHBOARD_STATE.settings_path)))
+            status = unity_status.build_unity_status_snapshot(settings)
+        except Exception:  # Discovery can still report registered projects while the Editor is unavailable.
+            status = None
+    return workspace_projects.build_project_snapshot_payload(catalogue_scan, registered_paths, running, status)

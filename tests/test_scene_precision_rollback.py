@@ -13,7 +13,7 @@ import pytest
 
 import backend.approval.recovery
 import dashboard_server as server
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from test_agent_checkpoint_recovery_service import _gateway
 import backend.approval.transactions as approval_transactions
 from test_material_checkpoint_safety_lane import _run_safety_probe, _safety_predicate_methods

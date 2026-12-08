@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from backend.approval.transactions import _checkpoint_archive_files_for_write
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 
 @pytest.mark.parametrize("scope", ["project", "local_state"])

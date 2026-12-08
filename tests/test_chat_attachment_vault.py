@@ -25,7 +25,7 @@ from fastapi.testclient import TestClient
 
 import chat_attachment_vault
 from backend.sessions import attachments as chat_attachments
-import dashboard_server
+from backend.host import composition
 from backend.context.observations import planner_safe_tool_result_fields
 from chat_attachment_vault import (
     ChatAttachmentVault,
@@ -437,23 +437,23 @@ class ChatAttachmentEndpointTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         tmp_root = Path(self.tmp.name)
         self.original_agent_paths = (
-            dashboard_server.AGENT_GATEWAY.external_config.path,
-            dashboard_server.AGENT_GATEWAY.audit_dir,
+            composition.AGENT_GATEWAY.external_config.path,
+            composition.AGENT_GATEWAY.audit_dir,
         )
-        configure_paths(dashboard_server.AGENT_GATEWAY,
+        configure_paths(composition.AGENT_GATEWAY,
             tmp_root / "agent_gateway.json",
             tmp_root / "agent_gateway",
         )
-        config = dashboard_server.AGENT_GATEWAY.external_config.ensure_config()
+        config = composition.AGENT_GATEWAY.external_config.ensure_config()
         config.developer_options_enabled = True
         config.developer_options_ever_enabled = True
-        dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
+        composition.AGENT_GATEWAY.external_config.save_config(config)
         self.vault = ChatAttachmentVault(tmp_root / "chat-attachments")
         self.vault_patcher = patch("backend.sessions.attachments.chat_attachment_vault_store", return_value=self.vault)
         self.vault_patcher.start()
         # These route tests do not need the app lifespan; starting it would
         # launch the unrelated Unity status monitor and slow shutdown.
-        self.client = TestClient(dashboard_server.app)
+        self.client = TestClient(composition.app)
         with chat_attachments._CHAT_ATTACHMENT_UPLOAD_LOCK:
             chat_attachments._CHAT_ATTACHMENT_UPLOADS.clear()
 
@@ -461,7 +461,7 @@ class ChatAttachmentEndpointTests(unittest.TestCase):
         with chat_attachments._CHAT_ATTACHMENT_UPLOAD_LOCK:
             chat_attachments._CHAT_ATTACHMENT_UPLOADS.clear()
         self.vault_patcher.stop()
-        configure_paths(dashboard_server.AGENT_GATEWAY, *self.original_agent_paths)
+        configure_paths(composition.AGENT_GATEWAY, *self.original_agent_paths)
         self.tmp.cleanup()
 
     def _upload(self, client: TestClient, *, name: str, data: bytes, chat_id: str = "chat-1", declared_type: str = "application/octet-stream"):
@@ -552,7 +552,7 @@ class ChatAttachmentEndpointTests(unittest.TestCase):
     def test_chat_attachment_import_route_is_removed(self) -> None:
         self.assertFalse(any(
             getattr(route, "path", "") == "/api/app/chat-attachments/import"
-            for route in dashboard_server.app.routes
+            for route in composition.app.routes
         ))
 
     def test_archive_inspection_exposes_only_bounded_semantic_fields_to_planner(self) -> None:

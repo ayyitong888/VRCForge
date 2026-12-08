@@ -5,7 +5,7 @@ import zipfile
 
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from test_checkpoint_archive_atomic_restore import deny_replace
 
 

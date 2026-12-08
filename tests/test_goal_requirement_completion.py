@@ -12,7 +12,7 @@ from tests.test_native_runtime_gateway import setup_gateway
 
 @pytest.mark.parametrize("existing", [None, "native-session", ""], ids=["explicit-agent-goal", "desktop-slash-goal", "old-slash-before-first-turn"])
 def test_ordinary_goal_completes_with_real_readback_in_same_turn(tmp_path, existing, monkeypatch):
-    import dashboard_server as dashboard
+    from backend.host import composition as dashboard
     from general_agent_tools import read_text_file
     from tests.test_native_runtime_gateway import call, run
 
@@ -69,7 +69,7 @@ def test_ordinary_goal_completes_with_real_readback_in_same_turn(tmp_path, exist
 
 
 def test_bound_goal_completion_checks_owned_graph_for_both_entry_points(tmp_path, monkeypatch):
-    import dashboard_server as dashboard
+    from backend.host import composition as dashboard
 
     gateway, _, _ = setup_gateway(tmp_path, [])
     monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)

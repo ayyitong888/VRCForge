@@ -24,7 +24,7 @@ def test_public_renderer_listing_schema():
 
 
 def test_backend_forwards_renderer_listing_parameters(monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
     calls = []
     monkeypatch.setattr(unity_scene, 'load_dashboard_settings', lambda _: {})
     monkeypatch.setattr(unity_scene, 'invoke_unity_mcp', lambda settings, tool, args: calls.append(args) or {})
@@ -41,7 +41,7 @@ def test_public_object_listing_schema():
 
 
 def test_backend_forwards_optional_listing_parameters(monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
     calls = []
     monkeypatch.setattr(unity_scene, 'load_dashboard_settings', lambda _: {})
     monkeypatch.setattr(unity_scene, 'invoke_unity_mcp', lambda settings, tool, args: calls.append(args) or {})
@@ -74,7 +74,7 @@ def test_public_imported_text_search_schema_is_bounded_and_identity_bound():
 
 
 def test_backend_forwards_exact_imported_text_search_parameters(monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
     calls = []
     monkeypatch.setattr(unity_scene, 'load_dashboard_settings', lambda _: {})
     monkeypatch.setattr(unity_scene, 'invoke_unity_mcp', lambda settings, tool, args: calls.append(args) or {})

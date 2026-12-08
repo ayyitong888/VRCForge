@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from backend.tools.contracts import AgentGatewayError
 from backend.memory.evidence import validated_memory_evidence_for_applied_write
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 
 def create_unity_project(root: Path, name: str = "UnityProject") -> Path:

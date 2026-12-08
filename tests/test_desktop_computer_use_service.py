@@ -11,7 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from backend.tools.contracts import AgentGatewayError
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from desktop_executor import DesktopActionCancelled, DesktopExecutorError
 from desktop_worker import DesktopActionBrokerError
 
@@ -472,9 +472,9 @@ def test_stop_blocked_keeps_bridge_authority_until_threads_are_owned_down(
 
 def test_root_modules_expose_no_second_desktop_owner() -> None:
     root = Path(__file__).resolve().parents[1]
-    dashboard_source = (root / "dashboard_server.py").read_text(encoding="utf-8")
+    dashboard_source = (root / "backend/host/composition.py").read_text(encoding="utf-8")
     worker_source = (root / "desktop_worker.py").read_text(encoding="utf-8")
-    gateway_source = (root / "agent_gateway.py").read_text(encoding="utf-8")
+    gateway_source = (root / "backend/host/gateway.py").read_text(encoding="utf-8")
 
     assert "DESKTOP_EXECUTOR" not in dashboard_source
     assert "DESKTOP_CAPTURE_DIR" not in dashboard_source

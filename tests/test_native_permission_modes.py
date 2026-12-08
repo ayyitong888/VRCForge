@@ -13,8 +13,8 @@ import pytest
 from backend.common import values as backend_values
 from backend.tools.contracts import AgentGatewayError
 from tests.app_turn_fixture import bind_tool_blocks
-import dashboard_server
-from agent_gateway import AgentGateway
+from backend.host import composition
+from backend.host.gateway import AgentGateway
 from agent_question_service import AgentQuestionServiceError
 from package_install_workflow_service import PackageInstallWorkflowService
 from backend.agent.planner import RuntimePlannerService
@@ -44,16 +44,16 @@ def test_native_vpm_install_uses_local_permission_with_external_gateway_disabled
         }),
         call("request-install", model_tool_name, arguments), finish,
     ])
-    original = dashboard_server.AGENT_GATEWAY._tools[tool_name]
-    loader = dashboard_server.AGENT_GATEWAY._tools["vrcforge_load_internal_tool_block"]
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+    original = composition.AGENT_GATEWAY._tools[tool_name]
+    loader = composition.AGENT_GATEWAY._tools["vrcforge_load_internal_tool_block"]
+    monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
     gateway.bind_runtime_planner(RuntimePlannerService(
-        catalog=dashboard_server.create_runtime_planner_catalog(),
+        catalog=composition.create_runtime_planner_catalog(),
         desktop=_TestRuntimePlannerDesktop(gateway),
         model=model,
         turn=NativeTurn(),
     ))
-    bind_tool_blocks(monkeypatch, dashboard_server, gateway)
+    bind_tool_blocks(monkeypatch, composition, gateway)
     config = gateway.external_config.ensure_config()
     config.enabled = False
     config.execution_mode = mode
@@ -63,7 +63,7 @@ def test_native_vpm_install_uses_local_permission_with_external_gateway_disabled
     legacy_config["allow_write_requests"] = False
     gateway.external_config.path.write_text(json.dumps(legacy_config), encoding="utf-8")
     workflow = PackageInstallWorkflowService(replace(
-        dashboard_server.PACKAGE_INSTALL_WORKFLOWS._ports,
+        composition.PACKAGE_INSTALL_WORKFLOWS._ports,
         create_apply_request=gateway.approval_transactions.create_apply_request,
     ))
     monkeypatch.setattr(workflow, "plan_install", lambda _params: {

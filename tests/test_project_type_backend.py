@@ -1,4 +1,5 @@
 from __future__ import annotations
+from dashboard_api_models import AgentRuntimeMessageRequest
 from backend.application.turns import agent_runtime_request_payload
 
 
@@ -9,8 +10,8 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from backend.workspace import projects as workspace_projects
-import dashboard_server
-from agent_gateway import AgentGateway
+from backend.host import composition
+from backend.host.gateway import AgentGateway
 
 
 def _make_unity_project(root: Path) -> Path:
@@ -31,7 +32,7 @@ def test_project_prefs_persist_explicit_general_and_unity_types(tmp_path: Path, 
     prefs_path = tmp_path / "project-prefs.json"
     monkeypatch.setattr(workspace_projects, "project_prefs_path", lambda _constraints: prefs_path)
 
-    with TestClient(dashboard_server.app) as client:
+    with TestClient(composition.app) as client:
         response = client.post(
             "/api/app/projects/prefs",
             json={
@@ -60,7 +61,7 @@ def test_unity_type_rejects_plain_directory_without_changing_general_acceptance(
     prefs_path = tmp_path / "project-prefs.json"
     monkeypatch.setattr(workspace_projects, "project_prefs_path", lambda _constraints: prefs_path)
 
-    with TestClient(dashboard_server.app) as client:
+    with TestClient(composition.app) as client:
         response = client.post(
             "/api/app/projects/prefs",
             json={
@@ -83,7 +84,7 @@ def test_invalid_project_path_edit_preserves_saved_list(tmp_path, monkeypatch):
     prefs.write_text(json.dumps(original), encoding="utf-8")
     before = prefs.read_bytes()
     monkeypatch.setattr(workspace_projects, "project_prefs_path", lambda _constraints: prefs)
-    with TestClient(dashboard_server.app) as client:
+    with TestClient(composition.app) as client:
         response = client.post("/api/app/projects/prefs", json={
             "customProjects": [{"path": str(tmp_path / "missing"), "projectType": "unity"}],
         })
@@ -94,7 +95,7 @@ def test_invalid_project_path_edit_preserves_saved_list(tmp_path, monkeypatch):
 def test_runtime_payload_keeps_general_directory_out_of_unity_tool_context(tmp_path: Path) -> None:
     plain = tmp_path / "plain"
     plain.mkdir()
-    request = dashboard_server.AgentRuntimeMessageRequest.model_validate(
+    request = AgentRuntimeMessageRequest.model_validate(
         {"message": "inspect this repository", "projectPath": str(plain), "projectType": "general"}
     )
 
@@ -113,8 +114,8 @@ def test_exact_turn_steer_preserves_general_project_type(tmp_path: Path, monkeyp
         captured.update(payload)
         return {"accepted": True, "mode": "steer", "status": "accepted"}
 
-    monkeypatch.setattr(dashboard_server.RUNTIME_QUEUE_PORT, "submit_runtime_steer", submit)
-    with TestClient(dashboard_server.app) as client:
+    monkeypatch.setattr(composition.RUNTIME_QUEUE_PORT, "submit_runtime_steer", submit)
+    with TestClient(composition.app) as client:
         response = client.post(
             "/api/app/agent/runs/queue",
             json={
@@ -134,7 +135,7 @@ def test_exact_turn_steer_preserves_general_project_type(tmp_path: Path, monkeyp
 
 def test_general_project_shell_uses_workspace_without_claiming_unity_root(tmp_path: Path, monkeypatch) -> None:
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
-    gateway.bind_runtime_planner(copy(dashboard_server.AGENT_GATEWAY.turns.runtime_planner))
+    gateway.bind_runtime_planner(copy(composition.AGENT_GATEWAY.turns.runtime_planner))
     planner_calls = 0
     shell_payload: dict[str, object] = {}
 

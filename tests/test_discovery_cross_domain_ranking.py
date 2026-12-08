@@ -1,7 +1,7 @@
 from __future__ import annotations
 from backend.context import selection as tool_selection
 
-import dashboard_server
+from backend.host import composition
 import pytest
 from backend.tools.contracts import PlannerTool
 from tool_discovery_search import search_tool_leaves
@@ -13,7 +13,7 @@ from tool_discovery_search import search_tool_leaves
      "Unity 卡住", "查看弹窗"],
 )
 def test_unity_dialog_probe_is_discoverable_when_editor_stops_responding(query):
-    catalogue = dashboard_server.create_runtime_planner_catalog().read("execution", project_context_active=True)
+    catalogue = composition.create_runtime_planner_catalog().read("execution", project_context_active=True)
     assert not catalogue.computer_use_model_invocable
 
     result = search_tool_leaves(query, catalogue.visible_tools, {})
@@ -25,7 +25,7 @@ def test_unity_dialog_probe_is_discoverable_when_editor_stops_responding(query):
 
 
 def test_actual_broad_queries_rank_their_subject_over_shared_inspect_and_avatar_terms():
-    catalog = dashboard_server.create_runtime_planner_catalog().read(
+    catalog = composition.create_runtime_planner_catalog().read(
         "execution", project_context_active=True
     )
     cases = (
@@ -61,7 +61,7 @@ def test_actual_broad_queries_rank_their_subject_over_shared_inspect_and_avatar_
 
 
 def test_explicit_modular_avatar_topic_does_not_escape_to_other_avatar_tools():
-    catalog = dashboard_server.create_runtime_planner_catalog().read(
+    catalog = composition.create_runtime_planner_catalog().read(
         "execution", project_context_active=True
     )
 
@@ -80,7 +80,7 @@ def test_explicit_modular_avatar_topic_does_not_escape_to_other_avatar_tools():
 
 
 def test_search_reuses_only_tools_in_the_current_runtime_available_set():
-    catalog = dashboard_server.create_runtime_planner_catalog().read(
+    catalog = composition.create_runtime_planner_catalog().read(
         "execution", project_context_active=True
     )
     _blocks, available = tool_selection.select_plan_tools(
@@ -106,7 +106,7 @@ def test_search_reuses_only_tools_in_the_current_runtime_available_set():
 
 def test_dashboard_search_uses_host_runtime_availability_not_model_claims():
     session_id = "discovery-host-availability"
-    runtime_sessions = dashboard_server.AGENT_GATEWAY.runtime_sessions
+    runtime_sessions = composition.AGENT_GATEWAY.runtime_sessions
     runtime_sessions.discard_session(session_id)
     runtime_sessions.load_internal_tool_block_selected(
         session_id,
@@ -122,12 +122,12 @@ def test_dashboard_search_uses_host_runtime_availability_not_model_claims():
             "exposureLayer": "planning",
             "projectContextActive": True,
         }
-        active = dashboard_server.INTERNAL_TOOL_BLOCKS.load(params)
+        active = composition.INTERNAL_TOOL_BLOCKS.load(params)
         active_match = active["matches"][0]
         assert "unity_bind_execution_target" not in active_match["alreadyLoadedTools"]
         assert "unity_list_execution_targets" in active_match["loadCall"]["tools"]
 
-        inactive = dashboard_server.INTERNAL_TOOL_BLOCKS.load({
+        inactive = composition.INTERNAL_TOOL_BLOCKS.load({
             **params,
             "query": "list user Unity tools",
             "projectContextActive": False,
@@ -174,7 +174,7 @@ def test_multiple_description_and_schema_subject_hits_beat_a_generic_tool_name()
 def test_original_overlay_search_surfaces_layer_binding_and_the_exact_enable_preview():
     # The original tool call searched for a baked PNG and missed the supported
     # material-layer operation. Replay that query through the real catalog.
-    result = dashboard_server.INTERNAL_TOOL_BLOCKS.load({
+    result = composition.INTERNAL_TOOL_BLOCKS.load({
         "query": "PNG texture alpha composite layers bake merge source overlay",
         "tools": [],
         "exposureLayer": "execution",
@@ -184,7 +184,7 @@ def test_original_overlay_search_surfaces_layer_binding_and_the_exact_enable_pre
     assert "unity_preview_material_texture_assignment" in match["toolNames"]
     assert match["loadCall"]["block"] == "appearance/textures_visual_properties"
 
-    planning = dashboard_server.create_runtime_planner_catalog().read(
+    planning = composition.create_runtime_planner_catalog().read(
         "planning", project_context_active=True
     )
     queries = (
@@ -222,7 +222,7 @@ def test_composed_requests_retain_independently_loadable_actions_in_visible_cata
     )
     for query, layers in cases:
         for layer, expected in layers.items():
-            result = dashboard_server.INTERNAL_TOOL_BLOCKS.load({
+            result = composition.INTERNAL_TOOL_BLOCKS.load({
                 "query": query, "tools": [], "exposureLayer": layer, "projectContextActive": True,
             })
             names = {name for row in result["matches"] for name in row["toolNames"]}

@@ -1,5 +1,5 @@
 """Wire an isolated worker to the actual request, session and event owners used by a test."""
-import dashboard_server as host
+from backend.host import composition as host
 from backend.agent.model import RuntimePlannerModel
 from backend.providers.turn_model import ProviderWorkers
 

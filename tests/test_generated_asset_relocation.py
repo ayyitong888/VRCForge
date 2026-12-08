@@ -4,9 +4,9 @@ from backend.unity import approved_writes
 import pytest
 from unittest.mock import patch
 from backend.common import values as backend_values
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
-import dashboard_server
+from backend.host import composition
 from generated_asset_relocation import (
     GeneratedAssetRelocationError,
     RESULT_SCHEMA,
@@ -27,7 +27,7 @@ def _row(name: str = "Generated.asset") -> dict[str, str]:
 
 
 def test_registered_relocation_handler_is_high_risk_and_supervised() -> None:
-    service = dashboard_server.AGENT_GATEWAY.approval_transactions
+    service = composition.AGENT_GATEWAY.approval_transactions
     assert "vrcforge_relocate_generated_assets" in service.registered_write_target_names()
     handler = service._ports.state.write_handlers["vrcforge_relocate_generated_assets"]
     assert handler.requires_approved_execution_context is True
@@ -65,7 +65,7 @@ def test_registered_relocation_write_dispatches_through_static_allowlist() -> No
         "readbackState": "verified", "cleanupState": "complete", "mutationCount": 1,
         "expectedProjectPath": project, "entries": [_row()],
     }
-    handler = dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_relocate_generated_assets"]
+    handler = composition.AGENT_GATEWAY._write_handlers["vrcforge_relocate_generated_assets"]
     with (
         patch("backend.unity.approved_writes.load_dashboard_settings"),
         patch("backend.unity.approved_writes.invoke_unity_mcp", return_value=backend_values.McpResult(0, "", "", {"data": receipt})) as invoke,

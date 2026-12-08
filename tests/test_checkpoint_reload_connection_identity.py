@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-import dashboard_server
+from backend.host import composition
 from unity_mcp_core_client import UnityMcpCoreConnection
 
 
@@ -28,8 +28,8 @@ def test_reload_uses_real_core_connection_project_identity(monkeypatch, same_pro
     constructor = Mock(return_value=client)
     monkeypatch.setattr(checkpoint_io, "UnityMcpCoreClient", constructor)
     ticks = iter([0.0, 0.0, 0.1, 1.1])
-    monkeypatch.setattr(dashboard_server.time, "monotonic", lambda: next(ticks))
-    monkeypatch.setattr(dashboard_server.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(composition.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(composition.time, "sleep", lambda _seconds: None)
     result = checkpoint_io._wait_for_reloaded_unity_core(project, previous, timeout_seconds=1.0, poll_seconds=0.01)
     assert result["ok"] is same_project
     if same_project:

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 import backend.approval.recovery
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 
 
 def _project(root: Path) -> Path:

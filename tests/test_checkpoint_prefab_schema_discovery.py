@@ -8,9 +8,9 @@ from tests.mcp_schema_assertions import assert_preview_matches_write_inputs
 
 @pytest.fixture(scope="module")
 def descriptors():
-    import dashboard_server
+    from backend.host import composition
 
-    gateway = dashboard_server.AGENT_GATEWAY
+    gateway = composition.AGENT_GATEWAY
     catalog = {item["name"]: item for item in gateway.build_external_mcp_tools("execution", tool_blocks=["*"])}
     return gateway, catalog
 

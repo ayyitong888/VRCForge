@@ -5,7 +5,7 @@ from threading import Event
 from fastapi.testclient import TestClient
 
 from backend.transport.http import subagents as subagent_routes
-import dashboard_server as server
+from backend.host import composition as server
 from background_goal_runtime import RuntimeLaneBudget
 from sub_agent_collaboration_service import SubAgentCollaborationPorts, SubAgentCollaborationService
 from sub_agent_delegate import build_sub_agent_roles

@@ -7,7 +7,7 @@ import json
 from copy import deepcopy
 from pathlib import Path
 
-import dashboard_server
+from backend.host import composition
 import pytest
 
 from agent_output_truncation import OUTPUT_FEEDBACK_PREFIX
@@ -106,9 +106,9 @@ def _run_auto(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outputs: list, *,
 
     with _isolated_gateway(tmp_path) as gateway:
         with monkeypatch.context() as scoped:
-            scoped.setattr(dashboard_server._RUNTIME_PLANNER_TURN, "configuration", configured)
+            scoped.setattr(composition._RUNTIME_PLANNER_TURN, "configuration", configured)
             if output_limit is not None:
-                scoped.setattr(type(dashboard_server.PROVIDER_MODEL_CATALOG), "resolve_output_limit",
+                scoped.setattr(type(composition.PROVIDER_MODEL_CATALOG), "resolve_output_limit",
                                lambda _self, _config: output_limit)
             if execute is None:
                 scoped.setattr(type(gateway.runtime_skills), "execute", execute_skill)

@@ -9,9 +9,9 @@ from contextlib import asynccontextmanager, contextmanager, nullcontext
 import pytest
 from fastapi.testclient import TestClient
 
-import dashboard_server
+from backend.host import composition
 from backend.transport.http import questions as question_routes
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from backend.agent.contracts import PlannerTurnMetadata
 from tests.test_dashboard_server import bind_test_runtime_planner
 from tests.test_native_runtime_continuations import _write_gateway, _run, _binding
@@ -30,7 +30,7 @@ def _question(gateway, tmp_path, **values):
 
 @contextmanager
 def _question_app(gateway, monkeypatch):
-    event_bus = dashboard_server.EVENT_BUS
+    event_bus = composition.EVENT_BUS
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -38,18 +38,18 @@ def _question_app(gateway, monkeypatch):
         yield
 
     with monkeypatch.context() as fixture:
-        fixture.setattr(gateway.question_updates, "notify", dashboard_server.AGENT_GATEWAY.question_updates.notify)
-        fixture.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+        fixture.setattr(gateway.question_updates, "notify", composition.AGENT_GATEWAY.question_updates.notify)
+        fixture.setattr(composition, "AGENT_GATEWAY", gateway)
         fixture.setattr(question_routes, "questions", gateway.questions)
         fixture.setattr(question_routes.answers, "questions", gateway.questions)
         fixture.setattr(event_bus, "_clients", set())
         fixture.setattr(event_bus, "_loop", None)
         fixture.setattr(host_lifecycle, "DASHBOARD_RUNTIME_STARTUP_TASK", None)
-        fixture.setattr(dashboard_server.APP_AUTH, "required", True)
-        fixture.setattr(dashboard_server.APP_AUTH, "session_token", "question-test-app-token")
-        fixture.setattr(dashboard_server.app.router, "lifespan_context", lifespan)
+        fixture.setattr(composition.APP_AUTH, "required", True)
+        fixture.setattr(composition.APP_AUTH, "session_token", "question-test-app-token")
+        fixture.setattr(composition.app.router, "lifespan_context", lifespan)
         headers = {"Authorization": "Bearer question-test-app-token", "Origin": "tauri://localhost"}
-        with TestClient(dashboard_server.app, headers=headers) as client:
+        with TestClient(composition.app, headers=headers) as client:
             yield client, event_bus
 
 
@@ -88,7 +88,7 @@ def test_chat_can_read_the_exact_historical_question_in_its_own_scope(tmp_path, 
 
 
 def test_returned_blocked_question_reply_is_recovered_from_durable_ledger(tmp_path):
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     gateway.register_tool(

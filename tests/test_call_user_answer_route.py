@@ -4,9 +4,9 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 import pytest
 
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from dashboard_api_models import AgentQuestionAnswerRequest
-import dashboard_server as server
+from backend.host import composition as server
 from tests.test_agent_question_service import HANDOFF
 
 

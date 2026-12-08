@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_first_run_diagnosis_is_discoverable_and_callable_without_unity(tmp_path: Path) -> None:
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     config = gateway.external_config.ensure_config()
@@ -29,7 +29,7 @@ def test_first_run_diagnosis_is_discoverable_and_callable_without_unity(tmp_path
 
 
 def test_external_gateway_binds_trusted_caller_for_provider_independent_readiness(tmp_path: Path) -> None:
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from know_yourself_skill import build_know_yourself_report
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")

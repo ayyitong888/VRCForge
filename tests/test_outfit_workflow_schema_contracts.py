@@ -7,7 +7,7 @@ from tests.mcp_schema_assertions import assert_preview_matches_write_inputs
 
 @pytest.fixture(scope='module')
 def catalog():
-    import dashboard_server as d
+    from backend.host import composition as d
     return d.AGENT_GATEWAY, {t['name']:t for t in d.AGENT_GATEWAY.build_external_mcp_tools('execution',tool_blocks=['*'])}
 
 @pytest.mark.parametrize('suffix',['setup_outfit','preview_setup_outfit','add_outfit','preview_add_outfit'])

@@ -1,3 +1,4 @@
+from fastapi import HTTPException
 from tests.app_turn_fixture import bind_app_turns
 from backend.transport.http import turns as turn_routes
 from backend.sessions import history as session_history
@@ -148,7 +149,7 @@ def test_actual_adapter_submit_projects_compact_history_without_rewriting_store(
 def test_compact_marker_ids_survive_actual_chat_store_write_and_load():
     from pathlib import Path
 
-    import dashboard_server as server
+    from backend.host import composition as server
     import test_dashboard_server as dashboard_fixture
     from dashboard_api_models import ChatTranscriptsRequest
     from session_store_integrity import is_valid_chat_record
@@ -188,7 +189,7 @@ def test_cold_recovery_ref_survives_same_agent_item_rewrite_and_reload():
     import copy
     from pathlib import Path
 
-    import dashboard_server as server
+    from backend.host import composition as server
     import test_dashboard_server as dashboard_fixture
     from dashboard_api_models import ChatTranscriptsRequest
 
@@ -259,7 +260,7 @@ def test_cold_recovery_ref_survives_same_agent_item_rewrite_and_reload():
 
 @pytest.fixture
 def legacy_chat(tmp_path, monkeypatch):
-    import dashboard_server as server
+    from backend.host import composition as server
     from test_native_history_storage import recovery_record
 
     path = tmp_path / "chats.json"
@@ -327,7 +328,7 @@ def test_incomplete_legacy_discovery_keeps_original_archive_across_load_send_and
 
 @pytest.mark.parametrize("changed_chat", ["chat", "other"])
 def test_discovery_index_cas_conflict_returns_original_snapshot(legacy_chat, monkeypatch, changed_chat):
-    import dashboard_server as server
+    from backend.host import composition as server
     from chat_snapshot_transport import chat_digests, chat_metadata_shapes
     from dashboard_api_models import SingleChatTranscriptRequest
     from session_store_integrity import scan_session_store
@@ -370,7 +371,7 @@ def test_discovery_index_cas_conflict_returns_original_snapshot(legacy_chat, mon
     if changed_chat == "chat":
         assert len(changed["items"]) == len(document["chats"][0]["items"]) + 1
 
-    with pytest.raises(server.HTTPException) as stale_write:
+    with pytest.raises(HTTPException) as stale_write:
         transcripts.write_single_chat_storage(SingleChatTranscriptRequest(
             chatId="chat", sourceRevisions=[loaded["sourceRevision"]], chatPatch={
                 "baseDigest": loaded["chatDigests"]["chat"],
@@ -384,7 +385,7 @@ def test_discovery_index_cas_conflict_returns_original_snapshot(legacy_chat, mon
 
 
 def test_discovery_index_without_source_conflict_persists_index_and_revision(legacy_chat):
-    import dashboard_server as server
+    from backend.host import composition as server
     from session_store_integrity import scan_session_store
 
     server, path, _, write = legacy_chat
@@ -399,7 +400,7 @@ def test_discovery_index_without_source_conflict_persists_index_and_revision(leg
 
 @pytest.mark.parametrize("failure", ["different_conflict", "other_http", "non_http"])
 def test_discovery_index_only_ignores_the_source_snapshot_conflict(legacy_chat, monkeypatch, failure):
-    import dashboard_server as server
+    from backend.host import composition as server
 
     server, path, _, write = legacy_chat
     write()
@@ -410,11 +411,11 @@ def test_discovery_index_only_ignores_the_source_snapshot_conflict(legacy_chat, 
     source = {"storeId": target.store_id, "scope": "app", "exists": True, "digest": "old", "status": "ok"}
 
     if failure == "different_conflict":
-        error = server.HTTPException(status_code=409, detail={"code": "chat_store_recovery_required"})
-        expected = server.HTTPException
+        error = HTTPException(status_code=409, detail={"code": "chat_store_recovery_required"})
+        expected = HTTPException
     elif failure == "other_http":
-        error = server.HTTPException(status_code=500, detail={"code": "chat_store_snapshot_changed"})
-        expected = server.HTTPException
+        error = HTTPException(status_code=500, detail={"code": "chat_store_snapshot_changed"})
+        expected = HTTPException
     else:
         error = ValueError("unexpected source validation failure")
         expected = ValueError
@@ -441,7 +442,7 @@ def test_required_archive_failure_uses_matching_body_and_identifies_unresolved_r
     assert not json.loads(before)["chats"][0].get("compactionRecoveryRefsIncomplete")
     archive.blob_path(path, refs["src"]["digest"]).unlink()
     assert transcripts._read_chat_compaction_recovery("chat", "", carried=rows) == rows
-    with pytest.raises(server.HTTPException) as blocked:
+    with pytest.raises(HTTPException) as blocked:
         transcripts._read_chat_compaction_recovery("chat", "", carried=[rows[0]])
     assert blocked.value.status_code == 409
     assert blocked.value.detail["chatId"] == "chat" and blocked.value.detail["itemId"] == "src"
@@ -480,7 +481,7 @@ def test_exact_old_ref_after_same_item_rewrite_and_incomplete_recovery_body(lega
     packed["compactionRecoveryRefs"] = []
     atomic_io.atomic_write_json(path, {"version": 2, "chats": [packed]})
     assert transcripts._read_chat_compaction_recovery("chat", "", [refs["src"]]) == rows
-    with pytest.raises(server.HTTPException) as missing:
+    with pytest.raises(HTTPException) as missing:
         transcripts._read_chat_compaction_recovery("chat", "", [current])
     assert missing.value.detail["ref"] == current["digest"]
 
@@ -492,7 +493,7 @@ def test_exact_old_ref_after_same_item_rewrite_and_incomplete_recovery_body(lega
     current = packed["items"][-1][archive.REF_FIELD]
     packed["compactionRecoveryRefs"] = [{**current, "recoveryKeys": original_index["recoveryKeys"]}]
     atomic_io.atomic_write_json(path, {"version": 2, "chats": [packed]})
-    with pytest.raises(server.HTTPException) as missing:
+    with pytest.raises(HTTPException) as missing:
         transcripts._read_chat_compaction_recovery("chat", "")
     assert missing.value.detail["itemId"] == "src"
     assert transcripts._read_chat_compaction_recovery("chat", "", carried=[rows[1]]) == [rows[1], rows[0]]

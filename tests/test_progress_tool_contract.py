@@ -3,7 +3,7 @@ from backend.context import native as native_context
 import json
 import pytest
 from backend.tools.contracts import AgentGatewayError
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from backend.tools.schemas import validate_planner_tool_arguments
 from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
 
@@ -105,7 +105,7 @@ def test_replace_verifies_explicit_tombstone_alongside_active_items(tmp_path, co
 @pytest.mark.parametrize("layer", ["planning", "execution"])
 @pytest.mark.parametrize("project", [False, True])
 def test_native_catalog_contains_complete_progress_schemas(layer, project):
-    from dashboard_server import create_runtime_planner_catalog
+    from backend.host.composition import create_runtime_planner_catalog
     from backend.agent.planner import RuntimePlannerService
     catalog = create_runtime_planner_catalog()
     planner = RuntimePlannerService(catalog=catalog, desktop=None)

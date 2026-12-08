@@ -1,22 +1,23 @@
 from __future__ import annotations
 
+import external_mcp_tool_blocks
+import unity_read_input_schemas
 from pathlib import Path
 from types import SimpleNamespace
 
-import agent_gateway
 from backend.unity import skinning as unity_skinning
-import dashboard_server
+from backend.host import composition
 import unity_mcp_tool_contract
 
 
 def test_deformation_schema_is_strict_and_shared_in_avatar_read_block() -> None:
-    schema = agent_gateway.UNITY_READ_TOOL_INPUT_SCHEMAS[
+    schema = unity_read_input_schemas.UNITY_READ_TOOL_INPUT_SCHEMAS[
         "vrcforge_inspect_skinned_mesh_deformation"
     ]
     assert schema["additionalProperties"] is False
     assert schema["required"] == ["projectPath", "gameObjectPath", "componentIndex"]
     assert schema["properties"]["componentIndex"]["minimum"] == 0
-    assert "vrcforge_inspect_skinned_mesh_deformation" in agent_gateway.EXTERNAL_MCP_READ_TOOL_BLOCKS["core"]
+    assert "vrcforge_inspect_skinned_mesh_deformation" in external_mcp_tool_blocks.EXTERNAL_MCP_READ_TOOL_BLOCKS["core"]
     assert "vrc_inspect_skinned_mesh_deformation" in unity_mcp_tool_contract.EXPECTED_TOOL_NAMES
     assert unity_mcp_tool_contract.EXPECTED_TOOL_COUNT == len(set(unity_mcp_tool_contract.EXPECTED_TOOL_NAMES))
     core = Path("Assets/VRCForge/Editor/MCP/VRCForgeMcpToolContract.cs").read_text(encoding="utf-8-sig")
@@ -40,7 +41,7 @@ def test_deformation_read_forwards_exact_core_arguments_and_preserves_metrics(mo
             or SimpleNamespace(exit_code=0, payload={"ok": True, **metrics})
         ),
     )
-    result = dashboard_server.AGENT_GATEWAY._tools["vrcforge_inspect_skinned_mesh_deformation"].handler(
+    result = composition.AGENT_GATEWAY._tools["vrcforge_inspect_skinned_mesh_deformation"].handler(
         {
             "projectPath": "D:/Unity/Avatar",
             "gameObjectPath": "FinalAvatar/Body",
@@ -74,7 +75,7 @@ def test_deformation_read_preserves_handler_diagnostics_and_failed_step(monkeypa
         "invoke_unity_mcp",
         lambda *_args, **_kwargs: SimpleNamespace(exit_code=0, payload=handler_failure),
     )
-    result = dashboard_server.AGENT_GATEWAY._tools["vrcforge_inspect_skinned_mesh_deformation"].handler(
+    result = composition.AGENT_GATEWAY._tools["vrcforge_inspect_skinned_mesh_deformation"].handler(
         {"projectPath": "D:/Unity/Avatar", "gameObjectPath": "FinalAvatar/Body", "componentIndex": 0}
     )
     assert result["failedStep"] == "bake_mesh"
@@ -82,7 +83,7 @@ def test_deformation_read_preserves_handler_diagnostics_and_failed_step(monkeypa
 
 
 def test_deformation_argument_failure_has_canonical_read_envelope() -> None:
-    result = dashboard_server.AGENT_GATEWAY._tools["vrcforge_inspect_skinned_mesh_deformation"].handler({})
+    result = composition.AGENT_GATEWAY._tools["vrcforge_inspect_skinned_mesh_deformation"].handler({})
     assert result["ok"] is False
     assert result["errorCode"] == "skinned_mesh_deformation_arguments_missing"
     assert result["failureLayer"] == "external_tool_arguments"

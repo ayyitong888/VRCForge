@@ -8,7 +8,7 @@ import pytest
 from PIL import Image
 from backend.common import values as backend_values
 from backend.unity import scene as unity_scene
-import dashboard_server as server
+from backend.host import composition as server
 from backend.external.resource_contract import McpResourceError
 from mcp_resource_registry import McpResourceRegistry
 from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS

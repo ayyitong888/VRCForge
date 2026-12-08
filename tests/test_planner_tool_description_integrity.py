@@ -11,7 +11,7 @@ from tests.test_runtime_planner_service import FakeCatalog, FakeDesktop, FakeMod
 
 def _description(case):
     if case == "core_install":
-        import dashboard_server as host
+        from backend.host import composition as host
         description = host.AGENT_GATEWAY._write_handlers["vrcforge_install_unity_core"].description
         assert "incomplete or mixed-version official Core files" in description
         assert "A previously loaded Core may still answer" in description

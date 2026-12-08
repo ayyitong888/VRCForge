@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import pytest
 
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 from optimization_service import build_rollback_ecosystem_coverage
 
 

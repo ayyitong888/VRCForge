@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from sub_agent_roles import SubAgentRole
-from agent_gateway import AgentGateway
+from backend.host.gateway import AgentGateway
 from agent_subagent_runtime import project_child_budget_pause
 from agent_task_loop import TASK_LOOP_SCHEMA, canonical_action_id
 from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata

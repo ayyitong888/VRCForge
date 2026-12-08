@@ -11,7 +11,7 @@ import pytest
 
 from backend.tools import contracts as tool_contracts
 from backend.sessions import attachments as chat_attachments
-import dashboard_server as dashboard
+from backend.host import composition as dashboard
 from chat_attachment_vault import ChatAttachmentVault, bind_attachment_inspection_chat
 from native_tool_images import collect_tool_images
 from backend.tools.contracts import EXPOSURE_LAYER_PLANNING

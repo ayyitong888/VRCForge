@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-import dashboard_server
+from backend.host import composition
 from backend.skills.catalog import parse_skill_markdown
 from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX
 from test_agent_configured_provider_loop import _configured_service, _isolated_gateway, _planner_loopback
@@ -125,7 +125,7 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
         project = tmp_path / "project"
         project.mkdir()
         params = {"provider": "custom", "model": "loop-model", "projectPath": str(project), "maxAgenticTurns": 4}
-        with patch.object(dashboard_server._RUNTIME_PLANNER_TURN, "configuration", configured):
+        with patch.object(composition._RUNTIME_PLANNER_TURN, "configuration", configured):
             activated = gateway.turns.run_turn({**params, "message": f"Activate the {name} Skill for this inspection.",
                 "sessionId": f"activation-{name}", "clientTurnId": "activate"})
             read = gateway.turns.run_turn({**params, "message": f"Only read the installed {name} Skill.",

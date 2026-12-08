@@ -8,7 +8,7 @@ from tests.mcp_schema_assertions import assert_preview_matches_write_inputs
 NAMES = ['apply_tuning_preset', 'create_component_feature', 'export_vrm', 'plan_face_tuning', 'preview_component_feature', 'preview_constraint_sources', 'reapply_tuning_history', 'rollback_parameters', 'run_face_tuning', 'save_new_scene', 'undo_blendshapes']
 @pytest.fixture(scope="module")
 def catalog():
-    import dashboard_server as d
+    from backend.host import composition as d
     return d.AGENT_GATEWAY, {t["name"]: t for t in d.AGENT_GATEWAY.build_external_mcp_tools("execution", tool_blocks=["*"])}
 
 @pytest.mark.parametrize("suffix",NAMES)

@@ -188,7 +188,7 @@ def test_reload_after_history_definition_loss_rehydrates_and_call_tool_still_exe
     assert [item["name"] for item in observation["loadedToolDefinitions"]] == ["read_fx_state"]
     assert state.internal_tool_selections("reloaded") == {BLOCK: ["read_fx_state"]}
 
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
 
     invoked: list[dict] = []
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")

@@ -7,7 +7,7 @@ import zipfile
 import pytest
 from backend.unity import editor as unity_editor
 from backend.unity import scene as unity_scene
-import dashboard_server as server
+from backend.host import composition as server
 import backend.approval.transactions as approval_transactions
 from test_agent_checkpoint_recovery_service import _gateway
 

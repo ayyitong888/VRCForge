@@ -122,7 +122,7 @@ def test_bridge_missing_token_rejects_before_contacting_gateway(monkeypatch, tmp
 
 def test_real_gateway_project_rejection_survives_stdio_http_hop(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
-    from agent_gateway import AgentGateway
+    from backend.host.gateway import AgentGateway
     from agent_mcp_2026 import Mcp2026Router, create_asgi_app
     from tools.vrcforge_agent_mcp_stdio import ExternalHttpBridgeError, VRCForgeBridge
 
