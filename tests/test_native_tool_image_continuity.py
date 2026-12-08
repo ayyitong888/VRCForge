@@ -12,12 +12,12 @@ from PIL import Image
 
 from backend.unity import scene as unity_scene
 from backend.host import composition as server
-from native_tool_images import collect_tool_images
+from native_tool_images import bind_tool_images, collect_tool_images
 from responses_native_protocol import build_responses_input
 from scene_capture_preview import publish_scene_capture_preview
 from backend.agent.contracts import PlannerTurnMetadata
 from backend.agent.planner import RuntimePlannerService
-from tests.native_planner_fixture import NativePlannerFixture
+from tests.native_planner_fixture import make_native_planner_turn
 from test_native_context_guard import _Catalog, _Desktop, _NativeModel, _Turn
 from test_texture_asset_preview import ASSET, preview_env
 
@@ -76,6 +76,33 @@ def _texture_step(preview, action_id):
 
 def _image_parts(content):
     return [part for part in content if isinstance(part, dict) and part.get("type") == "image_url"]
+
+
+def test_repeated_capture_binds_each_png_to_its_own_call(image_sources):
+    project, _, registry, _, scenes = image_sources
+    steps = [{**_scene_step(preview, "same-operation"), "toolCallId": call, "turnId": "current"}
+             for call, preview in zip(("before", "after"), scenes)]
+    receipt = json.dumps({"observations": [{"actionId": "same-operation"}]})
+    messages = [{"role": "tool", "tool_call_id": call, "content": receipt} for call in ("before", "after")]
+    content = collect_tool_images(steps, server.RUNTIME_PLANNER._tool_image_reader, str(project))
+    bound = bind_tool_images({"messages": messages}, content, active_turn_start=0)
+    sdk = build_responses_input(bound["messages"])
+    order = []
+    for item in sdk:
+        if item.get("type") == "function_call_output":
+            order.append(item["call_id"])
+        elif isinstance(item.get("content"), list):
+            order.extend(part["image_url"] for part in item["content"] if part["type"] == "input_image")
+    expected = []
+    for step in steps:
+        uri = step["result"]["preview"]["resourceUri"]
+        expected.extend([step["toolCallId"], "data:image/png;base64," + registry.read(uri)["contents"][0]["blob"]])
+    assert order == expected
+    from vrchat_blendshape_agent import _native_messages_to_anthropic
+    blocks = _native_messages_to_anthropic(bound["messages"])[0]["content"]
+    assert [block["tool_use_id"] for block in blocks[:2]] == ["before", "after"]
+    assert [block["source"]["data"] for block in blocks if block["type"] == "image"] == [
+        url.split(",")[1] for url in expected[1::2]]
 
 
 def _source_captions(content):
@@ -406,7 +433,7 @@ def test_real_native_planner_and_responses_input_receive_two_images_without_hist
         turn=_Turn(PlannerTurnMetadata(verified_context_limit=100_000)),
         tool_image_reader=server.RUNTIME_PLANNER._tool_image_reader,
     )
-    native = NativePlannerFixture([{"role": "user", "content": "Compare the scene and texture previews."}])
+    native = make_native_planner_turn(planner, "Compare the scene and texture previews.")
     usage = {}
 
     with planner.turn_scope.bind({"provider": "fixture", "model": "native"}):

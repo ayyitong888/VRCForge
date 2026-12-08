@@ -46,5 +46,22 @@ assert.deepEqual(capturePreviewsForQuestion(current, [agent("turn-new", "session
 assert.deepEqual(capturePreviewsForQuestion(current, [agent(current.originClientTurnId, "session-a", [])]), [], "questions without a capture remain text-only");
 assert.deepEqual(capturePreviewsForQuestion({ ...current, sessionId: "session-b" }, [agent(current.originClientTurnId, "session-a", [capture(uri, "front")])]), [], "same client turn in another session is rejected");
 assert.deepEqual(capturePreviewsForQuestion(current, [agent(current.originClientTurnId, "session-a", [capture(otherUri, "front")])]), [], "foreign capture context is rejected");
+const cited = { ...current, reviewedVisualActionIds: ["view"] };
+const shot = (uri, action) => {
+  const event = capture(uri, "front");
+  event.payload.actionId = action;
+  return event;
+};
+const laterUri = uri.replace("11111111-", "33333333-");
+const original = agent(current.originClientTurnId, "session-a", [shot(uri, "diagnostic"), shot(laterUri, "view")]);
+assert.deepEqual(capturePreviewsForQuestion(cited, [original]).map(x => x.resourceUri), [laterUri]);
+original.response.timeline[0].payload.actionId = "view";
+assert.deepEqual(capturePreviewsForQuestion(cited, [original]), [], "a repeated action alone cannot identify a historical capture");
+const comparison = { ...cited, reviewedCaptures: [
+  { resourceUri: uri, label: "before", clientTurnId: "earlier" },
+  { resourceUri: laterUri, label: "after", clientTurnId: current.originClientTurnId },
+] };
+assert.deepEqual(capturePreviewsForQuestion(comparison, []), comparison.reviewedCaptures.map(c => ({ ...c, sessionId: current.sessionId })),
+  "explicit comparison uses both owning turns without loading their timelines into the question");
 await fs.rm(temp, { recursive: true, force: true });
 console.log("question capture projection: new/old turn binding, no-image fallback, and cross-session isolation passed");

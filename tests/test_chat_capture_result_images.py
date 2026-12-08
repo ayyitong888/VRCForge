@@ -26,6 +26,11 @@ def test_capture_result_authorizes_exact_turn_and_projects_only_safe_metadata(tm
     chat = {'sessionId': 'session', 'projectPath': str(tmp_path), 'items': [{'type': 'agent', 'response': response}]}
     params = dict(uri=preview['resourceUri'], session_id='session', client_turn_id='turn', project_path=str(tmp_path), chat=chat)
     assert read_chat_scene_image_resource(registry, **params)['pngBase64']
+    chat['items'] = [{'type': 'agent', 'response': {'sessionId': 'session', 'clientTurnId': 'turn'},
+                      'timeline': [{'kind': 'tool_result', 'payload': {'captures': public}}]}]
+    assert read_chat_scene_image_resource(registry, **params)['uri'] == preview['resourceUri']
+    with pytest.raises(ValueError):
+        read_chat_scene_image_resource(registry, **{**params, 'client_turn_id': 'another-turn'})
     chat['items'] = [{'type': 'streaming', 'clientTurnId': 'turn', 'timeline': [{'kind': 'tool_result', 'payload': {'captures': public}}]}]
     assert read_chat_scene_image_resource(registry, **params)['pngBase64']
     with pytest.raises(ValueError):

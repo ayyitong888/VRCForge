@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextvars
 import json
+from chat_resource_image import public_capture_previews
 from runtime_error_schema import PROVIDER_HARD_ERROR_CODES, runtime_failure_channel
 import threading
 from contextlib import AbstractContextManager, nullcontext
@@ -42,6 +43,7 @@ from agent_runtime_event_projection import project_runtime_turn_event
 from agent_runtime_skill_executor import AgentRuntimeSkillExecutor
 from agent_general_no_progress import (
     is_visual_checkpoint,
+    reviewed_visual_observations,
     visual_review_objection,
     visual_review_observations,
 )
@@ -731,7 +733,7 @@ class TurnEngine:
         return resolved
 
     def _visual_review_history(
-        self, session_id: str, project_root: str, action_ids: set[str],
+        self, session_id: str, project_root: str, action_ids: set[str], capture_ids: set[str],
     ) -> list[dict[str, Any]]:
         project = command_safety.normalize_filesystem_path(project_root)
         rows = self._runtime_run_ledger.read_events(
@@ -739,9 +741,11 @@ class TurnEngine:
             predicate=lambda row: row.get("event") in {"runtime_turn_completed", "runtime_turn_parked", "runtime_turn_waiting_user"}
             and row.get("projectRoot") and command_safety.normalize_filesystem_path(str(row["projectRoot"])) == project,
         )
-        return [step for row in rows for step in ensure_list(row.get("steps")) if isinstance(step, dict)
-                and step.get("actionId") in action_ids
-                and (not step.get("historical") or step.get("visualObservedAt"))]
+        return [{**step, "clientTurnId": row.get("clientTurnId")} for row in rows for step in ensure_list(row.get("steps")) if isinstance(step, dict)
+                and (not step.get("historical") or step.get("visualObservedAt"))
+                and (step.get("actionId") in action_ids or capture_ids and any(
+                    frame["preview"]["captureId"] in capture_ids for frame in public_capture_previews(step.get("result"))
+                ))]
 
     def _runtime_visual_feedback(self, session_id: str, project_root: str) -> list[dict[str, Any]]:
         if not project_root:
@@ -751,30 +755,39 @@ class TurnEngine:
 
     def _prepare_runtime_visual_checkpoint(
         self, arguments: dict[str, Any], session_id: str, project_root: str, steps: list[dict[str, Any]],
-        feedback: list[dict[str, Any]],
+        feedback: list[dict[str, Any]], *, client_turn_id: str,
     ) -> None:
         if not project_root or not is_visual_checkpoint(arguments):
             return
-        observations = visual_review_observations(steps)
+        current = [step for step in steps if not step.get("historical") or step.get("visualObservedAt")]
+        observations = visual_review_observations(current)
         requested_ids = {value for value in ensure_list(arguments.get("reviewedActionIds")) if isinstance(value, str)}
-        missing = requested_ids - {row["actionId"] for row in observations}
-        if missing:
-            history = self._visual_review_history(session_id, project_root, action_ids=missing)
-            observations = visual_review_observations(history) + observations
+        captures = {value for value in ensure_list(arguments.get("reviewedCaptureIds")) if isinstance(value, str)}
+        missing = requested_ids - {step.get("actionId") for step in current}
+        missing_captures = captures - {row.get("captureId") for row in observations}
+        if missing or missing_captures:
+            history = self._visual_review_history(session_id, project_root, action_ids=missing, capture_ids=missing_captures)
+            current = history + current
+            observations = visual_review_observations(current)
+        shown = reviewed_visual_observations(current, observations, requested_ids, captures)
         if rechecks := arguments.get("rechecksQuestionId"):
             issue = next((item for item in feedback if item.get("questionId") == rechecks), None)
         else:
-            issue = visual_review_objection(arguments, feedback, observations)
+            issue = visual_review_objection(arguments, feedback, shown)
         if issue:
             arguments["rechecksQuestionId"] = issue["questionId"]
         selected = [row for row in observations if row["actionId"] in requested_ids]
+        frames = {row["resourceUri"]: {"resourceUri": row["resourceUri"], "label": row["angle"],
+                  "clientTurnId": row.get("clientTurnId") or client_turn_id} for row in shown if row.get("resourceUri")}
         target = str(arguments.get("visualEvidenceTarget") or "").strip()
-        if not any(row.get("targetPath") == target and row.get("previewAvailable") for row in selected):
+        if not any(row.get("targetPath") == target and row.get("previewAvailable") for row in shown):
             target = (issue or {}).get("visualEvidenceTarget", "")
         arguments["_validatedVisualEvidence"] = {
             "reviewedActionIds": list(dict.fromkeys(row["actionId"] for row in selected)),
-            "reviewedVisualActionIds": list(dict.fromkeys(row["actionId"] for row in selected
-                                                       if row.get("previewAvailable") or row.get("auditQuestion"))),
+            "reviewedVisualActionIds": list(dict.fromkeys(row["actionId"] for row in selected + shown
+                                                          if row.get("previewAvailable") or row.get("auditQuestion"))),
+            "reviewedVisualReceiptIds": list(dict.fromkeys(row["receiptId"] for row in shown)),
+            "reviewedCaptures": list(frames.values()),
             **({"visualEvidenceTarget": target} if target else {}),
         }
 

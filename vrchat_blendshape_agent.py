@@ -222,11 +222,25 @@ def _native_turn_carrier(message: Mapping[str, Any]) -> dict[str, Any]:
     return {"role": "user", "content": content}
 
 
+def _contiguous_tool_results(messages: Sequence[Mapping[str, Any]]):
+    """Messages and Chat Completions require all pending results before user media."""
+    media = []
+    for message in messages:
+        if message.get("runtimeToolMedia"):
+            media.append(message)
+            continue
+        if media and message.get("role") != "tool":
+            yield from media
+            media.clear()
+        yield message
+    yield from media
+
+
 def _native_system_instruction_history(messages: Sequence[Mapping[str, Any]]):
     """Keep program task bodies in system instructions on top-level-only protocols."""
     last_role = ""
     trailing_runtime_context = False
-    for message in messages:
+    for message in _contiguous_tool_results(messages):
         yield message
         role = message.get("role")
         if role == "system":
@@ -2956,7 +2970,7 @@ def build_openai_compatible_request_payload(
         payload["temperature"] = 0.1
     if native_messages:
         serialized_messages: list[dict[str, Any]] = []
-        for message in native_messages:
+        for message in _contiguous_tool_results(native_messages):
             serialized = dict(message)
             for internal_key in ("hidden", "provider_protocol", "gemini_parts", "anthropic_content", "truncation",
                                  "runtimeObservation", "runtimeTurnTrigger", "runtimeTurnMedia", "runtimeToolMedia"):

@@ -37,7 +37,7 @@ def read_chat_scene_image_resource(
         or not _CAPTURE_ID.fullmatch(parts.path.removeprefix("/"))
         or parts.path.count("/") != 1
         or parts.fragment
-        or set(query) != {"context", "revision", "store"}
+        or set(query) - {"projectStore"} != {"context", "revision", "store"}
         or any(len(values) != 1 for values in query.values())
         or query["context"][0] != expected_context
         or not query["revision"][0].isdigit()
@@ -124,13 +124,13 @@ def _matching_chat_response(chat: Mapping[str, object], session_id: str, client_
         plan = response.get("plan")
         if isinstance(plan, Mapping) and uri in str(plan.get("reply") or ""):
             return response
-        timeline = response.get("timeline")
-        if isinstance(timeline, list) and any(
-            isinstance(event, Mapping) and event.get("kind") == "tool_result"
-            and _capture_result_has_uri(event.get("payload"), uri)
-            for event in timeline
-        ):
-            return response
+        for timeline in (item.get("timeline"), response.get("timeline")):
+            if isinstance(timeline, list) and any(
+                isinstance(event, Mapping) and event.get("kind") == "tool_result"
+                and _capture_result_has_uri(event.get("payload"), uri)
+                for event in timeline
+            ):
+                return response
         steps = response.get("steps") or (plan.get("steps") if isinstance(plan, Mapping) else None)
         if isinstance(steps, list) and any(
             isinstance(step, Mapping) and _capture_result_has_uri(step.get("result"), uri)

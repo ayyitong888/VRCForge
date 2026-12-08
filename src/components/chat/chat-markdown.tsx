@@ -373,7 +373,7 @@ function safeMarkdownUrlTransform(url: string, key?: string, tagName?: string, r
 }
 
 function isChatResourceImageUri(value: string): boolean {
-  return /^vrcforge:\/\/scene-capture-preview\/[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\?context=runtime%3A[A-Za-z0-9._~-]+&revision=[1-9][0-9]*&store=[0-9a-f]{32}$/i.test(value);
+  return /^vrcforge:\/\/scene-capture-preview\/[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\?context=runtime%3A(?:[A-Za-z0-9._~+-]|%[0-9a-f]{2})+(?:&projectStore=[0-9a-f]{32})?&revision=[1-9][0-9]*&store=[0-9a-f]{32}$/i.test(value);
 }
 
 export function ChatCaptureThumbnail({ uri, alt, className, onOpen }: { uri: string; alt: string; className: string; onOpen: (image: ChatImageSource) => void }) {

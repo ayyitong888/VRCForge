@@ -178,11 +178,16 @@ export function AgentQuestionCard({
         <div className="mb-3 flex gap-2 overflow-x-auto" data-question-capture-previews>
           {capturePreviews.map((capture) => (
             <div key={capture.resourceUri} className="w-40 shrink-0">
-              <ChatCaptureThumbnail uri={capture.resourceUri} alt={capture.label} className="h-36" onOpen={(image) => setCapturePreview({ ...image, questionId: question.questionId })} />
+              <ChatResourceImageContext.Provider value={resourceImageContext ? { ...resourceImageContext,
+                clientTurnId: capture.clientTurnId || resourceImageContext.clientTurnId } : null}>
+                <ChatCaptureThumbnail uri={capture.resourceUri} alt={capture.label} className="h-36" onOpen={(image) => setCapturePreview({ ...image, questionId: question.questionId })} />
+              </ChatResourceImageContext.Provider>
             </div>
           ))}
         </div>
       ) : null}
+      {!continuationActive && !continuationSettled && isVisualCheckpoint && !capturePreviews.length &&
+        Boolean(question.reviewedVisualActionIds?.length) ? <span role="status">{t("chat.imageUnavailable")}</span> : null}
       {activeCapturePreview ? <ChatImagePreview {...activeCapturePreview} onClose={() => setCapturePreview(null)} /> : null}
 
       {continuationActive || continuationSettled ? (

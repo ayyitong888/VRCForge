@@ -60,9 +60,9 @@ from agent_runtime_input import (
     classify_steer,
     resolve_turn_source,
 )
-from agent_runtime_turn_identity import continuation_identity
+from agent_runtime_turn_identity import continuation_identity, dispatch_turn_id
 from agent_runtime_native_turn import NativeRuntimeTurn
-from agent_progress_evidence import accepted_receipt
+from agent_progress_evidence import accepted_receipt, visual_receipt_id
 from backend.sessions.queue import cross_session_wake_chain
 from agent_runtime_event_projection import is_sub_agent_wait
 from agent_runtime_skill_executor import checkpoint_restore_absence_paths
@@ -491,6 +491,11 @@ def run_turn_body(
                                          planner_observations.sanitize_planner_observation_text)
             completed_step["resultRead"] = reader
             completed_observation.update({"result": approved_result, "resultRead": reader})
+            if call_id := continuation_context.get("_nativeCallId"):
+                origin_turn = dispatch_turn_id(continuation_context)
+                completed_observation.update(turnId=origin_turn, toolCallId=call_id)
+                if visual_id := visual_receipt_id(approved_result, origin_turn, call_id):
+                    completed_step["receiptId"] = visual_id
     for member in [*batch_continuations, continuation]:
         observation = ensure_dict(member.get("plannerObservation"))
         if member is not continuation and observation:
@@ -2375,7 +2380,8 @@ def run_turn_body(
                     def refresh_visual_checkpoint():
                         nonlocal visual_feedback
                         visual_feedback = self._runtime_visual_feedback(session_id, project_root)
-                        self._prepare_runtime_visual_checkpoint(step_params, session_id, project_root, steps, visual_feedback)
+                        self._prepare_runtime_visual_checkpoint(step_params, session_id, project_root, steps, visual_feedback,
+                                                                client_turn_id=client_turn_id)
 
                     dispatched = dispatch.execute_skill(
                         self._runtime_skill_executor, step_tool, step_params, action_arguments=action_arguments,
@@ -2573,6 +2579,8 @@ def run_turn_body(
         )
         if step_payload.get("recordedInteraction"):
             steps[-1]["recordedInteraction"] = True
+        if native_turn.active_call_id:
+            loop_state[-1].update(turnId=turn_id, toolCallId=native_turn.active_call_id)
         if activation_receipt_id:
             steps[-1]["skillActivationReceiptId"] = activation_receipt_id
         retained_result: dict[str, Any] = {}
@@ -2597,12 +2605,15 @@ def run_turn_body(
         if step_payload.get("error"):
             steps[-1]["error"] = str(step_payload.get("error"))
 
+        visual_id = visual_receipt_id(step_payload.get("result"), turn_id, native_turn.active_call_id or str(steps[-1]["index"]))
         receipt = accepted_receipt(
-            step_tool, action_kind, task_action["actionId"] if native_binding else f"{turn_id}:{steps[-1]['index']}",
+            step_tool, action_kind, visual_id or (task_action["actionId"] if native_binding else f"{turn_id}:{steps[-1]['index']}"),
             action_arguments,
             step_payload.get("result"), step_timeline_outcome, status=str(step_payload.get("status") or ""),
         )
         if receipt:
+            if visual_id:
+                steps[-1]["receiptId"] = visual_id
             if native_turn.receipt_call_id and step_tool in PROJECT_MEMORY_TOOLS:
                 steps[-1]["receiptId"] = native_turn.receipt_call_id
             if acceptance_goal_id:

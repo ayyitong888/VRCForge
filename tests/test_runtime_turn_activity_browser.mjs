@@ -18,7 +18,7 @@ const questionEvents = Array.from({ length: 410 }, (_, sequence) => {
   const event = { id: `question-event-${sequence}`, sequence, timestamp: new Date(1792972800000 + sequence * 1000).toISOString() };
   if (sequence === 402 || sequence === 404) {
     const captureId = captureIds[sequence === 402 ? 0 : 1];
-    return { ...event, kind: "tool_result", payload: { captures: [{ preview: {
+    return { ...event, kind: "tool_result", payload: { actionId: `view-${captureId}`, captures: [{ preview: {
       schema: "vrcforge.scene_capture_preview.v1", mimeType: "image/png", captureId,
       resourceUri: `vrcforge://scene-capture-preview/${captureId}?context=runtime%3Aquestion-session&revision=1&store=11111111111111111111111111111111`,
     } }] } };
@@ -28,7 +28,8 @@ const questionEvents = Array.from({ length: 410 }, (_, sequence) => {
 const questionCase = questionReplay || {
   run: questionRun, events: questionEvents,
   terminal: { ...questionRun, continuationSource: "question_answered", plan: { nextStep: "needs_user_action" }, timeline: questionEvents.slice(0, 256) },
-  question: { sessionId: questionRun.sessionId, originClientTurnId: questionRun.clientTurnId },
+  question: { sessionId: questionRun.sessionId, originClientTurnId: questionRun.clientTurnId,
+    reviewedVisualActionIds: captureIds.map(id => `view-${id}`) },
   lastCaptureIds: captureIds,
 };
 assert.ok(events.length > 2, "a history/live overlap needs multiple original events");

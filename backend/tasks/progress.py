@@ -462,8 +462,9 @@ class AgentProgressDomain:
             return False
         seed = ensure_dict(question.get("runtimeTaskSeed"))
         reviewed_action_ids = ensure_list(question.get("reviewedActionIds"))
-        visual_actions = set((question.get("reviewedVisualActionIds") if reviewed_action_ids
-                              else seed.get("managedVisualCaptureActionIds")) or ())
+        visual_actions = set(question.get("reviewedVisualReceiptIds", (
+            question.get("reviewedVisualActionIds") if reviewed_action_ids else seed.get("managedVisualCaptureActionIds")
+        )) or ())
         review_todos = set(ensure_list(question.get("reviewedTodoIds")))
         rechecks = question.get("rechecksQuestionId")
         question_ref = {"question": question.get("question"), "questionId": question_id}

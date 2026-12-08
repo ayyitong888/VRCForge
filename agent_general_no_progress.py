@@ -4,7 +4,10 @@ from __future__ import annotations
 import json
 import ntpath
 import re
+from collections import Counter
 from typing import Any, Mapping
+
+from chat_resource_image import public_capture_previews
 
 _DIRECTORY_COMMAND = re.compile(
     r"^\s*(?:dir|ls|gci|get-childitem)\b(?P<arguments>.*)$",
@@ -40,11 +43,12 @@ def is_visual_checkpoint(arguments: Mapping[str, Any]) -> bool:
 def visual_review_observations(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Resolve action references and identify actual captures and targeted audits."""
     observations = []
-    for step in steps:
+    for index, step in enumerate(steps):
         result = _fields(step.get("result"))
         if not step.get("actionId") or step.get("status") not in {"executed", "done", "applied", "completed"} or result.get("ok") is False:
             continue
-        base = {"actionId": step["actionId"]}
+        base = {"actionId": step["actionId"], "occurrence": index,
+                "receiptId": step.get("receiptId") or step["actionId"]}
         observations.append(base)
         if result.get("captureEvidenceVerified") and result.get("verificationQuestion"):
             base["auditQuestion"] = result["verificationQuestion"]
@@ -55,9 +59,31 @@ def visual_review_observations(steps: list[dict[str, Any]]) -> list[dict[str, An
             capture = _fields(item)
             camera = _fields(capture.get("cameraEvidence"))
             path = camera.get("targetPath") or _fields(capture.get("capture")).get("resolvedAvatarPath")
-            if isinstance(path, str) and path and (_fields(capture.get("preview")).get("resourceUri") or capture.get("imageUrl")):
-                observations.append({**base, "targetPath": path, "previewAvailable": True})
+            previews = public_capture_previews(capture)
+            if previews or capture.get("imageUrl"):
+                row = {**base, "targetPath": path, "previewAvailable": True}
+                if previews:
+                    row.update(captureId=previews[0]["preview"]["captureId"],
+                               resourceUri=previews[0]["preview"]["resourceUri"], angle=previews[0]["angle"],
+                               clientTurnId=step.get("clientTurnId"))
+                observations.append(row)
     return observations
+
+
+def reviewed_visual_observations(steps, observations, action_ids, capture_ids):
+    visual = [row for row in observations if row.get("previewAvailable") or row.get("auditQuestion")]
+    cited = action_ids
+    if not cited and len({row["occurrence"] for row in visual}) == 1:
+        cited = {visual[0]["actionId"]}
+    occurrences = Counter(step.get("actionId") for step in steps)
+    shown = []
+    for row in visual:
+        if capture_ids and row.get("previewAvailable"):
+            if row.get("captureId") in capture_ids:
+                shown.append(row)
+        elif row["actionId"] in cited and occurrences[row["actionId"]] == 1:
+            shown.append(row)
+    return shown
 
 
 def visual_review_objection(
@@ -66,8 +92,7 @@ def visual_review_objection(
     if not is_visual_checkpoint(arguments) or not feedback:
         return None
     target = str(arguments.get("visualEvidenceTarget") or "").strip()
-    reviewed = arguments.get("reviewedActionIds") or []
-    shown_target = any(row["actionId"] in reviewed and row.get("targetPath") == target and row.get("previewAvailable")
+    shown_target = any(row.get("targetPath") == target and row.get("previewAvailable")
                        for row in observations)
     for issue in reversed(feedback):
         prior_target = str(issue.get("visualEvidenceTarget") or "")

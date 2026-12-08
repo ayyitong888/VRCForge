@@ -32,6 +32,14 @@ def _contains(actual: Any, expected: Any) -> bool:
     return type(actual) is type(expected) and actual == expected
 
 
+def visual_receipt_id(result: Any, turn_id: str, call_id: str) -> str:
+    """A new capture or audit is evidence of this occurrence, even for repeated arguments."""
+    if not turn_id or not call_id or not isinstance(result, Mapping):
+        return ""
+    has_preview = result.get("readbackVerified") and (result.get("captures") or result.get("preview") or result.get("imageUrl"))
+    return f"{turn_id}:{call_id}" if has_preview or result.get("captureEvidenceVerified") else ""
+
+
 def accepted_receipt(
     tool: str, kind: str, receipt_id: str, arguments: Mapping[str, Any], result: Any,
     outcome: Mapping[str, Any], *, status: str,

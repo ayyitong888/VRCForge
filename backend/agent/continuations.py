@@ -20,7 +20,7 @@ from agent_runtime_session_state import AgentRuntimeSessionState
 from agent_runtime_turn_identity import continuation_client_turn_id, continuation_identity, dispatch_turn_id
 from agent_native_history_store import project_native_binding
 from agent_runtime_native_turn import NativeRuntimeTurn
-from agent_progress_evidence import accepted_receipt
+from agent_progress_evidence import accepted_receipt, visual_receipt_id
 from channel_project_selection import TOOL_NAME as PROJECT_SELECTION_TOOL
 from backend.sessions.queue import AgentRuntimeFollowupQueue
 from backend.sessions import admission as session_admission, runs as session_runs
@@ -704,8 +704,9 @@ class RuntimeContinuations:
         if not rejected and not revision_requested:
             context = ensure_dict(approval.get("taskContext"))
             applied = ensure_dict(execution)
+            visual_id = visual_receipt_id(applied.get("result"), dispatch_turn_id(context), context.get("_nativeCallId"))
             receipt = accepted_receipt(
-                str(context.get("tool") or ""), "write", str(context.get("actionId") or ""),
+                str(context.get("tool") or ""), "write", visual_id or str(context.get("actionId") or ""),
                 ensure_dict(context.get("requestedArguments")), applied.get("result"),
                 ensure_dict(applied.get("outcome")), status=str(applied.get("status") or ""),
             )

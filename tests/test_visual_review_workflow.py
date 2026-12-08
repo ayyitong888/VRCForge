@@ -5,11 +5,15 @@ from backend.unity import backup
 from backend.unity import outfits
 import json
 from dataclasses import replace
+from functools import partial
 
 import pytest
 from PIL import Image
 
 from backend.unity import vision_audit
+from backend.context.resources import read_native_tool_image_resource
+from mcp_resource_registry import McpResourceRegistry
+from scene_capture_preview import publish_scene_capture_preview
 from backend.host import composition as dashboard
 from tests.test_native_permission_modes import _set_mode, _write_gateway_for_mode
 from tests.test_native_context_compaction import runtime_contexts
@@ -50,6 +54,7 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
         {"tool": ASK, "result": {"question": original, "resolution": "pass"}},
     ]}
     receipt = {}
+    previews = []
     reviewed = ["change", "after"] if local else ["after", "audit"]
     replies = [
         call("todo", "vrcforge_progress_replace", {"items": [todo]}),
@@ -65,6 +70,8 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
         lambda request: _question(request, followup, target, reviewed, initial["questionId"]),
     ]
     gateway, model, original_writes = _write_gateway_for_mode(tmp_path, replies)
+    gateway.resources.registry = McpResourceRegistry(tmp_path / "images")
+    gateway.turns.runtime_planner._tool_image_reader = partial(read_native_tool_image_resource, gateway.resources)
     _set_mode(gateway, "roslyn_full_auto")
     gateway.register_tool("vrcforge_progress_replace", "Update the task TODO.", "plan/preview",
                           gateway.progress_writes.replace, effect="session")
@@ -93,7 +100,10 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
         for angle, channel in (("front", 64), ("back", 128)):
             image = tmp_path / f"vision_{angle}.png"
             Image.new("RGB", (8, 8), (channel, 180 if active else 20, 10)).save(image)
-            frames.append({"imagePath": str(image), "angle": angle, "imageUrl": "/artifacts/" + image.name,
+            preview = publish_scene_capture_preview(gateway.resources.registry, image, scope["projectRoot"], binding,
+                                                    "runtime:" + scope["sessionId"])
+            previews.append(preview["resourceUri"])
+            frames.append({"imagePath": str(image), "angle": angle, "imageUrl": "/artifacts/" + image.name, "preview": preview,
                            "captureScope": "avatar", "cameraEvidence": {"targetPath": target, "orthographicSize": 1.25}})
         receipt.update(authority.issue(frames, binding=binding))
         return {"ok": True, "readbackVerified": True, "captures": frames, **receipt}
@@ -136,8 +146,13 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
     first = run(gateway, tmp_path, **scope, clientTurnId="initial", message=original)
     initial = pending_question(first)
     assert initial["question"] == original
+    assert [c["resourceUri"] for c in initial["reviewedCaptures"]] == previews
+    messages = model.requests[-1]["messages"]
+    position = next(i for i, m in enumerate(messages) if m.get("tool_call_id") == "before")
+    assert len(messages[position + 1]["runtimeTurnMedia"]) == 2
     original_evidence = current_todo()["completionEvidence"]
     assert set(original_evidence) == {"0", "1"}
+    assert original_evidence["1"] == f"{first['turnId']}:before"
     gateway.questions.answer(initial["questionId"], {**scope, "answer": "手臂没了" if local else "整套没有显示",
                                                      "resolution": "fail", "settleOnly": True})
     rejected = current_todo()
@@ -150,6 +165,7 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
     assert issue["answer"] == ("手臂没了" if local else "整套没有显示")
     assert issue["questionId"] == initial["questionId"] and issue["resolution"] == "fail"
     updated = pending_question(second)
+    assert [c["resourceUri"] for c in updated["reviewedCaptures"]] == previews[2:]
     assert updated["question"] == followup and updated["rechecksQuestionId"] == initial["questionId"]
     if not local:
         assert len(prompts) == 2 and all(original in prompt for prompt in prompts)
@@ -159,7 +175,7 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
     completed = current_todo()
     assert completed["status"] == "completed" and not completed["pendingVisualReviewIds"]
     assert completed["completionEvidence"] == {
-        "0": original_evidence["0"], "1": next(s["actionId"] for s in second["steps"] if s["tool"] == CAPTURE),
+        "0": original_evidence["0"], "1": f"{second['turnId']}:after",
         "2": updated["questionId"],
     }
     assert len(original_writes) == 1

@@ -83,7 +83,7 @@ def collect_tool_images(
             uri = _source_uri(candidate.get("uri") if kind == "image" else candidate.get("resourceUri"))
             encoded = candidate.get("data")
             if uri:
-                identity = ("resource", uri.partition("?")[0])
+                identity = ("resource", uri if kind == "vrcforge.scene_capture_preview.v1" else uri.partition("?")[0])
             elif kind == "image" and isinstance(encoded, str) and len(encoded) <= _MAX_BASE64_CHARS:
                 identity = ("content", encoded)
             else:
@@ -114,7 +114,7 @@ def bind_tool_images(
     *,
     active_turn_start: int | None = None,
 ) -> Mapping[str, Any]:
-    """Project images once at their tool batch's position in provider history."""
+    """Place a call's images at its receipt within the active turn."""
 
     if not isinstance(request, Mapping):
         return copy_native_request(request if isinstance(request, Mapping) else {}, {})
@@ -128,51 +128,65 @@ def bind_tool_images(
     if not isinstance(content, Sequence) or isinstance(content, (str, bytes)) or not content:
         return copy_native_request(request, {"messages": messages})
 
-    observations: dict[str, list[Mapping[str, Any]]] = {}
-    action_id = ""
+    by_call: dict[str, list[Mapping[str, Any]]] = {}
+    unbound: list[Mapping[str, Any]] = []
+    group = unbound
     for part in content:
         label = str(part.get("text") or "")
         if label.startswith(_MESSAGE_MARKER + " "):
-            action_id = str(json.loads(label[len(_MESSAGE_MARKER) + 1:]).get("actionId") or "")
-        observations.setdefault(action_id, []).append(part)
+            source = json.loads(label[len(_MESSAGE_MARKER) + 1:])
+            call_id = source.get("toolCallId")
+            if not call_id and source.get("captureId"):
+                call_id = _recorded_capture_call(messages, active_turn_start or 0, source)
+            group = by_call.setdefault(call_id, []) if call_id else unbound
+        group.append(part)
 
     projected = []
-    batch = []
-    fallback_start = active_turn_start if active_turn_start is not None else len(messages) - 1
-    fallback_position = None
-    # An earlier turn can reuse the same action ID for a different capture.
-    receipt_start = active_turn_start or 0
+    state_position = None
     for index, message in enumerate(messages):
         role = message.get("role") if isinstance(message, Mapping) else None
-        if role == "tool" and index >= receipt_start:
-            raw = message.get("content")
-            if isinstance(raw, str) and any(key and key in raw for key in observations):
-                try:
-                    receipt = json.loads(raw)
-                except ValueError:
-                    receipt = None
-                if isinstance(receipt, dict) and isinstance(receipt.get("observations"), list):
-                    for observation in receipt["observations"]:
-                        if isinstance(observation, dict) and isinstance(observation.get("actionId"), str):
-                            batch.extend(observations.pop(observation["actionId"], []))
-        elif batch:
-            projected.append(_tool_media_message(batch))
-            batch = []
-        if fallback_position is None and index >= fallback_start and role == "system" and (
-            active_turn_start is None or str(message.get("content") or "").startswith("Current runtime state (data): ")
-        ):
-            fallback_position = len(projected)
+        if (role == "system" and state_position is None and index >= (active_turn_start or 0)
+                and isinstance(message.get("content"), str) and message["content"].startswith("Current runtime state (data): ")):
+            state_position = len(projected)
         projected.append(message)
-    if batch:
-        projected.append(_tool_media_message(batch))
-
-    if observations:
-        # Bootstrap and compacted-away receipts have no tool batch. Keep their
-        # images before this turn's first retained state so later results can append.
-        remaining = [part for group in observations.values() for part in group]
-        projected.insert(fallback_position if fallback_position is not None else len(projected),
-                         _tool_media_message(remaining))
+        if role == "tool" and index >= (active_turn_start or 0):
+            if parts := by_call.pop(message.get("tool_call_id"), None):
+                projected.append(_tool_media_message(parts))
+    # Bootstrap observations and receipts removed by compaction accompany the
+    # first retained state. Each known source keeps its own provenance and pixels.
+    if unbound or by_call:
+        if state_position is None:
+            state_position = len(projected)
+            if projected and projected[-1].get("role") == "system" and not _is_transport_message(projected[-1]):
+                state_position -= 1
+        remaining = [_tool_media_message(group) for group in [unbound, *by_call.values()] if group]
+        projected[state_position:state_position] = remaining
     return copy_native_request(request, {"messages": projected})
+
+
+def _recorded_capture_call(messages, start, source):
+    """Older steps omitted the call ID; an exact capture in a single receipt is still attributable."""
+    matches = set()
+    for message in messages[start:]:
+        raw = message.get("content")
+        if message.get("role") != "tool" or not isinstance(raw, str) or source["captureId"] not in raw:
+            continue
+        try:
+            receipt = json.loads(raw)
+        except ValueError:
+            continue
+        for row in receipt.get("observations", []) if isinstance(receipt, dict) else ():
+            if not isinstance(row, dict) or row.get("runtimeTool") != source["tool"]:
+                continue
+            refs = row.get("references")
+            if not isinstance(refs, dict):
+                continue
+            captures = refs.get("captures")
+            for frame in captures if isinstance(captures, list) else (refs,):
+                preview = frame.get("preview") if isinstance(frame, dict) else None
+                if isinstance(preview, dict) and preview.get("captureId") == source["captureId"]:
+                    matches.add(message.get("tool_call_id"))
+    return matches.pop() if len(matches) == 1 else None
 
 
 def _tool_media_message(parts: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -310,16 +324,13 @@ def _provider_content(
     uri: str,
     frame: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    tool = str(step.get("tool") or "unknown_tool")[:160]
-    action = str(step.get("actionId") or "")[:160]
-    provenance = {"tool": tool}
-    if action:
-        provenance["actionId"] = action
+    provenance = _image_provenance(step)
     if uri:
         provenance["sourceUri"] = uri
     if frame is not None:
         camera = frame.get("cameraEvidence")
         for key, value, limit in (
+            ("captureId", (frame.get("preview") or {}).get("captureId"), 80),
             ("captureScope", frame.get("captureScope"), 80),
             ("angle", frame.get("angle"), 80),
             ("cameraTargetPath", camera.get("targetPath") if isinstance(camera, Mapping) else None, 1024),
@@ -334,16 +345,18 @@ def _provider_content(
 
 def _unavailable_content(step: Mapping[str, Any], reason: str, uri: str = "") -> list[dict[str, Any]]:
     provenance = {
-        "tool": str(step.get("tool") or "unknown_tool")[:160],
+        **_image_provenance(step),
         "status": "image unavailable",
         "reason": reason[:240],
     }
-    action = str(step.get("actionId") or "")[:160]
-    if action:
-        provenance["actionId"] = action
     if uri:
         provenance["sourceUri"] = uri
     return [{"type": "text", "text": _MESSAGE_MARKER + " " + json.dumps(provenance, ensure_ascii=False, separators=(",", ":"))}]
+
+
+def _image_provenance(step: Mapping[str, Any]) -> dict[str, str]:
+    return {"tool": str(step.get("tool") or "unknown_tool")[:160],
+            **{key: step[key] for key in ("turnId", "toolCallId", "actionId") if step.get(key)}}
 
 
 def _is_transport_message(message: Any) -> bool:

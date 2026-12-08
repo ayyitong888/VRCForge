@@ -62,6 +62,7 @@ export type QuestionCapturePreview = {
   resourceUri: string;
   label: string;
   sessionId: string;
+  clientTurnId?: string;
 };
 
 /**
@@ -71,51 +72,59 @@ export type QuestionCapturePreview = {
  * capture resources.  No latest-image fallback is allowed here.
  */
 export function capturePreviewsForQuestion(
-  question: Pick<AgentQuestion, "originClientTurnId" | "sessionId">,
+  question: Pick<AgentQuestion, "originClientTurnId" | "sessionId" | "reviewedCaptures" | "reviewedVisualActionIds" | "reviewedActionIds" | "kind">,
   items: readonly ConversationItem[] = [],
 ): QuestionCapturePreview[] {
   const ownerTurn = String(question.originClientTurnId || "").trim();
   if (!ownerTurn) return [];
   const questionSession = String(question.sessionId || "").trim();
-  const seen = new Set<string>();
-  const previews: QuestionCapturePreview[] = [];
+  if (question.reviewedCaptures) {
+    return question.reviewedCaptures.map(capture => ({ ...capture, sessionId: questionSession }));
+  }
+  const actions = question.reviewedVisualActionIds ?? question.reviewedActionIds;
+  if ((actions && !actions.length) || question.kind === "decision") return [];
+  const groups = new Map<string, Map<string, QuestionCapturePreview[]>>();
   for (const item of items) {
-    let clientTurnId = "";
-    let sessionId = "";
-    let timeline: Array<{ payload?: ChatTimelineEvent["payload"] }> = [];
-    if (item.type === "agent") {
-      clientTurnId = String(item.response.clientTurnId || "").trim();
-      sessionId = String(item.response.sessionId || item.response.session_id || "").trim();
-      timeline = item.timeline || item.response.timeline || [];
-    } else if (item.type === "streaming") {
-      clientTurnId = String(item.clientTurnId || "").trim();
-      timeline = item.timeline || [];
-    } else {
-      continue;
-    }
+    if (item.type !== "agent" && item.type !== "streaming") continue;
+    const clientTurnId = item.type === "agent" ? item.response.clientTurnId : item.clientTurnId;
+    const sessionId = item.type === "agent" ? item.response.sessionId || item.response.session_id : "";
     if (clientTurnId !== ownerTurn || (questionSession && sessionId && questionSession !== sessionId)) continue;
-    const candidates = timeline.flatMap(event => event.payload?.captures || []);
+    const timeline = item.type === "agent" ? responseWithItemTimeline(item).timeline : item.timeline;
+    const batches = (timeline || []).filter(event => event.kind === "tool_result")
+      .map(event => ({ action: event.payload?.actionId || "", captures: normalizeTimelineCaptures(event.payload?.captures), status: event.payload?.status }));
     if (item.type === "agent") {
       for (const step of item.response.steps || []) {
-        const result = step.result as { captures?: unknown[]; preview?: unknown; angle?: unknown } | undefined;
-        if (!result || typeof result !== "object") continue;
-        const stepCaptures = Array.isArray(result.captures) ? result.captures : [result];
-        candidates.push(...stepCaptures as typeof candidates);
+        const result = step.result as { captures?: unknown[] } | undefined;
+        batches.push({ action: step.actionId || "", captures: normalizeTimelineCaptures(result?.captures || [result]), status: step.status });
       }
     }
-    for (const capture of candidates) {
-      const resourceUri = String(capture.preview?.resourceUri || "").trim();
-      if (!resourceUri || seen.has(resourceUri)) continue;
-      let captureSession = sessionId;
-      try {
-        captureSession = new URL(resourceUri).searchParams.get("context")?.replace(/^runtime:/, "") || captureSession;
-      } catch { /* Invalid resource URIs are ignored by the existing renderer. */ }
-      if (!captureSession || (questionSession && questionSession !== captureSession)) continue;
-      seen.add(resourceUri);
-      previews.push({ resourceUri, label: String(capture.angle || "").trim(), sessionId: captureSession });
+    for (const { action, captures, status } of batches) {
+      if (actions && !actions.includes(action)) continue;
+      const frames: QuestionCapturePreview[] = [];
+      for (const capture of captures) {
+        const resourceUri = capture.preview.resourceUri;
+        let context;
+        try { context = new URL(resourceUri).searchParams.get("context"); } catch { continue; }
+        if (!context?.startsWith("runtime:")) continue;
+        const captureSession = context.slice("runtime:".length);
+        if (!captureSession || (sessionId && sessionId !== captureSession) || (questionSession && questionSession !== captureSession)) continue;
+        frames.push({ resourceUri, label: capture.angle || "", sessionId: captureSession });
+      }
+      if (!frames.length && !(actions?.includes(action) && status === "failed")) continue;
+      const occurrences = groups.get(action) || new Map<string, QuestionCapturePreview[]>();
+      occurrences.set(JSON.stringify(frames.map(frame => frame.resourceUri)), frames);
+      groups.set(action, occurrences);
     }
   }
-  return previews;
+  if (!actions && groups.size !== 1) return [];
+  const previews = new Map<string, QuestionCapturePreview>();
+  for (const occurrences of groups.values()) {
+    if (occurrences.size !== 1) continue;
+    for (const frames of occurrences.values()) {
+      for (const frame of frames) previews.set(frame.resourceUri, frame);
+    }
+  }
+  return [...previews.values()];
 }
 
 /**

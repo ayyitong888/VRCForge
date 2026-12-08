@@ -94,7 +94,9 @@ QUESTION_INPUT_SCHEMA = {
         "visualEvidenceTarget": {"type": "string", "maxLength": 500,
                                  "description": "For a visual_checkpoint, the exact Unity hierarchy path of the disputed object as shown by the observation receipts."},
         "reviewedActionIds": {"type": "array", "maxItems": 12, "items": {"type": "string"},
-                              "description": "For a visual_checkpoint, cite the actual observation action IDs being shown, when available."},
+                               "description": "For a visual_checkpoint, cite the actual observation action IDs being shown, when available."},
+        "reviewedCaptureIds": {"type": "array", "maxItems": 32, "items": {"type": "string"},
+                              "description": "Exact capture IDs to show, including an earlier comparison frame or a specific view from a repeated or multi-view capture."},
         "reviewedTodoIds": {"type": "array", "maxItems": 16, "uniqueItems": True,
                             "items": {"type": "string", "minLength": 1, "maxLength": 120},
                             "description": "For a visual_checkpoint, identify the current conversation's TODO items whose result the user is being asked to review."},
@@ -659,7 +661,8 @@ class AgentQuestionService:
             event["userActionSummary"] = action_summary
         event["blocking"] = blocking
         if kind == "visual_checkpoint" and isinstance(review := values.get("_validatedVisualEvidence"), Mapping):
-            event.update({key: review[key] for key in ("visualEvidenceTarget", "reviewedActionIds", "reviewedVisualActionIds")
+            event.update({key: review[key] for key in ("visualEvidenceTarget", "reviewedActionIds", "reviewedVisualActionIds",
+                                                       "reviewedVisualReceiptIds", "reviewedCaptures")
                           if key in review})
         if isinstance(runtime_seed, Mapping) and runtime_seed:
             event["runtimeTaskSeed"] = dict(runtime_seed)

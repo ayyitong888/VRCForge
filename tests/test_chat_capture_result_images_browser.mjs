@@ -10,10 +10,10 @@ const preview={schema:'vrcforge.scene_capture_preview.v1',mimeType:'image/png',c
 const backId='f75e7e6b-e22e-40c3-af08-1b19ce0d9578';
 const back={...preview,captureId:backId,resourceUri:uri.replace(preview.captureId,backId)};
 const againId='f10d4588-76af-4608-8893-f631bb8c7561';
-const frontAgain={...preview,captureId:againId,resourceUri:uri.replace(preview.captureId,againId)};
+const frontAgain={...preview,captureId:againId,resourceUri:uri.replace(preview.captureId,againId).replace('&revision=',`&projectStore=${'a'.repeat(32)}&revision=`)};
 const response=process.env.VRCFORGE_CAPTURE_RECEIPT?JSON.parse(await readFile(process.env.VRCFORGE_CAPTURE_RECEIPT,'utf8')).response:{sessionId:'session-fixture',clientTurnId:'turn-fixture',plan:{summary:'Captured result',reply:'Review the result.'},steps:[
  {kind:'tool',actionId:'first-shot',result:{captures:[{angle:'back',preview:back},{angle:'front',preview}]}},
- {kind:'tool',actionId:'second-shot',result:{captures:[{angle:'front',preview:frontAgain},{angle:'duplicate',preview}]}},
+ {kind:'tool',actionId:'first-shot',result:{captures:[{angle:'front',preview:frontAgain},{angle:'duplicate',preview}]}},
 ]};
 const captures=response.steps.flatMap(step=>step.result?.captures || []).filter(c=>c.preview?.schema==='vrcforge.scene_capture_preview.v1');
 const unique=new Set(captures.map(c=>c.preview.resourceUri));

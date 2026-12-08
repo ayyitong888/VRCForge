@@ -407,24 +407,23 @@ function captureAngleRank(angle: string): number {
 
 /** One gallery per turn. Each receipt keeps its own set of camera views. */
 function buildCaptureImageRows(steps: AgentRuntimeResponse["steps"] = [], alreadyRendered = "", events: ChatTimelineEvent[] = []): ReactNode[] {
-  const receipts = new Map<string, CaptureReceipt>();
+  const receipts: CaptureReceipt[] = [];
   const seen = new Set<string>();
   const results = [
     ...events.filter(event => event.kind === "tool_result" && event.payload.captures?.length)
       .map(event => ({
-        key: event.payload.actionId ? `action:${event.payload.actionId}` : `event:${event.id}`,
         value: { captures: event.payload.captures },
         timestamp: event.timestamp,
       })),
-    ...steps.map((step, index) => ({
-      key: step.actionId ? `action:${step.actionId}` : `step:${index}`,
+    ...steps.map(step => ({
       value: step.result,
       timestamp: undefined,
     })),
   ];
-  for (const { key, value, timestamp } of results) {
+  for (const { value, timestamp } of results) {
     const result = value as { captures?: unknown[]; preview?: unknown; angle?: unknown } | undefined;
     if (!result || typeof result !== "object") continue;
+    const images: CaptureImage[] = [];
     for (const capture of Array.isArray(result.captures) ? result.captures : [result]) {
       if (!capture || typeof capture !== "object") continue;
       const { preview, angle } = capture as { preview?: Record<string, unknown>; angle?: unknown };
@@ -433,16 +432,11 @@ function buildCaptureImageRows(steps: AgentRuntimeResponse["steps"] = [], alread
         || !/^vrcforge:\/\/scene-capture-preview\/[0-9a-f-]+\?/i.test(uri)
         || seen.has(uri) || alreadyRendered.includes(uri)) continue;
       seen.add(uri);
-      let receipt = receipts.get(key);
-      if (!receipt) {
-        receipt = { images: [], timestamp };
-        receipts.set(key, receipt);
-      }
-      receipt.images.push({ uri, angle: typeof angle === "string" ? angle.replace(/[\[\]\r\n]/g, " ").trim() : "" });
+      images.push({ uri, angle: typeof angle === "string" ? angle.replace(/[\[\]\r\n]/g, " ").trim() : "" });
     }
+    if (images.length) receipts.push({ images, timestamp });
   }
-  const groups = [...receipts.values()];
-  return groups.length ? [<CaptureImageActivity key={groups[0].images[0].uri} receipts={groups} />] : [];
+  return receipts.length ? [<CaptureImageActivity key={receipts[0].images[0].uri} receipts={receipts} />] : [];
 }
 
 function CaptureImageActivity({ receipts }: { receipts: CaptureReceipt[] }) {
