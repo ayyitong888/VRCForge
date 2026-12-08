@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.host import lifecycle as host_lifecycle
 import asyncio
 import json
 import threading
@@ -42,7 +43,7 @@ def _question_app(gateway, monkeypatch):
         fixture.setattr(question_routes, "questions", gateway.questions)
         fixture.setattr(event_bus, "_clients", set())
         fixture.setattr(event_bus, "_loop", None)
-        fixture.setattr(dashboard_server, "DASHBOARD_RUNTIME_STARTUP_TASK", None)
+        fixture.setattr(host_lifecycle, "DASHBOARD_RUNTIME_STARTUP_TASK", None)
         fixture.setattr(dashboard_server.APP_AUTH, "required", True)
         fixture.setattr(dashboard_server.APP_AUTH, "session_token", "question-test-app-token")
         fixture.setattr(dashboard_server.app.router, "lifespan_context", lifespan)

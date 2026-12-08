@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.host.settings import configure_paths
 import json
 import os
 import pickle
@@ -135,7 +136,7 @@ def test_gateway_wires_one_dynamic_ledger_with_the_gateway_lock(tmp_path: Path) 
     assert not hasattr(gateway, "_append_runtime_run")
     assert not hasattr(gateway, "_read_runtime_run_events")
 
-    gateway.configure_paths(tmp_path / "next-config.json", tmp_path / "audit-b")
+    configure_paths(gateway, tmp_path / "next-config.json", tmp_path / "audit-b")
     assert gateway.runtime_runs.log_path == tmp_path / "audit-b" / "runtime-runs.jsonl"
 
 

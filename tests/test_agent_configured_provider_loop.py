@@ -1,5 +1,6 @@
 """Configured Provider -> real protocol -> bounded Agent loop integration proof."""
 
+from backend.host.settings import configure_paths
 import json
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -50,7 +51,7 @@ def _isolated_gateway(tmp_path) -> Iterator[object]:
     old_paths = (gateway.external_config.path, gateway.audit_dir)
     was_accepting = bool(getattr(dashboard_server._RUNTIME_PLANNER_MODEL, "_accepting", False))
     continuations_running = gateway._runtime_continuation_accepting
-    gateway.configure_paths(tmp_path / "gateway-config.json", tmp_path / "gateway-audit")
+    configure_paths(gateway, tmp_path / "gateway-config.json", tmp_path / "gateway-audit")
     if not continuations_running:
         gateway.start_runtime_continuations()
     if not was_accepting:
@@ -62,7 +63,7 @@ def _isolated_gateway(tmp_path) -> Iterator[object]:
             gateway.shutdown_runtime_continuations()
         if not was_accepting:
             dashboard_server._RUNTIME_PLANNER_MODEL.shutdown(timeout_seconds=1.0)
-        gateway.configure_paths(*old_paths)
+        configure_paths(gateway, *old_paths)
 
 
 @contextmanager

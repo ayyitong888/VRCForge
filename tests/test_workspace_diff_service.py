@@ -7,12 +7,13 @@ from pathlib import Path
 import pytest
 
 import dashboard_server
+from backend.application import workspace
 import workspace_diff_service as service
 
 
 def test_owner_keeps_helpers_and_only_forward_dependencies() -> None:
-    assert dashboard_server.run_workspace_git is service.run_workspace_git
-    assert dashboard_server.parse_workspace_numstat is service.parse_workspace_numstat
+    assert workspace.run_workspace_git is service.run_workspace_git
+    assert workspace.parse_workspace_numstat is service.parse_workspace_numstat
     tree = ast.parse(Path(service.__file__).read_text(encoding="utf-8"))
     assert {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)} == {
         "__future__", "pathlib", "typing",
@@ -48,8 +49,8 @@ def test_git_failure_envelopes_and_process_scope(tmp_path, monkeypatch, failure,
 
 
 def test_missing_root_does_not_start_git(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(dashboard_server, "run_workspace_git", lambda *_a, **_k: pytest.fail("missing root must not start git"))
-    result = dashboard_server.build_workspace_diff_summary(str(tmp_path / "absent"))
+    monkeypatch.setattr(workspace, "run_workspace_git", lambda *_a, **_k: pytest.fail("missing root must not start git"))
+    result = workspace.build_workspace_diff_summary(str(tmp_path / "absent"))
     assert result["status"] == "missing"
     assert result["files"] == []
     assert result["ok"] is False
@@ -69,17 +70,17 @@ def test_root_ports_remain_late_bound_and_patch_is_bounded(tmp_path, monkeypatch
         key = args[1] if args[0] == "diff" else args[0]
         return {"ok": True, "stdout": output[key], "stderr": "", "returncode": 0}
 
-    monkeypatch.setattr(dashboard_server.runtime_paths, "ROOT_DIR", tmp_path)
-    monkeypatch.setattr(dashboard_server, "run_workspace_git", git)
-    result = dashboard_server.build_workspace_diff_summary(include_patch=True)
+    monkeypatch.setattr(workspace.runtime_paths, "ROOT_DIR", tmp_path)
+    monkeypatch.setattr(workspace, "run_workspace_git", git)
+    result = workspace.build_workspace_diff_summary(include_patch=True)
     assert result["requestedRoot"] == str(tmp_path)
     assert result["additions"] == 2 and result["deletions"] == 1
     assert result["files"][0]["binary"] is True
     assert result["patchTruncated"] is True
     assert result["patch"] == "x" * 40000 + "\n\n[diff truncated]"
     assert calls[-1] == (["diff", "--patch", "--stat", "HEAD"], 15)
-    monkeypatch.setattr(dashboard_server, "parse_workspace_numstat", lambda _text: {})
-    assert dashboard_server.build_workspace_diff_summary()["additions"] == 0
+    monkeypatch.setattr(workspace, "parse_workspace_numstat", lambda _text: {})
+    assert workspace.build_workspace_diff_summary()["additions"] == 0
 
 
 def test_runtime_snapshot_reuses_workspace_diff_between_sessions(tmp_path, monkeypatch):
@@ -91,7 +92,7 @@ def test_runtime_snapshot_reuses_workspace_diff_between_sessions(tmp_path, monke
         calls.append((root, include_patch))
         return {"requestedRoot": root, "patch": "patch" if include_patch else ""}
 
-    monkeypatch.setattr(dashboard_server, "build_workspace_diff_summary", build)
+    monkeypatch.setattr(workspace, "build_workspace_diff_summary", build)
     client = TestClient(dashboard_server.app)
     root = str(tmp_path)
     first = client.get("/api/app/runtime/snapshot", params={"sessionId": "one", "projectRoot": root})

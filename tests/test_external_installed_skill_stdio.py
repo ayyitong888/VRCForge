@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.host.settings import configure_paths
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -19,7 +20,7 @@ def isolated_gateway(root: Path) -> Iterator[None]:
     gateway = dashboard_server.AGENT_GATEWAY
     original_config = gateway.external_config.path
     original_audit = gateway.audit_dir
-    gateway.configure_paths(root / "config" / "agent_gateway.json", root / "audit")
+    configure_paths(gateway, root / "config" / "agent_gateway.json", root / "audit")
     gateway.external_config.save_config(
         AgentGatewayConfig(
             enabled=True,
@@ -55,7 +56,7 @@ def isolated_gateway(root: Path) -> Iterator[None]:
         )
         yield
     finally:
-        gateway.configure_paths(original_config, original_audit)
+        configure_paths(gateway, original_config, original_audit)
 
 
 @pytest.mark.parametrize("exposure_layer", ["planning", "execution"])

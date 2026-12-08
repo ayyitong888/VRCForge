@@ -1,3 +1,4 @@
+from backend.workspace import readiness as workspace_readiness
 import hashlib
 import hmac
 import io
@@ -230,7 +231,7 @@ def test_unregister_registered_project_after_directory_loss(tmp_path, monkeypatc
     monkeypatch.setattr(workspace_selection, "DASHBOARD_STATE", SimpleNamespace(
         selected_project_path="", unity_instance="", pending_agent_project_selection=(survivor_path.casefold(), 42),
     ))
-    monkeypatch.setattr(server, "CURRENT_UNITY_STATUS", {})
+    monkeypatch.setattr(workspace_readiness, "CURRENT_UNITY_STATUS", {})
     monkeypatch.setattr(workspace_processes, "discover_running_unity_projects", lambda: [])
     monkeypatch.setattr(workspace_selection, "PROJECT_SNAPSHOT_SELECTION", SimpleNamespace(
         project_snapshot_payload=lambda **kw: {"projects": []},
@@ -259,7 +260,7 @@ def test_unregister_registered_project_after_directory_loss(tmp_path, monkeypatc
     def discover():
         return workspace_projects.discover_projects(
             [tmp_path], include_external=True, catalogue_scan=scan, registered_paths=project_application.registered_project_paths(),
-            running_projects=workspace_processes.discover_running_unity_projects(), unity_status=server.CURRENT_UNITY_STATUS,
+            running_projects=workspace_processes.discover_running_unity_projects(), unity_status=workspace_readiness.CURRENT_UNITY_STATUS,
         )
 
     before = discover()

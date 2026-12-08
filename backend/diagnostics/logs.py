@@ -149,3 +149,8 @@ class DashboardLogs:
 
     def prune_stale_dashboard_log_files(self) -> None:
         self.manager.cleanup()
+
+
+def summarize_debug_payload(value: Any) -> Any:
+    """Keep local diagnostic input intact; support exports redact their copy."""
+    return value

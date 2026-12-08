@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.host.settings import configure_paths
 import ast
 import tempfile
 import threading
@@ -121,7 +122,7 @@ def test_dynamic_config_path_and_exact_lock_are_preserved() -> None:
         lock = gateway.skills.write_lock
         assert gateway.skills.user_skills_dir == Path(first_dir) / "skills"
 
-        gateway.configure_paths(Path(second_dir) / "config" / "agent_gateway.json", Path(second_dir) / "audit")
+        configure_paths(gateway, Path(second_dir) / "config" / "agent_gateway.json", Path(second_dir) / "audit")
 
         assert gateway.skills.user_skills_dir == Path(second_dir) / "skills"
         assert gateway.skills.write_lock is lock

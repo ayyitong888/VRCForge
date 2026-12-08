@@ -13,7 +13,12 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 
 # Response-surface files whose non-retention lines must stay schema-only.
-GATED_FILES = ("dashboard_server.py",)
+GATED_FILES = (
+    REPO / "dashboard_server.py",
+    *sorted((REPO / "backend" / "transport").rglob("*.py")),
+    REPO / "backend" / "application" / "workspace.py",
+    REPO / "backend" / "workspace" / "readiness.py",
+)
 
 RAW_PATTERNS = (
     re.compile(r'HTTPException\([^)]*detail\s*=\s*str\('),
@@ -26,28 +31,27 @@ def _retention_line(line: str) -> bool:
 
 
 def test_http_details_never_carry_raw_exception_text() -> None:
-    for name in GATED_FILES:
-        for index, line in enumerate((REPO / name).read_text(encoding="utf-8").splitlines(), 1):
+    for source in GATED_FILES:
+        for index, line in enumerate(source.read_text(encoding="utf-8").splitlines(), 1):
             if _retention_line(line):
                 continue
             for pattern in RAW_PATTERNS:
-                assert not pattern.search(line), f"{name}:{index} leaks raw exception text into an HTTP detail"
+                assert not pattern.search(line), f"{source.name}:{index} leaks raw exception text into an HTTP detail"
 
 
 def test_broadcast_payloads_never_carry_raw_exception_text() -> None:
-    source = (REPO / "dashboard_server.py").read_text(encoding="utf-8").splitlines()
-    for index, line in enumerate(source, 1):
-        if _retention_line(line):
-            continue
-        if "broadcast" not in line and "health_component" not in line:
-            continue
-        assert '"error": str(' not in line, f"dashboard_server.py:{index} broadcasts raw str(exc)"
+    for source in GATED_FILES:
+        for index, line in enumerate(source.read_text(encoding="utf-8").splitlines(), 1):
+            if _retention_line(line):
+                continue
+            if "broadcast" not in line and "health_component" not in line:
+                continue
+            assert '"error": str(' not in line, f"{source.name}:{index} broadcasts raw str(exc)"
 
 
 def test_unified_constructors_are_used_for_http_errors() -> None:
-    source = (REPO / "dashboard_server.py").read_text(encoding="utf-8")
+    source = "\n".join(path.read_text(encoding="utf-8") for path in GATED_FILES)
     assert "runtime_http_error(" in source, "the schema HTTP constructor must exist"
-    raise_sites = len(re.findall(r"raise HTTPException\(", source))
     schema_sites = len(re.findall(r"raise runtime_http_error\(", source))
     # Literal-detail raises remain allowed; raw exception details do not (test 1).
     assert schema_sites >= 80, "migrated raises must go through the schema constructor"

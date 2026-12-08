@@ -5,18 +5,8 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from backend.common.values import public_runtime_payload
-from chat_display_projection import pick, public_result, shell_summary
+from chat_display_projection import display_approval, pick, public_result, shell_summary
 from backend.sessions import timeline as run_timeline
-
-
-def display_approval(approval: dict[str, Any]) -> dict[str, Any]:
-    projected = {key: val for key, val in approval.items() if key not in ("lastExecutionReceipt", "taskContext")}
-    if isinstance(approval.get("taskContext"), dict):
-        projected["taskContext"] = pick(approval["taskContext"], "taskId sessionId turnId clientTurnId actionId approvalRevisionUsed checkpointUserPolicy")
-    if projected.get("status") not in ("pending", "approved", "applying", "partial"):
-        for key in ("arguments", "resultSummary", "paramsSummary", "preview"):
-            projected.pop(key, None)
-    return projected
 
 
 def broadcast_current_approvals(

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.workspace import readiness as workspace_readiness
 import ast
 from pathlib import Path
 from dataclasses import replace
@@ -152,7 +153,7 @@ def test_doctor_projects_scoped_connection_and_registered_checks(tmp_path, monke
         (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.22f1", encoding="utf-8")
 
     monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", selected)
-    monkeypatch.setattr(server, "CURRENT_UNITY_STATUS", {
+    monkeypatch.setattr(workspace_readiness, "CURRENT_UNITY_STATUS", {
         "projectPath": selected,
         "connected": True,
         "unityInstanceRegistered": True,
@@ -196,14 +197,14 @@ def test_doctor_fix_keeps_legacy_relative_scope_and_explicit_projectless_scope(t
     import dashboard_server as server
 
     monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", str(tmp_path / "OtherAvatar"))
-    monkeypatch.setattr(server, "build_doctor_service_context", lambda project: {"selected_project_path": project})
+    monkeypatch.setattr(server.DIAGNOSTICS, "build_doctor_service_context", lambda project: {"selected_project_path": project})
     repair_paths = []
 
     def repair(request):
         repair_paths.append(request.project_path)
         return {"status": "healthy", "changed": False, "phases": []}
 
-    monkeypatch.setattr(server, "repair_unity_mcp_bridge_sync", repair)
+    monkeypatch.setattr(server.DIAGNOSTICS, "repair_unity_mcp_bridge_sync", repair)
     client = TestClient(server.app, client=("127.0.0.1", 59999))
     path = "/api/app/doctor/fix/unity.mcp.bridge"
     relative = client.post(path, json={"mode": "safe", "projectPath": "Legacy/Avatar"})
@@ -310,7 +311,7 @@ def test_optional_unreadable_package_is_not_reported_installed_or_missing(tmp_pa
     package = tmp_path / "Packages" / "com.vrcfury.vrcfury"
     package.mkdir(parents=True)
     (package / "package.json").write_text("{")
-    result = dashboard_server._package_doctor_check(
+    result = dashboard_server.DIAGNOSTICS._package_doctor_check(
         "package.vrcfury", "VRCFury", tmp_path, ["com.vrcfury.vrcfury"], "", "", optional=True,
     )
     assert result["status"] == "unknown"
@@ -324,7 +325,7 @@ def test_vpm_version_conflict_is_visible_in_doctor_and_avatar_validation(tmp_pat
     package.mkdir(parents=True)
     (package / "package.json").write_text(json.dumps({"name": package_id, "version": "1.0.0"}))
     (package.parent / "vpm-manifest.json").write_text(json.dumps({"locked": {package_id: {"version": "1.1.0"}}}))
-    check = dashboard_server._package_doctor_check("package.vrcfury", "VRCFury", tmp_path, [package_id], "", "", optional=True)
+    check = dashboard_server.DIAGNOSTICS._package_doctor_check("package.vrcfury", "VRCFury", tmp_path, [package_id], "", "", optional=True)
     assert check["status"] == "warning"
     assert "1.0.0" in check["message"] and "1.1.0" in check["message"]
 

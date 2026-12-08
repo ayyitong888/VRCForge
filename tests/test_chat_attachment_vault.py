@@ -6,6 +6,7 @@ rehydration, and read-only attachment inspection.
 """
 
 
+from backend.host.settings import configure_paths
 import hashlib
 import io
 import stat
@@ -439,7 +440,7 @@ class ChatAttachmentEndpointTests(unittest.TestCase):
             dashboard_server.AGENT_GATEWAY.external_config.path,
             dashboard_server.AGENT_GATEWAY.audit_dir,
         )
-        dashboard_server.AGENT_GATEWAY.configure_paths(
+        configure_paths(dashboard_server.AGENT_GATEWAY,
             tmp_root / "agent_gateway.json",
             tmp_root / "agent_gateway",
         )
@@ -460,7 +461,7 @@ class ChatAttachmentEndpointTests(unittest.TestCase):
         with chat_attachments._CHAT_ATTACHMENT_UPLOAD_LOCK:
             chat_attachments._CHAT_ATTACHMENT_UPLOADS.clear()
         self.vault_patcher.stop()
-        dashboard_server.AGENT_GATEWAY.configure_paths(*self.original_agent_paths)
+        configure_paths(dashboard_server.AGENT_GATEWAY, *self.original_agent_paths)
         self.tmp.cleanup()
 
     def _upload(self, client: TestClient, *, name: str, data: bytes, chat_id: str = "chat-1", declared_type: str = "application/octet-stream"):

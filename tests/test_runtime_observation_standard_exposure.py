@@ -1,3 +1,4 @@
+from backend.host.settings import configure_paths
 import pytest
 
 import dashboard_server
@@ -9,7 +10,7 @@ from tools import vrcforge_agent_mcp_stdio as stdio
 def test_standard_router_loads_runtime_observation_in_gm_leaf(tmp_path, monkeypatch, layer):
     gateway = dashboard_server.AGENT_GATEWAY
     old_config, old_audit = gateway.external_config.path, gateway.audit_dir
-    gateway.configure_paths(tmp_path / "config.json", tmp_path / "audit")
+    configure_paths(gateway, tmp_path / "config.json", tmp_path / "audit")
     gateway.external_config.save_config(AgentGatewayConfig(enabled=True, require_token=False,
                                          execution_mode="full"))
 
@@ -48,4 +49,4 @@ def test_standard_router_loads_runtime_observation_in_gm_leaf(tmp_path, monkeypa
         assert "jobId" in catalogue[status]["inputSchema"]["properties"]
         assert not result.get("nextCursor")
     finally:
-        gateway.configure_paths(old_config, old_audit)
+        configure_paths(gateway, old_config, old_audit)

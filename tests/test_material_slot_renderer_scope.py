@@ -68,8 +68,8 @@ def test_registered_atlas_keeps_renderer_identity_through_validation_projection(
     report = dashboard.build_validation_report_sync({"includeSources": True, "includeReadiness": False, "includeQuest": False})
     projected = report["sources"]["materials"]["payload"]
     assert projected == payload
-    assert "private" not in str(dashboard.redact_support_payload(projected))
-    assert dashboard._redact_doctor_detail({"rendererPath": exact})["rendererPath"] != exact
+    assert "private" not in str(dashboard.DIAGNOSTICS.archive.redact_support_payload(projected))
+    assert dashboard.doctor_checks._redact_doctor_detail({"rendererPath": exact})["rendererPath"] != exact
 
 
 def test_material_projection_only_preserves_legal_renderer_hierarchy_paths():
@@ -79,7 +79,7 @@ def test_material_projection_only_preserves_legal_renderer_hierarchy_paths():
     raw = {"materials": [{"rendererPath": value} for value in
            ["C:/Users/private/Mesh", "//host/share/Mesh", "/Users/private/Mesh", ".../Mesh", "../Mesh", "Assets/Avatar/Mesh"]],
            "projectPath": "C:/Users/private/project"}
-    safe = material_source_payload(raw, redact_detail=dashboard._redact_doctor_detail)
+    safe = material_source_payload(raw, redact_detail=dashboard.doctor_checks._redact_doctor_detail)
     assert [r["rendererPath"] for r in safe["materials"]] == [None] * 5 + ["Assets/Avatar/Mesh"]
     assert "private" not in str(safe)
     assert raw["materials"][0]["rendererPath"].startswith("C:/")

@@ -363,8 +363,8 @@ def test_auto_reviewer_receives_raw_owner_execution_target_while_public_receipt_
         assert reviewed
         assert reviewed[0]["arguments"]["executionTarget"] == target
         assert requested["approval"]["arguments"]["executionTarget"] == target
-        from dashboard_server import redact_support_payload
-        exported = redact_support_payload(requested)["approval"]["arguments"]["executionTarget"]
+        from dashboard_server import DIAGNOSTICS
+        exported = DIAGNOSTICS.archive.redact_support_payload(requested)["approval"]["arguments"]["executionTarget"]
         assert exported["actionId"] == target["actionId"]
         assert exported["project"]["root"] != target["project"]["root"]
         assert exported["project"]["root"].startswith("path_")

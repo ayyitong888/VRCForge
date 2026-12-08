@@ -8,21 +8,21 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import dashboard_server
-from dashboard_server import build_support_feedback_preview, preview_latest_support_bundle
+from support_feedback import build_support_feedback_preview, preview_latest_support_bundle
 from diagnostic_privacy import DiagnosticPrivacy
 
 
 def test_feedback_preview_redacts_text_and_requires_review() -> None:
     with TemporaryDirectory() as temp_dir:
         privacy = DiagnosticPrivacy(Path(temp_dir), current_user_fn=lambda: "Alice")
-        with patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy):
+        with patch.object(dashboard_server.DIAGNOSTICS.archive, "privacy", privacy):
             result = build_support_feedback_preview(
                 {
                     "summary": "Provider failed with api_key=secret-value Bearer abcdefghijklmnop",
                     "steps": "Open C:\\Users\\Alice\\Project",
                     "supportBundleAvailable": True,
                 },
-                redact=dashboard_server.redact_support_payload,
+                redact=dashboard_server.DIAGNOSTICS.archive.redact_support_payload,
             )
     assert result["redacted"] is True
     assert result["reviewRequired"] is True

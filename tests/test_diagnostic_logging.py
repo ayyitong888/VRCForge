@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.host import server as host_server
 import asyncio
 import hashlib
 import hmac
@@ -17,6 +18,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from dashboard_api_models import SupportBundleRequest, DiagnosticsConfigRequest
 import dashboard_server
 from dashboard_api_models import AdvancedSettingsRequest
 from backend.workspace import processes as workspace_processes
@@ -111,8 +113,8 @@ def test_read_recent_logs_handler_explicit_offset_pages_past_the_tail(tmp_path: 
     )
 
     with patch.object(dashboard_server.DASHBOARD_LOGS, "manager", manager):
-        first = dashboard_server.read_recent_logs_tool({"source": "disk", "file": path.name, "limit": 500, "offset": 0})
-        second = dashboard_server.read_recent_logs_tool({"source": "disk", "file": path.name, "limit": 500, "offset": first["nextOffset"]})
+        first = dashboard_server.DIAGNOSTIC_SETTINGS.read_recent_logs_tool({"source": "disk", "file": path.name, "limit": 500, "offset": 0})
+        second = dashboard_server.DIAGNOSTIC_SETTINGS.read_recent_logs_tool({"source": "disk", "file": path.name, "limit": 500, "offset": first["nextOffset"]})
 
     assert first["offset"] == 0
     assert first["nextOffset"] == 500
@@ -164,9 +166,9 @@ def test_read_recent_logs_handler_keeps_empty_memory_default_and_reads_selected_
         patch.object(dashboard_server.DASHBOARD_LOGS, "recent_log_snapshot", return_value=[]),
         patch.object(type(dashboard_server.AGENT_GATEWAY.audit), "recent_audit_logs", return_value=[]),
     ):
-        memory = dashboard_server.read_recent_logs_tool({})
-        disk = dashboard_server.read_recent_logs_tool({"source": "disk", "file": path.name})
-        listing = dashboard_server.read_recent_logs_tool({"source": "disk"})
+        memory = dashboard_server.DIAGNOSTIC_SETTINGS.read_recent_logs_tool({})
+        disk = dashboard_server.DIAGNOSTIC_SETTINGS.read_recent_logs_tool({"source": "disk", "file": path.name})
+        listing = dashboard_server.DIAGNOSTIC_SETTINGS.read_recent_logs_tool({"source": "disk"})
 
     assert memory == {"ok": True, "source": "memory", "logs": [], "agentLogs": [], "truncated": False}
     assert disk["source"] == "disk"
@@ -177,13 +179,13 @@ def test_read_recent_logs_handler_keeps_empty_memory_default_and_reads_selected_
 def test_read_recent_logs_handler_marks_memory_truncation_and_rejects_mixed_or_invalid_source() -> None:
     entries = [{"message": "one"}, {"message": "two"}]
     with patch.object(dashboard_server.DASHBOARD_LOGS, "recent_log_snapshot", return_value=entries):
-        result = dashboard_server.read_recent_logs_tool({"limit": 1})
+        result = dashboard_server.DIAGNOSTIC_SETTINGS.read_recent_logs_tool({"limit": 1})
     assert result["logs"] == entries[-1:]
     assert result["truncated"] is True
     with pytest.raises(ValueError):
-        dashboard_server.read_recent_logs_tool({"file": "vrcforge_2026-09-12_01-02-03_1.log"})
+        dashboard_server.DIAGNOSTIC_SETTINGS.read_recent_logs_tool({"file": "vrcforge_2026-09-12_01-02-03_1.log"})
     with pytest.raises(ValueError):
-        dashboard_server.read_recent_logs_tool({"source": None})
+        dashboard_server.DIAGNOSTIC_SETTINGS.read_recent_logs_tool({"source": None})
 
 
 def test_internal_runtime_shutdown_requires_exact_ipc_proof_and_runs_after_response() -> None:
@@ -207,7 +209,7 @@ def test_internal_runtime_shutdown_requires_exact_ipc_proof_and_runs_after_respo
         "X-VRCForge-Transport-Proof": proof,
     }
 
-    dashboard_server.register_owned_uvicorn_server(server)
+    host_server.register_owned_uvicorn_server(server)
     try:
         with (
             patch.object(dashboard_server.APP_AUTH, "required", False),
@@ -236,21 +238,21 @@ def test_internal_runtime_shutdown_requires_exact_ipc_proof_and_runs_after_respo
             # assertion therefore proves the response was produced first.
             assert server.should_exit is True
     finally:
-        dashboard_server.clear_owned_uvicorn_server(server)
+        host_server.clear_owned_uvicorn_server(server)
 
 
 def test_owned_uvicorn_server_lifecycle_clears_global_after_return_and_error() -> None:
     config = object()
     returned_server = Mock()
     returned_server.run.side_effect = lambda: (
-        dashboard_server.current_owned_uvicorn_server() is returned_server
+        host_server.current_owned_uvicorn_server() is returned_server
     ) or pytest.fail("owned server was not registered while running")
 
     with (
-        patch.object(dashboard_server.uvicorn, "Config", return_value=config) as config_factory,
-        patch.object(dashboard_server.uvicorn, "Server", return_value=returned_server),
+        patch.object(host_server.uvicorn, "Config", return_value=config) as config_factory,
+        patch.object(host_server.uvicorn, "Server", return_value=returned_server),
     ):
-        dashboard_server.run_owned_uvicorn_server("127.0.0.1", 18757)
+        host_server.run_owned_uvicorn_server(dashboard_server.app, "127.0.0.1", 18757)
 
     config_factory.assert_called_once_with(
         app=dashboard_server.app,
@@ -259,17 +261,17 @@ def test_owned_uvicorn_server_lifecycle_clears_global_after_return_and_error() -
         log_level="info",
         access_log=False,
     )
-    assert dashboard_server.current_owned_uvicorn_server() is None
+    assert host_server.current_owned_uvicorn_server() is None
 
     failed_server = Mock()
     failed_server.run.side_effect = RuntimeError("test server failure")
     with (
-        patch.object(dashboard_server.uvicorn, "Config", return_value=config),
-        patch.object(dashboard_server.uvicorn, "Server", return_value=failed_server),
+        patch.object(host_server.uvicorn, "Config", return_value=config),
+        patch.object(host_server.uvicorn, "Server", return_value=failed_server),
         pytest.raises(RuntimeError, match="test server failure"),
     ):
-        dashboard_server.run_owned_uvicorn_server("127.0.0.1", 18758)
-    assert dashboard_server.current_owned_uvicorn_server() is None
+        host_server.run_owned_uvicorn_server(dashboard_server.app, "127.0.0.1", 18758)
+    assert host_server.current_owned_uvicorn_server() is None
 
 
 def test_timestamp_filename_exclusive_suffix_and_readable_single_line_utf8() -> None:
@@ -372,8 +374,8 @@ def test_error_threshold_keeps_only_essential_baseline_and_real_errors() -> None
             patch.object(dashboard_server.EVENT_BUS, "broadcast", new=AsyncMock()),
             patch.object(dashboard_server.DASHBOARD_LOGS, "identity_context", return_value={}),
         ):
-            asyncio.run(dashboard_server.emit_safety_posture_snapshot("startup"))
-            asyncio.run(dashboard_server.emit_safety_posture_snapshot("normal_shutdown"))
+            asyncio.run(dashboard_server.DIAGNOSTIC_SETTINGS.emit_safety_posture_snapshot("startup"))
+            asyncio.run(dashboard_server.DIAGNOSTIC_SETTINGS.emit_safety_posture_snapshot("normal_shutdown"))
 
         snapshots = [
             entry
@@ -495,7 +497,7 @@ def test_local_log_disk_memory_and_history_preserve_original_paths_and_values() 
         disk = parse_log_line(manager.active_path.read_text(encoding="utf-8").strip())
         assert disk["data"] == emitted["data"]
         assert manager.status()["redaction"]["beforeDisk"] is False
-        assert dashboard_server.summarize_debug_payload(payload) == payload
+        assert dashboard_server.dashboard_log_operations.summarize_debug_payload(payload) == payload
         assert not (root / "config" / "diagnostic-identities.json").exists()
 
 
@@ -1079,14 +1081,17 @@ def test_trace_gate_dynamic_levels_and_atomic_disable_downgrade() -> None:
             patch.object(dashboard_server.EVENT_BUS, "broadcast_from_sync"),
             patch.object(dashboard_server.DASHBOARD_LOGS, "identity_context", return_value={}),
         ):
-            state = dashboard_server.diagnostics_state()
+            state = dashboard_server.DIAGNOSTIC_SETTINGS.diagnostics_state()
             assert state["logLevels"] == ["error", "warn", "info", "debug"]
             assert state["traceRequiresDeveloperOptions"] is True
             assert state["safetyPosture"]["diagnostics"]["traceAllowed"] is False
+            update_diagnostics = next(
+                route.endpoint for route in dashboard_server.app.routes if route.name == "update_app_diagnostics"
+            )
             with pytest.raises(HTTPException) as blocked:
                 asyncio.run(
-                    dashboard_server.update_app_diagnostics(
-                        dashboard_server.DiagnosticsConfigRequest(logLevel="trace")
+                    update_diagnostics(
+                        DiagnosticsConfigRequest(logLevel="trace")
                     )
                 )
             assert blocked.value.status_code == 409
@@ -1095,8 +1100,8 @@ def test_trace_gate_dynamic_levels_and_atomic_disable_downgrade() -> None:
             advanced["developerOptionsEnabled"] = True
             advanced["developerOptionsEverEnabled"] = True
             enabled = asyncio.run(
-                dashboard_server.update_app_diagnostics(
-                    dashboard_server.DiagnosticsConfigRequest(logLevel="trace")
+                update_diagnostics(
+                    DiagnosticsConfigRequest(logLevel="trace")
                 )
             )
             assert enabled["logLevel"] == "trace"
@@ -1125,7 +1130,7 @@ def test_trace_gate_dynamic_levels_and_atomic_disable_downgrade() -> None:
             )
             assert disabled["settings"]["developerOptionsEnabled"] is False
             assert manager.log_level == "debug"
-            assert dashboard_server.diagnostics_state()["logLevels"] == ["error", "warn", "info", "debug"]
+            assert dashboard_server.DIAGNOSTIC_SETTINGS.diagnostics_state()["logLevels"] == ["error", "warn", "info", "debug"]
 
 
 def test_permission_and_advanced_flag_changes_emit_safe_essential_security_evidence() -> None:
@@ -1272,16 +1277,16 @@ def test_support_bundle_forces_redaction_and_excludes_identity_mapping() -> None
         support_dir = root / "support"
         with (
             patch.object(dashboard_server.DASHBOARD_LOGS, "emit_log"),
-            patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy),
+            patch.object(dashboard_server.DIAGNOSTICS.archive, "privacy", privacy),
             patch.object(dashboard_server.DASHBOARD_LOGS, "manager", manager),
-            patch.object(dashboard_server, "SUPPORT_BUNDLE_DIR", support_dir),
+            patch.object(dashboard_server.DIAGNOSTICS.archive, "directory", support_dir),
             patch.object(dashboard_server.DASHBOARD_LOGS, "identity_context", return_value={}),
             patch.object(
-                dashboard_server,
+                dashboard_server.WORKSPACE,
                 "build_agentic_app_bootstrap_payload",
                 return_value={"projectPath": project, "api_key": secret, "blueprintId": blueprint},
             ),
-            patch.object(dashboard_server, "read_agentic_app_doctor", return_value={"detail": project}),
+            patch.object(dashboard_server.DIAGNOSTICS, "read_agentic_app_doctor", return_value={"detail": project}),
             patch.object(
                 type(dashboard_server.AGENT_GATEWAY.approval_transactions),
                 "permission_state",
@@ -1304,13 +1309,13 @@ def test_support_bundle_forces_redaction_and_excludes_identity_mapping() -> None
             patch.object(type(dashboard_server.AGENT_GATEWAY.checkpoint_recovery), "list_checkpoints", return_value={"items": []}),
             patch.object(type(dashboard_server.AGENT_GATEWAY.audit), "recent_audit_logs", return_value=[]),
             patch.object(
-                dashboard_server,
-                "SUB_AGENT_COLLABORATION",
+                dashboard_server.DIAGNOSTICS,
+                "subagents",
                 SimpleNamespace(recent_events=lambda **_kwargs: [], list_tasks=lambda **_kwargs: {"tasks": []}),
             ),
         ):
-            result = dashboard_server.build_support_bundle(
-                dashboard_server.SupportBundleRequest(includeFullPaths=True, logLimit=20)
+            result = dashboard_server.DIAGNOSTICS.build_support_bundle(
+                SupportBundleRequest(includeFullPaths=True, logLimit=20)
             )
 
         assert result["redacted"] is True
@@ -1370,20 +1375,20 @@ def test_support_bundle_failure_cleans_private_temp_without_publishing_partial_z
     with TemporaryDirectory() as temp_dir:
         support_dir = Path(temp_dir) / "support-bundles"
         with (
-            patch.object(dashboard_server, "SUPPORT_BUNDLE_DIR", support_dir),
-            patch.object(dashboard_server, "build_agentic_app_bootstrap_payload", return_value={}),
-            patch.object(dashboard_server, "read_agentic_app_doctor", return_value={}),
-            patch.object(dashboard_server, "diagnostics_state", return_value={}),
-            patch.object(dashboard_server, "safety_posture_state", return_value={}),
+            patch.object(dashboard_server.DIAGNOSTICS.archive, "directory", support_dir),
+            patch.object(dashboard_server.WORKSPACE, "build_agentic_app_bootstrap_payload", return_value={}),
+            patch.object(dashboard_server.DIAGNOSTICS, "read_agentic_app_doctor", return_value={}),
+            patch.object(dashboard_server.DIAGNOSTIC_SETTINGS, "diagnostics_state", return_value={}),
+            patch.object(dashboard_server.DIAGNOSTIC_SETTINGS, "safety_posture_state", return_value={}),
             patch.object(dashboard_server.DASHBOARD_LOGS, "manager", SimpleNamespace(log_level="info", tail_lines=lambda _limit: [])),
-            patch.object(dashboard_server, "write_support_bundle_member", side_effect=RuntimeError("injected ZIP failure")),
+            patch.object(dashboard_server.DIAGNOSTICS.archive, "write_support_bundle_member", side_effect=RuntimeError("injected ZIP failure")),
             patch.object(dashboard_server.DASHBOARD_LOGS, "emit_log"),
             patch.object(type(dashboard_server.AGENT_GATEWAY.checkpoint_recovery), "list_checkpoints", return_value={}),
             patch.object(type(dashboard_server.AGENT_GATEWAY.audit), "recent_audit_logs", return_value=[]),
-            patch.object(dashboard_server, "SUB_AGENT_COLLABORATION", SimpleNamespace(recent_events=lambda **_kwargs: [], list_tasks=lambda **_kwargs: {})),
+            patch.object(dashboard_server.DIAGNOSTICS, "subagents", SimpleNamespace(recent_events=lambda **_kwargs: [], list_tasks=lambda **_kwargs: {})),
         ):
             with pytest.raises(RuntimeError, match="injected ZIP failure"):
-                dashboard_server.build_support_bundle(dashboard_server.SupportBundleRequest())
+                dashboard_server.DIAGNOSTICS.build_support_bundle(SupportBundleRequest())
         assert not list(support_dir.glob("vrcforge-support-*.zip"))
         assert not list(support_dir.glob(".vrcforge-support-*.tmp"))
 

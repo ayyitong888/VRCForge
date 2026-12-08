@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.host.settings import configure_paths
 import json
 from types import SimpleNamespace
 
@@ -19,14 +20,14 @@ def installed_guide(tmp_path):
     import dashboard_server as app
     gateway = app.AGENT_GATEWAY
     previous = gateway.external_config.path, gateway.audit_dir
-    gateway.configure_paths(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
+    configure_paths(gateway, tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
     gateway.external_config.save_config(AgentGatewayConfig(enabled=True, execution_mode="approval"))
     with app.SKILL_PACKAGE_WRITE_LOCK, gateway.skills.write_lock:
         deliver_bundled_guide(app.SKILL_PACKAGES.projection, gateway.skills.user_skills_dir, version="1.8.1")
     try:
         yield app, gateway
     finally:
-        gateway.configure_paths(*previous)
+        configure_paths(gateway, *previous)
 
 
 def test_general_planning_provider_receives_compact_guide_metadata(installed_guide):

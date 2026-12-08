@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.host.settings import configure_paths
 import json
 import importlib.util
 import os
@@ -30,7 +31,7 @@ def profile(tmp_path, monkeypatch):
 
     gateway = app.AGENT_GATEWAY
     previous = gateway.external_config.path, gateway.audit_dir
-    gateway.configure_paths(tmp_path / "config/agent_gateway.json", tmp_path / "audit")
+    configure_paths(gateway, tmp_path / "config/agent_gateway.json", tmp_path / "audit")
     gateway.external_config.save_config(AgentGatewayConfig(enabled=True))
     service = SkillPackageService(tmp_path / "skill-packages", vrcforge_version="1.10.3")
     ports = app.SKILL_PACKAGES.projection._ports
@@ -41,7 +42,7 @@ def profile(tmp_path, monkeypatch):
     try:
         yield app, gateway, service, resources
     finally:
-        gateway.configure_paths(*previous)
+        configure_paths(gateway, *previous)
 
 
 def publish(service, resources, sources, key=None):

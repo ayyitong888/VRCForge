@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.host.settings import configure_paths
 import json
 from contextlib import contextmanager
 from pathlib import Path
@@ -18,7 +19,7 @@ def isolated_external_vsk_gateway() -> Iterator[Path]:
     original_audit_dir = gateway.audit_dir
     with TemporaryDirectory(prefix="vrcforge-external-vsk-test-") as temp_dir:
         root = Path(temp_dir)
-        gateway.configure_paths(root / "config" / "agent_gateway.json", root / "audit")
+        configure_paths(gateway, root / "config" / "agent_gateway.json", root / "audit")
         gateway.external_config.save_config(
             AgentGatewayConfig(
                 enabled=True,
@@ -29,7 +30,7 @@ def isolated_external_vsk_gateway() -> Iterator[Path]:
         try:
             yield root
         finally:
-            gateway.configure_paths(original_config_path, original_audit_dir)
+            configure_paths(gateway, original_config_path, original_audit_dir)
 
 
 def write_test_skill(root: Path, name: str = "external-vsk-roundtrip") -> Path:
@@ -322,7 +323,7 @@ def test_external_vsk_roundtrip_crosses_stdio_and_reads_back_an_isolated_import(
         assert package_path.is_file()
 
         importer_root = root / "isolated-importer"
-        gateway.configure_paths(
+        configure_paths(gateway,
             importer_root / "config" / "agent_gateway.json",
             importer_root / "audit",
         )

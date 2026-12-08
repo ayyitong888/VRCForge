@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.host import cli as host_cli
 import json
 import sys
 from pathlib import Path
@@ -49,11 +50,9 @@ def test_packaged_entry_accepts_generated_profile_args_and_forwards_to_bridge(tm
 
 
 def test_packaged_entry_preserves_config_environment_default(tmp_path, monkeypatch):
-    import dashboard_server
-
     profile = tmp_path / "gateway.json"
     monkeypatch.setenv("VRCFORGE_AGENT_GATEWAY_CONFIG", str(profile))
-    assert dashboard_server.parse_args(["--agent-mcp-stdio"]).config == str(profile)
+    assert host_cli.parse_args(["--agent-mcp-stdio"]).config == str(profile)
 
 
 def test_release_stdio_entry_imports_from_only_packaged_modules(tmp_path):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.host.settings import configure_paths
 import os
 from contextlib import contextmanager
 from pathlib import Path
@@ -17,7 +18,7 @@ def isolated_installed_skill_gateway(root: Path) -> Iterator[Path]:
     gateway = dashboard_server.AGENT_GATEWAY
     original_config_path = gateway.external_config.path
     original_audit_dir = gateway.audit_dir
-    gateway.configure_paths(root / "config" / "agent_gateway.json", root / "audit")
+    configure_paths(gateway, root / "config" / "agent_gateway.json", root / "audit")
     gateway.external_config.save_config(
         AgentGatewayConfig(
             enabled=True,
@@ -28,7 +29,7 @@ def isolated_installed_skill_gateway(root: Path) -> Iterator[Path]:
     try:
         yield root
     finally:
-        gateway.configure_paths(original_config_path, original_audit_dir)
+        configure_paths(gateway, original_config_path, original_audit_dir)
 
 
 def write_installed_skill(

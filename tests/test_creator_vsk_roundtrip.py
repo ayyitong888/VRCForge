@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.host.settings import configure_paths
 import zipfile
 import json
 from pathlib import Path
@@ -19,11 +20,11 @@ def creator_gateway(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("VRCFORGE_USER_DATA_DIR", raising=False)
     gateway = dashboard_server.AGENT_GATEWAY
     previous = gateway.external_config.path, gateway.audit_dir
-    gateway.configure_paths(tmp_path / "creator" / "config.json", tmp_path / "creator" / "audit")
+    configure_paths(gateway, tmp_path / "creator" / "config.json", tmp_path / "creator" / "audit")
     try:
         yield gateway
     finally:
-        gateway.configure_paths(*previous)
+        configure_paths(gateway, *previous)
 
 
 def test_creator_edit_dev_export_install_preserves_declared_reference(

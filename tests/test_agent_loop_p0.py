@@ -13,6 +13,7 @@ path.
 """
 
 
+from backend.host.settings import configure_paths
 import copy
 import json
 import os
@@ -119,7 +120,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.original_create_verification_finalize = self.gateway._write_handlers[
             "vrcforge_create_gameobject"
         ].verification_finalize_handler
-        self.gateway.configure_paths(root / "config" / "agent_gateway.json", root / "agent_gateway")
+        configure_paths(self.gateway, root / "config" / "agent_gateway.json", root / "agent_gateway")
         config = self.gateway.external_config.ensure_config()
         config.enabled = True
         config.execution_mode = "approval"
@@ -149,7 +150,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.gateway._write_handlers[
             "vrcforge_create_gameobject"
         ].verification_finalize_handler = self.original_create_verification_finalize
-        self.gateway.configure_paths(*self.original_paths)
+        configure_paths(self.gateway, *self.original_paths)
         guard = workspace_guard.UNITY_PROJECT_PATH_GUARD
         original_roots, original_current = self.original_unity_guard_state
         guard.replace_roots(original_roots)

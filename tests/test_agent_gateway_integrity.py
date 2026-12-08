@@ -3561,7 +3561,7 @@ def test_authenticated_stdio_presence_changes_broadcast_dashboard_component(tmp_
     from starlette.testclient import TestClient
 
     gateway = _external_gateway(tmp_path)
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(dashboard_server.WORKSPACE, "external_activity", gateway.external_mcp_activity_status)
     events = []
 
     async def broadcast(event_type, payload):
@@ -3571,7 +3571,7 @@ def test_authenticated_stdio_presence_changes_broadcast_dashboard_component(tmp_
     app = create_agent_mcp_app(
         gateway, on_connection_changed=partial(
             dashboard_server.mcp_transport._notify_mcp_connection_changed, broadcast=broadcast,
-            connection_component=dashboard_server.build_external_agent_connection_component,
+            connection_component=dashboard_server.WORKSPACE.build_external_agent_connection_component,
         ),
     )
 

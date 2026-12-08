@@ -41,6 +41,16 @@ def merged_events(inner, outer):
     return sorted((row for row in by_id.values() if row["id"] not in duplicates), key=order)
 
 
+def display_approval(approval: dict) -> dict:
+    projected = {key: val for key, val in approval.items() if key not in ("lastExecutionReceipt", "taskContext")}
+    if isinstance(approval.get("taskContext"), dict):
+        projected["taskContext"] = pick(approval["taskContext"], "taskId sessionId turnId clientTurnId actionId approvalRevisionUsed checkpointUserPolicy")
+    if projected.get("status") not in ("pending", "approved", "applying", "partial"):
+        for key in ("arguments", "resultSummary", "paramsSummary", "preview"):
+            projected.pop(key, None)
+    return projected
+
+
 def public_tool_input(value):
     from credential_redaction import redact_credential_text
     from diagnostic_privacy import _is_secret_key

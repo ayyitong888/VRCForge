@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.host.settings import configure_paths
 import json
 import threading
 from pathlib import Path
@@ -57,7 +58,7 @@ def test_gateway_owns_one_runtime_session_state_with_the_gateway_lock(tmp_path: 
         turn={"id": "turn"},
     )
     gateway.runtime_sessions.mark_cancel_requested(turn_id="cancelled")
-    gateway.configure_paths(tmp_path / "next-config.json", tmp_path / "next-audit")
+    configure_paths(gateway, tmp_path / "next-config.json", tmp_path / "next-audit")
     assert gateway.runtime_sessions.session_count() == 0
     assert gateway.runtime_sessions.cancel_requested(turn_id="cancelled") is False
 

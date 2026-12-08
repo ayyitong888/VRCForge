@@ -37,10 +37,10 @@ def test_line_range_preserves_redaction_and_rejects_invalid_ranges(tmp_path: Pat
 
     target = tmp_path / "source.txt"
     target.write_text("intro\npassword=super-secret\nlast\n", encoding="utf-8")
-    from dashboard_server import redact_support_payload
+    from dashboard_server import DIAGNOSTICS
     result = read_text_file(target, allowed_roots=[target], start_line=2, end_line=3)
     assert result["text"].encode("utf-8") == b"".join(target.read_bytes().splitlines(keepends=True)[1:3])
-    exported = redact_support_payload(result)
+    exported = DIAGNOSTICS.archive.redact_support_payload(result)
     assert "super-secret" not in exported["text"] and "last" in exported["text"]
     for start, end in ((0, 2), (3, 2), (True, 2), (1, False), (99, 100)):
         with pytest.raises(ValueError):
@@ -49,7 +49,7 @@ def test_line_range_preserves_redaction_and_rejects_invalid_ranges(tmp_path: Pat
     assert read_text_file(target, allowed_roots=[target], start_line=4, end_line=4)["text"].strip() == "last"
     local_block = read_text_file(target, allowed_roots=[target], start_line=1, end_line=3)
     assert "Zml4dHVyZS1vbmx5" in local_block["text"]
-    exported_block = redact_support_payload(local_block)["text"]
+    exported_block = DIAGNOSTICS.archive.redact_support_payload(local_block)["text"]
     assert "Zml4dHVyZS1vbmx5" not in exported_block
     assert "[REDACTED]" in exported_block
 

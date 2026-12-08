@@ -423,7 +423,7 @@ def test_doctor_report_includes_data_root(tmp_path: Path, monkeypatch) -> None:
     isolate_program_files(monkeypatch, tmp_path)
     monkeypatch.setattr(runtime_paths, "DATA_DIR", data_dir)
 
-    report = dashboard_server.read_agentic_app_doctor()
+    report = dashboard_server.DIAGNOSTICS.read_agentic_app_doctor()
 
     assert report["schema"] == "vrcforge.doctor.v1"
     assert report["dataRoot"]["path"] == str(data_dir)

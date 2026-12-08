@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 
+from backend.workspace import readiness as workspace_readiness
 import ast
 import json
 import os
@@ -74,7 +75,7 @@ def test_refresh_discovers_nested_project_under_manager_project_folder(tmp_path,
     monkeypatch.setenv("APPDATA", str(appdata))
     monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "project_roots", [])
     monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", "")
-    monkeypatch.setattr(dashboard_server, "CURRENT_UNITY_STATUS", {"instances": []})
+    monkeypatch.setattr(workspace_readiness, "CURRENT_UNITY_STATUS", {"instances": []})
     monkeypatch.setattr(workspace_processes, "discover_running_unity_projects", lambda: [])
     monkeypatch.setattr(workspace_projects, "load_project_prefs", lambda _path: {"customProjects": []})
 

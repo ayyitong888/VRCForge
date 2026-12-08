@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.workspace import readiness as workspace_readiness
 import ast
 import json
 from pathlib import Path
@@ -49,18 +50,18 @@ def test_missing_bridge_propagates_to_bootstrap_without_claiming_connected(monke
     assert status["readiness"]["ready"] is False
     assert status["readiness"]["blockerCode"] == "unity_core_unavailable"
     monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", str(tmp_path))
-    monkeypatch.setattr(dashboard_server, "CURRENT_UNITY_STATUS", status)
-    monkeypatch.setattr(dashboard_server, "PROVIDER_CONFIGURATION", SimpleNamespace(serialize_app_api_config=lambda: {}))
+    monkeypatch.setattr(workspace_readiness, "CURRENT_UNITY_STATUS", status)
+    monkeypatch.setattr(dashboard_server.WORKSPACE, "providers", SimpleNamespace(serialize_app_api_config=lambda: {}))
     monkeypatch.setattr(workspace_selection, "PROJECT_SNAPSHOT_SELECTION", SimpleNamespace(project_snapshot_payload=lambda **_: {}))
-    monkeypatch.setattr(dashboard_server, "dashboard_state_snapshot", lambda: {})
-    monkeypatch.setattr(dashboard_server, "build_external_agent_connection_component", lambda: {"status": "unknown"})
-    components = dashboard_server.build_bootstrap_app_health(agent_health={})["components"]
+    monkeypatch.setattr(workspace_selection, "serialize_dashboard_state", lambda *_: {})
+    monkeypatch.setattr(dashboard_server.WORKSPACE, "build_external_agent_connection_component", lambda: {"status": "unknown"})
+    components = dashboard_server.WORKSPACE.build_bootstrap_app_health(agent_health={})["components"]
     assert components["vrcForgeUnityTools"]["message"] == "VRCForge Unity tools are not ready."
     assert components["unityMcpInstance"]["message"] == "Selected Unity project is not connected."
     assert components["unityMcpBridgeReachable"]["status"] == "warning"
 
     monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", str(tmp_path / "other"))
-    pending = dashboard_server.build_bootstrap_app_health(agent_health={})
+    pending = dashboard_server.WORKSPACE.build_bootstrap_app_health(agent_health={})
     assert pending["unityStatus"] is None
     assert pending["components"]["vrcForgeUnityTools"]["status"] == "unknown"
 
@@ -170,7 +171,7 @@ def test_core_failure_promotes_dependency_blocker_when_core_files_are_present(mo
 
 def test_bootstrap_surfaces_dependency_blocker_instead_of_bridge_only_message(monkeypatch):
     monkeypatch.setattr(
-        dashboard_server,
+        workspace_readiness,
         "CURRENT_UNITY_STATUS",
         {
             "connected": False,
@@ -188,12 +189,12 @@ def test_bootstrap_surfaces_dependency_blocker_instead_of_bridge_only_message(mo
             "tools": {},
         },
     )
-    monkeypatch.setattr(dashboard_server, "PROVIDER_CONFIGURATION", SimpleNamespace(serialize_app_api_config=lambda: {}))
+    monkeypatch.setattr(dashboard_server.WORKSPACE, "providers", SimpleNamespace(serialize_app_api_config=lambda: {}))
     monkeypatch.setattr(workspace_selection, "PROJECT_SNAPSHOT_SELECTION", SimpleNamespace(project_snapshot_payload=lambda **_: {}))
-    monkeypatch.setattr(dashboard_server, "dashboard_state_snapshot", lambda: {})
-    monkeypatch.setattr(dashboard_server, "build_external_agent_connection_component", lambda: {"status": "unknown"})
+    monkeypatch.setattr(workspace_selection, "serialize_dashboard_state", lambda *_: {})
+    monkeypatch.setattr(dashboard_server.WORKSPACE, "build_external_agent_connection_component", lambda: {"status": "unknown"})
 
-    components = dashboard_server.build_bootstrap_app_health(agent_health={})["components"]
+    components = dashboard_server.WORKSPACE.build_bootstrap_app_health(agent_health={})["components"]
 
     assert components["unityMcpBridgeReachable"]["status"] == "error"
     assert "VRChat Avatar SDK" in components["unityMcpBridgeReachable"]["message"]
@@ -738,7 +739,7 @@ def test_validation_environment_uses_the_requested_project_for_every_component(
         }
 
     monkeypatch.setattr(UnityStatusService, "build_unity_status_snapshot", fake_snapshot)
-    monkeypatch.setattr(dashboard_server, "build_health_components", fake_components)
+    monkeypatch.setattr(dashboard_server.WORKSPACE, "build_health_components", fake_components)
 
     result = dashboard_server.validation_environment_status_sync({"projectPath": str(requested)})
 

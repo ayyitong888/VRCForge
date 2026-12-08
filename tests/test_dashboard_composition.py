@@ -21,6 +21,7 @@ import dashboard_server
 CONTRACT_PATH = Path(__file__).parent / "fixtures" / "dashboard_composition_contract_v1.json"
 ROOT_SOURCE_PATH = Path(__file__).parents[1] / "dashboard_server.py"
 EVENT_SOURCE_PATHS = (
+    Path(__file__).parents[1] / "backend" / "workspace" / "readiness.py",
     Path(__file__).parents[1] / "backend" / "transport" / "http" / "settings.py",
     Path(__file__).parents[1] / "backend" / "application" / "settings.py",
     ROOT_SOURCE_PATH,

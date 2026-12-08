@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.host import cli as host_cli, settings as host_settings
 from backend.host import (
     register_previews,
     register_reads,
@@ -9,18 +10,10 @@ from backend.host import (
 from backend.tools.general import general_web_fetch_tool, general_web_search_tool, register_general_tools
 from backend.unity import validation_report_summary
 from sdk_panel_alerts import apply_sdk_panel_coverage, sdk_panel_alert_report
-import workspace_diff_service
-from workspace_diff_service import (
-    WORKSPACE_DIFF_PATCH_MAX_CHARS,
-    parse_workspace_numstat,
-    run_workspace_git,
-)
-import argparse
 import asyncio
 import copy
 from concurrent.futures import CancelledError
 import hashlib
-import hmac
 import json
 import math
 import os
@@ -30,9 +23,7 @@ import secrets
 import shutil
 import socket
 import sys
-import tempfile
 import time
-import zipfile
 from collections import deque
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
@@ -42,11 +33,9 @@ from functools import partial
 from pathlib import Path
 from threading import Event, Lock, RLock, Thread
 from typing import Any, Callable, Literal, Mapping
-from urllib.parse import urlsplit
 
 AGENT_MCP_STDIO_MODE = "--agent-mcp-stdio" in sys.argv
 
-import uvicorn
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from runtime_error_schema import runtime_error, runtime_error_from_exception, runtime_failure_channel
 from fastapi.middleware.cors import CORSMiddleware
@@ -78,6 +67,8 @@ from backend.common.values import (
 from backend.external.config import normalize_checkpoint_archive_max_size_mb, roslyn_available
 from backend.tools.contracts import AgentGatewayError, WRAPPER_ONLY_WRITE_TARGETS, normalize_exposure_layer
 
+from backend.application import workspace as workspace_application
+from backend.transport.http.workspace import build_bootstrap_router, build_health_router, build_workspace_router
 from backend.application import capture as capture_application
 from backend.application import protection as protection_application
 from backend.application import supervised_writes
@@ -104,7 +95,6 @@ from backend.transport.auth import (
     DashboardAuth,
     app_route_requires_auth,
     artifact_route_requires_auth,
-    extract_bearer_token,
     is_cors_preflight_request,
 )
 from backend.transport.errors import http_error_detail, runtime_http_error, to_http_exception, with_supervised_write_http_errors, with_unity_http_errors
@@ -162,9 +152,8 @@ from backend.transport.http.runs import build_runs_http_routes
 from backend.sessions import timeline as run_timeline
 from dashboard_foundation import read_vrcforge_version
 from bounded_process import BoundedProcessResult, run_bounded_process
-from bundled_skill_delivery import deliver_bundled_docs, deliver_bundled_guide, deliver_bundled_packages
 from alcom_litedb_reader import read_alcom_litedb_projects
-from app_update_service import AppUpdateService
+from backend.host import updates
 from agent_command_safety import normalize_filesystem_path
 from general_agent_tools import (
     GENERAL_AGENT_WEB_TOOL_METADATA,
@@ -219,7 +208,6 @@ from cross_session_conversation_service import (
 from agent_runtime_event_projection import is_sub_agent_wait, project_runtime_turn_event
 import runtime_queue_port as runtime_queue_ports
 from backend.tasks.goals import AgentGoalServiceError
-from agent_goal_store import GOAL_DELIVERY_RESULT_SCHEMA
 from approval_auto_review import review_auto_approval, review_auto_shell
 from authoritative_unity_writes import (
     AuthoritativeUnityWriteError,
@@ -245,6 +233,10 @@ from unity_asset_move import (
     build_wrapper_arguments as build_asset_move_wrapper_arguments,
     prepare_asset_move_checkpoint,
 )
+from backend.host import lifecycle as host_lifecycle, server as host_server
+from backend.workspace import readiness as workspace_readiness
+from backend.application.system import request_owned_shutdown
+from backend.transport.http.system import APP_INTERNAL_SHUTDOWN_PATH, build_router as build_system_router
 from backend_owner_lease import BackendOwnerLease
 from background_goal_delivery import (
     BackgroundGoalDeliveryCoordinator,
@@ -327,31 +319,16 @@ from developer_options_guard import DeveloperOptionsGuard
 from backend.application import settings as settings_workflow
 from backend.transport.http.settings import build_settings_router
 from backend.diagnostics import logs as dashboard_log_operations
+from backend.application import diagnostics as diagnostic_workflow
+from backend.diagnostics import doctor as doctor_checks, support as diagnostic_support
+from backend.host import diagnostics as host_diagnostics
+from backend.transport.http import diagnostics as diagnostic_routes
 from backend.notifications.events import publish_sub_agent_task_status
 from backend.transport.ws import DashboardEventBus, attach_ws
-from diagnostic_logging import (
-    DiagnosticLogManager,
-    format_log_line as format_diagnostic_log_line,
-    install_standard_stream_capture,
-    parse_log_line as parse_diagnostic_log_line,
-)
-from support_feedback import build_support_feedback_preview, preview_latest_support_bundle
+from diagnostic_logging import DiagnosticLogManager
 from diagnostic_privacy import DiagnosticPrivacy
-from diagnostic_safety import (
-    TRACE_REQUIRES_DEVELOPER_OPTIONS,
-    available_log_levels,
-    build_safety_posture,
-)
 from doctor_readiness_report_service import DoctorReadinessReportPorts, DoctorReadinessReportService
 from know_yourself_readiness_service import KnowYourselfReadinessPorts, KnowYourselfReadinessService
-from doctor_service import (
-    DoctorRule,
-    DoctorService,
-    DoctorServiceError,
-    PhaseLog,
-    sanitize_doctor_text,
-    sanitize_doctor_value,
-)
 from model_provider_adapters import (
     normalize_provider_api_type,
     provider_model_descriptor,
@@ -529,13 +506,6 @@ from runtime_settings_safety import (
     read_runtime_settings_document_safely,
     runtime_settings_diagnostic,
 )
-from session_store_integrity import (
-    SESSION_STORE_INTEGRITY_SCHEMA,
-    SessionStoreTarget,
-    repair_session_store,
-    scan_session_store,
-    scan_session_stores,
-)
 from backend.skills.packages import SkillPackages
 from skill_packages import SkillPackageError
 from project_catalog_discovery import ProjectCatalogDiscovery, ProjectCatalogDiscoveryPorts
@@ -632,20 +602,8 @@ from unity_dependency_preflight import VRCHAT_SDK_PACKAGE_IDS, build_unity_depen
 import vrcforge_runtime_paths as runtime_paths
 
 
-runtime_paths.activate_pending_data_root()
-DASHBOARD_DIR = runtime_paths.resolve_runtime_path("VRCFORGE_DASHBOARD_DIR", runtime_paths.ROOT_DIR / "dashboard")
-LOG_DIR = runtime_paths.resolve_runtime_path("VRCFORGE_LOG_DIR", runtime_paths.DATA_DIR / "logs")
-ARTIFACTS_DIR = runtime_paths.resolve_runtime_path("VRCFORGE_ARTIFACTS_DIR", runtime_paths.DATA_DIR / "artifacts")
-unity_results.DASHBOARD_ARTIFACTS_DIR = ARTIFACTS_DIR / "dashboard"
-unity_parameters.PARAMETER_SNAPSHOT_DIR = unity_results.DASHBOARD_ARTIFACTS_DIR / "parameter_snapshots"
-unity_shaders.SHADER_TUNING_HISTORY_PATH = unity_results.DASHBOARD_ARTIFACTS_DIR / "shader_tuning_history.json"
-unity_shaders.SHADER_TUNING_PRESETS_PATH = unity_results.DASHBOARD_ARTIFACTS_DIR / "shader_tuning_presets.json"
-unity_shaders.SHADER_TUNING_LOCKS_PATH = unity_results.DASHBOARD_ARTIFACTS_DIR / "shader_tuning_locks.json"
-avatar_tuning.TUNING_HISTORY_PATH = unity_results.DASHBOARD_ARTIFACTS_DIR / "tuning_history.json"
-avatar_tuning.TUNING_PRESETS_PATH = unity_results.DASHBOARD_ARTIFACTS_DIR / "tuning_presets.json"
-avatar_tuning.TUNING_LOCKS_PATH = unity_results.DASHBOARD_ARTIFACTS_DIR / "tuning_locks.json"
+DASHBOARD_DIR, LOG_DIR, ARTIFACTS_DIR, CONFIG_PATH = host_settings.configure_dashboard_paths()
 TOOLS_DIR = runtime_paths.ROOT_DIR / "tools"
-CONFIG_PATH = runtime_paths.resolve_runtime_path("VRCFORGE_CONFIG_PATH", runtime_paths.CONFIG_DIR / "config.json")
 CONFIG_DOCUMENT_LOCK = RLock()
 PROJECT_SELECTION_SCHEMA = "vrcforge.selected_project.v1"
 LOCAL_LOG_PATH = LOG_DIR / "dashboard.log"
@@ -654,7 +612,6 @@ AGENT_GATEWAY_CONFIG_PATH = runtime_paths.CONFIG_DIR / "agent_gateway.json"
 AGENT_GATEWAY_AUDIT_DIR = unity_results.DASHBOARD_ARTIFACTS_DIR / "agent_gateway"
 DIAGNOSTICS_CONFIG_PATH = runtime_paths.CONFIG_DIR / "diagnostics.json"
 INTERACTION_LOG_PATH = LOG_DIR / "interactions.jsonl"
-SUPPORT_BUNDLE_DIR = unity_results.DASHBOARD_ARTIFACTS_DIR / "support-bundles"
 workspace_projects.PROJECT_MEMORY_INDEX_DIR = runtime_paths.DATA_DIR / "project-indexes"
 SUB_AGENT_TASK_DIR = unity_results.DASHBOARD_ARTIFACTS_DIR / "sub-agents"
 
@@ -668,7 +625,6 @@ AGENT_HARNESS_JOURNEY_RECEIPTS = RuntimeJourneyReceiptAuthority(
     default_ttl_seconds=300,
     max_outstanding=256,
 )
-APP_INTERNAL_SHUTDOWN_PATH = "/api/app/runtime/shutdown"
 VRCFORGE_UNITY_TOOL_REGISTRY = tuple(sorted(EXPECTED_TOOL_NAMES))
 # The Core registry is the installation acceptance fact: all registered
 # VRCForge tools must be discoverable from the project-scoped descriptor.
@@ -830,11 +786,6 @@ from dashboard_api_models import (
     DashboardRequest,
     ConnectionRequest,
     ProjectActionRequest,
-    UnityMcpRepairRequest,
-    DoctorFixRequest,
-    DiagnosticsConfigRequest,
-    SupportBundleRequest,
-    SupportFeedbackPreviewRequest,
     ManualBlendshapeItem,
     ManualBlendshapeApplyRequest,
     UndoBlendshapeRequest,
@@ -905,10 +856,6 @@ app.mount("/dashboard", StaticFiles(directory=str(DASHBOARD_DIR), html=True), na
 app.mount("/artifacts", StaticFiles(directory=str(unity_results.DASHBOARD_ARTIFACTS_DIR)), name="artifacts")
 app.mount("/runtime-artifacts", StaticFiles(directory=str(ARTIFACTS_DIR)), name="runtime_artifacts")
 
-APP_UPDATE_SERVICE_LOCK = Lock()
-APP_UPDATE_SERVICE: AppUpdateService | None = None
-UVICORN_SERVER_LOCK = Lock()
-CURRENT_UVICORN_SERVER: uvicorn.Server | None = None
 DIAGNOSTIC_PRIVACY = DiagnosticPrivacy(runtime_paths.CONFIG_DIR)
 DASHBOARD_LOGS = dashboard_log_operations.DashboardLogs(
     DiagnosticLogManager(LOG_DIR, DIAGNOSTICS_CONFIG_PATH, DIAGNOSTIC_PRIVACY),
@@ -1114,24 +1061,26 @@ UNITY_STATUS = UnityStatusService(
 )
 DOCTOR_READINESS_REPORT = DoctorReadinessReportService(
     DoctorReadinessReportPorts(
-        build_health=lambda: build_agentic_app_health(),
+        build_health=lambda: WORKSPACE.build_agentic_app_health(),
         serialize_api_config=PROVIDER_CONFIGURATION.serialize_app_api_config,
-        safe_agent_health=lambda: safe_agent_health(),
-        safe_agent_manifest=lambda: safe_agent_manifest(),
-        safe_permission_state=lambda: safe_permission_state(),
-        selected_project_path_from_health=lambda health: _selected_project_path_from_health(health),
-        doctor_check=lambda *args, **kwargs: _doctor_check(*args, **kwargs),
-        doctor_check_from_component=lambda *args, **kwargs: _doctor_check_from_component(*args, **kwargs),
-        package_doctor_check=lambda *args, **kwargs: _package_doctor_check(*args, **kwargs),
-        status_from_counts=lambda errors, warnings: _status_from_counts(errors, warnings),
+        safe_agent_health=lambda: WORKSPACE.safe_agent_health(),
+        safe_agent_manifest=lambda: WORKSPACE.safe_agent_manifest(),
+        safe_permission_state=lambda: WORKSPACE.safe_permission_state(),
+        selected_project_path_from_health=lambda health: doctor_checks._selected_project_path_from_health(
+            health, workspace_selection.DASHBOARD_STATE.selected_project_path,
+        ),
+        doctor_check=doctor_checks._doctor_check,
+        doctor_check_from_component=doctor_checks._doctor_check_from_component,
+        package_doctor_check=lambda *args, **kwargs: DIAGNOSTICS._package_doctor_check(*args, **kwargs),
+        status_from_counts=doctor_checks._status_from_counts,
         check_skill_registry=lambda: AGENT_GATEWAY.skills.check_skill_registry(),
         list_checkpoints=lambda params: AGENT_GATEWAY.checkpoint_recovery.list_checkpoints(params),
         checkpoint_paths=lambda: (str(AGENT_GATEWAY.checkpoint_recovery.checkpoint_log_path), str(AGENT_GATEWAY.checkpoint_recovery.checkpoint_store_dir)),
         package_manager_status=lambda params: PACKAGE_INSTALL_WORKFLOWS.package_manager_status(project_path=params["projectPath"]),
-        merge_registered_checks=lambda checks, health, project_path: _merge_registered_doctor_checks(checks, health, project_path),
-        doctor_summary=lambda checks: _doctor_summary(checks),
-        doctor_sections=lambda checks: _doctor_sections(checks),
-        redact_local_path=lambda value: _redact_local_path(value),
+        merge_registered_checks=lambda checks, health, project_path: DIAGNOSTICS._merge_registered_doctor_checks(checks, health, project_path),
+        doctor_summary=doctor_checks._doctor_summary,
+        doctor_sections=doctor_checks._doctor_sections,
+        redact_local_path=doctor_checks._redact_local_path,
         version=lambda: app.version,
     )
 )
@@ -1157,25 +1106,7 @@ KNOW_YOURSELF_READINESS = KnowYourselfReadinessService(
         normalize_bool=lambda value, default: normalize_bool(value, default),
     )
 )
-CURRENT_UNITY_STATUS: dict[str, Any] | None = None
-LAST_STATUS_FINGERPRINT = ""
-LAST_STATUS_CONNECTED: bool | None = None
-STATUS_MONITOR_TASK: asyncio.Task[None] | None = None
-BACKGROUND_GOAL_MONITOR_TASK: asyncio.Task[None] | None = None
-BACKGROUND_GOAL_WAKE_DRAIN_TASKS: set[asyncio.Task[None]] = set()
-AGENT_MCP_INIT_TASK: asyncio.Task[None] | None = None
-SUB_AGENT_CONTINUATION_REPLAY_TASK: asyncio.Task[int] | None = None
-STARTUP_DEFERRED_MAINTENANCE_TASK: asyncio.Task[None] | None = None
-DASHBOARD_RUNTIME_STARTUP_TASK: asyncio.Task[bool] | None = None
 memory_review_idle_gate = MemoryReviewIdleGate()
-
-
-def get_app_update_service() -> AppUpdateService:
-    global APP_UPDATE_SERVICE
-    with APP_UPDATE_SERVICE_LOCK:
-        if APP_UPDATE_SERVICE is None:
-            APP_UPDATE_SERVICE = AppUpdateService(app.version)
-        return APP_UPDATE_SERVICE
 
 
 def attach_agent_harness_journey_receipt(payload: dict[str, Any]) -> dict[str, Any]:
@@ -1326,6 +1257,13 @@ AGENT_GATEWAY = AgentGateway(
     runtime_question_posted=lambda question: EVENT_BUS.broadcast_from_sync("agentQuestions", {"questions": [question]}),
     vision_profile_enabled=lambda: bool(PROVIDER_CONFIGURATION.current_vision_config().enabled),
     load_mcp_resources=not AGENT_MCP_STDIO_MODE,
+)
+DIAGNOSTIC_SETTINGS = diagnostic_workflow.DiagnosticSettings(
+    logs=DASHBOARD_LOGS,
+    transition_lock=ADVANCED_SETTINGS_TRANSITION_LOCK,
+    advanced_state=lambda: AGENT_GATEWAY.settings.advanced_settings_state(),
+    permission_state=lambda: AGENT_GATEWAY.approval_transactions.permission_state(),
+    recent_audit_logs=lambda **kwargs: AGENT_GATEWAY.audit.recent_audit_logs(**kwargs),
 )
 RECOVERY_READBACK = RecoveryReadback(AGENT_GATEWAY.audit, UNITY_STATUS, load_dashboard_settings)
 unity_observation.resource_registry = AGENT_GATEWAY.resources.registry
@@ -1492,7 +1430,7 @@ def session_handoff_runtime() -> SessionHandoffService:
 RUNTIME_LANE_BUDGET = RuntimeLaneBudget()
 BACKGROUND_GOAL_PREFLIGHT = ProviderPreflightCache(provider_probe.probe_background_goal_provider)
 BACKGROUND_GOALS = BackgroundGoalActions(
-    AGENT_GATEWAY.goal, EVENT_BUS.broadcast, DASHBOARD_LOGS.emit_log, BACKGROUND_GOAL_WAKE_DRAIN_TASKS,
+    AGENT_GATEWAY.goal, EVENT_BUS.broadcast, DASHBOARD_LOGS.emit_log, host_lifecycle.BACKGROUND_GOAL_WAKE_DRAIN_TASKS,
 )
 BACKGROUND_GOAL_COORDINATOR = BackgroundGoalDeliveryCoordinator(
     goal=AGENT_GATEWAY.goal,
@@ -1508,7 +1446,7 @@ BACKGROUND_GOAL_COORDINATOR = BackgroundGoalDeliveryCoordinator(
     ),
 )
 
-BACKEND_OWNER_LEASE = BackendOwnerLease(lambda: AGENT_GATEWAY.audit_dir / "backend-owner.lock")
+host_lifecycle.BACKEND_OWNER_LEASE = BackendOwnerLease(lambda: AGENT_GATEWAY.audit_dir / "backend-owner.lock")
 # 子代理角色与执行全部由 sub_agent_delegate 域模块提供：
 # 统一经 AGENT_GATEWAY.runtime_skills 的 allowlist 路径分发，
 # 组合根只负责把 gateway 绑进去。
@@ -1591,7 +1529,7 @@ _notify_mcp_pending_approval = partial(
 )
 _notify_mcp_connection_changed = partial(
     mcp_transport._notify_mcp_connection_changed, broadcast=EVENT_BUS.broadcast,
-    connection_component=lambda: build_external_agent_connection_component(),
+    connection_component=lambda: WORKSPACE.build_external_agent_connection_component(),
 )
 initialize_agent_mcp_mount = partial(
     mcp_transport.initialize_agent_mcp_mount,
@@ -1650,14 +1588,14 @@ async def authorize_local_requests(request: Request, call_next):
             )
             return JSONResponse({"ok": False, "error": http_error_detail(exc)}, status_code=exc.status_code)
     path = request.url.path
-    if DASHBOARD_RUNTIME_STARTUP_TASK is not None and not is_preflight:
+    if host_lifecycle.DASHBOARD_RUNTIME_STARTUP_TASK is not None and not is_preflight:
         handshake = request.method == "GET" and (
             path == "/api/app/session-challenge"
             or (path == "/api/health" and not APP_AUTH.health_request_has_app_auth(request))
         )
         shutdown = request.method == "POST" and path == APP_INTERNAL_SHUTDOWN_PATH
         if not (handshake or shutdown):
-            error = await dashboard_runtime_startup_error()
+            error = await host_lifecycle.dashboard_runtime_startup_error()
             if error is not None:
                 return JSONResponse({"ok": False, "error": error}, status_code=503)
     # MCP authentication reads the Gateway config under the recovery lock.
@@ -1765,541 +1703,54 @@ async def replay_sub_agent_parent_continuations() -> int:
     return recovered
 
 
-def _deliver_bundled_skills_on_startup() -> None:
-    try:
-        with SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
-            bundled_guide = deliver_bundled_guide(
-                SKILL_PACKAGES.projection,
-                AGENT_GATEWAY.skills.user_skills_dir,
-                version=app.version,
-            )
-        DASHBOARD_LOGS.emit_log("info", "skills", "Bundled setup and repair guide checked.", {"status": bundled_guide["status"]})
-    except Exception as exc:  # noqa: BLE001 - guide delivery cannot block startup repair.
-        DASHBOARD_LOGS.emit_log("warn", "skills", "Bundled setup and repair guide is unavailable.", {"error": str(exc)})
-    try:
-        with SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
-            bundled_docs = deliver_bundled_docs(
-                SKILL_PACKAGES.projection,
-                AGENT_GATEWAY.skills.user_skills_dir,
-                version=app.version,
-            )
-        DASHBOARD_LOGS.emit_log("info", "skills", "Bundled VRCForge Docs checked.", {"status": bundled_docs["status"]})
-    except Exception as exc:  # noqa: BLE001 - preserve startup when documentation is unavailable.
-        DASHBOARD_LOGS.emit_log("warn", "skills", "Bundled VRCForge Docs is unavailable.", {"error": str(exc)})
-    try:
-        with SKILL_PACKAGE_WRITE_LOCK, AGENT_GATEWAY.skills.write_lock:
-            bundled_packages = deliver_bundled_packages(SKILL_PACKAGES.skill_package_service(), SKILL_PACKAGES.projection)
-        DASHBOARD_LOGS.emit_log(
-            "warn" if any(item["status"] == "conflict" for item in bundled_packages) else "info",
-            "skills",
-            "Bundled Avatar packages checked; new packages wait for user activation.",
-            {"packages": bundled_packages},
-        )
-    except Exception as exc:  # noqa: BLE001 - optional packages cannot block startup.
-        DASHBOARD_LOGS.emit_log("warn", "skills", "Bundled Avatar package delivery is unavailable.", {"error": str(exc)})
+app.router.add_event_handler("startup", host_lifecycle.start_dashboard_runtime)
 
 
-def _run_periodic_ledger_archiving() -> None:
-    targets = (
-        ("runtime-runs", AGENT_GATEWAY.runtime_runs.archive_old_records),
-        ("agent-questions", AGENT_GATEWAY.questions.archive_old_records),
-        ("sub-agent-events", SUB_AGENT_COLLABORATION.archive_old_records),
-    )
-    for ledger_name, archiver in targets:
-        try:
-            receipt = archiver()
-            if receipt.get("archived"):
-                DASHBOARD_LOGS.emit_log(
-                    "info",
-                    "dashboard",
-                    "Archived settled ledger records.",
-                    {
-                        "ledger": ledger_name,
-                        "archivedCount": receipt.get("archivedCount", 0),
-                        "keptCount": receipt.get("keptCount", 0),
-                    },
-                )
-        except Exception as exc:  # noqa: BLE001 - periodic archiving must never break runtime.
-            DASHBOARD_LOGS.emit_log(
-                "warn",
-                "dashboard",
-                "Periodic ledger archiving had a bounded warning.",
-                {"ledger": ledger_name, "failureClass": type(exc).__name__},
-            )
-
-
-async def _run_deferred_startup_maintenance() -> None:
-    global SUB_AGENT_CONTINUATION_REPLAY_TASK
-
-    await asyncio.to_thread(DASHBOARD_LOGS.manager.cleanup)
-    if BACKEND_OWNER_LEASE.owned:
-        await asyncio.to_thread(_deliver_bundled_skills_on_startup)
-        try:
-            SUB_AGENT_COLLABORATION.start()
-            await asyncio.to_thread(
-                SUB_AGENT_COLLABORATION.reconcile_startup,
-                refresh_from_disk=True,
-                replay_parent_continuations=False,
-            )
-        except Exception as exc:  # noqa: BLE001 - optional user-data recovery must not block startup.
-            DASHBOARD_LOGS.emit_log("warn", "subagent", "Sub-agent startup reconciliation had a warning.", {"error": str(exc)})
-        if (
-            SUB_AGENT_CONTINUATION_REPLAY_TASK is None
-            or SUB_AGENT_CONTINUATION_REPLAY_TASK.done()
-        ):
-            SUB_AGENT_CONTINUATION_REPLAY_TASK = asyncio.create_task(
-                replay_sub_agent_parent_continuations()
-            )
-        try:
-            await asyncio.to_thread(AGENT_GATEWAY.goal.reconcile_stale_agent_goal_deliveries)
-            await asyncio.to_thread(
-                AGENT_GATEWAY.goal.reconcile_agent_goal_watchdogs,
-                finalize_orphans=True,
-            )
-        except Exception as exc:  # noqa: BLE001 - optional user-data recovery must not block startup.
-            DASHBOARD_LOGS.emit_log("warn", "agent", "Goal delivery startup reconciliation had a warning.", {"error": str(exc)})
-        try:
-            await MEMORY_REVIEW.host.reconcile_startup(MEMORY_REVIEW.authorized_project_roots())
-            await asyncio.to_thread(MEMORY_REVIEW.service.ensure_automatic_capture_watermark)
-        except Exception:  # noqa: BLE001 - review recovery remains isolated from core startup.
-            DASHBOARD_LOGS.emit_log("warn", "agent", "Memory Review startup reconciliation had a bounded warning.", {"failureClass": "reconcile"})
-        await asyncio.to_thread(_run_periodic_ledger_archiving)
-    if AGENT_GATEWAY.desktop.embedded_worker_enabled():
-        try:
-            await asyncio.to_thread(AGENT_GATEWAY.desktop.start_embedded_worker)
-        except Exception as exc:  # noqa: BLE001 - desktop control must not block core startup.
-            DASHBOARD_LOGS.emit_log("warn", "desktop", "Embedded desktop executor failed to start.", {"error": str(exc)})
-
-
-async def on_startup() -> None:
-    global STATUS_MONITOR_TASK
-    global BACKGROUND_GOAL_MONITOR_TASK
-    global AGENT_MCP_INIT_TASK
-    global STARTUP_DEFERRED_MAINTENANCE_TASK
-
-    EVENT_BUS.set_loop(asyncio.get_running_loop())
-    _RUNTIME_PLANNER_MODEL.start()
-    AGENT_GATEWAY.start_runtime_continuations()
-    if BACKEND_OWNER_LEASE.owned:
-        cross_session_conversation_runtime().start()
-    # Recovery belongs to startup; ordinary status reads must not replay the
-    # complete ledger or mutate interrupted-run state on every refresh.
-    if BACKEND_OWNER_LEASE.owned:
-        await asyncio.to_thread(AGENT_GATEWAY.runtime_runs.recover_interrupted_runs)
-        AGENT_GATEWAY.checkpoint_recovery.start_archive_maintenance()
-    AGENT_GATEWAY.shell.start()
-    BACKGROUND_GOAL_COORDINATOR.start()
-    try:
-        workspace_selection.PROJECT_SNAPSHOT_SELECTION.load_project_snapshot_cache()
-    except (TypeError, ValueError, OverflowError, RecursionError) as exc:
-        DASHBOARD_LOGS.emit_log("warn", "dashboard", "Project snapshot cache could not be loaded at startup.",
-                 {"failureClass": type(exc).__name__})
-    await asyncio.to_thread(settings_workflow.migrate_legacy_runtime_data_on_startup, DASHBOARD_LOGS.emit_log)
-    try:
-        await asyncio.to_thread(reconcile_diagnostic_trace_policy)
-    except OSError as exc:
-        DASHBOARD_LOGS.emit_log("warn", "dashboard", "Diagnostic trace policy could not be saved at startup.",
-                 {"failureClass": type(exc).__name__, "effectiveLogLevel": DASHBOARD_LOGS.manager.log_level})
-    await emit_safety_posture_snapshot("startup")
-    if AGENT_MCP_INIT_TASK is None or AGENT_MCP_INIT_TASK.done():
-        AGENT_MCP_INIT_TASK = asyncio.create_task(initialize_agent_mcp_mount())
-    if not PROVIDER_CONFIGURATION.config_path.exists():
-        PROVIDER_CONFIGURATION.save_api_config(
-            PROVIDER_CONFIGURATION.current_api_config()
-        )
-    if STATUS_MONITOR_TASK is None or STATUS_MONITOR_TASK.done():
-        STATUS_MONITOR_TASK = asyncio.create_task(status_monitor_loop())
-    if BACKGROUND_GOAL_MONITOR_TASK is None or BACKGROUND_GOAL_MONITOR_TASK.done():
-        BACKGROUND_GOAL_MONITOR_TASK = asyncio.create_task(BACKGROUND_GOALS.background_goal_monitor_loop(
-            MEMORY_REVIEW.host.schedule_due_background, MEMORY_REVIEW_BACKGROUND_BLOCKER,
-        ))
-    if STARTUP_DEFERRED_MAINTENANCE_TASK is None or STARTUP_DEFERRED_MAINTENANCE_TASK.done():
-        STARTUP_DEFERRED_MAINTENANCE_TASK = asyncio.create_task(_run_deferred_startup_maintenance())
-
-    await DASHBOARD_LOGS.emit_log_async(
-        "info",
-        "dashboard",
-        "Dashboard server started.",
-        {
-            "projectRoots": [str(path) for path in workspace_selection.DASHBOARD_STATE.project_roots],
-            "unityEditorPath": workspace_selection.DASHBOARD_STATE.unity_editor_path,
-            "provider": PROVIDER_CONFIGURATION.current_api_config().provider,
-            "model": PROVIDER_CONFIGURATION.current_api_config().model,
-        },
-    )
-
-
-async def dashboard_runtime_startup_error() -> dict[str, Any] | None:
-    task = DASHBOARD_RUNTIME_STARTUP_TASK
-    if task is None:
-        return None
-    if not await asyncio.shield(task):
-        return runtime_error("runtime_startup_failed", message="Dashboard runtime startup failed.")
-    server = current_owned_uvicorn_server()
-    if server is not None and server.should_exit:
-        return runtime_error("runtime_shutting_down", message="Dashboard runtime is shutting down.")
-    return None
-
-
-async def initialize_managed_dashboard_runtime(server: uvicorn.Server) -> bool:
-    global DASHBOARD_RUNTIME_STARTUP_TASK
-
-    try:
-        await on_startup()
-    except Exception as exc:
-        signal_owned_uvicorn_server_exit(server)
-        DASHBOARD_LOGS.emit_log("error", "dashboard", "Dashboard runtime startup failed.", {"failureClass": type(exc).__name__})
-        return False
-    DASHBOARD_RUNTIME_STARTUP_TASK = None
-    return True
-
-
-@app.on_event("startup")
-async def start_dashboard_runtime() -> None:
-    global DASHBOARD_RUNTIME_STARTUP_TASK
-
-    server = current_owned_uvicorn_server()
-    if server is None:
-        await on_startup()
-        return
-    # The managed listener can authenticate the client while application
-    # state is still recovering. Stateful requests share the recovery task.
-    DASHBOARD_RUNTIME_STARTUP_TASK = asyncio.create_task(initialize_managed_dashboard_runtime(server))
-
-
-@app.on_event("shutdown")
-async def on_shutdown() -> None:
-    global APP_UPDATE_SERVICE
-    global STATUS_MONITOR_TASK
-    global BACKGROUND_GOAL_MONITOR_TASK
-    global AGENT_MCP_INIT_TASK
-    global AGENT_MCP_APP
-    global AGENT_MCP_CONTEXT
-    global SUB_AGENT_CONTINUATION_REPLAY_TASK
-    global STARTUP_DEFERRED_MAINTENANCE_TASK
-    global DASHBOARD_RUNTIME_STARTUP_TASK
-
-    # Recovery may own worker threads that still write to the leased store.
-    if DASHBOARD_RUNTIME_STARTUP_TASK is not None:
-        await asyncio.shield(DASHBOARD_RUNTIME_STARTUP_TASK)
-    DASHBOARD_RUNTIME_STARTUP_TASK = None
-    if STARTUP_DEFERRED_MAINTENANCE_TASK is not None:
-        await asyncio.shield(STARTUP_DEFERRED_MAINTENANCE_TASK)
-    STARTUP_DEFERRED_MAINTENANCE_TASK = None
-    await asyncio.to_thread(AGENT_GATEWAY.checkpoint_recovery.stop_archive_maintenance)
-
-    try:
-        await TELEGRAM_SERVICE.stop()
-    except Exception:
-        DASHBOARD_LOGS.emit_log("warn", "telegram", "Telegram shutdown did not finish cleanly.", {"failureClass": "shutdown"})
-
-    try:
-        cross_session_shutdown = await asyncio.to_thread(close_cross_session_conversation_runtime)
-        if not cross_session_shutdown.get("ok"):
-            DASHBOARD_LOGS.emit_log(
-                "warn",
-                "agent",
-                "Cross-session conversation worker reached its bounded shutdown deadline.",
-                {"workerAlive": cross_session_shutdown.get("workerAlive") is True},
-            )
-    except Exception:  # noqa: BLE001 - remaining App owners still require shutdown.
-        DASHBOARD_LOGS.emit_log(
-            "warn",
-            "agent",
-            "Cross-session conversation worker shutdown had a warning.",
-            {"failureClass": "shutdown"},
-        )
-
-    with APP_UPDATE_SERVICE_LOCK:
-        app_update_service = APP_UPDATE_SERVICE
-    if app_update_service is not None:
-        await asyncio.to_thread(app_update_service.close)
-    with APP_UPDATE_SERVICE_LOCK:
-        if APP_UPDATE_SERVICE is app_update_service:
-            APP_UPDATE_SERVICE = None
-
-    try:
-        await asyncio.to_thread(session_handoff_storage.close_session_handoff_runtime)
-    except Exception:  # noqa: BLE001 - remaining App owners still require shutdown.
-        DASHBOARD_LOGS.emit_log(
-            "warn",
-            "agent",
-            "Session handoff storage shutdown had a bounded warning.",
-            {"failureClass": "store_close"},
-        )
-
-    await emit_safety_posture_snapshot("normal_shutdown")
-
-    try:
-        provider_shutdown = await asyncio.to_thread(_RUNTIME_PLANNER_MODEL.shutdown, 1.0)
-        if not provider_shutdown.get("ok"):
-            DASHBOARD_LOGS.emit_log(
-                "warn",
-                "agent",
-                "Runtime Provider planning shutdown reached its bounded deadline.",
-                {"pendingOwnerIds": provider_shutdown.get("pendingOwnerIds") or []},
-            )
-    except Exception as exc:  # noqa: BLE001 - remaining app owners still require shutdown.
-        DASHBOARD_LOGS.emit_log(
-            "warn",
-            "agent",
-            "Runtime Provider planning shutdown had a warning.",
-            {},
-        )
-
-    try:
-        continuation_shutdown = await asyncio.to_thread(
-            AGENT_GATEWAY.shutdown_runtime_continuations,
-            5.0,
-        )
-        if not continuation_shutdown.get("ok"):
-            DASHBOARD_LOGS.emit_log(
-                "warn",
-                "agent",
-                "Runtime continuation shutdown reached its bounded deadline.",
-                {
-                    "timedOutShellSessionIds": (
-                        continuation_shutdown.get("timedOutShellSessionIds") or []
-                    )
-                },
-            )
-    except Exception as exc:  # noqa: BLE001 - remaining app owners still require shutdown.
-        DASHBOARD_LOGS.emit_log(
-            "warn",
-            "agent",
-            "Runtime continuation shutdown had a warning.",
-            {},
-        )
-
-    await asyncio.to_thread(AGENT_GATEWAY.desktop.browser.close)
-
-    try:
-        sub_agent_shutdown = await asyncio.to_thread(
-            SUB_AGENT_COLLABORATION.shutdown,
-            5.0,
-        )
-        if not sub_agent_shutdown.get("ok"):
-            DASHBOARD_LOGS.emit_log(
-                "warn",
-                "subagent",
-                "Sub-agent shutdown reached its bounded deadline.",
-                {
-                    "timedOutTaskIds": sub_agent_shutdown.get("timedOutTaskIds") or [],
-                    "timedOutContinuationTaskIds": (
-                        sub_agent_shutdown.get("timedOutContinuationTaskIds") or []
-                    ),
-                    "cancellationErrors": sub_agent_shutdown.get("cancellationErrors") or [],
-                },
-            )
-    except Exception as exc:  # noqa: BLE001 - remaining app owners still require shutdown.
-        DASHBOARD_LOGS.emit_log(
-            "warn",
-            "subagent",
-            "Sub-agent shutdown had a warning.",
-            {},
-        )
-
-    if SUB_AGENT_CONTINUATION_REPLAY_TASK is not None:
-        try:
-            await asyncio.wait_for(
-                asyncio.shield(SUB_AGENT_CONTINUATION_REPLAY_TASK),
-                timeout=1.0,
-            )
-        except (asyncio.CancelledError, TimeoutError):
-            SUB_AGENT_CONTINUATION_REPLAY_TASK.cancel()
-            pass
-        SUB_AGENT_CONTINUATION_REPLAY_TASK = None
-
-    try:
-        shell_shutdown = await asyncio.to_thread(AGENT_GATEWAY.shell.shutdown)
-        if shell_shutdown.pending_count:
-            DASHBOARD_LOGS.emit_log(
-                "warn",
-                "agent",
-                "Shell process shutdown reached its bounded deadline.",
-                {
-                    "processSnapshotCount": shell_shutdown.snapshot_count,
-                    "terminatedProcessCount": shell_shutdown.terminated_count,
-                    "pendingProcessCount": shell_shutdown.pending_count,
-                },
-            )
-    except Exception as exc:  # noqa: BLE001 - shutdown remains best-effort after stopping admission.
-        DASHBOARD_LOGS.emit_log(
-            "warn",
-            "agent",
-            "Shell process shutdown had a warning.",
-            {},
-        )
-
-    try:
-        await asyncio.to_thread(AGENT_GATEWAY.desktop.stop_embedded_worker)
-    except Exception as exc:  # noqa: BLE001 - backend shutdown must remain best-effort.
-        DASHBOARD_LOGS.emit_log("warn", "desktop", "Embedded desktop executor shutdown had a warning.", {"error": str(exc)})
-
-    if AGENT_MCP_INIT_TASK is not None and not AGENT_MCP_INIT_TASK.done():
-        AGENT_MCP_INIT_TASK.cancel()
-        try:
-            await AGENT_MCP_INIT_TASK
-        except asyncio.CancelledError:
-            pass
-    AGENT_MCP_INIT_TASK = None
-    if STATUS_MONITOR_TASK is not None:
-        STATUS_MONITOR_TASK.cancel()
-        try:
-            await STATUS_MONITOR_TASK
-        except asyncio.CancelledError:
-            pass
-        STATUS_MONITOR_TASK = None
-    try:
-        goal_shutdown = await BACKGROUND_GOAL_COORDINATOR.shutdown()
-        if goal_shutdown.pending_count:
-            DASHBOARD_LOGS.emit_log(
-                "warn",
-                "agent",
-                "Background goal drain shutdown reached its bounded deadline.",
-                {
-                    "drainSnapshotCount": goal_shutdown.snapshot_count,
-                    "pendingDrainCount": goal_shutdown.pending_count,
-                },
-            )
-    except Exception as exc:  # noqa: BLE001 - shutdown remains best-effort after stopping admission.
-        DASHBOARD_LOGS.emit_log(
-            "warn",
-            "agent",
-            "Background goal drain shutdown had a warning.",
-            {},
-        )
-    if BACKGROUND_GOAL_MONITOR_TASK is not None:
-        BACKGROUND_GOAL_MONITOR_TASK.cancel()
-        try:
-            await BACKGROUND_GOAL_MONITOR_TASK
-        except asyncio.CancelledError:
-            pass
-        BACKGROUND_GOAL_MONITOR_TASK = None
-    await MEMORY_REVIEW.host.shutdown()
-    wake_drains = list(BACKGROUND_GOAL_WAKE_DRAIN_TASKS)
-    for task in wake_drains:
-        task.cancel()
-    if wake_drains:
-        await asyncio.gather(*wake_drains, return_exceptions=True)
-    BACKGROUND_GOAL_WAKE_DRAIN_TASKS.clear()
-    AGENT_MCP_CONTEXT = None
-    AGENT_MCP_MOUNT.app = None
-    AGENT_MCP_APP = None
+app.router.add_event_handler("shutdown", host_lifecycle.on_shutdown)
 
 
 app.include_router(build_home_router(DASHBOARD_DIR, APP_AUTH))
 
 
-def build_public_health_payload() -> dict[str, Any]:
-    return {
-        "ok": True,
-        "schema": "vrcforge.public_health.v1",
-        "version": app.version,
-        "portableMode": runtime_paths.PORTABLE_MODE,
-        "authRequired": APP_AUTH.required,
-    }
-
-
-def build_full_health_payload(project_path: str | None = None) -> dict[str, Any]:
-    settings = load_runtime_settings_safely(
-        runtime_paths.RUNTIME_SETTINGS_PATH,
-        llm_override=PROVIDER_CONFIGURATION.serialize_api_config(include_secret=True),
-        loader=load_settings,
-    )
-    selected_path = workspace_selection.DASHBOARD_STATE.selected_project_path if project_path is None else project_path
-    unity_status = CURRENT_UNITY_STATUS if project_path is None else None
-    if not unity_status or normalize_path_string(str(unity_status.get("projectPath") or "")).casefold() != normalize_path_string(selected_path).casefold():
-        unity_status = (
-            UNITY_STATUS.build_unity_status_snapshot(settings, project_root=Path(selected_path)) if selected_path
-            else UNITY_STATUS.build_vrcforge_mcp_core_unavailable_status(
-                None, "No Unity project is selected.", cause_code="unity_project_not_selected",
-            )
-        )
-    components = build_health_components(settings, selected_project_path=selected_path, unity_status_override=unity_status)
-    return {
-        "ok": not any(component["status"] == "error" for component in components.values()),
-        "version": app.version,
-        "portableMode": runtime_paths.PORTABLE_MODE,
-        "projectRoot": str(runtime_paths.ROOT_DIR),
-        "settingsPath": str(runtime_paths.RUNTIME_SETTINGS_PATH),
-        "configPath": str(CONFIG_PATH),
-        "paths": {
-            "programDir": str(runtime_paths.ROOT_DIR),
-            "userDataDir": str(runtime_paths.USER_DATA_DIR),
-            "configDir": str(runtime_paths.CONFIG_DIR),
-            "logsDir": str(LOG_DIR),
-            "artifactsDir": str(ARTIFACTS_DIR),
-            "dashboardDir": str(DASHBOARD_DIR),
-        },
-        "components": components,
-        "defaults": {
-            "provider": settings.llm_provider,
-            "model": settings.llm_model,
-            "baseUrl": settings.llm_base_url,
-            "sourceMode": "unity_live_export",
-            "exportJson": str(DEFAULT_MVP_EXPORT_PATH),
-            "planJson": "",
-            "mockExecute": False,
-            "minConfidence": settings.min_confidence,
-            "unityHost": workspace_selection.DASHBOARD_STATE.unity_host,
-            "unityPort": workspace_selection.DASHBOARD_STATE.unity_port,
-            "unityInstance": workspace_selection.DASHBOARD_STATE.unity_instance,
-        },
-        "state": dashboard_state_snapshot(),
-        "apiConfig": PROVIDER_CONFIGURATION.serialize_api_config(include_secret=False),
-        "projects": workspace_selection.PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False),
-        "logRetentionHours": int(LOG_RETENTION.total_seconds() // 3600),
-        "unityStatus": unity_status,
-    }
-
-
-@app.get("/api/health")
-def read_health(request: Request) -> dict[str, Any]:
-    if not APP_AUTH.health_request_has_app_auth(request):
-        return build_public_health_payload()
-    return build_full_health_payload()
+WORKSPACE = workspace_application.WorkspaceSnapshots(
+    version=app.version,
+    auth_required=lambda: APP_AUTH.required,
+    config_path=CONFIG_PATH,
+    log_dir=LOG_DIR,
+    artifacts_dir=ARTIFACTS_DIR,
+    dashboard_dir=DASHBOARD_DIR,
+    log_retention=LOG_RETENTION,
+    providers=PROVIDER_CONFIGURATION,
+    unity=UNITY_STATUS,
+    agent_manifest=AGENT_GATEWAY.build_manifest,
+    agent_health=AGENT_GATEWAY.build_health,
+    external_activity=AGENT_GATEWAY.external_mcp_activity_status,
+    external_confirmations=AGENT_GATEWAY.list_external_mcp_pending_confirmations,
+    public_base_url=AGENT_GATEWAY.public_base_url,
+    external_config=AGENT_GATEWAY.external_config,
+    approvals=AGENT_GATEWAY.approval_transactions,
+    settings=AGENT_GATEWAY.settings,
+    runs=AGENT_GATEWAY.runtime_runs,
+    desktop=AGENT_GATEWAY.desktop,
+    goals=AGENT_GATEWAY.goal,
+    progress=AGENT_GATEWAY.progress,
+    questions=AGENT_GATEWAY.questions,
+    memory=AGENT_GATEWAY.memory,
+    memory_review_summary=lambda project_root: MEMORY_REVIEW.runtime_summary(project_root),
+)
+app.include_router(build_health_router(WORKSPACE, APP_AUTH))
 
 
 app.include_router(build_access_router(APP_AUTH))
 
 
-@app.post(APP_INTERNAL_SHUTDOWN_PATH, status_code=202)
-def request_internal_runtime_shutdown(request: Request, background_tasks: BackgroundTasks) -> dict[str, Any]:
-    supplied_token = extract_bearer_token(request)
-    if (
-        not APP_AUTH.session_token
-        or not supplied_token
-        or not hmac.compare_digest(supplied_token, APP_AUTH.session_token)
-    ):
-        raise HTTPException(status_code=401, detail="App session token is missing or invalid.")
-    if APP_AUTH.request_transport_component(request) != "ipc":
-        raise HTTPException(status_code=403, detail="Runtime shutdown requires a valid Tauri bridge request proof.")
-    server = current_owned_uvicorn_server()
-    if server is None:
-        raise HTTPException(status_code=503, detail="The managed runtime server is unavailable.")
-    # Starlette executes response background tasks only after the response body
-    # has been sent, so the shell can receive the acknowledgement before the
-    # owned server begins its normal shutdown lifecycle.
-    background_tasks.add_task(signal_owned_uvicorn_server_exit, server)
-    return {
-        "ok": True,
-        "schema": "vrcforge.runtime_shutdown.v1",
-        "scheduled": True,
-    }
+app.include_router(build_system_router(
+    APP_AUTH,
+    partial(request_owned_shutdown, host_server.current_owned_uvicorn_server, host_server.signal_owned_uvicorn_server_exit),
+))
 
 
-@app.get("/api/app/bootstrap")
-def read_agentic_app_bootstrap(
-    refreshProjects: bool = False,  # noqa: N803 - query param is camelCase for the app API.
-    deferAgentCatalog: bool = False,  # noqa: N803 - query param is camelCase for the app API.
-    includeContinuations: bool = True,  # noqa: N803
-) -> dict[str, Any]:
-    return build_agentic_app_bootstrap_payload(
-        refresh_projects=refreshProjects,
-        defer_agent_catalog=deferAgentCatalog,
-        include_continuations=includeContinuations,
-    )
+app.include_router(build_bootstrap_router(WORKSPACE))
 
 
 @app.get("/api/app/runtime/continuations")
@@ -2307,154 +1758,11 @@ def read_app_runtime_continuations() -> list[dict[str, Any]]:
     return [run_timeline._desktop_turn(turn) for turn in AGENT_GATEWAY.runtime_runs.list_runtime_continuations(limit=64)]
 
 
-@app.get("/api/app/update")
-async def check_agentic_app_update(refresh: bool = False) -> dict[str, Any]:
-    return await asyncio.to_thread(get_app_update_service().check, refresh=refresh)
-
-
-def build_agentic_app_bootstrap_payload(
-    *,
-    refresh_projects: bool = False,
-    defer_agent_catalog: bool = False,
-    include_continuations: bool = True,
-) -> dict[str, Any]:
-    approval_snapshot = safe_approval_snapshot()
-    approvals = [approvals_application.display_approval(row) for row in approval_snapshot["approvals"]]
-    agent_manifest = None if defer_agent_catalog else safe_agent_manifest()
-    agent_health = (
-        safe_startup_agent_health(
-            approvals,
-            approvals_ok=bool(approval_snapshot["state"].get("ok")),
-            approvals_error=str(approval_snapshot["state"].get("error") or ""),
-        )
-        if defer_agent_catalog
-        else safe_agent_health()
-    )
-    api_config = PROVIDER_CONFIGURATION.serialize_app_api_config()
-    payload = {
-        "ok": True,
-        "app": {
-            "name": "VRCForge",
-            "version": app.version,
-            "surface": "tauri-agentic-desktop",
-            "browserRequired": False,
-            "legacyDashboardDebugOnly": True,
-        },
-        "health": build_bootstrap_app_health(
-            refresh_projects=refresh_projects,
-            agent_health=agent_health,
-            agent_manifest=agent_manifest,
-            api_config=api_config,
-        ),
-        "apiConfig": api_config,
-        "visionConfig": PROVIDER_CONFIGURATION.serialize_app_vision_config(),
-        "permission": safe_permission_state(),
-        "advancedSettings": AGENT_GATEWAY.settings.advanced_settings_state(),
-        # Pending writes form one App-wide inbox. Each decision still rechecks
-        # the approval's own exact projectRoot before execution.
-        "approvals": approvals,
-        "approvalsState": approval_snapshot["state"],
-        "externalMcpConfirmations": AGENT_GATEWAY.list_external_mcp_pending_confirmations(),
-    }
-    if include_continuations:
-        payload["runtimeContinuations"] = read_app_runtime_continuations()
-    if defer_agent_catalog:
-        payload["agentCatalogDeferred"] = True
-    else:
-        payload["agentManifest"] = agent_manifest
-        payload["agentHealth"] = agent_health
-    return payload
-
-
-def build_workspace_diff_summary(root: str = "", include_patch: bool = False) -> dict[str, Any]:
-    return workspace_diff_service.build_workspace_diff_summary(
-        root,
-        include_patch,
-        default_root=runtime_paths.ROOT_DIR,
-        git_runner=run_workspace_git,
-        numstat_parser=parse_workspace_numstat,
-        patch_max_chars=WORKSPACE_DIFF_PATCH_MAX_CHARS,
-    )
-
-
-@app.get("/api/app/workspace/diff")
-def read_workspace_diff(root: str = "", includePatch: bool = False) -> dict[str, Any]:
-    return build_workspace_diff_summary(root, include_patch=includePatch)
-
-
-_SNAPSHOT_DIFF_LOCK = Lock()
-_SNAPSHOT_DIFFS: dict[tuple[str, bool], tuple[float, dict[str, Any]]] = {}
-
-
-def _snapshot_workspace_diff(root: str, include_patch: bool) -> dict[str, Any]:
-    path = Path(root).expanduser() if root.strip() else runtime_paths.ROOT_DIR
-    key = (os.path.normcase(os.path.abspath(path)), include_patch)
-    with _SNAPSHOT_DIFF_LOCK:
-        cached = _SNAPSHOT_DIFFS.get(key)
-        if cached is not None and time.monotonic() < cached[0]:
-            return cached[1]
-    result = build_workspace_diff_summary(root, include_patch=include_patch)
-    with _SNAPSHOT_DIFF_LOCK:
-        _SNAPSHOT_DIFFS.pop(key, None)
-        _SNAPSHOT_DIFFS[key] = (time.monotonic() + 5.0, result)
-        if len(_SNAPSHOT_DIFFS) > 32:
-            _SNAPSHOT_DIFFS.pop(next(iter(_SNAPSHOT_DIFFS)))
-    return result
-
-
-@app.get("/api/app/runtime/snapshot")
-def read_app_runtime_snapshot(
-    sessionId: str = "",
-    projectRoot: str = "",
-    includePatch: bool = False,
-    globalOnly: bool = False,
-) -> dict[str, Any]:
-    scoped_ledgers = bool(str(sessionId or "").strip() or str(projectRoot or "").strip())
-    workspace_diff = _snapshot_workspace_diff(projectRoot, includePatch)
-    if scoped_ledgers:
-        runs = AGENT_GATEWAY.runtime_runs.list_runs(limit=40, session_id=sessionId, project_root=projectRoot, include_details=False)
-        desktop_actions = AGENT_GATEWAY.desktop.list_desktop_actions(limit=8, session_id=sessionId, project_root=projectRoot)
-        goals = AGENT_GATEWAY.goal.list_agent_goals(limit=8, session_id=sessionId, project_root=projectRoot)
-        progress = AGENT_GATEWAY.progress.list(limit=12, session_id=sessionId, project_root=projectRoot)
-        questions = AGENT_GATEWAY.questions.list(
-            limit=6, session_id=sessionId, project_root=projectRoot, include_answered=True, keep_active=True,
-        )
-        memory = AGENT_GATEWAY.memory.list(limit=8, project_root=projectRoot)
-    else:
-        runs = {"ok": True, "schema": "vrcforge.runtime_runs.v1", "runs": [], "events": [], "count": 0}
-        desktop_actions = {"ok": True, "schema": "vrcforge.desktop_actions.v1", "actions": [], "count": 0}
-        goals = {"ok": True, "schema": "vrcforge.agent_goals.v1", "goals": [], "count": 0}
-        progress = {"ok": True, "schema": "vrcforge.agent_progress.v1", "items": [], "count": 0}
-        questions = {"ok": True, "schema": "vrcforge.agent_questions.v1", "questions": [], "count": 0}
-        memory = {"ok": True, "schema": "vrcforge.agent_memory_list.v1", "memories": [], "count": 0}
-    memory_review_summary = MEMORY_REVIEW.runtime_summary(projectRoot)
-    approval_items = [approvals_application.display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]
-    return {
-        "ok": True,
-        "schema": "vrcforge.desktop_runtime_snapshot.v1",
-        "workspaceDiff": workspace_diff,
-        # Approvals form one App-wide inbox. Their own projectRoot travels with
-        # each item and is rechecked on every decision, so switching chats must
-        # not hide a pending write or change its execution scope.
-        "approvals": {"approvals": approval_items, "count": len(approval_items)},
-        "runs": runs,
-        "desktopActions": desktop_actions,
-        "activeDesktopActions": AGENT_GATEWAY.desktop.list_active_desktop_actions(limit=8),
-        "desktopBridge": AGENT_GATEWAY.desktop.desktop_bridge_status(),
-        "goals": goals,
-        "progress": progress,
-        "questions": questions,
-        "memory": memory,
-        "memoryReview": memory_review_summary,
-    }
+app.include_router(build_workspace_router(WORKSPACE, lambda: updates.get_app_update_service(app.version)))
 
 
 @app.post("/api/app/unity/readiness/refresh")
 async def refresh_app_unity_readiness(request: ProjectActionRequest | None = None) -> dict[str, Any]:
-    global CURRENT_UNITY_STATUS
-    global LAST_STATUS_CONNECTED
-    global LAST_STATUS_FINGERPRINT
-
     if request is not None and request.project_path is not None:
         project_path = request.project_path.strip()
         if not project_path or not Path(project_path).is_absolute():
@@ -2463,11 +1771,11 @@ async def refresh_app_unity_readiness(request: ProjectActionRequest | None = Non
 
     snapshot = await asyncio.to_thread(UNITY_STATUS.build_unity_status_snapshot)
     fingerprint = json.dumps(snapshot, ensure_ascii=False, sort_keys=True)
-    CURRENT_UNITY_STATUS = snapshot
-    LAST_STATUS_FINGERPRINT = fingerprint
-    LAST_STATUS_CONNECTED = bool(snapshot.get("connected"))
+    workspace_readiness.CURRENT_UNITY_STATUS = snapshot
+    workspace_readiness.LAST_STATUS_FINGERPRINT = fingerprint
+    workspace_readiness.LAST_STATUS_CONNECTED = bool(snapshot.get("connected"))
     await EVENT_BUS.broadcast("unity_status", snapshot)
-    health = await asyncio.to_thread(build_bootstrap_app_health, refresh_projects=False)
+    health = await asyncio.to_thread(WORKSPACE.build_bootstrap_app_health, refresh_projects=False)
     return {
         "ok": True,
         "schema": "vrcforge.unity_readiness_refresh.v1",
@@ -2485,18 +1793,18 @@ def build_scoped_unity_readiness(project_root: Path) -> dict[str, Any]:
         "schema": "vrcforge.unity_readiness_refresh.v1",
         "projectPath": str(project_root),
         "components": {
-            "selectedUnityProject": health_component(
+            "selectedUnityProject": workspace_application.health_component(
                 "ok" if valid_project else "error",
                 "Selected Unity project root is valid." if valid_project else "Selected Unity project is missing required files.",
                 {"path": str(project_root)},
             ),
-            "mcpPackageConfigured": health_component(
+            "mcpPackageConfigured": workspace_application.health_component(
                 "ok" if core_installed else "error" if valid_project else "unknown",
                 "VRCForge MCP Core is bundled with the plugin." if core_installed
                 else "VRCForge MCP Core is missing from the plugin install." if valid_project
                 else "VRCForge MCP Core status is unknown until a project is selected.",
             ),
-            **build_bootstrap_unity_connection_components(snapshot),
+            **WORKSPACE.build_bootstrap_unity_connection_components(snapshot),
         },
     }
 
@@ -3227,7 +2535,7 @@ del memory_review_idle_gate
 app.include_router(build_reflection_router(MEMORY_REVIEW))
 MEMORY_REVIEW_BACKGROUND_BLOCKER = partial(
     review_scheduler.memory_review_background_blocker,
-    backend_owner_lease=BACKEND_OWNER_LEASE,
+    backend_owner_lease=host_lifecycle.BACKEND_OWNER_LEASE,
     approval_transactions=AGENT_GATEWAY.approval_transactions,
     checkpoint_recovery=AGENT_GATEWAY.checkpoint_recovery,
     desktop=AGENT_GATEWAY.desktop,
@@ -3796,8 +3104,8 @@ CONNECTOR_ACTION_STATUS = ConnectorActionStatusStore()
 
 def external_agent_status_sync(project_path: str | None = None, generic_config_path: str | None = None) -> dict[str, Any]:
     config = AGENT_GATEWAY.external_config.ensure_config()
-    health = safe_agent_health()
-    manifest = safe_agent_manifest()
+    health = WORKSPACE.safe_agent_health()
+    manifest = WORKSPACE.safe_agent_manifest()
     selected_project_path = workspace_selection.selected_project_path_or(project_path)
     clients = connector_client_statuses(
         root_dir=runtime_paths.ROOT_DIR,
@@ -4147,812 +3455,6 @@ app.include_router(build_connectors_router(AGENT_GATEWAY.external_config, EXTERN
 app.include_router(build_external_packages_router(AGENT_GATEWAY.external_config, SKILL_PACKAGES))
 
 
-def build_agentic_app_health(project_path: str | None = None) -> dict[str, Any]:
-    try:
-        payload = copy.deepcopy(build_full_health_payload() if project_path is None else build_full_health_payload(project_path))
-    except Exception as exc:  # noqa: BLE001 - first-run desktop must still open as a normal agent.
-        message = str(exc)
-        return {
-            "ok": False,
-            "version": app.version,
-            "portableMode": runtime_paths.PORTABLE_MODE,
-            "projectRoot": str(runtime_paths.ROOT_DIR),
-            "settingsPath": str(runtime_paths.RUNTIME_SETTINGS_PATH),
-            "configPath": str(CONFIG_PATH),
-            "paths": {
-                "programDir": str(runtime_paths.ROOT_DIR),
-                "userDataDir": str(runtime_paths.USER_DATA_DIR),
-                "configDir": str(runtime_paths.CONFIG_DIR),
-                "logsDir": str(LOG_DIR),
-                "artifactsDir": str(ARTIFACTS_DIR),
-                "dashboardDir": str(DASHBOARD_DIR),
-            },
-            "components": {
-                "backend": health_component(
-                    "ok",
-                    "Backend process is responding.",
-                    {"version": app.version, "programDir": str(runtime_paths.ROOT_DIR), "portableMode": runtime_paths.PORTABLE_MODE},
-                ),
-                "startupDegraded": health_component(
-                    "warning",
-                    "Startup diagnostics failed; VRCForge is running in normal agent mode.",
-                    message,
-                ),
-            },
-            "defaults": {},
-            "state": dashboard_state_snapshot(),
-            "projects": {
-                "selectedProjectPath": workspace_selection.DASHBOARD_STATE.selected_project_path,
-                "unityEditorPath": workspace_selection.DASHBOARD_STATE.unity_editor_path,
-                "projects": [],
-                "warning": message,
-            },
-            "logRetentionHours": int(LOG_RETENTION.total_seconds() // 3600),
-            "unityStatus": CURRENT_UNITY_STATUS,
-        }
-    payload.pop("apiConfig", None)
-    payload["dataRootNeedsReview"] = runtime_paths.data_root_split() is not None
-    return payload
-
-
-def build_bootstrap_unity_connection_components(unity_status: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
-    components: dict[str, dict[str, Any]] = {}
-    if isinstance(unity_status, dict):
-        connected = bool(unity_status.get("connected"))
-        core_version_matched = bool(unity_status.get("coreVersionMatched"))
-        dependency_preflight = unity_status.get("dependencyPreflight")
-        dependency_blocked = (
-            not connected
-            and isinstance(dependency_preflight, dict)
-            and dependency_preflight.get("status") == "error"
-        )
-        bridge_message = (
-            str(dependency_preflight.get("message") or "Unity project dependencies are missing.")
-            if dependency_blocked
-            else "Unity MCP bridge is reachable." if connected else "Unity MCP bridge is not reachable."
-        )
-        components["unityMcpBridgeReachable"] = health_component(
-            "error" if dependency_blocked else "ok" if connected else "warning",
-            bridge_message,
-            unity_status if connected else unity_status.get("error") or unity_status,
-        )
-        components["unityMcpInstance"] = health_component(
-            "ok" if unity_status.get("unityInstanceRegistered") else "warning",
-            "Unity instance is registered with MCP." if unity_status.get("unityInstanceRegistered") else "Selected Unity project is not connected.",
-            {
-                "activeInstance": unity_status.get("activeInstance"),
-                "activeInstanceCount": unity_status.get("activeInstanceCount"),
-                "selectedInstanceMatched": unity_status.get("selectedInstanceMatched"),
-            },
-        )
-        unity_readiness = unity_status.get("readiness") if isinstance(unity_status.get("readiness"), dict) else UNITY_STATUS.readiness(unity_status)
-        components["vrcForgeUnityTools"] = health_component(
-            "ok" if unity_readiness.get("ready") is True else "warning",
-            "VRCForge Unity tools are ready."
-            if unity_readiness.get("ready") is True
-            else "VRCForge Unity tools are not ready.",
-            {
-                "coreVersion": unity_status.get("coreVersion"),
-                "coreVersionMatched": core_version_matched,
-                "readiness": unity_readiness,
-                "vrcForgeToolsCount": (unity_status.get("tools") or {}).get("vrcForgeToolsCount"),
-                "dependencyPreflight": dependency_preflight,
-                "inspectionMode": (unity_status.get("tools") or {}).get("inspectionMode"),
-            },
-        )
-    else:
-        components["unityMcpBridgeReachable"] = health_component("unknown", "Unity MCP bridge status is refreshing.", "")
-        components["unityMcpInstance"] = health_component("unknown", "Unity instance status is refreshing.", "")
-        components["vrcForgeUnityTools"] = health_component("unknown", "VRCForge Unity tool status is refreshing.", "")
-    return components
-
-
-def build_bootstrap_app_health(
-    *,
-    refresh_projects: bool = False,
-    agent_health: dict[str, Any] | None = None,
-    agent_manifest: dict[str, Any] | None = None,
-    api_config: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    if api_config is None:
-        api_config = PROVIDER_CONFIGURATION.serialize_app_api_config()
-    agent_health = agent_health if agent_health is not None else safe_agent_health()
-    unity_status = CURRENT_UNITY_STATUS
-    if unity_status and normalize_path_string(str(unity_status.get("projectPath") or "")).casefold() != normalize_path_string(workspace_selection.DASHBOARD_STATE.selected_project_path).casefold():
-        unity_status = None
-    projects = workspace_selection.PROJECT_SNAPSHOT_SELECTION.bootstrap_project_snapshot_payload() if refresh_projects else workspace_selection.PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False)
-    dashboard_index = DASHBOARD_DIR / "index.html"
-    components: dict[str, dict[str, Any]] = {
-        "backend": health_component(
-            "ok",
-            "Backend process is responding.",
-            {"version": app.version, "programDir": str(runtime_paths.ROOT_DIR), "portableMode": runtime_paths.PORTABLE_MODE},
-        ),
-        "dashboardFiles": health_component(
-            "ok" if dashboard_index.exists() else "error",
-            "Dashboard files are present." if dashboard_index.exists() else "Dashboard index.html is missing.",
-            {"index": str(dashboard_index), "dashboardUrl": "http://127.0.0.1:8757/"},
-        ),
-        "configReadWrite": health_component(
-            "ok" if runtime_paths.CONFIG_DIR.exists() and runtime_paths.RUNTIME_SETTINGS_PATH.exists() else "warning",
-            "Config path is available." if runtime_paths.CONFIG_DIR.exists() else "Config directory is not initialized yet.",
-            {"directory": str(runtime_paths.CONFIG_DIR), "settingsPath": str(runtime_paths.RUNTIME_SETTINGS_PATH)},
-        ),
-        "logsWrite": health_component("unknown", "Log write diagnostics are refreshing.", {"directory": str(LOG_DIR)}),
-        "artifactsWrite": health_component("unknown", "Artifact write diagnostics are refreshing.", {"directory": str(ARTIFACTS_DIR)}),
-        "selectedUnityProject": health_component(
-            "unknown" if workspace_selection.DASHBOARD_STATE.selected_project_path else "warning",
-            "Selected Unity project diagnostics are refreshing." if workspace_selection.DASHBOARD_STATE.selected_project_path else "No Unity project selected.",
-            {"path": workspace_selection.DASHBOARD_STATE.selected_project_path},
-        ),
-        "unityPluginInstalled": health_component("unknown", "Unity plugin status is refreshing.", ""),
-        "mcpPackageConfigured": health_component("unknown", "VRCForge MCP Core status is refreshing.", ""),
-        "providerConfigPresent": health_component(
-            "ok" if api_config.get("configured") is True else "warning",
-            "Provider configuration is present." if api_config.get("configured") is True else f"{api_config.get('providerLabel') or api_config.get('provider') or 'Provider'} API key is not configured.",
-            {"provider": api_config.get("provider"), "model": api_config.get("model")},
-        ),
-        "agentGateway": health_component(
-            "error"
-            if agent_health.get("ok") is False or (agent_manifest is not None and agent_manifest.get("ok") is False)
-            else "ok"
-            if agent_health.get("enabled")
-            else "warning",
-            "Agent Gateway status could not be loaded."
-            if agent_health.get("ok") is False
-            else "Agent catalog could not be loaded."
-            if agent_manifest is not None and agent_manifest.get("ok") is False
-            else "Agent Gateway is enabled."
-            if agent_health.get("enabled")
-            else "Agent Gateway is disabled until enabled in the Launcher.",
-            {
-                "mcpUrl": agent_health.get("mcpUrl"),
-                "restUrl": agent_health.get("restUrl"),
-                "pendingApprovalCount": agent_health.get("pendingApprovalCount"),
-                "allowRoslynAdvanced": agent_health.get("allowRoslynAdvanced"),
-                "error": agent_health.get("error") or (agent_manifest or {}).get("error"),
-            },
-        ),
-        "externalAgentConnection": build_external_agent_connection_component(),
-    }
-    components.update(build_bootstrap_unity_connection_components(unity_status))
-
-    return {
-        "ok": not any(component["status"] == "error" for component in components.values()),
-        "schema": "vrcforge.bootstrap_health.v1",
-        "deferredDiagnostics": True,
-        "dataRootNeedsReview": runtime_paths.data_root_split() is not None,
-        "version": app.version,
-        "portableMode": runtime_paths.PORTABLE_MODE,
-        "projectRoot": str(runtime_paths.ROOT_DIR),
-        "settingsPath": str(runtime_paths.RUNTIME_SETTINGS_PATH),
-        "configPath": str(CONFIG_PATH),
-        "paths": {
-            "programDir": str(runtime_paths.ROOT_DIR),
-            "userDataDir": str(runtime_paths.USER_DATA_DIR),
-            "configDir": str(runtime_paths.CONFIG_DIR),
-            "logsDir": str(LOG_DIR),
-            "artifactsDir": str(ARTIFACTS_DIR),
-            "dashboardDir": str(DASHBOARD_DIR),
-        },
-        "components": components,
-        "defaults": {
-            "provider": api_config.get("provider"),
-            "model": api_config.get("model"),
-            "baseUrl": api_config.get("base_url"),
-            "sourceMode": "unity_live_export",
-            "exportJson": str(DEFAULT_MVP_EXPORT_PATH),
-            "planJson": "",
-            "mockExecute": False,
-            "minConfidence": 0.65,
-            "unityHost": workspace_selection.DASHBOARD_STATE.unity_host,
-            "unityPort": workspace_selection.DASHBOARD_STATE.unity_port,
-            "unityInstance": workspace_selection.DASHBOARD_STATE.unity_instance,
-        },
-        "state": dashboard_state_snapshot(),
-        "projects": projects,
-        "logRetentionHours": int(LOG_RETENTION.total_seconds() // 3600),
-        "unityStatus": unity_status,
-    }
-
-
-def safe_agent_manifest() -> dict[str, Any]:
-    try:
-        return AGENT_GATEWAY.build_manifest()
-    except Exception as exc:  # noqa: BLE001
-        return {
-            "ok": False,
-            "schema": "vrcforge.agent-gateway.v1",
-            "tools": [],
-            "toolCount": 0,
-            "skills": [],
-            "writeTargets": [],
-            "error": str(exc),
-        }
-
-
-def safe_agent_health() -> dict[str, Any]:
-    try:
-        return AGENT_GATEWAY.build_health()
-    except Exception as exc:  # noqa: BLE001
-        return {
-            "ok": False,
-            "enabled": False,
-            "pendingApprovalCount": 0,
-            "allowRoslynAdvanced": False,
-            "error": str(exc),
-        }
-
-
-def safe_startup_agent_health(
-    approvals: list[dict[str, Any]],
-    *,
-    approvals_ok: bool = True,
-    approvals_error: str = "",
-) -> dict[str, Any]:
-    """Build the status-light subset without scanning tools or Skill storage."""
-
-    try:
-        config = AGENT_GATEWAY.external_config.ensure_config()
-        pending_count = sum(1 for item in approvals if item.get("status") == "pending")
-        return {
-            "ok": approvals_ok,
-            "runtimeAlive": True,
-            "enabled": config.enabled,
-            "requiresToken": config.require_token,
-            "mcpUrl": f"{AGENT_GATEWAY.public_base_url}/mcp",
-            "restUrl": f"{AGENT_GATEWAY.public_base_url}/api/agent",
-            "pendingApprovalCount": pending_count if approvals_ok else None,
-            "allowRoslynAdvanced": roslyn_available(config),
-            **({"error": approvals_error or "Approval state could not be loaded."} if not approvals_ok else {}),
-        }
-    except Exception as exc:  # noqa: BLE001
-        return {
-            "ok": False,
-            "enabled": False,
-            "pendingApprovalCount": 0,
-            "allowRoslynAdvanced": False,
-            "error": str(exc),
-        }
-
-
-def safe_permission_state() -> dict[str, Any]:
-    try:
-        return AGENT_GATEWAY.approval_transactions.permission_state()
-    except Exception as exc:  # noqa: BLE001
-        return {
-            "executionMode": "approval",
-            "allowRoslynAdvanced": False,
-            "roslynFullAuto": False,
-            "roslynRiskAcknowledged": False,
-            "error": str(exc),
-        }
-
-
-def safe_approval_snapshot(project_root: str = "") -> dict[str, Any]:
-    try:
-        return {
-            "approvals": AGENT_GATEWAY.approval_transactions.list_approvals(
-                include_expired=False,
-                project_root=project_root,
-            ),
-            "state": {"ok": True},
-        }
-    except Exception as exc:  # noqa: BLE001
-        return {"approvals": [], "state": {"ok": False, "error": str(exc)}}
-
-
-def safe_approval_list(project_root: str = "") -> list[dict[str, Any]]:
-    return safe_approval_snapshot(project_root)["approvals"]
-
-
-def load_diagnostics_config() -> dict[str, Any]:
-    state = diagnostics_state()
-    return {
-        "schema": state["schema"],
-        "logLevel": state["logLevel"],
-        "debugLogging": state["debugLogging"],
-    }
-
-
-def save_diagnostics_config(payload: dict[str, Any]) -> dict[str, Any]:
-    log_level = payload.get("logLevel", payload.get("log_level"))
-    debug_logging = payload.get("debugLogging", payload.get("debug_logging"))
-    with ADVANCED_SETTINGS_TRANSITION_LOCK:
-        if str(log_level or "").strip().lower() == "trace" and not developer_options_enabled_for_diagnostics():
-            raise ValueError("Trace logging requires Developer Options.")
-        DASHBOARD_LOGS.manager.update_config(log_level=log_level, debug_logging=debug_logging)
-        state = diagnostics_state()
-    return {
-        "schema": state["schema"],
-        "logLevel": state["logLevel"],
-        "debugLogging": state["debugLogging"],
-    }
-
-
-def diagnostics_state() -> dict[str, Any]:
-    state = DASHBOARD_LOGS.manager.status()
-    posture = safety_posture_state()
-    developer_enabled = bool(posture["developerOptions"]["enabled"])
-    return {
-        **state,
-        "logLevels": available_log_levels(developer_enabled),
-        "traceRequiresDeveloperOptions": TRACE_REQUIRES_DEVELOPER_OPTIONS,
-        "safetyPosture": posture,
-    }
-
-
-def developer_options_enabled_for_diagnostics() -> bool:
-    try:
-        state = AGENT_GATEWAY.settings.advanced_settings_state()
-    except Exception:  # noqa: BLE001 - trace availability fails closed.
-        return False
-    return bool(state.get("developerOptionsEnabled"))
-
-
-def safety_posture_state() -> dict[str, Any]:
-    try:
-        permission = AGENT_GATEWAY.approval_transactions.permission_state()
-    except Exception:  # noqa: BLE001 - posture uses safe defaults, never raw exception text.
-        permission = {}
-    try:
-        advanced = AGENT_GATEWAY.settings.advanced_settings_state()
-    except Exception:  # noqa: BLE001 - posture uses safe defaults, never raw exception text.
-        advanced = {}
-    return build_safety_posture(permission, advanced, DASHBOARD_LOGS.manager.log_level)
-
-
-async def emit_safety_posture_snapshot(phase: Literal["startup", "normal_shutdown"]) -> None:
-    posture = await asyncio.to_thread(safety_posture_state)
-    message = (
-        "Safety posture captured at startup."
-        if phase == "startup"
-        else "Safety posture captured for normal shutdown."
-    )
-    await DASHBOARD_LOGS.emit_log_async(
-        "info",
-        "safety",
-        message,
-        {"phase": phase, "posture": posture},
-        essential=True,
-    )
-
-
-def reconcile_diagnostic_trace_policy() -> bool:
-    with ADVANCED_SETTINGS_TRANSITION_LOCK:
-        if DASHBOARD_LOGS.manager.log_level != "trace" or developer_options_enabled_for_diagnostics():
-            return False
-        DASHBOARD_LOGS.manager.downgrade_trace_for_startup()
-        return True
-
-
-def debug_logging_enabled() -> bool:
-    return DASHBOARD_LOGS.manager.log_level in {"debug", "trace"}
-
-
-def summarize_debug_payload(value: Any) -> Any:
-    """Keep local diagnostic input intact; support exports redact their copy."""
-    return value
-
-
-def current_owned_uvicorn_server() -> uvicorn.Server | None:
-    with UVICORN_SERVER_LOCK:
-        return CURRENT_UVICORN_SERVER
-
-
-def register_owned_uvicorn_server(server: uvicorn.Server) -> None:
-    global CURRENT_UVICORN_SERVER
-    with UVICORN_SERVER_LOCK:
-        if CURRENT_UVICORN_SERVER is not None:
-            raise RuntimeError("A VRCForge uvicorn server is already registered.")
-        CURRENT_UVICORN_SERVER = server
-
-
-def clear_owned_uvicorn_server(server: uvicorn.Server) -> None:
-    global CURRENT_UVICORN_SERVER
-    with UVICORN_SERVER_LOCK:
-        if CURRENT_UVICORN_SERVER is server:
-            CURRENT_UVICORN_SERVER = None
-
-
-def signal_owned_uvicorn_server_exit(server: uvicorn.Server) -> bool:
-    with UVICORN_SERVER_LOCK:
-        if CURRENT_UVICORN_SERVER is not server:
-            return False
-        server.should_exit = True
-        return True
-
-
-def run_owned_uvicorn_server(
-    host: str,
-    port: int,
-    *,
-    sockets: list[socket.socket] | None = None,
-) -> None:
-    config = uvicorn.Config(app=app, host=host, port=port, log_level="info", access_log=False)
-    server = uvicorn.Server(config)
-    register_owned_uvicorn_server(server)
-    try:
-        if sockets is None:
-            server.run()
-        else:
-            server.run(sockets=sockets)
-    finally:
-        clear_owned_uvicorn_server(server)
-
-
-def read_jsonl_tail(path: Path, limit: int = 200) -> list[dict[str, Any]]:
-    if not path.exists():
-        return []
-    entries: list[dict[str, Any]] = []
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()[-max(1, min(limit, 500)):]
-    except OSError:
-        return []
-    for line in lines:
-        try:
-            payload = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        entries.append(payload if isinstance(payload, dict) else {"value": payload})
-    return entries
-
-
-def read_text_tail(path: Path, limit: int = 200) -> list[str]:
-    if not path.exists():
-        return []
-    try:
-        return path.read_text(encoding="utf-8", errors="replace").splitlines()[-max(1, min(limit, 500)):]
-    except OSError:
-        return []
-
-
-def redact_support_payload(value: Any, include_full_paths: bool = False) -> Any:
-    # includeFullPaths is accepted for wire compatibility only. Support bundles
-    # always remain safe to share and never reverse pre-persistence redaction.
-    return DIAGNOSTIC_PRIVACY.redact(value, context=DASHBOARD_LOGS.identity_context())
-
-
-def write_support_bundle_member(bundle: zipfile.ZipFile, name: str, payload: Any, include_full_paths: bool = False) -> None:
-    try:
-        redacted = redact_support_payload(payload, include_full_paths=include_full_paths)
-    except Exception:  # noqa: BLE001 - omit private content when redaction storage is unavailable.
-        redacted = {"omitted": True, "reason": "redaction_unavailable"}
-    bundle.writestr(name, json.dumps(redacted, ensure_ascii=False, indent=2, sort_keys=True))
-
-
-def write_support_bundle_text_member(bundle: zipfile.ZipFile, name: str, lines: list[str]) -> None:
-    safe_lines: list[str] = []
-    for line in lines:
-        try:
-            parsed = parse_diagnostic_log_line(line)
-            if parsed is None:
-                continue
-            redacted = DIAGNOSTIC_PRIVACY.redact(parsed, context=DASHBOARD_LOGS.identity_context())
-            if not isinstance(redacted, dict):
-                continue
-            safe_lines.append(format_diagnostic_log_line(redacted))
-        except Exception:  # noqa: BLE001 - never fall back to an unredacted diagnostic line.
-            continue
-    bundle.writestr(name, ("\n".join(safe_lines) + "\n") if safe_lines else "")
-
-
-def build_support_bundle(request: SupportBundleRequest) -> dict[str, Any]:
-    SUPPORT_BUNDLE_DIR.mkdir(parents=True, exist_ok=True)
-    generated_at = datetime.now(timezone.utc)
-    bundle_path = SUPPORT_BUNDLE_DIR / f"vrcforge-support-{generated_at.strftime('%Y%m%d-%H%M%S-%f')}-{secrets.token_hex(3)}.zip"
-    temporary_path: Path | None = None
-    log_limit = max(1, min(int(request.log_limit), 500))
-    metadata = {
-        "schema": "vrcforge.support-bundle.v1",
-        "generatedAt": generated_at.isoformat(),
-        "version": app.version,
-        "portableMode": runtime_paths.PORTABLE_MODE,
-        "logLevel": DASHBOARD_LOGS.manager.log_level,
-        "debugLogging": debug_logging_enabled(),
-        "includeFullPathsRequested": bool(request.include_full_paths),
-        "includeFullPaths": False,
-        "privacy": {
-            "redactsSecrets": True,
-            "includesScreenshots": False,
-            "includesPaidAssetContents": False,
-            "includesFullPaths": False,
-            "redactsBeforeDisk": False,
-            "redactsOnExport": True,
-            "includesIdentityMapping": False,
-        },
-    }
-    try:
-        bootstrap = build_agentic_app_bootstrap_payload(refresh_projects=False)
-    except Exception as exc:  # noqa: BLE001
-        bootstrap = {"ok": False, "error": runtime_error_from_exception("support_bundle_section_failed", exc)}
-    try:
-        doctor = read_agentic_app_doctor()
-    except Exception as exc:  # noqa: BLE001
-        doctor = {"ok": False, "error": runtime_error_from_exception("support_bundle_section_failed", exc)}
-    try:
-        checkpoints = AGENT_GATEWAY.checkpoint_recovery.list_checkpoints({"limit": 50})
-    except Exception as exc:  # noqa: BLE001
-        checkpoints = {"ok": False, "error": runtime_error_from_exception("support_bundle_section_failed", exc)}
-    diagnostics = diagnostics_state()
-    diagnostics.pop("identities", None)
-    safety_posture = diagnostics.get("safetyPosture") or safety_posture_state()
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=".vrcforge-support-",
-        suffix=".tmp",
-        dir=str(SUPPORT_BUNDLE_DIR),
-    )
-    os.close(descriptor)
-    temporary_path = Path(temporary_name)
-    try:
-        with zipfile.ZipFile(temporary_path, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
-            write_support_bundle_member(bundle, "metadata.json", metadata, request.include_full_paths)
-            write_support_bundle_member(bundle, "bootstrap.json", bootstrap, request.include_full_paths)
-            write_support_bundle_member(bundle, "doctor.json", doctor, request.include_full_paths)
-            write_support_bundle_member(bundle, "diagnostics.json", diagnostics, request.include_full_paths)
-            write_support_bundle_member(bundle, "safety-posture.json", safety_posture, request.include_full_paths)
-            write_support_bundle_text_member(bundle, "diagnostic-log.txt", DASHBOARD_LOGS.manager.tail_lines(log_limit))
-            write_support_bundle_member(bundle, "agent-audit.json", AGENT_GATEWAY.audit.recent_audit_logs(limit=log_limit), request.include_full_paths)
-            write_support_bundle_member(bundle, "sub-agent-events.json", SUB_AGENT_COLLABORATION.recent_events(limit=log_limit), request.include_full_paths)
-            write_support_bundle_member(bundle, "sub-agent-tasks.json", SUB_AGENT_COLLABORATION.list_tasks(include_events=False, limit=log_limit), request.include_full_paths)
-            write_support_bundle_member(bundle, "checkpoints.json", checkpoints, request.include_full_paths)
-        os.replace(temporary_path, bundle_path)
-        temporary_path = None
-    finally:
-        if temporary_path is not None:
-            try:
-                temporary_path.unlink()
-            except FileNotFoundError:
-                pass
-    DASHBOARD_LOGS.emit_log(
-        "success",
-        "diagnostics",
-        "Support bundle exported.",
-        {"bundlePath": str(bundle_path), "debugLogging": debug_logging_enabled(), "logLimit": log_limit},
-    )
-    return {
-        "ok": True,
-        "schema": "vrcforge.support-bundle.v1",
-        "bundlePath": str(bundle_path),
-        "bundleUrl": APP_AUTH.to_artifact_url(str(bundle_path), unity_results.DASHBOARD_ARTIFACTS_DIR),
-        "bytes": bundle_path.stat().st_size,
-        "debugLogging": debug_logging_enabled(),
-        "redacted": True,
-    }
-
-
-def _status_from_counts(error_count: int = 0, warning_count: int = 0, unknown_count: int = 0) -> str:
-    if error_count > 0:
-        return "error"
-    if warning_count > 0:
-        return "warning"
-    if unknown_count > 0:
-        return "unknown"
-    return "ok"
-
-
-def _doctor_section_for_id(check_id: str) -> str:
-    if check_id.startswith("desktop.") or check_id.startswith("backend.") or check_id.startswith("doctor.") or check_id.startswith("app."):
-        return "Runtime"
-    if check_id.startswith("unity."):
-        return "Unity environment"
-    if check_id.startswith("package."):
-        return "SDK / dependencies"
-    if check_id.startswith("provider."):
-        return "Providers"
-    if check_id.startswith("agent.") or check_id.startswith("external."):
-        return "External agents"
-    if check_id.startswith("skills."):
-        return "Skills"
-    if check_id.startswith("checkpoint."):
-        return "Rollback"
-    if check_id.startswith("session."):
-        return "Session storage"
-    if check_id.startswith("security."):
-        return "Security"
-    return "Doctor"
-
-
-def _doctor_section_id(check_id: str) -> str:
-    section = _doctor_section_for_id(check_id)
-    return {
-        "Runtime": "runtime",
-        "Unity environment": "unity",
-        "SDK / dependencies": "packages",
-        "Providers": "providers",
-        "External agents": "external",
-        "Skills": "skills",
-        "Rollback": "rollback",
-        "Session storage": "sessions",
-        "Security": "security",
-    }.get(section, "doctor")
-
-
-def _doctor_fix_command_for_id(check_id: str) -> str:
-    commands = {
-        "unity.project_root": "Open Project Picker and select the Unity project root used by the bridge.",
-        "unity.plugin": "Run Unity plugin install/repair for the selected project.",
-        "unity.mcp.package": "Repair the VRCForge Unity plugin; MCP Core is bundled and needs no separate package.",
-        "unity.mcp.bridge": "Use Repair bridge to start the local MCP server and reconnect Unity, then Retry.",
-        "unity.mcp.instance": "Use Repair bridge to wait for or relaunch the selected Unity project, then Retry.",
-        "unity.tools": "Wait for Unity compile, then repair/reinstall the VRCForge plugin if tools remain missing.",
-        "package.vrchat_sdk": "Install the VRChat Avatar SDK through VCC, ALCOM, or vrc-get.",
-        "package.modular_avatar": "Install Modular Avatar if this avatar or outfit workflow requires it.",
-        "package.vrcfury": "Install VRCFury only if this avatar uses VRCFury components.",
-        "package.manager": "Install vrc-get or use VCC/ALCOM UI for package changes.",
-        "provider.configured": "Open Settings > Providers and choose BYOK, Ollama, or manual/read-only mode.",
-        "provider.test": "Open Settings > Providers and run an explicit provider test.",
-        "provider.local_ollama": "Start Ollama and run the provider test when using local/offline mode.",
-        "agent.gateway": "Open Settings > Agent Connectors before enabling or revoking external access.",
-        "skills.registry": "Open Skill Manager, inspect broken skills, and disable or remove unsafe packages.",
-        "checkpoint.backend": "Open logs and repair checkpoint storage before approving writes.",
-        "external.security_contract": "Keep external agents on write-request tools; approve writes only inside VRCForge.",
-    }
-    return commands.get(check_id, "")
-
-
-def _looks_like_local_path(value: str) -> bool:
-    stripped = value.strip()
-    if not stripped or stripped.startswith(("http://", "https://")):
-        return False
-    if stripped.startswith(("/api/", "/mcp", "/artifacts/")):
-        return False
-    return bool(re.match(r"^[A-Za-z]:[\\/]", stripped) or stripped.startswith("\\\\") or stripped.startswith("/"))
-
-
-def _redact_local_path(value: Any) -> str:
-    text = str(value or "").strip()
-    if not text:
-        return ""
-    try:
-        name = Path(text).name
-    except (OSError, ValueError):
-        name = ""
-    return f".../{name}" if name else "<redacted path>"
-
-
-def _redact_doctor_url(value: Any) -> str:
-    text = str(value or "").strip()
-    if not text:
-        return ""
-    try:
-        parsed = urlsplit(text)
-        if parsed.scheme.lower() in {"http", "https", "ws", "wss"} and parsed.hostname:
-            host = parsed.hostname
-            if ":" in host and not host.startswith("["):
-                host = f"[{host}]"
-            port = f":{parsed.port}" if parsed.port is not None else ""
-            return f"{parsed.scheme.lower()}://{host}{port}"
-    except (TypeError, ValueError):
-        pass
-    if "://" in text or "@" in text:
-        return "<redacted url>"
-    return text.split("?", 1)[0].split("#", 1)[0]
-
-
-def _redact_doctor_detail(value: Any, key_hint: str = "") -> Any:
-    key = key_hint.lower()
-    if isinstance(value, dict):
-        redacted: dict[str, Any] = {}
-        for item_key, item_value in value.items():
-            lower_key = str(item_key).lower()
-            if "url" in lower_key:
-                redacted[str(item_key)] = _redact_doctor_url(item_value)
-            elif any(marker in lower_key for marker in ("path", "directory", "folder", "root")):
-                redacted[str(item_key)] = _redact_local_path(item_value)
-            else:
-                redacted[str(item_key)] = _redact_doctor_detail(item_value, lower_key)
-        return redacted
-    if isinstance(value, list):
-        return [_redact_doctor_detail(item, key_hint) for item in value]
-    if isinstance(value, str):
-        if "url" in key or re.match(r"^(?:https?|wss?)://", value.strip(), flags=re.IGNORECASE):
-            return _redact_doctor_url(value)
-        if _looks_like_local_path(value) or any(marker in key for marker in ("path", "directory", "folder", "root")):
-            return _redact_local_path(value)
-    return value
-
-
-def _doctor_check(
-    check_id: str,
-    title: str,
-    status: str,
-    message: str,
-    why_it_matters: str,
-    how_to_fix: str,
-    detail: Any = None,
-    actions: list[str] | None = None,
-    fixable: bool = False,
-    fix_modes: list[str] | None = None,
-) -> dict[str, Any]:
-    if status not in {"ok", "warning", "error", "unknown"}:
-        status = "unknown"
-    safe_title = sanitize_doctor_text(title)
-    safe_message = sanitize_doctor_text(message)
-    safe_why = sanitize_doctor_text(why_it_matters)
-    safe_how = sanitize_doctor_text(how_to_fix)
-    return {
-        "id": check_id,
-        "section": _doctor_section_for_id(check_id),
-        "sectionId": _doctor_section_id(check_id),
-        "title": safe_title,
-        "status": status,
-        "message": safe_message,
-        "whatFailed": "" if status == "ok" else safe_message,
-        "whyItMatters": safe_why,
-        "howToFix": safe_how,
-        "fixCommand": _doctor_fix_command_for_id(check_id),
-        "fixable": fixable,
-        "fixModes": fix_modes or (["safe"] if fixable else []),
-        "actions": actions or ["retry", "open_logs", "copy_diagnostic_summary"],
-        "detail": sanitize_doctor_value(_redact_doctor_detail(detail)),
-    }
-
-
-def _doctor_check_from_component(
-    check_id: str,
-    title: str,
-    component: dict[str, Any] | None,
-    why_it_matters: str,
-    how_to_fix: str,
-    missing_status: str = "unknown",
-    actions: list[str] | None = None,
-    fixable: bool = False,
-) -> dict[str, Any]:
-    component = component if isinstance(component, dict) else {}
-    status = str(component.get("status") or missing_status)
-    message = str(component.get("message") or "Check did not report a result.")
-    return _doctor_check(
-        check_id,
-        title,
-        status,
-        message,
-        why_it_matters,
-        how_to_fix,
-        component.get("detail"),
-        actions=actions,
-        fixable=fixable,
-    )
-
-
-def _doctor_summary(checks: list[dict[str, Any]]) -> dict[str, int]:
-    return {
-        "okCount": sum(1 for check in checks if check.get("status") == "ok"),
-        "warningCount": sum(1 for check in checks if check.get("status") == "warning"),
-        "errorCount": sum(1 for check in checks if check.get("status") == "error"),
-        "unknownCount": sum(1 for check in checks if check.get("status") == "unknown"),
-    }
-
-
-def _doctor_sections(checks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    sections: dict[str, list[dict[str, Any]]] = {}
-    for check in checks:
-        section = str(check.get("section") or "Doctor")
-        sections.setdefault(section, []).append(check)
-    order = ["Runtime", "Unity environment", "SDK / dependencies", "Providers", "External agents", "Skills", "Rollback", "Session storage", "Security", "Doctor"]
-    names = [name for name in order if name in sections] + sorted(name for name in sections if name not in order)
-    return [
-        {
-            "id": _doctor_section_id(str(sections[name][0].get("id") or "")),
-            "name": name,
-            "summary": _doctor_summary(sections[name]),
-            "checkIds": [str(check.get("id") or "") for check in sections[name]],
-        }
-        for name in names
-    ]
-
-
-def _selected_project_path_from_health(health: dict[str, Any]) -> str:
-    projects = health.get("projects") if isinstance(health.get("projects"), dict) else {}
-    state = health.get("state") if isinstance(health.get("state"), dict) else {}
-    return str(
-        projects.get("selectedProjectPath")
-        or state.get("selectedProjectPath")
-        or workspace_selection.DASHBOARD_STATE.selected_project_path
-        or ""
-    ).strip()
-
-
 def build_unity_dependency_preflight(project_path: Path) -> dict[str, Any]:
     return build_unity_dependency_preflight_report(
         project_path,
@@ -4960,1085 +3462,47 @@ def build_unity_dependency_preflight(project_path: Path) -> dict[str, Any]:
     )
 
 
-def _package_doctor_check(
-    check_id: str,
-    title: str,
-    project_path: Path | None,
-    package_ids: list[str],
-    why_it_matters: str,
-    how_to_fix: str,
-    optional: bool = False,
-) -> dict[str, Any]:
-    info = PACKAGE_DETECTION.detect(project_path, package_ids)
-    if project_path is None:
-        status = "unknown"
-        message = "No Unity environment root is selected; dependency version detection was skipped."
-    elif info.get("resolution") == "version_mismatch":
-        status = "warning"
-        message = info["warning"]
-    elif info.get("installed") is None:
-        status = "unknown"
-        message = info.get("warning") or f"{title} package resolution has not been confirmed."
-    elif info.get("installed"):
-        status = "ok"
-        version = str(info.get("version") or "").strip()
-        suffix = f" {version}" if version else ""
-        message = f"{title} is detected{suffix}."
-    else:
-        status = "warning" if optional else "error"
-        message = f"{title} was not detected."
-    return _doctor_check(check_id, title, status, message, why_it_matters, how_to_fix, info)
-
-
-_APP_DOCTOR_SERVICE: DoctorService | None = None
-_APP_DOCTOR_SERVICE_LOCK = Lock()
-
-
-def _doctor_component_detect(component_key: str) -> Callable[[dict[str, Any]], dict[str, Any]]:
-    def detect(context: dict[str, Any]) -> dict[str, Any]:
-        health = context.get("health") if isinstance(context.get("health"), dict) else {}
-        components = health.get("components") if isinstance(health.get("components"), dict) else {}
-        component = components.get(component_key) if isinstance(components.get(component_key), dict) else {}
-        status = str(component.get("status") or "unknown")
-        if status not in {"ok", "warning", "error", "unknown"}:
-            status = "unknown"
-        return {
-            "status": status,
-            "message": str(component.get("message") or "The component did not report a result."),
-            "detail": component.get("detail") if isinstance(component.get("detail"), dict) else {},
-        }
-
-    return detect
-
-
-def _detect_checkpoint_doctor(_context: dict[str, Any]) -> dict[str, Any]:
-    inspection = AGENT_GATEWAY.checkpoint_recovery.inspect_checkpoint_storage()
-    status = str(inspection.get("status") or "unknown")
-    message = {
-        "ok": "Checkpoint storage and its JSONL projection are healthy.",
-        "warning": "Checkpoint storage needs a safe repair before new writes are trusted.",
-        "error": "Checkpoint storage is unsafe or unreadable; writes must remain blocked.",
-    }.get(status, "Checkpoint storage could not be fully inspected.")
-    return {"status": status, "message": message, "detail": inspection}
-
-
-def _repair_checkpoint_doctor(_context: dict[str, Any], _mode: str, phases: PhaseLog) -> dict[str, Any]:
-    before = AGENT_GATEWAY.checkpoint_recovery.inspect_checkpoint_storage()
-    phases.add("inspect", "ok" if before.get("fixable") else "warning", "Checkpoint storage was inspected under its writer lock.")
-    result = AGENT_GATEWAY.checkpoint_recovery.repair_checkpoint_storage(expected_snapshot=str(before.get("snapshot") or ""))
-    status = str(result.get("status") or "failed")
-    phases.add(
-        "repair",
-        "ok" if status in {"healthy", "repaired"} else "warning" if status in {"busy", "needs_user_action"} else "error",
-        "Checkpoint storage repair finished without deleting recovery evidence.",
-        {"status": status, "changed": bool(result.get("changed")), "quarantined": bool(result.get("quarantineId"))},
-    )
-    return {
-        "status": status if status in {"healthy", "repaired", "busy", "needs_user_action"} else "failed",
-        "changed": bool(result.get("changed")),
-    }
-
-
-def _skill_triage_state(skill: dict[str, Any]) -> tuple[str, str]:
-    validation = skill.get("validation") if isinstance(skill.get("validation"), dict) else {}
-    status = str(validation.get("status") or "ok")
-    reasons = [str(item).lower() for item in validation.get("reasons") or [] if isinstance(item, str)]
-    combined = " ".join(reasons)
-    if any(marker in combined for marker in ("missing env", "missing binaries", "unsupported os", "unavailable", "dependencies")):
-        return "missing_requirements", "requirements_missing"
-    if any(marker in combined for marker in ("allowed tools", "disallowed", "entrypoint tool", "allowlist")):
-        return "blocked_allowlist", "tool_policy_blocked"
-    if status == "error" or skill.get("loadError"):
-        return "broken", "manifest_or_integrity_error"
-    if not skill.get("enabled", True):
-        return "missing_requirements", "disabled"
-    if not skill.get("available", True) or status == "warning":
-        return "missing_requirements", "requirements_unavailable"
-    return "eligible", "eligible"
-
-
-def _skill_signature_failed(entry: dict[str, Any]) -> bool:
-    candidates = [
-        entry.get("signatureStatus"),
-        entry.get("signature_status"),
-        ensure_dict(entry.get("signature")).get("status"),
-        ensure_dict(entry.get("governance")).get("signatureStatus"),
-    ]
-    return any(str(value or "").strip().lower() in {"invalid", "failed", "tampered", "mismatch"} for value in candidates)
-
-
-def _skill_doctor_snapshot() -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
-    registry = AGENT_GATEWAY.skills.build_skill_registry()
-    skills = registry.get("skills") if isinstance(registry.get("skills"), list) else []
-    rows: list[dict[str, Any]] = []
-    repair_candidates: list[dict[str, Any]] = []
-    for skill in skills:
-        if not isinstance(skill, dict):
-            continue
-        state, reason = _skill_triage_state(skill)
-        skill_id = str(skill.get("name") or "unknown")
-        rows.append(
-            {
-                "id": skill_id,
-                "name": str(skill.get("title") or skill_id)[:120],
-                "state": state,
-                "reason": reason,
-            }
-        )
-        if state == "broken" and str(skill.get("source") or "") == "user":
-            try:
-                manifest_digest = hashlib.sha256(
-                    AGENT_GATEWAY.skills.read_user_skill_manifest_bytes(skill)
-                ).hexdigest()
-            except AgentGatewayError:
-                manifest_digest = ""
-            repair_candidates.append(
-                {
-                    "kind": "user_manifest",
-                    "id": skill_id,
-                    "storagePath": skill.get("storagePath"),
-                    "manifestDigest": manifest_digest,
-                }
-            )
-
-    try:
-        service = SKILL_PACKAGES.skill_package_service()
-        installed = service.list_installed()
-    except Exception:
-        installed = []
-        rows.append(
-            {
-                "id": "skill-package-registry",
-                "name": "Skill package registry",
-                "state": "broken",
-                "reason": "registry_unreadable",
-            }
-        )
-    for entry in installed:
-        if not isinstance(entry, dict) or not _skill_signature_failed(entry):
-            continue
-        package_id = str(entry.get("skill_id") or entry.get("skillId") or entry.get("id") or "").strip()
-        if package_id:
-            repair_candidates.append({"kind": "package_signature", "id": package_id, "enabled": bool(entry.get("enabled", True))})
-            rows.append({"id": package_id, "name": package_id, "state": "broken", "reason": "signature_failure"})
-    rows.sort(key=lambda item: (item["state"] != "broken", item["name"].casefold(), item["id"]))
-    return registry, rows, repair_candidates
-
-
-def _detect_skills_doctor(_context: dict[str, Any]) -> dict[str, Any]:
-    registry, rows, _candidates = _skill_doctor_snapshot()
-    broken = sum(1 for row in rows if row["state"] == "broken")
-    attention = sum(1 for row in rows if row["state"] != "eligible")
-    status = "error" if broken else "warning" if attention else "ok"
-    return {
-        "status": status,
-        "message": "Skill registry is healthy." if status == "ok" else "Skill registry contains unavailable or broken entries.",
-        "detail": {
-            "schema": registry.get("schema"),
-            "count": len(rows),
-            "brokenCount": broken,
-            "attentionCount": attention,
-            "rows": rows,
-        },
-    }
-
-
-def _quarantine_broken_user_skill(candidate: dict[str, Any]) -> bool:
-    storage_value = str(candidate.get("storagePath") or "").strip()
-    if not storage_value:
-        return False
-    source = Path(storage_value)
-    safe_root = AGENT_GATEWAY.skills.validated_user_skills_root()
-    if safe_root is None:
-        return False
-    root = safe_root.resolve()
-    try:
-        if (
-            not os.path.lexists(source)
-            or path_is_reparse_or_link(source)
-            or not source.is_file()
-        ):
-            return False
-        skill_dir = source.parent
-        if (
-            skill_dir.parent != safe_root
-            or path_is_reparse_or_link(skill_dir)
-            or not skill_dir.is_dir()
-        ):
-            return False
-        resolved_source = source.resolve(strict=True)
-        resolved_source.relative_to(root)
-    except (OSError, ValueError):
-        return False
-    if resolved_source.parent != skill_dir.resolve(strict=True):
-        return False
-    expected_digest = str(candidate.get("manifestDigest") or "").strip().lower()
-    if not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
-        return False
-    raw = resolved_source.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != expected_digest:
-        return False
-    app_state_root = AGENT_GATEWAY.instructions.path.parent
-    quarantine_root = app_state_root / "quarantine" / "skills"
-    quarantine_chain = (
-        app_state_root,
-        app_state_root / "quarantine",
-        quarantine_root,
-    )
-    try:
-        if any(
-            os.path.lexists(path)
-            and (path_is_reparse_or_link(path) or not path.is_dir())
-            for path in quarantine_chain
-        ):
-            return False
-        quarantine_root.mkdir(parents=True, exist_ok=True)
-        if any(path_is_reparse_or_link(path) or not path.is_dir() for path in quarantine_chain):
-            return False
-    except OSError:
-        return False
-    destination = quarantine_root / f"{skill_dir.name}.{hashlib.sha256(raw).hexdigest()[:16]}.quarantine"
-    if os.path.lexists(destination):
-        return not os.path.lexists(skill_dir)
-    os.replace(skill_dir, destination)
-    return True
-
-
-def _repair_skills_doctor(_context: dict[str, Any], _mode: str, phases: PhaseLog) -> dict[str, Any]:
-    changed = False
-    failures = 0
-    with (
-        AGENT_GATEWAY.local_state_write_guard(),
-        SKILL_PACKAGE_WRITE_LOCK,
-        AGENT_GATEWAY.skills.write_lock,
-    ):
-        _registry, rows, candidates = _skill_doctor_snapshot()
-        candidate_ids = {str(candidate.get("id") or "") for candidate in candidates}
-        unresolved_broken = any(
-            row.get("state") == "broken" and str(row.get("id") or "") not in candidate_ids
-            for row in rows
-        )
-        for candidate in candidates:
-            try:
-                if candidate.get("kind") == "user_manifest":
-                    candidate_changed = _quarantine_broken_user_skill(candidate)
-                else:
-                    result = SKILL_PACKAGES.skill_package_service().set_enabled(str(candidate.get("id") or ""), False)
-                    candidate_changed = bool(result.changed)
-                changed = candidate_changed or changed
-            except Exception:
-                failures += 1
-    phases.add(
-        "quarantine_or_disable",
-        "error" if failures else "ok",
-        "Broken user manifests were quarantined and signature failures were disabled without deletion.",
-        {"candidateCount": len(candidates), "changed": changed, "failureCount": failures},
-    )
-    if failures or unresolved_broken:
-        return {"status": "needs_user_action", "changed": changed}
-    if changed:
-        return {"status": "repaired", "changed": True}
-    return {"status": "needs_user_action" if candidates else "healthy", "changed": False}
-
-
-def _session_store_targets(context: dict[str, Any]) -> list[SessionStoreTarget]:
-    subagent_targets = SUB_AGENT_COLLABORATION.maintenance_targets()
-    targets = [
-        SessionStoreTarget(
-            "session.chat.app",
-            project_index.chat_transcripts_path(),
-            "app_owned",
-            "json",
-            required_list_field="chats",
-            required_list_item_kind="chat",
-            document_version_field="version",
-            known_document_versions=transcripts.CHAT_DOCUMENT_VERSIONS,
-            guard_root=project_index.chat_transcripts_path().parent,
-            max_bytes=transcripts.CHAT_TRANSCRIPTS_MAX_BYTES,
-            max_list_items=transcripts.CHAT_TRANSCRIPTS_MAX_CHATS,
-        ),
-        SessionStoreTarget(
-            "session.chat.index",
-            project_index.chat_project_index_path(),
-            "app_owned",
-            "json",
-            required_list_field="projectPaths",
-            required_list_item_kind="nonempty_string",
-            document_version_field="version",
-            known_document_versions=(1,),
-            guard_root=project_index.chat_project_index_path().parent,
-            max_bytes=transcripts.CHAT_TRANSCRIPTS_MAX_BYTES,
-            max_list_items=project_index.CHAT_REQUESTED_PROJECT_PATH_LIMIT,
-        ),
-        SessionStoreTarget(
-            "session.runtime-runs",
-            AGENT_GATEWAY.runtime_runs.log_path,
-            "app_owned",
-            "jsonl",
-            ("vrcforge.runtime_run.v1",),
-            schema_required=True,
-            required_string_fields=("id", "createdAt", "event"),
-            guard_root=AGENT_GATEWAY.runtime_runs.log_path.parent,
-            stream_jsonl=True,
-        ),
-        SessionStoreTarget(
-            "session.agent-goals",
-            AGENT_GATEWAY.goal.log_path,
-            "app_owned",
-            "jsonl",
-            ("vrcforge.agent_goal.v1", "vrcforge.agent_goal.v2"),
-            schema_required=True,
-            required_string_fields=("event",),
-            guard_root=AGENT_GATEWAY.goal.log_path.parent,
-        ),
-        SessionStoreTarget(
-            "session.agent-progress",
-            AGENT_GATEWAY.progress.log_path,
-            "app_owned",
-            "jsonl",
-            ("vrcforge.agent_progress.v1",),
-            schema_required=True,
-            required_string_fields=("id", "createdAt", "event"),
-            guard_root=AGENT_GATEWAY.progress.log_path.parent,
-        ),
-        SessionStoreTarget(
-            "session.agent-questions",
-            AGENT_GATEWAY.questions.log_path,
-            "app_owned",
-            "jsonl",
-            ("vrcforge.agent_question.v1",),
-            schema_required=True,
-            required_string_fields=("id", "createdAt", "event"),
-            guard_root=AGENT_GATEWAY.questions.log_path.parent,
-        ),
-        SessionStoreTarget(
-            "session.subagent-events",
-            subagent_targets.event_log_path,
-            "app_owned",
-            "jsonl",
-            (subagent_targets.log_schema,),
-            schema_required=True,
-            required_string_fields=("timestamp", "taskId", "event"),
-            required_object_fields=("task",),
-            guard_root=subagent_targets.artifact_dir,
-        ),
-    ]
-    with transcripts.CHAT_TRANSCRIPTS_LOCK:
-        remembered_project_paths = project_index.requested_chat_project_paths()
-    project_values = {
-        str(item).strip()
-        for item in [*project_index.load_chat_project_index_paths(), *remembered_project_paths]
-        if str(item).strip()
-    }
-    selected = str(context.get("selected_project_path") or "").strip()
-    if selected:
-        project_values.add(selected)
-    for project_path in sorted(project_values):
-        project_root = project_index.resolve_chat_project_root(project_path)
-        if project_root is None:
-            continue
-        path = project_root / ".vrcforge" / "chat-transcripts.json"
-        suffix = hashlib.sha256(project_index.normalize_chat_project_key(project_path).encode("utf-8", errors="replace")).hexdigest()[:16]
-        targets.append(
-            SessionStoreTarget(
-                f"session.chat.project.{suffix}",
-                path,
-                "project_owned",
-                "json",
-                required_list_field="chats",
-                required_list_item_kind="chat",
-                document_version_field="version",
-                known_document_versions=transcripts.CHAT_DOCUMENT_VERSIONS,
-                guard_root=project_root,
-                max_bytes=transcripts.CHAT_TRANSCRIPTS_MAX_BYTES,
-                max_list_items=transcripts.CHAT_TRANSCRIPTS_MAX_CHATS,
-            )
-        )
-    for result_path in sorted(AGENT_GATEWAY.goal.result_dir.glob("*.json")):
-        suffix = hashlib.sha256(result_path.name.encode()).hexdigest()[:16]
-        targets.append(
-            SessionStoreTarget(
-                f"session.goal-result.{suffix}",
-                result_path,
-                "app_owned",
-                "json",
-                (GOAL_DELIVERY_RESULT_SCHEMA,),
-                schema_required=True,
-                required_string_fields=("deliveryId", "goalId", "clientTurnId", "completedAt"),
-                required_object_fields=("response",),
-                guard_root=AGENT_GATEWAY.goal.result_dir,
-            )
-        )
-    subagent_results = subagent_targets.result_dir
-    for result_path in sorted(subagent_results.glob("*.json")):
-        suffix = hashlib.sha256(result_path.name.encode()).hexdigest()[:16]
-        targets.append(
-            SessionStoreTarget(
-                f"session.subagent-result.{suffix}",
-                result_path,
-                "app_owned",
-                "json",
-                (subagent_targets.result_schema,),
-                schema_required=True,
-                required_string_fields=("taskId",),
-                required_object_fields=("result",),
-                guard_root=subagent_results,
-            )
-        )
-    return targets
-
-
-def _unavailable_session_project_stores(context: dict[str, Any]) -> list[dict[str, Any]]:
-    values = {str(item).strip() for item in project_index.load_chat_project_index_paths() if str(item).strip()}
-    selected = str(context.get("selected_project_path") or "").strip()
-    if selected:
-        values.add(selected)
-    unavailable: list[dict[str, Any]] = []
-    for value in sorted(values):
-        if project_index.resolve_chat_project_root(value) is not None:
-            continue
-        suffix = hashlib.sha256(value.encode("utf-8", errors="replace")).hexdigest()[:16]
-        unavailable.append(
-            {
-                "schema": SESSION_STORE_INTEGRITY_SCHEMA,
-                "storeId": f"session.chat.unavailable.{suffix}",
-                "basename": "chat-transcripts.json",
-                "scope": "project_owned",
-                "format": "json",
-                "status": "unsupported",
-                "reason": "project_unavailable",
-                "exists": False,
-                "digest": "",
-                "recordCount": 0,
-                "invalidCount": 0,
-                "unknownSchemaCount": 0,
-                "semanticIssueCount": 1,
-                "requiresApproval": False,
-            }
-        )
-    return unavailable
-
-
-def _detect_session_storage_doctor(context: dict[str, Any]) -> dict[str, Any]:
-    report = scan_session_stores(_session_store_targets(context))
-    stores = [
-        *(report.get("stores") if isinstance(report.get("stores"), list) else []),
-        *_unavailable_session_project_stores(context),
-    ]
-    app_damage = [item for item in stores if item.get("scope") == "app_owned" and item.get("status") == "needs_repair"]
-    project_damage = [item for item in stores if item.get("scope") == "project_owned" and item.get("status") == "needs_repair"]
-    unsupported = [item for item in stores if item.get("status") in {"error", "unsupported"}]
-    status = "error" if app_damage else "warning" if project_damage or unsupported else "ok"
-    return {
-        "status": status,
-        "message": "Session stores are healthy." if status == "ok" else "One or more session stores need explicit recovery.",
-        "detail": {
-            "storeCount": len(stores),
-            "appRepairCount": len(app_damage),
-            "projectApprovalCount": len(project_damage),
-            "unsupportedCount": len(unsupported),
-            "stores": stores,
-        },
-    }
-
-
-def _repair_session_storage_doctor(context: dict[str, Any], _mode: str, phases: PhaseLog) -> dict[str, Any]:
-    changed = False
-    approval_queued = 0
-    failures = 0
-    recovered_store_count = 0
-    detected_invalid_count = 0
-    invalid_quarantined_count = 0
-    approval_queued_invalid_count = 0
-    unresolved_count = len(_unavailable_session_project_stores(context))
-    for target in _session_store_targets(context):
-        scan = scan_session_store(target)
-        if scan.get("status") in {"error", "unsupported"}:
-            unresolved_count += 1
-            continue
-        if scan.get("status") != "needs_repair":
-            continue
-        detected_invalid_count += int(scan.get("invalidCount") or 0)
-        if target.scope == "project_owned":
-            project_root = target.path.parent.parent
-            try:
-                pending = next(
-                    (
-                        approval
-                        for approval in AGENT_GATEWAY.approval_transactions.list_approvals(include_expired=False)
-                        if approval.get("status") == "pending"
-                        and approval.get("targetTool") == "vrcforge_repair_project_chat_store"
-                        and ensure_dict(approval.get("arguments")).get("storeId") == target.store_id
-                        and ensure_dict(approval.get("arguments")).get("expectedDigest") == str(scan.get("digest") or "")
-                    ),
-                    None,
-                )
-                request = {"ok": True, "status": "pending", "approval": pending} if pending else AGENT_GATEWAY.approval_transactions.create_apply_request(
-                    {
-                        "target_tool": "vrcforge_repair_project_chat_store",
-                        "arguments": {
-                            "projectRoot": str(project_root),
-                            "projectPath": str(project_root),
-                            "expectedDigest": str(scan.get("digest") or ""),
-                            "storeId": target.store_id,
-                        },
-                        "reason": "Repair a damaged project chat transcript store through the supervised write lane.",
-                        "preview": {
-                            "storeId": target.store_id,
-                            "scope": "project_owned",
-                            "reason": str(scan.get("reason") or "needs_repair"),
-                        },
-                        "agent_name": "doctor",
-                        "requires_explicit_approval": True,
-                        "never_auto_approve": True,
-                        "explicit_approval_reason": "Project-owned chat recovery always requires explicit approval.",
-                    },
-                    internal_wrapper=True,
-                )
-            except Exception:
-                failures += 1
-                continue
-            if request.get("ok") and request.get("status") == "pending":
-                approval_queued += 1
-                approval_queued_invalid_count += int(scan.get("invalidCount") or 0)
-            else:
-                failures += 1
-            continue
-        if target.store_id.startswith("session.subagent"):
-            with SUB_AGENT_COLLABORATION.maintenance_lock():
-                result = repair_session_store(target, scan)
-        else:
-            lock = transcripts.CHAT_TRANSCRIPTS_LOCK if target.store_id.startswith("session.chat") else AGENT_GATEWAY._lock
-            with lock:
-                result = repair_session_store(target, scan)
-        changed = bool(result.get("changed")) or changed
-        if result.get("status") in {"repaired", "quarantined", "already_repaired"}:
-            recovered_store_count += 1
-        if result.get("status") in {"repaired", "quarantined"}:
-            invalid_quarantined_count += int(result.get("invalidCount") or 0)
-        if result.get("status") in {"failed", "conflict"}:
-            failures += 1
-        elif result.get("status") in {"repaired", "quarantined", "already_repaired"}:
-            # A mixed JSONL can contain both syntax damage and future or
-            # semantically unfamiliar records. Repair only the damaged bytes,
-            # then report the preserved remainder honestly instead of claiming
-            # the store healthy merely because the write succeeded.
-            post_repair = scan_session_store(target)
-            if post_repair.get("status") in {"error", "unsupported", "needs_repair"}:
-                unresolved_count += 1
-    if failures:
-        phase_status = "error"
-        phase_message = "One or more session-store repairs failed; unchanged evidence was preserved."
-    elif unresolved_count:
-        phase_status = "warning"
-        phase_message = "Unsupported or unreadable session evidence was preserved for manual recovery."
-    elif approval_queued:
-        phase_status = "warning"
-        phase_message = "Project-owned session recovery was queued for explicit approval; no project evidence was changed yet."
-    else:
-        phase_status = "ok"
-        phase_message = "Repairable app-owned session evidence was isolated with exact backups."
-    phases.add(
-        "repair_session_stores",
-        phase_status,
-        phase_message,
-        {
-            "changed": changed,
-            "approvalQueuedCount": approval_queued,
-            "recoveredStoreCount": recovered_store_count,
-            "detectedInvalidCount": detected_invalid_count,
-            "invalidQuarantinedCount": invalid_quarantined_count,
-            "approvalQueuedInvalidCount": approval_queued_invalid_count,
-            "unresolvedCount": unresolved_count,
-            "failureCount": failures,
-        },
-    )
-    if failures:
-        return {"status": "needs_user_action", "changed": changed}
-    if unresolved_count:
-        return {"status": "needs_user_action", "changed": changed}
-    if approval_queued:
-        return {"status": "queued_for_approval", "changed": changed}
-    return {"status": "repaired" if changed else "healthy", "changed": changed}
-
-
-def _repair_unity_bridge_doctor(context: dict[str, Any], mode: str, phases: PhaseLog) -> dict[str, Any]:
-    project_path = str(context.get("selected_project_path") or "").strip()
-    if not project_path:
-        # An explicitly projectless Doctor view has no bridge target.
-        phases.add("unity_project", "warning", "Select a Unity project before repairing its bridge.")
-        return {"status": "needs_user_action", "changed": False}
-    request = UnityMcpRepairRequest(
-        projectPath=project_path,
-        allowUnityRelaunch=mode == "force",
-        waitSeconds=120 if mode == "force" else 90,
-        closeTimeoutSeconds=60,
-    )
-    result = repair_unity_mcp_bridge_sync(request)
-    for item in result.get("phases") or []:
-        if isinstance(item, dict):
-            phases.add(str(item.get("id") or "bridge"), str(item.get("status") or "warning"), str(item.get("message") or "Bridge repair phase completed."))
-    return {"status": result["status"], "changed": result.get("changed", False)}
-
-
-def _detect_runtime_settings_doctor(_context: dict[str, Any]) -> dict[str, Any]:
-    # Refresh the path-bound diagnostic from disk on every Doctor run. The
-    # loader is read-only and falls back in memory, so external corruption is
-    # visible without making Doctor itself unavailable.
-    load_runtime_settings_safely(runtime_paths.RUNTIME_SETTINGS_PATH, loader=load_settings)
-    diagnostic = runtime_settings_diagnostic(runtime_paths.RUNTIME_SETTINGS_PATH)
-    return {
-        "status": diagnostic.get("status", "unknown"),
-        "message": diagnostic.get("message", "Runtime settings status is unavailable."),
-        "detail": {"code": diagnostic.get("code"), "fallbackActive": diagnostic.get("fallbackActive")},
-    }
-
-
-def _detect_security_developer_options(context: dict[str, Any]) -> dict[str, Any]:
-    enabled = bool(ensure_dict(context.get("security_meta")).get("developerOptionsEnabled"))
-    return {
-        "status": "warning" if enabled else "ok",
-        "message": "Developer Options are enabled." if enabled else "Developer Options are disabled.",
-        "detail": {"enabled": enabled, "readOnly": True},
-    }
-
-
-def _detect_security_token_age(context: dict[str, Any]) -> dict[str, Any]:
-    security_meta = ensure_dict(context.get("security_meta"))
-    reference_at = str(security_meta.get("tokenRotatedAt") or security_meta.get("tokenCreatedAt") or "").strip()
-    if not reference_at:
-        return {"status": "unknown", "message": "Gateway token age is unknown for this legacy configuration.", "detail": {"ageKnown": False, "readOnly": True}}
-    try:
-        reference = datetime.fromisoformat(reference_at.replace("Z", "+00:00"))
-        age_days = max(0, (datetime.now(timezone.utc) - reference.astimezone(timezone.utc)).days)
-    except (ValueError, TypeError):
-        return {"status": "unknown", "message": "Gateway token age metadata is invalid.", "detail": {"ageKnown": False, "readOnly": True}}
-    return {
-        "status": "warning" if age_days > 90 else "ok",
-        "message": "Gateway token rotation is overdue." if age_days > 90 else "Gateway token age is within policy.",
-        "detail": {"ageKnown": True, "ageDays": age_days, "readOnly": True},
-    }
-
-
-def _detect_security_trusted_signers(context: dict[str, Any]) -> dict[str, Any]:
-    meta = ensure_dict(context.get("security_meta"))
-    registry_readable = meta.get("skillRegistryReadable") is True
-    signer_count = int(meta.get("trustedSignerCount") or 0)
-    installed_count = int(meta.get("installedSkillPackageCount") or 0)
-    if not registry_readable:
-        return {
-            "status": "error",
-            "message": "Skill signer trust posture could not be established because the package registry is unreadable.",
-            "detail": {"registryReadable": False, "readOnly": True},
-        }
-    warn = installed_count > 0 and signer_count == 0
-    return {
-        "status": "warning" if warn else "ok",
-        "message": "Installed Skill packages have no trusted signer policy." if warn else "Skill signer trust posture is bounded.",
-        "detail": {"trustedSignerCount": signer_count, "installedPackageCount": installed_count, "readOnly": True},
-    }
-
-
-def build_doctor_service_context(
-    project_path: str | None = None, *, health: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    if health is None:
-        health = build_agentic_app_health() if project_path is None else build_agentic_app_health(project_path)
-    selected_project = _selected_project_path_from_health(health) if project_path is None else project_path
-    gateway_config = AGENT_GATEWAY.external_config.ensure_config()
-    server_config = getattr(CURRENT_UVICORN_SERVER, "config", None)
-    host = str(getattr(server_config, "host", "127.0.0.1") or "127.0.0.1")
-    port = int(getattr(server_config, "port", 8757) or 8757)
-    skill_registry_readable = True
-    try:
-        package_service = SKILL_PACKAGES.skill_package_service()
-        package_registry = package_service.load_registry()
-        installed_packages = package_service.list_installed()
-        governance = package_registry.get("governance") if isinstance(package_registry.get("governance"), dict) else {}
-        trusted = governance.get("trusted_signers") or governance.get("trustedSigners") or []
-        trusted_count = len(trusted) if isinstance(trusted, (list, dict)) else 0
-    except Exception:
-        installed_packages = []
-        trusted_count = 0
-        skill_registry_readable = False
-    execution_mode = str(gateway_config.execution_mode or "approval")
-    broad_writes = bool(gateway_config.enabled and execution_mode in {"auto", "roslyn_full_auto"})
-    full_permission = execution_mode == "roslyn_full_auto"
-    packaged = bool(getattr(sys, "frozen", False))
-    backend_path = Path(sys.executable) if packaged else runtime_paths.ROOT_DIR / "backend" / "vrcforge_backend.exe"
-    return {
-        "health": health,
-        "selected_project_path": selected_project,
-        "app_config": {"path": CONFIG_PATH},
-        "doctor_port": {
-            "host": host,
-            "port": port,
-            "gatewayUrl": AGENT_GATEWAY.public_base_url,
-            "currentPid": os.getpid(),
-            "ownerPid": os.getpid() if BACKEND_OWNER_LEASE.owned else None,
-            "ownerLeaseOwned": BACKEND_OWNER_LEASE.owned,
-        },
-        "desktop_install": {
-            "packaged": packaged,
-            "manifestPath": runtime_paths.ROOT_DIR / "payload-integrity.json",
-            "desktopVersion": os.environ.get("VRCFORGE_DESKTOP_VERSION", app.version),
-            "desktopPath": runtime_paths.ROOT_DIR / "VRCForge.exe",
-            "backendPath": backend_path,
-            "versionPath": runtime_paths.ROOT_DIR / "VERSION",
-            "stateDir": runtime_paths.USER_DATA_DIR,
-        },
-        "security": {
-            "external_writes": {
-                "broadPermissions": broad_writes,
-                "approvalRequired": not broad_writes,
-                "checkpointRequired": True,
-                "fullPermission": full_permission,
-            },
-            "bind_auth": {"publicBind": host not in {"127.0.0.1", "::1", "localhost"}, "tokenRequired": gateway_config.require_token, "tokenStrong": len(gateway_config.token) >= 32},
-            "mcp_exposure": {"broadExposure": host not in {"127.0.0.1", "::1", "localhost"}, "writeToolsSupervised": True},
-            "process_exec": {
-                "unsafeExec": full_permission or (broad_writes and gateway_config.developer_options_enabled),
-                "approvalRequired": not broad_writes,
-                "policyBounded": not full_permission,
-                "fullPermission": full_permission,
-            },
-        },
-        "security_meta": {
-            "developerOptionsEnabled": gateway_config.developer_options_enabled,
-            "tokenCreatedAt": getattr(gateway_config, "token_created_at", ""),
-            "tokenRotatedAt": getattr(gateway_config, "token_rotated_at", ""),
-            "trustedSignerCount": trusted_count,
-            "installedSkillPackageCount": len(installed_packages),
-            "skillRegistryReadable": skill_registry_readable,
-        },
-    }
-
-
-def app_doctor_service() -> DoctorService:
-    global _APP_DOCTOR_SERVICE
-    with _APP_DOCTOR_SERVICE_LOCK:
-        if _APP_DOCTOR_SERVICE is not None:
-            return _APP_DOCTOR_SERVICE
-        service = DoctorService(build_doctor_service_context)
-        service.register_rule(DoctorRule("app.runtime_settings", "Runtime", "Runtime settings", _detect_runtime_settings_doctor))
-        service.register_rule(DoctorRule("checkpoint.backend", "Rollback", "Checkpoint backend", _detect_checkpoint_doctor, _repair_checkpoint_doctor))
-        service.register_rule(DoctorRule("skills.registry", "Skills", "Skill registry", _detect_skills_doctor, _repair_skills_doctor))
-        service.register_rule(DoctorRule("session.storage", "Session storage", "Session store integrity", _detect_session_storage_doctor, _repair_session_storage_doctor))
-        service.register_rule(DoctorRule("unity.mcp.package", "Unity environment", "VRCForge MCP Core", _doctor_component_detect("mcpPackageConfigured")))
-        service.register_rule(DoctorRule("unity.mcp.bridge", "Unity environment", "Unity MCP bridge", _doctor_component_detect("unityMcpBridgeReachable"), _repair_unity_bridge_doctor))
-        service.register_rule(DoctorRule("unity.mcp.instance", "Unity environment", "Unity instance registration", _doctor_component_detect("unityMcpInstance"), _repair_unity_bridge_doctor))
-        service.register_rule(DoctorRule("security.developer_options", "Security", "Developer Options posture", _detect_security_developer_options))
-        service.register_rule(DoctorRule("security.gateway_token_age", "Security", "Gateway token age", _detect_security_token_age))
-        service.register_rule(DoctorRule("security.trusted_signers", "Security", "Trusted Skill signers", _detect_security_trusted_signers))
-        _APP_DOCTOR_SERVICE = service
-        return service
-
-
-DOCTOR_RULE_COPY: dict[str, tuple[str, str]] = {
-    "app.config": ("Provider and vision settings must remain recoverable without silently discarding unknown or legacy values.", "Run Safe fix to create a verified backup and canonicalize a valid document."),
-    "app.runtime_settings": ("The runtime settings file controls Unity bridge defaults and legacy provider fallback.", "Repair the file manually when fallback mode is active; Doctor never replaces malformed settings with an empty document."),
-    "doctor.port": ("Loopback listener ownership prevents accidental public exposure and ambiguous runtime connections.", "Close the foreign process or change the configured port; Doctor never kills a process."),
-    "desktop.install_integrity": ("Installed desktop and backend bytes must match the package that was built and shipped.", "Reinstall from a verified VRCForge package if version or file hashes do not match."),
-    "checkpoint.backend": ("Every write depends on readable checkpoint evidence for rollback.", "Run Safe fix to recreate missing storage and quarantine malformed JSONL rows."),
-    "skills.registry": ("Only eligible Skills should be exposed to the runtime and external agents.", "Run Safe fix to quarantine broken user manifests and disable signature failures without deleting evidence."),
-    "session.storage": ("Chat, goal, run, and sub-agent continuity depends on durable stores that do not silently lose corrupt records.", "Run Safe fix for app-owned data; Unity-project data remains approval-gated."),
-    "unity.mcp.package": ("The project-scoped MCP Core is bundled with the VRCForge Unity plugin.", "Repair the VRCForge plugin install; no separate MCP package is required."),
-}
-
-
-def _merge_registered_doctor_checks(
-    checks: list[dict[str, Any]], health: dict[str, Any], project_path: str,
-) -> list[dict[str, Any]]:
-    merged = {str(check.get("id") or ""): check for check in checks}
-    context = build_doctor_service_context(project_path, health=health)
-    for detected in app_doctor_service().detect_all(context):
-        check_id = str(detected.get("id") or "")
-        status = str(detected.get("status") or "unknown")
-        if status == "skipped":
-            status = "ok"
-        why, how = DOCTOR_RULE_COPY.get(
-            check_id,
-            ("This posture contributes to VRCForge runtime safety and recoverability.", "Review the diagnostic detail and keep this check within its supervised policy."),
-        )
-        fixable = bool(detected.get("fixable"))
-        actions = (
-            ["repair_unity_bridge", "fix", "retry", "open_logs", "copy_diagnostic_summary"]
-            if check_id in {"unity.mcp.bridge", "unity.mcp.instance"}
-            else ["fix", "retry", "open_logs", "copy_diagnostic_summary"]
-            if fixable
-            else ["retry", "open_logs", "copy_diagnostic_summary"]
-        )
-        merged[check_id] = _doctor_check(
-            check_id,
-            str(detected.get("title") or check_id),
-            status,
-            str(detected.get("message") or "Check completed."),
-            why,
-            how,
-            detected.get("detail"),
-            actions=actions,
-            fixable=fixable,
-            fix_modes=["safe", "force"] if check_id in {"app.config", "unity.mcp.bridge", "unity.mcp.instance"} else (["safe"] if fixable else []),
-        )
-    ordered_ids = [str(check.get("id") or "") for check in checks]
-    extras = [check_id for check_id in merged if check_id not in ordered_ids]
-    return [merged[check_id] for check_id in ordered_ids if check_id in merged] + [merged[check_id] for check_id in extras]
-
-
-@app.get("/api/app/doctor")
-def read_agentic_app_doctor(projectPath: str | None = None) -> dict[str, Any]:
-    project_path = projectPath.strip() if projectPath is not None else None
-    try:
-        report = (
-            DOCTOR_READINESS_REPORT.build_app_doctor_report() if project_path is None
-            else DOCTOR_READINESS_REPORT.build_app_doctor_report(
-                health=build_agentic_app_health(project_path), project_path=project_path,
-            )
-        )
-        report["dataRoot"] = settings_workflow.data_root_status_payload(LOG_DIR)
-        try:
-            diagnostic_params = {"includeResolved": True}
-            if project_path is not None:
-                diagnostic_params["projectRoot"] = project_path
-            report["restoreFailureDiagnostics"] = AGENT_GATEWAY.checkpoint_recovery.doctor_restore_diagnostics(diagnostic_params)
-        except Exception:  # noqa: BLE001 - keep the main Doctor report available without raw exception details.
-            report["restoreFailureDiagnostics"] = {"ok": False, "error": "Recovery failure diagnostics are unavailable."}
-        return report
-    except Exception as exc:  # noqa: BLE001 - doctor must not break first-run desktop startup.
-        checks = [
-            _doctor_check(
-                "desktop.runtime",
-                "Desktop runtime connection",
-                "ok",
-                "Desktop can reach the local VRCForge runtime.",
-                "The desktop UI needs the loopback runtime for chat, tools, approvals, checkpoints, and diagnostics.",
-                "Restart VRCForge or use Retry if this check ever disappears.",
-                {"endpoint": "http://127.0.0.1:8757"},
-            ),
-            _doctor_check(
-                "doctor.degraded",
-                "Doctor report",
-                "warning",
-                f"Doctor diagnostics failed: {exc}",
-                "Doctor should explain optional subsystem failures without blocking normal chat.",
-                "Open logs, copy the diagnostic summary, and continue in manual/read-only mode.",
-                {},
-            ),
-        ]
-        return {
-            "ok": False,
-            "schema": "vrcforge.doctor.v1",
-            "scope": "vrcforge.environment.v1",
-            "projectContentInspected": False,
-            "generatedAt": datetime.now(timezone.utc).isoformat(),
-            "version": app.version,
-            "summary": _doctor_summary(checks),
-            "sections": _doctor_sections(checks),
-            "selectedUnityEnvironment": {
-                "configured": bool(workspace_selection.DASHBOARD_STATE.selected_project_path if project_path is None else project_path),
-                "label": _redact_local_path(workspace_selection.DASHBOARD_STATE.selected_project_path if project_path is None else project_path),
-            },
-            "dataRoot": settings_workflow.data_root_status_payload(LOG_DIR),
-            "checks": checks,
-        }
-
-
-@app.post("/api/app/doctor/unity-mcp/repair")
-async def repair_agentic_app_unity_mcp(request: UnityMcpRepairRequest) -> dict[str, Any]:
-    await DASHBOARD_LOGS.emit_log_async(
-        "info",
-        "doctor",
-        "Unity MCP bridge repair requested.",
-        {
-            "projectPath": request.project_path or workspace_selection.DASHBOARD_STATE.selected_project_path,
-            "allowUnityRelaunch": request.allow_unity_relaunch,
-        },
-    )
-    result = await asyncio.to_thread(repair_unity_mcp_bridge_sync, request)
-    await DASHBOARD_LOGS.emit_log_async(
-        "success" if result.get("ok") else "warn",
-        "doctor",
-        "Unity MCP bridge repair finished.",
-        {
-            "status": result.get("status"),
-            "ok": result.get("ok"),
-            "phaseCount": len(result.get("phases") or []),
-        },
-    )
-    return result
-
-
-def _run_doctor_fix_sync(
-    check_id: str,
-    mode: str = "safe",
-    *,
-    project_path: str | None = None,
-) -> dict[str, Any]:
-    project_override = project_path.strip() if project_path is not None else None
-    if check_id == "app.config":
-        with CONFIG_DOCUMENT_LOCK:
-            result = app_doctor_service().fix(check_id, mode)
-            if result.get("status") == "repaired":
-                PROVIDER_CONFIGURATION.reload_from_disk()
-            return result
-    if project_override is not None and check_id in {"session.storage", "unity.mcp.package", "unity.mcp.bridge", "unity.mcp.instance"}:
-        return app_doctor_service().fix(
-            check_id, mode, context_source=lambda: build_doctor_service_context(project_override),
-        )
-    return app_doctor_service().fix(check_id, mode)
-
-
-def doctor_report_for_agent_sync(params: dict[str, Any] | None = None) -> dict[str, Any]:
-    params = dict(params or {})
-    raw_project = params.get("projectPath") if "projectPath" in params else params.get("project_path")
-    project_path = str(raw_project).strip() if isinstance(raw_project, str) else None
-    return read_agentic_app_doctor(projectPath=project_path or None if project_path is not None else None)
-
-
-def doctor_safe_fix_for_agent_sync(params: dict[str, Any] | None = None) -> dict[str, Any]:
-    params = dict(params or {})
-    check_id = str(params.get("checkId") or params.get("check_id") or "").strip()
-    if not check_id:
-        raise AgentGatewayError("checkId is required.", status_code=400)
-    requested_mode = str(params.get("mode") or "safe").strip().lower()
-    if requested_mode != "safe":
-        raise AgentGatewayError("Only mode='safe' is allowed for Agent Doctor repairs.", status_code=400)
-    raw_project = params.get("projectPath") if "projectPath" in params else params.get("project_path")
-    project_path = str(raw_project).strip() if isinstance(raw_project, str) and raw_project.strip() else None
-    try:
-        result = _run_doctor_fix_sync(check_id, "safe", project_path=project_path)
-    except DoctorServiceError as exc:
-        raise AgentGatewayError(http_error_detail(exc), status_code=exc.status_code) from exc
-    ok = bool(result.get("ok"))
-    changed = bool(result.get("changed"))
-    repair_status = str(result.get("status") or "")
-    verified = ok and repair_status in {"healthy", "repaired"}
-    receipt_status = (
-        "done" if verified
-        else "pending" if repair_status == "queued_for_approval"
-        else "blocked" if repair_status == "needs_user_action"
-        else "failed"
-    )
-    return {
-        **result,
-        "doctorStatus": repair_status,
-        "status": receipt_status,
-        "mutationStarted": changed,
-        "mutationApplied": ok and changed,
-        "committed": ok,
-        "commitState": (
-            "no_change" if ok and not changed
-            else ("committed" if ok else ("not_started" if not changed else "unknown"))
-        ),
-        "verified": verified,
-        "readbackVerified": verified,
-        "readback": {
-            "status": repair_status,
-            "before": result.get("before"),
-            "after": result.get("after"),
-        },
-    }
-
-
-@app.post("/api/app/doctor/fix/{check_id}")
-async def fix_agentic_app_doctor_check(check_id: str, request: DoctorFixRequest) -> dict[str, Any]:
-    await DASHBOARD_LOGS.emit_log_async(
-        "info",
-        "doctor",
-        "Doctor repair requested.",
-        {"checkId": check_id, "mode": request.mode},
-    )
-    try:
-        result = await asyncio.to_thread(
-            _run_doctor_fix_sync,
-            check_id,
-            request.mode,
-            project_path=request.project_path,
-        )
-    except DoctorServiceError as exc:
-        await DASHBOARD_LOGS.emit_log_async(
-            "warn" if exc.status_code < 500 else "error",
-            "doctor",
-            "Doctor repair was not applied.",
-            {"checkId": check_id, "mode": request.mode, "statusCode": exc.status_code},
-        )
-        raise HTTPException(status_code=exc.status_code, detail=http_error_detail(exc)) from exc
-    result_status = str(result.get("status") or "failed")
-    audit_level = (
-        "success"
-        if result_status in {"healthy", "repaired"}
-        else "error"
-        if result_status in {"failed", "error"}
-        else "warn"
-    )
-    await DASHBOARD_LOGS.emit_log_async(
-        audit_level,
-        "doctor",
-        "Doctor repair finished." if audit_level == "success" else "Doctor repair requires follow-up.",
-        {
-            "checkId": check_id,
-            "mode": request.mode,
-            "status": result.get("status"),
-            "changed": bool(result.get("changed")),
-        },
-    )
-    return result
-
-
-@app.get("/api/app/diagnostics")
-def read_app_diagnostics() -> dict[str, Any]:
-    return diagnostics_state()
-
-
-@app.post("/api/app/diagnostics")
-async def update_app_diagnostics(request: DiagnosticsConfigRequest) -> dict[str, Any]:
-    try:
-        payload = await asyncio.to_thread(update_app_diagnostics_guarded, request)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail="Unsupported diagnostic log level.") from exc
-    await DASHBOARD_LOGS.emit_log_async(
-        "success",
-        "diagnostics",
-        "Diagnostics settings updated.",
-        {"debugLogging": payload["debugLogging"], "logLevel": payload["logLevel"]},
-    )
-    return payload
-
-
-def update_app_diagnostics_guarded(request: DiagnosticsConfigRequest) -> dict[str, Any]:
-    with ADVANCED_SETTINGS_TRANSITION_LOCK:
-        if request.log_level == "trace" and not developer_options_enabled_for_diagnostics():
-            raise HTTPException(status_code=409, detail="Trace logging requires Developer Options.")
-        DASHBOARD_LOGS.manager.update_config(
-            log_level=request.log_level,
-            debug_logging=request.debug_logging,
-        )
-        return diagnostics_state()
-
-
-@app.post("/api/app/support-bundle")
-def create_app_support_bundle(request: SupportBundleRequest) -> dict[str, Any]:
-    return build_support_bundle(request)
-
-
-@app.post("/api/app/support-feedback/preview")
-def preview_app_support_feedback(request: SupportFeedbackPreviewRequest) -> dict[str, Any]:
-    """Build a redacted local draft; this route performs no external submission."""
-
-    return build_support_feedback_preview(
-        request.model_dump(by_alias=True),
-        redact=lambda value: redact_support_payload(value),
-    )
-
-
-@app.get("/api/app/support-feedback/bundle-preview")
-def preview_app_support_bundle() -> dict[str, Any]:
-    """Return bounded, redacted excerpts from the newest local support bundle."""
-
-    return preview_latest_support_bundle(
-        SUPPORT_BUNDLE_DIR,
-        redact=lambda value: redact_support_payload(value),
-    )
+DIAGNOSTICS = diagnostic_workflow.Diagnostics(
+    skills=AGENT_GATEWAY.skills,
+    checkpoints=AGENT_GATEWAY.checkpoint_recovery,
+    state_root=lambda: AGENT_GATEWAY.instructions.path.parent,
+    approvals=AGENT_GATEWAY.approval_transactions,
+    gateway_lock=AGENT_GATEWAY._lock,
+    local_write_guard=AGENT_GATEWAY.local_state_write_guard,
+    runtime_run_path=lambda: AGENT_GATEWAY.runtime_runs.log_path,
+    goals=AGENT_GATEWAY.goal,
+    progress_path=lambda: AGENT_GATEWAY.progress.log_path,
+    questions_path=lambda: AGENT_GATEWAY.questions.log_path,
+    subagents=SUB_AGENT_COLLABORATION,
+    skill_packages=SKILL_PACKAGES,
+    skill_package_lock=SKILL_PACKAGE_WRITE_LOCK,
+    artifact_url=lambda path: APP_AUTH.to_artifact_url(path, unity_results.DASHBOARD_ARTIFACTS_DIR),
+    config_lock=CONFIG_DOCUMENT_LOCK,
+    log_dir=LOG_DIR,
+    config_path=CONFIG_PATH,
+    external_config=AGENT_GATEWAY.external_config,
+    listener_address=host_diagnostics.listener_address,
+    gateway_url=lambda: AGENT_GATEWAY.public_base_url,
+    lease_owned=lambda: host_lifecycle.BACKEND_OWNER_LEASE.owned,
+    version=app.version,
+    detect_package=lambda *args: PACKAGE_DETECTION.detect(*args),
+    build_health=lambda *args: WORKSPACE.build_agentic_app_health(*args),
+    build_bootstrap=lambda **kwargs: WORKSPACE.build_agentic_app_bootstrap_payload(**kwargs),
+    readiness_report=DOCTOR_READINESS_REPORT,
+    reload_config=PROVIDER_CONFIGURATION.reload_from_disk,
+    unity_status=UNITY_STATUS,
+    unity_repair_lock=UNITY_MCP_REPAIR_LOCK,
+    load_settings=load_dashboard_settings,
+    logs=DASHBOARD_LOGS,
+    recent_audit_logs=lambda **kwargs: AGENT_GATEWAY.audit.recent_audit_logs(**kwargs),
+    data_root_status=settings_workflow.data_root_status_payload,
+    settings=DIAGNOSTIC_SETTINGS,
+    archive=diagnostic_support.SupportArchive(
+        unity_results.DASHBOARD_ARTIFACTS_DIR / "support-bundles", DIAGNOSTIC_PRIVACY, DASHBOARD_LOGS,
+    ),
+)
+DIAGNOSTICS.doctor_service = partial(host_diagnostics.app_doctor_service, DIAGNOSTICS)
+app.include_router(diagnostic_routes.build_router(DIAGNOSTICS))
 
 
 @app.get("/api/app/tools/registry")
@@ -6114,8 +3578,8 @@ attach_ws(
     app,
     EVENT_BUS,
     validate_request=APP_AUTH.validate_app_request_auth,
-    startup_error=dashboard_runtime_startup_error,
-    hello_snapshot=lambda: build_dashboard_socket_payload(),
+    startup_error=host_lifecycle.dashboard_runtime_startup_error,
+    hello_snapshot=lambda: WORKSPACE.build_dashboard_socket_payload(),
 )
 
 
@@ -6217,7 +3681,7 @@ TELEGRAM_SERVICE = TelegramBotService(
         lookup=_telegram_lookup_question, answer=_telegram_answer_question),
     settings=TelegramSettings(runtime_paths.CONFIG_DIR / "telegram.dpapi"),
     database_path=runtime_paths.USER_DATA_DIR / "telegram" / "bot.sqlite3",
-    owns_backend=lambda: BACKEND_OWNER_LEASE.owned,
+    owns_backend=lambda: host_lifecycle.BACKEND_OWNER_LEASE.owned,
     monitor_snapshot=TelegramDashboardMonitorMapper(
         load_chats=_telegram_chat_snapshot,
         list_runs=lambda **params: AGENT_GATEWAY.runtime_runs.list_runs(limit=10, **params),
@@ -8142,534 +5606,11 @@ class _RuntimePlannerDesktopObservation:
 AGENT_GATEWAY.vision_analyze_fn = vision_audit.PROVIDER_VISION.analyze
 
 
-def read_recent_logs_tool(params: dict[str, Any] | None = None) -> dict[str, Any]:
-    values = params if isinstance(params, dict) else {}
-    raw_source = values.get("source", "memory")
-    if not isinstance(raw_source, str) or not raw_source.strip():
-        raise ValueError("Log source must be memory or disk.")
-    source = raw_source.strip().casefold()
-    limit = max(1, min(int(values.get("limit", 80)), 500))
-    if source == "memory":
-        if "file" in values or "offset" in values:
-            raise ValueError("The file and offset fields are valid only when source is disk.")
-        snapshot = DASHBOARD_LOGS.recent_log_snapshot()
-        return {
-            "ok": True,
-            "source": "memory",
-            "logs": snapshot[-limit:],
-            "agentLogs": AGENT_GATEWAY.audit.recent_audit_logs(limit=limit),
-            "truncated": len(snapshot) > limit,
-        }
-    if source != "disk":
-        raise ValueError("Log source must be memory or disk.")
-    file_name = values.get("file")
-    if file_name is None:
-        if "offset" in values:
-            raise ValueError("The offset field requires an explicit disk filename.")
-        return {"ok": True, "source": "disk", "files": DASHBOARD_LOGS.manager.history_file_names(), "truncated": False}
-    if not isinstance(file_name, str) or not file_name.strip():
-        raise ValueError("A log filename is required when source is disk.")
-    offset = values.get("offset")
-    if offset is not None and (type(offset) is not int or offset < 0):
-        raise ValueError("Log offset must be an integer greater than or equal to 0.")
-    result = DASHBOARD_LOGS.manager.read_history(file_name, limit=limit, offset=offset)
-    return {"ok": True, **result}
-
-
-LAST_RECONCILED_UNITY_KEY: tuple[Any, Any, Any] | None = None
-
-
-async def status_monitor_loop() -> None:
-    global CURRENT_UNITY_STATUS
-    global LAST_STATUS_CONNECTED
-    global LAST_STATUS_FINGERPRINT
-    global LAST_RECONCILED_UNITY_KEY
-
-    while True:
-        snapshot = await asyncio.to_thread(UNITY_STATUS.build_unity_status_snapshot)
-        fingerprint = json.dumps(snapshot, ensure_ascii=False, sort_keys=True)
-        connected = bool(snapshot.get("connected"))
-        core_info = snapshot.get("coreInfo") if isinstance(snapshot.get("coreInfo"), Mapping) else {}
-        reconcile_key = (
-            snapshot.get("instance"),
-            core_info.get("instanceId"),
-            core_info.get("sessionToken"),
-        ) if connected else None
-        became_connected_or_reloaded = connected and (
-            LAST_STATUS_CONNECTED is not True or reconcile_key != LAST_RECONCILED_UNITY_KEY
-        )
-
-        if fingerprint != LAST_STATUS_FINGERPRINT:
-            CURRENT_UNITY_STATUS = snapshot
-            LAST_STATUS_FINGERPRINT = fingerprint
-            await EVENT_BUS.broadcast("unity_status", snapshot)
-
-        if LAST_STATUS_CONNECTED is None or connected != LAST_STATUS_CONNECTED:
-            LAST_STATUS_CONNECTED = connected
-            await DASHBOARD_LOGS.emit_log_async(
-                "success" if connected else "warn",
-                "unity",
-                "Unity MCP connected." if connected else "Unity MCP disconnected.",
-                {
-                    "host": snapshot.get("host"),
-                    "port": snapshot.get("port"),
-                    "instance": snapshot.get("instance"),
-                },
-            )
-        if not connected:
-            LAST_RECONCILED_UNITY_KEY = None
-        elif became_connected_or_reloaded:
-            LAST_RECONCILED_UNITY_KEY = reconcile_key
-            if AGENT_GATEWAY.checkpoint_recovery._active_apply_recoveries():
-                reconciled = await asyncio.to_thread(
-                    AGENT_GATEWAY.approval_transactions.reconcile_unsettled_apply_recoveries,
-                    project_root=str(snapshot.get("projectPath") or ""),
-                )
-                if reconciled:
-                    await EVENT_BUS.broadcast(
-                        "agentRecoveries",
-                        AGENT_GATEWAY.checkpoint_recovery.list_interrupted_apply_recoveries(),
-                    )
-
-        await asyncio.sleep(workspace_selection.DASHBOARD_STATE.status_push_interval_seconds)
-
-
-
-
-def _repair_phase(phase_id: str, status: str, message: str, detail: Any = None) -> dict[str, Any]:
-    if status not in {"ok", "warning", "error", "skipped"}:
-        status = "warning"
-    return {
-        "id": phase_id,
-        "status": status,
-        "message": message,
-        "detail": _redact_doctor_detail(detail),
-    }
-
-
-def _unity_repair_status_summary(
-    status: dict[str, Any],
-    project_root: Path | None = None,
-) -> dict[str, Any]:
-    tools = status.get("tools") if isinstance(status.get("tools"), dict) else {}
-    mcp_health = status.get("mcpHealth") if isinstance(status.get("mcpHealth"), dict) else {}
-    _ = project_root
-    selected_instance_matched = bool(status.get("selectedInstanceMatched"))
-    return {
-        "connected": bool(status.get("connected")),
-        "mcpServerReachable": bool(status.get("mcpServerReachable")),
-        "executionReady": bool(status.get("executionReady")),
-        "blockerCode": str(status.get("blockerCode") or ""),
-        "mcpServerVersion": str(mcp_health.get("version") or mcp_health.get("serverVersion") or ""),
-        "unityMcpPackageVersion": str(status.get("unityMcpPackageVersion") or ""),
-        "unityInstanceRegistered": bool(status.get("unityInstanceRegistered")),
-        "selectedInstanceMatched": selected_instance_matched,
-        "activeInstanceCount": int(status.get("activeInstanceCount") or 0),
-        "coreVersion": str(status.get("coreVersion") or ""),
-        "coreVersionMatched": bool(status.get("coreVersionMatched")),
-        "vrcForgeToolsRegistered": bool(status.get("vrcForgeToolsRegistered")),
-        "totalTools": int(tools.get("totalTools") or 0),
-        "vrcForgeToolsCount": int(tools.get("vrcForgeToolsCount") or 0),
-        "missingRequiredVrcForgeTools": status.get("missingRequiredVrcForgeTools") or [],
-        "readiness": status.get("readiness") if isinstance(status.get("readiness"), dict) else UNITY_STATUS.readiness(status),
-        "toolsError": str(tools.get("error") or ""),
-        "error": str(status.get("error") or ""),
-    }
-
-
-def unity_repair_execution_ready(
-    settings: Settings,
-    summary: dict[str, Any],
-    phases: list[dict[str, Any]],
-    phase_id: str,
-) -> bool:
-    if not workspace_processes.unity_repair_tools_ready(summary):
-        return False
-    probe_ok, probe_detail = workspace_processes.verify_unity_mcp_execution_connection(settings, DASHBOARD_LOGS)
-    phases.append(
-        _repair_phase(
-            phase_id,
-            "ok" if probe_ok else "warning",
-            "Unity MCP tool execution probe succeeded."
-            if probe_ok
-            else "Unity MCP tool list is available, but executing a VRCForge read-only tool failed.",
-            probe_detail,
-        )
-    )
-    return probe_ok
-
-
-def wait_for_unity_tools_ready(
-    settings: Settings,
-    project_root: Path,
-    wait_seconds: int,
-    *,
-    poll_interval_seconds: float = 2.0,
-) -> tuple[bool, dict[str, Any]]:
-    deadline = time.monotonic() + max(1, wait_seconds)
-    latest: dict[str, Any] = {}
-    while time.monotonic() < deadline:
-        status = UNITY_STATUS.build_unity_status_snapshot(settings, project_root)
-        latest = _unity_repair_status_summary(status, project_root)
-        if workspace_processes.unity_repair_tools_ready(latest):
-            return True, latest
-        if poll_interval_seconds > 0:
-            time.sleep(min(poll_interval_seconds, max(0.0, deadline - time.monotonic())))
-    if not latest:
-        latest = _unity_repair_status_summary(
-            UNITY_STATUS.build_unity_status_snapshot(settings, project_root),
-            project_root,
-        )
-    return False, latest
-
-
-def repair_unity_mcp_bridge_sync(request: UnityMcpRepairRequest) -> dict[str, Any]:
-    generated_at = utc_now_iso()
-    if not UNITY_MCP_REPAIR_LOCK.acquire(blocking=False):
-        return {
-            "ok": False,
-            "schema": "vrcforge.unity_mcp_repair.v1",
-            "status": "busy",
-            "generatedAt": generated_at,
-            "projectPath": request.project_path,
-            "phases": [
-                _repair_phase(
-                    "repair_lock",
-                    "warning",
-                    "Another Unity MCP repair is already running. Wait for it to finish, then retry.",
-                )
-            ],
-            "before": {},
-            "after": {},
-        }
-    try:
-        return _repair_unity_mcp_bridge_sync_unlocked(request, generated_at=generated_at)
-    finally:
-        UNITY_MCP_REPAIR_LOCK.release()
-
-
-def _repair_unity_mcp_bridge_sync_unlocked(request: UnityMcpRepairRequest, *, generated_at: str) -> dict[str, Any]:
-    phases: list[dict[str, Any]] = []
-    try:
-        project_root = workspace_processes.resolve_unity_mcp_repair_project(request.project_path)
-        settings = load_dashboard_settings(ConnectionRequest(settings_path=str(workspace_selection.DASHBOARD_STATE.settings_path)))
-        status = UNITY_STATUS.build_unity_status_snapshot(settings, project_root)
-        summary = _unity_repair_status_summary(status, project_root)
-        if not status["connected"] and status.get("unityMcpPackageVersion") == "":
-            phases.append(
-                _repair_phase(
-                    "core_missing",
-                    "warning",
-                    "The selected project needs the bundled VRCForge Core. Use the Core installer, then retry the connection.",
-                )
-            )
-            return {
-                "ok": False,
-                "schema": "vrcforge.unity_mcp_repair.v1",
-                "status": "failed",
-                "nextAction": {"tool": "vrcforge_install_unity_core", "arguments": {"projectPath": str(project_root)}},
-                "generatedAt": generated_at,
-                "projectPath": str(project_root),
-                "phases": phases,
-                "before": summary,
-                "after": summary,
-            }
-
-        if workspace_processes.unity_repair_tools_ready(summary):
-            phases.append(_repair_phase("core_ready", "ok", "The project-scoped VRCForge MCP Core is reachable."))
-            return {
-                "ok": True,
-                "schema": "vrcforge.unity_mcp_repair.v1",
-                "status": "healthy",
-                "generatedAt": generated_at,
-                "projectPath": str(project_root),
-                "phases": phases,
-                "before": summary,
-                "after": summary,
-            }
-
-        launch = workspace_processes.open_unity_project_sync({"projectPath": str(project_root)})
-        changed = launch["status"] == "launched"
-        phases.append(_repair_phase(
-            "open_unity", "ok", "Started the matching Unity Editor." if changed else "The selected project is already open.",
-        ))
-        ready, after = wait_for_unity_tools_ready(settings, project_root, request.wait_seconds)
-        detail = after.get("error") or (after.get("readiness") or {}).get("blockerCode")
-        phases.append(_repair_phase(
-            "core_ready", "ok" if ready else "warning",
-            "The selected project's Core is ready." if ready else "The selected project's Core is not ready yet.",
-            detail,
-        ))
-        return {
-            "ok": ready,
-            "schema": "vrcforge.unity_mcp_repair.v1",
-            "status": "repaired" if ready else "failed",
-            "changed": changed,
-            "generatedAt": generated_at,
-            "projectPath": str(project_root),
-            "phases": phases,
-            "before": summary,
-            "after": after,
-        }
-    except Exception as exc:  # noqa: BLE001 - Doctor repair should report actionable failure instead of crashing the UI.
-        phases.append(_repair_phase("repair", "error", str(exc)))
-        return {
-            "ok": False,
-            "schema": "vrcforge.unity_mcp_repair.v1",
-            "status": "failed",
-            "generatedAt": generated_at,
-            "projectPath": request.project_path,
-            "phases": phases,
-            "before": {},
-            "after": {},
-        }
-
-
-def health_component(status: str, message: str, detail: Any = "") -> dict[str, Any]:
-    if status not in {"ok", "warning", "error", "unknown"}:
-        status = "unknown"
-    return {
-        "status": status,
-        "message": message,
-        "detail": detail,
-    }
-
-
-def build_external_agent_connection_component() -> dict[str, Any]:
-    try:
-        activity = AGENT_GATEWAY.external_mcp_activity_status()
-    except Exception as exc:  # noqa: BLE001 - connection status must not block the desktop shell.
-        return health_component(
-            "unknown",
-            "External Agent connection status is unavailable.",
-            runtime_error_from_exception("external_agent_status_unavailable", exc),
-        )
-    if not activity.get("gatewayEnabled"):
-        return health_component(
-            "unknown",
-            "External Agent access is off.",
-            activity,
-        )
-    if activity.get("connected"):
-        return health_component(
-            "ok",
-            "An authenticated external Agent is connected.",
-            activity,
-        )
-    return health_component(
-        "unknown",
-        "External Agent access is ready; waiting for a connection.",
-        activity,
-    )
-
-
-def probe_directory_write(directory: Path) -> tuple[bool, str]:
-    try:
-        directory.mkdir(parents=True, exist_ok=True)
-        probe_path = directory / ".vrcforge_write_probe"
-        probe_path.write_text("ok", encoding="utf-8")
-        probe_path.unlink(missing_ok=True)
-        return True, ""
-    except Exception as exc:  # noqa: BLE001
-        return False, str(exc)
-
-
-def load_manifest_payload(manifest_path: Path) -> dict[str, Any] | None:
-    if not manifest_path.exists():
-        return None
-    try:
-        payload = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
-    except json.JSONDecodeError:
-        return None
-    return payload if isinstance(payload, dict) else None
-
-
-def build_health_components(
-    settings: Settings,
-    *,
-    selected_project_path: str | None = None,
-    unity_status_override: dict[str, Any] | None = None,
-) -> dict[str, dict[str, Any]]:
-    selected_value = workspace_selection.DASHBOARD_STATE.selected_project_path if selected_project_path is None else selected_project_path
-    selected_project = Path(selected_value) if selected_value else None
-    manifest_path = selected_project / "Packages" / "manifest.json" if selected_project else None
-    manifest_payload = load_manifest_payload(manifest_path) if manifest_path else None
-    dependencies = manifest_payload.get("dependencies") if isinstance(manifest_payload, dict) else {}
-    dependencies = dependencies if isinstance(dependencies, dict) else {}
-
-    config_writable, config_error = probe_directory_write(runtime_paths.CONFIG_DIR)
-    logs_writable, logs_error = probe_directory_write(LOG_DIR)
-    artifacts_writable, artifacts_error = probe_directory_write(ARTIFACTS_DIR)
-
-    dashboard_index = DASHBOARD_DIR / "index.html"
-    dashboard_url = "http://127.0.0.1:8757/"
-    components: dict[str, dict[str, Any]] = {
-        "backend": health_component(
-            "ok",
-            "Backend process is responding.",
-            {"version": app.version, "programDir": str(runtime_paths.ROOT_DIR), "portableMode": runtime_paths.PORTABLE_MODE},
-        ),
-        "dashboardFiles": health_component(
-            "ok" if dashboard_index.exists() else "error",
-            "Dashboard files are present." if dashboard_index.exists() else "Dashboard index.html is missing.",
-            {"index": str(dashboard_index), "dashboardUrl": dashboard_url},
-        ),
-        "configReadWrite": health_component(
-            "ok" if config_writable and runtime_paths.RUNTIME_SETTINGS_PATH.exists() else "warning" if config_writable else "error",
-            "Config directory is writable." if config_writable else "Config directory is not writable.",
-            {"directory": str(runtime_paths.CONFIG_DIR), "settingsPath": str(runtime_paths.RUNTIME_SETTINGS_PATH), "error": config_error},
-        ),
-        "logsWrite": health_component(
-            "ok" if logs_writable else "error",
-            "Logs directory is writable." if logs_writable else "Logs directory is not writable.",
-            {"directory": str(LOG_DIR), "error": logs_error},
-        ),
-        "artifactsWrite": health_component(
-            "ok" if artifacts_writable else "error",
-            "Artifacts directory is writable." if artifacts_writable else "Artifacts directory is not writable.",
-            {"directory": str(ARTIFACTS_DIR), "error": artifacts_error},
-        ),
-    }
-
-    unity_status = (
-        unity_status_override
-        if unity_status_override is not None
-        else CURRENT_UNITY_STATUS or UNITY_STATUS.build_unity_status_snapshot(settings)
-    )
-    if selected_project is None:
-        components["selectedUnityProject"] = health_component("warning", "No Unity project selected.", "")
-        components["unityPluginInstalled"] = health_component("unknown", "Unity plugin status is unknown until a project is selected.", "")
-        components["mcpPackageConfigured"] = health_component("unknown", "VRCForge MCP Core status is unknown until a project is selected.", "")
-    else:
-        required_paths = {
-            "Assets": selected_project / "Assets",
-            "Packages/manifest.json": selected_project / "Packages" / "manifest.json",
-            "ProjectSettings/ProjectVersion.txt": selected_project / "ProjectSettings" / "ProjectVersion.txt",
-        }
-        missing = [label for label, path in required_paths.items() if not path.exists()]
-        components["selectedUnityProject"] = health_component(
-            "ok" if not missing else "error",
-            "Selected Unity project root is valid." if not missing else "Selected Unity project is missing required files.",
-            {"path": str(selected_project), "missing": missing},
-        )
-
-        plugin_path = selected_project / "Assets" / "VRCForge" / "Editor"
-        components["unityPluginInstalled"] = health_component(
-            "ok" if plugin_path.exists() else "error",
-            "VRCForge Unity plugin is installed." if plugin_path.exists() else "VRCForge Unity plugin is missing.",
-            str(plugin_path),
-        )
-
-        mcp_core_installed = unity_status.get("connected") or unity_status.get("unityMcpPackageVersion")
-        components["mcpPackageConfigured"] = health_component(
-            "ok" if mcp_core_installed else "error",
-            "VRCForge MCP Core is bundled with the plugin."
-            if mcp_core_installed
-            else "VRCForge MCP Core is missing from the plugin install.",
-            {"corePath": str(selected_project / "Assets" / "VRCForge" / "Core" / "MCP")},
-        )
-
-    dependency_preflight = unity_status.get("dependencyPreflight") if isinstance(unity_status, dict) else None
-    dependency_blocked = (
-        not unity_status.get("connected")
-        and isinstance(dependency_preflight, dict)
-        and dependency_preflight.get("status") == "error"
-    )
-    if unity_status.get("connected"):
-        components["unityMcpBridgeReachable"] = health_component("ok", "Unity MCP bridge is reachable.", unity_status)
-    else:
-        components["unityMcpBridgeReachable"] = health_component(
-            "error" if dependency_blocked else "warning",
-            str(dependency_preflight.get("message") or "Unity project dependencies are missing.")
-            if dependency_blocked
-            else "Unity MCP bridge is not reachable.",
-            unity_status.get("error") or unity_status,
-        )
-    components["unityMcpInstance"] = health_component(
-        "ok" if unity_status.get("unityInstanceRegistered") else "warning",
-        "Unity instance is registered with MCP." if unity_status.get("unityInstanceRegistered") else "Selected Unity project is not connected.",
-        {
-            "activeInstance": unity_status.get("activeInstance"),
-            "activeInstanceCount": unity_status.get("activeInstanceCount"),
-            "selectedInstanceMatched": unity_status.get("selectedInstanceMatched"),
-        },
-    )
-    missing_tools = unity_status.get("missingRequiredVrcForgeTools") or []
-    vrcforge_tools_registered = bool(unity_status.get("vrcForgeToolsRegistered"))
-    unity_readiness = unity_status.get("readiness") if isinstance(unity_status.get("readiness"), dict) else UNITY_STATUS.readiness(unity_status)
-    components["vrcForgeUnityTools"] = health_component(
-        "ok" if unity_readiness.get("ready") is True else "warning",
-        "VRCForge Unity tools are ready."
-        if unity_readiness.get("ready") is True
-        else "VRCForge Unity tools are not ready.",
-        {
-            "readiness": unity_readiness,
-            "totalTools": (unity_status.get("tools") or {}).get("totalTools"),
-            "vrcForgeToolsCount": (unity_status.get("tools") or {}).get("vrcForgeToolsCount"),
-            "missingRequiredVrcForgeTools": missing_tools,
-            "dependencyPreflight": dependency_preflight,
-        },
-    )
-
-    api_config = PROVIDER_CONFIGURATION.serialize_app_api_config()
-    components["providerConfigPresent"] = health_component(
-        "ok" if api_config.get("configured") is True else "warning",
-        "Provider configuration is present."
-        if api_config.get("configured") is True
-        else f"{api_config.get('providerLabel') or api_config.get('provider') or 'Provider'} API key is not configured.",
-        {"provider": api_config.get("provider"), "model": api_config.get("model")},
-    )
-    agent_health = AGENT_GATEWAY.build_health()
-    components["agentGateway"] = health_component(
-        "ok" if agent_health["enabled"] else "warning",
-        "Agent Gateway is enabled." if agent_health["enabled"] else "Agent Gateway is disabled until enabled in the Launcher.",
-        {
-            "mcpUrl": agent_health["mcpUrl"],
-            "restUrl": agent_health["restUrl"],
-            "pendingApprovalCount": agent_health["pendingApprovalCount"],
-            "allowRoslynAdvanced": agent_health["allowRoslynAdvanced"],
-        },
-    )
-    components["externalAgentConnection"] = build_external_agent_connection_component()
-
-    return components
-
-
-def build_bootstrap_payload() -> dict[str, Any]:
-    return build_dashboard_socket_payload(include_secret=True)
-
-
-def build_dashboard_socket_payload(include_secret: bool = False) -> dict[str, Any]:
-    if CURRENT_UNITY_STATUS is None:
-        status = UNITY_STATUS.build_unity_status_snapshot()
-    else:
-        status = CURRENT_UNITY_STATUS
-    health = build_full_health_payload()
-    api_config = PROVIDER_CONFIGURATION.serialize_api_config(include_secret=include_secret)
-    if not include_secret:
-        health_api_config = health.get("apiConfig")
-        if isinstance(health_api_config, dict):
-            health_api_config.pop("api_key", None)
-        api_config.pop("api_key", None)
-
-    return {
-        "health": health,
-        "state": dashboard_state_snapshot(),
-        "config": {
-            "configPath": str(CONFIG_PATH),
-            "apiConfig": api_config,
-            "effective": PROVIDER_CONFIGURATION.build_effective_model_summary(),
-        },
-        "projects": workspace_selection.PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False),
-        "unityStatus": status,
-    }
-
-
 def _workspace_project_snapshot() -> dict[str, Any]:
     catalogue_scan = workspace_projects.scan_project_catalogues()
     running = workspace_processes.discover_running_unity_projects()
     registered_paths = projects_application.registered_project_paths()
-    status = CURRENT_UNITY_STATUS
+    status = workspace_readiness.CURRENT_UNITY_STATUS
     if status is None:
         try:
             settings = load_dashboard_settings(ConnectionRequest(settings_path=str(workspace_selection.DASHBOARD_STATE.settings_path)))
@@ -9045,7 +5986,7 @@ def validation_environment_status_sync(params: dict[str, Any]) -> dict[str, Any]
     settings = load_dashboard_settings(build_agent_connection_request({**params, "projectPath": project_value}))
     project_root = Path(project_value) if project_value else None
     unity_status = UNITY_STATUS.build_unity_status_snapshot(settings, project_root)
-    components = build_health_components(
+    components = WORKSPACE.build_health_components(
         settings,
         selected_project_path=project_value,
         unity_status_override=unity_status,
@@ -9907,9 +6848,9 @@ def register_agent_gateway_tools() -> None:
     AGENT_GATEWAY.register_tool("vrcforge_tool_registry", "List standardized VRCForge tool metadata for Desktop, MCP, and CLI surfaces.", "read/debug", _build_app_planner_tool_registry, write=False)
     register_reads.register_workspace_reads(
         registry=AGENT_GATEWAY,
-        build_full_health_payload=build_full_health_payload,
+        build_full_health_payload=WORKSPACE.build_full_health_payload,
         dashboard_logs=DASHBOARD_LOGS,
-        doctor_report_for_agent_sync=doctor_report_for_agent_sync,
+        doctor_report_for_agent_sync=DIAGNOSTICS.doctor_report_for_agent_sync,
         external_connectors=EXTERNAL_CONNECTORS,
         know_yourself_readiness=KNOW_YOURSELF_READINESS,
         load_dashboard_settings=load_dashboard_settings,
@@ -9952,7 +6893,7 @@ def register_agent_gateway_tools() -> None:
         get_unitypackage_import_status_sync=get_unitypackage_import_status_sync,
         preview_move_asset_sync=preview_move_asset_sync,
         publish_project_selection_state=publish_project_selection_state,
-        read_recent_logs_tool=read_recent_logs_tool,
+        read_recent_logs_tool=DIAGNOSTIC_SETTINGS.read_recent_logs_tool,
     )
     register_previews.register_previews(
         register_write_handler=register_write_handler,
@@ -9983,7 +6924,7 @@ def register_agent_gateway_tools() -> None:
         capture_avatar_screenshot_approved_sync=capture_avatar_screenshot_approved_sync,
         checkpoint_recovery=AGENT_GATEWAY.checkpoint_recovery,
         core_write_targets=VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS,
-        doctor_safe_fix_for_agent_sync=doctor_safe_fix_for_agent_sync,
+        doctor_safe_fix_for_agent_sync=DIAGNOSTICS.doctor_safe_fix_for_agent_sync,
         duplicate_project_asset_sync=duplicate_project_asset_sync,
         duplicate_scene_asset_sync=duplicate_scene_asset_sync,
         execute_shell_payload=AGENT_GATEWAY.shell.execute_payload,
@@ -10519,7 +7460,7 @@ PACKAGE_INSTALL_WORKFLOWS = PackageInstallWorkflowService(
         detect_package=PACKAGE_DETECTION.detect,
         addon_frameworks=unity_inspection.ADDON_FRAMEWORKS,
         optimizer_dependencies=OPTIMIZER_DEPENDENCIES,
-        summarize_debug=summarize_debug_payload,
+        summarize_debug=dashboard_log_operations.summarize_debug_payload,
         read_compile_errors=unity_job_status.read_agent_compile_errors,
         redact_support=redaction.redact_sensitive,
         create_apply_request=AGENT_GATEWAY.approval_transactions.create_apply_request,
@@ -10803,223 +7744,59 @@ RUNTIME_PLANNER = RuntimePlannerService(
 AGENT_GATEWAY.bind_runtime_planner(RUNTIME_PLANNER)
 
 
+host_lifecycle.runtime = host_lifecycle.DashboardLifecycle(
+    app_version=app.version,
+    event_bus=EVENT_BUS,
+    logs=DASHBOARD_LOGS,
+    skill_package_write_lock=SKILL_PACKAGE_WRITE_LOCK,
+    skill_packages=SKILL_PACKAGES,
+    skills=AGENT_GATEWAY.skills,
+    runtime_runs=AGENT_GATEWAY.runtime_runs,
+    questions=AGENT_GATEWAY.questions,
+    sub_agents=SUB_AGENT_COLLABORATION,
+    goals=AGENT_GATEWAY.goal,
+    memory_review=MEMORY_REVIEW,
+    desktop=AGENT_GATEWAY.desktop,
+    checkpoint_recovery=AGENT_GATEWAY.checkpoint_recovery,
+    shell=AGENT_GATEWAY.shell,
+    goal_coordinator=BACKGROUND_GOAL_COORDINATOR,
+    background_goals=BACKGROUND_GOALS,
+    provider_configuration=PROVIDER_CONFIGURATION,
+    telegram=TELEGRAM_SERVICE,
+    start_planner=_RUNTIME_PLANNER_MODEL.start,
+    shutdown_planner=_RUNTIME_PLANNER_MODEL.shutdown,
+    start_continuations=AGENT_GATEWAY.start_runtime_continuations,
+    shutdown_continuations=AGENT_GATEWAY.shutdown_runtime_continuations,
+    start_cross_session=lambda: cross_session_conversation_runtime().start(),
+    close_cross_session=close_cross_session_conversation_runtime,
+    replay_parent_continuations=replay_sub_agent_parent_continuations,
+    review_background_blocker=MEMORY_REVIEW_BACKGROUND_BLOCKER,
+    reconcile_trace_policy=DIAGNOSTIC_SETTINGS.reconcile_diagnostic_trace_policy,
+    emit_safety_posture=DIAGNOSTIC_SETTINGS.emit_safety_posture_snapshot,
+    initialize_mcp_mount=initialize_agent_mcp_mount,
+    clear_mcp_mount=partial(_publish_agent_mcp_app, None),
+    monitor_status=partial(
+        workspace_readiness.status_monitor_loop,
+        read_snapshot=UNITY_STATUS.build_unity_status_snapshot,
+        broadcast=EVENT_BUS.broadcast,
+        emit_log=DASHBOARD_LOGS.emit_log_async,
+        active_apply_recoveries=AGENT_GATEWAY.checkpoint_recovery._active_apply_recoveries,
+        reconcile_unsettled=AGENT_GATEWAY.approval_transactions.reconcile_unsettled_apply_recoveries,
+        list_interrupted=AGENT_GATEWAY.checkpoint_recovery.list_interrupted_apply_recoveries,
+    ),
+)
+
+
 app.mount("/", AGENT_MCP_MOUNT, name="agent_mcp")
 
 
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    raw_args = list(sys.argv[1:] if argv is None else argv)
-    if "--cli" in raw_args:
-        cli_index = raw_args.index("--cli")
-        return argparse.Namespace(
-            host="127.0.0.1",
-            port=8757,
-            agent_mcp_stdio=False,
-            preflight=False,
-            json=False,
-            cli=True,
-            no_start=False,
-            start_runtime=False,
-            cleanup_user_data=False,
-            cleanup_user_data_root="",
-            shell_pty_worker=False,
-            protocol_profile="auto",
-            exposure_layer="planning",
-            cli_args=raw_args[cli_index + 1 :],
-        )
-    parser = argparse.ArgumentParser(description="Launch the VRChat Blendshape control dashboard.")
-    parser.add_argument("--host", default="127.0.0.1", help="Dashboard bind host.")
-    parser.add_argument("--port", default=8757, type=int, help="Dashboard bind port.")
-    parser.add_argument("--agent-mcp-stdio", action="store_true", help="Run the external-agent stdio MCP bridge instead of the HTTP backend.")
-    parser.add_argument("--config", default=os.environ.get("VRCFORGE_AGENT_GATEWAY_CONFIG", ""),
-                        help="With --agent-mcp-stdio, read Gateway identity from this config file.")
-    parser.add_argument("--start-runtime", action="store_true", help="With --agent-mcp-stdio, launch VRCForge Desktop when the runtime is offline.")
-    parser.add_argument("--no-start", action="store_true", help="Compatibility flag; stdio runtime auto-launch is disabled by default.")
-    parser.add_argument("--preflight", action="store_true", help="With --agent-mcp-stdio, print a bridge preflight report and exit.")
-    parser.add_argument("--json", action="store_true", help="Compatibility flag for preflight JSON output.")
-    parser.add_argument(
-        "--protocol-profile",
-        choices=("auto", "vrcforge-2026", "mcp-1x"),
-        default=os.environ.get("VRCFORGE_MCP_PROTOCOL_PROFILE", "auto"),
-        help="Negotiated MCP profile for --agent-mcp-stdio; VRCForge 2026 is preferred.",
-    )
-    parser.add_argument(
-        "--exposure-layer",
-        choices=("planning", "execution"),
-        default=os.environ.get("VRCFORGE_MCP_EXPOSURE_LAYER") or None,
-        help=(
-            "With --agent-mcp-stdio, pin the tool catalogue for this stdio client. "
-            "When omitted, the execution catalogue is used and writes follow the App's approval mode."
-        ),
-    )
-    parser.add_argument("--cli", action="store_true", help="Run the VRCForge CLI against the local desktop runtime.")
-    parser.add_argument("--cleanup-user-data", action="store_true", help="Installer helper: remove VRCForge user data and known project chat transcripts.")
-    parser.add_argument("--cleanup-user-data-root", default="", help="Installer helper override for the VRCForge user data root.")
-    parser.add_argument("--shell-pty-worker", action="store_true", help=argparse.SUPPRESS)
-    return parser.parse_args(raw_args)
-
-
-def cleanup_user_data_root(user_data_root: Path) -> dict[str, Any]:
-    root = user_data_root.expanduser().resolve()
-    if root.name.casefold() != "agentic-app" or root.parent.name.casefold() != "vrcforge":
-        raise RuntimeError("Refusing to clean a path outside the VRCForge agentic-app data directory.")
-    projects: set[Path] = set()
-
-    def add_project(value: Any) -> None:
-        text = str(value or "").strip()
-        if not text:
-            return
-        try:
-            path = Path(text).expanduser()
-            if path.is_absolute():
-                projects.add(path.resolve())
-        except OSError:
-            return
-
-    def read_json(path: Path) -> Any:
-        try:
-            return json.loads(path.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001 - uninstall cleanup is best-effort.
-            return None
-
-    index_payload = read_json(root / "chat-projects.json")
-    if isinstance(index_payload, dict):
-        for item in index_payload.get("projectPaths") or []:
-            add_project(item)
-
-    custom_payload = read_json(root / "custom-projects.json")
-    if isinstance(custom_payload, dict):
-        for item in list(custom_payload.get("customPaths") or []) + list(custom_payload.get("hiddenPaths") or []):
-            add_project(item)
-
-    legacy_payload = read_json(root / "chat-transcripts.json")
-    if isinstance(legacy_payload, dict):
-        for chat in legacy_payload.get("chats") or []:
-            if isinstance(chat, dict):
-                add_project(chat.get("projectPath"))
-
-    removed_project_transcripts: list[str] = []
-    for project in sorted(projects, key=lambda path: str(path).casefold()):
-        transcript = project / ".vrcforge" / "chat-transcripts.json"
-        try:
-            if transcript.exists():
-                transcript.unlink()
-                removed_project_transcripts.append(str(transcript))
-            metadata_dir = transcript.parent
-            if metadata_dir.exists() and not any(metadata_dir.iterdir()):
-                metadata_dir.rmdir()
-        except OSError:
-            continue
-
-    root_removed = False
-    try:
-        if root.exists():
-            shutil.rmtree(root)
-            root_removed = True
-    except OSError:
-        root_removed = False
-
-    return {
-        "ok": True,
-        "schema": "vrcforge.installer_cleanup.v1",
-        "userDataRoot": str(root),
-        "rootRemoved": root_removed,
-        "projectTranscriptCount": len(removed_project_transcripts),
-    }
-
-
-def backend_bind_target_occupied(host: str, port: int) -> bool:
-    """Fail closed when the requested HTTP bind target cannot be reserved."""
-
-    try:
-        addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE)
-    except OSError:
-        return True
-    if not addresses:
-        return True
-    seen: set[tuple[int, tuple[Any, ...]]] = set()
-    for family, socket_type, protocol, _canonical_name, address in addresses:
-        key = (family, tuple(address))
-        if key in seen:
-            continue
-        seen.add(key)
-        probe: socket.socket | None = None
-        try:
-            probe = socket.socket(family, socket_type, protocol)
-            if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
-                probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-            probe.bind(address)
-        except OSError:
-            return True
-        finally:
-            if probe is not None:
-                probe.close()
-    return False
-
-
 def main() -> int:
-    args = parse_args()
-    if args.shell_pty_worker:
-        from backend.desktop.agent_shell_pty_worker import run_worker
-
-        return run_worker()
-    if args.cli:
-        from tools.vrcforge_cli import main as cli_main
-
-        return cli_main(args.cli_args)
-    if args.cleanup_user_data:
-        root = Path(args.cleanup_user_data_root).expanduser() if str(args.cleanup_user_data_root or "").strip() else runtime_paths.USER_DATA_DIR
-        print(json.dumps(cleanup_user_data_root(root), ensure_ascii=False, sort_keys=True))
-        return 0
-    if args.agent_mcp_stdio:
-        from tools.vrcforge_agent_mcp_stdio import VRCForgeBridge, configure_utf8_stdio, run_stdio_server
-
-        configure_utf8_stdio()
-
-        no_start_env = str(os.environ.get("VRCFORGE_AGENT_NO_START") or "").strip().lower()
-        start_runtime_env = str(os.environ.get("VRCFORGE_AGENT_START_RUNTIME") or "").strip().lower()
-        no_start = bool(args.no_start or no_start_env in {"1", "true", "yes", "on"})
-        start_runtime = bool(args.start_runtime or start_runtime_env in {"1", "true", "yes", "on"}) and not no_start
-
-        bridge = VRCForgeBridge(
-            base_url=os.environ.get("VRCFORGE_AGENT_BASE_URL", "http://127.0.0.1:8757").rstrip("/"),
-            config_path=Path(args.config).expanduser().resolve() if args.config else None,
-            timeout_seconds=float(os.environ.get("VRCFORGE_AGENT_TIMEOUT", "30")),
-            start_runtime=start_runtime,
-        )
-        if args.preflight:
-            print(json.dumps(bridge.preflight(args.exposure_layer), ensure_ascii=False, indent=2, sort_keys=True))
-            return 0
-        run_stdio_server(
-            bridge,
-            protocol_profile=args.protocol_profile,
-            exposure_layer=bridge.resolve_exposure_layer(args.exposure_layer),
-        )
-        return 0
-    if backend_bind_target_occupied(args.host, args.port):
-        print(
-            f"VRCForge backend refused to start because {args.host}:{args.port} is already occupied.",
-            file=sys.stderr,
-        )
-        return 1
-    if not BACKEND_OWNER_LEASE.acquire():
-        print(
-            f"VRCForge backend refused to start because another runtime owns {BACKEND_OWNER_LEASE.path}.",
-            file=sys.stderr,
-        )
-        return 1
-    try:
-        AGENT_GATEWAY.tool_results.scan_store.reconcile_orphaned_mutations()
-    except Exception:
-        BACKEND_OWNER_LEASE.release()
-        print(
-            "VRCForge backend refused to start because stale scan reconciliation failed.",
-            file=sys.stderr,
-        )
-        return 1
-    if getattr(sys, "frozen", False):
-        install_standard_stream_capture(DASHBOARD_LOGS.manager)
-    run_owned_uvicorn_server(args.host, args.port)
-    return 0
+    return host_cli.main(
+        app,
+        owner_lease=host_lifecycle.BACKEND_OWNER_LEASE,
+        reconcile_scan_mutations=lambda: AGENT_GATEWAY.tool_results.scan_store.reconcile_orphaned_mutations(),
+        log_manager=DASHBOARD_LOGS.manager,
+    )
 
 
 if __name__ == "__main__":

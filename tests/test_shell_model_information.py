@@ -18,8 +18,8 @@ def test_complete_execution_receipt_is_redacted_then_paged(tool):
     assert receipt["cwd"] == cwd
     assert "COMMAND_TAIL" in receipt["command"]
     assert receipt["command"] == command
-    from dashboard_server import redact_support_payload
-    exported = redact_support_payload(receipt)
+    from dashboard_server import DIAGNOSTICS
+    exported = DIAGNOSTICS.archive.redact_support_payload(receipt)
     assert "fixture-secret" not in exported["command"]
     assert "COMMAND_TAIL" in exported["command"]
     assert receipt["command"].count("Write-Output 'inspect'") == 1200

@@ -133,8 +133,8 @@ def test_log_evidence_redacts_tokens_and_absolute_paths() -> None:
     assert evidence["source"] == "disk"
     assert evidence["logs"]
     assert "safe-startup-marker" in json.dumps(evidence, ensure_ascii=False)
-    from dashboard_server import redact_support_payload
-    exported = json.dumps(redact_support_payload(evidence))
+    from dashboard_server import DIAGNOSTICS
+    exported = json.dumps(DIAGNOSTICS.archive.redact_support_payload(evidence))
     assert "safe-startup-marker" in exported
     assert "secret-token" not in exported
     assert "\\".join(("C:", "Users", "ExampleUser")) not in exported

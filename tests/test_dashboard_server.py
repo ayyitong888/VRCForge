@@ -1,3 +1,7 @@
+from backend.workspace import readiness as workspace_readiness
+from backend.host import lifecycle as host_lifecycle
+from backend.host import cli as host_cli
+from backend.host.settings import configure_paths
 from dashboard_api_models import AvatarBlendshapeListRequest
 from unity_execution_plans_scene import build_ensure_animator_state_request, build_ensure_expression_parameter_request
 from unity_execution_plans_workflows import build_workflow_execution_plan
@@ -15,7 +19,7 @@ import time
 import unittest
 import zipfile
 from collections.abc import Callable, Mapping
-from contextlib import contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -47,6 +51,9 @@ from backend.sessions import timeline as chat_timeline
 from backend.sessions import transcripts
 from backend.transport.http import chats as chat_routes
 from backend.transport.http import subagents as subagent_routes
+from doctor_service import DoctorServiceError, DoctorService, PhaseLog
+from session_store_integrity import SessionStoreTarget
+from dashboard_api_models import UnityMcpRepairRequest
 import dashboard_server
 from backend.unity import (
     animation,
@@ -563,6 +570,23 @@ def fake_dashboard_shell_process_ports(
     )
 
 
+@asynccontextmanager
+async def isolated_dashboard_startup_tasks():
+    # Startup owns these references until shutdown drains them on the same loop.
+    with patch.multiple(
+        host_lifecycle,
+        AGENT_MCP_INIT_TASK=None,
+        STATUS_MONITOR_TASK=None,
+        BACKGROUND_GOAL_MONITOR_TASK=None,
+        STARTUP_DEFERRED_MAINTENANCE_TASK=None,
+        SUB_AGENT_CONTINUATION_REPLAY_TASK=None,
+    ):
+        try:
+            yield
+        finally:
+            await host_lifecycle.on_shutdown()
+
+
 class DashboardServerTests(unittest.TestCase):
     def setUp(self) -> None:
         # TestClient shutdown closes the process-owned Provider planner. Each
@@ -603,7 +627,7 @@ class DashboardServerTests(unittest.TestCase):
         unity_shaders.SHADER_TUNING_HISTORY_PATH = tuning_root / "shader_tuning_history.json"
         unity_shaders.SHADER_TUNING_PRESETS_PATH = tuning_root / "shader_tuning_presets.json"
         unity_shaders.SHADER_TUNING_LOCKS_PATH = tuning_root / "shader_tuning_locks.json"
-        dashboard_server.AGENT_GATEWAY.configure_paths(
+        configure_paths(dashboard_server.AGENT_GATEWAY,
             tuning_root / "config" / "agent_gateway.json",
             tuning_root / "agent_gateway",
         )
@@ -646,6 +670,12 @@ class DashboardServerTests(unittest.TestCase):
             },
         )
         self.status_snapshot_patcher.start()
+        # The monitor captures its read port at app composition, before these
+        # per-test Unity probes are installed.
+        self.enterContext(patch.dict(
+            host_lifecycle.runtime.monitor_status.keywords,
+            read_snapshot=lambda: dashboard_server.UNITY_STATUS.build_unity_status_snapshot(),
+        ))
 
     def tearDown(self) -> None:
         self.status_snapshot_patcher.stop()
@@ -659,7 +689,7 @@ class DashboardServerTests(unittest.TestCase):
             unity_shaders.SHADER_TUNING_PRESETS_PATH,
             unity_shaders.SHADER_TUNING_LOCKS_PATH,
         ) = self.original_tuning_paths
-        dashboard_server.AGENT_GATEWAY.configure_paths(*self.original_agent_paths)
+        configure_paths(dashboard_server.AGENT_GATEWAY, *self.original_agent_paths)
         self.tuning_store_dir.cleanup()
 
     def test_websocket_sends_bootstrap_payload(self) -> None:
@@ -672,7 +702,7 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertNotIn("api_key", json.dumps(message["payload"]).lower())
 
     def test_desktop_websocket_hello_does_not_build_full_health(self) -> None:
-        with patch.object(dashboard_server, "build_dashboard_socket_payload", return_value={"health": {}}) as build_payload:
+        with patch.object(dashboard_server.WORKSPACE, "build_dashboard_socket_payload", return_value={"health": {}}) as build_payload:
             with TestClient(dashboard_server.app) as client:
                 with client.websocket_connect("/ws", headers={"Origin": "tauri://localhost"}) as websocket:
                     message = websocket.receive_json()
@@ -1549,9 +1579,9 @@ class DashboardServerTests(unittest.TestCase):
             await asyncio.sleep(60)
 
         with (
-            patch("dashboard_server.build_full_health_payload", side_effect=AssertionError("bootstrap waited for full health")),
+            patch("dashboard_server.WORKSPACE.build_full_health_payload", side_effect=AssertionError("bootstrap waited for full health")),
             patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", side_effect=AssertionError("bootstrap waited for Unity diagnostics")),
-            patch("dashboard_server.status_monitor_loop", side_effect=idle_status_monitor),
+            patch.object(host_lifecycle.runtime, "monitor_status", side_effect=idle_status_monitor),
         ):
             with TestClient(dashboard_server.app) as client:
                 response = client.get("/api/app/bootstrap")
@@ -1567,9 +1597,9 @@ class DashboardServerTests(unittest.TestCase):
         async def idle_status_monitor() -> None:
             await asyncio.sleep(60)
 
-        previous_status = dashboard_server.CURRENT_UNITY_STATUS
-        previous_fingerprint = dashboard_server.LAST_STATUS_FINGERPRINT
-        previous_connected = dashboard_server.LAST_STATUS_CONNECTED
+        previous_status = workspace_readiness.CURRENT_UNITY_STATUS
+        previous_fingerprint = workspace_readiness.LAST_STATUS_FINGERPRINT
+        previous_connected = workspace_readiness.LAST_STATUS_CONNECTED
         snapshot = {
             "connected": True,
             "executionReady": True,
@@ -1585,10 +1615,10 @@ class DashboardServerTests(unittest.TestCase):
             "error": "",
         }
         try:
-            dashboard_server.CURRENT_UNITY_STATUS = {"connected": False}
+            workspace_readiness.CURRENT_UNITY_STATUS = {"connected": False}
             with (
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", return_value=snapshot) as mock_status,
-                patch("dashboard_server.status_monitor_loop", side_effect=idle_status_monitor),
+                patch.object(host_lifecycle.runtime, "monitor_status", side_effect=idle_status_monitor),
                 patch("backend.workspace.snapshot_selection_service.ProjectSnapshotSelectionService.bootstrap_project_snapshot_payload", side_effect=AssertionError("Unity refresh triggered project scan")),
             ):
                 with TestClient(dashboard_server.app) as client:
@@ -1598,14 +1628,14 @@ class DashboardServerTests(unittest.TestCase):
             payload = response.json()
             self.assertEqual(payload["schema"], "vrcforge.unity_readiness_refresh.v1")
             self.assertEqual(payload["unityStatus"], snapshot)
-            self.assertEqual(dashboard_server.CURRENT_UNITY_STATUS, snapshot)
+            self.assertEqual(workspace_readiness.CURRENT_UNITY_STATUS, snapshot)
             self.assertEqual(payload["health"]["components"]["unityMcpBridgeReachable"]["status"], "ok")
             self.assertEqual(payload["health"]["components"]["vrcForgeUnityTools"]["status"], "ok")
             mock_status.assert_called_once_with()
         finally:
-            dashboard_server.CURRENT_UNITY_STATUS = previous_status
-            dashboard_server.LAST_STATUS_FINGERPRINT = previous_fingerprint
-            dashboard_server.LAST_STATUS_CONNECTED = previous_connected
+            workspace_readiness.CURRENT_UNITY_STATUS = previous_status
+            workspace_readiness.LAST_STATUS_FINGERPRINT = previous_fingerprint
+            workspace_readiness.LAST_STATUS_CONNECTED = previous_connected
 
     def test_app_unity_readiness_health_runs_off_event_loop(self) -> None:
         async def exercise() -> None:
@@ -1617,12 +1647,12 @@ class DashboardServerTests(unittest.TestCase):
                 return {"state": {"executionReady": True}}
 
             with (
-                patch.multiple(dashboard_server, CURRENT_UNITY_STATUS=None,
+                patch.multiple(workspace_readiness, CURRENT_UNITY_STATUS=None,
                                LAST_STATUS_FINGERPRINT="", LAST_STATUS_CONNECTED=None),
                 patch.object(type(dashboard_server.UNITY_STATUS), "build_unity_status_snapshot",
                              return_value={"connected": True, "executionReady": True}),
                 patch.object(dashboard_server.EVENT_BUS, "broadcast", new_callable=AsyncMock),
-                patch.object(dashboard_server, "build_bootstrap_app_health", side_effect=build_health),
+                patch.object(dashboard_server.WORKSPACE, "build_bootstrap_app_health", side_effect=build_health),
             ):
                 payload = await dashboard_server.refresh_app_unity_readiness()
             self.assertTrue(payload["health"]["state"]["executionReady"])
@@ -1640,13 +1670,13 @@ class DashboardServerTests(unittest.TestCase):
             "readiness": {"ready": True, "blockerCode": ""},
         }
         with (
-            patch.multiple(dashboard_server, CURRENT_UNITY_STATUS=global_status,
+            patch.multiple(workspace_readiness, CURRENT_UNITY_STATUS=global_status,
                            LAST_STATUS_FINGERPRINT="global", LAST_STATUS_CONNECTED=False),
             patch.object(workspace_selection.DASHBOARD_STATE, "selected_project_path", ""),
             patch.object(type(dashboard_server.UNITY_STATUS), "build_unity_status_snapshot", return_value=scoped_status) as probe,
             patch.object(workspace_projects, "is_unity_project_path", return_value=True),
             patch.object(workspace_projects, "vrcforge_mcp_core_installed", return_value=True),
-            patch.object(dashboard_server, "build_bootstrap_app_health", side_effect=AssertionError("scoped probe built global health")),
+            patch.object(dashboard_server.WORKSPACE, "build_bootstrap_app_health", side_effect=AssertionError("scoped probe built global health")),
             patch.object(dashboard_server.EVENT_BUS, "broadcast", new_callable=AsyncMock) as broadcast,
         ):
             client = TestClient(dashboard_server.app)
@@ -1658,16 +1688,16 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(payload["components"]["mcpPackageConfigured"]["status"], "ok")
             self.assertEqual(payload["components"]["unityMcpBridgeReachable"]["status"], "ok")
             self.assertEqual(payload["components"]["vrcForgeUnityTools"]["status"], "ok")
-            self.assertIs(dashboard_server.CURRENT_UNITY_STATUS, global_status)
-            self.assertEqual(dashboard_server.LAST_STATUS_FINGERPRINT, "global")
+            self.assertIs(workspace_readiness.CURRENT_UNITY_STATUS, global_status)
+            self.assertEqual(workspace_readiness.LAST_STATUS_FINGERPRINT, "global")
             self.assertEqual(workspace_selection.DASHBOARD_STATE.selected_project_path, "")
             probe.assert_called_once_with(project_root=project)
             broadcast.assert_not_awaited()
 
     def test_app_bootstrap_degrades_when_agent_surfaces_fail(self) -> None:
         with (
-            patch.object(dashboard_server.AGENT_GATEWAY, "build_manifest", side_effect=RuntimeError("manifest broken")),
-            patch.object(dashboard_server.AGENT_GATEWAY, "build_health", side_effect=RuntimeError("health broken")),
+            patch.object(dashboard_server.WORKSPACE, "agent_manifest", side_effect=RuntimeError("manifest broken")),
+            patch.object(dashboard_server.WORKSPACE, "agent_health", side_effect=RuntimeError("health broken")),
             patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "permission_state", side_effect=RuntimeError("permission broken")),
             patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "list_approvals", side_effect=RuntimeError("approvals broken")),
         ):
@@ -1710,8 +1740,8 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_app_bootstrap_can_defer_heavy_agent_catalog_without_losing_status(self) -> None:
         with (
-            patch.object(dashboard_server.AGENT_GATEWAY, "build_manifest", side_effect=AssertionError("manifest scanned")) as manifest,
-            patch.object(dashboard_server.AGENT_GATEWAY, "build_health", side_effect=AssertionError("agent health scanned")) as health,
+            patch.object(dashboard_server.WORKSPACE, "agent_manifest", side_effect=AssertionError("manifest scanned")) as manifest,
+            patch.object(dashboard_server.WORKSPACE, "agent_health", side_effect=AssertionError("agent health scanned")) as health,
             TestClient(dashboard_server.app) as client,
         ):
             response = client.get("/api/app/bootstrap", params={"deferAgentCatalog": "true"})
@@ -1737,7 +1767,7 @@ class DashboardServerTests(unittest.TestCase):
             "recentWindowSeconds": 90,
         }
         with (
-            patch.object(dashboard_server.AGENT_GATEWAY, "external_mcp_activity_status", return_value=activity),
+            patch.object(dashboard_server.WORKSPACE, "external_activity", return_value=activity),
             TestClient(dashboard_server.app) as client,
         ):
             response = client.get("/api/app/bootstrap", params={"deferAgentCatalog": "true"})
@@ -1755,8 +1785,8 @@ class DashboardServerTests(unittest.TestCase):
                 "list_approvals",
                 side_effect=RuntimeError("approval store unavailable"),
             ),
-            patch.object(dashboard_server.AGENT_GATEWAY, "build_manifest") as manifest,
-            patch.object(dashboard_server.AGENT_GATEWAY, "build_health") as health,
+            patch.object(dashboard_server.WORKSPACE, "agent_manifest") as manifest,
+            patch.object(dashboard_server.WORKSPACE, "agent_health") as health,
             TestClient(dashboard_server.app) as client,
         ):
             response = client.get("/api/app/bootstrap", params={"deferAgentCatalog": "true"})
@@ -1787,30 +1817,18 @@ class DashboardServerTests(unittest.TestCase):
             await asyncio.sleep(60)
 
         async def exercise() -> None:
-            original_mcp_task = dashboard_server.AGENT_MCP_INIT_TASK
-            original_status_task = dashboard_server.STATUS_MONITOR_TASK
-            original_replay_task = dashboard_server.SUB_AGENT_CONTINUATION_REPLAY_TASK
-            dashboard_server.AGENT_MCP_INIT_TASK = None
-            dashboard_server.STATUS_MONITOR_TASK = None
-            dashboard_server.SUB_AGENT_CONTINUATION_REPLAY_TASK = None
             start_sub_agents = Mock()
             reconcile_sub_agents = Mock(return_value=True)
             replay_parent_continuations = Mock(return_value=0)
             reconcile_shell_continuations = Mock(return_value={"delivered": 0})
-            try:
+            async with isolated_dashboard_startup_tasks():
                 with (
-                    patch("dashboard_server.initialize_agent_mcp_mount", side_effect=slow_mcp_init),
-                    patch("dashboard_server.status_monitor_loop", side_effect=slow_status_loop),
-                    patch("dashboard_server.BACKEND_OWNER_LEASE", SimpleNamespace(owned=True)),
-                    patch.object(
-                        dashboard_server,
-                        "SUB_AGENT_COLLABORATION",
-                        SimpleNamespace(
-                            start=start_sub_agents,
-                            reconcile_startup=reconcile_sub_agents,
-                            replay_parent_continuations=replay_parent_continuations,
-                        ),
-                    ),
+                    patch.object(host_lifecycle.runtime, "initialize_mcp_mount", side_effect=slow_mcp_init),
+                    patch.object(host_lifecycle.runtime, "monitor_status", side_effect=slow_status_loop),
+                    patch("backend.host.lifecycle.BACKEND_OWNER_LEASE", SimpleNamespace(owned=True)),
+                    patch.object(type(host_lifecycle.runtime.sub_agents), "start", start_sub_agents),
+                    patch.object(type(host_lifecycle.runtime.sub_agents), "reconcile_startup", reconcile_sub_agents),
+                    patch.object(type(host_lifecycle.runtime.sub_agents), "replay_parent_continuations", replay_parent_continuations),
                     patch.object(
                         dashboard_server.AGENT_GATEWAY,
                         "reconcile_runtime_shell_continuations",
@@ -1822,34 +1840,20 @@ class DashboardServerTests(unittest.TestCase):
                         return_value={"ok": True, "deliveries": [], "count": 0},
                     ) as reconcile_goal_deliveries,
                 ):
-                    await dashboard_server.on_startup()
+                    await host_lifecycle.on_startup()
+                    await host_lifecycle.STARTUP_DEFERRED_MAINTENANCE_TASK
                     reconcile_sub_agents.assert_called_once_with(
                         refresh_from_disk=True,
                         replay_parent_continuations=False,
                     )
                     start_sub_agents.assert_called_once_with()
                     reconcile_goal_deliveries.assert_called_once_with()
-                    self.assertIsNotNone(dashboard_server.AGENT_MCP_INIT_TASK)
-                    self.assertFalse(dashboard_server.AGENT_MCP_INIT_TASK.done())
-                    self.assertIsNotNone(dashboard_server.SUB_AGENT_CONTINUATION_REPLAY_TASK)
-                    await dashboard_server.SUB_AGENT_CONTINUATION_REPLAY_TASK
+                    self.assertIsNotNone(host_lifecycle.AGENT_MCP_INIT_TASK)
+                    self.assertFalse(host_lifecycle.AGENT_MCP_INIT_TASK.done())
+                    self.assertIsNotNone(host_lifecycle.SUB_AGENT_CONTINUATION_REPLAY_TASK)
+                    await host_lifecycle.SUB_AGENT_CONTINUATION_REPLAY_TASK
                     replay_parent_continuations.assert_called_once_with()
                     reconcile_shell_continuations.assert_called_once_with()
-            finally:
-                for task in (
-                    dashboard_server.AGENT_MCP_INIT_TASK,
-                    dashboard_server.STATUS_MONITOR_TASK,
-                    dashboard_server.SUB_AGENT_CONTINUATION_REPLAY_TASK,
-                ):
-                    if task is not None and not task.done():
-                        task.cancel()
-                        try:
-                            await task
-                        except asyncio.CancelledError:
-                            pass
-                dashboard_server.AGENT_MCP_INIT_TASK = original_mcp_task
-                dashboard_server.STATUS_MONITOR_TASK = original_status_task
-                dashboard_server.SUB_AGENT_CONTINUATION_REPLAY_TASK = original_replay_task
 
         asyncio.run(exercise())
 
@@ -1861,48 +1865,31 @@ class DashboardServerTests(unittest.TestCase):
             await asyncio.sleep(60)
 
         async def exercise() -> None:
-            original_mcp_task = dashboard_server.AGENT_MCP_INIT_TASK
-            original_status_task = dashboard_server.STATUS_MONITOR_TASK
-            dashboard_server.AGENT_MCP_INIT_TASK = None
-            dashboard_server.STATUS_MONITOR_TASK = None
             reconcile_sub_agents = Mock(side_effect=AssertionError("a non-owner must not reconcile sub-agent tasks"))
-            try:
+            async with isolated_dashboard_startup_tasks():
                 with (
-                    patch("dashboard_server.initialize_agent_mcp_mount", side_effect=slow_mcp_init),
-                    patch("dashboard_server.status_monitor_loop", side_effect=slow_status_loop),
-                    patch("dashboard_server.BACKEND_OWNER_LEASE", SimpleNamespace(owned=False)),
+                    patch.object(host_lifecycle.runtime, "initialize_mcp_mount", side_effect=slow_mcp_init),
+                    patch.object(host_lifecycle.runtime, "monitor_status", side_effect=slow_status_loop),
+                    patch("backend.host.lifecycle.BACKEND_OWNER_LEASE", SimpleNamespace(owned=False)),
                     patch.object(
                         dashboard_server.AGENT_GATEWAY.desktop,
                         "embedded_worker_enabled",
                         return_value=False,
                     ),
                     patch("backend.workspace.snapshot_selection_service.ProjectSnapshotSelectionService.load_project_snapshot_cache"),
-                    patch.object(
-                        dashboard_server,
-                        "SUB_AGENT_COLLABORATION",
-                        SimpleNamespace(reconcile_startup=reconcile_sub_agents),
-                    ),
+                    patch.object(type(host_lifecycle.runtime.sub_agents), "reconcile_startup", reconcile_sub_agents),
                     patch.object(
                         dashboard_server.AGENT_GATEWAY.goal,
                         "reconcile_stale_agent_goal_deliveries",
                         side_effect=AssertionError("a non-owner must not reconcile goal deliveries"),
                     ) as reconcile_goal_deliveries,
                 ):
-                    await dashboard_server.on_startup()
+                    await host_lifecycle.on_startup()
+                    await host_lifecycle.STARTUP_DEFERRED_MAINTENANCE_TASK
                     reconcile_sub_agents.assert_not_called()
                     reconcile_goal_deliveries.assert_not_called()
-                    self.assertIsNotNone(dashboard_server.AGENT_MCP_INIT_TASK)
-                    self.assertIsNotNone(dashboard_server.STATUS_MONITOR_TASK)
-            finally:
-                for task in (dashboard_server.AGENT_MCP_INIT_TASK, dashboard_server.STATUS_MONITOR_TASK):
-                    if task is not None and not task.done():
-                        task.cancel()
-                        try:
-                            await task
-                        except asyncio.CancelledError:
-                            pass
-                dashboard_server.AGENT_MCP_INIT_TASK = original_mcp_task
-                dashboard_server.STATUS_MONITOR_TASK = original_status_task
+                    self.assertIsNotNone(host_lifecycle.AGENT_MCP_INIT_TASK)
+                    self.assertIsNotNone(host_lifecycle.STATUS_MONITOR_TASK)
 
         asyncio.run(exercise())
 
@@ -1914,36 +1901,24 @@ class DashboardServerTests(unittest.TestCase):
             await asyncio.sleep(60)
 
         async def exercise(sub_agent_error: Exception | None, goal_error: Exception | None) -> None:
-            original_mcp_task = dashboard_server.AGENT_MCP_INIT_TASK
-            original_status_task = dashboard_server.STATUS_MONITOR_TASK
-            original_replay_task = dashboard_server.SUB_AGENT_CONTINUATION_REPLAY_TASK
-            dashboard_server.AGENT_MCP_INIT_TASK = None
-            dashboard_server.STATUS_MONITOR_TASK = None
-            dashboard_server.SUB_AGENT_CONTINUATION_REPLAY_TASK = None
             start_sub_agents = Mock()
             reconcile_sub_agents = Mock(side_effect=sub_agent_error)
             replay_parent_continuations = Mock(return_value=0)
             reconcile_shell_continuations = Mock(return_value={"delivered": 0})
-            try:
+            async with isolated_dashboard_startup_tasks():
                 with (
-                    patch("dashboard_server.initialize_agent_mcp_mount", side_effect=slow_mcp_init),
-                    patch("dashboard_server.status_monitor_loop", side_effect=slow_status_loop),
-                    patch("dashboard_server.BACKEND_OWNER_LEASE", SimpleNamespace(owned=True)),
+                    patch.object(host_lifecycle.runtime, "initialize_mcp_mount", side_effect=slow_mcp_init),
+                    patch.object(host_lifecycle.runtime, "monitor_status", side_effect=slow_status_loop),
+                    patch("backend.host.lifecycle.BACKEND_OWNER_LEASE", SimpleNamespace(owned=True)),
                     patch.object(
                         dashboard_server.AGENT_GATEWAY.desktop,
                         "embedded_worker_enabled",
                         return_value=False,
                     ),
                     patch("backend.workspace.snapshot_selection_service.ProjectSnapshotSelectionService.load_project_snapshot_cache"),
-                    patch.object(
-                        dashboard_server,
-                        "SUB_AGENT_COLLABORATION",
-                        SimpleNamespace(
-                            start=start_sub_agents,
-                            reconcile_startup=reconcile_sub_agents,
-                            replay_parent_continuations=replay_parent_continuations,
-                        ),
-                    ),
+                    patch.object(type(host_lifecycle.runtime.sub_agents), "start", start_sub_agents),
+                    patch.object(type(host_lifecycle.runtime.sub_agents), "reconcile_startup", reconcile_sub_agents),
+                    patch.object(type(host_lifecycle.runtime.sub_agents), "replay_parent_continuations", replay_parent_continuations),
                     patch.object(
                         dashboard_server.AGENT_GATEWAY,
                         "reconcile_runtime_shell_continuations",
@@ -1956,19 +1931,20 @@ class DashboardServerTests(unittest.TestCase):
                     ) as reconcile_goal_deliveries,
                     patch("dashboard_server.DASHBOARD_LOGS.emit_log") as emit_log,
                 ):
-                    await dashboard_server.on_startup()
+                    await host_lifecycle.on_startup()
+                    await host_lifecycle.STARTUP_DEFERRED_MAINTENANCE_TASK
                     reconcile_sub_agents.assert_called_once_with(
                         refresh_from_disk=True,
                         replay_parent_continuations=False,
                     )
                     start_sub_agents.assert_called_once_with()
                     reconcile_goal_deliveries.assert_called_once_with()
-                    self.assertIsNotNone(dashboard_server.AGENT_MCP_INIT_TASK)
-                    self.assertFalse(dashboard_server.AGENT_MCP_INIT_TASK.done())
-                    self.assertIsNotNone(dashboard_server.STATUS_MONITOR_TASK)
-                    self.assertFalse(dashboard_server.STATUS_MONITOR_TASK.done())
-                    if dashboard_server.SUB_AGENT_CONTINUATION_REPLAY_TASK is not None:
-                        await dashboard_server.SUB_AGENT_CONTINUATION_REPLAY_TASK
+                    self.assertIsNotNone(host_lifecycle.AGENT_MCP_INIT_TASK)
+                    self.assertFalse(host_lifecycle.AGENT_MCP_INIT_TASK.done())
+                    self.assertIsNotNone(host_lifecycle.STATUS_MONITOR_TASK)
+                    self.assertFalse(host_lifecycle.STATUS_MONITOR_TASK.done())
+                    if host_lifecycle.SUB_AGENT_CONTINUATION_REPLAY_TASK is not None:
+                        await host_lifecycle.SUB_AGENT_CONTINUATION_REPLAY_TASK
                     warning_messages = [
                         call.args[2]
                         for call in emit_log.call_args_list
@@ -1998,21 +1974,6 @@ class DashboardServerTests(unittest.TestCase):
                         )
                     replay_parent_continuations.assert_called_once_with()
                     reconcile_shell_continuations.assert_called_once_with()
-            finally:
-                for task in (
-                    dashboard_server.AGENT_MCP_INIT_TASK,
-                    dashboard_server.STATUS_MONITOR_TASK,
-                    dashboard_server.SUB_AGENT_CONTINUATION_REPLAY_TASK,
-                ):
-                    if task is not None and not task.done():
-                        task.cancel()
-                        try:
-                            await task
-                        except asyncio.CancelledError:
-                            pass
-                dashboard_server.AGENT_MCP_INIT_TASK = original_mcp_task
-                dashboard_server.STATUS_MONITOR_TASK = original_status_task
-                dashboard_server.SUB_AGENT_CONTINUATION_REPLAY_TASK = original_replay_task
 
         for sub_agent_error, goal_error in (
             (RuntimeError("sub-agent disk unavailable"), None),
@@ -2024,14 +1985,14 @@ class DashboardServerTests(unittest.TestCase):
     def test_shutdown_does_not_release_the_process_owner_lease(self) -> None:
         async def exercise() -> None:
             originals = (
-                dashboard_server.AGENT_MCP_INIT_TASK,
-                dashboard_server.STATUS_MONITOR_TASK,
+                host_lifecycle.AGENT_MCP_INIT_TASK,
+                host_lifecycle.STATUS_MONITOR_TASK,
                 dashboard_server.AGENT_MCP_APP,
                 dashboard_server.AGENT_MCP_CONTEXT,
                 dashboard_server.AGENT_MCP_MOUNT.app,
             )
-            dashboard_server.AGENT_MCP_INIT_TASK = None
-            dashboard_server.STATUS_MONITOR_TASK = None
+            host_lifecycle.AGENT_MCP_INIT_TASK = None
+            host_lifecycle.STATUS_MONITOR_TASK = None
             dashboard_server.AGENT_MCP_APP = None
             dashboard_server.AGENT_MCP_CONTEXT = None
             dashboard_server.AGENT_MCP_MOUNT.app = None
@@ -2056,7 +2017,7 @@ class DashboardServerTests(unittest.TestCase):
             )
             try:
                 with (
-                    patch("dashboard_server.BACKEND_OWNER_LEASE", lease),
+                    patch("backend.host.lifecycle.BACKEND_OWNER_LEASE", lease),
                     patch.object(
                         dashboard_server.BACKGROUND_GOAL_COORDINATOR,
                         "shutdown",
@@ -2067,8 +2028,8 @@ class DashboardServerTests(unittest.TestCase):
                         "stop_embedded_worker",
                     ),
                     patch.object(
-                        dashboard_server.AGENT_GATEWAY,
-                        "shutdown_runtime_continuations",
+                        host_lifecycle.runtime,
+                        "shutdown_continuations",
                         continuation_shutdown,
                     ),
                     patch.object(
@@ -2077,15 +2038,15 @@ class DashboardServerTests(unittest.TestCase):
                         sub_agent_shutdown,
                     ),
                 ):
-                    await dashboard_server.on_shutdown()
+                    await host_lifecycle.on_shutdown()
                 lease.release.assert_not_called()
                 drain_shutdown.assert_awaited_once_with()
                 continuation_shutdown.assert_called_once_with(5.0)
                 sub_agent_shutdown.assert_called_once_with(5.0)
             finally:
                 (
-                    dashboard_server.AGENT_MCP_INIT_TASK,
-                    dashboard_server.STATUS_MONITOR_TASK,
+                    host_lifecycle.AGENT_MCP_INIT_TASK,
+                    host_lifecycle.STATUS_MONITOR_TASK,
                     dashboard_server.AGENT_MCP_APP,
                     dashboard_server.AGENT_MCP_CONTEXT,
                     dashboard_server.AGENT_MCP_MOUNT.app,
@@ -2273,13 +2234,14 @@ class DashboardServerTests(unittest.TestCase):
             gateway.desktop.request_desktop_action({"action": "browser", "sessionId": "session-a", "message": "open"})
             gateway.goal.create_agent_goal({"title": "Scoped goal", "sessionId": "session-a"})
             gateway.memory_access.create({"scope": "user", "text": "user memory", "kind": "preference"})
-            original_gateway = dashboard_server.AGENT_GATEWAY
-            try:
-                dashboard_server.AGENT_GATEWAY = gateway
-                with TestClient(dashboard_server.app) as client:
-                    response = client.get("/api/app/runtime/snapshot")
-            finally:
-                dashboard_server.AGENT_GATEWAY = original_gateway
+            with (
+                patch.object(dashboard_server.WORKSPACE, "runs", gateway.runtime_runs),
+                patch.object(dashboard_server.WORKSPACE, "desktop", gateway.desktop),
+                patch.object(dashboard_server.WORKSPACE, "goals", gateway.goal),
+                patch.object(dashboard_server.WORKSPACE, "memory", gateway.memory),
+                TestClient(dashboard_server.app) as client,
+            ):
+                response = client.get("/api/app/runtime/snapshot")
 
         self.assertEqual(response.status_code, 200)
         payload = response.json()
@@ -4604,21 +4566,19 @@ class DashboardServerTests(unittest.TestCase):
             approval_b = gateway.approval_transactions.create_apply_request(
                 {"target_tool": "tool_b", "arguments": {"projectRoot": str(project_b)}, "reason": "B"}
             )["approval"]
-            original_gateway = dashboard_server.AGENT_GATEWAY
-            dashboard_server.AGENT_GATEWAY = gateway
-            try:
-                with patch("dashboard_server.build_workspace_diff_summary", return_value={"ok": True}):
-                    snapshot = dashboard_server.read_app_runtime_snapshot(projectRoot=str(project_a))
+            with (
+                patch.object(dashboard_server.WORKSPACE, "approvals", gateway.approval_transactions),
+                patch("backend.application.workspace.build_workspace_diff_summary", return_value={"ok": True}),
+            ):
+                snapshot = dashboard_server.WORKSPACE.runtime_snapshot(project_root=str(project_a))
                 with (
-                    patch("dashboard_server.build_bootstrap_app_health", return_value={}),
-                    patch("dashboard_server.safe_agent_manifest", return_value={}),
-                    patch("dashboard_server.safe_agent_health", return_value={}),
-                    patch("dashboard_server.safe_permission_state", return_value={}),
-                    patch.object(gateway.settings, "advanced_settings_state", return_value={}),
+                    patch.object(dashboard_server.WORKSPACE, "build_bootstrap_app_health", return_value={}),
+                    patch.object(dashboard_server.WORKSPACE, "safe_agent_manifest", return_value={}),
+                    patch.object(dashboard_server.WORKSPACE, "safe_agent_health", return_value={}),
+                    patch.object(dashboard_server.WORKSPACE, "safe_permission_state", return_value={}),
+                    patch.object(dashboard_server.WORKSPACE.settings, "advanced_settings_state", return_value={}),
                 ):
-                    bootstrap = dashboard_server.build_agentic_app_bootstrap_payload()
-            finally:
-                dashboard_server.AGENT_GATEWAY = original_gateway
+                    bootstrap = dashboard_server.WORKSPACE.build_agentic_app_bootstrap_payload()
 
         snapshot_approvals = snapshot["approvals"]
         self.assertEqual(snapshot_approvals["count"], 2)
@@ -4691,9 +4651,10 @@ class DashboardServerTests(unittest.TestCase):
         app_headers = {"Authorization": "Bearer disposable-app-session"}
         with (
             patch.object(dashboard_server, "AGENT_GATEWAY", gateway),
+            patch.object(dashboard_server.WORKSPACE, "external_confirmations", gateway.list_external_mcp_pending_confirmations),
             patch.object(dashboard_server.APP_AUTH, "required", True),
             patch.object(dashboard_server.APP_AUTH, "session_token", "disposable-app-session"),
-            patch.object(dashboard_server, "build_bootstrap_app_health", return_value={}),
+            patch.object(dashboard_server.WORKSPACE, "build_bootstrap_app_health", return_value={}),
             TestClient(dashboard_server.app) as client,
         ):
             before = client.get("/api/app/bootstrap?deferAgentCatalog=true", headers=app_headers).json()
@@ -5287,7 +5248,7 @@ class DashboardServerTests(unittest.TestCase):
 
         try:
             with patch(
-                "dashboard_server._selected_project_path_from_health",
+                "dashboard_server.doctor_checks._selected_project_path_from_health",
                 return_value=private_project_path,
             ), TestClient(dashboard_server.app) as client:
                 response = client.get("/api/app/doctor")
@@ -5337,7 +5298,7 @@ class DashboardServerTests(unittest.TestCase):
             "changed": False,
             "phases": [],
         }
-        with patch("dashboard_server.app_doctor_service", return_value=service):
+        with patch.object(dashboard_server.DIAGNOSTICS, "doctor_service", lambda: service):
             with TestClient(dashboard_server.app) as client:
                 response = client.post(
                     "/api/app/doctor/fix/unity.mcp.package",
@@ -5347,7 +5308,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["schema"], "vrcforge.doctor_fix.v1")
         self.assertEqual(service.fix.call_args.args, ("unity.mcp.package", "safe"))
-        with patch("dashboard_server.build_doctor_service_context", return_value={"selected_project_path": r"C:\FixtureProjects\SelectedAvatar"}) as build_context:
+        with patch("dashboard_server.DIAGNOSTICS.build_doctor_service_context", return_value={"selected_project_path": r"C:\FixtureProjects\SelectedAvatar"}) as build_context:
             context = service.fix.call_args.kwargs["context_source"]()
         build_context.assert_called_once_with(r"C:\FixtureProjects\SelectedAvatar")
         self.assertEqual(context["selected_project_path"], r"C:\FixtureProjects\SelectedAvatar")
@@ -5355,11 +5316,11 @@ class DashboardServerTests(unittest.TestCase):
     def test_generic_doctor_fix_endpoint_emits_terminal_audit_for_service_errors(self) -> None:
         service = Mock()
         service.fix.side_effect = [
-            dashboard_server.DoctorServiceError(409, "approval required"),
-            dashboard_server.DoctorServiceError(500, "repair failed"),
+            DoctorServiceError(409, "approval required"),
+            DoctorServiceError(500, "repair failed"),
         ]
         with (
-            patch("dashboard_server.app_doctor_service", return_value=service),
+            patch.object(dashboard_server.DIAGNOSTICS, "doctor_service", lambda: service),
             patch("dashboard_server.DASHBOARD_LOGS.emit_log_async", new_callable=AsyncMock) as emit_log,
         ):
             with TestClient(dashboard_server.app) as client:
@@ -5383,7 +5344,7 @@ class DashboardServerTests(unittest.TestCase):
             for status in statuses
         ]
         with (
-            patch("dashboard_server.app_doctor_service", return_value=service),
+            patch.object(dashboard_server.DIAGNOSTICS, "doctor_service", lambda: service),
             patch("dashboard_server.DASHBOARD_LOGS.emit_log_async", new_callable=AsyncMock) as emit_log,
         ):
             with TestClient(dashboard_server.app) as client:
@@ -5412,7 +5373,7 @@ class DashboardServerTests(unittest.TestCase):
             "changed": False,
             "phases": [],
         }
-        with patch("dashboard_server.app_doctor_service", return_value=service):
+        with patch.object(dashboard_server.DIAGNOSTICS, "doctor_service", lambda: service):
             with TestClient(dashboard_server.app) as client:
                 response = client.post(
                     "/api/app/doctor/fix/session.storage",
@@ -5421,13 +5382,13 @@ class DashboardServerTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(service.fix.call_args.args, ("session.storage", "safe"))
-        with patch("dashboard_server.build_doctor_service_context", return_value={"selected_project_path": r"C:\FixtureProjects\ActiveAvatar"}) as build_context:
+        with patch("dashboard_server.DIAGNOSTICS.build_doctor_service_context", return_value={"selected_project_path": r"C:\FixtureProjects\ActiveAvatar"}) as build_context:
             context = service.fix.call_args.kwargs["context_source"]()
         build_context.assert_called_once_with(r"C:\FixtureProjects\ActiveAvatar")
         self.assertEqual(context["selected_project_path"], r"C:\FixtureProjects\ActiveAvatar")
 
     def test_doctor_mcp_core_check_is_read_only_and_never_requests_a_package(self) -> None:
-        rule = dashboard_server.app_doctor_service().rules["unity.mcp.package"]
+        rule = dashboard_server.DIAGNOSTICS.doctor_service().rules["unity.mcp.package"]
 
         self.assertEqual(rule.title, "VRCForge MCP Core")
         self.assertFalse(rule.fixable)
@@ -5442,10 +5403,10 @@ class DashboardServerTests(unittest.TestCase):
                 patch("backend.workspace.projects.vrcforge_mcp_core_installed", return_value=True),
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", return_value={"connected": False}),
                 patch("backend.workspace.processes.open_unity_project_sync", return_value={"status": "launched"}) as launch,
-                patch("dashboard_server.wait_for_unity_tools_ready", return_value=(True, {"readiness": {"ready": True}})) as wait,
+                patch("dashboard_server.DIAGNOSTICS.wait_for_unity_tools_ready", return_value=(True, {"readiness": {"ready": True}})) as wait,
             ):
-                result = dashboard_server._repair_unity_bridge_doctor(
-                    {"selected_project_path": str(project)}, "safe", dashboard_server.PhaseLog(),
+                result = dashboard_server.DIAGNOSTICS._repair_unity_bridge_doctor(
+                    {"selected_project_path": str(project)}, "safe", PhaseLog(),
                 )
 
         self.assertEqual(result, {"status": "repaired", "changed": True})
@@ -5570,8 +5531,8 @@ class DashboardServerTests(unittest.TestCase):
                 patch("dashboard_server.subprocess.Popen") as external_start,
                 patch("backend.workspace.processes.launch_unity_project") as launch_unity,
             ):
-                result = dashboard_server.repair_unity_mcp_bridge_sync(
-                    dashboard_server.UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=True)
+                result = dashboard_server.DIAGNOSTICS.repair_unity_mcp_bridge_sync(
+                    UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=True)
                 )
 
         self.assertTrue(result["ok"])
@@ -5590,8 +5551,8 @@ class DashboardServerTests(unittest.TestCase):
                 patch("dashboard_server.subprocess.Popen") as external_start,
                 patch("backend.workspace.processes.launch_unity_project") as launch_unity,
             ):
-                result = dashboard_server.repair_unity_mcp_bridge_sync(
-                    dashboard_server.UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=True)
+                result = dashboard_server.DIAGNOSTICS.repair_unity_mcp_bridge_sync(
+                    UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=True)
                 )
 
         self.assertFalse(result["ok"])
@@ -5604,7 +5565,7 @@ class DashboardServerTests(unittest.TestCase):
     def test_cached_doctor_service_reloads_runtime_settings_on_every_detection(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "settings.json"
-            service = dashboard_server.app_doctor_service()
+            service = dashboard_server.DIAGNOSTICS.doctor_service()
             with patch.object(runtime_paths, "RUNTIME_SETTINGS_PATH", path):
                 path.write_text('{"llm":{"provider":"ollama"}}', encoding="utf-8")
                 healthy = service.detect("app.runtime_settings")
@@ -5645,10 +5606,10 @@ class DashboardServerTests(unittest.TestCase):
                 )
                 with (
                     patch.object(dashboard_server.AGENT_GATEWAY.external_config, "ensure_config", return_value=config),
-                    patch("dashboard_server.build_agentic_app_health", return_value={}),
+                    patch("dashboard_server.WORKSPACE.build_agentic_app_health", return_value={}),
                     patch("dashboard_server.SKILL_PACKAGES.skill_package_service", return_value=package_service),
                 ):
-                    context = dashboard_server.build_doctor_service_context()
+                    context = dashboard_server.DIAGNOSTICS.build_doctor_service_context()
 
                 external = context["security"]["external_writes"]
                 process = context["security"]["process_exec"]
@@ -5656,19 +5617,19 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertEqual(external["fullPermission"], full)
                 self.assertEqual(process["fullPermission"], full)
                 self.assertEqual(
-                    dashboard_server.DoctorService(context).detect("security.external_writes")["status"],
+                    DoctorService(context).detect("security.external_writes")["status"],
                     external_status,
                 )
                 self.assertEqual(
-                    dashboard_server.DoctorService(context).detect("security.process_exec")["status"],
+                    DoctorService(context).detect("security.process_exec")["status"],
                     process_status,
                 )
                 self.assertEqual(
-                    dashboard_server.DoctorService(context).detect("security.bind_auth")["status"],
+                    DoctorService(context).detect("security.bind_auth")["status"],
                     "ok",
                 )
                 self.assertEqual(
-                    dashboard_server.DoctorService(context).detect("security.mcp_exposure")["status"],
+                    DoctorService(context).detect("security.mcp_exposure")["status"],
                     "ok",
                 )
 
@@ -5719,22 +5680,22 @@ class DashboardServerTests(unittest.TestCase):
             store_path.write_bytes(b'{"chats":[')
             project_key = chat_project_index.normalize_chat_project_key(str(project))
             suffix = hashlib.sha256(project_key.encode("utf-8", errors="replace")).hexdigest()[:16]
-            target = dashboard_server.SessionStoreTarget(
+            target = SessionStoreTarget(
                 f"session.chat.project.{suffix}",
                 store_path,
                 "project_owned",
                 "json",
             )
             with (
-                patch("dashboard_server._session_store_targets", return_value=[target]),
+                patch("dashboard_server.DIAGNOSTICS._session_store_targets", return_value=[target]),
                 patch.object(
                     type(dashboard_server.AGENT_GATEWAY.approval_transactions),
                     "create_apply_request",
                     return_value={"ok": True, "status": "pending"},
                 ) as create_request,
             ):
-                phases = dashboard_server.PhaseLog()
-                result = dashboard_server._repair_session_storage_doctor(
+                phases = PhaseLog()
+                result = dashboard_server.DIAGNOSTICS._repair_session_storage_doctor(
                     {"selected_project_path": str(project)},
                     "safe",
                     phases,
@@ -5758,17 +5719,17 @@ class DashboardServerTests(unittest.TestCase):
             store_path = Path(temp_dir) / "chat-transcripts.json"
             original = b'{"version":1,"chats":{}}'
             store_path.write_bytes(original)
-            target = dashboard_server.SessionStoreTarget(
+            target = SessionStoreTarget(
                 "session.chat.app",
                 store_path,
                 "app_owned",
                 "json",
                 required_list_field="chats",
             )
-            with patch("dashboard_server._session_store_targets", return_value=[target]):
-                detected = dashboard_server._detect_session_storage_doctor({})
-                phases = dashboard_server.PhaseLog()
-                repaired = dashboard_server._repair_session_storage_doctor({}, "safe", phases)
+            with patch("dashboard_server.DIAGNOSTICS._session_store_targets", return_value=[target]):
+                detected = dashboard_server.DIAGNOSTICS._detect_session_storage_doctor({})
+                phases = PhaseLog()
+                repaired = dashboard_server.DIAGNOSTICS._repair_session_storage_doctor({}, "safe", phases)
 
             self.assertEqual(detected["status"], "error")
             self.assertEqual(detected["detail"]["appRepairCount"], 1)
@@ -5788,16 +5749,16 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             store_path = Path(temp_dir) / "future-result.json"
             store_path.write_text('{"schema":"future.v9","payload":{}}', encoding="utf-8")
-            target = dashboard_server.SessionStoreTarget(
+            target = SessionStoreTarget(
                 "session.future-result",
                 store_path,
                 "app_owned",
                 "json",
                 ("known.v1",),
             )
-            with patch("dashboard_server._session_store_targets", return_value=[target]):
-                phases = dashboard_server.PhaseLog()
-                result = dashboard_server._repair_session_storage_doctor({}, "safe", phases)
+            with patch("dashboard_server.DIAGNOSTICS._session_store_targets", return_value=[target]):
+                phases = PhaseLog()
+                result = dashboard_server.DIAGNOSTICS._repair_session_storage_doctor({}, "safe", phases)
 
             self.assertEqual(result, {"status": "needs_user_action", "changed": False})
             self.assertEqual(phases.snapshot()[0]["status"], "warning")
@@ -5813,7 +5774,7 @@ class DashboardServerTests(unittest.TestCase):
             store_path.write_bytes(original)
             project_key = chat_project_index.normalize_chat_project_key(str(project))
             suffix = hashlib.sha256(project_key.encode("utf-8", errors="replace")).hexdigest()[:16]
-            target = dashboard_server.SessionStoreTarget(
+            target = SessionStoreTarget(
                 f"session.chat.project.{suffix}", store_path, "project_owned", "json"
             )
             pending = {
@@ -5826,11 +5787,11 @@ class DashboardServerTests(unittest.TestCase):
                 },
             }
             with (
-                patch("dashboard_server._session_store_targets", return_value=[target]),
+                patch("dashboard_server.DIAGNOSTICS._session_store_targets", return_value=[target]),
                 patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "list_approvals", return_value=[pending]),
                 patch.object(type(dashboard_server.AGENT_GATEWAY.approval_transactions), "create_apply_request") as create_request,
             ):
-                result = dashboard_server._repair_session_storage_doctor({}, "safe", dashboard_server.PhaseLog())
+                result = dashboard_server.DIAGNOSTICS._repair_session_storage_doctor({}, "safe", PhaseLog())
 
             self.assertEqual(result["status"], "queued_for_approval")
             create_request.assert_not_called()
@@ -6000,8 +5961,11 @@ class DashboardServerTests(unittest.TestCase):
             }
             manifest.write_bytes(b"changed-after-scan")
 
-            with patch("dashboard_server.AGENT_GATEWAY", gateway):
-                changed = dashboard_server._quarantine_broken_user_skill(candidate)
+            with (
+                patch.object(dashboard_server.DIAGNOSTICS, "skills", gateway.skills),
+                patch.object(dashboard_server.DIAGNOSTICS, "state_root", lambda: gateway.instructions.path.parent),
+            ):
+                changed = dashboard_server.DIAGNOSTICS._quarantine_broken_user_skill(candidate)
 
             self.assertFalse(changed)
             self.assertEqual(manifest.read_bytes(), b"changed-after-scan")
@@ -6026,8 +5990,11 @@ class DashboardServerTests(unittest.TestCase):
                 "manifestDigest": hashlib.sha256(victim_bytes).hexdigest(),
             }
 
-            with patch("dashboard_server.AGENT_GATEWAY", gateway):
-                self.assertFalse(dashboard_server._quarantine_broken_user_skill(linked_candidate))
+            with (
+                patch.object(dashboard_server.DIAGNOSTICS, "skills", gateway.skills),
+                patch.object(dashboard_server.DIAGNOSTICS, "state_root", lambda: gateway.instructions.path.parent),
+            ):
+                self.assertFalse(dashboard_server.DIAGNOSTICS._quarantine_broken_user_skill(linked_candidate))
 
             self.assertEqual(victim.read_bytes(), victim_bytes)
             self.assertTrue(linked_source.is_symlink())
@@ -6050,8 +6017,11 @@ class DashboardServerTests(unittest.TestCase):
                 "manifestDigest": hashlib.sha256(normal_bytes).hexdigest(),
             }
 
-            with patch("dashboard_server.AGENT_GATEWAY", gateway):
-                self.assertFalse(dashboard_server._quarantine_broken_user_skill(normal_candidate))
+            with (
+                patch.object(dashboard_server.DIAGNOSTICS, "skills", gateway.skills),
+                patch.object(dashboard_server.DIAGNOSTICS, "state_root", lambda: gateway.instructions.path.parent),
+            ):
+                self.assertFalse(dashboard_server.DIAGNOSTICS._quarantine_broken_user_skill(normal_candidate))
 
             self.assertEqual(normal.read_bytes(), normal_bytes)
             self.assertEqual(list(external.iterdir()), [])
@@ -6063,60 +6033,53 @@ class DashboardServerTests(unittest.TestCase):
             root = Path(temp_dir)
             gateway = dashboard_server.AgentGateway(root / "config" / "gateway.json", root / "audit")
             with (
-                patch("dashboard_server.AGENT_GATEWAY", gateway),
+                patch.object(dashboard_server.DIAGNOSTICS, "skills", gateway.skills),
                 patch("dashboard_server.SKILL_PACKAGES.skill_package_service", return_value=package_service),
             ):
-                result = dashboard_server.app_doctor_service().fix("skills.registry", "safe")
+                result = dashboard_server.DIAGNOSTICS.doctor_service().fix("skills.registry", "safe")
 
         self.assertFalse(result["ok"])
         self.assertEqual(result["status"], "needs_user_action")
         self.assertEqual(result["after"]["status"], "error")
 
     def test_skill_doctor_repair_is_blocked_by_active_local_state_recovery(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            root = Path(temp_dir)
-            gateway = dashboard_server.AgentGateway(
-                root / "config" / "gateway.json",
-                root / "audit",
+        calls: list[str] = []
+
+        @contextmanager
+        def blocked_guard():
+            calls.append("guard")
+            raise tool_contracts.AgentGatewayError(
+                "active local-state recovery",
+                status_code=409,
             )
-            calls: list[str] = []
+            yield  # pragma: no cover - the active recovery blocks entry.
 
-            @contextmanager
-            def blocked_guard():
-                calls.append("guard")
-                raise tool_contracts.AgentGatewayError(
-                    "active local-state recovery",
-                    status_code=409,
-                )
-                yield  # pragma: no cover - the active recovery blocks entry.
-
-            with (
-                patch("dashboard_server.AGENT_GATEWAY", gateway),
-                patch.object(
-                    gateway,
-                    "local_state_write_guard",
-                    side_effect=lambda: blocked_guard(),
-                ),
-                patch(
-                    "dashboard_server._skill_doctor_snapshot",
-                    side_effect=AssertionError("snapshot must not run"),
-                ),
+        with (
+            patch.object(
+                dashboard_server.DIAGNOSTICS,
+                "local_write_guard",
+                side_effect=lambda: blocked_guard(),
+            ),
+            patch(
+                "dashboard_server.DIAGNOSTICS._skill_doctor_snapshot",
+                side_effect=AssertionError("snapshot must not run"),
+            ),
+        ):
+            with self.assertRaisesRegex(
+                tool_contracts.AgentGatewayError,
+                "active local-state recovery",
             ):
-                with self.assertRaisesRegex(
-                    tool_contracts.AgentGatewayError,
-                    "active local-state recovery",
-                ):
-                    dashboard_server._repair_skills_doctor(
-                        {},
-                        "safe",
-                        dashboard_server.PhaseLog(),
-                    )
+                dashboard_server.DIAGNOSTICS._repair_skills_doctor(
+                    {},
+                    "safe",
+                    PhaseLog(),
+                )
 
-            self.assertEqual(calls, ["guard"])
+        self.assertEqual(calls, ["guard"])
 
     def test_app_doctor_degrades_when_diagnostics_fail(self) -> None:
         with patch(
-            "dashboard_server.DOCTOR_READINESS_REPORT",
+            "dashboard_server.DIAGNOSTICS.readiness_report",
             SimpleNamespace(
                 build_app_doctor_report=Mock(
                     side_effect=RuntimeError(
@@ -6200,7 +6163,7 @@ class DashboardServerTests(unittest.TestCase):
                 patch.object(dashboard_server, "DIAGNOSTIC_PRIVACY", privacy),
                 patch.object(dashboard_server.DASHBOARD_LOGS, "manager", manager),
                 patch.object(dashboard_server, "RECENT_LOGS", manager.recent_entries),
-                patch.object(dashboard_server, "SUPPORT_BUNDLE_DIR", temp_path / "support-bundles"),
+                patch.object(dashboard_server.DIAGNOSTICS.archive, "directory", temp_path / "support-bundles"),
             ):
                 with TestClient(dashboard_server.app) as client:
                     response = client.post(
@@ -15653,10 +15616,10 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_discover_projects_includes_running_unity_project_path(self) -> None:
         previous_selected = workspace_selection.DASHBOARD_STATE.selected_project_path
-        previous_status = dashboard_server.CURRENT_UNITY_STATUS
+        previous_status = workspace_readiness.CURRENT_UNITY_STATUS
         try:
             workspace_selection.DASHBOARD_STATE.selected_project_path = ""
-            dashboard_server.CURRENT_UNITY_STATUS = {"instances": []}
+            workspace_readiness.CURRENT_UNITY_STATUS = {"instances": []}
             with tempfile.TemporaryDirectory() as temp_dir:
                 project = Path(temp_dir) / "Running Avatar"
                 (project / "Assets").mkdir(parents=True)
@@ -15691,7 +15654,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertIn("running-unity", projects[0]["sources"])
         finally:
             workspace_selection.DASHBOARD_STATE.selected_project_path = previous_selected
-            dashboard_server.CURRENT_UNITY_STATUS = previous_status
+            workspace_readiness.CURRENT_UNITY_STATUS = previous_status
 
     @unittest.skip("Replaced by Core-only repair tests; external connector repair is removed.")
     def test_repair_unity_mcp_bridge_already_healthy_noop(self) -> None:
@@ -15722,8 +15685,8 @@ class DashboardServerTests(unittest.TestCase):
                 patch("backend.workspace.processes.verify_unity_mcp_execution_connection", return_value=(True, {"tool": "vrc_check_roslyn_status"})),
                 patch("dashboard_server.subprocess.Popen") as mock_popen,
             ):
-                result = dashboard_server.repair_unity_mcp_bridge_sync(
-                    dashboard_server.UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=True)
+                result = dashboard_server.DIAGNOSTICS.repair_unity_mcp_bridge_sync(
+                    UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=True)
                 )
 
         self.assertTrue(result["ok"])
@@ -15766,8 +15729,8 @@ class DashboardServerTests(unittest.TestCase):
                 patch("dashboard_server.ensure_unity_mcp_server_running", return_value=False),
                 patch("backend.workspace.processes.verify_unity_mcp_execution_connection") as mock_probe,
             ):
-                result = dashboard_server.repair_unity_mcp_bridge_sync(
-                    dashboard_server.UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=False)
+                result = dashboard_server.DIAGNOSTICS.repair_unity_mcp_bridge_sync(
+                    UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=False)
                 )
 
         self.assertFalse(result["ok"])
@@ -15781,8 +15744,8 @@ class DashboardServerTests(unittest.TestCase):
         acquired = dashboard_server.UNITY_MCP_REPAIR_LOCK.acquire(blocking=False)
         self.assertTrue(acquired)
         try:
-            result = dashboard_server.repair_unity_mcp_bridge_sync(
-                dashboard_server.UnityMcpRepairRequest(projectPath=r"C:\Unity\AvatarProject")
+            result = dashboard_server.DIAGNOSTICS.repair_unity_mcp_bridge_sync(
+                UnityMcpRepairRequest(projectPath=r"C:\Unity\AvatarProject")
             )
         finally:
             dashboard_server.UNITY_MCP_REPAIR_LOCK.release()
@@ -15831,8 +15794,8 @@ class DashboardServerTests(unittest.TestCase):
                 ),
                 patch("backend.workspace.processes.launch_unity_project") as mock_launch,
             ):
-                result = dashboard_server.repair_unity_mcp_bridge_sync(
-                    dashboard_server.UnityMcpRepairRequest(projectPath=str(project), unityEditorPath=str(editor), allowUnityRelaunch=True)
+                result = dashboard_server.DIAGNOSTICS.repair_unity_mcp_bridge_sync(
+                    UnityMcpRepairRequest(projectPath=str(project), unityEditorPath=str(editor), allowUnityRelaunch=True)
                 )
 
         self.assertFalse(result["ok"])
@@ -15886,8 +15849,8 @@ class DashboardServerTests(unittest.TestCase):
                 patch("backend.workspace.processes.recent_unity_mcp_execution_error", return_value={}),
                 patch("backend.workspace.processes.close_unity_project_gracefully") as mock_close,
             ):
-                result = dashboard_server.repair_unity_mcp_bridge_sync(
-                    dashboard_server.UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=False, waitSeconds=5)
+                result = dashboard_server.DIAGNOSTICS.repair_unity_mcp_bridge_sync(
+                    UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=False, waitSeconds=5)
                 )
 
         self.assertFalse(result["ok"])
@@ -16182,15 +16145,15 @@ namespace VRCForge.Editor
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", return_value=registered_without_tools),
                 patch("dashboard_server.ensure_unity_mcp_server_running", return_value=True),
                 patch("backend.workspace.processes.wait_for_unity_project_registration", return_value=(True, {"instances": [{"project": project.name}]})),
-                patch("dashboard_server.wait_for_unity_tools_ready", side_effect=[(False, dashboard_server._unity_repair_status_summary(registered_without_tools)), (True, healthy_summary)]),
+                patch("dashboard_server.DIAGNOSTICS.wait_for_unity_tools_ready", side_effect=[(False, dashboard_server.DIAGNOSTICS._unity_repair_status_summary(registered_without_tools)), (True, healthy_summary)]),
                 patch("dashboard_server.post_unity_http_json", return_value=(True, {"ok": True}, "", 200)) as mock_post,
                 patch("backend.workspace.processes.verify_unity_mcp_execution_connection", return_value=(True, {"tool": "vrc_check_roslyn_status"})),
                 patch("backend.workspace.processes.recent_unity_mcp_execution_error", return_value={}),
                 patch("dashboard_server.restart_unity_mcp_server") as mock_restart,
                 patch("backend.workspace.processes.close_unity_project_gracefully") as mock_close,
             ):
-                result = dashboard_server.repair_unity_mcp_bridge_sync(
-                    dashboard_server.UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=False, waitSeconds=5)
+                result = dashboard_server.DIAGNOSTICS.repair_unity_mcp_bridge_sync(
+                    UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=False, waitSeconds=5)
                 )
 
         self.assertTrue(result["ok"])
@@ -16267,14 +16230,14 @@ namespace VRCForge.Editor
                         (True, {"instances": [{"project": project.name}]}),
                     ],
                 ),
-            patch("dashboard_server.wait_for_unity_tools_ready", side_effect=[(False, dashboard_server._unity_repair_status_summary(registered_without_tools)), (True, healthy_summary)]),
+            patch("dashboard_server.DIAGNOSTICS.wait_for_unity_tools_ready", side_effect=[(False, dashboard_server.DIAGNOSTICS._unity_repair_status_summary(registered_without_tools)), (True, healthy_summary)]),
             patch("dashboard_server.restart_unity_mcp_server", return_value=True) as mock_restart,
             patch("backend.workspace.processes.verify_unity_mcp_execution_connection", return_value=(True, {"tool": "vrc_check_roslyn_status"})),
             patch("backend.workspace.processes.recent_unity_mcp_execution_error", return_value={}),
             patch("backend.workspace.processes.close_unity_project_gracefully") as mock_close,
         ):
-                result = dashboard_server.repair_unity_mcp_bridge_sync(
-                    dashboard_server.UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=False, waitSeconds=5)
+                result = dashboard_server.DIAGNOSTICS.repair_unity_mcp_bridge_sync(
+                    UnityMcpRepairRequest(projectPath=str(project), allowUnityRelaunch=False, waitSeconds=5)
                 )
 
         self.assertTrue(result["ok"])
@@ -16335,8 +16298,8 @@ namespace VRCForge.Editor
                 patch("backend.workspace.processes.close_unity_project_gracefully", return_value=(True, "Unity closed cleanly.", {})) as mock_close,
                 patch("backend.workspace.processes.launch_unity_project", return_value=(True, "")) as mock_launch,
             ):
-                result = dashboard_server.repair_unity_mcp_bridge_sync(
-                    dashboard_server.UnityMcpRepairRequest(projectPath=str(project), unityEditorPath=str(editor), allowUnityRelaunch=True)
+                result = dashboard_server.DIAGNOSTICS.repair_unity_mcp_bridge_sync(
+                    UnityMcpRepairRequest(projectPath=str(project), unityEditorPath=str(editor), allowUnityRelaunch=True)
                 )
 
         self.assertTrue(result["ok"])
@@ -16411,7 +16374,7 @@ namespace VRCForge.Editor
                 return status_snapshots.pop(0)
 
             with (
-                patch("dashboard_server.load_dashboard_settings", return_value=settings),
+                patch("dashboard_server.DIAGNOSTICS.load_settings", return_value=settings),
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", side_effect=fake_status_snapshot),
                 patch("dashboard_server.ensure_unity_mcp_server_running", return_value=True),
                 patch(
@@ -16427,8 +16390,8 @@ namespace VRCForge.Editor
                 patch("backend.workspace.processes.launch_unity_project", return_value=(True, "")),
                 patch("dashboard_server.time.sleep"),
             ):
-                result = dashboard_server.repair_unity_mcp_bridge_sync(
-                    dashboard_server.UnityMcpRepairRequest(
+                result = dashboard_server.DIAGNOSTICS.repair_unity_mcp_bridge_sync(
+                    UnityMcpRepairRequest(
                         projectPath=str(project),
                         unityEditorPath=str(editor),
                         allowUnityRelaunch=True,
@@ -16480,7 +16443,7 @@ namespace VRCForge.Editor
             }
 
             with (
-                patch("dashboard_server.load_dashboard_settings", return_value=settings),
+                patch("dashboard_server.DIAGNOSTICS.load_settings", return_value=settings),
                 patch("unity_status_service.UnityStatusService.build_unity_status_snapshot", return_value=offline),
                 patch("dashboard_server.ensure_unity_mcp_server_running", return_value=True),
                 patch(
@@ -16490,14 +16453,14 @@ namespace VRCForge.Editor
                         (True, {"instances": [{"project": project.name, "hash": "abc123"}]}),
                     ],
                 ),
-                patch("dashboard_server.wait_for_unity_tools_ready", return_value=(False, registered_without_tools)) as mock_wait_tools,
+                patch("dashboard_server.DIAGNOSTICS.wait_for_unity_tools_ready", return_value=(False, registered_without_tools)) as mock_wait_tools,
                 patch("dashboard_server.register_vrcforge_unity_tools_from_project", return_value=(False, {"error": "no tools"})),
                 patch("backend.workspace.processes.recent_unity_mcp_execution_error", return_value={}),
                 patch("backend.workspace.processes.close_unity_project_gracefully", return_value=(True, "Unity closed cleanly.", {})),
                 patch("backend.workspace.processes.launch_unity_project", return_value=(True, "")),
             ):
-                result = dashboard_server.repair_unity_mcp_bridge_sync(
-                    dashboard_server.UnityMcpRepairRequest(
+                result = dashboard_server.DIAGNOSTICS.repair_unity_mcp_bridge_sync(
+                    UnityMcpRepairRequest(
                         projectPath=str(project),
                         unityEditorPath=str(editor),
                         allowUnityRelaunch=True,
@@ -16802,7 +16765,7 @@ namespace VRCForge.Editor
             root.mkdir(parents=True)
             (root / "chat-projects.json").write_text(json.dumps({"projectPaths": [str(project)]}), encoding="utf-8")
 
-            payload = dashboard_server.cleanup_user_data_root(root)
+            payload = host_cli.cleanup_user_data_root(root)
 
             self.assertTrue(payload["ok"])
             self.assertTrue(payload["rootRemoved"])
@@ -16813,7 +16776,7 @@ namespace VRCForge.Editor
     def test_cleanup_user_data_root_rejects_unrelated_paths(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             with self.assertRaisesRegex(RuntimeError, "outside the VRCForge agentic-app"):
-                dashboard_server.cleanup_user_data_root(Path(temp_dir) / "not-vrcforge")
+                host_cli.cleanup_user_data_root(Path(temp_dir) / "not-vrcforge")
 
     def test_project_install_request_accepts_camel_case_project_path(self) -> None:
         request = ProjectInstallRequest(projectPath="C:/AvatarProject")
@@ -18093,23 +18056,23 @@ namespace VRCForge.Editor
         self.assertIn("vrcforge.path_to_skill.v1", source)
 
     def test_agent_mcp_stdio_supports_no_start_flag(self) -> None:
-        args = dashboard_server.parse_args(["--agent-mcp-stdio", "--no-start"])
+        args = host_cli.parse_args(["--agent-mcp-stdio", "--no-start"])
 
         self.assertTrue(args.agent_mcp_stdio)
         self.assertTrue(args.no_start)
         self.assertFalse(args.start_runtime)
 
     def test_agent_mcp_stdio_start_runtime_is_explicit_opt_in(self) -> None:
-        default_args = dashboard_server.parse_args(["--agent-mcp-stdio"])
-        start_args = dashboard_server.parse_args(["--agent-mcp-stdio", "--start-runtime"])
+        default_args = host_cli.parse_args(["--agent-mcp-stdio"])
+        start_args = host_cli.parse_args(["--agent-mcp-stdio", "--start-runtime"])
 
         self.assertTrue(default_args.agent_mcp_stdio)
         self.assertFalse(default_args.start_runtime)
         self.assertTrue(start_args.start_runtime)
 
     def test_agent_mcp_stdio_protocol_profile_is_explicit(self) -> None:
-        defaults = dashboard_server.parse_args(["--agent-mcp-stdio"])
-        standard = dashboard_server.parse_args(
+        defaults = host_cli.parse_args(["--agent-mcp-stdio"])
+        standard = host_cli.parse_args(
             ["--agent-mcp-stdio", "--protocol-profile", "mcp-1x", "--exposure-layer", "planning"]
         )
 
@@ -18127,10 +18090,10 @@ namespace VRCForge.Editor
         self.assertEqual(request.client, "deepseekHarness")
 
     def test_agent_mcp_stdio_main_does_not_reconcile_sub_agent_tasks(self) -> None:
-        args = dashboard_server.parse_args(["--agent-mcp-stdio", "--preflight", "--no-start"])
+        args = host_cli.parse_args(["--agent-mcp-stdio", "--preflight", "--no-start"])
         reconcile_sub_agents = Mock(side_effect=AssertionError("stdio mode must not reconcile backend-owned tasks"))
         with (
-            patch("dashboard_server.parse_args", return_value=args),
+            patch("backend.host.cli.parse_args", return_value=args),
             patch.object(
                 dashboard_server,
                 "SUB_AGENT_COLLABORATION",
@@ -18139,7 +18102,7 @@ namespace VRCForge.Editor
             patch("tools.vrcforge_agent_mcp_stdio.VRCForgeBridge") as bridge_class,
             patch("tools.vrcforge_agent_mcp_stdio.configure_utf8_stdio") as configure_utf8_stdio,
             patch.object(
-                dashboard_server.BACKEND_OWNER_LEASE,
+                host_lifecycle.BACKEND_OWNER_LEASE,
                 "acquire",
                 side_effect=AssertionError("stdio mode must not acquire the backend owner lease"),
             ) as acquire_owner,
@@ -18154,10 +18117,10 @@ namespace VRCForge.Editor
         acquire_owner.assert_not_called()
 
     def test_cli_main_does_not_reconcile_sub_agent_tasks(self) -> None:
-        args = dashboard_server.parse_args(["--cli", "skill", "list"])
+        args = host_cli.parse_args(["--cli", "skill", "list"])
         reconcile_sub_agents = Mock(side_effect=AssertionError("CLI mode must not reconcile backend-owned tasks"))
         with (
-            patch("dashboard_server.parse_args", return_value=args),
+            patch("backend.host.cli.parse_args", return_value=args),
             patch.object(
                 dashboard_server,
                 "SUB_AGENT_COLLABORATION",
@@ -18165,7 +18128,7 @@ namespace VRCForge.Editor
             ),
             patch("tools.vrcforge_cli.main", return_value=0) as cli_main,
             patch.object(
-                dashboard_server.BACKEND_OWNER_LEASE,
+                host_lifecycle.BACKEND_OWNER_LEASE,
                 "acquire",
                 side_effect=AssertionError("CLI mode must not acquire the backend owner lease"),
             ) as acquire_owner,
@@ -18178,13 +18141,13 @@ namespace VRCForge.Editor
         acquire_owner.assert_not_called()
 
     def test_backend_main_refuses_an_occupied_bind_target_before_taking_owner(self) -> None:
-        args = dashboard_server.parse_args([])
+        args = host_cli.parse_args([])
         lease = Mock()
         with (
-            patch("dashboard_server.parse_args", return_value=args),
-            patch("dashboard_server.backend_bind_target_occupied", return_value=True),
-            patch("dashboard_server.BACKEND_OWNER_LEASE", lease),
-            patch("dashboard_server.run_owned_uvicorn_server") as run_server,
+            patch("backend.host.cli.parse_args", return_value=args),
+            patch("backend.host.cli.backend_bind_target_occupied", return_value=True),
+            patch("backend.host.lifecycle.BACKEND_OWNER_LEASE", lease),
+            patch("backend.host.server.run_owned_uvicorn_server") as run_server,
             patch("builtins.print"),
         ):
             result = dashboard_server.main()
@@ -18194,26 +18157,26 @@ namespace VRCForge.Editor
         run_server.assert_not_called()
 
     def test_backend_bind_target_probe_detects_a_live_listener(self) -> None:
-        listener = dashboard_server.socket.socket(dashboard_server.socket.AF_INET, dashboard_server.socket.SOCK_STREAM)
+        listener = host_cli.socket.socket(host_cli.socket.AF_INET, host_cli.socket.SOCK_STREAM)
         try:
             listener.bind(("127.0.0.1", 0))
             listener.listen(1)
             port = int(listener.getsockname()[1])
-            self.assertTrue(dashboard_server.backend_bind_target_occupied("127.0.0.1", port))
+            self.assertTrue(host_cli.backend_bind_target_occupied("127.0.0.1", port))
         finally:
             listener.close()
-        self.assertFalse(dashboard_server.backend_bind_target_occupied("127.0.0.1", port))
+        self.assertFalse(host_cli.backend_bind_target_occupied("127.0.0.1", port))
 
     def test_backend_main_refuses_a_second_owner_without_starting_uvicorn(self) -> None:
-        args = dashboard_server.parse_args([])
+        args = host_cli.parse_args([])
         lease = Mock()
         lease.acquire.return_value = False
         lease.path = Path("backend-owner.lock")
         with (
-            patch("dashboard_server.parse_args", return_value=args),
-            patch("dashboard_server.backend_bind_target_occupied", return_value=False),
-            patch("dashboard_server.BACKEND_OWNER_LEASE", lease),
-            patch("dashboard_server.run_owned_uvicorn_server") as run_server,
+            patch("backend.host.cli.parse_args", return_value=args),
+            patch("backend.host.cli.backend_bind_target_occupied", return_value=False),
+            patch("backend.host.lifecycle.BACKEND_OWNER_LEASE", lease),
+            patch("backend.host.server.run_owned_uvicorn_server") as run_server,
             patch("builtins.print"),
         ):
             result = dashboard_server.main()
@@ -18224,7 +18187,7 @@ namespace VRCForge.Editor
         run_server.assert_not_called()
 
     def test_backend_main_keeps_process_owner_with_active_daemon_after_uvicorn_returns(self) -> None:
-        args = dashboard_server.parse_args([])
+        args = host_cli.parse_args([])
         lease = Mock()
         lease.acquire.return_value = True
         stop_worker = threading.Event()
@@ -18232,17 +18195,17 @@ namespace VRCForge.Editor
         worker.start()
         try:
             with (
-                patch("dashboard_server.parse_args", return_value=args),
-                patch("dashboard_server.backend_bind_target_occupied", return_value=False),
-                patch("dashboard_server.BACKEND_OWNER_LEASE", lease),
+                patch("backend.host.cli.parse_args", return_value=args),
+                patch("backend.host.cli.backend_bind_target_occupied", return_value=False),
+                patch("backend.host.lifecycle.BACKEND_OWNER_LEASE", lease),
                 patch.object(dashboard_server.AGENT_GATEWAY.tool_results.scan_store, "reconcile_orphaned_mutations", return_value={"ok": True}) as reconcile,
-                patch("dashboard_server.run_owned_uvicorn_server") as run_server,
+                patch("backend.host.server.run_owned_uvicorn_server") as run_server,
             ):
                 result = dashboard_server.main()
 
             self.assertEqual(result, 0)
             self.assertTrue(worker.is_alive())
-            run_server.assert_called_once_with(args.host, args.port)
+            run_server.assert_called_once_with(dashboard_server.app, args.host, args.port)
             reconcile.assert_called_once_with()
             lease.release.assert_not_called()
         finally:
@@ -18250,19 +18213,19 @@ namespace VRCForge.Editor
             worker.join(timeout=2)
 
     def test_backend_main_releases_owner_when_scan_reconcile_fails(self) -> None:
-        args = dashboard_server.parse_args([])
+        args = host_cli.parse_args([])
         lease = Mock()
         lease.acquire.return_value = True
         with (
-            patch("dashboard_server.parse_args", return_value=args),
-            patch("dashboard_server.backend_bind_target_occupied", return_value=False),
-            patch("dashboard_server.BACKEND_OWNER_LEASE", lease),
+            patch("backend.host.cli.parse_args", return_value=args),
+            patch("backend.host.cli.backend_bind_target_occupied", return_value=False),
+            patch("backend.host.lifecycle.BACKEND_OWNER_LEASE", lease),
             patch.object(
                 dashboard_server.AGENT_GATEWAY.tool_results.scan_store,
                 "reconcile_orphaned_mutations",
                 side_effect=RuntimeError("reconcile failed"),
             ),
-            patch("dashboard_server.run_owned_uvicorn_server") as run_server,
+            patch("backend.host.server.run_owned_uvicorn_server") as run_server,
             patch("builtins.print"),
         ):
             result = dashboard_server.main()
@@ -18661,7 +18624,7 @@ namespace VRCForge.Editor
             "roots": list(workspace_selection.DASHBOARD_STATE.project_roots),
             "selected": workspace_selection.DASHBOARD_STATE.selected_project_path,
             "service": workspace_selection.PROJECT_SNAPSHOT_SELECTION,
-            "unity_status": dashboard_server.CURRENT_UNITY_STATUS,
+            "unity_status": workspace_readiness.CURRENT_UNITY_STATUS,
         }
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
@@ -18691,7 +18654,7 @@ namespace VRCForge.Editor
             }
             service._cache_loaded = True
             workspace_selection.PROJECT_SNAPSHOT_SELECTION = service
-            dashboard_server.CURRENT_UNITY_STATUS = {"instances": []}
+            workspace_readiness.CURRENT_UNITY_STATUS = {"instances": []}
             try:
                 with (
                     patch.dict(
@@ -18720,7 +18683,7 @@ namespace VRCForge.Editor
                 workspace_selection.DASHBOARD_STATE.project_roots = originals["roots"]
                 workspace_selection.DASHBOARD_STATE.selected_project_path = originals["selected"]
                 workspace_selection.PROJECT_SNAPSHOT_SELECTION = originals["service"]
-                dashboard_server.CURRENT_UNITY_STATUS = originals["unity_status"]
+                workspace_readiness.CURRENT_UNITY_STATUS = originals["unity_status"]
 
     def test_discover_projects_merges_active_mcp_instance_by_name(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -18734,8 +18697,8 @@ namespace VRCForge.Editor
                 "m_EditorVersion: 2022.3.22f1\n",
                 encoding="utf-8",
             )
-            original_status = dashboard_server.CURRENT_UNITY_STATUS
-            dashboard_server.CURRENT_UNITY_STATUS = {
+            original_status = workspace_readiness.CURRENT_UNITY_STATUS
+            workspace_readiness.CURRENT_UNITY_STATUS = {
                 "instances": [
                     {
                         "project": "milltina",
@@ -18758,7 +18721,7 @@ namespace VRCForge.Editor
                     with patch.object(workspace_selection.DASHBOARD_STATE, "project_roots", [root]):
                         projects = dashboard_server._workspace_project_snapshot()["projects"]
             finally:
-                dashboard_server.CURRENT_UNITY_STATUS = original_status
+                workspace_readiness.CURRENT_UNITY_STATUS = original_status
 
             milltina = [project for project in projects if project["name"] == "milltina"]
             self.assertEqual(len(milltina), 1)
@@ -18794,7 +18757,7 @@ namespace VRCForge.Editor
             )
 
             with patch.object(workspace_selection.DASHBOARD_STATE, "selected_project_path", ""), patch.object(
-                dashboard_server, "CURRENT_UNITY_STATUS", {"instances": []}
+                workspace_readiness, "CURRENT_UNITY_STATUS", {"instances": []}
             ), patch.dict(
                 os.environ,
                 {"APPDATA": str(roaming_app_data), "LOCALAPPDATA": str(local_app_data)},

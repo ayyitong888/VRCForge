@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.host.settings import configure_paths
 import json
 import os
 import threading
@@ -360,7 +361,7 @@ def test_configure_paths_rebinds_owner_and_clears_transient_authority(tmp_path: 
     assert owner._computer_use_turn_grants  # noqa: SLF001
 
     next_audit = tmp_path / "rebound" / "audit"
-    gateway.configure_paths(tmp_path / "rebound" / "gateway.json", next_audit)
+    configure_paths(gateway, tmp_path / "rebound" / "gateway.json", next_audit)
 
     assert owner.audit_dir == next_audit
     assert owner.capture_dir == next_audit / "desktop-captures"

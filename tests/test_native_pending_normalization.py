@@ -132,7 +132,7 @@ def test_request_assembly_normalizes_and_owner_gate_guards_recovery(tmp_path: Pa
     assert results == {"call_a": "execution_unknown", "call_b": "not_executed"}
     assert turn.messages() == assembled
     # Startup recovery must stay gated on the single-instance owner lease.
-    dashboard_source = Path("dashboard_server.py").read_text(encoding="utf-8")
+    dashboard_source = Path("backend/host/lifecycle.py").read_text(encoding="utf-8")
     recovery_index = dashboard_source.index("recover_interrupted_runs")
     gate_index = dashboard_source.rindex("BACKEND_OWNER_LEASE.owned", 0, recovery_index)
     assert gate_index < recovery_index, "recovery must run only after the owner lease is held"

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.host.settings import configure_paths
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -21,7 +22,7 @@ def docs_profile(tmp_path, monkeypatch):
     monkeypatch.delenv("VRCFORGE_USER_DATA_DIR", raising=False)
     gateway = app.AGENT_GATEWAY
     previous = gateway.external_config.path, gateway.audit_dir
-    gateway.configure_paths(tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
+    configure_paths(gateway, tmp_path / "config" / "agent_gateway.json", tmp_path / "audit")
     gateway.external_config.save_config(AgentGatewayConfig(enabled=True))
     try:
         with app.SKILL_PACKAGE_WRITE_LOCK, gateway.skills.write_lock:
@@ -30,7 +31,7 @@ def docs_profile(tmp_path, monkeypatch):
         assert result["status"] == "application-owned"
         yield app, gateway, tmp_path
     finally:
-        gateway.configure_paths(*previous)
+        configure_paths(gateway, *previous)
 
 
 def test_internal_load_is_agentic_without_automatic_diagnosis(docs_profile, monkeypatch):

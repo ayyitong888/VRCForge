@@ -130,8 +130,8 @@ def test_complete_collection_projection_keeps_private_fields_and_unsafe_identity
         assert safe["name"] == "safe"
         assert safe["targetPath"] == "C:/private/host.txt"
         assert "privateDump" not in safe and "apiKey" not in safe
-        from dashboard_server import redact_support_payload
-        projected = redact_support_payload(current)
+        from dashboard_server import DIAGNOSTICS
+        projected = DIAGNOSTICS.archive.redact_support_payload(current)
         assert "secret-tail" not in json.dumps(projected)
         assert "C:/private/" not in json.dumps(projected)
         path_request = {**request_for(step, "/rows/0/targetPath"), "textOffset": 0}

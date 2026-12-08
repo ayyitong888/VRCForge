@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from backend.host import lifecycle as host_lifecycle
+from backend.host.settings import configure_paths
 import asyncio
 import json
 import threading
@@ -256,7 +258,7 @@ def test_large_audit_tail_scan_is_bounded_and_does_not_take_gateway_state_lock(
 ) -> None:
     gateway = dashboard_server.AGENT_GATEWAY
     original_paths = (gateway.external_config.path, gateway.audit_dir)
-    gateway.configure_paths(tmp_path / "gateway.json", tmp_path / "gateway-audit")
+    configure_paths(gateway, tmp_path / "gateway.json", tmp_path / "gateway-audit")
     gateway.audit_dir.mkdir(parents=True, exist_ok=True)
     gateway.audit.path.write_bytes(
         b'{"oversized":"' + (b"x" * (MEMORY_REVIEW_AUDIT_SCAN_MAX_BYTES + 1024)) + b'"}\n'
@@ -286,7 +288,7 @@ def test_large_audit_tail_scan_is_bounded_and_does_not_take_gateway_state_lock(
             assert completed.wait(timeout=0.5)
         worker.join(timeout=1)
     finally:
-        gateway.configure_paths(*original_paths)
+        configure_paths(gateway, *original_paths)
     events, complete, reason = result["value"]
     assert events == []
     assert complete is False
@@ -303,7 +305,7 @@ def memory_review_dashboard(tmp_path: Path):
     project.mkdir()
     other_project.mkdir()
     unauthorized_project.mkdir()
-    gateway.configure_paths(tmp_path / "gateway.json", tmp_path / "gateway-audit")
+    configure_paths(gateway, tmp_path / "gateway.json", tmp_path / "gateway-audit")
     gateway.external_config.ensure_config()
 
     settings = {"value": _settings()}
@@ -471,7 +473,7 @@ def memory_review_dashboard(tmp_path: Path):
         yield harness
     finally:
         client.close()
-        gateway.configure_paths(*original_paths)
+        configure_paths(gateway, *original_paths)
 
 
 def test_get_is_authoritative_flat_schema_without_candidate_internals(
@@ -1461,7 +1463,7 @@ def test_unreachable_preflight_and_timeout_never_commit_candidates(
     assert snapshot["candidates"] == []
 
     # Reset the isolated store and exercise the watchdog/late-result boundary.
-    dashboard_server.AGENT_GATEWAY.configure_paths(
+    configure_paths(dashboard_server.AGENT_GATEWAY,
         env.root / "gateway-timeout.json",
         env.root / "gateway-timeout-audit",
     )
@@ -2747,7 +2749,7 @@ def test_background_schedule_is_blocked_while_project_write_is_applying(
     configured = env.configure("bounded_background", scope="user")
     assert configured["mode"] == "bounded_background"
 
-    monkeypatch.setattr(type(dashboard_server.BACKEND_OWNER_LEASE), "owned", property(lambda _lease: True))
+    monkeypatch.setattr(type(host_lifecycle.BACKEND_OWNER_LEASE), "owned", property(lambda _lease: True))
     monkeypatch.setattr(
         type(dashboard_server.AGENT_GATEWAY.approval_transactions),
         "has_in_flight_project_write",
@@ -2764,7 +2766,7 @@ def test_background_blocker_uses_live_turn_ownership_not_approval_history(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     gateway = dashboard_server.AGENT_GATEWAY
-    monkeypatch.setattr(type(dashboard_server.BACKEND_OWNER_LEASE), "owned", property(lambda _lease: True))
+    monkeypatch.setattr(type(host_lifecycle.BACKEND_OWNER_LEASE), "owned", property(lambda _lease: True))
     monkeypatch.setattr(type(gateway.approval_transactions), "list_approvals", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(type(gateway.checkpoint_recovery), "_active_apply_recoveries", lambda _service: [])
     monkeypatch.setattr(type(gateway.runtime_runs), "list_runs", lambda *_args, **_kwargs: {"runs": [{"status": "applying"}]})

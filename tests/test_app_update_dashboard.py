@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import asyncio
-
 import pytest
 from fastapi.testclient import TestClient
 
 import dashboard_server
+from backend.host import updates
 
 
 class FakeAppUpdateService:
@@ -28,9 +27,9 @@ class FakeAppUpdateService:
 
 def test_app_update_route_is_app_only_and_has_no_mode(monkeypatch) -> None:
     fake = FakeAppUpdateService()
-    monkeypatch.setattr(dashboard_server, "APP_UPDATE_SERVICE", fake)
+    monkeypatch.setattr(updates, "APP_UPDATE_SERVICE", fake)
 
-    result = asyncio.run(dashboard_server.check_agentic_app_update())
+    result = TestClient(dashboard_server.app).get("/api/app/update").json()
 
     assert result["schema"] == "vrcforge.app_update.v1"
     assert result["shouldNotify"] is False
@@ -48,9 +47,9 @@ def test_app_update_route_is_app_only_and_has_no_mode(monkeypatch) -> None:
 
 def test_app_update_route_forwards_explicit_refresh(monkeypatch) -> None:
     fake = FakeAppUpdateService()
-    monkeypatch.setattr(dashboard_server, "APP_UPDATE_SERVICE", fake)
+    monkeypatch.setattr(updates, "APP_UPDATE_SERVICE", fake)
 
-    asyncio.run(dashboard_server.check_agentic_app_update(refresh=True))
+    TestClient(dashboard_server.app).get("/api/app/update", params={"refresh": "true"}).raise_for_status()
 
     assert fake.calls == 1
     assert fake.refresh is True
@@ -62,7 +61,7 @@ def test_prerelease_update_returns_200_without_blocking_on_stable_feed(monkeypat
         pytest.fail("prerelease should stay on its release channel")
 
     monkeypatch.setattr(dashboard_server.app, "version", version)
-    monkeypatch.setattr(dashboard_server, "APP_UPDATE_SERVICE", None)
+    monkeypatch.setattr(updates, "APP_UPDATE_SERVICE", None)
     monkeypatch.setattr("app_update_service.GitHubReleaseClient.fetch", unexpected_fetch)
     client = TestClient(dashboard_server.app, raise_server_exceptions=False)
 
@@ -78,7 +77,7 @@ def test_prerelease_update_returns_200_without_blocking_on_stable_feed(monkeypat
 
 def test_nightly_update_reports_next_1_as_newer_than_next(monkeypatch):
     monkeypatch.setattr(dashboard_server.app, "version", "1.12.0-next")
-    monkeypatch.setattr(dashboard_server, "APP_UPDATE_SERVICE", None)
+    monkeypatch.setattr(updates, "APP_UPDATE_SERVICE", None)
     monkeypatch.setattr(
         "app_update_service.GitHubReleaseClient.fetch",
         lambda *_args: b'[{"tag_name":"v1.12.0-next.1","draft":false,"prerelease":true}]',

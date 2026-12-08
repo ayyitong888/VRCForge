@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.host.settings import configure_paths
 import io
 import struct
 import subprocess
@@ -746,8 +747,8 @@ class DesktopExecutorTests(unittest.TestCase):
         root = Path(temp_dir)
         gateway = dashboard_server.AGENT_GATEWAY
         patches = ExitStack()
-        patches.callback(gateway.configure_paths, gateway.external_config.path, gateway.audit_dir)
-        gateway.configure_paths(root / "config.json", root / "audit")
+        patches.callback(configure_paths, gateway, gateway.external_config.path, gateway.audit_dir)
+        configure_paths(gateway, root / "config.json", root / "audit")
         config = gateway.external_config.ensure_config()
         config.enabled = False
         config.execution_mode = execution_mode

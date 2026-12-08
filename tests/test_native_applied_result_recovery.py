@@ -32,9 +32,9 @@ def test_applied_write_restores_result_after_restart_without_reexecution(tmp_pat
     with pytest.raises(ProcessStopped):
         run(gateway, tmp_path, message="Restore the preview")
     assert len(invoked) == 1
-    from dashboard_server import redact_support_payload
+    from dashboard_server import DIAGNOSTICS
     audit = [json.loads(line) for line in gateway.audit.path.read_text(encoding="utf-8").splitlines()]
-    assert "private-fixture-secret" not in json.dumps(redact_support_payload(audit))
+    assert "private-fixture-secret" not in json.dumps(DIAGNOSTICS.archive.redact_support_payload(audit))
     assert any(entry.get("event") == "approval_applied" for entry in audit)
 
     for attempt in range(2):

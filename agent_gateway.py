@@ -2141,17 +2141,6 @@ class AgentGateway(ExternalMcpApproval):
                     status_code=409,
                 )
 
-    def configure_paths(self, config_path: Path, audit_dir: Path) -> None:
-        with self._lock:
-            self.external_config.path = config_path
-            self.audit_dir = audit_dir
-            self.audit.path = audit_dir / "approvals.jsonl"
-            self.progress.log_path = audit_dir / "agent-progress.jsonl"
-            self.tool_results.scan_store = ScanResultStore(audit_dir / "scan-results", self._lock)
-            self._approvals.clear()
-            self._runtime_session_state.configure_native_store(NativeHistoryStore(audit_dir / "native-history"))
-            self._desktop.configure_paths(audit_dir)
-
     def registered_tool_names(self) -> set[str]:
         with self._lock:
             return set(self._tools) | set(self._write_handlers)
