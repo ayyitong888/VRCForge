@@ -62,7 +62,7 @@ def test_created_skeleton_returns_first_outfit_handoff_without_claiming_recognit
     assert (calls[1]["conditionMode"], calls[1]["threshold"], calls[2]["controlValue"]) == ("Equals", 0, 0)
     tool = "vrcforge_create_wardrobe"
     outcome = normalize_agent_tool_result(result, fallback_summary="Wardrobe created", write=True, tool_name=tool)
-    observation = RuntimePlannerService(catalog=None, desktop=None).native_result_observation({
+    observation = RuntimePlannerService(catalog=None, desktop=None).projection.observe_result({
         "kind": "write", "status": "completed", "tool": tool, "result": result, "outcome": outcome,
     })
     assert observation["readback"]["wardrobeStage"] == "skeleton"

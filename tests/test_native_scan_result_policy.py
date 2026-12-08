@@ -1,3 +1,4 @@
+from backend.context import native as native_context
 import json
 import threading
 
@@ -23,7 +24,7 @@ def policy_message():
 
 
 def native_request(planner, turn, project_path):
-    return planner._build_native_plan_request(
+    return native_context.build_native_plan_request(planner.projection,
         turn.messages(), observe={}, exposure_layer="planning",
         project_context_active=False, project_path=str(project_path),
         internal_tool_blocks=["core"], global_instructions="", project_instructions="",
@@ -98,7 +99,7 @@ def test_nonvalidated_legacy_scan_does_not_add_policy(tmp_path):
         },
     }
     turn = NativeRuntimeTurn(
-        gateway.runtime_sessions, gateway.runtime_planner,
+        gateway.runtime_sessions, gateway.runtime_planner.projection.observe_result,
         "legacy-session", "turn-1", "fixture-binding", "Inspect", [legacy_step], None, None, None,
     )
     before = turn.snapshot()
@@ -116,7 +117,7 @@ def test_policy_stays_at_history_boundary_across_native_request_restart(tmp_path
         },
     }
     turn = NativeRuntimeTurn(
-        gateway.runtime_sessions, gateway.runtime_planner,
+        gateway.runtime_sessions, gateway.runtime_planner.projection.observe_result,
         "policy-session", "turn-1", "fixture-binding", "Inspect the scan", [validated_scan_step], None, None, None,
     )
     before_request = native_request(gateway.runtime_planner, turn, tmp_path)
@@ -143,7 +144,7 @@ def test_policy_stays_at_history_boundary_across_native_request_restart(tmp_path
 
     restarted, _, _ = setup_gateway(tmp_path, [])
     resumed = NativeRuntimeTurn(
-        restarted.runtime_sessions, restarted.runtime_planner,
+        restarted.runtime_sessions, restarted.runtime_planner.projection.observe_result,
         "policy-session", "turn-2", "fixture-binding", "Continue", [], None, None, None,
     )
     assert resumed.snapshot()["messages"][:len(after_policy["messages"])] == after_policy["messages"]

@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 import dashboard_server
 from backend.transport.http import questions as question_routes
 from agent_gateway import AgentGateway
-from runtime_planner_service import PlannerTurnMetadata
+from backend.agent.contracts import PlannerTurnMetadata
 from tests.test_dashboard_server import bind_test_runtime_planner
 from tests.test_native_runtime_continuations import _write_gateway, _run, _binding
 from tests.test_native_runtime_gateway import call

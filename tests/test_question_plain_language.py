@@ -1,4 +1,5 @@
 """The question contract reaches both aliases and both planner transports."""
+from backend.context import prompt as legacy_prompt
 import ast
 from pathlib import Path
 import pytest
@@ -6,7 +7,7 @@ import pytest
 import agent_question_service
 from agent_gateway import AgentGateway
 from agent_output_truncation import OutputTruncation
-from runtime_planner_service import planner_tool_input_schema
+from backend.tools.schemas import planner_tool_input_schema
 from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
 from tests.native_planner_fixture import NativePlannerFixture
 from tests.test_agent_question_service import HANDOFF
@@ -48,7 +49,7 @@ def test_actual_planner_request_guides_all_user_question_text(layer, native):
         )
         prompt = model.requests[0]["instructions"]
     else:
-        prompt = service()._build_llm_plan_prompt("Inspect the outfit", [], exposure_layer=layer)
+        prompt = legacy_prompt.build_llm_plan_prompt(service().projection, "Inspect the outfit", [], exposure_layer=layer)
     assert "Use plain language" in prompt
     assert "Use ask_user for a missing decision only the user can supply" in prompt
     assert "Set blocking=false and continue independent work" in prompt
@@ -74,7 +75,7 @@ def test_registered_tool_description_carries_guidance_through_real_projection(tm
     config.enabled = True
     gateway.external_config.save_config(config)
     gateway.register_tool(tool, description, "plan/preview", lambda params: {}, write=False)
-    descriptor = gateway.shared_agent_tool_descriptor(tool, write=False, config=config)
+    descriptor = gateway.external_catalog.shared_agent_tool_descriptor(tool, write=False, config=config)
     assert "everyday language" in descriptor["description"]
     assert descriptor["whenToUse"] and descriptor["whenNotToUse"]
     assert "already known decisions" in descriptor["whenNotToUse"] if tool == "vrcforge_ask_user" else "routine checks" in descriptor["whenNotToUse"]

@@ -1,4 +1,5 @@
 """Offline Gateway regressions for handing a child final report to its parent."""
+from backend.context import assembly as context_assembly
 
 from copy import deepcopy
 from contextlib import nullcontext
@@ -12,7 +13,8 @@ from sub_agent_roles import SubAgentRole
 from agent_gateway import AgentGateway
 from agent_subagent_runtime import project_child_budget_pause
 from agent_task_loop import TASK_LOOP_SCHEMA, canonical_action_id
-from runtime_planner_service import PlannerModelResult, PlannerTurnMetadata, RuntimePlannerService
+from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
+from runtime_planner_service import RuntimePlannerService
 from sub_agent_delegate import run_readonly_llm_agent
 from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop
 from tests.test_native_runtime_gateway import call
@@ -56,7 +58,7 @@ def test_one_shot_inspection_reports_resume_capability_to_parent(tmp_path):
         assert finished.wait(3)
         observation = gateway._prepare_subagent_parent_result(delivered[0])["taskContinuation"]["plannerObservation"]
         assert observation["result"]["canResume"] is False
-        assert "canResume" in gateway.runtime_planner.complete_model_information(observation, native_contract=True)
+        assert "canResume" in context_assembly.complete_model_information(gateway.runtime_planner.projection, observation, native_contract=True)
     finally:
         gateway.shutdown_runtime_continuations(0)
 

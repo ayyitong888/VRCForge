@@ -1,8 +1,9 @@
 from __future__ import annotations
+from backend.context import selection as tool_selection
 
 import dashboard_server
 import pytest
-from runtime_planner_service import PlannerTool, RuntimePlannerService
+from backend.tools.contracts import PlannerTool
 from tool_discovery_search import search_tool_leaves
 
 
@@ -12,7 +13,7 @@ from tool_discovery_search import search_tool_leaves
      "Unity 卡住", "查看弹窗"],
 )
 def test_unity_dialog_probe_is_discoverable_when_editor_stops_responding(query):
-    catalogue = dashboard_server._RuntimePlannerCatalog().read("execution", project_context_active=True)
+    catalogue = dashboard_server.create_runtime_planner_catalog().read("execution", project_context_active=True)
     assert not catalogue.computer_use_model_invocable
 
     result = search_tool_leaves(query, catalogue.visible_tools, {})
@@ -24,7 +25,7 @@ def test_unity_dialog_probe_is_discoverable_when_editor_stops_responding(query):
 
 
 def test_actual_broad_queries_rank_their_subject_over_shared_inspect_and_avatar_terms():
-    catalog = dashboard_server._RuntimePlannerCatalog().read(
+    catalog = dashboard_server.create_runtime_planner_catalog().read(
         "execution", project_context_active=True
     )
     cases = (
@@ -60,7 +61,7 @@ def test_actual_broad_queries_rank_their_subject_over_shared_inspect_and_avatar_
 
 
 def test_explicit_modular_avatar_topic_does_not_escape_to_other_avatar_tools():
-    catalog = dashboard_server._RuntimePlannerCatalog().read(
+    catalog = dashboard_server.create_runtime_planner_catalog().read(
         "execution", project_context_active=True
     )
 
@@ -79,10 +80,10 @@ def test_explicit_modular_avatar_topic_does_not_escape_to_other_avatar_tools():
 
 
 def test_search_reuses_only_tools_in_the_current_runtime_available_set():
-    catalog = dashboard_server._RuntimePlannerCatalog().read(
+    catalog = dashboard_server.create_runtime_planner_catalog().read(
         "execution", project_context_active=True
     )
-    _blocks, available = RuntimePlannerService._select_plan_tools(
+    _blocks, available = tool_selection.select_plan_tools(
         catalog,
         ["appearance/materials_shaders"],
         {"internalToolSelections": {"appearance/materials_shaders": ["unity_scan_materials"]}},
@@ -183,7 +184,7 @@ def test_original_overlay_search_surfaces_layer_binding_and_the_exact_enable_pre
     assert "unity_preview_material_texture_assignment" in match["toolNames"]
     assert match["loadCall"]["block"] == "appearance/textures_visual_properties"
 
-    planning = dashboard_server._RuntimePlannerCatalog().read(
+    planning = dashboard_server.create_runtime_planner_catalog().read(
         "planning", project_context_active=True
     )
     queries = (

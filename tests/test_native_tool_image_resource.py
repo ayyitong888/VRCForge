@@ -25,7 +25,7 @@ def test_native_tool_resource_reader_returns_verified_pixels_without_reopening_s
     project, registry, preview = owned_preview
     expected = registry.read(preview["resourceUri"])
     (project / ASSET).unlink()
-    actual = server._read_native_tool_image_resource(preview, str(project))
+    actual = server.RUNTIME_PLANNER._tool_image_reader(preview, str(project))
     verified = actual["contents"][0].pop("_verifiedImage")
     assert verified.data == base64.b64decode(expected["contents"][0]["blob"], validate=True)
     assert verified.dimensions == (64, 32) and verified.mime == "image/png"
@@ -48,7 +48,7 @@ def test_native_tool_resource_reader_rejects_unowned_or_unbound_preview(owned_pr
     elif invalid == "wrong-sha":
         preview.pop("sha256", None)
         stored = _registry.read(original["resourceUri"])["contents"][0]
-        resolved = server._read_native_tool_image_resource(preview, str(project))["contents"][0]
+        resolved = server.RUNTIME_PLANNER._tool_image_reader(preview, str(project))["contents"][0]
         assert resolved["_verifiedImage"].data == base64.b64decode(stored["blob"], validate=True)
         assert resolved["_meta"] == stored["_meta"]
         return
@@ -58,7 +58,7 @@ def test_native_tool_resource_reader_rejects_unowned_or_unbound_preview(owned_pr
         preview["schema"] = "not-a-preview"
     try:
         with pytest.raises(ValueError):
-            server._read_native_tool_image_resource(preview, str(project))
+            server.RUNTIME_PLANNER._tool_image_reader(preview, str(project))
     finally:
         if token is not None:
             server.AGENT_GATEWAY.resources.context.reset(token)

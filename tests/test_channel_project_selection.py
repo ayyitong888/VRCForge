@@ -1,3 +1,4 @@
+from backend.tools import scoped_catalog
 import asyncio
 from pathlib import Path
 import json
@@ -56,7 +57,8 @@ def _native_gateway(tmp_path, monkeypatch, callback, model_arguments=None):
     import copy
     import dashboard_server as host
     from agent_gateway import AgentGateway
-    from runtime_planner_service import PlannerModelResult, PlannerTurnMetadata, RuntimePlannerService
+    from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
+    from runtime_planner_service import RuntimePlannerService
     from tests.test_runtime_planner_service import FakeDesktop, FakeTurn, native_tool_call
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit",
@@ -67,8 +69,9 @@ def _native_gateway(tmp_path, monkeypatch, callback, model_arguments=None):
     gateway.register_tool("vrcforge_execute_shell", "Test-only shell sentinel.", "read/debug", unexpected_shell, write=False)
     gateway.external_config.path.write_text(json.dumps({"enabled": True, "require_token": False}), encoding="utf-8")
     monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(host, "_RUNTIME_PROFILED_TOOL_REGISTRY", host._build_runtime_profiled_tool_registry())
-    catalog = host._RuntimePlannerCatalog()
+    registry = scoped_catalog.build_runtime_profiled_tool_registry(*gateway.external_catalog.registered_definitions())
+    monkeypatch.setattr(host, "_RUNTIME_PROFILED_TOOL_REGISTRY", registry)
+    catalog = host.create_runtime_planner_catalog()
     from channel_project_selection import bind_channel_project_selection
     with bind_channel_project_selection():
         selection = next(tool for tool in catalog.read("planning", project_context_active=False).visible_tools
@@ -258,7 +261,7 @@ def test_project_selection_catalog_requires_channel_scope_and_no_selected_projec
 
     _native_gateway(tmp_path, monkeypatch, lambda scope: {"status": "needs_user_action"})
     assert channel_project_selection_available() is False
-    catalog = host._RuntimePlannerCatalog()
+    catalog = host.create_runtime_planner_catalog()
     def names(active):
         snapshot = catalog.read(layer, project_context_active=active)
         return {tool.runtime_name for tool in (*snapshot.visible_tools, *snapshot.routable_tools)}

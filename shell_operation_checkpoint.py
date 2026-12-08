@@ -16,7 +16,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path, PureWindowsPath
 from typing import Any, BinaryIO
 
-from agent_gateway import _path_is_link_like
+from backend.skills.catalog import _path_is_link_like
 from atomic_file_replace import replace_with_retry
 
 

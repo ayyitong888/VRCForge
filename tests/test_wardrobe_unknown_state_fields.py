@@ -5,7 +5,8 @@ import copy
 import json
 
 from external_mcp_result_projection import project_result
-from runtime_planner_service import RuntimePlannerService, sanitize_planner_observation_text
+from runtime_planner_service import RuntimePlannerService
+from backend.context.observations import sanitize_planner_observation_text
 from agent_tool_result_reader import bind_tool_result_context, read_tool_result, result_continuation
 from wardrobe_outfit_workflow_service import WardrobeArtifactReadPorts, WardrobeArtifactReadService
 
@@ -76,8 +77,8 @@ def test_projected_compact_result_preserves_unknown_nulls():
 def test_native_structured_evidence_preserves_unknown_nulls():
     result = {"ok": True, "wardrobes": [{"controls": [{"writeDefaults": None, "onObjects": None,
         "clipPath": None, "resolutionStatus": "ambiguous"}]}]}
-    planner = RuntimePlannerService.__new__(RuntimePlannerService)
-    observation = planner.native_result_observation({
+    planner = RuntimePlannerService(catalog=None, desktop=None)
+    observation = planner.projection.observe_result({
         "tool": "vrcforge_scan_wardrobe", "kind": "skill", "status": "executed",
         "result": result, "outcome": {"status": "ok"},
     })["observation"]

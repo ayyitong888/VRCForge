@@ -2,7 +2,9 @@
 import json
 import pytest
 
-from runtime_planner_service import PlannerCatalogSnapshot, PlannerModelResult, PlannerTool, RuntimePlannerService
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
+from backend.agent.contracts import PlannerModelResult
+from runtime_planner_service import RuntimePlannerService
 from tests.native_planner_fixture import make_native_planner_turn
 from tests.test_runtime_planner_service import FakeCatalog, FakeDesktop, FakeModel, NativeModel
 

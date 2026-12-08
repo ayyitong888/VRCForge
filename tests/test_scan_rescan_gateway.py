@@ -11,7 +11,7 @@ from agent_tool_result_reader import (
     result_continuation,
     retain_model_information,
 )
-from runtime_planner_service import sanitize_planner_observation_text
+from backend.context.observations import sanitize_planner_observation_text
 import pytest
 
 

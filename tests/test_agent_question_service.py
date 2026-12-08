@@ -706,7 +706,7 @@ def test_question_rejects_oversize_choice_without_changing_decision(tmp_path, fi
 
 
 def test_question_preserves_multiline_choices_and_has_model_schema(tmp_path):
-    from runtime_planner_service import planner_tool_input_schema
+    from backend.tools.schemas import planner_tool_input_schema
     schema = planner_tool_input_schema('vrcforge_ask_user')
     call_user_schema = planner_tool_input_schema('vrcforge_call_user')
     assert 'question' in schema['properties']
@@ -738,7 +738,7 @@ def test_question_answer_preserves_multiline_and_rejects_oversize(tmp_path):
 
 
 def test_runtime_answer_keeps_local_source_but_filters_model_credentials(tmp_path: Path) -> None:
-    from runtime_planner_service import sanitize_planner_observation_text
+    from backend.context.observations import sanitize_planner_observation_text
 
     continuation_prompts: list[str] = []
     answer = (
@@ -791,7 +791,7 @@ def test_runtime_answer_keeps_local_source_but_filters_model_credentials(tmp_pat
 
 
 def test_queued_idempotent_retry_uses_resubmitted_answer_for_model_context(tmp_path: Path) -> None:
-    from runtime_planner_service import sanitize_planner_observation_text
+    from backend.context.observations import sanitize_planner_observation_text
 
     continuation_prompts: list[str] = []
     answer = "Docs: https://example.invalid/items/creator. Package: E:/Packages/Creator/CityNoir."
@@ -834,7 +834,7 @@ def test_queued_idempotent_retry_uses_resubmitted_answer_for_model_context(tmp_p
 
 
 def test_queued_idempotent_retry_does_not_resume_if_saved_answer_redacted_location(tmp_path: Path) -> None:
-    from runtime_planner_service import sanitize_planner_observation_text
+    from backend.context.observations import sanitize_planner_observation_text
 
     continuation_prompts: list[str] = []
     service = AgentQuestionService(

@@ -1,4 +1,6 @@
 from __future__ import annotations
+from backend.context import prompt as legacy_prompt
+from backend.tools import scoped_catalog
 
 from copy import deepcopy
 from types import SimpleNamespace
@@ -10,7 +12,7 @@ from agent_gateway import (
     canonical_unity_read_tool_input_schema,
     canonical_unity_write_tool_input_schema,
 )
-from runtime_planner_service import bounded_planner_tool_schema, validate_planner_tool_arguments
+from backend.tools.schemas import bounded_planner_tool_schema, validate_planner_tool_arguments
 from profiled_tool_registry import CapabilityProfile, ToolSet
 from tests.planner_schema_assertions import assert_internal_write_schema
 
@@ -180,7 +182,7 @@ def test_legacy_unity_block_projection_keeps_the_external_owner() -> None:
 
 
 def test_planning_exposes_core_status_but_not_core_installer() -> None:
-    planning = dashboard_server._RuntimePlannerCatalog().read("planning")
+    planning = dashboard_server.create_runtime_planner_catalog().read("planning")
     visible = {tool.runtime_name: tool for tool in planning.visible_tools}
     routable = {tool.runtime_name: tool for tool in planning.routable_tools}
 
@@ -284,13 +286,13 @@ def test_path_to_skill_creator_is_lazy_shared_and_reuses_controller_owners() -> 
     assert preview_result["dryRun"] is True
     assert preview_result["manifest"]["id"] == "community.path-to-skill.internal-probe"
 
-    planning = dashboard_server._RuntimePlannerCatalog().read("planning")
-    execution = dashboard_server._RuntimePlannerCatalog().read("execution")
+    planning = dashboard_server.create_runtime_planner_catalog().read("planning")
+    execution = dashboard_server.create_runtime_planner_catalog().read("execution")
     planning_by_runtime = {tool.runtime_name: tool for tool in planning.visible_tools}
     execution_by_runtime = {tool.runtime_name: tool for tool in execution.visible_tools}
     planning_routable = {tool.runtime_name: tool for tool in planning.routable_tools}
     assert planning_by_runtime[preview_name].block == "project_environment/files"
-    preview_schema = gateway.shared_agent_tool_descriptor(
+    preview_schema = gateway.external_catalog.shared_agent_tool_descriptor(
         preview_name,
         write=False,
     )["inputSchema"]
@@ -298,7 +300,7 @@ def test_path_to_skill_creator_is_lazy_shared_and_reuses_controller_owners() -> 
     assert write_name not in planning_by_runtime
     assert planning_routable[write_name].write is True
     assert execution_by_runtime[write_name].block == "project_environment/files"
-    write_schema = gateway.shared_agent_tool_descriptor(
+    write_schema = gateway.external_catalog.shared_agent_tool_descriptor(
         write_name,
         write=True,
     )["inputSchema"]
@@ -330,7 +332,7 @@ def test_path_to_skill_creator_is_lazy_shared_and_reuses_controller_owners() -> 
 
 
 def test_vsk_creator_and_package_tools_share_internal_files_route() -> None:
-    catalog = dashboard_server._RuntimePlannerCatalog()
+    catalog = dashboard_server.create_runtime_planner_catalog()
     planning = {tool.runtime_name: tool for tool in catalog.read("planning").visible_tools}
     execution = {tool.runtime_name: tool for tool in catalog.read("execution").visible_tools}
 
@@ -383,9 +385,9 @@ def test_shared_unity_facades_reuse_external_blocks_and_schemas_inside() -> None
         )
         if not external_block:
             continue
-        internal = dashboard_server._runtime_planner_tool(tool, projection(tool.name))
-        assert internal.block == dashboard_server.canonical_tool_owner(f"unity/{external_block}", internal.name)
-        canonical = dashboard_server.AGENT_GATEWAY.shared_agent_tool_descriptor(
+        internal = scoped_catalog.planner_tool(dashboard_server.AGENT_GATEWAY.external_catalog, tool, projection(tool.name))
+        assert internal.block == canonical_tool_owner(f"unity/{external_block}", internal.name)
+        canonical = dashboard_server.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(
             tool.name,
             write=False,
             block=external_block,
@@ -399,12 +401,12 @@ def test_shared_unity_facades_reuse_external_blocks_and_schemas_inside() -> None
         )
         if not external_block:
             continue
-        internal = dashboard_server._runtime_planner_write_tool(
+        internal = scoped_catalog.planner_write_tool(dashboard_server.AGENT_GATEWAY.external_catalog,
             handler,
             projection(handler.name),
         )
-        assert internal.block == dashboard_server.canonical_tool_owner(f"unity/{external_block}", internal.name)
-        canonical = dashboard_server.AGENT_GATEWAY.shared_agent_tool_descriptor(
+        assert internal.block == canonical_tool_owner(f"unity/{external_block}", internal.name)
+        canonical = dashboard_server.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(
             handler.name,
             write=True,
             block=external_block,
@@ -451,7 +453,7 @@ def test_all_shared_unity_atoms_keep_internal_external_contract_parity() -> None
         item["name"]: item
         for item in gateway.build_external_mcp_tools("execution", tool_blocks=["*"])
     }
-    fresh_registry = dashboard_server._build_runtime_profiled_tool_registry()
+    fresh_registry = scoped_catalog.build_runtime_profiled_tool_registry(*dashboard_server.AGENT_GATEWAY.external_catalog.registered_definitions())
     projections = {
         item.internal_name: item
         for item in fresh_registry.project(
@@ -462,13 +464,13 @@ def test_all_shared_unity_atoms_keep_internal_external_contract_parity() -> None
     external_reads = {
         name: tool
         for name, tool in gateway._tools.items()
-        if dashboard_server._runtime_tool_set(name) is ToolSet.UNITY
+        if scoped_catalog.runtime_tool_set(name) is ToolSet.UNITY
         if gateway.external_catalog.external_mcp_tool_block_for_name(name, write=False)
     }
     external_writes = {
         name: handler
         for name, handler in gateway._write_handlers.items()
-        if dashboard_server._runtime_tool_set(name) is ToolSet.UNITY
+        if scoped_catalog.runtime_tool_set(name) is ToolSet.UNITY
         if name not in gateway._tools
         and gateway.external_catalog.external_mcp_tool_block_for_name(name, write=True)
     }
@@ -488,15 +490,15 @@ def test_all_shared_unity_atoms_keep_internal_external_contract_parity() -> None
 
     for name, tool in external_reads.items():
         projection = projections[name]
-        internal = dashboard_server._runtime_planner_tool(tool, projection)
+        internal = scoped_catalog.planner_tool(dashboard_server.AGENT_GATEWAY.external_catalog, tool, projection)
         assert getattr(projection.handler, "__func__", projection.handler) is getattr(tool.handler, "__func__", tool.handler)
         assert getattr(projection.handler, "__self__", None) is getattr(tool.handler, "__self__", None)
         assert internal.name.startswith("unity_")
         assert internal.runtime_name == name
-        assert internal.block == dashboard_server.canonical_tool_owner(
+        assert internal.block == canonical_tool_owner(
             "unity/" + gateway.external_catalog.external_mcp_tool_block_for_name(name, write=False), internal.name
         )
-        canonical = gateway.shared_agent_tool_descriptor(name, write=False)["inputSchema"]
+        canonical = gateway.external_catalog.shared_agent_tool_descriptor(name, write=False)["inputSchema"]
         assert internal.input_schema == bounded_planner_tool_schema(canonical)
         assert "definitionDigest" not in external_catalog[name]
         assert internal.description == external_catalog[name]["description"]
@@ -509,21 +511,21 @@ def test_all_shared_unity_atoms_keep_internal_external_contract_parity() -> None
         if name in external_only:
             continue
         projection = projections[name]
-        internal = dashboard_server._runtime_planner_write_tool(handler, projection)
+        internal = scoped_catalog.planner_write_tool(dashboard_server.AGENT_GATEWAY.external_catalog, handler, projection)
         assert projection.handler is handler.handler
         assert internal.name.startswith("unity_")
         assert internal.runtime_name == name
-        assert internal.block == dashboard_server.canonical_tool_owner(
+        assert internal.block == canonical_tool_owner(
             "unity/" + gateway.external_catalog.external_mcp_tool_block_for_name(name, write=True), internal.name
         )
-        canonical = gateway.shared_agent_tool_descriptor(name, write=True)["inputSchema"]
+        canonical = gateway.external_catalog.shared_agent_tool_descriptor(name, write=True)["inputSchema"]
         assert_internal_write_schema(internal.input_schema, canonical, approved_execution=handler.requires_approved_execution_context)
         assert "definitionDigest" not in external_catalog[name]
         assert internal.description == external_catalog[name]["description"]
         assert external_catalog[name]["canonicalName"]
         assert external_catalog[name]["_meta"]["permission"] == "Write"
 
-    wrapper_schema = gateway.shared_agent_tool_descriptor(
+    wrapper_schema = gateway.external_catalog.shared_agent_tool_descriptor(
         "vrcforge_install_vpm_package",
         write=True,
     )["inputSchema"]
@@ -543,11 +545,11 @@ def test_internal_shared_facades_reject_inputs_the_external_contract_rejects() -
         tool_set=SimpleNamespace(value="unity"),
     )
     handlers = dashboard_server.AGENT_GATEWAY._write_handlers
-    constraint = dashboard_server._runtime_planner_write_tool(
+    constraint = scoped_catalog.planner_write_tool(dashboard_server.AGENT_GATEWAY.external_catalog,
         handlers["vrcforge_set_constraint_sources"],
         projection("vrcforge_set_constraint_sources"),
     )
-    rename = dashboard_server._runtime_planner_write_tool(
+    rename = scoped_catalog.planner_write_tool(dashboard_server.AGENT_GATEWAY.external_catalog,
         handlers["vrcforge_atomic_reference_rename"],
         projection("vrcforge_atomic_reference_rename"),
     )
@@ -621,19 +623,19 @@ def test_internal_schema_preserves_patterns_and_fx_delete_parameter_branch() -> 
 def test_registered_loaded_block_exposes_every_advertised_tool_schema():
     planner = dashboard_server.AGENT_GATEWAY._runtime_planner
     catalog = planner._catalog.read("planning", project_context_active=True)
-    leaves = dashboard_server._internal_tool_block_leaves("planning", project_context_active=True)
+    leaves = scoped_catalog.internal_tool_block_leaves(dashboard_server.AGENT_GATEWAY.runtime_planner.catalog_view.read("planning", project_context_active=True))
     tree = build_internal_tool_block_tree(loaded_blocks=["core"], leaves=leaves)
     for branch in tree["blocks"]:
         for leaf in branch["children"]:
             if not leaf["toolNames"]:
                 continue
-            prompt = planner._build_llm_plan_prompt("Inspect only", [], observe={"skillPolicy": {"name": "schema-coverage-fixture"}}, exposure_layer="planning", project_context_active=True, internal_tool_blocks=[leaf["name"]])
+            prompt = legacy_prompt.build_llm_plan_prompt(planner.projection, "Inspect only", [], observe={"skillPolicy": {"name": "schema-coverage-fixture"}}, exposure_layer="planning", project_context_active=True, internal_tool_blocks=[leaf["name"]])
             for name in leaf["toolNames"]:
                 tool = next(t for t in catalog.visible_tools if t.name == name)
                 if not tool.requires_user_activation:
                     assert f"- {name}" in prompt, (leaf["name"], name, tool.block)
     status = next(t for t in catalog.visible_tools if t.name == "unity_status")
-    prompt = planner._build_llm_plan_prompt("Inspect only", [], exposure_layer="planning", project_context_active=True, internal_tool_blocks=[status.block])
+    prompt = legacy_prompt.build_llm_plan_prompt(planner.projection, "Inspect only", [], exposure_layer="planning", project_context_active=True, internal_tool_blocks=[status.block])
     status_line = next(line for line in prompt.splitlines() if line.startswith("- unity_status "))
     assert "schema=" in status_line
 
@@ -696,7 +698,7 @@ def test_diagnostic_description_does_not_route_to_hidden_discovery_entry():
 
 def test_legacy_navigation_uses_same_loader_for_browsing_and_loading():
     planner = dashboard_server.AGENT_GATEWAY._runtime_planner
-    prompt = planner._build_llm_plan_prompt("Inspect only", [], exposure_layer="execution", project_context_active=True, internal_tool_blocks=["core"])
+    prompt = legacy_prompt.build_llm_plan_prompt(planner.projection, "Inspect only", [], exposure_layer="execution", project_context_active=True, internal_tool_blocks=["core"])
     assert "再用独立的工具块加载工具" not in prompt
     loader = next(line for line in prompt.splitlines() if line.startswith("- load_internal_tool_block "))
     assert "browse root" in loader and "allTools" in loader and "load" in loader

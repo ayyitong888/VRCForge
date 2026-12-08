@@ -5,7 +5,7 @@ import pytest
 
 from agent_output_truncation import CONTINUE_MESSAGE, OUTPUT_FEEDBACK_PREFIX, OutputTruncation
 from responses_native_protocol import build_responses_input
-from runtime_planner_service import PlannerModelResult
+from backend.agent.contracts import PlannerModelResult
 from tests.test_native_runtime_gateway import setup_gateway, run, call
 
 

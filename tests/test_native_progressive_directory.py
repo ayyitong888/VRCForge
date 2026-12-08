@@ -1,4 +1,7 @@
 """Behavior contract: browse one canonical directory layer without losing content."""
+from backend.context import assembly as context_assembly
+from backend.context import observations
+from backend.tools import scoped_catalog
 from copy import deepcopy
 import json
 
@@ -12,7 +15,7 @@ from tests.test_runtime_planner_service import service
 def catalog_leaves():
     # Use the real registered catalog/handler inventory, not a hand-maintained list.
     import dashboard_server
-    return dashboard_server._internal_tool_block_leaves('execution', project_context_active=True)
+    return scoped_catalog.internal_tool_block_leaves(dashboard_server.AGENT_GATEWAY.runtime_planner.catalog_view.read('execution', project_context_active=True))
 
 
 def raw_directory(leaves, selector=None):
@@ -22,7 +25,7 @@ def raw_directory(leaves, selector=None):
 
 
 def project(raw, *, native=True, status='executed'):
-    text = service()._llm_loop_step_observation({
+    text = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, {
         'tool': 'vrcforge_list_internal_tool_blocks', 'status': status, 'result': raw,
     }, native_contract=native)
     return json.loads(text.split('; toolBlockDirectory=', 1)[1])
@@ -155,7 +158,8 @@ def test_unknown_directory_shape_retains_unique_fields():
 @pytest.mark.parametrize("direct_leaf", [False, True])
 def test_actual_native_requests_browse_load_and_execute_without_global_directory(tmp_path, monkeypatch, direct_leaf):
     import dashboard_server as d
-    from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool, planner_tool_usage_description
+    from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
+    from backend.context.observations import planner_tool_usage_description
     from tests.test_runtime_planner_service import FakeCatalog
     from tests.test_native_runtime_gateway import setup_gateway, call, finish, run
     gateway, model, invoked = setup_gateway(tmp_path, [])
@@ -167,7 +171,7 @@ def test_actual_native_requests_browse_load_and_execute_without_global_directory
     )
     leaves = [{"name": "read_text_file", "block": leaf, "mode": "read"}]
     monkeypatch.setattr(d, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(d, "_internal_tool_block_leaves", lambda *args, **kwargs: deepcopy(leaves))
+    monkeypatch.setattr(scoped_catalog, "internal_tool_block_leaves", lambda *args, **kwargs: deepcopy(leaves))
     gateway.register_tool("vrcforge_list_internal_tool_blocks", "When to use: browse. When NOT to use: write.", "read/debug",
                           lambda args: raw_directory(leaves, args.get("block")), write=False)
     gateway.register_tool("vrcforge_load_internal_tool_block", "When to use: browse or load. When NOT to use: write.", "read/debug", d.load_internal_tool_block, effect="session")

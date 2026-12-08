@@ -1,10 +1,10 @@
 from __future__ import annotations
+from backend.context import assembly as context_assembly
 
-from runtime_planner_service import RuntimePlannerService
 
 
 def _observation(result: dict[str, object]) -> str:
-    return RuntimePlannerService.complete_model_information(
+    return context_assembly.complete_model_information(
         None,
         {
             "tool": "vrcforge_vision_audit_multi",

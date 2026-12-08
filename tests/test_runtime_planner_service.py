@@ -1,4 +1,10 @@
 from __future__ import annotations
+from backend.agent import responses as planner_responses
+from backend.context import assembly as context_assembly
+from backend.context import budget as context_budget
+from backend.context import native as native_context
+from backend.context import observations
+from backend.context import prompt as legacy_prompt
 
 import ast
 import copy
@@ -10,29 +16,22 @@ from pathlib import Path
 import pytest
 
 import agent_gateway
-from tests.native_planner_fixture import NativePlannerFixture, make_native_planner_turn
+from tests.native_planner_fixture import NativePlannerFixture, make_native_planner_turn, planner_source_paths
 from agent_tool_result_reader import MAX_PAGE_CHARS, bind_tool_result_context, read_tool_result, result_continuation, retain_model_information
 from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING
-from runtime_planner_service import (
-    PlannerCatalogSnapshot,
-    PlannerModelResult,
-    PlannerProviderNotConfiguredError,
-    PlannerSkill,
-    PlannerTool,
-    PlannerTurnMetadata,
-    RuntimePlannerService,
-    RUNTIME_PUBLIC_COMMUNICATION_INSTRUCTION,
-    RUNTIME_TASK_WORKFLOW_INSTRUCTION,
-    sanitize_planner_observation_text,
-    latest_loop_step_needs_model_correction,
-    parse_llm_plan_response,
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerSkill, PlannerTool
+from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
+from backend.providers.errors import PlannerProviderNotConfiguredError
+from runtime_planner_service import RuntimePlannerService, NATIVE_RUNTIME_STATE_PREFIX
+from backend.context.instructions import RUNTIME_PUBLIC_COMMUNICATION_INSTRUCTION, RUNTIME_TASK_WORKFLOW_INSTRUCTION
+from backend.context.observations import sanitize_planner_observation_text, latest_loop_step_needs_model_correction, planner_safe_tool_result_fields
+from backend.context.attachments import NATIVE_VISUAL_BLOCK_TOKEN_ESTIMATE
+from backend.agent.responses import parse_llm_plan_response
+from backend.tools.schemas import (
     planner_tool_input_schema,
     planner_tool_schema_prompt,
-    planner_safe_tool_result_fields,
     bounded_planner_tool_schema,
-    NATIVE_VISUAL_BLOCK_TOKEN_ESTIMATE,
     validate_planner_tool_arguments,
-    NATIVE_RUNTIME_STATE_PREFIX,
 )
 
 
@@ -53,7 +52,7 @@ def test_native_recovery_request_deduplicates_by_source_summary_and_source_origi
     fallback = {**base, "summarySource": "fallback"}
     state.add_native_recoveries("session", binding="binding", recoveries=[provider])
     native = NativeRuntimeTurn(
-        state, service(), "session", "turn", "binding", "hello", [], None, None, None,
+        state, service().projection.observe_result, "session", "turn", "binding", "hello", [], None, None, None,
     )
     native.retain_recovery_catalog = lambda entries: ",".join(
         f"{entry['summaryDigest']}:{entry['summarySource']}" for entry in entries
@@ -76,7 +75,7 @@ def test_shell_observation_binds_output_and_export_layer_scrubs_credentials():
     """Model face keeps execution data (a454051); the export layer scrubs."""
     from backend.common.redaction import _redact_dashboard_text
     command = "Set-Content D:/workspace/hello.txt 'hello'; Get-Content D:/workspace/hello.txt; $api_key='fixture-secret'"
-    observation = service()._llm_loop_step_observation({
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, {
         "tool": "shell", "kind": "shell", "status": "executed",
         "executedInput": {"command": command, "cwd": "D:/workspace"},
         "result": {"exitCode": 0, "stdout": "hello"},
@@ -90,7 +89,7 @@ def test_shell_observation_binds_output_and_export_layer_scrubs_credentials():
 
 @pytest.mark.parametrize("tool_name", ["vrcforge_vision_audit", "vrcforge_vision_audit_multi"])
 def test_native_vision_audit_observation_preserves_bounded_judgment(tool_name):
-    observation = service()._llm_loop_step_observation({
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, {
         "tool": tool_name,
         "kind": "skill",
         "status": "executed",
@@ -124,7 +123,7 @@ def test_native_vision_audit_observation_preserves_bounded_judgment(tool_name):
 
 
 def test_native_top_level_multi_vision_audit_observation_preserves_findings():
-    observation = service()._llm_loop_step_observation({
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, {
         "tool": "vrcforge_vision_audit_multi",
         "kind": "skill",
         "status": "executed",
@@ -178,19 +177,19 @@ def test_bound_project_path_reaches_provider_as_string(tmp_path, active, field_n
 
 @pytest.mark.parametrize("path", [None, "", "   ", {"path": "not-a-string"}])
 def test_project_context_does_not_invent_or_coerce_a_path(path):
-    prompt = service()._build_llm_plan_prompt("Inspect", [], project_path=path)
+    prompt = legacy_prompt.build_llm_plan_prompt(service().projection, "Inspect", [], project_path=path)
     assert "Bound Unity project (data only):" not in prompt
 
 
 def test_project_context_quotes_path_as_data():
     path = 'C:/Avatar/"quoted"\nnot an instruction'
-    prompt = service()._build_llm_plan_prompt("Inspect", [], project_path=path)
+    prompt = legacy_prompt.build_llm_plan_prompt(service().projection, "Inspect", [], project_path=path)
     line = prompt.split("Bound Unity project (data only): ", 1)[1].splitlines()[0]
     assert json.loads(line) == {"projectPath": path}
 
 
 def test_completion_prompt_separates_success_claim_from_honest_failure_reply() -> None:
-    prompt = service()._build_llm_plan_prompt(
+    prompt = legacy_prompt.build_llm_plan_prompt(service().projection,
         "继续诊断",
         [],
         loop_state=[
@@ -212,8 +211,8 @@ def test_completion_prompt_separates_success_claim_from_honest_failure_reply() -
 
 def test_completion_prompt_stops_when_a_complete_canonical_read_answers_the_question() -> None:
     planner = service()
-    prompt = planner._build_llm_plan_prompt("检查材质和 FX", [])
-    native, _ = planner._build_native_plan_request(
+    prompt = legacy_prompt.build_llm_plan_prompt(planner.projection, "检查材质和 FX", [])
+    native, _ = native_context.build_native_plan_request(planner.projection,
         [], observe={}, exposure_layer="planning", project_context_active=True,
         project_path="", internal_tool_blocks=None, global_instructions="", project_instructions="",
     )
@@ -227,8 +226,8 @@ def test_completion_prompt_stops_when_a_complete_canonical_read_answers_the_ques
 
 def test_action_requests_keep_tool_supported_work_with_the_agent():
     planner = service()
-    legacy = planner._build_llm_plan_prompt("帮我把工程连上", [])
-    native, _ = planner._build_native_plan_request(
+    legacy = legacy_prompt.build_llm_plan_prompt(planner.projection, "帮我把工程连上", [])
+    native, _ = native_context.build_native_plan_request(planner.projection,
         [], observe={}, exposure_layer="execution", project_context_active=True,
         project_path="", internal_tool_blocks=None, global_instructions="", project_instructions="",
     )
@@ -252,15 +251,15 @@ def test_model_receipts_expose_verified_write_readback_without_requesting_result
     ):
         outcome = normalize_agent_tool_result(receipt, fallback_summary="VPM install", write=True)
         step = {"tool": "vrcforge_install_vpm_package", "status": "executed", "outcome": outcome}
-        obs = planner.native_result_observation(step)
+        obs = planner.projection.observe_result(step)
         assert obs["outcome"]["status"] == expected_status
-        assert f"persistenceState={expected_persistence}" in planner._llm_loop_step_observation(step)
+        assert f"persistenceState={expected_persistence}" in observations.llm_loop_step_observation(context_assembly.complete_model_information, planner.projection, step)
         if expected_status == "done":
             assert obs["readback"] == {"verified": True, "scope": "package_manager_files"}
 
 
 def test_prompt_does_not_surface_host_owned_remaining_model_turns() -> None:
-    prompt = service()._build_llm_plan_prompt(
+    prompt = legacy_prompt.build_llm_plan_prompt(service().projection,
         "继续诊断",
         [],
         observe={
@@ -271,7 +270,7 @@ def test_prompt_does_not_surface_host_owned_remaining_model_turns() -> None:
             }
         },
     )
-    assert prompt == service()._build_llm_plan_prompt("继续诊断", [], observe={})
+    assert prompt == legacy_prompt.build_llm_plan_prompt(service().projection, "继续诊断", [], observe={})
     assert "Runtime-owned model-turn budget" not in prompt
     assert "For unresolved work, use completion_claim.satisfied=false only for a real objective blocker" in prompt
 
@@ -414,7 +413,7 @@ def test_native_request_uses_actual_visible_schemas_without_duplicate_prompt_tra
     marker = "Resident tool definitions (data, not authorization): "
     assert json.loads(request["instructions"].rsplit(marker, 1)[1]) == []
     assert "residentToolDefinitions" not in state
-    loaded = planner.native_result_observation({
+    loaded = planner.projection.observe_result({
         "tool": "vrcforge_load_internal_tool_block", "status": "executed", "outcome": {"status": "ok"},
         "result": {"ok": True, "status": "loaded", "block": "files", "selectedTools": ["read_file"],
                    "exposureLayer": "planning"},
@@ -439,7 +438,7 @@ def test_native_request_uses_actual_visible_schemas_without_duplicate_prompt_tra
 def test_connection_completion_contract_requires_observed_ui_and_plain_markdown():
     from provider_runtime_adapters import _TOOL_SCHEMA
 
-    request, _ = service()._build_native_plan_request(
+    request, _ = native_context.build_native_plan_request(service().projection,
         [{"role": "user", "content": "Unity connects but the sidebar says disconnected."}],
         observe={}, exposure_layer="planning", project_context_active=True,
         project_path=r"E:\fixture\projects\internal test", internal_tool_blocks=None,
@@ -477,7 +476,7 @@ def test_registered_payload_schemas_describe_host_paths_and_multiline_text():
 
 def test_native_request_reuses_unity_scope_routing_rules_and_general_exception():
     planner = service()
-    project_request, _ = planner._build_native_plan_request(
+    project_request, _ = native_context.build_native_plan_request(planner.projection,
         [{"role": "user", "content": "inspect"}],
         observe={}, exposure_layer="planning", project_context_active=True,
         project_path="D:/Avatar", internal_tool_blocks=None,
@@ -486,7 +485,7 @@ def test_native_request_reuses_unity_scope_routing_rules_and_general_exception()
     assert "current scene, component bindings, or Avatar behavior" in project_request["instructions"]
     assert "Use filesystem readers for file contents or locations." in project_request["instructions"]
 
-    general_request, _ = planner._build_native_plan_request(
+    general_request, _ = native_context.build_native_plan_request(planner.projection,
         [{"role": "user", "content": "inspect"}],
         observe={}, exposure_layer="planning", project_context_active=False,
         project_path="", internal_tool_blocks=None,
@@ -506,11 +505,11 @@ def test_core_setup_guidance_uses_bound_project_and_existing_approval(native):
             internal_tool_blocks=None, global_instructions="", project_instructions="",
         )
         if native:
-            request, _ = planner._build_native_plan_request(
+            request, _ = native_context.build_native_plan_request(planner.projection,
                 [{"role": "user", "content": "帮我看看头像"}], **options,
             )
             return request["instructions"], json.dumps(request["messages"], ensure_ascii=False)
-        result = planner._build_llm_plan_prompt("帮我看看头像", [], **options)
+        result = legacy_prompt.build_llm_plan_prompt(planner.projection, "帮我看看头像", [], **options)
         return result, result
 
     project = "D:/Avatar/Selected Project"
@@ -543,7 +542,7 @@ def test_core_setup_guidance_uses_bound_project_and_existing_approval(native):
 
 def test_native_request_projects_direct_images_into_main_user_message() -> None:
     planner = service()
-    request, _ = planner._build_native_plan_request(
+    request, _ = native_context.build_native_plan_request(planner.projection,
         [{"role": "user", "content": "describe this"}],
         observe={"turn": {"directImageInput": True, "attachments": [
             {"type": "image/png", "dataUrl": "data:image/png;base64,AAAA"},
@@ -632,7 +631,7 @@ def test_native_dispatch_parameters_alias_uses_the_registered_tool_schema():
                        input_schema={"type": "object", "required": ["rendererPaths"],
                                      "properties": {"rendererPaths": {"type": "array"}}})
     envelope = {"tool": "read_slots", "parameters": {"rendererPaths": ["Avatar/Face"]}}
-    payload, rejection = RuntimePlannerService._native_action_payload(
+    payload, rejection = planner_responses.native_action_payload(
         native_call("call_tool", json.dumps(envelope)), [dispatcher, tool],
     )
     assert rejection is None
@@ -643,7 +642,7 @@ def test_native_dispatch_parameters_alias_uses_the_registered_tool_schema():
         {**envelope, "arguments": envelope["parameters"]},
         {**envelope, "parameters": {"rendererPaths": "Avatar/Face"}},
     ):
-        payload, rejection = RuntimePlannerService._native_action_payload(
+        payload, rejection = planner_responses.native_action_payload(
             native_call("call_tool", json.dumps(invalid)), [dispatcher, tool],
         )
         assert payload is None
@@ -654,7 +653,7 @@ def test_native_action_payload_does_not_execute_runtime_alias_and_reports_curren
     advertised = PlannerTool("unity_create_gameobject", "Create.", "write", runtime_name="vrc_create_gameobject", write=True)
     directory = PlannerTool("list_internal_tool_blocks", "Discover.", "read", runtime_name="vrcforge_list_internal_tool_blocks", write=False)
     receipt = native_call("vrc_create_gameobject", '{"name":"x"}')
-    payload, rejection = RuntimePlannerService._native_action_payload(receipt, [advertised, directory])
+    payload, rejection = planner_responses.native_action_payload(receipt, [advertised, directory])
     assert payload is None
     assert rejection["issues"][0]["code"] == "tool_not_visible"
     assert "Use call_tool with tool=unity_create_gameobject" in rejection["summary"]
@@ -769,7 +768,7 @@ def test_native_session_checkpoint_require_is_applied_to_the_next_gateway_write(
 def test_native_action_payload_rejects_ambiguous_exact_catalog_names() -> None:
     first = PlannerTool("same_name", "first", "read", write=False)
     second = PlannerTool("same_name", "second", "read", write=False)
-    payload, rejection = RuntimePlannerService._native_action_payload(
+    payload, rejection = planner_responses.native_action_payload(
         native_call("same_name", "{}"), [first, second]
     )
     assert payload is None
@@ -789,7 +788,7 @@ def test_native_multiple_calls_are_retained_and_selected_one_at_a_time():
     planner = service(model=model, catalog=catalog)
     state, _ = make_state()
     loop_state = []
-    native = NativeRuntimeTurn(state, planner, "session", "turn", "binding", "inspect",
+    native = NativeRuntimeTurn(state, planner.projection.observe_result, "session", "turn", "binding", "inspect",
                                loop_state, None, None, None)
     plan = planner.plan_agent_turn(
         "inspect", params, {}, native_turn=native,
@@ -910,7 +909,7 @@ def test_reply_language_contract_follows_conversation_without_rewriting_user(nat
         prompt = request["instructions"]
         assert message not in prompt and feedback not in prompt
     else:
-        prompt = service()._build_llm_plan_prompt(message, [])
+        prompt = legacy_prompt.build_llm_plan_prompt(service().projection, message, [])
         assert f"用户最新消息：{message}" in prompt
 
     assert "Respond in the user's language as established in the conversation" in prompt
@@ -1023,7 +1022,7 @@ def test_tool_profile_binding_is_host_owned_and_restores_nested_scope() -> None:
 
 def test_orchestrator_native_request_advertises_mode_and_coordination_instruction() -> None:
     planner = service()
-    request, _ = planner._build_native_plan_request(
+    request, _ = native_context.build_native_plan_request(planner.projection,
         [], observe={"agentMode": "orchestrator"}, exposure_layer=EXPOSURE_LAYER_PLANNING,
         project_context_active=False, project_path="", internal_tool_blocks=None,
         global_instructions="", project_instructions="",
@@ -1166,20 +1165,23 @@ def test_plan_agent_turn_without_provider_fails_without_local_fallback() -> None
         assert "deterministicTerminal" not in plan
 
 
+def planner_source():
+    sources = []
+    for path in planner_source_paths(ROOT):
+        source = path.read_text(encoding="utf-8")
+        if path.name == "scoped_catalog.py":
+            # The other functions in this module implement host/MCP catalog reads.
+            scope = next(node for node in ast.parse(source).body
+                         if isinstance(node, ast.ClassDef) and node.name == "ScopedCatalog")
+            source = ast.get_source_segment(source, scope)
+        sources.append(source)
+    return "\n".join(sources)
+
+
 def test_runtime_planner_has_no_private_local_router_or_deterministic_contract() -> None:
-    source = (ROOT / "runtime_planner_service.py").read_text(encoding="utf-8")
+    source = planner_source()
     tree = ast.parse(source)
-    owner = next(
-        item
-        for item in tree.body
-        if isinstance(item, ast.ClassDef) and item.name == "RuntimePlannerService"
-    )
-    method_names = {
-        item.name for item in owner.body if isinstance(item, ast.FunctionDef)
-    }
-    module_function_names = {
-        item.name for item in tree.body if isinstance(item, ast.FunctionDef)
-    }
+    function_names = {item.name for item in ast.walk(tree) if isinstance(item, ast.FunctionDef)}
 
     assert not {
         "_local_plan_agent_turn",
@@ -1190,8 +1192,6 @@ def test_runtime_planner_has_no_private_local_router_or_deterministic_contract()
         "_avatars_from_loop_state",
         "_build_avatar_write_params",
         "_match_package_skill_route",
-    }.intersection(method_names)
-    assert not {
         "extract_skill_invocation",
         "extract_shell_command_candidate",
         "detect_avatar_write_intent",
@@ -1200,7 +1200,7 @@ def test_runtime_planner_has_no_private_local_router_or_deterministic_contract()
         "has_multi_angle_capture_intent",
         "has_multi_angle_visual_audit_intent",
         "multi_angle_visual_journey_requires_provider",
-    }.intersection(module_function_names)
+    }.intersection(function_names)
     assert "deterministic-local" not in source
     assert "deterministicTerminal" not in source
 
@@ -1210,7 +1210,7 @@ def test_runtime_planner_has_no_private_local_router_or_deterministic_contract()
 
 
 def test_model_observation_includes_bounded_canonical_tool_outcome() -> None:
-    observation = service()._llm_loop_step_observation(
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection,
         {
             "tool": "vrcforge_scan_materials",
             "status": "failed",
@@ -1260,7 +1260,7 @@ def test_skill_package_observation_prioritizes_installed_state_and_keeps_audit_r
                                          "arguments": {"resultRef": "result_" + "a" * 32,
                                                        "jsonPointer": "", "offset": 0}}},
     }
-    observation = service()._llm_loop_step_observation(step)
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, step)
 
     assert "pkg.alpha" in observation
     assert "audit-secret" not in observation
@@ -1287,13 +1287,13 @@ def test_skill_package_observation_keeps_audit_readable_through_owned_reader() -
                                  "jsonPointer": "/audit", "offset": 0, "limit": 1},
                                 sanitize=sanitize_planner_observation_text)
     assert page["items"][0]["value"] == {"event": "audit-row"}
-    observation = service()._llm_loop_step_observation(step)
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, step)
     assert '"jsonPointer":"/installed"' in observation
     assert step["resultRead"]["nextRequest"]["arguments"]["jsonPointer"] == ""
 
 
 def test_skill_package_observation_native_alias_uses_same_installed_projection() -> None:
-    observation = service()._llm_loop_step_observation(
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection,
         {"tool": "list_skill_packages", "status": "executed",
          "result": {"installed": [{"id": "pkg.native", "enabled": True}],
                     "governance": {"mode": "safe"}, "audit": [{"event": "native-audit"}]}},
@@ -1310,7 +1310,7 @@ def test_skill_package_observation_large_installed_uses_targeted_reader_continua
             "status": "executed", "result": raw}
     step["resultRead"] = result_continuation("session", "turn", "project", step, sanitize_planner_observation_text)
     original_pointer = step["resultRead"]["nextRequest"]["arguments"]["jsonPointer"]
-    observation = service()._llm_loop_step_observation(step)
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, step)
     continuation = json.loads(observation.rsplit("; resultContinuation=", 1)[1])
     assert {"jsonPointer": "/installed", "type": "array", "count": len(installed)} in continuation["collections"]
     with bind_tool_result_context("session", "turn", "project", [step]):
@@ -1322,7 +1322,7 @@ def test_skill_package_observation_large_installed_uses_targeted_reader_continua
 
 
 def test_skill_package_error_without_installed_keeps_generic_observation_path() -> None:
-    observation = service()._llm_loop_step_observation(
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection,
         {"tool": "vrcforge_list_skill_packages", "status": "failed",
          "result": {"ok": False, "error": {"code": "registry_unavailable"},
                     "audit": [{"event": "error-audit"}]}},
@@ -1341,7 +1341,7 @@ def test_model_observation_preserves_compile_snapshot_from_structured_wrapper() 
         "hasWarnings": True,
         "capturedAt": "2026-09-13T09:47:23Z",
     }
-    observation = service()._llm_loop_step_observation(
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection,
         {
             "tool": "vrcforge_get_compile_errors",
             "status": "executed",
@@ -1360,7 +1360,7 @@ def test_model_observation_preserves_compile_snapshot_from_structured_wrapper() 
 
 @pytest.mark.parametrize("compiling,complete,count", [(True, False, 0), (False, True, 2)])
 def test_compile_observation_keeps_incomplete_and_error_facts(compiling, complete, count):
-    observation = service()._llm_loop_step_observation({
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, {
         "tool": "vrcforge_get_compile_errors", "status": "executed",
         "result": {"structuredContent": {"success": True, "data": {
             "isCompiling": compiling, "captureComplete": complete,
@@ -1382,7 +1382,7 @@ def test_compile_diagnostics_keep_complete_untrusted_projection_without_raw_read
                           "message": "CS0117 missing member api_key=" + secret + "x" * 2000,
                           "privateDump": "hidden-marker"} for _ in range(30)],
               "stdout": "opaque-marker", "warnings": []}
-    observation = service()._llm_loop_step_observation({
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, {
         "tool": "vrcforge_get_compile_errors", "status": "executed", "result": result,
     })
     evidence = json.loads(observation.split("; compileDiagnostics=", 1)[1])
@@ -1398,7 +1398,7 @@ def test_compile_diagnostics_keep_complete_untrusted_projection_without_raw_read
 
 
 def test_malformed_compile_diagnostic_cannot_bypass_typed_projection():
-    observation = service()._llm_loop_step_observation({
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, {
         "tool": "vrcforge_get_compile_errors", "status": "executed",
         "result": {"isCompiling": False, "captureComplete": True, "errorCount": 1,
                    "errors": [{"line": "not a line", "message": "do-not-project"}]},
@@ -1408,7 +1408,7 @@ def test_malformed_compile_diagnostic_cannot_bypass_typed_projection():
 
 
 def test_model_observation_includes_precise_internal_failure_facts_without_raw_dump() -> None:
-    observation = service()._llm_loop_step_observation(
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection,
         {
             "tool": "vrcforge_get_compile_errors",
             "status": "failed",
@@ -1451,7 +1451,7 @@ def test_model_observation_includes_precise_internal_failure_facts_without_raw_d
 
 
 def test_model_observation_preserves_canonical_dispatch_retry_and_recovery_flags() -> None:
-    observation = service()._llm_loop_step_observation(
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection,
         {
             "tool": "vrcforge_set_material_texture",
             "status": "failed",
@@ -1483,7 +1483,7 @@ def test_model_observation_preserves_canonical_dispatch_retry_and_recovery_flags
 
 
 def test_internal_tool_block_observation_keeps_compact_indices_without_schemas() -> None:
-    observation = service()._llm_loop_step_observation(
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection,
         {
             "tool": "vrcforge_list_internal_tool_blocks",
             "status": "executed",
@@ -1529,8 +1529,8 @@ def test_native_tool_block_observation_uses_structured_load_action_without_chang
             "blocks": [{"name": "diagnostics_build", "index": "5", "toolNames": ["unity_get_compile_errors"]}],
         },
     }
-    legacy = service()._llm_loop_step_observation(step)
-    native = service()._llm_loop_step_observation(step, native_contract=True)
+    legacy = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, step)
+    native = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, step, native_contract=True)
     assert 'toolBlockLoadSyntax=action=skill;' in legacy
     # Native requests already carry the loader's actual function schema.
     assert "nativeAction=" not in native
@@ -1538,7 +1538,7 @@ def test_native_tool_block_observation_uses_structured_load_action_without_chang
 
 
 def test_native_result_observation_marks_runtime_tool_and_preserves_completion_identity() -> None:
-    result = service().native_result_observation({
+    result = service().projection.observe_result({
         "tool": "vrcforge_read_text_file", "kind": "skill", "status": "executed",
         "actionId": "a1", "outcome": {"status": "ok"},
     })
@@ -1557,7 +1557,7 @@ def test_canonical_nested_tool_directory_reaches_the_actual_model_observation() 
         {"name": "skill_packages", "block": "project_environment/files", "mode": "read"},
     ]
     result = build_internal_tool_block_tree(loaded_blocks={"core"}, leaves=leaves)
-    observation = service()._llm_loop_step_observation({
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, {
         "tool": "vrcforge_list_internal_tool_blocks", "status": "executed", "result": result,
     })
 
@@ -1566,7 +1566,7 @@ def test_canonical_nested_tool_directory_reaches_the_actual_model_observation() 
     assert all("children" not in row and "toolNames" not in row for row in directory["blocks"])
     for leaf in leaves:
         selected = build_internal_tool_block_tree(selector=leaf["block"], loaded_blocks={"core"}, leaves=leaves)
-        text = service()._llm_loop_step_observation({"tool": "vrcforge_list_internal_tool_blocks", "status": "executed", "result": selected})
+        text = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, {"tool": "vrcforge_list_internal_tool_blocks", "status": "executed", "result": selected})
         payload = json.loads(text.split("; toolBlockDirectory=", 1)[1])
         assert payload["blocks"] == []
         assert leaf["name"] in {tool["name"] for tool in payload["tree"]["tools"]}
@@ -1586,7 +1586,7 @@ def test_parent_tool_block_observation_preserves_exact_leaf_load_actions() -> No
     outcome = normalize_agent_tool_result(
         result, fallback_summary="load_internal_tool_block", write=False
     )
-    observation = service()._llm_loop_step_observation(
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection,
         {"tool": "vrcforge_load_internal_tool_block", "outcome": outcome, "result": result, "status": "executed"}
     )
     directory = json.loads(observation.split("; toolBlockDirectory=", 1)[1])
@@ -1602,7 +1602,7 @@ def test_parent_tool_block_observation_preserves_exact_leaf_load_actions() -> No
 
 
 def test_planner_observation_preserves_bounded_argument_validation_issues() -> None:
-    observation = service()._llm_loop_step_observation({
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, {
         "tool": "unity_get_gameobject",
         "status": "failed",
         "result": {
@@ -1618,7 +1618,7 @@ def test_planner_observation_preserves_bounded_argument_validation_issues() -> N
 
 
 def test_other_tool_issues_are_not_presented_as_planner_corrections() -> None:
-    observation = service()._llm_loop_step_observation({
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, {
         "tool": "inspect_asset", "status": "completed",
         "result": {"issues": [{"path": "action", "code": "enum", "expected": "skill"}]},
     })
@@ -1626,7 +1626,7 @@ def test_other_tool_issues_are_not_presented_as_planner_corrections() -> None:
 
 
 def test_model_observation_keeps_bounded_know_yourself_guidance() -> None:
-    observation = service()._llm_loop_step_observation(
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection,
         {
             "tool": "vrcforge_know_yourself",
             "status": "executed",
@@ -1664,7 +1664,7 @@ def _assert_complete_model_pages(step, complete):
     step.update(retain_model_information("complete", "turn", "", step, {"text": complete},
                                          sanitize_planner_observation_text))
     page = step["modelInformationRead"]["page"]
-    projected = planner._llm_loop_step_observation(step)
+    projected = observations.llm_loop_step_observation(context_assembly.complete_model_information, planner.projection, step)
     if page["hasMore"]:
         assert projected.index("Only part of the result is visible") < projected.index("modelInformationPage=")
         assert "modelInformationPage=" in projected
@@ -1692,7 +1692,7 @@ def test_model_observation_preserves_complete_summary_through_shared_outlet() ->
             "result": {"summary": "X" * 1799},
             "outcome": {"status": "ok", "summary": "X" * 1799},
         }
-    observation = service()._llm_loop_step_observation(step)
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, step)
 
     assert "outcomeSummary=" + "X" * 1799 in observation
     _assert_complete_model_pages(step, observation)
@@ -1706,7 +1706,7 @@ def test_file_observation_preserves_complete_content_and_pages_it(tmp_path) -> N
         {"path": str(target), "maxOutputChars": 32000, "_generalAllowedRoots": [str(tmp_path)]}
     )
     step = {"tool": "vrcforge_read_text_file", "result": result}
-    observation = service()._llm_loop_step_observation(step)
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, step)
     evidence = json.loads(observation.split("readEvidence=", 1)[1])
     assert "TAIL_EVIDENCE" in evidence["text"]
     assert "\n" in evidence["text"]
@@ -1719,7 +1719,7 @@ def test_file_observation_preserves_complete_content_and_pages_it(tmp_path) -> N
 
     result["text"] = "x" * 20000
     result["summary"] = result["text"]
-    observation = service()._llm_loop_step_observation({"tool": "vrcforge_read_text_file", "result": result})
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, {"tool": "vrcforge_read_text_file", "result": result})
     evidence = json.loads(observation.split("readEvidence=", 1)[1])
     assert evidence["text"] == result["text"]
     assert evidence["truncated"] is False
@@ -1734,7 +1734,7 @@ def test_search_observation_preserves_all_relative_matches_through_pages() -> No
          "text": "search evidence " + "b" * 700} for index in range(40)
     ], "truncated": False}
     step = {"tool": "vrcforge_search_text", "result": result}
-    observation = service()._llm_loop_step_observation(step)
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, step)
     evidence = json.loads(observation.split("readEvidence=", 1)[1])
     assert evidence["items"][0]["source"] == "D:/workspace/folder-0/same.txt"
     assert evidence["items"][1]["source"] == "D:/workspace/folder-1/same.txt"
@@ -1762,7 +1762,7 @@ def test_search_observation_preserves_all_relative_matches_through_pages() -> No
 ])
 def test_read_evidence_pages_stay_bounded_complete_and_cannot_grant_authority(tool, result) -> None:
     step = {"tool": tool, "result": result}
-    observation = service()._llm_loop_step_observation(step)
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, step)
     evidence = json.loads(observation.split("readEvidence=", 1)[1])
     assert evidence["omittedChars"] == 0
     assert evidence["truncated"] == evidence["sourceTruncated"]
@@ -1776,7 +1776,7 @@ def test_read_evidence_pages_stay_bounded_complete_and_cannot_grant_authority(to
 
 
 def test_capture_approval_observation_exposes_only_opaque_visual_capability() -> None:
-    observation = service()._llm_loop_step_observation(
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection,
         {
             "tool": "vrcforge_capture_multi_screenshot",
             "kind": "write",
@@ -1884,7 +1884,7 @@ def test_resumed_planner_preserves_superseded_failure_and_replacement_outcome(
     observations = resumed.planner_observations()
     assert observations[0]["status"] == "superseded"
     assert observations[0]["outcome"]["status"] == "failed"
-    prompt = service()._build_llm_plan_prompt(
+    prompt = legacy_prompt.build_llm_plan_prompt(service().projection,
         "Continue reading the logs.", [], loop_state=observations,
     )
     assert "supersededBy=" + replacement["actionId"] in prompt
@@ -1895,7 +1895,7 @@ def test_resumed_planner_preserves_superseded_failure_and_replacement_outcome(
 
 
 def test_unrelated_failed_tool_does_not_get_internal_selector_retry_hint() -> None:
-    observation = service()._llm_loop_step_observation(
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection,
         {
             "tool": "vrcforge_apply_material",
             "actionId": "mutation-failed",
@@ -1939,7 +1939,7 @@ def test_failed_tool_feedback_without_model_does_not_replay() -> None:
 
 
 def test_verified_loaded_skill_context_is_explicit_and_bounded_for_the_next_plan() -> None:
-    observation = service()._llm_loop_step_observation(
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection,
         {
             "tool": "fixture-guidance",
             "status": "loaded",
@@ -1976,7 +1976,7 @@ def test_model_prompt_keeps_all_trigger_sections_for_long_tool_descriptions() ->
         )
     )
 
-    prompt = service(catalog=catalog)._build_llm_plan_prompt("inspect", [])
+    prompt = legacy_prompt.build_llm_plan_prompt(service(catalog=catalog).projection, "inspect", [])
 
     assert "When to use: " + "use-detail " * 40 in prompt
     assert "When NOT to use: " + "avoid-detail " * 40 in prompt
@@ -1998,7 +1998,7 @@ def test_model_prompt_includes_bounded_input_contract_for_high_confusion_tool() 
         )
     )
 
-    prompt = service(catalog=catalog)._build_llm_plan_prompt("inspect materials", [])
+    prompt = legacy_prompt.build_llm_plan_prompt(service(catalog=catalog).projection, "inspect materials", [])
 
     tool_line = next(line for line in prompt.splitlines() if "vrcforge_scan_materials" in line)
     assert '"projectPath":{"type":"string"}' in tool_line
@@ -2063,7 +2063,7 @@ def test_model_prompt_shares_repeated_prompt_provenance_definition_once() -> Non
         )
     )
 
-    prompt = service(catalog=catalog)._build_llm_plan_prompt("inspect", [])
+    prompt = legacy_prompt.build_llm_plan_prompt(service(catalog=catalog).projection, "inspect", [])
 
     assert prompt.count('"vrcforge.prompt_skill_provenance.v1"') == 1
     assert prompt.count('"$ref":"#/$defs/vrcforge.prompt_skill_provenance.v1"') == 2
@@ -2104,7 +2104,7 @@ def test_model_prompt_keeps_conflicting_prompt_provenance_definitions_local() ->
         )
     )
 
-    prompt = service(catalog=catalog)._build_llm_plan_prompt("inspect", [])
+    prompt = legacy_prompt.build_llm_plan_prompt(service(catalog=catalog).projection, "inspect", [])
 
     assert "shared_schema_definitions" not in prompt
     assert prompt.count('"vrcforge.prompt_skill_provenance.v1"') == 2
@@ -2125,14 +2125,14 @@ def test_model_prompt_keeps_unreferenced_matching_definition_local() -> None:
         )
     )
 
-    prompt = service(catalog=catalog)._build_llm_plan_prompt("inspect", [])
+    prompt = legacy_prompt.build_llm_plan_prompt(service(catalog=catalog).projection, "inspect", [])
 
     assert "shared_schema_definitions" not in prompt
     assert prompt.count('"vrcforge.prompt_skill_provenance.v1"') == 2
 
 
 def test_model_prompt_requires_evidence_grounded_final_reply_without_hiding_safe_updates() -> None:
-    prompt = service()._build_llm_plan_prompt("inspect the project", [])
+    prompt = legacy_prompt.build_llm_plan_prompt(service().projection, "inspect the project", [])
 
     assert "Treat inferences as inferences" in prompt
     assert "package names and private markers do not establish purpose" in prompt
@@ -2473,7 +2473,7 @@ def test_llm_execution_layer_has_a_first_class_supervised_write_action() -> None
         )
     )
 
-    execution_prompt = service(catalog=catalog)._build_llm_plan_prompt(
+    execution_prompt = legacy_prompt.build_llm_plan_prompt(service(catalog=catalog).projection,
         "create Probe", [], exposure_layer=EXPOSURE_LAYER_EXECUTION,
     )
     assert "action is skill, write, shell, enter_execution or reply" in execution_prompt
@@ -2792,7 +2792,7 @@ def test_visual_provider_loss_after_capture_stops_before_model_resample() -> Non
 
 
 def test_transient_visual_audit_observation_exposes_only_opaque_retry_capability() -> None:
-    observation = service()._llm_loop_step_observation(
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection,
         {
             "tool": "vrcforge_vision_audit_multi",
             "kind": "skill",
@@ -3673,7 +3673,7 @@ def test_native_guard_calibrates_upward_json_estimate_with_provider_and_session_
         {"role": "assistant", "content": "继续"},
     ], "tools": []}
     with planner.bind_turn({}):
-        prior = planner.native_context_guard(previous, session_id="same-session")
+        prior = context_budget.native_context_guard(planner.current_turn_metadata, planner.work_context_budget, previous, session_id="same-session")
         assert prior is not None
         usage = {
             "lastUsageExact": True,
@@ -3688,7 +3688,7 @@ def test_native_guard_calibrates_upward_json_estimate_with_provider_and_session_
                 "sessionId": "same-session",
             },
         }
-        guard = planner.native_context_guard(current, context_usage=usage, session_id="same-session")
+        guard = context_budget.native_context_guard(planner.current_turn_metadata, planner.work_context_budget, current, context_usage=usage, session_id="same-session")
     assert guard is not None
     assert guard["calibrationSource"] == "provider_receipt_delta"
     assert guard["effectiveRequestTokens"] > guard["requestTokens"]
@@ -3705,7 +3705,7 @@ def test_native_guard_charges_images_and_does_not_reuse_calibration_across_sessi
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
     ]}], "tools": []}
     with planner.bind_turn({}):
-        prior = planner.native_context_guard(request, session_id="old-session")
+        prior = context_budget.native_context_guard(planner.current_turn_metadata, planner.work_context_budget, request, session_id="old-session")
         usage = {
             "lastUsageExact": True,
             "lastInputTokens": 5_000,
@@ -3716,7 +3716,7 @@ def test_native_guard_charges_images_and_does_not_reuse_calibration_across_sessi
                 "providerRoute": "route-a", "sessionId": "old-session",
             },
         }
-        guard = planner.native_context_guard(request, context_usage=usage, session_id="new-session")
+        guard = context_budget.native_context_guard(planner.current_turn_metadata, planner.work_context_budget, request, context_usage=usage, session_id="new-session")
     assert guard is not None
     assert guard["visualBlockTokens"] == NATIVE_VISUAL_BLOCK_TOKEN_ESTIMATE
     assert guard["imageTokenEstimateAvailable"] is True
@@ -3865,7 +3865,7 @@ def test_gateway_runtime_planner_binding_is_single_assignment(tmp_path: Path) ->
 
 
 def test_owner_surface_has_no_dynamic_host_or_execution_authority() -> None:
-    source = (ROOT / "runtime_planner_service.py").read_text(encoding="utf-8")
+    source = planner_source()
     tree = ast.parse(source)
     owner = next(
         item for item in tree.body if isinstance(item, ast.ClassDef) and item.name == "RuntimePlannerService"
@@ -3906,7 +3906,6 @@ def test_owner_surface_has_no_dynamic_host_or_execution_authority() -> None:
         "getattr(provider_exc, 'provider_usage', None)",
         "getattr(response, 'body', None)",
         "getattr(response, 'headers', None)",
-        "getattr(self, '_catalog', None)",
         "getattr(self._compactor, 'admit_project_memory', None)",
         "getattr(self._turn, 'refresh_request', None)",
     ])
@@ -3915,7 +3914,8 @@ def test_owner_surface_has_no_dynamic_host_or_execution_authority() -> None:
     assert "sys.modules" not in source
     assert "host:" not in source
     assert "\bAny\b" not in source
-    assert not self_attributes.intersection(
+    referenced_attributes = {item.attr for item in ast.walk(tree) if isinstance(item, ast.Attribute)}
+    assert not referenced_attributes.intersection(
         {
             "execute_shell",
             "execute_approved_shell",
@@ -3937,7 +3937,7 @@ def test_owner_surface_has_no_dynamic_host_or_execution_authority() -> None:
 
 
 def test_schema_projection_preserves_literal_data_and_named_definitions():
-    from runtime_planner_service import bounded_planner_tool_schema
+    from backend.tools.schemas import bounded_planner_tool_schema
     schema = {
         "type": "object", "properties": {
             "value": {"const": {"description": "literal", "title": "literal title"}},
@@ -3953,14 +3953,14 @@ def test_schema_projection_preserves_literal_data_and_named_definitions():
 
 
 def test_schema_projection_keeps_absent_or_invalid_schema_compatibility():
-    from runtime_planner_service import bounded_planner_tool_schema
+    from backend.tools.schemas import bounded_planner_tool_schema
     for value in (None, [], "text", False):
         assert bounded_planner_tool_schema(value) == {}
 
 
 @pytest.mark.parametrize("layer", ["planning", "execution"])
 def test_legacy_prompt_uses_shared_public_behavior_with_json_action_format(layer):
-    prompt = service()._build_llm_plan_prompt("inspect project", [], exposure_layer=layer)
+    prompt = legacy_prompt.build_llm_plan_prompt(service().projection, "inspect project", [], exposure_layer=layer)
     assert prompt.count(RUNTIME_PUBLIC_COMMUNICATION_INSTRUCTION) == 1
     assert "End every user turn with a short summary paragraph covering what you did, the actual result, and what remains" in prompt
     assert "reply field of the same JSON action object and continue that action" in prompt
@@ -3988,5 +3988,5 @@ def test_paged_write_observation_keeps_checkpoint_id_inline() -> None:
                                          {"text": "receipt details " * MAX_PAGE_CHARS},
                                          sanitize_planner_observation_text))
     assert step["modelInformationRead"]["page"]["hasMore"]
-    projected = planner.native_result_observation(step)["observation"]
+    projected = planner.projection.observe_result(step)["observation"]
     assert "checkpointId=ckpt_edit" in projected.split("; modelInformationPage=")[0]

@@ -15,7 +15,7 @@ import dashboard_server as dashboard
 from chat_attachment_vault import ChatAttachmentVault, bind_attachment_inspection_chat
 from native_tool_images import collect_tool_images
 from backend.tools.contracts import EXPOSURE_LAYER_PLANNING
-from runtime_planner_service import planner_read_output_evidence
+from backend.context.observations import planner_read_output_evidence
 from tests.test_native_runtime_gateway import call, finish as finish_native_turn, setup_gateway
 
 
@@ -236,7 +236,7 @@ def test_pdf_long_page_continues_with_original_physical_page(tmp_path, mixed_pdf
 
 @pytest.mark.parametrize("project_context_active", [False, True])
 def test_pdf_options_are_available_in_both_planner_catalogs(project_context_active):
-    catalog = dashboard._RuntimePlannerCatalog().read(EXPOSURE_LAYER_PLANNING,
+    catalog = dashboard.create_runtime_planner_catalog().read(EXPOSURE_LAYER_PLANNING,
                                                        project_context_active=project_context_active)
     exposed_tools = {tool.runtime_name: tool for tool in catalog.visible_tools}
     for name in ("vrcforge_read_text_file", "vrcforge_web_fetch", "vrcforge_inspect_chat_attachment"):
@@ -269,5 +269,5 @@ def test_pdf_source_size_independent_of_page_budget(tmp_path, mixed_pdf):
 
 
 def test_planner_file_read_contract_includes_cursor():
-    from runtime_planner_service import planner_tool_input_contract
+    from backend.tools.schemas import planner_tool_input_contract
     assert {"textOffset?:integer", "pageChars?:integer"} <= set(planner_tool_input_contract("vrcforge_read_text_file"))

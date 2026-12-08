@@ -1,3 +1,5 @@
+from backend.agent import responses as planner_responses
+from backend.context import native as native_context
 from contextlib import nullcontext
 from copy import deepcopy
 import json
@@ -6,7 +8,8 @@ from unittest.mock import patch
 import pytest
 
 from agent_gateway import AgentGateway, explicit_corrective_tool_failure
-from runtime_planner_service import PlannerModelResult, PlannerTurnMetadata, RuntimePlannerService
+from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
+from runtime_planner_service import RuntimePlannerService
 from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop
 
 
@@ -1163,7 +1166,7 @@ def test_natural_final_cannot_override_unfinished_action(blocked):
         loop.record_action(kind="skill", tool="required_operation", arguments={},
                            action_id=required["actionId"], raw_result={"ok": blocked != "failed"},
                            outcome=outcome)
-    payload, rejection = RuntimePlannerService._native_action_payload(
+    payload, rejection = planner_responses.native_action_payload(
         {"role": "assistant", "content": "Finished."}, [])
     assert rejection is None
     # Natural finals fabricate no completion claim.
@@ -1215,7 +1218,7 @@ def test_native_queued_calls_skip_request_projection(tmp_path, with_image):
     batch["tool_calls"].extend(call("read-2", "vrcforge_read_text_file", {"path": "b.txt"})["tool_calls"])
     gateway, model, invoked = setup_gateway(tmp_path, [batch, finish])
     planner = gateway.runtime_planner
-    with patch.object(planner, "_build_native_plan_request", wraps=planner._build_native_plan_request) as builds:
+    with patch.object(native_context, "build_native_plan_request", wraps=native_context.build_native_plan_request) as builds:
         result = run(gateway, tmp_path, maxAgenticTurns=2, **({"attachments": [{
             "id": "image-1", "name": "probe.png", "type": "image/png", "size": 68,
             "dataUrl": "data:image/png;base64,iVBORw0KGgo=", "payloadKind": "data_url",
@@ -1276,7 +1279,7 @@ def test_native_observation_passes_data_through_and_export_layer_scrubs(tmp_path
     gateway, _, _ = setup_gateway(tmp_path, [])
     step = {"tool": "fixture", "status": "executed", "actionId": "action-a",
             "outcome": {"status": "ok", "observed": {"apiKey": "SECRET_SENTINEL"}}}
-    observation = json.dumps(gateway.runtime_planner.native_result_observation(step))
+    observation = json.dumps(gateway.runtime_planner.projection.observe_result(step))
     assert "SECRET_SENTINEL" in observation, "model face passes execution data through"
     assert "SECRET_SENTINEL" not in _redact_dashboard_text(observation)
 

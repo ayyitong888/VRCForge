@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.context import assembly as context_assembly
 
 import base64
 import hashlib
@@ -554,7 +555,7 @@ def test_gameobject_read_reports_a_modal_waits_for_progress_and_honors_stop(core
         assert receipt["outcome"]["error"]["code"] == "unity_editor_dialog_waiting"
         editor_wait = receipt["outcome"]["diagnostics"]["editorWait"]
         assert editor_wait["dialog"]["buttons"][0]["text"] == "OK"
-        message = host.RUNTIME_PLANNER.complete_model_information({
+        message = context_assembly.complete_model_information(host.RUNTIME_PLANNER.projection, {
             "tool": tool, "outcome": _bounded_outcome(receipt["outcome"]),
         })
         assert "Face tracking addon installed." in message

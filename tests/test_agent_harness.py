@@ -10,6 +10,7 @@ import time
 import pytest
 
 from agent_harness import AgentHarnessError, evaluate_agent_harness, load_agent_harness_matrix
+from tests.native_planner_fixture import planner_source_paths
 from scripts.evaluate_agent_harness import (
     _find_runtime_receipt,
     _matching_runtime_receipt_ids,
@@ -442,14 +443,20 @@ def test_failure_completion_cases_are_never_projected_as_done() -> None:
 def test_production_harness_guards_do_not_embed_fixture_answers() -> None:
     matrix = load_agent_harness_matrix(MATRIX)
     production_sources = "\n".join(
-        (ROOT / path).read_text(encoding="utf-8")
+        path.read_text(encoding="utf-8")
         for path in (
-            "agent_gateway.py",
-            "agent_harness.py",
-            "agent_harness_journey.py",
-            "agent_task_loop.py",
-            "agent_tool_result_contract.py",
-            "runtime_planner_service.py",
+            ROOT / "agent_gateway.py",
+            ROOT / "agent_harness.py",
+            ROOT / "agent_harness_journey.py",
+            ROOT / "agent_task_loop.py",
+            ROOT / "agent_tool_result_contract.py",
+            ROOT / "backend/agent/observe.py",
+            ROOT / "backend/agent/steering.py",
+            ROOT / "backend/external/gateway_catalog.py",
+            ROOT / "backend/memory/instructions.py",
+            ROOT / "backend/reflection/sources.py",
+            ROOT / "backend/tools/catalog.py",
+            *planner_source_paths(ROOT),
         )
     )
 

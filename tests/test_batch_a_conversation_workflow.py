@@ -189,7 +189,7 @@ def test_model_tools_create_handoff_and_fork_without_starting_child(app_workflow
 
     host.register_agent_gateway_tools()
     monkeypatch.setattr(host, "_invoke_cross_session_conversation", capture_tool)
-    gateway.runtime_planner._catalog = host._RuntimePlannerCatalog()
+    gateway.runtime_planner._catalog = host.create_runtime_planner_catalog()
     response = asyncio.run(host.app_agent_runtime_message(host.AgentRuntimeMessageRequest(
         message="Prepare a follow-up chat and keep a branch.", session_id=parent["sessionId"], chatId=parent["id"],
         clientTurnId="source-tools-turn", projectPath=parent["projectPath"], projectType="general", maxAgenticTurns=6,

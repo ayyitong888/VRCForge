@@ -1,13 +1,12 @@
 """Local execution data must retain exact values; privacy redaction belongs to log export."""
+from backend.context import assembly as context_assembly
+from backend.context import observations
 import json
 
 import pytest
 
-from runtime_planner_service import (
-    _sanitize_complete_planner_value,
-    redact_sensitive,
-    sanitize_planner_observation_text,
-)
+from backend.context.observations import _sanitize_complete_planner_value, sanitize_planner_observation_text
+from backend.common.redaction import copy_planner_value as redact_sensitive
 from tests.test_runtime_planner_service import service
 from agent_tool_result_reader import bind_tool_result_context, read_tool_result, result_continuation
 
@@ -71,14 +70,14 @@ def test_bind_target_reference_reaches_model_observation_unchanged(native):
             "executionTarget": {"schema": "vrcforge.execution_target_ref.v1", "ref": reference},
         },
     }
-    observation = service()._llm_loop_step_observation(step, native_contract=native)
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, step, native_contract=native)
     assert reference in observation
     assert "<redacted>" not in observation
 
 
 def test_local_observation_preserves_ref_and_adjacent_field_value():
     reference = "opaque-random-hf_fixture123456-continuation"
-    observation = service()._llm_loop_step_observation({
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, {
         "tool": "fixture_read", "status": "executed",
         "result": {"message": "Continue using " + reference + "; api_key=standalone-secret"},
     })
@@ -92,7 +91,7 @@ def test_internal_model_receives_executable_file_continuation_unchanged(native):
     root = "C:/Users/Local Workspace/" + "long-folder/" * 14
     arguments = {"projectPath": root, "path": "Assets/Data/fixture.txt",
                  "textOffset": 80, "snapshotDigest": "fixture-snapshot"}
-    observation = service()._llm_loop_step_observation({
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, {
         "tool": "vrcforge_read_text_file", "kind": "skill", "status": "executed",
         "result": {"ok": True, "path": root + arguments["path"], "text": "source body",
                    "hasMore": True, "nextRequest": {"tool": "vrcforge_read_text_file", "arguments": arguments}},

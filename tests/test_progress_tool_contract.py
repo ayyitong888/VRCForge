@@ -1,9 +1,10 @@
 """Progress contracts reject accidental replacement and preserve explicit clearing."""
+from backend.context import native as native_context
 import json
 import pytest
 from backend.tools.contracts import AgentGatewayError
 from agent_gateway import AgentGateway
-from runtime_planner_service import validate_planner_tool_arguments
+from backend.tools.schemas import validate_planner_tool_arguments
 from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
 
 @pytest.mark.parametrize("bad", [{}, {"steps": [{"title": "new"}]}, {"items": "wrong"}, {"plan": None}])
@@ -104,11 +105,11 @@ def test_replace_verifies_explicit_tombstone_alongside_active_items(tmp_path, co
 @pytest.mark.parametrize("layer", ["planning", "execution"])
 @pytest.mark.parametrize("project", [False, True])
 def test_native_catalog_contains_complete_progress_schemas(layer, project):
-    from dashboard_server import _RuntimePlannerCatalog
+    from dashboard_server import create_runtime_planner_catalog
     from runtime_planner_service import RuntimePlannerService
-    catalog = _RuntimePlannerCatalog()
+    catalog = create_runtime_planner_catalog()
     planner = RuntimePlannerService(catalog=catalog, desktop=None)
-    request, tools = planner._build_native_plan_request([], observe={}, exposure_layer=layer,
+    request, tools = native_context.build_native_plan_request(planner.projection, [], observe={}, exposure_layer=layer,
         project_context_active=project, project_path="", internal_tool_blocks=None,
         global_instructions="", project_instructions="")
     instructions = request["instructions"]

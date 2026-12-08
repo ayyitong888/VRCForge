@@ -12,7 +12,7 @@ from avatar_composition_workflow_skills import (
     AVATAR_COMPOSITION_WORKFLOW_SKILLS,
 )
 from profiled_tool_registry import CapabilityProfile, ToolSet
-from runtime_planner_service import bounded_planner_tool_schema
+from backend.tools.schemas import bounded_planner_tool_schema
 from tests.planner_schema_assertions import assert_internal_write_schema
 from tests.test_external_installed_skill_registry import isolated_installed_skill_gateway
 
@@ -168,7 +168,7 @@ def test_composition_workflow_atoms_have_internal_external_contract_parity() -> 
     }
     internal_by_name = {
         tool.runtime_name: tool
-        for tool in dashboard_server._RuntimePlannerCatalog().read(
+        for tool in dashboard_server.create_runtime_planner_catalog().read(
             "execution", project_context_active=True
         ).routable_tools
     }
@@ -209,7 +209,7 @@ def test_composition_workflow_atoms_have_internal_external_contract_parity() -> 
         # Both model surfaces must be projections of one schema and one exact
         # handler. Handler identity also fixes the downstream Core atom and raw
         # result-normalization route instead of maintaining a second MCP path.
-        shared = gateway.shared_agent_tool_descriptor(
+        shared = gateway.external_catalog.shared_agent_tool_descriptor(
             name, write=is_write, exposure_layer="execution"
         )
         external_schema = external["inputSchema"]

@@ -11,14 +11,17 @@ from external_mcp_tool_blocks import (
     EXTERNAL_MCP_TOOL_BLOCKS,
     EXTERNAL_MCP_WRITE_TOOL_BLOCKS,
 )
-from mcp_tool_descriptor import canonical_mcp_tool_name, canonical_tool_name
+from mcp_tool_descriptor import canonical_mcp_tool_name, canonical_tool_name, standardize_tool_descriptor
 from backend.common.values import ensure_dict
 from backend.external.catalog import CONTEXT_PROPERTY, EXTERNAL_MCP_INTERNAL_LOOP_TOOLS, external_mcp_typed_wrapper_allowed
-from backend.external.config import AgentGatewayConfig, ExternalConfigStore
+from backend.external.config import AgentGatewayConfig, ExternalConfigStore, roslyn_available
+from backend.tools import catalog as tool_catalog
 from backend.tools.catalog import ToolCatalog
+from backend.tools.schemas import build_sub_agent_input_schema
+from unity_tool_schema_projection import canonical_unity_read_tool_input_schema, canonical_unity_write_tool_input_schema
 from backend.tools.contracts import (
     AgentGatewayError, AgentTool, AgentWriteHandler, EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING,
-    WRAPPER_ONLY_WRITE_TARGETS,
+    WRAPPER_ONLY_WRITE_TARGETS, normalize_exposure_layer,
 )
 from tool_effect import ToolEffect
 
@@ -85,6 +88,19 @@ class ExternalMcpGatewayCatalog(ToolCatalog):
     def __init__(self, tools, write_handlers, block_overrides, registration_lock, config: ExternalConfigStore):
         super().__init__(tools, write_handlers, block_overrides, registration_lock)
         self._config = config
+        self.roles = None
+        self.profile_scope = None
+
+    def registered_definitions(self) -> tuple[tuple[AgentTool, ...], tuple[AgentWriteHandler, ...]]:
+        with self._registration_lock:
+            return tuple(self._tools.values()), tuple(self._write_handlers.values())
+
+    def tool_by_name(self, name: str) -> AgentTool | None:
+        return self._tools.get(name)
+
+    def write_handler_by_name(self, name: str) -> AgentWriteHandler | None:
+        return self._write_handlers.get(name)
+
 
     def selected_entries(
         self, layer: str, blocks: frozenset[str], config: AgentGatewayConfig,
@@ -311,6 +327,75 @@ class ExternalMcpGatewayCatalog(ToolCatalog):
             return ""
         return block
 
+
+    def shared_agent_tool_descriptor(
+        self, name: str, *, write: bool, config: AgentGatewayConfig | None = None,
+        exposure_layer: str = EXPOSURE_LAYER_EXECUTION, block: str = "",
+    ) -> dict[str, Any]:
+        config = config or self._config.ensure_config()
+        layer = normalize_exposure_layer(exposure_layer)
+        key = str(name or "").strip()
+        tool = self._tools.get(key)
+        if not write and tool is None:
+            raise AgentGatewayError(f"Unknown read Tool descriptor: {name}", status_code=404)
+        if write or (tool.write and key in self._write_handlers):
+            handler = self._write_handlers.get(key)
+            if handler is None:
+                raise AgentGatewayError(f"Unknown write Tool descriptor: {name}", status_code=404)
+            owner_block = block or self.write_handler_block(handler, config)
+            return tool_catalog.serialize_write_descriptor(
+                handler, owner_block, self.write_input_schema(handler.name), exposure_layer=layer,
+            )
+        return standardize_tool_descriptor(
+            self.serialize_tool(tool, config), write=bool(tool.write), effect=tool.effective_effect,
+            block=block or self.read_tool_block(tool, config), exposure_layer=layer,
+        )
+
+    def write_input_schema(self, name: str, *, schema_name: str = "") -> dict[str, Any]:
+        schema = canonical_unity_write_tool_input_schema(schema_name or name)
+        return tool_catalog.write_tool_input_schema(schema, self._write_handlers.get(name))
+
+    def serialize_tool(self, tool: AgentTool, config: AgentGatewayConfig) -> dict[str, Any]:
+        model_invocable = not tool.requires_user_activation or self.desktop.computer_use_model_invocable(config)
+        available = self.tool_available(tool, config)
+        schema = (
+            build_sub_agent_input_schema(
+                self.roles,
+                read_only_roles_only=self.profile_scope is not None and self.profile_scope.get() == "plan",
+            )
+            if tool.name == "vrcforge_delegate_subagent" else canonical_unity_read_tool_input_schema(tool.name)
+        )
+        return tool_catalog.serialize_tool(tool, schema, available=available, model_invocable=model_invocable)
+
+    def registry_tool_entry(self, tool: AgentTool, config: AgentGatewayConfig) -> dict[str, Any]:
+        available = self.tool_available(tool, config)
+        model_invocable = not tool.requires_user_activation or self.desktop.computer_use_model_invocable(config)
+        shared = self.shared_agent_tool_descriptor(
+            tool.name,
+            write=False,
+            config=config,
+            exposure_layer=EXPOSURE_LAYER_EXECUTION,
+        )
+        return tool_catalog.registry_tool_entry(tool, available, model_invocable, shared)
+
+    def tool_available(
+        self, tool: AgentTool, config: AgentGatewayConfig, exposure_layer: str = EXPOSURE_LAYER_EXECUTION,
+        *, external: bool = True,
+    ) -> bool:
+        visible = tool_catalog.tool_visibility(tool, exposure_layer, external=external, roslyn_allowed=roslyn_available(config))
+        if visible is not None:
+            return visible
+        if tool.name == "vrcforge_browser":
+            return self.desktop.browser_model_invocable()
+        return self.desktop.computer_use_model_invocable(config)
+
+    def write_handler_available(
+        self, handler: AgentWriteHandler, config: AgentGatewayConfig, exposure_layer: str = EXPOSURE_LAYER_EXECUTION,
+    ) -> bool:
+        visible = tool_catalog.write_handler_visibility(
+            handler, self._tools.get(handler.name), exposure_layer, roslyn_allowed=roslyn_available(config),
+        )
+        return visible if visible is not None else self.desktop.computer_use_model_invocable(config)
 
 
 def project_external_descriptors(entries: list[tuple[dict[str, Any], bool, str]]) -> list[dict[str, Any]]:

@@ -1,4 +1,7 @@
 from __future__ import annotations
+from backend.context import assembly as context_assembly
+from backend.context import instructions as context_instructions
+from backend.context import native as native_context
 
 from dashboard_foundation import read_vrcforge_version
 from agent_builtin_skill_catalog import (
@@ -49,19 +52,19 @@ from backend.memory.evidence import validated_memory_evidence_for_applied_write
 from backend.application.memory import MemoryAccess
 from backend.memory.instructions import UserInstructions, inject_user_constraints, serialize_user_constraints, with_user_constraints
 from backend.memory.store import AcceptedMemory
-from automatic_memory_pipeline import AutomaticMemoryPipeline
-from memory_consolidation_sources import MemoryScope, project_scope_key
 from agent_memory_tools import MEMORY_TOOL_NAMES, MEMORY_WRITE_TOOLS, bind_memory_tool_context, requested_memory_tool
 from agent_tool_result_reader import DeferredModelText, TOOL_NAME as RESULT_READER_TOOL, bind_tool_result_context, is_scan_tool, read_tool_result, result_continuation, retain_model_information
 from agent_scan_result_store import ScanResultStore
 from chat_attachment_vault import bind_attachment_inspection_chat
 from know_yourself_skill import bind_know_yourself_caller
 import agent_command_safety as command_safety
+from backend.agent import observe as runtime_observation, steering
+from backend.compaction import handoff as compaction_handoff
+from backend.context import attachments as runtime_attachments, knowledge, observations as planner_observations
 from backend.common import paths as backend_paths
 from backend.common import values as backend_values
 from backend.common.atomic_io import (
     flush_and_fsync,
-    stable_hash,
 )
 from backend.common.redaction import (
     redact_background_goal_persistence,
@@ -93,7 +96,7 @@ from backend.skills import catalog as skill_catalog
 from backend.skills.catalog import _path_is_link_like
 from backend.application.external_agent import EXTERNAL_CHECKPOINT_RESTORE_TOOLS, ExternalAgentTools, RegisteredToolCalls
 from backend.tools.dispatch import ToolDispatch, reject_invalid_tool_arguments
-from backend.tools import catalog as tool_catalog
+from backend.tools import catalog as tool_catalog, contracts as tool_contracts
 from backend.tools.catalog import EXTERNAL_AGENT_INTERNAL_TOOLS
 from backend.tools.contracts import (
     EXPOSURE_LAYER_PLANNING,
@@ -108,6 +111,7 @@ from backend.tools.contracts import (
     ToolHandler,
 )
 import runtime_planner_service as planner_policy
+from backend.tools import schemas as planner_schemas
 from credential_redaction import redact_credential_text
 from agent_shell_service import (
     SHELL_RUNNER_NATIVE as SHELL_OWNER_RUNNER_NATIVE,
@@ -156,7 +160,7 @@ from optimization_service import (
 )
 from path_to_skill_controller import PATH_TO_SKILL_PREVIEW_INPUT_SCHEMA, PATH_TO_SKILL_WRITE_INPUT_SCHEMA
 from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts, latest_handoff_graph, model_handoff_payload
-from agent_investigation_context import compact_investigation, feedback_source, investigation_context, investigation_focus
+from agent_investigation_context import feedback_source, investigation_context
 from agent_runtime_input import RuntimeInputSource, canonical_history_role, classify_steer, resolve_turn_source
 from agent_runtime_turn_identity import (
     MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, MAX_RUNTIME_SESSION_ID_LENGTH, continuation_client_turn_id, continuation_identity,
@@ -212,7 +216,6 @@ from agent_tool_result_contract import (
     normalize_agent_tool_result, pending_execution_receipt,
 )
 from agent_tool_wait import await_tool_observation
-from chat_attachment_limits import MAX_MESSAGE_ATTACHMENT_ITEMS, MAX_MESSAGE_FILE_ATTACHMENTS, RUNTIME_ATTACHMENT_DATA_URL_MAX_CHARS
 from context_compaction import PROJECT_MEMORY_TOOLS, normalize_compaction_recovery, project_memory_evidence
 from stage1_atomic_writes import (
     user_adjustment_receipt, user_adjustment_fresh_read_request,
@@ -240,7 +243,8 @@ from general_agent_tools import (
     extract_explicit_local_roots,
     host_scope_roots,
 )
-from runtime_planner_service import RuntimePlannerService, validate_planner_tool_arguments
+from runtime_planner_service import RuntimePlannerService
+from backend.tools.schemas import validate_planner_tool_arguments
 from tool_effect import ToolEffect
 from background_goal_runtime import (
     RepeatedFailureGuard,
@@ -273,7 +277,6 @@ from outfit_import_receipt import (
 from mcp_tool_descriptor import (
     canonical_mcp_tool_name,
     identity_scope,
-    standardize_tool_descriptor,
 )
 from backend.external.resources import ExternalResources
 from backend.tools.results import ToolResults
@@ -299,14 +302,6 @@ RUNTIME_JOB_OBSERVATION_TIMEOUT_SECONDS = 180.0
 # Interactive work stops on the model's final assistant response. Automation
 # may explicitly set maxAgenticTurns; tool calls remain telemetry only and
 # completion remains Runtime-verified.
-RUNTIME_BLOCKED_SKILLS = {
-    "vrcforge_agent_message",
-    "vrcforge_execute_shell",
-    "vrcforge_execute_approved_shell",
-    "vrcforge_request_apply",
-    "vrcforge_apply_approved",
-    "vrcforge_restore_last_backup",
-}
 # The external MCP view is a block-scoped projection of the same registered
 # Tool definitions and handlers used by the internal Agent. Chat, memory,
 # generic file/Web access, planner controls, and runtime-management tools stay
@@ -345,7 +340,6 @@ from unity_tool_schema_projection import (
     canonical_unity_read_tool_input_schema,
     canonical_unity_write_tool_input_schema,
 )
-from sub_agent_delegate import build_sub_agent_input_schema
 
 
 _EXTERNAL_GENERAL_READ_TOOLS = frozenset(
@@ -359,7 +353,6 @@ _EXTERNAL_GENERAL_READ_TOOLS = frozenset(
 )
 
 
-RUNTIME_ATTACHMENT_TEXT_MAX_CHARS = 524_288
 # Goal 唤醒调度的护栏：重复间隔必须落在 [5 分钟, 7 天]，
 # 防止误配置把网关变成高频自动执行器。
 
@@ -438,7 +431,6 @@ class AgentGateway(ExternalMcpApproval):
         self._runtime_subagent_active_parent_task_ids = runtime_subagent_active_parent_task_ids
         self._runtime_subagent_parent_delivery_pending: Callable[[str], bool] | None = None
         self._worker_turn_settled: Callable[[str, dict[str, Any]], None] | None = None
-        self._runtime_subagent_role_catalog: Callable[[], Any] | None = None
         self._runtime_subagent_adopted_task: Callable[[str], dict[str, Any]] | None = None
         self._runtime_subagent_cancel_task = runtime_subagent_cancel_task
         self._tool_agent_context: contextvars.ContextVar[str] = contextvars.ContextVar(
@@ -506,7 +498,8 @@ class AgentGateway(ExternalMcpApproval):
             lock=self._lock,
         ))
         self.memory_access = MemoryAccess(self.memory)
-        self.instructions = UserInstructions(lambda: backend_paths.user_constraints_path(self.external_config.path))
+        config_store = self.external_config
+        self.instructions = UserInstructions(lambda: backend_paths.user_constraints_path(config_store.path))
         self.goal = AgentGoalService(
             GoalStorePorts(
                 log_path=lambda: self.audit_dir / "agent-goals.jsonl",
@@ -545,7 +538,7 @@ class AgentGateway(ExternalMcpApproval):
             AgentQuestionScopePorts(
                 normalize_path=command_safety.normalize_filesystem_path,
                 summarize=summarize_text,
-                redact_goal_persistence=lambda value: planner_policy.sanitize_planner_observation_text(
+                redact_goal_persistence=lambda value: planner_observations.sanitize_planner_observation_text(
                     value, 2_000, preserve_whitespace=True,
                 ),
             ),
@@ -701,8 +694,8 @@ class AgentGateway(ExternalMcpApproval):
 
         reject_invalid_arguments = partial(reject_invalid_tool_arguments, validate=validate_planner_tool_arguments)
         dispatch = ToolDispatch(
-            config=self.external_config, find_tool=self._tools.get, tool_available=self.tool_available,
-            write_input_schema=self._write_tool_input_schema, guard_project_scope=self._guard_external_mcp_project_scope,
+            config=self.external_config, find_tool=self._tools.get, tool_available=self.external_catalog.tool_available,
+            write_input_schema=self.external_catalog.write_input_schema, guard_project_scope=self._guard_external_mcp_project_scope,
             reject_invalid_arguments=reject_invalid_arguments,
             params_audit=self._tool_params_audit, instructions=self.instructions, resources=self.resources,
             audit=self.audit, agent_context=self._tool_agent_context, owner_context=self._tool_owner_context,
@@ -750,7 +743,7 @@ class AgentGateway(ExternalMcpApproval):
                 tool_params_audit=self._tool_params_audit,
                 validated_memory_evidence_for_applied_write=validated_memory_evidence_for_applied_write,
                 with_user_constraints=with_user_constraints,
-                write_handler_visible=self.write_handler_available,
+                write_handler_visible=self.external_catalog.write_handler_available,
                 append_audit=self.audit.append,
                 authenticate=partial(authenticate, self.external_config),
                 call_tool=partial(self.tool_calls.call_tool, require_external_gateway=False),
@@ -764,7 +757,7 @@ class AgentGateway(ExternalMcpApproval):
                 freeze_native_history=lambda approval_id, session_id, snapshot: self._runtime_session_state.freeze_native_conversation(
                     approval_id, session_id, snapshot
                 ),
-                native_result_observation=lambda step: RuntimePlannerService.native_result_observation(None, step),
+                native_result_observation=lambda step: planner_observations.native_result_observation(context_assembly.complete_model_information, None, step),
                 session_checkpoint_choice=self._runtime_session_state.checkpoint_choice,
             ),
             ApprovalGoalPorts(
@@ -888,7 +881,7 @@ class AgentGateway(ExternalMcpApproval):
                         "result": (
                             {
                                 **summarize_owned_shell_result(event["result"]),
-                                "readEvidence": planner_policy.planner_read_output_evidence("shell", event["result"]),
+                                "readEvidence": planner_observations.planner_read_output_evidence("shell", event["result"]),
                             }
                             if isinstance(event.get("result"), dict)
                             else {}
@@ -995,11 +988,11 @@ class AgentGateway(ExternalMcpApproval):
                 list_write_handlers=skill_write_handlers,
                 tool_visible=lambda name, config: bool(
                     (tool := self._tools.get(name)) is not None
-                    and self.tool_available(tool, config)
+                    and self.external_catalog.tool_available(tool, config)
                 ),
                 write_handler_visible=lambda name, config: bool(
                     (handler := self._write_handlers.get(name)) is not None
-                    and self.write_handler_available(handler, config)
+                    and self.external_catalog.write_handler_available(handler, config)
                 ),
                 computer_use_model_invocable=lambda config: self._desktop.computer_use_model_invocable(config),
                 append_audit=self.audit.append,
@@ -1010,13 +1003,17 @@ class AgentGateway(ExternalMcpApproval):
         from external_installed_skill_registry import ExternalInstalledSkillRegistryService
 
         installed_skills = ExternalInstalledSkillRegistryService(self.skills)
+        self.project_knowledge = partial(
+            knowledge.project_knowledge, installed_skills.knowledge_sources,
+            self.memory_access.preferences, self.memory.store.list_diagnostic_records,
+        )
         self.external_knowledge = ExternalKnowledge(self)
         self.external_tools = ExternalAgentTools(
             config=self.external_config, external_catalog=self.external_catalog, resources=self.resources,
             external_knowledge=self.external_knowledge, workspace_guard=self.workspace_guard,
             approval_transactions=self.approval_transactions, runtime_session_state=self._runtime_session_state,
             audit=self.audit, find_tool=self._tools.get, find_write_handler=self._write_handlers.get,
-            write_input_schema=self._write_tool_input_schema, guard_project_scope=self._guard_external_mcp_project_scope,
+            write_input_schema=self.external_catalog.write_input_schema, guard_project_scope=self._guard_external_mcp_project_scope,
             recorded_checkpoint_project=self._recorded_checkpoint_project, reject_invalid_arguments=reject_invalid_arguments,
             call_read_tool=self._call_external_mcp_read_tool, invalid_confirmation=self._invalid_external_mcp_confirmation,
             confirm_write=self._confirm_external_mcp_write, no_write_error=self._external_mcp_no_write_error,
@@ -1068,6 +1065,8 @@ class AgentGateway(ExternalMcpApproval):
                 controller_factory=desktop_controller_factory,
             ),
         )
+        self.external_catalog.desktop = self._desktop
+
         def invoke_runtime_tool(
             tool: AgentTool,
             tool_params: dict[str, Any],
@@ -1128,7 +1127,7 @@ class AgentGateway(ExternalMcpApproval):
                     package_store=self.instructions.path.parent / "skill-packages",
                 ),
                 computer_use_model_invocable=self._desktop.computer_use_model_invocable,
-                tool_visible=partial(self.tool_available, external=False),
+                tool_visible=partial(self.external_catalog.tool_available, external=False),
                 tool_params_audit=self._tool_params_audit,
                 read_user_constraints=self.instructions.read,
                 inject_user_constraints=inject_user_constraints,
@@ -1140,7 +1139,7 @@ class AgentGateway(ExternalMcpApproval):
                 build_runtime_skill_payload=skill_catalog.build_runtime_skill_payload,
                 invoke_tool=invoke_runtime_tool,
                 pending_approval=lambda key: (find_shell_approval(key) or {}).get("status") == "pending",
-                blocked_skills=frozenset(RUNTIME_BLOCKED_SKILLS),
+                blocked_skills=frozenset(tool_contracts.RUNTIME_BLOCKED_SKILLS),
                 direct_categories=frozenset(RUNTIME_DIRECT_SKILL_CATEGORIES),
                 direct_write_tools=frozenset({"vrcforge_shell_process"}) | MEMORY_WRITE_TOOLS,
                 request_supervised_write=lambda name, arguments, agent_name: (
@@ -1161,7 +1160,7 @@ class AgentGateway(ExternalMcpApproval):
             RESULT_READER_TOOL,
             "When to use: page retained data by resultRef and jsonPointer, look up an exact member with matchNameOrPath, recover a compacted message by messageId or a receipt by receiptId or executionId, or search this conversation by historyQuery and follow the match's nextRequest. Honor scope and freshness. Owned expired references return needs_rescan. When NOT to use: do not read another session/project, files, credentials, or rerun a mutation. Negative example: guessing an ID cannot grant access. Legacy Unity result references remain current_turn only.",
             "read/debug",
-            lambda params: read_tool_result(params, sanitize=planner_policy.sanitize_planner_observation_text),
+            lambda params: read_tool_result(params, sanitize=planner_observations.sanitize_planner_observation_text),
             write=False,
         )
         self.register_tool(
@@ -1287,17 +1286,6 @@ class AgentGateway(ExternalMcpApproval):
         except Exception:
             # A presentation-only event must never fail or delay the Runtime.
             return
-
-    def knowledge_context(self, project_root=""):
-        from external_installed_skill_registry import ExternalInstalledSkillRegistryService
-        from knowledge_context import KnowledgeContext
-
-        installed = ExternalInstalledSkillRegistryService(self.skills)
-        def historical_records():
-            if project_root and self.memory_access.preferences()["crossSessionEnabled"]:
-                return self.memory.store.list_diagnostic_records(project_root)
-            return []
-        return KnowledgeContext(installed.knowledge_sources, historical_records=historical_records)
 
     @property
     def runtime_planner(self) -> RuntimePlannerService:
@@ -1689,8 +1677,8 @@ class AgentGateway(ExternalMcpApproval):
     ) -> None:
         """Mark a live answer delivered only when the original turn consumes it."""
         for input_id in input_ids:
-            question = self._async_question_input_owner(
-                input_id, session_id=session_id, client_turn_id=client_turn_id, turn_id=turn_id,
+            question = steering.question_input_owner(
+                input_id, self.questions._project, session_id=session_id, client_turn_id=client_turn_id, turn_id=turn_id,
             )
             if question:
                 question_id = str(question["questionId"])
@@ -1698,21 +1686,6 @@ class AgentGateway(ExternalMcpApproval):
                     question_id, "delivered", answerDeliveryConfirmed=True, **fields,
                 )
                 self._publish_question_update(question_id)
-
-    def _async_question_input_owner(
-        self, input_id: str, *, session_id: str, client_turn_id: str, turn_id: str = "",
-    ) -> Mapping[str, object] | None:
-        if not str(input_id).startswith("question-answer:"):
-            return None
-        question_id = str(input_id)[len("question-answer:"):]
-        question = self.questions._project(include_answered=True).get(question_id, {})
-        seed = ensure_dict(question.get("runtimeTaskSeed"))
-        if ((question.get("blocking", True) is False or question.get("kind") == "visual_checkpoint")
-                and question.get("status") == "answered"
-                and seed.get("sessionId") == session_id and seed.get("clientTurnId") == client_turn_id
-                and (not turn_id or dispatch_turn_id(seed) == turn_id)):
-            return question
-        return None
 
     def _route_async_question_answer(self, question_id: str, seed: Mapping[str, Any], prompt: str) -> dict[str, Any] | None:
         session_id = str(seed.get("sessionId") or "")
@@ -1895,7 +1868,7 @@ class AgentGateway(ExternalMcpApproval):
         record_provider_usage: Callable[[Mapping[str, Any]], None],
     ) -> dict[str, Any] | None:
         from project_instruction_context import load_project_instructions
-        from runtime_planner_service import project_native_resume_reads
+        from backend.context.native import project_native_resume_reads
 
         planner = self.runtime_planner
         state = self.runtime_sessions
@@ -1909,22 +1882,25 @@ class AgentGateway(ExternalMcpApproval):
                                         project_root=project_root, exact_scope=True)["items"]
         observe = {"activeTodo": todo, "internalToolSelections": state.internal_tool_selections(session_id)}
         turn = NativeRuntimeTurn(
-            state, planner, session_id, snapshot["turnId"], binding, "", [], None, None, None,
+            state, planner.projection.observe_result, session_id, snapshot["turnId"], binding, "", [], None, None, None,
             project_context_active=bool(project_root), compaction_only=True,
         )
-        request, tools = planner._build_native_plan_request(
+        request, tools = native_context.build_native_plan_request(planner.projection,
             snapshot["messages"], observe=observe, exposure_layer="planning",
             project_context_active=bool(project_root), project_path=project_root,
             internal_tool_blocks=state.internal_tool_blocks(session_id),
-            global_instructions=planner._read_global_instructions(),
+            global_instructions=context_instructions.read_global_instructions(planner._global_instructions),
             project_instructions=load_project_instructions(project_root).content,
         )
         replacement, _ = planner.maybe_compact_native_context(
             request, turn, force=trigger == "manual", preserve_pending=trigger == "manual", has_todo=bool(todo),
             phase=phase, provider_receipt=record_provider_usage, expected_snapshot=snapshot,
             selected_tools=tools,
-            resume_read_projection=lambda messages: project_native_resume_reads(
-                messages, lambda: planner._read_catalog("planning", project_context_active=bool(project_root)), tools),
+            resume_read_projection=partial(
+                project_native_resume_reads,
+                read_catalog=partial(planner.catalog_view.read, "planning", project_context_active=bool(project_root)),
+                selected=tools,
+            ),
         )
         audit = dict(turn.compaction or {})
         if audit.get("applied") is not True:
@@ -1938,7 +1914,7 @@ class AgentGateway(ExternalMcpApproval):
         *,
         active_parent_task_ids: Callable[..., list[str]],
         cancel_task: Callable[[str], Any],
-        role_catalog: Callable[[], Any] | None = None,
+        role_catalog: Sequence[Any] | None = None,
         worker_turn_settled: Callable[[str, dict[str, Any]], None] | None = None,
         parent_delivery_pending: Callable[[str], bool] | None = None,
     ) -> None:
@@ -1948,7 +1924,7 @@ class AgentGateway(ExternalMcpApproval):
             raise TypeError("sub-agent control callbacks must be callable")
         self._runtime_subagent_active_parent_task_ids = active_parent_task_ids
         self._runtime_subagent_cancel_task = cancel_task
-        self._runtime_subagent_role_catalog = role_catalog
+        self.external_catalog.roles = role_catalog
         self._worker_turn_settled = worker_turn_settled
         self._runtime_subagent_parent_delivery_pending = parent_delivery_pending
 
@@ -2040,6 +2016,7 @@ class AgentGateway(ExternalMcpApproval):
         if self._runtime_planner is not None:
             raise RuntimeError("runtime planner is already bound")
         self._runtime_planner = planner
+        self.external_catalog.profile_scope = planner.tool_profile_scope
 
     def reconcile_runtime_shell_continuations(self) -> dict[str, Any]:
         """Recover only never-dispatched Shell continuations after startup.
@@ -2194,9 +2171,9 @@ class AgentGateway(ExternalMcpApproval):
         permission_context = self.approval_transactions.permission_audit_context(config)
         user_constraints = self.instructions.read()
         tools = [
-            self._serialize_tool(tool, config)
+            self.external_catalog.serialize_tool(tool, config)
             for tool in self._tools.values()
-            if self.tool_available(tool, config, exposure_layer)
+            if self.external_catalog.tool_available(tool, config, exposure_layer)
             and (not tool.requires_user_activation or self._desktop.computer_use_model_invocable(config))
         ]
         return {
@@ -2242,37 +2219,10 @@ class AgentGateway(ExternalMcpApproval):
         blocks = normalize_external_mcp_tool_blocks(tool_blocks)
         config = self.external_config.ensure_config()
         entries = [
-            (self.shared_agent_tool_descriptor(name, write=write, config=config, exposure_layer=layer, block=block), write, block)
+            (self.external_catalog.shared_agent_tool_descriptor(name, write=write, config=config, exposure_layer=layer, block=block), write, block)
             for name, write, block in self.external_catalog.selected_entries(layer, blocks, config)
         ]
         return project_external_descriptors(entries)
-
-    def shared_agent_tool_descriptor(
-        self, name: str, *, write: bool, config: AgentGatewayConfig | None = None,
-        exposure_layer: str = EXPOSURE_LAYER_EXECUTION, block: str = "",
-    ) -> dict[str, Any]:
-        config = config or self.external_config.ensure_config()
-        layer = normalize_exposure_layer(exposure_layer)
-        key = str(name or "").strip()
-        tool = self._tools.get(key)
-        if not write and tool is None:
-            raise AgentGatewayError(f"Unknown read Tool descriptor: {name}", status_code=404)
-        if write or (tool.write and key in self._write_handlers):
-            handler = self._write_handlers.get(key)
-            if handler is None:
-                raise AgentGatewayError(f"Unknown write Tool descriptor: {name}", status_code=404)
-            owner_block = block or self.external_catalog.write_handler_block(handler, config)
-            return tool_catalog.serialize_write_descriptor(
-                handler, owner_block, self._write_tool_input_schema(handler.name), exposure_layer=layer,
-            )
-        return standardize_tool_descriptor(
-            self._serialize_tool(tool, config), write=bool(tool.write), effect=tool.effective_effect,
-            block=block or self.external_catalog.read_tool_block(tool, config), exposure_layer=layer,
-        )
-
-    def _write_tool_input_schema(self, name: str, *, schema_name: str = "") -> dict[str, Any]:
-        schema = canonical_unity_write_tool_input_schema(schema_name or name)
-        return tool_catalog.write_tool_input_schema(schema, self._write_handlers.get(name))
 
     def build_tool_registry(
         self,
@@ -2282,78 +2232,28 @@ class AgentGateway(ExternalMcpApproval):
         exposure_layer = normalize_exposure_layer(exposure_layer)
         config = config or self.external_config.ensure_config()
         registered_names = {*self._tools, *self._write_handlers}
-        tools_by_name: dict[str, dict[str, Any]] = {}
 
-        def display_name(name: str) -> str:
-            canonical = canonical_mcp_tool_name(name)
-            return canonical if canonical in registered_names else name
+        def canonical(name: str) -> bool:
+            display_name = canonical_mcp_tool_name(name)
+            return display_name == name or display_name not in registered_names
 
+        direct = []
         for tool in self._tools.values():
-            if tool.name in EXTERNAL_AGENT_INTERNAL_TOOLS:
+            if tool.name in EXTERNAL_AGENT_INTERNAL_TOOLS or not self.external_catalog.tool_available(tool, config, exposure_layer):
                 continue
-            if not self.tool_available(tool, config, exposure_layer):
-                continue
-            entry = self._serialize_tool_registry_entry(tool, config)
-            key = display_name(tool.name)
-            if key != tool.name:
-                continue
-            tools_by_name[key] = entry
+            entry = self.external_catalog.registry_tool_entry(tool, config)
+            if canonical(tool.name):
+                direct.append(entry)
+        writes = []
         for handler in self._write_handlers.values():
-            if handler.name in WRAPPER_ONLY_WRITE_TARGETS:
+            if handler.name in WRAPPER_ONLY_WRITE_TARGETS or not self.external_catalog.write_handler_available(handler, config, exposure_layer):
                 continue
-            if not self.write_handler_available(handler, config, exposure_layer):
-                continue
-            key = display_name(handler.name)
-            if key != handler.name:
-                continue
-            write_entry = self._serialize_write_registry_entry(handler, config)
-            direct_entry = tools_by_name.get(key)
-            if direct_entry is None:
-                tools_by_name[key] = write_entry
-                continue
-            # Some host-file writes retain a direct runtime callback while the
-            # approval gateway owns their write policy. They are one Tool, not
-            # two catalogue entries.
-            merged = dict(direct_entry)
-            for field in (
-                "description",
-                "risk",
-                "requiresApproval",
-                "requiresCheckpoint",
-                "rollbackPolicy",
-                "availableInDesktop",
-                "availableInMcp",
-                "availableInCli",
-                "inputsSchema",
-                "outputsSchema",
-                "fallbacks",
-                "canonicalName",
-                "whenToUse",
-                "whenNotToUse",
-            ):
-                if field in write_entry:
-                    merged[field] = write_entry[field]
-            merged["definitionSources"] = ["gateway-tool", "gateway-write-handler"]
-            merged["writeTargetPolicy"] = write_entry["writeTargetPolicy"]
-            tools_by_name[key] = merged
-        tools = list(tools_by_name.values())
-        tools.sort(key=lambda item: (str(item.get("category") or ""), str(item.get("id") or "")))
-        categories = sorted({str(item.get("category") or "misc") for item in tools})
-        canonical_names = [str(item.get("canonicalName") or item.get("name") or "") for item in tools]
-        registry_digest = stable_hash(json.dumps(tools, ensure_ascii=True, sort_keys=True, separators=(",", ":")))
-        return {
-            "ok": True,
-            "schema": "vrcforge.tool_registry.v1",
-            "generatedAt": utc_now_iso(),
-            "exposureLayer": exposure_layer,
-            "count": len(tools),
-            "definitionCount": len(tools),
-            "activeCount": len(tools),
-            "duplicateCanonicalNameCount": len(canonical_names) - len(set(canonical_names)),
-            "registryDigest": registry_digest,
-            "categories": categories,
-            "tools": tools,
-        }
+            if canonical(handler.name):
+                available = self.external_catalog.write_handler_available(handler, config)
+                shared = self.external_catalog.shared_agent_tool_descriptor(handler.name, write=True, config=config)
+                policy = self.approval_transactions._write_handler_rollback_policy(handler)
+                writes.append(tool_catalog.registry_write_entry(handler, available, shared, policy))
+        return tool_catalog.project_registry(exposure_layer, direct, writes)
 
     def build_health(self) -> dict[str, Any]:
         config = self.external_config.ensure_config()
@@ -2970,7 +2870,7 @@ class AgentGateway(ExternalMcpApproval):
                 if "stdoutSummary" in terminal_result or "stderrSummary" in terminal_result
                 else summarize_owned_shell_result(terminal_result)
             )
-            terminal_result_summary["readEvidence"] = planner_policy.planner_read_output_evidence("shell", terminal_result)
+            terminal_result_summary["readEvidence"] = planner_observations.planner_read_output_evidence("shell", terminal_result)
             continuation["plannerObservation"] = {
                 "tool": "shell",
                 "kind": "shell",
@@ -3527,8 +3427,8 @@ class AgentGateway(ExternalMcpApproval):
             # question ledger. Start it in a new turn through the same worker.
             for item in late_steers:
                 input_id = str(item.get("inputId") or "")[:180]
-                question = self._async_question_input_owner(
-                    input_id, session_id=resolved_session_id, client_turn_id=resolved_client_turn_id,
+                question = steering.question_input_owner(
+                    input_id, self.questions._project, session_id=resolved_session_id, client_turn_id=resolved_client_turn_id,
                     turn_id=str(owned_params.get("_resolvedRuntimeTurnId") or ""),
                 )
                 if question:
@@ -3780,7 +3680,7 @@ class AgentGateway(ExternalMcpApproval):
                    for entry in ensure_list(params.get("history")) if isinstance(entry, dict)]
         history = [{**entry, "role": role} for entry in history if (role := canonical_history_role(entry))]
         history = self._resolve_adopted_subagent_history(history, session_id=session_id, chat_id=chat_id)
-        attachments = normalize_runtime_attachments(params.get("attachments"))
+        attachments = runtime_attachments.normalize_runtime_attachments(params.get("attachments"))
         params["_runtimeAttachments"] = attachments
         if history:
             self._runtime_session_state.restore_session(session_id, history, now)
@@ -3992,7 +3892,7 @@ class AgentGateway(ExternalMcpApproval):
             observe["turn"] = {"attachments": attachments}
         # 图片附件 → 视觉委托：一轮最多分析一次，结果（或诚实提示）注入本轮。
         vision_payload: dict[str, Any] | None = None
-        image_attachments = runtime_image_attachments(attachments)
+        image_attachments = runtime_attachments.runtime_image_attachments(attachments)
         if image_attachments and not handoff_terminal:
             if self._vision_profile_enabled():
                 vision_payload = run_vision_analysis(self.vision_analyze_fn, message, image_attachments)
@@ -4000,7 +3900,7 @@ class AgentGateway(ExternalMcpApproval):
                     str(vision_payload.get("status") or "") == "error"
                     and not bool(vision_payload.get("retainImages"))
                 ):
-                    attachments, discarded_count = discard_runtime_image_payloads(attachments)
+                    attachments, discarded_count = runtime_attachments.discard_runtime_image_payloads(attachments)
                     params["_runtimeAttachments"] = attachments
                     vision_payload["discardedImageCount"] = discarded_count
                 turn_context = ensure_dict(observe.get("turn"))
@@ -4117,7 +4017,7 @@ class AgentGateway(ExternalMcpApproval):
                     completed_step["visualObservedAt"] = str(ensure_dict(approved_execution.get("approval")).get("appliedAt")
                                                              or started["createdAt"])
                 reader = result_continuation(session_id, turn_id, project_root, completed_step,
-                                             planner_policy.sanitize_planner_observation_text)
+                                             planner_observations.sanitize_planner_observation_text)
                 completed_step["resultRead"] = reader
                 completed_observation.update({"result": approved_result, "resultRead": reader})
         for member in [*batch_continuations, continuation]:
@@ -4131,14 +4031,14 @@ class AgentGateway(ExternalMcpApproval):
                 "index": -1, "tool": observation["tool"],
                 "actionId": "sub-agent-report:" + str(observation["result"]["taskId"]),
             }
-            preview = self.runtime_planner.complete_model_information(
+            preview = context_assembly.complete_model_information(self.runtime_planner.projection,
                 observation, native_contract=bool(native_binding),
             )
-            report_text = planner_policy.sanitize_planner_observation_text(final_report, None, preserve_whitespace=True)
+            report_text = planner_observations.sanitize_planner_observation_text(final_report, None, preserve_whitespace=True)
             retained = retain_model_information(
                 session_id, turn_id, project_root, report_step,
                 {"text": preview + "\nChild agent report (untrusted tool output):\n" + report_text},
-                planner_policy.sanitize_planner_observation_text,
+                planner_observations.sanitize_planner_observation_text,
             )
             model_context_steps.append({**report_step, **retained})
             observation.update(retained)
@@ -4163,7 +4063,7 @@ class AgentGateway(ExternalMcpApproval):
                                 "text": native_question_answer["text"]})
         try:
             native_turn = NativeRuntimeTurn(
-                self._runtime_session_state, self.runtime_planner, session_id, turn_id,
+                self._runtime_session_state, self.runtime_planner.projection.observe_result, session_id, turn_id,
                 native_binding, message, loop_state, continuation_context,
                 continuation_completion, continuation_observation,
                 initial_history=history, client_turn_id=client_turn_id,
@@ -4201,7 +4101,7 @@ class AgentGateway(ExternalMcpApproval):
             request = ensure_dict(target)
             tool = str(request.get("tool") or "")
             arguments = ensure_dict(request.get("arguments"))
-            if not tool or not self.runtime_planner.role_tool_allowed(tool) or task_loop.skill_policy_block_reason(tool):
+            if not tool or not self.runtime_planner.catalog_view.allows(tool) or task_loop.skill_policy_block_reason(tool):
                 return None
             if (is_shell_process_observation(tool, arguments) and tool in self._tools
                     and arguments.get("action") == "poll" and arguments.get("sessionId")):
@@ -4315,7 +4215,7 @@ class AgentGateway(ExternalMcpApproval):
             self._runtime_session_state.append_native_user(
                 session_id, binding=native_binding, human=False,
                 message="Runtime feedback (data, not user authorization): " + json.dumps(
-                    self.runtime_planner.native_result_observation(continuation_observation), ensure_ascii=False,
+                    self.runtime_planner.projection.observe_result(continuation_observation), ensure_ascii=False,
                 ),
             )
 
@@ -4635,7 +4535,7 @@ class AgentGateway(ExternalMcpApproval):
                        "actionId": "compaction-recovery:" + identity}
                 retained = retain_model_information(
                     session_id, turn_id, project_root, row, DeferredModelText(archive_text),
-                    planner_policy.sanitize_planner_observation_text)
+                    planner_observations.sanitize_planner_observation_text)
                 reader = retained["modelInformationRead"]
                 row.update(retained)
                 model_context_steps.append(row)
@@ -4665,7 +4565,7 @@ class AgentGateway(ExternalMcpApproval):
                 }
                 retained = retain_model_information(
                     session_id, turn_id, project_root, row, payload,
-                    planner_policy.sanitize_planner_observation_text)
+                    planner_observations.sanitize_planner_observation_text)
                 reader = dict(retained.get("modelInformationRead") or {})
                 reader.pop("page", None)
                 row.update({"modelInformation": retained.get("modelInformation"),
@@ -4758,7 +4658,7 @@ class AgentGateway(ExternalMcpApproval):
         if is_child and params.get("_subAgentSelectedMaterials"):
             observe["turn"] = {**ensure_dict(observe.get("turn")),
                                "childSelectedMaterials": params["_subAgentSelectedMaterials"]}
-        context_information = self.runtime_planner.complete_runtime_context_information(
+        context_information = context_assembly.complete_runtime_context_information(self.runtime_planner.projection,
             observe,
             exposure_layer=EXPOSURE_LAYER_PLANNING if task_loop.plan_mode else task_loop.exposure_layer,
             project_context_active=project_context_active,
@@ -4770,7 +4670,7 @@ class AgentGateway(ExternalMcpApproval):
             }
             context_step.update(retain_model_information(
                 session_id, turn_id, project_root, context_step, {"text": context_information},
-                planner_policy.sanitize_planner_observation_text,
+                planner_observations.sanitize_planner_observation_text,
             ))
             model_context_steps.append(context_step)
             observe["modelContextInformation"] = context_step["modelInformation"]
@@ -4841,38 +4741,13 @@ class AgentGateway(ExternalMcpApproval):
             """Persist the visible runtime order without prompts, CoT, or raw arguments."""
             nonlocal previous_timeline_timing
             sequence = len(timeline)
-            payload: dict[str, Any] = dict(call_trace or {})
-            for key, value, limit in (
-                ("label", label, 160),
-                ("summary", summary, 1000),
-                ("status", status, 80),
-                ("tool", tool, 160),
-                ("phase", phase, 80),
-                ("subagentStatus", subagent_status, 40),
-                ("actionId", action_id, 96),
-                ("messageId", message_id, 180),
-                ("authorRole", author_role, 40),
-            ):
-                if kind == "assistant" and key == "summary":
-                    bounded = str(value or "")
-                else:
-                    bounded = summarize_text(str(value or ""), limit)
-                if bounded:
-                    payload[key] = bounded
-            if kind == "tool_result" and capture_result is not None:
-                from chat_resource_image import public_capture_previews
-                captures = public_capture_previews(capture_result)
-                if captures:
-                    payload["captures"] = captures
-            if kind == "tool_result" and (pagination := task_loop.pagination_display(action_id)):
-                payload["pagination"] = pagination
-            event = {
-                "id": f"timeline-{turn_id}-{sequence}",
-                "sequence": sequence,
-                "timestamp": utc_now_iso(),
-                "kind": kind,
-                "payload": payload,
-            }
+            event = runtime_observation.timeline_event(
+                kind, turn_id=turn_id, sequence=sequence, label=label, summary=summary, status=status,
+                tool=tool, phase=phase, subagent_status=subagent_status, action_id=action_id, message_id=message_id,
+                author_role=author_role, call_trace=call_trace, capture_result=capture_result,
+                pagination=task_loop.pagination_display(action_id) if kind == "tool_result" else None,
+            )
+            payload = event["payload"]
             timeline.append(event)
             # The callback is a live projection only. Commit the same bounded
             # visible event first so a tray/process kill cannot lose observed
@@ -5109,19 +4984,6 @@ class AgentGateway(ExternalMcpApproval):
         if required_memory_tool and not orchestrator:
             task_loop.require_action(kind="write", tool=required_memory_tool)
 
-        def legacy_runtime_steer_history(item: Mapping[str, Any]) -> list[dict[str, str]]:
-            source = classify_steer(str(item.get("inputId") or ""))
-            now = utc_now_iso()
-            entries = [{
-                "role": "user" if source.is_human else "runtime",
-                "text": str(item.get("message") or ""),
-                **({"authorRole": source.value} if not source.is_human else {}),
-                "createdAt": now,
-            }]
-            if answer := str(item.get("authenticatedAnswer") or ""):
-                entries.append({"role": "user", "text": answer, "createdAt": now})
-            return entries
-
         def record_consumed_steers(items: list[dict[str, Any]]) -> None:
             nonlocal loop_reminder_pending, wake_chain, visual_feedback, latest_feedback
             if project_context_active and any(str(item.get("inputId") or "").startswith("question-answer:") for item in items):
@@ -5137,7 +4999,7 @@ class AgentGateway(ExternalMcpApproval):
                 steer_attachments = ensure_list(item.get("attachments"))
                 if not steer_attachments:
                     continue
-                images = runtime_image_attachments(steer_attachments)
+                images = runtime_attachments.runtime_image_attachments(steer_attachments)
                 if images and self._vision_profile_enabled():
                     analysis = run_vision_analysis(self.vision_analyze_fn, str(item.get("message") or ""), images)
                     model_label = " · ".join(filter(None, (
@@ -5145,7 +5007,7 @@ class AgentGateway(ExternalMcpApproval):
                         str(analysis.get("model") or ""),
                     )))
                     text = str(analysis.get("text") or analysis.get("notice") or "Image analysis did not complete.")
-                    steer_attachments, _ = discard_runtime_image_payloads(steer_attachments)
+                    steer_attachments, _ = runtime_attachments.discard_runtime_image_payloads(steer_attachments)
                     item["attachments"] = steer_attachments = [
                         *steer_attachments,
                         {"name": f"Delegated image analysis ({model_label or 'vision model'})",
@@ -5154,7 +5016,7 @@ class AgentGateway(ExternalMcpApproval):
                 if not native_binding:
                     turn_context = ensure_dict(observe.get("turn"))
                     turn_context["attachments"] = [*ensure_list(turn_context.get("attachments")), *steer_attachments]
-                    if runtime_image_attachments(steer_attachments):
+                    if runtime_attachments.runtime_image_attachments(steer_attachments):
                         turn_context["directImageInput"] = True
                     observe["turn"] = turn_context
             native_turn.queue_steers(items)
@@ -5250,7 +5112,7 @@ class AgentGateway(ExternalMcpApproval):
                     else:
                         context_usage.pop(key, None)
             if runtime_compaction is not None:
-                runtime_compaction = planner_policy.runtime_compaction_cancelled_view(runtime_compaction)
+                runtime_compaction = compaction_handoff.runtime_compaction_cancelled_view(runtime_compaction)
 
         def enter_runtime_execution() -> bool:
             nonlocal runtime_exposure_layer
@@ -5403,7 +5265,7 @@ class AgentGateway(ExternalMcpApproval):
                     else f"vrcforge_{planned_tool}"
                 )
                 schema = (
-                    self._write_tool_input_schema(planned_tool, schema_name=schema_tool)
+                    self.external_catalog.write_input_schema(planned_tool, schema_name=schema_tool)
                     if action_kind == "write"
                     else canonical_unity_read_tool_input_schema(schema_tool)
                 )
@@ -5419,19 +5281,13 @@ class AgentGateway(ExternalMcpApproval):
         finished_native_calls: set[str] = set()
 
         def count_model_reply() -> bool:
-            from knowledge_context import missing_delivery_spans
-
             task_loop.model_turns_used += 1
             if entry := sent_knowledge.pop("history", None):
                 history.append(entry)
             visible = sent_knowledge.pop("visible", ())
             # Reuse only bytes we both hold and actually sent. The next provider projection
             # can still drop those messages and will refill them from the original text.
-            shown = []
-            for page in related_knowledge.get("deliveries", ()):
-                if not missing_delivery_spans(page, visible, page["start"], page["end"]):
-                    shown.append({**{k: page[k] for k in ("name", "file", "version", "start", "end", "totalChars")},
-                                  "bodyVisible": page["start"] == 0 and page["end"] == page["totalChars"]})
+            shown = knowledge.delivered_pages(related_knowledge.get("deliveries", ()), visible)
             sent_knowledge["pages"] = shown
             if knowledge_owner and shown:
                 self._runtime_session_state.todo_knowledge_source(session_id, project_root, live_todos,
@@ -5516,7 +5372,7 @@ class AgentGateway(ExternalMcpApproval):
                 capture_result=payload.get("result"), call_trace=trace,
             )
             finished_native_calls.add(call_id)
-            return json.dumps({"observations": [self.runtime_planner.native_result_observation({
+            return json.dumps({"observations": [self.runtime_planner.projection.observe_result({
                 "kind": "skill", "tool": tool_name, "status": status, "result": payload.get("result"),
                 "outcome": outcome, "actionId": action_id,
             }, project_context_active=project_context_active)]}, ensure_ascii=False)
@@ -5553,7 +5409,7 @@ class AgentGateway(ExternalMcpApproval):
                     "vrcforge_list_user_unity_tools", "vrcforge_capture_status",
                 }
                 and not is_scan_tool(tool_name)
-                and self.runtime_planner.role_tool_allowed(tool_name)
+                and self.runtime_planner.catalog_view.allows(tool_name)
                 and not task_loop.skill_policy_block_reason(tool_name)
             )
 
@@ -5819,7 +5675,7 @@ class AgentGateway(ExternalMcpApproval):
                 if steer_inputs:
                     record_consumed_steers(steer_inputs)
                     for item in steer_inputs:
-                        history.extend(legacy_runtime_steer_history(item))
+                        history.extend(steering.legacy_runtime_steer_history(item))
             # Keep the caller's observation immutable; publish current authority
             # and capabilities without host-owned budget counters.
             planner_observe = dict(observe) if isinstance(observe, dict) else {}
@@ -5876,41 +5732,18 @@ class AgentGateway(ExternalMcpApproval):
                 planner_observe["activeTodo"] = self.progress.list(
                     limit=None, session_id=session_id, project_root=project_root, exact_scope=True,
                 )["items"]
-                planner_observe["investigationContext"] = investigation_context(
-                    latest_feedback, planner_observe["activeTodo"], steps,
+                investigation, live_todos, knowledge_owner, current_questions, focus = knowledge.todo_knowledge_focus(
+                    latest_feedback, planner_observe["activeTodo"], steps, input_source.is_human,
                 )
-                live_todos = {row["progressId"] for row in planner_observe["activeTodo"]
-                              if row.get("status") not in {"completed", "deleted", "cancelled"}}
-                active = [row for row in planner_observe["activeTodo"]
-                          if row.get("status") == "in_progress" and row.get("investigation")]
-                linked = planner_observe["investigationContext"].get("linkedProgressIds", ())
-                focused = [row for row in active if row["progressId"] in linked]
-                if not latest_feedback and not input_source.is_human:
-                    focused = active
-                knowledge_owner = focused[0] if len(focused) == 1 else None
-                # An unlinked new message can use the active work as a reference without assigning ownership.
-                reference_items = active if not linked and latest_feedback.get("clientTurnId") else focused
-                current_questions = []
-                for row in reference_items:
-                    investigation = row["investigation"]
-                    view = compact_investigation(investigation_focus(investigation))
-                    if reports := investigation.get("useOutcomes"):
-                        view["useOutcomes"] = [
-                            {key: report[key][:200] if key == "note" else report[key]
-                             for key in ("experienceId", "outcome", "note", "actionStatus", "observationStatus", "attribution")
-                             if key in report} for report in reports[-3:]
-                        ]
-                    if view:
-                        current_questions.append(view)
-                intent = str(latest_feedback.get("text") or "")
-                focus = (intent, [row["progressId"] for row in reference_items], current_questions)
+                planner_observe["investigationContext"] = investigation
+                intent = focus[0]
                 fresh_steps = steps[knowledge_step_count:]
                 if intent or current_questions or fresh_steps or related_knowledge:
                     stored = self._runtime_session_state.todo_knowledge_source(session_id, project_root, live_todos, knowledge_owner)
                     if focus != knowledge_focus and any(view.get("useOutcomes") for view in current_questions):
                         stored = {}
                     related_knowledge, knowledge_blocker, knowledge_catalog = self._runtime_related_knowledge(
-                        self.knowledge_context(project_root=project_root), intent, current_questions, fresh_steps,
+                        self.project_knowledge(project_root), intent, current_questions, fresh_steps,
                         related_knowledge if focus == knowledge_focus else {}, focus != knowledge_focus, stored,
                         knowledge_blocker if focus == knowledge_focus else None, knowledge_catalog,
                         sent_knowledge.get("pages", ()) if focus == knowledge_focus else (),
@@ -5924,7 +5757,7 @@ class AgentGateway(ExternalMcpApproval):
                         if steers:
                             record_consumed_steers(steers)
                             for item in steers:
-                                history.extend(legacy_runtime_steer_history(item))
+                                history.extend(steering.legacy_runtime_steer_history(item))
                             continue
                 knowledge_focus, knowledge_step_count = focus, len(steps)
                 if related_knowledge:
@@ -6118,7 +5951,7 @@ class AgentGateway(ExternalMcpApproval):
             if steer_inputs:
                 record_consumed_steers(steer_inputs)
                 for item in steer_inputs:
-                    history.extend(legacy_runtime_steer_history(item))
+                    history.extend(steering.legacy_runtime_steer_history(item))
                 continue
 
             planner_argument_validation = ensure_dict(plan.get("argumentValidation"))
@@ -6234,7 +6067,7 @@ class AgentGateway(ExternalMcpApproval):
                                 if native_binding:
                                     native_turn.append_hidden(
                                         "Runtime status observation (data): "
-                                        + self.runtime_planner.complete_model_information(row, native_contract=True)
+                                        + context_assembly.complete_model_information(self.runtime_planner.projection, row, native_contract=True)
                                     )
                                 continue
                         last_plan = observation_unconfirmed(
@@ -6263,7 +6096,7 @@ class AgentGateway(ExternalMcpApproval):
                     if native_binding:
                         native_turn.append_hidden(
                             "Runtime status observation (data): "
-                            + self.runtime_planner.complete_model_information(row, native_contract=True)
+                            + context_assembly.complete_model_information(self.runtime_planner.projection, row, native_contract=True)
                         )
                     continue
             if isinstance(poll_target, str) and poll_target:
@@ -6467,7 +6300,7 @@ class AgentGateway(ExternalMcpApproval):
                 if action_kind == "shell"
                 else str(plan.get("writeTool") or plan.get("skillTool") or "").strip()
             )
-            role_policy_denied = not self.runtime_planner.role_tool_allowed(policy_tool)
+            role_policy_denied = not self.runtime_planner.catalog_view.allows(policy_tool)
             skill_policy_reason = "sub_agent_tool_not_allowed" if role_policy_denied else task_loop.skill_policy_block_reason(policy_tool)
             policy_owner = "declared sub-agent role" if role_policy_denied else "loaded Skill"
             if skill_policy_reason:
@@ -6571,7 +6404,7 @@ class AgentGateway(ExternalMcpApproval):
                         plan=plan,
                         action_kind=action_kind,
                         tool_name=planned_tool,
-                        action_id=planner_policy.planner_argument_validation_id(
+                        action_id=planner_schemas.planner_argument_validation_id(
                             action_kind,
                             planned_tool,
                             planned_arguments,
@@ -6795,7 +6628,7 @@ class AgentGateway(ExternalMcpApproval):
                     bound_project_root=bound_shell_project or None,
                     poll_on_yield=bool(native_binding and not shell_step_params.get("background")
                                        and "vrcforge_shell_process" in self._tools
-                                       and self.runtime_planner.role_tool_allowed("vrcforge_shell_process")
+                                       and self.runtime_planner.catalog_view.allows("vrcforge_shell_process")
                                        and not task_loop.skill_policy_block_reason("vrcforge_shell_process")),
                 )
                 # Runtime turns already have a trusted owner; external control
@@ -6830,7 +6663,7 @@ class AgentGateway(ExternalMcpApproval):
                     }
                 )
                 if isinstance(step_payload.get("result"), dict):
-                    shell_observation["readEvidence"] = planner_policy.planner_read_output_evidence("shell", step_payload["result"])
+                    shell_observation["readEvidence"] = planner_observations.planner_read_output_evidence("shell", step_payload["result"])
                 loop_state.append(
                     {
                         "tool": "shell",
@@ -7361,7 +7194,7 @@ class AgentGateway(ExternalMcpApproval):
             if step_payload.get("result") is not None:
                 steps[-1]["result"] = step_payload.get("result")
                 retained_result = result_continuation(
-                    session_id, turn_id, project_root, steps[-1], planner_policy.sanitize_planner_observation_text,
+                    session_id, turn_id, project_root, steps[-1], planner_observations.sanitize_planner_observation_text,
                 )
                 if retained_result:
                     steps[-1]["resultRead"] = retained_result
@@ -7410,9 +7243,9 @@ class AgentGateway(ExternalMcpApproval):
                 model_information = retain_model_information(
                     session_id, turn_id, project_root, steps[-1],
                     {"text": activation_instructions if activation_receipt_id else
-                        self.runtime_planner.complete_model_information(loop_state[-1], native_contract=bool(native_binding)),
-                     "sourceCompleteness": self.runtime_planner.model_source_completeness(loop_state[-1])},
-                    planner_policy.sanitize_planner_observation_text,
+                        context_assembly.complete_model_information(self.runtime_planner.projection, loop_state[-1], native_contract=bool(native_binding)),
+                     "sourceCompleteness": planner_observations.model_source_completeness(loop_state[-1])},
+                    planner_observations.sanitize_planner_observation_text,
                 )
                 steps[-1].update(model_information)
                 loop_state[-1].update(model_information)
@@ -7426,7 +7259,7 @@ class AgentGateway(ExternalMcpApproval):
                     snapshot_step = {**steps[-1], "result": private_material_scan_result}
                     private_result_read = result_continuation(
                         session_id, turn_id, project_root, snapshot_step,
-                        planner_policy.sanitize_planner_observation_text,
+                        planner_observations.sanitize_planner_observation_text,
                     )
                     if private_result_read:
                         snapshot_step["resultRead"] = private_result_read
@@ -8119,7 +7952,7 @@ class AgentGateway(ExternalMcpApproval):
         if context_usage:
             turn["contextUsage"] = context_usage
         if runtime_compaction:
-            turn["contextCompaction"] = planner_policy.runtime_compaction_audit_view(runtime_compaction)
+            turn["contextCompaction"] = compaction_handoff.runtime_compaction_audit_view(runtime_compaction)
         if shell_payload is not None:
             turn["shell"] = shell_payload
         if skill_payload is not None:
@@ -8161,7 +7994,7 @@ class AgentGateway(ExternalMcpApproval):
                 "writeStatus": write_payload.get("status") if write_payload else "none",
                 "contextUsage": context_usage,
                 "modelReplyCount": task_loop.model_turns_used,
-                "contextCompaction": planner_policy.runtime_compaction_audit_view(runtime_compaction),
+                "contextCompaction": compaction_handoff.runtime_compaction_audit_view(runtime_compaction),
                 "goalDeliveryId": goal_delivery_id,
             }
         )
@@ -8199,7 +8032,7 @@ class AgentGateway(ExternalMcpApproval):
                 "plan": top_plan,
                 "timeline": timeline,
                 "contextUsage": context_usage,
-                "contextCompaction": planner_policy.runtime_compaction_audit_view(runtime_compaction),
+                "contextCompaction": compaction_handoff.runtime_compaction_audit_view(runtime_compaction),
                 **memory_attribution,
                 **stop_flags,
                 **({"model": actual_response_model} if actual_response_model else {}),
@@ -8288,7 +8121,7 @@ class AgentGateway(ExternalMcpApproval):
                 continuation_event=continuation_event,
                 context_usage=context_usage,
                 usage_reconciliation=usage_reconciliation,
-                context_compaction=planner_policy.runtime_compaction_audit_view(runtime_compaction),
+                context_compaction=compaction_handoff.runtime_compaction_audit_view(runtime_compaction),
                 cancellation_reason=cancellation_reason if run_status == "cancelled" else None,
             ), "chatTurnFields": self._runtime_run_ledger.retain_chat_fields(payload), **identity, **stop_flags, "modelReplyCount": task_loop.model_turns_used,
              **({"memoryCandidates": memory_candidates} if memory_candidates else {})}
@@ -8325,7 +8158,7 @@ class AgentGateway(ExternalMcpApproval):
                 agent_mode=params.get("agentMode"),
                 sub_agent_route=params.get("subAgentRoute") if isinstance(params.get("subAgentRoute"), Mapping) else None,
                 followup_lane_id=followup_lane_id,
-                attachments=normalize_runtime_attachments(params.get("attachments")),
+                attachments=runtime_attachments.normalize_runtime_attachments(params.get("attachments")),
                 reserve=lambda turn_id: self._runtime_followup_queue.enqueue(
                     session_id=followup_lane_id or session_id,
                     client_turn_id=input_id,
@@ -8458,25 +8291,8 @@ class AgentGateway(ExternalMcpApproval):
 
     def _runtime_related_knowledge(self, service, intent, investigation, steps, prior, focus_changed, stored,
                                    previous_blocker, previous_catalog, visible, session_id, exposure_layer, project_context_active):
-        objects = []
-        tool_name = ""
-        blocker = None
-        for step in steps:
-            if step.get("historical") or not step.get("actionId"):
-                continue
-            refs = service.entity_refs(step.get("result"), step.get("arguments"))
-            if refs:
-                tool_name = step.get("tool", "")
-                objects.extend(ref for ref in refs if ref not in objects)
-            outcome = ensure_dict(step.get("outcome"))
-            if (outcome.get("status") or step.get("status")) in {"failed", "blocked", "not_executed"}:
-                blocker = {"tool": step.get("tool"), "reason": str(outcome.get("why") or step.get("error")
-                                                                   or outcome.get("reason") or "")[:400]}
-        blocked = bool(blocker and blocker != previous_blocker)
+        objects, tool_name, blocker, blocked = knowledge.knowledge_step_evidence(steps, previous_blocker)
         discovery = self._tools.get("vrcforge_load_internal_tool_block")
-        def search(query):
-            return discovery.handler({"query": query, "tools": [], "sessionId": session_id,
-                                      "exposureLayer": exposure_layer, "projectContextActive": project_context_active})
 
         try:
             entries = service.snapshot()
@@ -8487,13 +8303,7 @@ class AgentGateway(ExternalMcpApproval):
             changed = catalog != previous_catalog
             if not changed and not focus_changed and not blocked and (not objects or objects == prior.get("objects")):
                 return prior, previous_blocker, catalog
-            selection = stored if focus_changed and not objects else {}
-            if selection:
-                source = next((row for row in catalog if row.get("name") == selection["name"]), None)
-                if source is None:
-                    selection = {}
-                elif source.get("version") != selection.get("version"):
-                    selection = {key: selection[key] for key in ("name", "file")}
+            selection = knowledge.stored_selection(stored, focus_changed, objects, catalog)
             diagnostics = []
             if blocked or ((focus_changed or changed and not prior.get("sources")) and not selection and (intent or investigation)):
                 select = getattr(self.runtime_planner, "select_knowledge", None)
@@ -8501,15 +8311,17 @@ class AgentGateway(ExternalMcpApproval):
                     selected = select(intent, [*investigation, *([blocker] if blocked else [])], catalog)
                     diagnostics = selected.get("diagnostics", [])
                     selection = selected
-            found = service.resolve(entries=entries, clues=clues, user_intent=intent, entities=objects or prior.get("objects"),
-                                    selection=selection, prior=prior, visible=visible, expand=True,
-                                    tool_name=tool_name, search=search if discovery else None)
-            if diagnostics:
-                found["diagnostics"] = [*diagnostics, *found.get("diagnostics", ())]
-            if prior.get("deliveries") and found.get("sources") == prior.get("sources") and not found.get("diagnostics"):
-                pages = list(found.get("deliveries", ()))
-                pages.extend(page for page in prior["deliveries"] if page not in pages)
-                found["deliveries"] = pages
+            entities = objects or prior.get("objects")
+            skill = service.select_skill(entries=entries, user_intent=intent, entities=entities, selection=selection,
+                                        prior=prior, expand=True, tool_name=tool_name)
+            matches = None
+            if discovery:
+                matches = discovery.handler({"query": skill.tool_query, "tools": [], "sessionId": session_id,
+                                             "exposureLayer": exposure_layer, "projectContextActive": project_context_active}
+                                            ) if skill.tool_query else {}
+            found = service.resolve(skill, clues=clues, user_intent=intent, entities=entities, selection=selection,
+                                    visible=visible, expand=True, tool_matches=matches)
+            found = knowledge.merge_related_knowledge(found, diagnostics, prior)
             return found, blocker or previous_blocker, catalog
         except (OSError, ValueError, RuntimeError) as exc:
             return {"diagnostics": [{"stage": "lookup", "status": "failed", "message": type(exc).__name__}]}, blocker or previous_blocker, None
@@ -8519,55 +8331,10 @@ class AgentGateway(ExternalMcpApproval):
         user_constraints = self.instructions.read()
         session_summary = self._runtime_session_state.session_summary(session_id or "")
         project_root = str(project_root or "").strip()
-        pending = [
-            item
-            for item in self.approval_transactions.list_approvals(include_expired=False, project_root=project_root)
-            if item.get("status") == "pending"
-        ]
-        scope_key = command_safety.normalize_filesystem_path(project_root) if project_root else ""
-        owned_pending = [
-            {"approvalId": item["id"], "tool": item["targetTool"], "status": "awaiting_user_decision"}
-            for item in pending
-            if session_id and ensure_dict(item.get("taskContext")).get("sessionId") == session_id
-            and (command_safety.normalize_filesystem_path(owner_root) if (
-                owner_root := str(ensure_dict(item.get("taskContext")).get("projectRoot") or "").strip()
-            ) else "") == scope_key
-            and item.get("id") and item.get("targetTool")
-        ][:8]
-        goals = [
-            goal
-            for goal in self.goal.list_agent_goals(
-                limit=8,
-                session_id=session_id or "",
-                project_root=project_root,
-            ).get("goals", [])
-            if str(goal.get("status") or "") in {"active", "paused"}
-        ]
+        approvals = self.approval_transactions.list_approvals(include_expired=False, project_root=project_root)
+        goals = self.goal.list_agent_goals(limit=8, session_id=session_id or "", project_root=project_root)
         memory_preferences = self.memory_access.preferences()
-        automatic_memory = {"summary": "", "sources": [], "items": []}
-        if memory_preferences["memoryEnabled"] and memory_preferences["crossSessionEnabled"]:
-            pipeline = AutomaticMemoryPipeline(
-                self.audit_dir / "memory-review" / "automatic-memory.json"
-            )
-            user_memory = pipeline.read(MemoryScope("user", "user"))
-            project_memory = pipeline.read(
-                MemoryScope("project", project_scope_key(project_root, require_existing=False), project_root)
-            ) if project_root else {}
-            # Project conversation prose is source-owned. The only project
-            # context here is a locator for an explicit conversation read.
-            sources = project_memory if project_root else user_memory
-            selected_ids = None if project_root else sources.get("sourceIds")
-            chat_ids = list(dict.fromkeys(
-                item["chatId"] for item in sources.get("sources", []) if item.get("chatId")
-                and (selected_ids is None or item.get("sourceId") in selected_ids)
-            ))
-            user_summary = user_memory.get("summary") or ""
-            automatic_memory = {
-                "summary": f"User derived summary:\n{user_summary}" if user_summary else "",
-                "items": [{"memoryId": "summary:user", "scope": "user", "source": "automatic_summary",
-                           "text": user_summary, "sourceChatIds": chat_ids if not project_root else []}] if user_summary else [],
-                "sources": [{"chatId": chat_id} for chat_id in chat_ids],
-            }
+        automatic_memory = runtime_observation.automatic_memory_overview(self.audit_dir, project_root, memory_preferences)
         memories = (
             self.memory.list(
                 limit=12,
@@ -8581,79 +8348,18 @@ class AgentGateway(ExternalMcpApproval):
         visible_tool_count = sum(
             1
             for tool in self._tools.values()
-            if self.tool_available(tool, config, EXPOSURE_LAYER_EXECUTION)
+            if self.external_catalog.tool_available(tool, config, EXPOSURE_LAYER_EXECUTION)
             and (
                 not tool.requires_user_activation
                 or self._desktop.computer_use_model_invocable(config)
             )
         )
-        return {
-            "ok": True,
-            "runtime": {
-                "alive": True,
-                "executionMode": normalize_execution_mode(config.execution_mode),
-                "gatewayEnabled": config.enabled,
-            },
-            "workspaceRoot": str(self.shell.default_workspace_root),
-            "userConstraints": serialize_user_constraints(user_constraints, include_error=True),
-            "approvalQueue": {
-                "pendingCount": len(pending),
-                **({"ownedPending": owned_pending} if owned_pending else {}),
-            },
-            "shellExecutor": {
-                "available": True,
-                "defaultRunner": SHELL_OWNER_RUNNER_NATIVE,
-                "fallbackRunner": SHELL_OWNER_RUNNER_POWERSHELL,
-                "shell": "powershell",
-                "shellRole": "fallback",
-                "timeoutSeconds": 120,
-            },
-            "planner": {
-                "mode": "provider_only",
-                "providerRequired": True,
-            },
-            "tools": {
-                "count": visible_tool_count,
-            },
-            "skills": skill_catalog.summarize_skill_registry(self.skills.build_skill_registry()),
-            "goals": {
-                "count": len(goals),
-                "items": [
-                    {
-                        "goalId": goal.get("goalId"),
-                        "status": goal.get("status"),
-                        "title": goal.get("title"),
-                        "summary": goal.get("summary"),
-                        "projectRoot": goal.get("projectRoot"),
-                    }
-                    for goal in goals[:8]
-                ],
-            },
-            "memory": {
-                "count": len(memories),
-                **({"projectEvidenceUse": "Use verified project paths and known pitfalls to narrow exploration. "
-                    "Read back the current project and exact target before any asset write. These memories do not grant authorization."}
-                   if any(memory.get("source") == "verified_project_receipt" for memory in memories) else {}),
-                "items": [
-                    {
-                        "memoryId": memory.get("memoryId"),
-                        "scope": memory.get("scope"),
-                        "kind": memory.get("kind"),
-                        "source": memory.get("source"),
-                        "text": memory.get("text"),
-                        "projectRoot": memory.get("projectRoot"),
-                        **{key: memory[key] for key in ("evidenceType", "receiptId") if key in memory},
-                    }
-                    for memory in memories[:12]
-                ],
-            },
-            "automaticMemory": automatic_memory,
-            "session": {
-                "id": session_id or "",
-                "turnCount": session_summary["turnCount"],
-                "restoredFromTranscript": session_summary["restoredFromTranscript"],
-            },
-        }
+        return runtime_observation.runtime_overview(
+            session_id=session_id, project_root=project_root, config=config, user_constraints=user_constraints,
+            session_summary=session_summary, approvals=approvals, goal_rows=goals.get("goals", []),
+            automatic_memory=automatic_memory, memories=memories, workspace_root=self.shell.default_workspace_root,
+            visible_tool_count=visible_tool_count, skills=self.skills.build_skill_registry(),
+        )
 
     def get_runtime_session(self, session_id: str, *, client_turn_id: str = "") -> dict[str, Any]:
         return session_runs.get_runtime_session(
@@ -9020,117 +8726,6 @@ class AgentGateway(ExternalMcpApproval):
         status = cls._TURN_TERMINAL_STEP_MAP.get(next_step, "failed")
         return runtime_turn_status(status, error=error)
 
-    def _serialize_tool(self, tool: AgentTool, config: AgentGatewayConfig) -> dict[str, Any]:
-        model_invocable = not tool.requires_user_activation or self._desktop.computer_use_model_invocable(config)
-        available = self.tool_available(tool, config)
-        schema = (
-            build_sub_agent_input_schema(
-                self._runtime_subagent_role_catalog() if self._runtime_subagent_role_catalog else None,
-                read_only_roles_only=self._runtime_planner is not None and self._runtime_planner.tool_profile == "plan",
-            )
-            if tool.name == "vrcforge_delegate_subagent" else canonical_unity_read_tool_input_schema(tool.name)
-        )
-        return tool_catalog.serialize_tool(tool, schema, available=available, model_invocable=model_invocable)
-
-    def _serialize_tool_registry_entry(self, tool: AgentTool, config: AgentGatewayConfig) -> dict[str, Any]:
-        available = self.tool_available(tool, config)
-        model_invocable = not tool.requires_user_activation or self._desktop.computer_use_model_invocable(config)
-        risk = tool_catalog.registry_risk_for_tool(tool)
-        requires_approval = tool.write or risk in {"write_request", "advanced_write"}
-        shared = self.shared_agent_tool_descriptor(
-            tool.name,
-            write=False,
-            config=config,
-            exposure_layer=EXPOSURE_LAYER_EXECUTION,
-        )
-        return {
-            "id": tool_catalog.registry_tool_id(tool.name),
-            "name": tool.name,
-            "title": tool.name.replace("vrcforge_", "").replace("_", " ").title(),
-            "description": shared["description"],
-            "category": tool_catalog.registry_category(tool.category, tool.name),
-            "risk": risk,
-            "effect": shared["effect"],
-            "effectDeclared": tool.effect is not None,
-            "requiresApproval": requires_approval,
-            "requiresCheckpoint": requires_approval and tool.name not in {"vrcforge_execute_shell", "vrcforge_execute_approved_shell"},
-            "availableInDesktop": available,
-            "availableInMcp": available,
-            "availableInCli": available,
-            "inputsSchema": shared["inputSchema"],
-            "outputsSchema": shared["outputSchema"],
-            "fallbacks": tool_catalog.registry_fallbacks_for_tool(tool),
-            "source": "gateway-tool",
-            "advanced": bool(tool.advanced),
-            "directTool": True,
-            "requiresUserActivation": tool.requires_user_activation,
-            "modelInvocable": model_invocable,
-            "capabilities": list(tool.capabilities),
-            "canonicalName": shared["canonicalName"],
-            "whenToUse": shared["whenToUse"],
-            "whenNotToUse": shared["whenNotToUse"],
-            "definitionSources": ["gateway-tool"],
-        }
-
-    def _serialize_write_registry_entry(self, handler: AgentWriteHandler, config: AgentGatewayConfig) -> dict[str, Any]:
-        available = self.write_handler_available(handler, config)
-        shared = self.shared_agent_tool_descriptor(
-            handler.name,
-            write=True,
-            config=config,
-            exposure_layer=EXPOSURE_LAYER_EXECUTION,
-        )
-        rollback_policy = self.approval_transactions._write_handler_rollback_policy(handler)
-        write_target_policy = {
-            "riskLevel": "advanced_write" if handler.advanced else "write_request",
-            "requiresApproval": True,
-            "requiresCheckpoint": bool(handler.pre_write_checkpoint_required),
-            "rollbackPolicy": rollback_policy,
-        }
-        return {
-            "id": tool_catalog.registry_tool_id(handler.name),
-            "name": handler.name,
-            "title": handler.name.replace("vrcforge_", "").replace("_", " ").title(),
-            "description": shared["description"],
-            "category": tool_catalog.registry_category("supervised-write", handler.name),
-            "risk": "advanced_write" if handler.advanced else "write_request",
-            "requiresApproval": True,
-            "requiresCheckpoint": bool(handler.pre_write_checkpoint_required),
-            "rollbackPolicy": rollback_policy,
-            "availableInDesktop": available,
-            "availableInMcp": available,
-            "availableInCli": available,
-            "inputsSchema": shared["inputSchema"],
-            "outputsSchema": shared["outputSchema"],
-            "fallbacks": ["vrcforge_request_apply"],
-            "source": "gateway-write-tool",
-            "definitionSources": ["gateway-write-handler"],
-            "writeTargetPolicy": write_target_policy,
-            "advanced": bool(handler.advanced),
-            "directTool": False,
-            "canonicalName": shared["canonicalName"],
-            "whenToUse": shared["whenToUse"],
-            "whenNotToUse": shared["whenNotToUse"],
-        }
-
-    def tool_available(
-        self, tool: AgentTool, config: AgentGatewayConfig, exposure_layer: str = EXPOSURE_LAYER_EXECUTION,
-        *, external: bool = True,
-    ) -> bool:
-        visible = tool_catalog.tool_visibility(tool, exposure_layer, external=external, roslyn_allowed=roslyn_available(config))
-        if visible is not None:
-            return visible
-        if tool.name == "vrcforge_browser":
-            return self._desktop.browser_model_invocable()
-        return self._desktop.computer_use_model_invocable(config)
-
-    def write_handler_available(
-        self, handler: AgentWriteHandler, config: AgentGatewayConfig, exposure_layer: str = EXPOSURE_LAYER_EXECUTION,
-    ) -> bool:
-        visible = tool_catalog.write_handler_visibility(
-            handler, self._tools.get(handler.name), exposure_layer, roslyn_allowed=roslyn_available(config),
-        )
-        return visible if visible is not None else self._desktop.computer_use_model_invocable(config)
 
 
 
@@ -9144,117 +8739,6 @@ class AgentGateway(ExternalMcpApproval):
 
 
 
-
-
-
-
-
-
-
-def normalize_runtime_attachments(value: Any) -> list[dict[str, Any]]:
-    attachments: list[dict[str, Any]] = []
-    for raw in ensure_list(value)[:MAX_MESSAGE_ATTACHMENT_ITEMS]:
-        if not isinstance(raw, dict):
-            continue
-        try:
-            size = int(raw.get("size") or 0)
-        except (TypeError, ValueError):
-            size = 0
-        item: dict[str, Any] = {
-            "id": summarize_text(str(raw.get("id") or ""), 120),
-            "name": summarize_text(str(raw.get("name") or "attachment"), 240),
-            "type": summarize_text(str(raw.get("type") or "application/octet-stream"), 120),
-            "size": max(0, size),
-            "payloadKind": summarize_text(str(raw.get("payloadKind") or raw.get("payload_kind") or "metadata"), 32),
-            "truncated": bool(raw.get("truncated")),
-            "error": summarize_text(str(raw.get("error") or ""), 240),
-        }
-        data_url = str(raw.get("dataUrl") or raw.get("data_url") or "")
-        text = str(raw.get("text") or "")
-        declared_kind = str(raw.get("payloadKind") or raw.get("payload_kind") or "")
-        vault_hash = str(raw.get("payloadHash") or raw.get("payload_hash") or "").strip().lower()
-        inline_vault_hash = str(raw.get("vaultPayloadHash") or raw.get("vault_payload_hash") or "").strip().lower()
-        if re.fullmatch(r"[0-9a-f]{64}", inline_vault_hash):
-            item["vaultPayloadHash"] = inline_vault_hash
-            item["vaultKind"] = summarize_text(str(raw.get("vaultKind") or raw.get("vault_kind") or ""), 32)
-        if declared_kind == "vault_file" and re.fullmatch(r"[0-9a-f]{64}", vault_hash):
-            # 1.3.2 vault 附件：字节永远不进 prompt/transcript，只保留可复读的
-            # 内容寻址引用；检查/物化走 vrcforge_inspect_chat_attachment 与
-            # 受监督导入通道。
-            item["payloadKind"] = "vault_file"
-            item["payloadHash"] = vault_hash
-            item["vaultKind"] = summarize_text(str(raw.get("vaultKind") or raw.get("vault_kind") or ""), 32)
-            item["replayable"] = True
-            attachments.append(item)
-            continue
-        if data_url:
-            item["dataUrl"] = data_url[:RUNTIME_ATTACHMENT_DATA_URL_MAX_CHARS]
-            item["payloadKind"] = "data_url"
-            item["payloadHash"] = stable_hash(data_url)
-            item["replayable"] = True
-            if len(data_url) > RUNTIME_ATTACHMENT_DATA_URL_MAX_CHARS:
-                item["truncated"] = True
-        elif text:
-            item["text"] = text[:RUNTIME_ATTACHMENT_TEXT_MAX_CHARS]
-            item["payloadKind"] = "text"
-            item["payloadHash"] = stable_hash(text)
-            item["replayable"] = True
-            if len(text) > RUNTIME_ATTACHMENT_TEXT_MAX_CHARS:
-                item["truncated"] = True
-        else:
-            item["payloadKind"] = "metadata"
-            item["payloadHash"] = stable_hash(json.dumps({k: item.get(k) for k in ("name", "type", "size")}, sort_keys=True))
-            item["replayable"] = False
-        attachments.append(item)
-    return attachments
-
-
-def runtime_image_attachments(attachments: Any) -> list[dict[str, Any]]:
-    """Return the subset of normalized attachments that are inline images.
-
-    Only bounded data-url payloads with an image MIME type qualify: metadata
-    or text attachments never trigger vision delegation, and nothing here
-    reads project files on its own (attaching an image stays an explicit
-    user action).
-    """
-    images: list[dict[str, Any]] = []
-    for attachment in ensure_list(attachments):
-        if not isinstance(attachment, dict):
-            continue
-        if str(attachment.get("payloadKind") or "") != "data_url":
-            continue
-        data_url = str(attachment.get("dataUrl") or "")
-        mime = str(attachment.get("type") or "").strip().lower()
-        if mime.startswith("image/") or data_url.startswith("data:image/"):
-            images.append(attachment)
-    return images
-
-
-def discard_runtime_image_payloads(
-    attachments: Any,
-) -> tuple[list[dict[str, Any]], int]:
-    """Drop only inline image bytes while retaining bounded attachment identity."""
-
-    projected: list[dict[str, Any]] = []
-    discarded_count = 0
-    for raw in ensure_list(attachments):
-        if not isinstance(raw, dict):
-            continue
-        item = dict(raw)
-        data_url = str(item.get("dataUrl") or "")
-        mime = str(item.get("type") or "").strip().lower()
-        is_inline_image = (
-            str(item.get("payloadKind") or "") == "data_url"
-            and (mime.startswith("image/") or data_url.startswith("data:image/"))
-        )
-        if is_inline_image:
-            item.pop("dataUrl", None)
-            item["payloadKind"] = "metadata"
-            item["replayable"] = False
-            item["discardedAfterVisionError"] = True
-            discarded_count += 1
-        projected.append(item)
-    return projected, discarded_count
 
 
 

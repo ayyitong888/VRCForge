@@ -1,3 +1,6 @@
+from backend.context import assembly as context_assembly
+from backend.context import observations
+from backend.context.observations import RuntimePlannerDesktopObservation
 import json
 from pathlib import Path
 
@@ -17,7 +20,7 @@ INTERNAL_NAMES = {f"vrcforge_{name}" for name in NAMES}
 
 
 def test_line_range_reads_complete_function_beyond_planner_prefix(tmp_path: Path) -> None:
-    from runtime_planner_service import planner_read_output_evidence
+    from backend.context.observations import planner_read_output_evidence
 
     target = tmp_path / "source.py"
     body = "def inspect():\n    value = 42\n    return value\n"
@@ -63,7 +66,7 @@ def test_general_filesystem_tools_are_registered_read_only() -> None:
 
 
 def test_general_filesystem_tools_are_visible_without_unity_project() -> None:
-    catalog = dashboard_server._RuntimePlannerCatalog().read(
+    catalog = dashboard_server.create_runtime_planner_catalog().read(
         EXPOSURE_LAYER_PLANNING,
         project_context_active=False,
     )
@@ -100,7 +103,7 @@ def test_general_search_returns_a_model_visible_semantic_summary(tmp_path: Path)
 
 
 def test_over_inline_limit_read_pages_complete_same_authorized_file(tmp_path: Path) -> None:
-    from runtime_planner_service import planner_read_output_evidence
+    from backend.context.observations import planner_read_output_evidence
 
     target = tmp_path / "fixture.txt"
     content = "padding\n" * 20000 + "EVIDENCE_TAIL = amber-lattice-946\n"
@@ -138,10 +141,10 @@ def test_directory_listing_directs_the_loop_to_materially_new_evidence(tmp_path:
     assert "find_files" in result["notice"]
     assert "vrcforge_" not in result["notice"]
     planner = dashboard_server.RuntimePlannerService(
-        catalog=dashboard_server._RuntimePlannerCatalog(),
-        desktop=dashboard_server._RuntimePlannerDesktopObservation(),
+        catalog=dashboard_server.create_runtime_planner_catalog(),
+        desktop=RuntimePlannerDesktopObservation(dashboard_server.AGENT_GATEWAY.desktop.desktop_action_observation),
     )
-    observation = planner._llm_loop_step_observation(
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, planner.projection,
         {
             "tool": "vrcforge_list_directory",
             "kind": "skill",

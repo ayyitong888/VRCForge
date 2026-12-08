@@ -1,5 +1,8 @@
 """Real web adapters must preserve useful evidence in the next planner prompt."""
 from __future__ import annotations
+from backend.context import assembly as context_assembly
+from backend.context import observations
+from backend.context import prompt as legacy_prompt
 
 import ast
 import json
@@ -11,8 +14,9 @@ import pytest
 
 from general_agent_tools import web_fetch, web_search
 from pdf_document_reader import pdf_options, set_pdf_next_request
-from runtime_planner_service import PlannerCatalogSnapshot, RuntimePlannerService
-from runtime_planner_service import planner_read_output_evidence
+from backend.tools.contracts import PlannerCatalogSnapshot
+from runtime_planner_service import RuntimePlannerService
+from backend.context.observations import planner_read_output_evidence
 
 
 @pytest.fixture(scope="module")
@@ -39,11 +43,11 @@ def projected(web_adapters, tool, html, params):
     finally:
         client.close()
     service = RuntimePlannerService(catalog=SimpleNamespace(read=lambda *args, **kwargs: PlannerCatalogSnapshot()), desktop=None)
-    prompt = service._build_llm_plan_prompt("Explain the requested page", [], loop_state=[{
+    prompt = legacy_prompt.build_llm_plan_prompt(service.projection, "Explain the requested page", [], loop_state=[{
         "tool": f"vrcforge_{tool}", "status": "executed", "actionId": "web-call-1",
         "result": result, "outcome": {"status": "ok", "verification": {"state": "passed"}},
     }])
-    observation = service._llm_loop_step_observation({"tool": f"vrcforge_{tool}", "result": result})
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service.projection, {"tool": f"vrcforge_{tool}", "result": result})
     evidence = json.loads(observation.split("; readEvidence=", 1)[1]) if "; readEvidence=" in observation else {}
     return result, prompt, evidence
 

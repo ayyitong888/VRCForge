@@ -2,7 +2,9 @@
 
 These tests do not model or claim successful model tool selection.
 """
-from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool, RuntimePlannerService
+from backend.context import prompt as legacy_prompt
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
+from runtime_planner_service import RuntimePlannerService
 
 
 CORE_NAMES = (
@@ -26,7 +28,7 @@ class Desktop:
 
 
 def prompt(message):
-    return RuntimePlannerService(catalog=Catalog(), desktop=Desktop())._build_llm_plan_prompt(
+    return legacy_prompt.build_llm_plan_prompt(RuntimePlannerService(catalog=Catalog(), desktop=Desktop()).projection,
         message, [], project_context_active=True, internal_tool_blocks=["core"],
     )
 

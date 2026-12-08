@@ -4,7 +4,7 @@ import jsonschema
 import pytest
 
 from agent_gateway import AgentGateway
-from runtime_planner_service import bounded_planner_tool_schema
+from backend.tools.schemas import bounded_planner_tool_schema
 from sub_agent_delegate import build_sub_agent_roles
 
 

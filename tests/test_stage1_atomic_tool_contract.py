@@ -63,7 +63,7 @@ def test_stage1_core_contract_contains_real_handlers() -> None:
 
 def test_stage1_descriptors_tell_an_agent_when_to_use_and_when_not_to_use() -> None:
     for name in STAGE1_PUBLIC_TOOLS:
-        descriptor = dashboard_server.AGENT_GATEWAY.shared_agent_tool_descriptor(
+        descriptor = dashboard_server.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(
             name,
             write=True,
             exposure_layer="execution",
@@ -79,7 +79,7 @@ def test_stage1_descriptors_tell_an_agent_when_to_use_and_when_not_to_use() -> N
         assert "projectPath" in descriptor["inputSchema"]["properties"]
         assert "executionTarget" not in descriptor["inputSchema"].get("required", [])
 
-    canonical = dashboard_server.AGENT_GATEWAY.shared_agent_tool_descriptor(
+    canonical = dashboard_server.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(
         "vrcforge_scene_save",
         write=True,
     )
@@ -87,7 +87,7 @@ def test_stage1_descriptors_tell_an_agent_when_to_use_and_when_not_to_use() -> N
 
 
 def test_stage1_internal_and_external_agents_share_one_descriptor_source() -> None:
-    internal = dashboard_server._RuntimePlannerCatalog().read(
+    internal = dashboard_server.create_runtime_planner_catalog().read(
         "execution",
         project_context_active=True,
     )
@@ -120,7 +120,7 @@ def test_stage1_identity_scope_matches_each_tools_real_target() -> None:
         "vrcforge_user_adjustment_handoff": "object",
     }
     for name, scope in expected.items():
-        descriptor = dashboard_server.AGENT_GATEWAY.shared_agent_tool_descriptor(
+        descriptor = dashboard_server.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(
             name,
             write=True,
         )

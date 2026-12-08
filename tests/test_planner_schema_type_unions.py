@@ -1,6 +1,6 @@
 import pytest
 
-from runtime_planner_service import validate_planner_tool_arguments
+from backend.tools.schemas import validate_planner_tool_arguments
 from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 from unity_shared_input_schemas import ANIMATION_CURVE_WRITE_PUBLIC_INPUT_SCHEMA
 
@@ -57,7 +57,7 @@ def test_malformed_or_unknown_union_types_fail_closed(types):
 def test_real_unity_status_schema_accepts_project_path_string():
     import dashboard_server as app
 
-    catalog = app._RuntimePlannerCatalog().read("planning", project_context_active=True)
+    catalog = app.create_runtime_planner_catalog().read("planning", project_context_active=True)
     tool = next(tool for tool in catalog.visible_tools if tool.runtime_name == "vrcforge_unity_status")
     assert tool.input_schema["properties"]["projectPath"]["type"] == ["string", "null"]
     assert validate_planner_tool_arguments(tool.input_schema, {"projectPath": "D:/Projects/Avatar"})["ok"]
@@ -70,7 +70,7 @@ def test_real_unity_status_schema_accepts_project_path_string():
 def test_real_integer_tool_schemas_accept_integral_float(tool_name, field):
     import dashboard_server as app
 
-    catalog = app._RuntimePlannerCatalog().read("planning", project_context_active=True)
+    catalog = app.create_runtime_planner_catalog().read("planning", project_context_active=True)
     tool = next(tool for tool in catalog.visible_tools if tool.runtime_name == tool_name)
     assert tool.input_schema["properties"][field]["type"] == "integer"
     assert validate_planner_tool_arguments(tool.input_schema, {field: 1.0})["ok"]

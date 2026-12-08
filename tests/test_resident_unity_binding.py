@@ -1,10 +1,13 @@
+from backend.context import native as native_context
+from backend.context import selection as tool_selection
 from copy import deepcopy
 import threading
 
 from agent_native_history_store import NativeHistoryStore
 from agent_runtime_native_turn import NativeRuntimeTurn
 from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts
-from runtime_planner_service import PlannerTool, PlannerCatalogSnapshot, RuntimePlannerService
+from backend.tools.contracts import PlannerTool, PlannerCatalogSnapshot
+from runtime_planner_service import RuntimePlannerService
 from tests.test_runtime_planner_service import FakeCatalog
 
 
@@ -25,7 +28,7 @@ def planner(tools):
 
 
 def request(owner, *, active=True, definition=None):
-    return owner._build_native_plan_request(
+    return native_context.build_native_plan_request(owner.projection,
         [],
         observe={"internalToolSelections": {}},
         exposure_layer="execution",
@@ -43,7 +46,7 @@ def test_unity_binding_is_no_longer_resident_and_selection_respects_blocks():
     core_tool = sample_tool(name="unity_health", runtime_name="vrcforge_health", block="core")
     owner = planner((list_tool, core_tool))
     wire, selected = request(owner)
-    assert owner._binding_tool_definition(True) is None
+    assert tool_selection.binding_tool_definition(True) is None
     assert "unity_bind_execution_target" not in {x.name for x in selected}
     assert "unity_health" in {x.name for x in selected}
     assert "unity_list_execution_targets" not in {x.name for x in selected}
@@ -62,7 +65,7 @@ def test_binding_definition_returns_none_and_frozen_history_still_loads(tmp_path
     first_state = state()
     first = NativeRuntimeTurn(first_state, None, "session", "one", "binding", "edit", [], None, None, None)
     owner = planner((sample_tool(),))
-    assert owner._binding_tool_definition(True) is None
+    assert tool_selection.binding_tool_definition(True) is None
     definition = {"name": "fixture", "description": "desc", "parameters": {"type": "object"}}
     frozen = first.freeze_binding_tool_definition(definition)
     saved = deepcopy(frozen)

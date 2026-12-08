@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.context.observations import RuntimePlannerDesktopObservation
 
 import hashlib
 import json
@@ -94,8 +95,8 @@ def test_native_avatar_task_can_bootstrap_core_without_a_unity_connection(monkey
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
     dashboard_server.register_agent_gateway_tools()
     gateway.bind_runtime_planner(RuntimePlannerService(
-        catalog=dashboard_server._RuntimePlannerCatalog(),
-        desktop=dashboard_server._RuntimePlannerDesktopObservation(),
+        catalog=dashboard_server.create_runtime_planner_catalog(),
+        desktop=RuntimePlannerDesktopObservation(dashboard_server.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=model,
         turn=NativeTurn(),
     ))

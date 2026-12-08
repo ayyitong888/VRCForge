@@ -55,9 +55,9 @@ def test_oversized_index_row_reports_terminal_error_not_stuck_cursor(scan):
 def test_schema_matches_model_and_public_internal_projection():
     import dashboard_server as d
     from dashboard_api_models import ShaderMaterialScanRequest
-    schema=d.AGENT_GATEWAY.shared_agent_tool_descriptor('vrcforge_scan_materials',write=False)['inputSchema']
+    schema=d.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor('vrcforge_scan_materials',write=False)['inputSchema']
     tools={x['name']:x for x in d.AGENT_GATEWAY.build_external_mcp_tools('execution',tool_blocks=['*'])}
-    from agent_gateway import _external_project_input_schema
+    from backend.external.gateway_catalog import _external_project_input_schema
     public = tools['vrcforge_scan_materials']['inputSchema']
     assert public == _external_project_input_schema('vrcforge_scan_materials', schema)
     assert public['required'] == ['projectPath']

@@ -510,7 +510,7 @@ def test_user_requested_irreversible_executes_directly_under_full_permission_and
 
 def test_shell_tool_schema_and_description_advertise_direct_user_requested_irreversible():
     import dashboard_server
-    from runtime_planner_service import planner_tool_input_schema
+    from backend.tools.schemas import planner_tool_input_schema
 
     schema = planner_tool_input_schema("vrcforge_execute_shell")
     props = schema["properties"]

@@ -1,0 +1,213 @@
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Mapping
+
+from agent_task_loop import SUB_AGENT_TASK_TOOLS
+from backend.agent.contracts import PlannerModelResult
+from backend.common.values import _unique_model_json_object, ensure_dict
+from backend.context import selection as tool_selection
+from backend.context.observations import sanitize_planner_observation_text
+from profiled_tool_registry import UNITY_PROJECT_ACCESS
+from responses_native_protocol import public_assistant_messages
+from tool_effect import ToolEffect
+
+_PLANNER_NATIVE_TOOL_CALL_PATTERN = re.compile(
+    r"\A\s*<tool_call>\s*<function=(?P<function>[A-Za-z0-9_.:-]{1,160})>"
+    r"(?P<body>.*?)</function>\s*</tool_call>\s*\Z",
+    re.IGNORECASE | re.DOTALL,
+)
+_PLANNER_NATIVE_TOOL_PARAMETER_PATTERN = re.compile(
+    r"<parameter=(?P<name>[A-Za-z_][A-Za-z0-9_]{0,63})>"
+    r"(?P<value>.*?)</parameter>",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def parse_native_planner_tool_call(
+    raw_response: str, *, diagnostics: dict[str, object] | None = None,
+) -> dict[str, object] | None:
+    """Decode one strict provider-native tool call into the normal planner envelope."""
+
+    stripped = str(raw_response or "").strip()
+    lowered = stripped.lower()
+    if not stripped or len(stripped) > 12_000 or lowered.count("<tool_call>") != 1:
+        return None
+    start = lowered.find("<tool_call>")
+    closing = "</tool_call>"
+    end = lowered.find(closing, start)
+    if end < 0 or lowered.find(closing, end + len(closing)) >= 0:
+        return None
+    end += len(closing)
+    outside = stripped[:start] + stripped[end:]
+    if "<" in outside or ">" in outside:
+        return None
+    match = _PLANNER_NATIVE_TOOL_CALL_PATTERN.fullmatch(stripped[start:end])
+    if match is None:
+        return None
+    body = match.group("body")
+    parameters: dict[str, object] = {}
+    spans: list[tuple[int, int]] = []
+    for parameter_match in _PLANNER_NATIVE_TOOL_PARAMETER_PATTERN.finditer(body):
+        name = parameter_match.group("name")
+        if name in parameters:
+            return None
+        raw_value = parameter_match.group("value").strip()
+        if len(raw_value) > 4_000 or "<" in raw_value or ">" in raw_value:
+            return None
+        try:
+            value = json.loads(raw_value, object_pairs_hook=_unique_model_json_object)
+        except json.JSONDecodeError:
+            value = raw_value
+        except (ValueError, RecursionError):
+            return None
+        parameters[name] = value
+        spans.append(parameter_match.span())
+    remainder = body
+    for start, end in reversed(spans):
+        remainder = remainder[:start] + remainder[end:]
+    if remainder.strip():
+        return None
+    function_name = match.group("function")
+    if function_name == "call_tool":
+        return {"action": "call_tool", **parameters} if "action" not in parameters else None
+    if function_name == "skill_tool_selector":
+        allowed = {"skill_tool", "skill_params", "summary", "reply", "correction_for_action_id"}
+        if set(parameters) - allowed:
+            return None
+        skill_tool = parameters.get("skill_tool")
+        skill_params = parameters.get("skill_params", {})
+        if not isinstance(skill_tool, str) or not skill_tool.strip() or not isinstance(skill_params, dict):
+            return None
+        return {
+            "action": "skill",
+            "skill_tool": skill_tool.strip(),
+            "skill_params": skill_params,
+            "summary": str(parameters.get("summary") or "").strip(),
+            "reply": parameters.get("reply") if isinstance(parameters.get("reply"), str) else "",
+            "correction_for_action_id": str(
+                parameters.get("correction_for_action_id") or ""
+            ).strip(),
+        }
+    if diagnostics is not None:
+        diagnostics["nativeFunction"] = function_name
+    return {
+        "action": "skill",
+        "skill_tool": function_name,
+        "skill_params": parameters,
+    }
+
+
+def parse_llm_plan_response(
+    raw_response: str, *, diagnostics: dict[str, object] | None = None,
+) -> dict[str, object] | None:
+    """Extract JSON or one strict provider-native tool call from a planner response."""
+    raw = str(raw_response or "")
+    stripped = raw.strip()
+    if diagnostics is not None:
+        diagnostics.clear()
+        diagnostics["selectedKeys"] = []
+    if not stripped:
+        return None
+    # Decode the first outer JSON container once. Searching subsequent braces
+    # after a malformed envelope could execute a nested object as a new plan.
+    # Decode against the original text so diagnostic positions retain whitespace
+    # and fence/prose offsets; raw_decode still permits those supported wrappers.
+    start = re.search(r"[\[{]", raw)
+    xml_start = raw.lower().find("<tool_call>")
+    if xml_start != -1 and (start is None or xml_start < start.start()):
+        payload = parse_native_planner_tool_call(stripped, diagnostics=diagnostics)
+        if payload is None and diagnostics is not None:
+            diagnostics["jsonError"] = {"reason": "invalid_tool_call_envelope"}
+        return payload
+    if start is None:
+        return None
+    try:
+        payload, _ = json.JSONDecoder(object_pairs_hook=_unique_model_json_object).raw_decode(raw, start.start())
+    except json.JSONDecodeError as exc:
+        if diagnostics is not None:
+            diagnostics["jsonError"] = {
+                "reason": sanitize_planner_observation_text(exc.msg, 200),
+                "position": exc.pos, "line": exc.lineno, "column": exc.colno,
+            }
+        return None
+    except (ValueError, RecursionError):
+        if diagnostics is not None:
+            diagnostics["jsonError"] = {"reason": "ambiguous_or_overdeep_model_object"}
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if diagnostics is not None:
+        diagnostics["selectedKeys"] = [
+            sanitize_planner_observation_text(key, 80) for key in list(payload)[:16]
+        ]
+    return payload
+
+
+def normalize_llm_plan_result(
+    raw_response: str | Mapping[str, object] | PlannerModelResult,
+) -> tuple[str, dict[str, object]]:
+    if isinstance(raw_response, PlannerModelResult):
+        return raw_response.text, dict(raw_response.usage)
+    if isinstance(raw_response, Mapping):
+        text = str(
+            raw_response.get("text")
+            or raw_response.get("content")
+            or raw_response.get("response")
+            or raw_response.get("message")
+            or ""
+        )
+        usage = raw_response.get("usage") or raw_response.get("tokenUsage")
+        return text, dict(usage) if isinstance(usage, Mapping) else {}
+    return str(raw_response or ""), {}
+
+
+def classify_queued_call(call, tools) -> tuple[str, tuple[str, dict[str, Any]] | None]:
+    payload, rejection = native_action_payload({"tool_calls": [call]}, tools)
+    if rejection:
+        return "validation", None
+    if payload.get("action") != "skill":
+        return "", None
+    tool = next((item for item in tools if item.name == payload.get("skill_tool")), None)
+    if tool is None or tool.effective_effect is ToolEffect.WRITE or tool.advanced or tool.requires_user_activation:
+        return "", None
+    if tool.runtime_name == "vrcforge_load_internal_tool_block":
+        # Loading does not expand the names admitted in this response.
+        return "discovery", None
+    if tool.runtime_name in SUB_AGENT_TASK_TOOLS:
+        return "delegation", None
+    if tool.runtime_name == "vrcforge_progress_update" and tool.effective_effect is ToolEffect.SESSION:
+        return "progress_update", None
+    if tool.effective_effect is not ToolEffect.READ:
+        return "", None
+    if UNITY_PROJECT_ACCESS in tool.capabilities:
+        return "project_read", None
+    if call["function"]["name"] == "vrcforge_runtime_action":
+        # Corrections must reach the serial action/evidence gate instead
+        # of running speculatively with independent reads.
+        return "local_read", None
+    return "local_read", (tool.runtime_name, payload["skill_params"])
+
+
+def native_action_payload(receipt, tools, *, catalog=None):
+    calls = receipt.get("tool_calls") or []
+    if not calls:
+        messages = public_assistant_messages(receipt)
+        final = next((item["text"] for item in reversed(messages) if item.get("phase") == "final_answer"), None)
+        if final is None:
+            final = next((item["text"] for item in reversed(messages) if item.get("phase") is None), "")
+        # A natural final ends the model turn; the task loop still checks
+        # actual failures and pending actions. No completion claim is
+        # fabricated here: prose must never mint a verified completion
+        # receipt, so the payload carries the reply text only.
+        return {"action": "reply", "reply": final if messages else receipt.get("content") or ""}, None
+    call = calls[0]
+    function = ensure_dict(call.get("function"))
+    name = str(function.get("name") or "")
+    raw = function.get("arguments")
+    if len(calls) != 1:
+        return None, {"kind": "control" if name == "vrcforge_runtime_action" else "skill", "tool": name,
+                      "arguments": raw, "summary": "Choose one tool at a time; none of these calls was executed.",
+                      "issues": [{"path": "arguments", "code": "parallel_calls_unsupported"}]}
+    return tool_selection.model_tool_payload(name, raw, tools, catalog=catalog, receipt=receipt)

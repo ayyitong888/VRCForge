@@ -1,9 +1,10 @@
 """Discovery must not silently expand the provider's tool definitions."""
 import pytest
+from backend.tools import scoped_catalog
 
 import dashboard_server
 from internal_tool_blocks import CANONICAL_TOOL_LEAVES
-from runtime_planner_service import planner_tool_input_schema, validate_planner_tool_arguments
+from backend.tools.schemas import planner_tool_input_schema, validate_planner_tool_arguments
 
 
 def test_leaf_browse_does_not_load_and_retains_complete_names(monkeypatch):
@@ -74,14 +75,18 @@ def test_explicit_all_tools_loads_only_visible_current_leaf(monkeypatch):
     state = dashboard_server.AGENT_GATEWAY.runtime_sessions
     session = 'explicit-all-leaf-regression'
     leaf = 'project_environment/files'
-    def visible(exposure, **kwargs):
+    def current_catalog(self, exposure, **kwargs):
         assert exposure == 'planning'
+        return object()
+    monkeypatch.setattr(scoped_catalog.ScopedCatalog, 'read', current_catalog)
+
+    def visible(catalog):
         return [
             {'name': 'read_a', 'block': leaf, 'mode': 'read'},
             {'name': 'read_b', 'block': leaf, 'mode': 'read'},
             {'name': 'other', 'block': 'diagnostics_build/compile_logs', 'mode': 'read'},
         ]
-    monkeypatch.setattr(dashboard_server, '_internal_tool_block_leaves', visible)
+    monkeypatch.setattr(scoped_catalog, 'internal_tool_block_leaves', visible)
     state.discard_session(session)
     try:
         result = dashboard_server.load_internal_tool_block({
@@ -110,7 +115,7 @@ def test_all_tools_invalid_boundary_rejected(extra):
 
 def test_native_loop_rejects_omission_then_loads_only_corrected_names(tmp_path, monkeypatch):
     import json
-    from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool
+    from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
     from tests.test_runtime_planner_service import FakeCatalog
     from tests.test_native_runtime_gateway import setup_gateway, call, finish, run
 
@@ -124,7 +129,7 @@ def test_native_loop_rejects_omission_then_loads_only_corrected_names(tmp_path, 
         PlannerTool('unused_read', 'Unrelated read.', 'read', runtime_name='vrcforge_unused_read', block=leaf, write=False),
     )
     monkeypatch.setattr(dashboard_server, 'AGENT_GATEWAY', gateway)
-    monkeypatch.setattr(dashboard_server, '_internal_tool_block_leaves', lambda *args, **kwargs: [
+    monkeypatch.setattr(scoped_catalog, 'internal_tool_block_leaves', lambda *args, **kwargs: [
         {'name': 'read_text_file', 'block': leaf, 'mode': 'read'},
         {'name': 'unused_read', 'block': leaf, 'mode': 'read'},
     ])

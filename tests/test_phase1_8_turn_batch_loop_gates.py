@@ -13,7 +13,8 @@ import runtime_planner_service
 from agent_gateway import AgentGateway
 from agent_task_loop import TASK_LOOP_SCHEMA
 from context_compaction import compact_context
-from runtime_planner_service import PlannerTurnMetadata, RuntimePlannerService
+from backend.agent.contracts import PlannerTurnMetadata
+from runtime_planner_service import RuntimePlannerService
 from tests.test_native_context_guard import _Catalog, _Desktop, _NativeModel, _Turn
 
 

@@ -10,7 +10,8 @@ from agent_gateway import AgentGateway
 from agent_general_no_progress import LOOP_REMINDER
 from agent_runtime_session_state import NATIVE_RUNTIME_STATE_PREFIX
 from responses_native_protocol import build_responses_input
-from runtime_planner_service import PlannerModelResult, PlannerTurnMetadata, RuntimePlannerService
+from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
+from runtime_planner_service import RuntimePlannerService
 from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop
 
 

@@ -13,7 +13,7 @@ def _public_schema(name):
     tools = {tool["name"]: tool for tool in server.AGENT_GATEWAY.build_external_mcp_tools(
         "execution", tool_blocks=["*"])}
     schema = tools[name]["inputSchema"]
-    internal = server.AGENT_GATEWAY.shared_agent_tool_descriptor(name, write=False)["inputSchema"]
+    internal = server.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(name, write=False)["inputSchema"]
     assert set(schema["required"]) == {*internal.get("required", []), "projectPath"}
     for field, definition in internal["properties"].items():
         if field == "projectPath":
@@ -60,7 +60,7 @@ def test_material_inspection_preserves_queue_facts_through_shared_handler_and_mc
     result = unity_editor.inspect_material_properties_sync({"materialAssetPath": "Assets/Fixture.mat", "search": "Stencil"})
     assert result == facts
     assert calls == [("vrc_inspect_material_properties", {"materialAssetPath": "Assets/Fixture.mat", "search": "Stencil"})]
-    internal = server.AGENT_GATEWAY.shared_agent_tool_descriptor("vrcforge_inspect_material_properties", write=False)
+    internal = server.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor("vrcforge_inspect_material_properties", write=False)
     assert "shader.defaultRenderQueue" in internal["description"]
     assert "renderQueue.materialOverride (-1 follows" in internal["description"]
     _public_schema("vrcforge_inspect_material_properties")

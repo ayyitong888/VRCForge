@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.context import assembly as context_assembly
 
 from backend.host import lifecycle as host_lifecycle
 from backend.host.settings import configure_paths
@@ -1079,7 +1080,7 @@ def test_suggest_accept_is_the_only_path_into_memory_and_runtime_prompt(
 
     before = env.client.get("/api/app/agent/memory", params={"scope": "user"}).json()
     before_observe = dashboard_server.AGENT_GATEWAY.runtime_observe()
-    before_prompt = dashboard_server.AGENT_GATEWAY.runtime_planner._message_with_runtime_context(  # noqa: SLF001
+    before_prompt = context_assembly.message_with_runtime_context(dashboard_server.AGENT_GATEWAY.runtime_planner.projection,   # noqa: SLF001
         "continue",
         before_observe,
     )
@@ -1096,7 +1097,7 @@ def test_suggest_accept_is_the_only_path_into_memory_and_runtime_prompt(
     assert listed["memories"][0]["source"] == "consolidation_review"
     assert listed["memories"][0]["text"] == candidate["proposedText"]
     observe = dashboard_server.AGENT_GATEWAY.runtime_observe()
-    prompt = dashboard_server.AGENT_GATEWAY.runtime_planner._message_with_runtime_context(  # noqa: SLF001
+    prompt = context_assembly.message_with_runtime_context(dashboard_server.AGENT_GATEWAY.runtime_planner.projection,   # noqa: SLF001
         "continue",
         observe,
     )
@@ -1186,7 +1187,7 @@ def test_reject_and_defer_never_enter_memory(
     )
     assert response.status_code == 200, response.text
     assert env.client.get("/api/app/agent/memory", params={"scope": "user"}).json()["count"] == 0
-    prompt = dashboard_server.AGENT_GATEWAY.runtime_planner._message_with_runtime_context(  # noqa: SLF001
+    prompt = context_assembly.message_with_runtime_context(dashboard_server.AGENT_GATEWAY.runtime_planner.projection,   # noqa: SLF001
         "continue",
         dashboard_server.AGENT_GATEWAY.runtime_observe(),
     )

@@ -38,7 +38,9 @@ def test_real_subprocess_timeout_producer_response_is_saved_and_not_replayed(tmp
     from backend.sessions import project_index as chat_project_index, transcripts
     from backend.transport.http import chats as chat_routes
     from dashboard_api_models import ChatTranscriptsRequest
-    from runtime_planner_service import PlannerCatalogSnapshot, PlannerTurnMetadata, RuntimePlannerService
+    from backend.tools.contracts import PlannerCatalogSnapshot
+    from backend.agent.contracts import PlannerTurnMetadata
+    from runtime_planner_service import RuntimePlannerService
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     planner = RuntimePlannerService(

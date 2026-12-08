@@ -1,10 +1,12 @@
 """Regression tests for Batch 1 native wire context deduplication."""
 from __future__ import annotations
+from backend.context import native as native_context
 
 import json
 import threading
 from pathlib import Path
 
+from backend.context.native import retained_tool_definitions
 from agent_runtime_native_turn import NativeRuntimeTurn
 from agent_runtime_session_state import (
     NATIVE_RUNTIME_CONTEXT_PREFIX,
@@ -13,13 +15,10 @@ from agent_runtime_session_state import (
     native_runtime_observation,
 )
 from context_compaction import MODEL_HANDOFF_PREFIX
-from runtime_planner_service import (
-    PlannerCatalogSnapshot,
-    PlannerTool,
-    PlannerTurnMetadata,
-    RuntimePlannerService,
-    _merged_slot_context,
-)
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
+from backend.agent.contracts import PlannerTurnMetadata
+from runtime_planner_service import RuntimePlannerService
+from backend.context.instructions import _merged_slot_context
 from tests.test_native_context_compaction import Compactor, fixture, plan, runtime_contexts
 from tests.test_native_context_guard import _Desktop, _NativeModel, _Turn
 from tests.test_runtime_planner_service import FakeCatalog
@@ -92,7 +91,7 @@ def test_runtime_context_turn_emits_only_changed_fields_and_clears_once() -> Non
         "projectRecoveries": [{"id": "rec-1", "status": "pending"}],
         "investigationContext": {"recentResults": [{"actionId": "act-1"}]},
     }
-    req1, _ = planner._build_native_plan_request(
+    req1, _ = native_context.build_native_plan_request(planner.projection,
         history,
         observe=observe1,
         exposure_layer="execution",
@@ -116,7 +115,7 @@ def test_runtime_context_turn_emits_only_changed_fields_and_clears_once() -> Non
     ))
     history.append({"role": "tool", "tool_call_id": "c1", "content": '{"ok":true}'})
     observe2 = {**observe1, "investigationContext": {"recentResults": [{"actionId": "act-2"}]}}
-    req2, _ = planner._build_native_plan_request(
+    req2, _ = native_context.build_native_plan_request(planner.projection,
         history,
         observe=observe2,
         exposure_layer="execution",
@@ -137,7 +136,7 @@ def test_runtime_context_turn_emits_only_changed_fields_and_clears_once() -> Non
     history.append(native_runtime_observation(
         NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(slots2[1], ensure_ascii=False, separators=(",", ":"))
     ))
-    req3, _ = planner._build_native_plan_request(
+    req3, _ = native_context.build_native_plan_request(planner.projection,
         history,
         observe=observe2,
         exposure_layer="execution",
@@ -151,7 +150,7 @@ def test_runtime_context_turn_emits_only_changed_fields_and_clears_once() -> Non
 
     # Removing projectRecoveries emits None ONCE; subsequent step does not re-emit None.
     observe4 = {k: v for k, v in observe2.items() if k != "projectRecoveries"}
-    req4, _ = planner._build_native_plan_request(
+    req4, _ = native_context.build_native_plan_request(planner.projection,
         history,
         observe=observe4,
         exposure_layer="execution",
@@ -168,7 +167,7 @@ def test_runtime_context_turn_emits_only_changed_fields_and_clears_once() -> Non
     history.append(native_runtime_observation(
         NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(slots4[2], ensure_ascii=False, separators=(",", ":"))
     ))
-    req5, _ = planner._build_native_plan_request(
+    req5, _ = native_context.build_native_plan_request(planner.projection,
         history,
         observe=observe4,
         exposure_layer="execution",
@@ -192,7 +191,7 @@ def test_compaction_reconstructs_merged_turn_context_after_deltas() -> None:
     state = AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(threading.RLock()))
     planner = _planner_with_tools(tools, compactor=Compactor(), limit=500_000)
     model = planner._model
-    turn = NativeRuntimeTurn(state, planner, "s", "t1", "b", "Write core", [], None, None, None, client_turn_id="ct1")
+    turn = NativeRuntimeTurn(state, planner.projection.observe_result, "s", "t1", "b", "Write core", [], None, None, None, client_turn_id="ct1")
 
     observe1 = {
         "activeTodo": [{"id": "todo-1", "status": "in_progress"}],
@@ -244,7 +243,7 @@ def test_compaction_reconstructs_merged_turn_context_after_deltas() -> None:
 
 
 def test_post_compaction_loaded_tool_definitions_dedups_and_uses_delta() -> None:
-    from runtime_planner_service import planner_tool_usage_description
+    from backend.context.observations import planner_tool_usage_description
 
     tools = _core_and_block_tools()
     planner = _planner_with_tools(tools)
@@ -281,7 +280,7 @@ def test_post_compaction_loaded_tool_definitions_dedups_and_uses_delta() -> None
 
     # Case 1: both tool_a and tool_b are already retained -> emit NO new host loadedToolDefinitions!
     observe_ab = {"internalToolSelections": {"avatar/a": ["tool_a"], "avatar/b": ["tool_b"]}}
-    req1, _ = planner._build_native_plan_request(
+    req1, _ = native_context.build_native_plan_request(planner.projection,
         messages,
         observe=observe_ab,
         exposure_layer="execution",
@@ -305,7 +304,7 @@ def test_post_compaction_loaded_tool_definitions_dedups_and_uses_delta() -> None
         write=False,
     )
     planner_changed = _planner_with_tools((tools[0], tools[1], changed_b))
-    req2, _ = planner_changed._build_native_plan_request(
+    req2, _ = native_context.build_native_plan_request(planner_changed.projection,
         messages,
         observe=observe_ab,
         exposure_layer="execution",
@@ -319,14 +318,14 @@ def test_post_compaction_loaded_tool_definitions_dedups_and_uses_delta() -> None
     assert len(host_defs_2) == 2
     assert host_defs_2[1]["loadedToolDefinitionsMode"] == "delta"
     assert [d["name"] for d in host_defs_2[1]["loadedToolDefinitions"]] == ["tool_b"]
-    retained_after_delta = NativeRuntimeTurn._retained_tool_definitions(req2["messages"])
+    retained_after_delta = retained_tool_definitions(req2["messages"])
     assert set(retained_after_delta) == {"tool_a", "tool_b"}
     assert retained_after_delta["tool_b"]["description"] == planner_tool_usage_description(
         "tool_b", "Read B updated.", write=False,
     )
 
     # Case 3: unloading tool_a emits full replacement [tool_b] without delta mode.
-    req3, _ = planner_changed._build_native_plan_request(
+    req3, _ = native_context.build_native_plan_request(planner_changed.projection,
         req2["messages"],
         observe={"internalToolSelections": {"avatar/b": ["tool_b"]}},
         exposure_layer="execution",
@@ -340,7 +339,7 @@ def test_post_compaction_loaded_tool_definitions_dedups_and_uses_delta() -> None
     assert len(host_defs_3) == 3
     assert "loadedToolDefinitionsMode" not in host_defs_3[2]
     assert [d["name"] for d in host_defs_3[2]["loadedToolDefinitions"]] == ["tool_b"]
-    retained_after_unload = NativeRuntimeTurn._retained_tool_definitions(req3["messages"])
+    retained_after_unload = retained_tool_definitions(req3["messages"])
     assert set(retained_after_unload) == {"tool_b"}
 
 
@@ -351,7 +350,7 @@ def test_related_context_suppresses_empty_oscillating_shells_and_keeps_new_deliv
 
     # Step 0: an initial empty no_match diagnostics shell emits no relatedContext message.
     history: list[dict] = [{"role": "user", "content": "Fix outfit"}]
-    req0, _ = planner._build_native_plan_request(
+    req0, _ = native_context.build_native_plan_request(planner.projection,
         history,
         observe={"relatedContext": {"diagnostics": [{"stage": "selection", "status": "no_match"}]}},
         exposure_layer="execution",
@@ -364,7 +363,7 @@ def test_related_context_suppresses_empty_oscillating_shells_and_keeps_new_deliv
     assert _context_payloads(req0["messages"], "relatedContext") == []
 
     # Step 1: initial delivery emits relatedContext.
-    req1, _ = planner._build_native_plan_request(
+    req1, _ = native_context.build_native_plan_request(planner.projection,
         history,
         observe={"relatedContext": {
             "sources": [source_a],
@@ -385,7 +384,7 @@ def test_related_context_suppresses_empty_oscillating_shells_and_keeps_new_deliv
     ))
 
     # Step 2: same source already visible, only objects/loadCall:null toolHints differ -> suppressed.
-    req2, _ = planner._build_native_plan_request(
+    req2, _ = native_context.build_native_plan_request(planner.projection,
         history,
         observe={"relatedContext": {
             "sources": [source_a],
@@ -402,7 +401,7 @@ def test_related_context_suppresses_empty_oscillating_shells_and_keeps_new_deliv
     assert len(_context_payloads(req2["messages"], "relatedContext")) == 1
 
     # Step 3: actionable loadCall, historicalClues, or new source MUST emit.
-    req3, _ = planner._build_native_plan_request(
+    req3, _ = native_context.build_native_plan_request(planner.projection,
         history,
         observe={"relatedContext": {
             "sources": [source_a],
@@ -417,7 +416,7 @@ def test_related_context_suppresses_empty_oscillating_shells_and_keeps_new_deliv
     )
     assert len(_context_payloads(req3["messages"], "relatedContext")) == 2
 
-    req4, _ = planner._build_native_plan_request(
+    req4, _ = native_context.build_native_plan_request(planner.projection,
         history,
         observe={"relatedContext": {
             "sources": [source_b],

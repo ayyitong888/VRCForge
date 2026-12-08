@@ -1,7 +1,8 @@
+from backend.context import assembly as context_assembly
+from backend.context import observations
 import json
 
-from runtime_planner_service import RuntimePlannerService
-from runtime_planner_service import sanitize_planner_observation_text
+from backend.context.observations import sanitize_planner_observation_text
 from agent_tool_result_reader import retain_model_information, bind_tool_result_context, read_tool_result
 
 
@@ -10,7 +11,7 @@ def test_source_limit_is_visible_before_large_tool_body():
         "items": [{"name": "object" * 5000}],
         "summary": {"truncated": True, "itemCount": 2000},
     }}
-    text = RuntimePlannerService.complete_model_information(None, step)
+    text = context_assembly.complete_model_information(None, step)
     assert text.startswith('sourceCompleteness=')
     receipt = json.loads(text.split('; ', 1)[0].split('=', 1)[1])
     assert receipt == [{"jsonPointer": "/summary", "facts": {"truncated": True, "itemCount": 2000}}]
@@ -18,9 +19,9 @@ def test_source_limit_is_visible_before_large_tool_body():
 
 def test_source_metadata_does_not_infer_completion_or_expose_arbitrary_fields():
     step = {"result": {"summary": {"truncated": False, "token": "private", "itemCount": "not-a-count"}}}
-    receipt = RuntimePlannerService.model_source_completeness(step)
+    receipt = observations.model_source_completeness(step)
     assert receipt == [{"jsonPointer": "/summary", "facts": {"truncated": False}}]
-    assert RuntimePlannerService.model_source_completeness({"result": {"items": []}}) == []
+    assert observations.model_source_completeness({"result": {"items": []}}) == []
 
 
 def test_binding_source_paging_is_visible_before_large_body():
@@ -33,7 +34,7 @@ def test_binding_source_paging_is_visible_before_large_body():
                    "keyDetailsOmitted": False, "allSelectedDetailsReturned": False,
                    "token": "private", "nextRequest": {"secret": "private"}},
     }}
-    text = RuntimePlannerService.complete_model_information(None, step)
+    text = context_assembly.complete_model_information(None, step)
     receipt = json.loads(text.split('; ', 1)[0].split('=', 1)[1])
     assert receipt == [
         {"jsonPointer": "/summary", "facts": {"matchedBindingCount": 20, "returnedBindingCount": 16}},
@@ -44,7 +45,7 @@ def test_binding_source_paging_is_visible_before_large_body():
 
 
 def test_binding_last_page_preserves_explicit_null_without_inventing_completion():
-    facts = RuntimePlannerService.model_source_completeness({"result": {"paging": {
+    facts = observations.model_source_completeness({"result": {"paging": {
         "bindingOffset": 16, "nextBindingOffset": None,
         "allSelectedDetailsReturned": False, "nextClipOffset": "invalid",
     }}})
@@ -57,7 +58,7 @@ def test_binding_last_page_preserves_explicit_null_without_inventing_completion(
 def test_every_page_carries_producer_limits_independently_of_page_completion():
     step = {"index": 0, "tool": "fixture_scan", "result": {
         "summary": {"truncated": True, "itemCount": 2000}}}
-    facts = RuntimePlannerService.model_source_completeness(step)
+    facts = observations.model_source_completeness(step)
     text = "safe source data " * 2400
     step.update(retain_model_information("owner", "turn", "project", step,
         {"text": text, "sourceCompleteness": facts}, sanitize_planner_observation_text))

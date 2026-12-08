@@ -115,7 +115,7 @@ def test_native_gateway_can_follow_history_hit_to_exact_ledger_receipt(tmp_path)
 
 
 def test_stored_compaction_source_is_rebound_and_readable_in_each_turn():
-    from runtime_planner_service import PlannerTurnMetadata
+    from backend.agent.contracts import PlannerTurnMetadata
 
     fixture = _Fixture("test_loaded_skill_policy_blocks_disallowed_tool_then_allows_real_evidence")
     fixture.setUp()

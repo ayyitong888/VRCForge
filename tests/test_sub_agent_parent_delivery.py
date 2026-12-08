@@ -10,7 +10,7 @@ import pytest
 
 import dashboard_server as server
 from background_goal_runtime import RuntimeLaneBudget
-from runtime_planner_service import PlannerModelResult
+from backend.agent.contracts import PlannerModelResult
 from sub_agent_collaboration_service import (
     SubAgentCollaborationPorts,
     SubAgentCollaborationService,

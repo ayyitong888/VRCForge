@@ -1,3 +1,4 @@
+from backend.context import budget as context_budget
 from copy import deepcopy
 from types import SimpleNamespace
 import json
@@ -7,7 +8,8 @@ import pytest
 
 import dashboard_server as dashboard
 from agent_gateway import AgentGateway
-from runtime_planner_service import RuntimePlannerService, PlannerModelResult
+from runtime_planner_service import RuntimePlannerService
+from backend.agent.contracts import PlannerModelResult
 from test_runtime_planner_dashboard_wiring import fixture_config
 from test_dashboard_server import bind_test_runtime_planner
 
@@ -22,7 +24,7 @@ def test_compaction_usage_accumulates_without_changing_main_request_window():
     before = deepcopy(usage)
     _, planner, _, _ = fixture()
     with planner.bind_turn({}):
-        guard_before = planner.native_context_guard({"messages": []}, context_usage=usage)
+        guard_before = context_budget.native_context_guard(planner.current_turn_metadata, planner.work_context_budget, {"messages": []}, context_usage=usage)
     RuntimePlannerService.record_context_usage(None, usage, "summary page", [], USAGE,
                                                 update_window=False, phase="compaction")
     RuntimePlannerService.record_context_usage(None, usage, "failed page", [], {},
@@ -43,7 +45,7 @@ def test_compaction_usage_accumulates_without_changing_main_request_window():
         if key.startswith(("last", "peak", "sentHistory")):
             assert usage[key] == before[key]
     with planner.bind_turn({}):
-        assert planner.native_context_guard({"messages": []}, context_usage=usage) == guard_before
+        assert context_budget.native_context_guard(planner.current_turn_metadata, planner.work_context_budget, {"messages": []}, context_usage=usage) == guard_before
 
 
 def test_old_aggregate_usage_is_marked_phase_incomplete():

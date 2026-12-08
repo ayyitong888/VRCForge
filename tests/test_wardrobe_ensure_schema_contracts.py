@@ -3,7 +3,7 @@ from unity_execution_plans_scene import build_ensure_animator_state_request
 import pytest
 from jsonschema import Draft202012Validator
 
-from agent_gateway import _external_project_input_schema
+from backend.external.gateway_catalog import _external_project_input_schema
 from tests.mcp_schema_assertions import assert_preview_matches_write_inputs
 
 FIELDS = {
@@ -29,7 +29,7 @@ def test_registered_fields_and_preview_write_parity(descriptors, suffix, preview
     name = "vrcforge_" + ("preview_" if preview else "") + suffix
     schema = catalog[name]["inputSchema"]
     assert set(FIELDS[suffix].split()) <= schema["properties"].keys()
-    internal = gateway.shared_agent_tool_descriptor(name, write=not preview)["inputSchema"]
+    internal = gateway.external_catalog.shared_agent_tool_descriptor(name, write=not preview)["inputSchema"]
     assert schema == _external_project_input_schema(name, internal)
     if preview:
         assert_preview_matches_write_inputs(schema, catalog["vrcforge_" + suffix]["inputSchema"])

@@ -1,3 +1,4 @@
+from backend.context import prompt as legacy_prompt
 from copy import deepcopy
 import json
 import pytest
@@ -176,7 +177,7 @@ def test_legacy_compacts_returned_failed_results_but_preserves_unresolved_suffix
     assert "unreturned-read-page" not in passed
     assert 0 < metadata["compactedLoopStepCount"] < len(before)
     assert "question-still-open" in json.dumps(loop_state[-2])
-    next_prompt = planner._build_llm_plan_prompt(
+    next_prompt = legacy_prompt.build_llm_plan_prompt(planner.projection,
         "Continue after the read.", changed,
         loop_state[metadata["compactedLoopStepCount"]:], observe={})
     assert compactor.summary in next_prompt
@@ -235,7 +236,7 @@ def test_legacy_compaction_distinguishes_running_jobs_from_returned_failures(bar
         assert "asset remains dirty" in summary_input
     else:
         assert barrier_action_id not in summary_input
-        next_prompt = planner._build_llm_plan_prompt(
+        next_prompt = legacy_prompt.build_llm_plan_prompt(planner.projection,
             "Continue the task.", changed,
             loop_state[metadata["compactedLoopStepCount"]:], observe={})
         assert barrier_action_id in next_prompt

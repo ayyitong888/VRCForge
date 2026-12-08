@@ -1,14 +1,15 @@
+from backend.context import native as native_context
 import threading
 
 from agent_native_history_store import NativeHistoryStore
 from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts
 from internal_tool_blocks import canonical_tool_tree
-from runtime_planner_service import planner_tool_input_schema, validate_planner_tool_arguments
+from backend.tools.schemas import planner_tool_input_schema, validate_planner_tool_arguments
 
 
 def test_loader_enum_comes_from_tree_and_root_example_omits_block():
     import dashboard_server as host
-    request, _ = host.RUNTIME_PLANNER._build_native_plan_request(
+    request, _ = native_context.build_native_plan_request(host.RUNTIME_PLANNER.projection,
         [{"role": "user", "content": "offline"}], observe={}, exposure_layer="execution",
         project_context_active=True, project_path=None, internal_tool_blocks=(),
         global_instructions="", project_instructions="",

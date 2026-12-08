@@ -1,4 +1,5 @@
 """Request-bound routing and protocol conversion on a continuing native turn."""
+from backend.context import instructions as context_instructions
 from dataclasses import replace
 import json
 
@@ -108,7 +109,8 @@ def test_cross_model_history_keeps_calls_and_results_in_each_target_protocol():
     assert request["parts"][-1]["thoughtSignature"] == "skip_thought_signature_validator"
 
 def test_deepseek_thinking_receives_unsigned_calls_as_quoted_history_but_replays_its_own_trace():
-    from runtime_planner_service import PlannerTurnMetadata, RuntimePlannerService
+    from backend.agent.contracts import PlannerTurnMetadata
+    from runtime_planner_service import RuntimePlannerService
 
     planner = RuntimePlannerService(catalog=None, desktop=None, model=None)
     def transaction(origin, call_id, reasoning=None):
@@ -123,7 +125,7 @@ def test_deepseek_thinking_receives_unsigned_calls_as_quoted_history_but_replays
     history = [*foreign, *native, *unsigned]
     metadata = PlannerTurnMetadata(provider="deepseek",provider_route="dest",thinking_level="high")
     planner._turn_metadata.set(metadata)
-    quoted_foreign, own, own_result, quoted_unsigned = planner._project_provider_history(history)
+    quoted_foreign, own, own_result, quoted_unsigned = context_instructions.project_provider_history(planner.current_turn_metadata, history)
     for quoted, source in ((quoted_foreign,foreign), (quoted_unsigned,unsigned)):
         assert quoted["role"] == "system"
         payload=json.loads(quoted["content"].removeprefix(NATIVE_RUNTIME_CONTEXT_PREFIX))
@@ -132,7 +134,7 @@ def test_deepseek_thinking_receives_unsigned_calls_as_quoted_history_but_replays
     assert own["responses_output"] == native[0]["responses_output"] and own_result == native[1]
     assert "private foreign" not in str(quoted_foreign) and "owned trace" in str(own)
     planner._turn_metadata.set(replace(metadata, thinking_level="none"))
-    assert planner._project_provider_history(history) == native_model_history(history, provider_route="dest")
+    assert context_instructions.project_provider_history(planner.current_turn_metadata, history) == native_model_history(history, provider_route="dest")
 
 
 def test_three_physical_requests_switch_protocols_between_two_tool_receipts(tmp_path, monkeypatch):

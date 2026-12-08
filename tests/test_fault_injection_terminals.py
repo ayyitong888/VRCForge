@@ -55,7 +55,7 @@ def test_generic_provider_failure_lands_failed_terminal_and_conversation_continu
             self.requests.append(request)
             if self.failing:
                 _provider_crash()
-            from runtime_planner_service import PlannerModelResult
+            from backend.agent.contracts import PlannerModelResult
             receipt = self.replies.pop(0)
             return PlannerModelResult("", assistant_message=receipt,
                                       finish_reason="tool_calls" if receipt.get("tool_calls") else "stop")
@@ -174,7 +174,7 @@ def test_context_overflow_lands_terminal_and_next_message_compacts_or_continues(
     from tests.test_native_permission_modes import _write_gateway_for_mode
 
     gateway, model, _invoked = _write_gateway_for_mode(tmp_path, [])
-    from runtime_planner_service import PlannerTurnMetadata
+    from backend.agent.contracts import PlannerTurnMetadata
     from tests.test_native_context_guard import _Turn
 
     gateway.runtime_planner._turn = _Turn(PlannerTurnMetadata(

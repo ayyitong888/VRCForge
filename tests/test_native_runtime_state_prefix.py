@@ -76,7 +76,7 @@ def test_state_changes_and_user_turns_each_emit_their_current_permissions():
 
 def test_compaction_preserves_sent_prefix_when_the_runtime_state_changes():
     state, planner, model, current = fixture(Compactor())
-    from runtime_planner_service import PlannerTurnMetadata
+    from backend.agent.contracts import PlannerTurnMetadata
     from tests.test_native_context_guard import _Turn
     result = plan(planner, current)
     assert result["nextStep"] == "done"
@@ -158,7 +158,7 @@ def test_sixth_model_response_drains_all_tool_calls_before_budget_pause(tmp_path
 
 def test_tool_load_and_todo_update_preserve_every_provider_prefix_item(tmp_path):
     from chatgpt_integration.adapter import _namespace_tools
-    from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool
+    from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
     from tests.test_native_fixed_dispatch import Catalog
     from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
 
@@ -254,7 +254,7 @@ def test_original_failed_wire_history_through_real_owner_and_next_dispatch():
         "binding": "raw-binding", "turnId": "raw-turn", "messages": messages,
         "activeTurnStart": next(i for i, item in enumerate(messages) if item["role"] == "user"),
     })
-    turn = NativeRuntimeTurn(state, planner, "raw", "raw-next", "raw-binding", "Continue checking", [], None, None, None)
+    turn = NativeRuntimeTurn(state, planner.projection.observe_result, "raw", "raw-next", "raw-binding", "Continue checking", [], None, None, None)
     plan(planner, turn)
     first = wire(model.requests[-1])
     plan(planner, turn)

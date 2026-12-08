@@ -201,7 +201,7 @@ def test_external_mcp_direct_target_passes_through_to_write_handler(tmp_path, mo
     )
     monkeypatch.setattr(gateway.external_tools, "guard_project_scope", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(gateway.external_catalog, "write_handler_block", lambda *_args: True)
-    monkeypatch.setattr(gateway, "shared_agent_tool_descriptor", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(gateway.external_catalog, "shared_agent_tool_descriptor", lambda *_args, **_kwargs: {})
     prepared = []
     monkeypatch.setattr(
         type(gateway.approval_transactions),

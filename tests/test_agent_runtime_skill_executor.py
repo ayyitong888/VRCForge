@@ -1,4 +1,6 @@
 from __future__ import annotations
+from backend.context import assembly as context_assembly
+from backend.context import observations
 
 from contextlib import contextmanager
 import json
@@ -17,7 +19,6 @@ from agent_runtime_skill_executor import (
     AgentRuntimeSkillExecutor, AgentRuntimeSkillExecutorPorts, checkpoint_restore_absence_paths,
 )
 from agent_tool_result_contract import normalize_agent_tool_result
-from runtime_planner_service import RuntimePlannerService
 from tool_effect import ToolEffect
 
 
@@ -335,8 +336,8 @@ def test_runtime_result_preserves_executable_arguments_and_directory_cursor(tmp_
         fallback_summary="directory page",
         write=False,
     )
-    observation = RuntimePlannerService._llm_loop_step_observation(
-        object.__new__(RuntimePlannerService),
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information,
+        None,
         {"tool": tool.name, "status": executed["status"], "actionId": "synthetic", "result": runtime_page, "outcome": outcome},
     )
     evidence = json.loads(observation.split("; readEvidence=", 1)[1])

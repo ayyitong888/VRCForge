@@ -97,7 +97,7 @@ def test_question_answer_locators_survive_native_ask_user_projection(tmp_path: P
         "sessionId": "native-locator-session", "projectRoot": str(tmp_path), "answer": answer,
     })
 
-    observation = runtime_planner_service().native_result_observation({
+    observation = runtime_planner_service().projection.observe_result({
         "tool": "vrcforge_ask_user", "kind": "skill", "status": "executed",
         "outcome": {"status": "ok"},
         "result": {"questionId": "question-id", "answer": captured["prompt"]},

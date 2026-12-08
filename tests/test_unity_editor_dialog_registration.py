@@ -5,8 +5,8 @@ def test_native_dialog_tools_are_exposed_without_a_core_binding():
     read_name = "vrcforge_inspect_unity_editor_dialogs"
     write_name = "vrcforge_handle_unity_editor_dialog"
     gateway = host.AGENT_GATEWAY
-    planning = host._RuntimePlannerCatalog().read("planning")
-    execution = host._RuntimePlannerCatalog().read("execution")
+    planning = host.create_runtime_planner_catalog().read("planning")
+    execution = host.create_runtime_planner_catalog().read("execution")
     assert read_name in {tool.runtime_name for tool in planning.visible_tools}
     assert write_name not in {tool.runtime_name for tool in planning.visible_tools}
     tools = {tool.runtime_name: tool for tool in execution.visible_tools}

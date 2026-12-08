@@ -2,7 +2,7 @@
 
 import json
 
-from runtime_planner_service import PlannerCatalogSnapshot
+from backend.tools.contracts import PlannerCatalogSnapshot
 from tests.test_native_runtime_gateway import (
     budgeted_request_history,
     call,

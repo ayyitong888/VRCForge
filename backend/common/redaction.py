@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any
 
 from backend.common.values import McpResult, ensure_dict, summarize_text
@@ -165,3 +166,8 @@ def _safe_transport_result(result: McpResult) -> dict[str, Any]:
         "stderr": _redact_dashboard_text(str(result.stderr or "")[:500]),
         "payload": _bounded_dashboard_value(result.payload if isinstance(result.payload, dict) else {}),
     }
+
+
+def copy_planner_value(value: object) -> object:
+    """Retain local planner data; log export owns privacy redaction."""
+    return deepcopy(value)

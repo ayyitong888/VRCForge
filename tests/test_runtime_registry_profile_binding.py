@@ -1,6 +1,6 @@
 import pytest
 
-from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
 from tests.test_native_runtime_gateway import call, run, setup_gateway
 from tests.test_runtime_planner_service import FakeCatalog
 

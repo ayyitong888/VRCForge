@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from backend.common.values import normalize_risk_level
+from backend.common.atomic_io import stable_hash
+from backend.common.values import normalize_risk_level, utc_now_iso
 from agent_memory_tool_contract import MEMORY_TOOL_NAMES
 from backend.tools.contracts import (
     AgentTool, AgentWriteHandler, EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING, normalize_exposure_layer,
@@ -220,3 +221,123 @@ def serialize_write_descriptor(
     metadata["freshReadback"] = fresh_readback
     descriptor["_meta"] = metadata
     return descriptor
+
+
+def project_registry(exposure_layer, direct_entries, write_entries):
+    tools_by_name = {entry["name"]: entry for entry in direct_entries}
+    for write_entry in write_entries:
+        key = write_entry["name"]
+        direct_entry = tools_by_name.get(key)
+        if direct_entry is None:
+            tools_by_name[key] = write_entry
+            continue
+        # Some host-file writes retain a direct runtime callback while the
+        # approval gateway owns their write policy. They are one Tool, not
+        # two catalogue entries.
+        merged = dict(direct_entry)
+        for field in (
+            "description",
+            "risk",
+            "requiresApproval",
+            "requiresCheckpoint",
+            "rollbackPolicy",
+            "availableInDesktop",
+            "availableInMcp",
+            "availableInCli",
+            "inputsSchema",
+            "outputsSchema",
+            "fallbacks",
+            "canonicalName",
+            "whenToUse",
+            "whenNotToUse",
+        ):
+            if field in write_entry:
+                merged[field] = write_entry[field]
+        merged["definitionSources"] = ["gateway-tool", "gateway-write-handler"]
+        merged["writeTargetPolicy"] = write_entry["writeTargetPolicy"]
+        tools_by_name[key] = merged
+    tools = list(tools_by_name.values())
+    tools.sort(key=lambda item: (str(item.get("category") or ""), str(item.get("id") or "")))
+    categories = sorted({str(item.get("category") or "misc") for item in tools})
+    canonical_names = [str(item.get("canonicalName") or item.get("name") or "") for item in tools]
+    registry_digest = stable_hash(json.dumps(tools, ensure_ascii=True, sort_keys=True, separators=(",", ":")))
+    return {
+        "ok": True,
+        "schema": "vrcforge.tool_registry.v1",
+        "generatedAt": utc_now_iso(),
+        "exposureLayer": exposure_layer,
+        "count": len(tools),
+        "definitionCount": len(tools),
+        "activeCount": len(tools),
+        "duplicateCanonicalNameCount": len(canonical_names) - len(set(canonical_names)),
+        "registryDigest": registry_digest,
+        "categories": categories,
+        "tools": tools,
+    }
+
+
+def registry_tool_entry(tool, available, model_invocable, shared):
+    risk = registry_risk_for_tool(tool)
+    requires_approval = tool.write or risk in {"write_request", "advanced_write"}
+    return {
+        "id": registry_tool_id(tool.name),
+        "name": tool.name,
+        "title": tool.name.replace("vrcforge_", "").replace("_", " ").title(),
+        "description": shared["description"],
+        "category": registry_category(tool.category, tool.name),
+        "risk": risk,
+        "effect": shared["effect"],
+        "effectDeclared": tool.effect is not None,
+        "requiresApproval": requires_approval,
+        "requiresCheckpoint": requires_approval and tool.name not in {"vrcforge_execute_shell", "vrcforge_execute_approved_shell"},
+        "availableInDesktop": available,
+        "availableInMcp": available,
+        "availableInCli": available,
+        "inputsSchema": shared["inputSchema"],
+        "outputsSchema": shared["outputSchema"],
+        "fallbacks": registry_fallbacks_for_tool(tool),
+        "source": "gateway-tool",
+        "advanced": bool(tool.advanced),
+        "directTool": True,
+        "requiresUserActivation": tool.requires_user_activation,
+        "modelInvocable": model_invocable,
+        "capabilities": list(tool.capabilities),
+        "canonicalName": shared["canonicalName"],
+        "whenToUse": shared["whenToUse"],
+        "whenNotToUse": shared["whenNotToUse"],
+        "definitionSources": ["gateway-tool"],
+    }
+
+
+def registry_write_entry(handler, available, shared, rollback_policy):
+    write_target_policy = {
+        "riskLevel": "advanced_write" if handler.advanced else "write_request",
+        "requiresApproval": True,
+        "requiresCheckpoint": bool(handler.pre_write_checkpoint_required),
+        "rollbackPolicy": rollback_policy,
+    }
+    return {
+        "id": registry_tool_id(handler.name),
+        "name": handler.name,
+        "title": handler.name.replace("vrcforge_", "").replace("_", " ").title(),
+        "description": shared["description"],
+        "category": registry_category("supervised-write", handler.name),
+        "risk": "advanced_write" if handler.advanced else "write_request",
+        "requiresApproval": True,
+        "requiresCheckpoint": bool(handler.pre_write_checkpoint_required),
+        "rollbackPolicy": rollback_policy,
+        "availableInDesktop": available,
+        "availableInMcp": available,
+        "availableInCli": available,
+        "inputsSchema": shared["inputSchema"],
+        "outputsSchema": shared["outputSchema"],
+        "fallbacks": ["vrcforge_request_apply"],
+        "source": "gateway-write-tool",
+        "definitionSources": ["gateway-write-handler"],
+        "writeTargetPolicy": write_target_policy,
+        "advanced": bool(handler.advanced),
+        "directTool": False,
+        "canonicalName": shared["canonicalName"],
+        "whenToUse": shared["whenToUse"],
+        "whenNotToUse": shared["whenNotToUse"],
+    }

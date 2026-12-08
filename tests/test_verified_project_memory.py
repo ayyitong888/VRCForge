@@ -8,7 +8,7 @@ from agent_runtime_session_state import NATIVE_RUNTIME_STATE_PREFIX
 from context_compaction import (
     PROJECT_ASSET_PATH, PROJECT_AVATAR_ASSET_BINDING, PROJECT_VERIFIED_PREREQUISITE, project_memory_evidence,
 )
-from runtime_planner_service import _runtime_memory_context_lines
+from backend.context.instructions import _runtime_memory_context_lines
 from tests.test_native_context_compaction import fixture
 from tests.test_native_model_handoff import _request
 from tests.test_native_runtime_gateway import call, run, setup_gateway

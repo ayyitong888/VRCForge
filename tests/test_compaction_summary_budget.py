@@ -1,3 +1,4 @@
+from backend.context import budget as context_budget
 import pytest
 from context_compaction import compact_context
 from tests.test_native_context_compaction import Compactor, fixture, plan
@@ -25,12 +26,10 @@ def test_native_compaction_fits_the_whole_request_without_a_fixed_target():
 
 
 def test_native_guard_exposes_only_trigger_and_hard_limit(monkeypatch):
-    import runtime_planner_service
-
-    monkeypatch.setattr(runtime_planner_service, "RUNTIME_CONTEXT_COMPACTION_TRIGGER_RATIO", 0.4)
+    monkeypatch.setattr(context_budget, "RUNTIME_CONTEXT_COMPACTION_TRIGGER_RATIO", 0.4)
     _, planner, _, _ = fixture(limit=8000)
     with planner.bind_turn({}):
-        guard = planner.native_context_guard({"messages": []})
+        guard = context_budget.native_context_guard(planner.current_turn_metadata, planner.work_context_budget, {"messages": []})
     assert "targetAfterTokens" not in guard
     assert guard["triggerTokens"] == 3200
     assert guard["hardLimitTokens"] == 7600

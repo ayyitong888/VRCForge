@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.context import assembly as context_assembly
 
 import pytest
 
@@ -1980,7 +1981,6 @@ def test_inconclusive_write_points_to_receipt_read_and_does_not_block_later_work
     assert loop.gate_terminal(plan)["nextStep"] == "done"
 
 def test_checkpoint_from_applied_write_is_inline_after_approval_continuation() -> None:
-    from runtime_planner_service import RuntimePlannerService
 
     tool = "vrcforge_duplicate_project_asset"
     loop = AgentTaskLoop("Duplicate a temporary asset", session_id="session", project_root="D:/Unity")
@@ -2013,7 +2013,7 @@ def test_checkpoint_from_applied_write_is_inline_after_approval_continuation() -
     for name, checkpoint in ((tool, "ckpt_copy"), (next_tool, "ckpt_edit")):
         step = observations[name]
         assert step["checkpointId"] == checkpoint
-        text = RuntimePlannerService.complete_model_information(None, step, native_contract=True)
+        text = context_assembly.complete_model_information(None, step, native_contract=True)
         assert "checkpointId=" + checkpoint in text
 
     pending = loop.record_action(

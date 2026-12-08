@@ -1,3 +1,5 @@
+from backend.context.observations import RuntimePlannerDesktopObservation
+from backend.tools import scoped_catalog
 import asyncio
 import os
 import re
@@ -112,9 +114,10 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
     gateway.desktop.browser = BrowserService(headless=True)
     monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
     dashboard.register_agent_gateway_tools()
-    monkeypatch.setattr(dashboard, "_RUNTIME_PROFILED_TOOL_REGISTRY", dashboard._build_runtime_profiled_tool_registry())
+    registry = scoped_catalog.build_runtime_profiled_tool_registry(*gateway.external_catalog.registered_definitions())
+    monkeypatch.setattr(dashboard, "_RUNTIME_PROFILED_TOOL_REGISTRY", registry)
 
-    catalog = dashboard._RuntimePlannerCatalog()
+    catalog = dashboard.create_runtime_planner_catalog()
     assert not any(tool.runtime_name == "vrcforge_browser" for tool in catalog.read("execution").routable_tools)
     with pytest.raises(AgentGatewayError, match="unavailable"):
         gateway.tool_calls.call_tool("vrcforge_browser", {"operation": "read"})
@@ -208,7 +211,7 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
                 reply_after_denial if decision in ("deny_open", "stop_open") else reply_from_receipt,
             ])
             gateway.bind_runtime_planner(RuntimePlannerService(
-                catalog=catalog, desktop=dashboard._RuntimePlannerDesktopObservation(), model=model, turn=NativeTurn(),
+                catalog=catalog, desktop=RuntimePlannerDesktopObservation(dashboard.AGENT_GATEWAY.desktop.desktop_action_observation), model=model, turn=NativeTurn(),
             ))
             request = AgentRuntimeMessageRequest.model_validate({
                 "message": (f"请打开 {url} 并查看说明" if decision in ("natural_age", "approve", "full_zh")

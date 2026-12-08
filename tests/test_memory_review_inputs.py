@@ -7,13 +7,13 @@ from pathlib import Path
 import pytest
 
 from memory_consolidation_sources import admit_memory_sources, resolve_memory_scope
+from backend.reflection.sources import select_project_chat_evidence
 from memory_review_inputs import (
     collect_adopted_task_records,
     collect_project_chat_records,
     collect_user_chat_records,
     collect_validated_project_records,
     explicit_memory_signal,
-    select_project_chat_evidence,
 )
 
 

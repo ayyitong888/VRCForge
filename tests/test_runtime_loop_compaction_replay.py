@@ -7,7 +7,8 @@ import pytest
 import runtime_planner_service
 from agent_handoff_graph import HANDOFF_GRAPH_SCHEMA
 from context_compaction import MODEL_HANDOFF_PREFIX
-from runtime_planner_service import PlannerModelResult, PlannerTurnMetadata, estimate_runtime_context_tokens
+from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
+from backend.context.budget import estimate_runtime_context_tokens
 from test_agent_loop_p0 import AgentLoopP0Tests
 from test_runtime_planner_service import FakeDesktop, FakeTurn
 

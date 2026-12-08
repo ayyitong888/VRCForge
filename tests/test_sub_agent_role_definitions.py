@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from sub_agent_roles import load_sub_agent_roles, SubAgentRole
+from backend.tools.schemas import build_sub_agent_input_schema
 import sub_agent_delegate
 from sub_agent_delegate import build_sub_agent_role_handlers, build_sub_agent_roles
 
@@ -48,7 +49,7 @@ def test_delegate_schema_uses_injected_role_snapshot_without_reloading(monkeypat
     loader = Mock(side_effect=AssertionError("must use injected roles"))
     monkeypatch.setattr(sub_agent_delegate, "load_sub_agent_roles", loader)
 
-    schema = sub_agent_delegate.build_sub_agent_input_schema(roles)
+    schema = build_sub_agent_input_schema(roles)
     role_property = schema["properties"]["role"]
     assert role_property["enum"] == ["fixture_role"]
     assert "fixture_role (single-run inspector, Fixture role): Use the fixture role snapshot." in role_property["description"]
@@ -61,7 +62,7 @@ def test_delegate_schema_can_scope_legacy_plan_to_read_only_role_metadata():
         SubAgentRole("writer_role", "Writer role", "Not exposed to Plan.", read_only=False),
     ]
 
-    schema = sub_agent_delegate.build_sub_agent_input_schema(roles, read_only_roles_only=True)
+    schema = build_sub_agent_input_schema(roles, read_only_roles_only=True)
 
     assert schema["properties"]["role"]["enum"] == ["safe_role"]
 

@@ -6,7 +6,7 @@ import pytest
 import dashboard_server as dashboard
 from dashboard_api_models import AgentCompactRequest
 from context_compaction import MODEL_HANDOFF_PREFIX
-from runtime_planner_service import PlannerModelResult
+from backend.agent.contracts import PlannerModelResult
 
 
 def _request() -> AgentCompactRequest:

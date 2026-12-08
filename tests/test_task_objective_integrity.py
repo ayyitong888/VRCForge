@@ -6,7 +6,7 @@ from agent_task_loop import (
     prepare_approval_task_continuation, prepare_shell_task_continuation,
     prepare_sub_agent_task_continuation,
 )
-from runtime_planner_service import PlannerModelResult
+from backend.agent.contracts import PlannerModelResult
 from tests.test_runtime_planner_service import FakeModel, service
 
 

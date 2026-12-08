@@ -32,7 +32,7 @@ def test_discovery_tool_is_shared_core_read_and_bind_refresh_removed() -> None:
 
 def test_shared_descriptor_does_not_inject_removed_execution_target_for_material_scan() -> None:
     for name in ("vrcforge_scan_materials", "vrcforge_scan_animation_bindings"):
-        descriptor = dashboard_server.AGENT_GATEWAY.shared_agent_tool_descriptor(
+        descriptor = dashboard_server.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(
             name, write=False
         )
         schema = descriptor["inputSchema"]

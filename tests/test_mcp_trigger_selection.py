@@ -6,6 +6,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from backend.tools.scoped_catalog import mcp_trigger_selection_config_binding
 import dashboard_server
 from mcp_trigger_selection import SelectionReceiptAuthority, plan_mcp_tool_selection, tools_for_exposure_layer
 from backend.providers.configuration_service import ProviderApiConfig
@@ -257,7 +258,7 @@ def test_typed_selection_composition_uses_tool_free_structured_probe_and_receipt
     probe = FakeSelectionProbe('{"toolCalls":["vrc_get_gameobject"]}')
     service = selection_service(probe)
     authority = SelectionReceiptAuthority()
-    binding = dashboard_server.mcp_trigger_selection_config_binding(config)
+    binding = mcp_trigger_selection_config_binding(config)
     result = plan_mcp_tool_selection(
         "Read Main Camera",
         TOOLS,
@@ -307,8 +308,8 @@ def test_typed_selection_receipt_rejects_changed_provider_configuration() -> Non
     probe = FakeSelectionProbe('{"toolCalls":["vrc_get_gameobject"]}')
     service = selection_service(probe)
     authority = SelectionReceiptAuthority()
-    original_binding = dashboard_server.mcp_trigger_selection_config_binding(original)
-    changed_binding = dashboard_server.mcp_trigger_selection_config_binding(changed)
+    original_binding = mcp_trigger_selection_config_binding(original)
+    changed_binding = mcp_trigger_selection_config_binding(changed)
     result = plan_mcp_tool_selection(
         "Read Main Camera",
         TOOLS,
@@ -338,7 +339,7 @@ def test_typed_selection_receipt_rejects_changed_provider_configuration() -> Non
 
 def test_app_selection_routes_require_app_session_and_consume_typed_receipt(monkeypatch) -> None:
     config = dashboard_server.PROVIDER_CONFIGURATION.current_api_config()
-    binding = dashboard_server.mcp_trigger_selection_config_binding(config)
+    binding = mcp_trigger_selection_config_binding(config)
     authority = SelectionReceiptAuthority()
     result = {"toolCalls": ["vrc_get_gameobject"], "actionKind": "skill"}
     result["providerEvidence"] = authority.issue(

@@ -1,3 +1,5 @@
+from backend.context import assembly as context_assembly
+from backend.context import observations
 from copy import deepcopy
 import json
 from unittest.mock import Mock
@@ -71,7 +73,7 @@ def test_disabled_effective_fields_survive_model_observation(tmp_path, native):
     result = list_user_tools({"projectPath": str(project)}, service, Mock(return_value={"tools": [package]}))
     step = {"tool": "vrcforge_list_user_unity_tools", "result": result, "status": "executed", "outcome": {"status": "ok"}}
     planner = RuntimePlannerService(catalog=None, desktop=None)
-    text = planner.native_result_observation(step)["observation"] if native else planner._llm_loop_step_observation(step)
+    text = planner.projection.observe_result(step)["observation"] if native else observations.llm_loop_step_observation(context_assembly.complete_model_information, planner.projection, step)
     data, _ = json.JSONDecoder().raw_decode(text.split("structuredEvidence=", 1)[1])
     row = data["data"]["tools"][0]
     assert row["enabled"] is False and row["coreEnabled"] is True

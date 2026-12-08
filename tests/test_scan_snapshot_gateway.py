@@ -1,5 +1,5 @@
 from agent_tool_result_reader import bind_tool_result_context, read_tool_result
-from runtime_planner_service import sanitize_planner_observation_text as sanitize
+from backend.context.observations import sanitize_planner_observation_text as sanitize
 from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
 
 

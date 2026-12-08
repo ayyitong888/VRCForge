@@ -1,3 +1,5 @@
+from backend.context import assembly as context_assembly
+from backend.context import observations
 import asyncio
 import json
 from datetime import datetime, timedelta, timezone
@@ -12,11 +14,12 @@ from agent_memory_tools import MEMORY_TOOL_NAMES, bind_memory_tool_context, regi
 from agent_task_loop import canonical_action_id
 from memory_consolidation import MemoryConsolidationService
 from memory_consolidation_sources import MemoryScope, project_scope_key
-from runtime_planner_service import PlannerModelResult, RuntimePlannerService
+from backend.agent.contracts import PlannerModelResult
+from runtime_planner_service import RuntimePlannerService
 
 
 def test_internal_memory_catalog_has_read_and_execution_only_writes():
-    catalog = dashboard_server._RuntimePlannerCatalog()
+    catalog = dashboard_server.create_runtime_planner_catalog()
     for project in (False, True):
         planning = {tool.runtime_name: tool for tool in catalog.read("planning", project_context_active=project).visible_tools}
         execution = {tool.runtime_name: tool for tool in catalog.read("execution", project_context_active=project).visible_tools}
@@ -154,7 +157,7 @@ def test_gateway_delete_masks_legacy_sensitive_memory(memory_tools):
 def test_internal_memory_tools_do_not_enter_external_registry():
     gateway = dashboard_server.AGENT_GATEWAY
     config = gateway.external_config.ensure_config()
-    assert all(not gateway.tool_available(gateway._tools[name], config) for name in MEMORY_TOOL_NAMES)
+    assert all(not gateway.external_catalog.tool_available(gateway._tools[name], config) for name in MEMORY_TOOL_NAMES)
     assert all(not gateway.external_catalog.read_tool_visible(gateway._tools[name], config) for name in MEMORY_TOOL_NAMES)
 
 
@@ -164,7 +167,7 @@ def test_real_planner_catalog_selects_memory_write_and_exposes_no_scope_override
     model = planner_tests.FakeModel(PlannerModelResult(json.dumps({
         "action": "write", "write_tool": "remember_memory", "write_params": {"text": "请用中文回复"},
     })))
-    planner = RuntimePlannerService(catalog=dashboard_server._RuntimePlannerCatalog(), desktop=planner_tests.FakeDesktop(), model=model)
+    planner = RuntimePlannerService(catalog=dashboard_server.create_runtime_planner_catalog(), desktop=planner_tests.FakeDesktop(), model=model)
     result = planner.plan_agent_turn("记住：请用中文回复", {"_projectContextActive": project}, {}, exposure_layer="execution")
     assert result["writeTool"] == "vrcforge_remember_memory"
     assert result["writeParams"] == {"text": "请用中文回复"}
@@ -215,7 +218,7 @@ def test_real_runtime_memory_write_returns_receipt_and_exact_completion(project,
         stored = gateway.memory.store.get(receipt["memoryId"])
         assert stored["text"] == "状态更新简洁一些"
         assert stored["scope"] == ("project" if project else "user")
-        observation = gateway.runtime_planner._llm_loop_step_observation(last)
+        observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, gateway.runtime_planner.projection, last)
         assert receipt["memoryId"] in observation
         assert "memoryReceipt=" in observation
         assert result["plan"]["completionClaim"]["evidenceActionIds"] == [action_id]

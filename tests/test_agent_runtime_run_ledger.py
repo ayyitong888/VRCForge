@@ -20,7 +20,9 @@ from backend.sessions import runs as ledger_module
 from agent_gateway import AgentGateway
 from backend.sessions.runs import AgentRuntimeRunLedger, AgentRuntimeRunLedgerPorts
 from agent_task_loop import AgentTaskLoop, prepare_shell_task_continuation
-from runtime_planner_service import PlannerCatalogSnapshot, PlannerTurnMetadata, RuntimePlannerService
+from backend.tools.contracts import PlannerCatalogSnapshot
+from backend.agent.contracts import PlannerTurnMetadata
+from runtime_planner_service import RuntimePlannerService
 
 
 class LedgerError(RuntimeError):
@@ -61,7 +63,7 @@ def make_ledger(tmp_path: Path) -> tuple[AgentRuntimeRunLedger, threading.RLock]
 
 def test_historical_tool_receipts_use_only_the_exact_owned_ledger_and_model_visible_result(tmp_path):
     from agent_tool_result_reader import bind_tool_result_context, read_tool_result
-    from runtime_planner_service import sanitize_planner_observation_text
+    from backend.context.observations import sanitize_planner_observation_text
 
     ledger, _ = make_ledger(tmp_path)
     def append(session, project, action, text, *, historical=False, event="runtime_turn_completed"):

@@ -216,7 +216,7 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
         "read/debug", host.load_internal_tool_block,
         effect="session",
     )
-    gateway.runtime_planner._catalog = host._RuntimePlannerCatalog()
+    gateway.runtime_planner._catalog = host.create_runtime_planner_catalog()
 
     async def exercise():
         host.EVENT_BUS.set_loop(asyncio.get_running_loop())

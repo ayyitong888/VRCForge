@@ -1,7 +1,7 @@
 import json
 
 from general_agent_tools import web_search
-from runtime_planner_service import planner_read_output_evidence
+from backend.context.observations import planner_read_output_evidence
 
 
 class _Response:

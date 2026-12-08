@@ -14,7 +14,7 @@ from external_tool_result_contract import (
     build_external_tool_error,
 )
 from operation_context import public_tool_receipt
-from runtime_planner_service import _planner_operation_facts
+from backend.context.observations import _planner_operation_facts
 from tool_failure_guidance import IncompleteToolReceiptWarning, validate_failure_guidance
 from test_external_mcp_tool_selection import NAMES, stdio_requester
 

@@ -1,3 +1,4 @@
+from backend.context import assembly as context_assembly
 import json
 
 import pytest
@@ -8,7 +9,7 @@ from agent_native_history_store import project_native_binding
 from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX, native_runtime_observation
 from automatic_memory_pipeline import AutomaticMemoryPipeline, STORE_SCHEMA
 from context_compaction import project_memory_evidence
-from runtime_planner_service import PlannerModelResult
+from backend.agent.contracts import PlannerModelResult
 from tests.test_automatic_memory_pipeline import source, run
 from tests.test_native_runtime_gateway import call, run as run_native, setup_gateway
 from tests.test_runtime_planner_service import FakeModel, service
@@ -34,7 +35,7 @@ def test_fresh_session_gets_project_source_locator_without_its_conversation_summ
     assert observed["session"]["turnCount"] == 0
     assert observed["session"]["restoredFromTranscript"] is False
     assert observed["automaticMemory"]["sources"] == [{"chatId": evidence.source_id}]
-    prompt = service()._message_with_runtime_context("Continue", observed)
+    prompt = context_assembly.message_with_runtime_context(service().projection, "Continue", observed)
     assert "validation remains unfinished" not in prompt
     assert "Source chatId: " + evidence.source_id in prompt
     assert "Source detail" not in prompt
@@ -78,7 +79,7 @@ def test_user_summary_recalled_with_real_chat_source_and_project_scope_isolated(
     assert "Project wardrobe" not in general["automaticMemory"]["summary"]
     assert general["automaticMemory"]["sources"] == [{"chatId": "general-chat-real-id"}]
     assert general["session"]["turnCount"] == 0
-    prompt = service()._message_with_runtime_context("Help", general)
+    prompt = context_assembly.message_with_runtime_context(service().projection, "Help", general)
     assert "Source chatId: general-chat-real-id" in prompt
     assert sources[0].source_id not in prompt
     scoped = gateway.runtime_observe("new-project-session", str(project))["automaticMemory"]
@@ -191,7 +192,7 @@ def test_native_reply_cites_an_older_memory_from_a_successful_list_receipt(tmp_p
     ])
     register_memory_tools(gateway, lambda _ids: None)
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(gateway.runtime_planner, "_catalog", dashboard_server._RuntimePlannerCatalog())
+    monkeypatch.setattr(gateway.runtime_planner, "_catalog", dashboard_server.create_runtime_planner_catalog())
     older.update(gateway.memory_access.create({"text": "My palette is cerulean.", "scope": "user"})["memory"])
     for index in range(12):
         gateway.memory_access.create({"text": f"Newer preference {index}.", "scope": "user"})

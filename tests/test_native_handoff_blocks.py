@@ -206,7 +206,7 @@ def test_inline_app_image_uses_chat_vault_and_rejects_invalid_material(tmp_path,
 ])
 def test_handoff_reader_delivers_lossless_pages_to_native_model(key, with_attachments):
     from agent_tool_result_reader import MAX_PAGE_CHARS, TOOL_NAME, bind_tool_result_context, read_tool_result
-    from runtime_planner_service import sanitize_planner_observation_text
+    from backend.context.observations import sanitize_planner_observation_text
     from tests.test_native_context_compaction import fixture
 
     _, planner, _, _ = fixture(prior=False)
@@ -224,7 +224,7 @@ def test_handoff_reader_delivers_lossless_pages_to_native_model(key, with_attach
     with bind_tool_result_context("owner", "turn", "project", [], handoff_lookup=lambda _key, _id: record):
         while True:
             page = read_tool_result(args, sanitize=sanitize_planner_observation_text)
-            native = planner.native_result_observation({"tool": TOOL_NAME, "status": "completed", "result": page})
+            native = planner.projection.observe_result({"tool": TOOL_NAME, "status": "completed", "result": page})
             assert json.loads(native["observation"].split("; retainedResultPage=", 1)[1]) == page
             assert len(json.dumps(page, ensure_ascii=False, separators=(",", ":"))) <= MAX_PAGE_CHARS
             if with_attachments and not parts:
@@ -241,7 +241,7 @@ def test_handoff_reader_delivers_lossless_pages_to_native_model(key, with_attach
 
 def test_handoff_reader_schema_rejects_mixed_selector_arguments_before_execution():
     from agent_tool_result_reader import INPUT_SCHEMA, TOOL_NAME
-    from runtime_planner_service import validate_planner_tool_arguments
+    from backend.tools.schemas import validate_planner_tool_arguments
 
     ref = "result_" + "a" * 32
     for key in ("messageId", "executionId"):

@@ -75,7 +75,7 @@ def test_registered_read_and_approval_share_authoritative_preview(tmp_path, monk
     assert read == {"ok": True, "preview": preview}
     assert prepared["expectedPrefabGuid"] == payload["prefabGuid"]
     assert len(calls) == 2 and all(tool == "vrc_unpack_prefab" and request["preview"] is True for tool, request in calls)
-    catalog = host._RuntimePlannerCatalog().read("planning", project_context_active=True)
+    catalog = host.create_runtime_planner_catalog().read("planning", project_context_active=True)
     names = {name for tool in (*catalog.visible_tools, *catalog.routable_tools) for name in (tool.name, tool.runtime_name)}
     assert "unity_preview_unpack_prefab" in names
 

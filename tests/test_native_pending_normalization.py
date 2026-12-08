@@ -123,7 +123,7 @@ def test_request_assembly_normalizes_and_owner_gate_guards_recovery(tmp_path: Pa
 
     _, planner, _, _ = fixture(prior=False)
     state = make_state()
-    turn = NativeRuntimeTurn(state, planner, "s1", "t0", "b1", "Inspect", [], None, None, None)
+    turn = NativeRuntimeTurn(state, planner.projection.observe_result, "s1", "t0", "b1", "Inspect", [], None, None, None)
     seed_snapshot(state, with_marker=True, dispatched="call_a")
     assert state._native_pending(turn.snapshot()) == {"call_a", "call_b"}
     assembled = turn.messages()

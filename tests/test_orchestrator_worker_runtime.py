@@ -1,4 +1,5 @@
 """Offline Main/Worker replay with the native planner and supervised write path."""
+from backend.context import native as native_context
 import asyncio
 import threading
 
@@ -43,7 +44,7 @@ def test_orchestrator_reads_delegates_and_worker_settles_after_checkpoint(tmp_pa
     capabilities = host.AGENT_GATEWAY._tools["vrcforge_delegate_subagent"].capabilities
     monkeypatch.setattr(host, "AGENT_GATEWAY", parent)
     monkeypatch.setattr(host, "SUB_AGENT_COLLABORATION", service)
-    parent.runtime_planner._catalog = host._RuntimePlannerCatalog()
+    parent.runtime_planner._catalog = host.create_runtime_planner_catalog()
     production_tool = host.delegate_sub_agent_runtime
     parent.register_tool("vrcforge_delegate_subagent", "Delegate a task.", "plan/preview",
                          production_tool, effect="session", capabilities=capabilities)
@@ -118,7 +119,7 @@ def test_waiting_worker_question_and_stop(tmp_path, monkeypatch, waiting, action
     capabilities = host.AGENT_GATEWAY._tools["vrcforge_delegate_subagent"].capabilities
     monkeypatch.setattr(host, "AGENT_GATEWAY", parent)
     monkeypatch.setattr(host, "SUB_AGENT_COLLABORATION", service)
-    parent.runtime_planner._catalog = host._RuntimePlannerCatalog()
+    parent.runtime_planner._catalog = host.create_runtime_planner_catalog()
     parent.register_tool("vrcforge_delegate_subagent", "Delegate a task.", "plan/preview",
                          host.delegate_sub_agent_runtime, effect="session", capabilities=capabilities)
     try:
@@ -193,13 +194,13 @@ def test_chat_mode_contract_and_legacy_default():
 def test_orchestrator_provider_directory_and_control_schema():
     planner = host.AGENT_GATEWAY.runtime_planner
     with planner.bind_tool_profile("orchestrator"):
-        catalog = planner.scoped_catalog("execution", project_context_active=True)
+        catalog = planner.catalog_view.read("execution", project_context_active=True)
         for entries in (catalog.visible_tools, catalog.routable_tools):
             assert {"vrcforge_delegate_subagent", "vrcforge_resume_subagent", "vrcforge_ask_user"} <= {t.runtime_name for t in entries}
             assert all(t.effective_effect.value == "read" or (
                 t.effective_effect.value == "session" and {"delegate", "user_interaction"}.intersection(t.capabilities)
             ) for t in entries)
-        request, _ = planner._build_native_plan_request([], observe={"agentMode": "orchestrator"},
+        request, _ = native_context.build_native_plan_request(planner.projection, [], observe={"agentMode": "orchestrator"},
             exposure_layer="planning", project_context_active=True, project_path="", internal_tool_blocks=None,
             global_instructions="", project_instructions="")
         control = next(t["function"]["parameters"]["properties"] for t in request["tools"]
@@ -209,5 +210,5 @@ def test_orchestrator_provider_directory_and_control_schema():
         delegate = next(t for t in catalog.visible_tools if t.runtime_name == "vrcforge_delegate_subagent")
         assert "llm_worker" in delegate.input_schema["properties"]["role"]["enum"]
     with planner.bind_tool_profile("plan"):
-        delegate = next(t for t in planner.scoped_catalog("planning").visible_tools if t.runtime_name == "vrcforge_delegate_subagent")
+        delegate = next(t for t in planner.catalog_view.read("planning").visible_tools if t.runtime_name == "vrcforge_delegate_subagent")
         assert "llm_worker" not in delegate.input_schema["properties"]["role"]["enum"]

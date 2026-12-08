@@ -8,12 +8,25 @@ from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSe
 from agent_output_truncation import OutputTruncation
 
 
+def planner_source_paths(root):
+    return (
+        root / "runtime_planner_service.py",
+        *sorted((root / "backend/context").glob("*.py")),
+        *(root / path for path in (
+            "backend/agent/contracts.py", "backend/agent/responses.py",
+            "backend/common/redaction.py", "backend/common/values.py",
+            "backend/compaction/handoff.py", "backend/providers/errors.py",
+            "backend/tools/contracts.py", "backend/tools/schemas.py", "backend/tools/scoped_catalog.py",
+        )),
+    )
+
+
 def make_native_planner_turn(planner, message, *, initial_history=None, store=None):
     state = AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(shared_state_lock=RLock()))
     if store is not None:
         state.configure_native_store(store)
     return NativeRuntimeTurn(
-        state, planner, "session", "turn", "binding", message, [], None, None, None,
+        state, planner.projection.observe_result, "session", "turn", "binding", message, [], None, None, None,
         initial_history=initial_history,
     )
 

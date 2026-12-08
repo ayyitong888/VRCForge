@@ -1,3 +1,4 @@
+from backend.context import budget as context_budget
 from copy import deepcopy
 import json
 import uuid
@@ -27,7 +28,7 @@ def test_legacy_policy_upgrades_once_in_place_and_survives_disk_restart(tmp_path
     state = gateway.runtime_sessions
     state.begin_native_turn(session, binding=binding, turn_id=uuid.uuid4().hex, message="inspect")
     state.append_native_scan_result_policy_once(session, binding=binding, message=message(1))
-    turn = NativeRuntimeTurn(state, gateway.runtime_planner, session, uuid.uuid4().hex,
+    turn = NativeRuntimeTurn(state, gateway.runtime_planner.projection.observe_result, session, uuid.uuid4().hex,
                              binding, "continue after Play", [], None, None, None)
     before = turn.snapshot()
     request = native_request(gateway.runtime_planner, turn, tmp_path)
@@ -43,7 +44,7 @@ def test_legacy_policy_upgrades_once_in_place_and_survives_disk_restart(tmp_path
     assert encoded(updated["tools"]) == encoded(request["tools"])
     assert encoded(updated["messages"][:len(before["messages"])]) == encoded(before["messages"])
     restarted, _, _ = setup_gateway(tmp_path, [])
-    resumed = NativeRuntimeTurn(restarted.runtime_sessions, restarted.runtime_planner,
+    resumed = NativeRuntimeTurn(restarted.runtime_sessions, restarted.runtime_planner.projection.observe_result,
                                 session, uuid.uuid4().hex, binding, "again", [], None, None, None)
     resumed.persist_scan_result_policy()
     assert encoded(resumed.snapshot()["messages"][:len(after["messages"])]) == encoded(after["messages"])
@@ -72,7 +73,7 @@ class SupersededScanPolicyRetained(AssertionError):
 
 @pytest.mark.xfail(strict=True, raises=SupersededScanPolicyRetained,
                    reason="Handoff blocks retain both policies. The later version governs the next read (KNOWN_ISSUES.md).")
-def test_planner_compaction_measures_and_persists_the_same_version():
+def test_planner_compaction_measures_and_persists_the_same_version(monkeypatch):
     state, planner, model, turn = fixture(Compactor(), prior_policy=False)
     # Both policies belong to the completed prefix, not the current turn.
     snapshot = turn.snapshot()
@@ -83,11 +84,11 @@ def test_planner_compaction_measures_and_persists_the_same_version():
     state._native_conversations.clear()
     state.restore_native_conversation("s", binding="b", snapshot=snapshot)
     measured = []
-    guard = planner.native_context_guard
-    def capture(request, **kwargs):
+    guard = context_budget.native_context_guard
+    def capture(metadata, work_budget, request, **kwargs):
         measured.append(deepcopy(request["messages"]))
-        return guard(request, **kwargs)
-    planner.native_context_guard = capture
+        return guard(metadata, work_budget, request, **kwargs)
+    monkeypatch.setattr(context_budget, "native_context_guard", capture)
     assert plan(planner, turn)["nextStep"] == "done"
     sent = model.requests[0]["messages"]
     assert turn.compaction["applied"] is True

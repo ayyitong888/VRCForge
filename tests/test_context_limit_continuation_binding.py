@@ -1,3 +1,4 @@
+from backend.context import budget as context_budget
 from unittest.mock import patch
 
 import pytest
@@ -20,7 +21,7 @@ def test_continuation_uses_host_model_capacity_when_client_limit_missing(request
     ):
         with planner.bind_turn(request) as metadata:
             assert metadata.verified_context_limit == expected
-            guard = planner.native_context_guard({"instructions": "", "messages": [], "tools": []}, context_usage={
+            guard = context_budget.native_context_guard(planner.current_turn_metadata, planner.work_context_budget, {"instructions": "", "messages": [], "tools": []}, context_usage={
                 "lastInputTokens": 558_025, "lastPromptEstimatedTokens": 1, "lastUsageExact": True,
             })
             assert guard is not None

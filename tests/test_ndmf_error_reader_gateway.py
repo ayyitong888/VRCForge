@@ -23,7 +23,7 @@ def test_ndmf_reader_is_exposed_as_one_shared_read_only_diagnostic():
     assert descriptor["write"] is False
     assert "last report currently retained" in descriptor["description"]
     assert "Show NDMF Console" in descriptor["description"]
-    shared = gateway.shared_agent_tool_descriptor(TOOL, write=False)["inputSchema"]
+    shared = gateway.external_catalog.shared_agent_tool_descriptor(TOOL, write=False)["inputSchema"]
     shared_project = shared["properties"]["projectPath"]
     external_project = {
         **shared_project,

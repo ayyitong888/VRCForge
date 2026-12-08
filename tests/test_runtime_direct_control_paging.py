@@ -1,11 +1,15 @@
 """Large support evidence is recoverable without duplicating it as control text."""
+from backend.context import assembly as context_assembly
+from backend.context import observations
 import json
 from types import SimpleNamespace
 
 import pytest
 
 from agent_tool_result_reader import bind_tool_result_context, read_tool_result, retain_model_information
-from runtime_planner_service import PlannerCatalogSnapshot, RuntimePlannerService, sanitize_planner_observation_text
+from backend.tools.contracts import PlannerCatalogSnapshot
+from runtime_planner_service import RuntimePlannerService
+from backend.context.observations import sanitize_planner_observation_text
 
 
 @pytest.mark.parametrize("support_field", ["observed", "expected", "delta", "evidence", "causeChain"])
@@ -22,9 +26,9 @@ def test_support_fields_are_paged_while_recovery_controls_remain_direct(support_
         "safeToRetry": False, "checkpointRecoveryRequired": True}
     step = {"index": 0, "actionId": "failed-action", "tool": "runtime_completion_gate",
             "status": "failed", "outcome": outcome, "result": None}
-    complete = planner.complete_model_information(step)
+    complete = context_assembly.complete_model_information(planner.projection, step)
     step.update(retain_model_information("control", "turn", "", step, {"text": complete}, sanitize_planner_observation_text))
-    observation = planner._llm_loop_step_observation(step)
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, planner.projection, step)
     direct = observation.split("; modelInformationPage=", 1)[0]
     canonical, _ = json.JSONDecoder().raw_decode(direct.split("canonicalOutcome=", 1)[1])
     assert support_field not in canonical

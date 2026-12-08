@@ -324,7 +324,7 @@ def test_parked_parent_subagent_cancel_reports_dispatch_stopped_only_when_comple
     gateway.bind_runtime_subagent_control(
         active_parent_task_ids=lambda _session_id, **_kw: ["sub-1", "sub-2"],
         cancel_task=lambda task_id: cancelled_ids.append(task_id) or {"ok": True},
-        role_catalog=lambda: [],
+        role_catalog=[],
         worker_turn_settled=lambda *_a, **_kw: None,
         parent_delivery_pending=lambda *_a, **_kw: False,
     )
@@ -345,7 +345,7 @@ def test_parked_parent_subagent_cancel_reports_dispatch_stopped_only_when_comple
     gateway_partial.bind_runtime_subagent_control(
         active_parent_task_ids=lambda _session_id, **_kw: ["sub-ok", "sub-fail"],
         cancel_task=lambda task_id: {"ok": task_id == "sub-ok"},
-        role_catalog=lambda: [],
+        role_catalog=[],
         worker_turn_settled=lambda *_a, **_kw: None,
         parent_delivery_pending=lambda *_a, **_kw: False,
     )

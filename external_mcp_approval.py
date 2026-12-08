@@ -7,7 +7,7 @@ import secrets
 from copy import deepcopy
 from datetime import datetime, timezone
 from threading import Event
-from typing import TYPE_CHECKING, Any, Callable, Mapping
+from typing import Any, Callable, Mapping
 
 import agent_command_safety as command_safety
 from agent_mcp_2026 import CLIENT_CAPABILITIES_META_KEY, Mcp2026Error, Mcp2026Router
@@ -26,10 +26,6 @@ from operation_context import public_tool_receipt
 from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION
 from backend.external.catalog import external_mcp_visible_value
 from backend.common.values import ensure_dict
-
-if TYPE_CHECKING:
-    from agent_gateway import AgentGateway
-
 
 class ExternalMcpApproval:
     """Approval state and receipt projection owned by the Gateway."""
@@ -218,7 +214,6 @@ class ExternalMcpApproval:
 
     @staticmethod
     def _external_mcp_approval_view(record: Mapping[str, Any]) -> dict[str, Any]:
-        from agent_gateway import extract_project_root
         from backend.common.redaction import redact_sensitive
 
         prepared = ensure_dict(record.get("prepared"))
@@ -601,7 +596,7 @@ class ExternalMcpApproval:
 
 
 def create_agent_mcp_app(
-    gateway: AgentGateway,
+    gateway,
     *,
     on_pending_approval: Callable[[dict[str, Any]], None] | None = None,
     on_connection_changed: Callable[[], None] | None = None,

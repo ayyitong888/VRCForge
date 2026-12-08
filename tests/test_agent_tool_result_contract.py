@@ -1,4 +1,6 @@
 from __future__ import annotations
+from backend.context import assembly as context_assembly
+from backend.context import observations
 from backend.unity import approved_writes
 
 from contextlib import nullcontext
@@ -13,10 +15,7 @@ from agent_tool_result_contract import (
 )
 from agent_task_loop import _bounded_outcome
 from external_tool_result_contract import build_external_tool_error
-from runtime_planner_service import (
-    RUNTIME_PLANNER_CAUSAL_OBSERVATION_MAX_CHARS,
-    RuntimePlannerService,
-)
+from backend.context.observations import RUNTIME_PLANNER_CAUSAL_OBSERVATION_MAX_CHARS
 
 
 @pytest.mark.parametrize("failure", [False, True])
@@ -665,7 +664,7 @@ def test_unknown_commit_facts_are_shared_and_forbid_blind_retry() -> None:
     assert internal["safeToRetry"] is False
     assert "Read back the exact target state" in internal["nextAction"]
     assert internal["recovery"]["required"] is True
-    observation = RuntimePlannerService._llm_loop_step_observation(
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information,
         None,
         {
             "tool": "vrcforge_fixture_write",
@@ -760,7 +759,7 @@ def test_internal_planner_observation_keeps_domain_cause_and_commit_facts() -> N
         write=False,
     )
     bounded = _bounded_outcome(outcome)
-    observation = RuntimePlannerService._llm_loop_step_observation(
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information,
         None,
         {
             "tool": "vrcforge_avatar_upload_readiness",

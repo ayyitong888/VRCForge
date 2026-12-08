@@ -63,7 +63,7 @@ from backend.common.values import (
     utc_now_iso,
 )
 from backend.external.config import roslyn_available
-from backend.tools.contracts import AgentGatewayError, WRAPPER_ONLY_WRITE_TARGETS, normalize_exposure_layer
+from backend.tools.contracts import AgentGatewayError, normalize_exposure_layer
 
 from backend.application import workspace as workspace_application
 from backend.transport.http.workspace import build_bootstrap_router, build_health_router, build_workspace_router
@@ -161,15 +161,13 @@ from external_tool_result_contract import build_external_tool_error
 from agent_unity_path_guard import UNITY_PROJECT_ACCESS
 from backend.workspace import connection as workspace_connection, guard as workspace_guard
 from backend.workspace.connection import build_agent_connection_request, build_agent_dashboard_request
-from profiled_tool_registry import CapabilityProfile, ProfiledToolRegistry, ToolSet
+from backend.context import observations as context_observations, resources as context_resources, selection as context_selection
+from backend.tools import scoped_catalog
 from internal_tool_blocks import (
     CANONICAL_TOOL_BLOCKS,
-    INTERNAL_GENERAL_TOOL_NAMES,
     build_internal_tool_block_tree,
-    canonical_tool_owner,
     canonical_tool_tree,
     group_tool_selection,
-    internal_tool_block_for_name,
     project_internal_tool_block_level,
     resolve_internal_tool_block_selector,
 )
@@ -180,10 +178,8 @@ from scene_capture_preview import publish_scene_capture_preview
 
 from backend.workspace import processes as workspace_processes
 
-from backend.external.catalog import EXTERNAL_MCP_TYPED_WRAPPER_CAPABILITIES
 from agent_gateway import (
     AgentGateway,
-    RUNTIME_BLOCKED_SKILLS,
     canonical_unity_read_tool_input_schema,
     canonical_unity_write_tool_input_schema,
     RENDERER_MATERIAL_SLOT_PUBLIC_INPUT_SCHEMA,
@@ -498,7 +494,6 @@ from runtime_settings_safety import (
     runtime_settings_diagnostic,
 )
 from backend.skills.packages import SkillPackages
-from skill_packages import SkillPackageError
 from project_catalog_discovery import ProjectCatalogDiscovery, ProjectCatalogDiscoveryPorts
 from project_catalog_registration_service import (
     ProjectCatalogRegistrationService,
@@ -540,18 +535,10 @@ from provider_vision_service import (
 )
 from runtime_provider_steering import interrupt_for_steer
 from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION as RUNTIME_PLANNER_EXECUTION_LAYER
-from runtime_planner_service import (
-    RUNTIME_CONTEXT_COMPACTION_TRIGGER_RATIO,
-    PlannerCatalogSnapshot,
-    PlannerModelResult,
-    PlannerProviderNotConfiguredError,
-    PlannerSkill,
-    PlannerTool,
-    PlannerTurnMetadata,
-    RuntimePlannerService,
-    planner_tool_input_contract,
-    runtime_handoff_source,
-)
+from backend.context.budget import RUNTIME_CONTEXT_COMPACTION_TRIGGER_RATIO
+from runtime_planner_service import RuntimePlannerService, runtime_handoff_source
+from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
+from backend.providers.errors import PlannerProviderNotConfiguredError
 from shader_vision_protection_service import (
     ProtectionWorkflowPorts,
     ShaderVisionProtectionService,
@@ -886,7 +873,7 @@ workspace_projects.PROJECT_CATALOG_DISCOVERY = ProjectCatalogDiscovery(
         ),
     )
 )
-from agent_memory_tools import MEMORY_TOOL_NAMES, register_memory_tools
+from agent_memory_tools import register_memory_tools
 PROVIDER_MODEL_CATALOG = ProviderModelCatalogService(
     ProviderModelCatalogPolicyPorts(
         validate_provider_api_key=validate_provider_api_key,
@@ -1471,7 +1458,7 @@ SUB_AGENT_COLLABORATION = SubAgentCollaborationService(
 AGENT_GATEWAY.bind_runtime_subagent_control(
     active_parent_task_ids=SUB_AGENT_COLLABORATION.active_parent_task_ids,
     cancel_task=SUB_AGENT_COLLABORATION.cancel_task,
-    role_catalog=lambda: _SUB_AGENT_ROLES,
+    role_catalog=_SUB_AGENT_ROLES,
     worker_turn_settled=SUB_AGENT_COLLABORATION.settle_worker_turn,
     parent_delivery_pending=SUB_AGENT_COLLABORATION.parent_delivery_pending,
 )
@@ -4439,30 +4426,6 @@ class _RuntimePlannerModel:
                     "exact": False, "unavailableReason": "provider_receipt_unavailable"})
 
 
-def mcp_trigger_selection_config_binding(config: ProviderApiConfig) -> tuple[str, str, str, str]:
-    """Freeze the nonsecret provider identity used by one acceptance receipt."""
-
-    _requested_api_type, resolved_api_type = normalize_provider_api_type(
-        config.provider, config.model, config.api_type
-    )
-    config_digest = hashlib.sha256(
-        json.dumps(
-            {
-                "provider": config.provider,
-                "model": config.model,
-                "baseUrl": config.base_url,
-                "apiType": config.api_type or "auto",
-                "resolvedApiType": resolved_api_type,
-                "thinkingLevel": config.thinking_level,
-            },
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode("utf-8")
-    ).hexdigest()
-    return config.provider, config.model, config_digest, resolved_api_type
-
-
 def mcp_trigger_selection_planner(
     message: str,
     visible_tools: list[dict[str, Any]],
@@ -4473,7 +4436,7 @@ def mcp_trigger_selection_planner(
     config = PROVIDER_CONFIGURATION.current_api_config()
     if provider_requires_api_key(config.provider) and not config.api_key:
         raise RuntimeError("LLM API key is not configured for selection acceptance.")
-    provider, model, config_digest, resolved_api_type = mcp_trigger_selection_config_binding(config)
+    provider, model, config_digest, resolved_api_type = scoped_catalog.mcp_trigger_selection_config_binding(config)
     result = plan_mcp_tool_selection(
         message,
         visible_tools,
@@ -4501,7 +4464,7 @@ def verify_mcp_trigger_selection_receipt(
     exposure_layer: str = "planning",
 ) -> bool:
     config = PROVIDER_CONFIGURATION.current_api_config()
-    provider, model, config_digest, resolved_api_type = mcp_trigger_selection_config_binding(config)
+    provider, model, config_digest, resolved_api_type = scoped_catalog.mcp_trigger_selection_config_binding(config)
     return MCP_TRIGGER_SELECTION_RECEIPTS.verify_and_consume(
         message,
         visible_tools,
@@ -4627,242 +4590,6 @@ class _RuntimePlannerCompactor:
         return result
 
 
-def _runtime_planner_tool(
-    tool: Any,
-    projection: Any,
-    *,
-    gateway_config: Any | None = None,
-) -> PlannerTool:
-    shared_unity_block = AGENT_GATEWAY.external_catalog.external_mcp_tool_block_for_name(
-        str(tool.name), write=False, config=gateway_config
-    ) if str(projection.tool_set.value) == "unity" else ""
-    shared_descriptor = AGENT_GATEWAY.shared_agent_tool_descriptor(
-        str(tool.name),
-        write=False,
-        config=gateway_config,
-        exposure_layer=RUNTIME_PLANNER_EXECUTION_LAYER,
-        block=shared_unity_block,
-    )
-    return PlannerTool(
-        name=str(projection.model_name),
-        runtime_name=str(projection.internal_name),
-        capabilities=tuple(projection.capabilities),
-        description=str(shared_descriptor["description"]),
-        category=str(tool.category),
-        write=bool(tool.write),
-        effect=tool.effect,
-        advanced=bool(tool.advanced),
-        requires_user_activation=bool(tool.requires_user_activation),
-        block=(canonical_tool_owner(f"unity/{shared_unity_block}", str(projection.model_name)) if shared_unity_block else internal_tool_block_for_name(
-            str(projection.internal_name), str(projection.tool_set.value)
-        )),
-        input_contract=planner_tool_input_contract(str(tool.name)),
-        input_schema=shared_descriptor["inputSchema"],
-    )
-
-
-def _runtime_planner_write_tool(
-    handler: Any,
-    projection: Any,
-    *,
-    gateway_config: Any | None = None,
-) -> PlannerTool:
-    shared_unity_block = AGENT_GATEWAY.external_catalog.external_mcp_tool_block_for_name(
-        str(handler.name), write=True, config=gateway_config
-    ) if str(projection.tool_set.value) == "unity" else ""
-    shared_descriptor = AGENT_GATEWAY.shared_agent_tool_descriptor(
-        str(handler.name),
-        write=True,
-        config=gateway_config,
-        exposure_layer=RUNTIME_PLANNER_EXECUTION_LAYER,
-        block=shared_unity_block,
-    )
-    input_schema = copy.deepcopy(shared_descriptor["inputSchema"])
-    preview_schema = input_schema.get("properties", {}).get("preview")
-    if handler.requires_approved_execution_context and isinstance(preview_schema, dict):
-        # Internal approved writes apply changes; external MCP owns its preview lane.
-        preview_schema.update({"const": False, "default": False})
-    return PlannerTool(
-        name=str(projection.model_name),
-        runtime_name=str(projection.internal_name),
-        capabilities=tuple(projection.capabilities),
-        description=str(shared_descriptor["description"]),
-        category="supervised-write",
-        write=True,
-        advanced=bool(handler.advanced),
-        block=(canonical_tool_owner(f"unity/{shared_unity_block}", str(projection.model_name)) if shared_unity_block else internal_tool_block_for_name(
-            str(projection.internal_name), str(projection.tool_set.value)
-        )),
-        input_contract=planner_tool_input_contract(str(handler.name)),
-        input_schema=input_schema,
-    )
-
-
-_RUNTIME_PLANNER_VISUAL_AUDIT_TOOLS = frozenset(
-    {"vrcforge_vision_audit", "vrcforge_vision_audit_multi"}
-)
-
-RUNTIME_PLANNER_GENERAL_AGENT_TOOLS = frozenset(
-    {
-        "vrcforge_read_tool_result",
-        "vrcforge_know_yourself",
-        "vrcforge_list_directory",
-        "vrcforge_read_text_file",
-        "vrcforge_find_files",
-        "vrcforge_search_text",
-        "vrcforge_edit_file",
-        "vrcforge_write_file",
-        "vrcforge_delete_path",
-        "vrcforge_move_path",
-        "vrcforge_apply_patch",
-        "vrcforge_web_fetch",
-        "vrcforge_web_search",
-        "vrcforge_browser",
-        "vrcforge_agent_desktop_action",
-        "vrcforge_get_goal",
-        "vrcforge_create_goal",
-        "vrcforge_update_goal",
-        "vrcforge_progress_list",
-        "vrcforge_progress_replace",
-        "vrcforge_progress_create",
-        "vrcforge_progress_update",
-        "vrcforge_progress_delete",
-        "vrcforge_ask_user",
-        "vrcforge_request_project_selection",
-        "vrcforge_call_user",
-        "vrcforge_delegate_subagent",
-        "vrcforge_classify_shell",
-        "vrcforge_execute_shell",
-        "vrcforge_shell_process",
-        "vrcforge_inspect_chat_attachment",
-        "vrcforge_vision_audit",
-        "vrcforge_vision_audit_multi",
-        "vrcforge_list_internal_tool_blocks",
-        "vrcforge_load_internal_tool_block",
-        "vrcforge_unload_internal_tool_block",
-    }
-) | INTERNAL_GENERAL_TOOL_NAMES | MEMORY_TOOL_NAMES
-
-RUNTIME_PLANNER_CORE_AGENT_TOOLS = frozenset(
-    {
-        "vrcforge_agent_desktop_action",
-        "vrcforge_get_goal",
-        "vrcforge_create_goal",
-        "vrcforge_update_goal",
-        "vrcforge_progress_list",
-        "vrcforge_progress_replace",
-        "vrcforge_progress_create",
-        "vrcforge_progress_update",
-        "vrcforge_progress_delete",
-        "vrcforge_ask_user",
-        "vrcforge_request_project_selection",
-        "vrcforge_call_user",
-        "vrcforge_delegate_subagent",
-        "vrcforge_classify_shell",
-        "vrcforge_execute_shell",
-        "vrcforge_shell_process",
-        "vrcforge_inspect_chat_attachment",
-        "vrcforge_vision_audit",
-        "vrcforge_vision_audit_multi",
-        "vrcforge_list_internal_tool_blocks",
-        "vrcforge_load_internal_tool_block",
-        "vrcforge_unload_internal_tool_block",
-    }
-) | MEMORY_TOOL_NAMES
-
-
-def _runtime_tool_set(tool_name: str) -> ToolSet:
-    if tool_name in RUNTIME_PLANNER_CORE_AGENT_TOOLS:
-        return ToolSet.CORE
-    if tool_name in RUNTIME_PLANNER_GENERAL_AGENT_TOOLS:
-        return ToolSet.GENERAL
-    return ToolSet.UNITY
-
-
-def _build_runtime_profiled_tool_registry() -> ProfiledToolRegistry:
-    registry = ProfiledToolRegistry()
-    for tool in AGENT_GATEWAY._tools.values():
-        registry.register(
-            tool.name,
-            tool.handler,
-            _runtime_tool_set(tool.name),
-            model_name="shell" if tool.name == "vrcforge_execute_shell" else None,
-            capabilities=tool.capabilities,
-            metadata={"source": "tool"},
-        )
-    for handler in AGENT_GATEWAY._write_handlers.values():
-        if handler.name in AGENT_GATEWAY._tools:
-            continue
-        if handler.name in WRAPPER_ONLY_WRITE_TARGETS and not (
-            handler.name == "vrcforge_repair_project_chat_store"
-            and handler.external_mcp_capability
-            == EXTERNAL_MCP_TYPED_WRAPPER_CAPABILITIES["vrcforge_repair_project_chat_store"]
-        ):
-            continue
-        registry.register(
-            handler.name,
-            handler.handler,
-            _runtime_tool_set(handler.name),
-            model_name="unity_open_project" if handler.name == "vrcforge_open_unity_project" else None,
-            metadata={"source": "write"},
-        )
-    registry.add_unity_shell("vrcforge_execute_shell")
-    # These host-side operations take an explicit template or project path.
-    # They allow setup before a Unity conversation exists.
-    setup_tools = {
-        "vrcforge_project_lifecycle_status",
-        "vrcforge_project_create_plan",
-        "vrcforge_create_project",
-        "vrcforge_register_project",
-        "vrcforge_select_project",
-    }
-    for projection in registry.project(CapabilityProfile.UNITY_PROJECT):
-        if projection.internal_name in setup_tools:
-            registry.add_projection(
-                projection.internal_name,
-                profile=CapabilityProfile.GENERAL,
-                model_name=projection.model_name,
-            )
-    return registry
-
-
-def _internal_tool_block_leaves(
-    exposure_layer: str,
-    *,
-    project_context_active: bool,
-) -> list[dict[str, Any]]:
-    leaves: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    catalog = AGENT_GATEWAY.runtime_planner.scoped_catalog(
-        exposure_layer,
-        project_context_active=project_context_active,
-    )
-    for tool in catalog.visible_tools:
-        if getattr(tool, "requires_user_activation", False) and not catalog.computer_use_model_invocable:
-            continue
-        if getattr(tool, "runtime_name", "") == "vrcforge_list_internal_tool_blocks":
-            continue
-        if tool.name in seen:
-            continue
-        seen.add(tool.name)
-        leaves.append(
-            {
-                "name": tool.name,
-                # Core residency is authoritative; preserve the planner's
-                # canonical leaf for every non-core tool (including Unity).
-                "block": (
-                    "core"
-                    if internal_tool_block_for_name(
-                        str(getattr(tool, "runtime_name", "") or tool.name), ""
-                    ) == "core"
-                    else str(tool.block)
-                ),
-                "mode": tool.effective_effect.value,
-            }
-        )
-    return leaves
-
-
 def build_internal_tool_block_inventory(params: dict[str, Any]) -> dict[str, Any]:
     session_id = str(params.get("sessionId") or params.get("session_id") or "").strip()
     exposure_layer = normalize_exposure_layer(params.get("exposureLayer"))
@@ -4870,10 +4597,9 @@ def build_internal_tool_block_inventory(params: dict[str, Any]) -> dict[str, Any
     result = build_internal_tool_block_tree(
         selector=params.get("block") or params.get("index"),
         loaded_blocks=AGENT_GATEWAY.runtime_sessions.internal_tool_blocks(session_id),
-        leaves=_internal_tool_block_leaves(
-            exposure_layer,
-            project_context_active=project_context_active,
-        ),
+        leaves=scoped_catalog.internal_tool_block_leaves(AGENT_GATEWAY.runtime_planner.catalog_view.read(
+            exposure_layer, project_context_active=project_context_active,
+        )),
     )
     result["internalToolSelections"] = AGENT_GATEWAY.runtime_sessions.internal_tool_selections(session_id)
     return result
@@ -4892,11 +4618,11 @@ def load_internal_tool_block(params: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(query, str) or not query.strip() or branch or requested_tools or all_tools:
             return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "Use a non-empty query with tools:[] and omit block/allTools. Search uses the first whole keywords within 160 characters and reports truncation.", "mutationStarted": False}
         from tool_discovery_search import search_tool_leaves
-        catalog = AGENT_GATEWAY.runtime_planner.scoped_catalog(normalize_exposure_layer(params.get("exposureLayer")), project_context_active=params.get("projectContextActive") is True)
+        catalog = AGENT_GATEWAY.runtime_planner.catalog_view.read(normalize_exposure_layer(params.get("exposureLayer")), project_context_active=params.get("projectContextActive") is True)
         visible = [t for t in catalog.visible_tools if not t.requires_user_activation or catalog.computer_use_model_invocable]
         runtime_sessions = AGENT_GATEWAY.runtime_sessions
         selections = runtime_sessions.internal_tool_selections(session_id)
-        _, available_tools = RuntimePlannerService._select_plan_tools(
+        _, available_tools = context_selection.select_plan_tools(
             catalog,
             runtime_sessions.internal_tool_blocks(session_id),
             {"internalToolSelections": selections},
@@ -4935,10 +4661,10 @@ def load_internal_tool_block(params: dict[str, Any]) -> dict[str, Any]:
         return response
     if all_tools:
         requested_tools = [
-            str(item["name"]) for item in _internal_tool_block_leaves(
+            str(item["name"]) for item in scoped_catalog.internal_tool_block_leaves(AGENT_GATEWAY.runtime_planner.catalog_view.read(
                 normalize_exposure_layer(params.get("exposureLayer")),
                 project_context_active=params.get("projectContextActive") is True,
-            ) if item.get("block") == block
+            )) if item.get("block") == block
         ]
     if not requested_tools:
         # Directory navigation must not silently enlarge the next model request.
@@ -4949,7 +4675,9 @@ def load_internal_tool_block(params: dict[str, Any]) -> dict[str, Any]:
         if any(not isinstance(name, str) or not name.strip() for name in requested_tools) or len(set(requested_tools)) != len(requested_tools):
             return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "tools must contain unique non-empty exact names", "mutationStarted": False}
         exposure_layer = normalize_exposure_layer(params.get("exposureLayer"))
-        leaves = _internal_tool_block_leaves(exposure_layer, project_context_active=params.get("projectContextActive") is True)
+        leaves = scoped_catalog.internal_tool_block_leaves(AGENT_GATEWAY.runtime_planner.catalog_view.read(
+            exposure_layer, project_context_active=params.get("projectContextActive") is True,
+        ))
         by_name = {str(item["name"]): str(item.get("block") or "") for item in leaves}
         invalid = [name for name in requested_tools if by_name.get(name) != block]
         if invalid:
@@ -4967,7 +4695,7 @@ def load_internal_tool_block(params: dict[str, Any]) -> dict[str, Any]:
                 "expectedBlock": expected_block,
                 "commitState": "not_started",
             }
-            routable_catalog = AGENT_GATEWAY.runtime_planner.scoped_catalog(
+            routable_catalog = AGENT_GATEWAY.runtime_planner.catalog_view.read(
                 exposure_layer,
                 project_context_active=params.get("projectContextActive") is True,
             )
@@ -5089,131 +4817,6 @@ def unload_internal_tool_block(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _runtime_planner_provider_capability_visible(tool: Any) -> bool:
-    """Hide visual audit tools unless one configured visual provider can run."""
-
-    tool_name = str(getattr(tool, "name", "") or "")
-    if tool_name not in _RUNTIME_PLANNER_VISUAL_AUDIT_TOOLS:
-        return True
-    try:
-        capability = vision_audit.PROVIDER_VISION.capability()
-    except Exception:  # noqa: BLE001 - capability exposure must fail closed.
-        return False
-    return capability.get("available") is True
-
-
-class _RuntimePlannerCatalog:
-    def read_tools(self, exposure_layer: str, *, project_context_active: bool = True) -> PlannerCatalogSnapshot:
-        return self.read(exposure_layer, project_context_active=project_context_active, include_skills=False)
-
-    def read(
-        self,
-        exposure_layer: str,
-        *,
-        project_context_active: bool = True,
-        include_skills: bool = True,
-    ) -> PlannerCatalogSnapshot:
-        layer = normalize_exposure_layer(exposure_layer)
-        gateway_config = AGENT_GATEWAY.external_config.ensure_config()
-        computer_use_model_invocable = AGENT_GATEWAY.desktop.computer_use_model_invocable(gateway_config)
-        profile = (
-            CapabilityProfile.UNITY_PROJECT
-            if project_context_active
-            else CapabilityProfile.GENERAL
-        )
-        # Reuse the executor's recursive/control-endpoint exclusions. Shell is
-        # routed by the planner to its dedicated owner, never the skill executor.
-        projections = tuple(
-            projection for projection in _RUNTIME_PROFILED_TOOL_REGISTRY.project(profile)
-            if (projection.internal_name not in RUNTIME_BLOCKED_SKILLS
-                or projection.internal_name == "vrcforge_execute_shell")
-            if projection.internal_name != "vrcforge_request_project_selection"
-            or (not project_context_active and channel_project_selection_available())
-        )
-        visible_direct_tools = tuple(
-            _runtime_planner_tool(tool, projection, gateway_config=gateway_config)
-            for projection in projections
-            for tool in [AGENT_GATEWAY._tools.get(projection.internal_name)]
-            if tool is not None
-            if not tool.requires_user_activation or computer_use_model_invocable
-            if AGENT_GATEWAY.tool_available(tool, gateway_config, layer, external=False)
-            and _runtime_planner_provider_capability_visible(tool)
-        )
-        visible_write_tools = tuple(
-            _runtime_planner_write_tool(handler, projection, gateway_config=gateway_config)
-            for projection in projections
-            for handler in [AGENT_GATEWAY._write_handlers.get(projection.internal_name)]
-            if handler is not None and projection.internal_name not in AGENT_GATEWAY._tools
-            and AGENT_GATEWAY.write_handler_available(handler, gateway_config, layer)
-        )
-        routable_write_tools = tuple(
-            _runtime_planner_write_tool(handler, projection, gateway_config=gateway_config)
-            for projection in projections
-            for handler in [AGENT_GATEWAY._write_handlers.get(projection.internal_name)]
-            if handler is not None and projection.internal_name not in AGENT_GATEWAY._tools
-        )
-        visible_tools = (*visible_direct_tools, *visible_write_tools)
-        routable_tools = tuple(
-            _runtime_planner_tool(tool, projection, gateway_config=gateway_config)
-            for projection in projections
-            for tool in [AGENT_GATEWAY._tools.get(projection.internal_name)]
-            if tool is not None
-            if tool.name != "vrcforge_browser" or AGENT_GATEWAY.tool_available(tool, gateway_config, layer, external=False)
-        ) + routable_write_tools
-        if not include_skills:
-            return PlannerCatalogSnapshot(visible_tools=visible_tools, routable_tools=routable_tools,
-                                         computer_use_model_invocable=computer_use_model_invocable)
-        skill_payloads = AGENT_GATEWAY.skills.build_skill_registry(
-            gateway_config,
-            RUNTIME_PLANNER_EXECUTION_LAYER,
-        ).get("skills") or []
-        package_modes = {}
-        if project_context_active and layer == RUNTIME_PLANNER_EXECUTION_LAYER and any(
-            skill.get("packageId") and skill.get("source") == "user" for skill in skill_payloads
-        ):
-            try:
-                package_modes = SKILL_PACKAGES.skill_package_service().installed_execution_modes()
-            except (OSError, SkillPackageError):
-                # Ordinary reads and direct tools remain usable if package metadata is unavailable.
-                pass
-        skills = tuple(
-            PlannerSkill(
-                name=str(skill.get("name") or ""),
-                title=str(skill.get("title") or ""),
-                source=str(skill.get("source") or ""),
-                distribution=str(skill.get("distribution") or ""),
-                skill_type=str(skill.get("skillType") or ""),
-                category=str(skill.get("category") or ""),
-                description=str(skill.get("description") or ""),
-                when_to_use=str(skill.get("whenToUse") or ""),
-                enabled=bool(skill.get("enabled", True)),
-                available=bool(skill.get("available", True)),
-                disable_model_invocation=bool(skill.get("disableModelInvocation")),
-                instruction_only=(skill.get("skillType") == "package" and not skill.get("entrypointTool")
-                                  and (not skill.get("packageId") or skill.get("execution") == "agentic"
-                                       or package_modes.get(skill.get("packageId")) == "agentic")),
-            )
-            for skill in skill_payloads
-            if isinstance(skill, dict) and str(skill.get("name") or "").strip()
-            and (
-                project_context_active
-                or (
-                    skill.get("skillType") == "package"
-                    and (
-                        skill.get("source") == "user"
-                        or (skill.get("source") == "builtin" and skill.get("distribution") == "bundled")
-                    )
-                )
-            )
-        )
-        return PlannerCatalogSnapshot(
-            visible_tools=visible_tools,
-            routable_tools=routable_tools,
-            skills=skills,
-            computer_use_model_invocable=computer_use_model_invocable,
-        )
-
-
 def _build_app_planner_tool_registry(params: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Return planner aliases only for the trusted internal App planner path."""
 
@@ -5222,43 +4825,11 @@ def _build_app_planner_tool_registry(params: Mapping[str, Any] | None = None) ->
     registry = AGENT_GATEWAY.build_tool_registry(exposure_layer=exposure_layer)
     if AGENT_GATEWAY._runtime_skill_scope.get() is None:
         return registry
-    catalog = AGENT_GATEWAY.runtime_planner.scoped_catalog(
+    catalog = AGENT_GATEWAY.runtime_planner.catalog_view.read(
         exposure_layer,
         project_context_active=arguments.get("projectContextActive") is True,
     )
-    aliases = {
-        tool.runtime_name: tool.name
-        for tool in (*catalog.visible_tools, *catalog.routable_tools)
-    }
-    projected = dict(registry)
-    projected_tools = []
-    for entry in registry.get("tools", []):
-        item = dict(entry)
-        runtime_name = str(item.get("name") or "")
-        planner_name = aliases.get(runtime_name)
-        if not planner_name:
-            continue
-        item["runtimeName"] = runtime_name
-        item["name"] = planner_name
-        item["plannerName"] = planner_name
-        projected_tools.append(item)
-    projected["tools"] = projected_tools
-    projected["count"] = len(projected_tools)
-    projected["definitionCount"] = len(projected_tools)
-    projected["activeCount"] = len(projected_tools)
-    projected["categories"] = sorted({str(item.get("category") or "misc") for item in projected_tools})
-    canonical_names = [str(item.get("canonicalName") or item["name"]) for item in projected_tools]
-    projected["duplicateCanonicalNameCount"] = len(canonical_names) - len(set(canonical_names))
-    projected["registryDigest"] = stable_hash(json.dumps(
-        projected_tools, ensure_ascii=True, sort_keys=True, separators=(",", ":")
-    ))
-    projected["nameScope"] = "app_planner"
-    return projected
-
-
-class _RuntimePlannerDesktopObservation:
-    def summarize_action_result(self, result: object) -> str:
-        return AGENT_GATEWAY.desktop.desktop_action_observation(result)
+    return scoped_catalog.app_planner_tool_registry(registry, catalog)
 
 
 AGENT_GATEWAY.vision_analyze_fn = vision_audit.PROVIDER_VISION.analyze
@@ -7045,7 +6616,9 @@ AGENT_GATEWAY.shell.bind_auto_reviewer(lambda evidence: review_auto_shell(eviden
 
 register_agent_gateway_tools()
 AGENT_GATEWAY.shell.bind_project_path_guard(workspace_guard.refresh_unity_project_path_guard)
-_RUNTIME_PROFILED_TOOL_REGISTRY = _build_runtime_profiled_tool_registry()
+_RUNTIME_PROFILED_TOOL_REGISTRY = scoped_catalog.build_runtime_profiled_tool_registry(
+    *AGENT_GATEWAY.external_catalog.registered_definitions()
+)
 
 _RUNTIME_PLANNER_TURN = _RuntimePlannerProviderTurnBinding()
 _RUNTIME_PLANNER_MODEL = _RuntimePlannerModel(
@@ -7053,43 +6626,27 @@ _RUNTIME_PLANNER_MODEL = _RuntimePlannerModel(
 )
 
 
-def _read_native_tool_image_resource(preview: Mapping[str, object], project_path: str) -> dict[str, Any]:
-    """Read only the exact current-session source preview returned by a Tool."""
-    context_id = AGENT_GATEWAY.resources.context.get()
-    registry = AGENT_GATEWAY.resources.registry
-    if not context_id or registry is None or not project_path or not Path(project_path).is_absolute():
-        raise ValueError("Tool image requires the current authenticated project session.")
-    uri = preview.get("resourceUri")
-    is_capture = preview.get("schema") == "vrcforge.scene_capture_preview.v1"
-    identity_keys = ("captureId",) if is_capture else ("assetPath", "assetGuid")
-    envelope = registry.validate_reference(
-        uri, expected_type="scene_capture_preview" if is_capture else "texture_asset_preview", context_id=context_id,
-        expected_identity={key: preview.get(key) for key in identity_keys},
+def create_runtime_planner_catalog() -> scoped_catalog.RuntimePlannerCatalog:
+    return scoped_catalog.RuntimePlannerCatalog(
+        definitions=AGENT_GATEWAY.external_catalog,
+        profiled_tools=_RUNTIME_PROFILED_TOOL_REGISTRY,
+        read_config=AGENT_GATEWAY.external_config.ensure_config,
+        desktop_invocable=AGENT_GATEWAY.desktop.computer_use_model_invocable,
+        read_skills=AGENT_GATEWAY.skills.build_skill_registry,
+        package_service=SKILL_PACKAGES.skill_package_service,
+        vision_capability=vision_audit.PROVIDER_VISION.capability,
+        project_selection_available=channel_project_selection_available,
     )
-    identity = envelope.get("identity", {})
-    if os.path.normcase(os.path.abspath(str(identity.get("projectRoot") or ""))) != os.path.normcase(os.path.abspath(project_path)):
-        raise ValueError("Tool image belongs to a different project.")
-    data = envelope.get("data", {})
-    expected_schema = "vrcforge.scene_capture_preview.v1" if is_capture else "vrcforge.texture_asset_preview.v1"
-    if preview.get("schema") != expected_schema or preview.get("mimeType") != "image/png" \
-            or any(not preview.get(key) or data.get(key) != preview.get(key)
-                   for key in identity_keys):
-        raise ValueError("Tool image does not match its captured preview receipt.")
-    if is_capture:
-        from scene_capture_preview import read_scene_capture_preview
-        return read_scene_capture_preview(envelope, include_verified_image=True)
-    from texture_preview_resources import read_texture_preview
-    return read_texture_preview(envelope, include_verified_image=True)
 
 
 RUNTIME_PLANNER = RuntimePlannerService(
-    catalog=_RuntimePlannerCatalog(),
-    desktop=_RuntimePlannerDesktopObservation(),
+    catalog=create_runtime_planner_catalog(),
+    desktop=context_observations.RuntimePlannerDesktopObservation(AGENT_GATEWAY.desktop.desktop_action_observation),
     model=_RUNTIME_PLANNER_MODEL,
     compactor=_RuntimePlannerCompactor(_RUNTIME_PLANNER_TURN, _RUNTIME_PLANNER_MODEL),
     turn=_RUNTIME_PLANNER_TURN,
-    global_instructions=lambda: AGENT_GATEWAY.instructions.read().content,
-    tool_image_reader=_read_native_tool_image_resource,
+    global_instructions=AGENT_GATEWAY.instructions.read_content,
+    tool_image_reader=partial(context_resources.read_native_tool_image_resource, AGENT_GATEWAY.resources),
 )
 AGENT_GATEWAY.bind_runtime_planner(RUNTIME_PLANNER)
 

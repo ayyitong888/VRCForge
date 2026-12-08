@@ -1,4 +1,6 @@
 """Execution receipts must survive the shared model outlet without tail loss."""
+from backend.context import assembly as context_assembly
+from backend.context import observations
 import json
 
 import pytest
@@ -13,7 +15,7 @@ def test_complete_execution_receipt_is_redacted_then_paged(tool):
     step = {"tool": tool, "kind": "shell", "status": "executed",
             "executedInput": {"command": command, "cwd": cwd},
             "result": {"exitCode": 0, "stdout": "inspected"}}
-    observation = service()._llm_loop_step_observation(step)
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, step)
     receipt = json.loads(observation.split("; executedInput=", 1)[1].split("; readEvidence=", 1)[0])
     assert receipt["cwd"] == cwd
     assert "COMMAND_TAIL" in receipt["command"]

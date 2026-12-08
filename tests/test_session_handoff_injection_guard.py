@@ -7,6 +7,7 @@ markers inside the transferred values are backslash-neutralized so the block
 cannot impersonate conversation turns or forge its own end.
 """
 from __future__ import annotations
+from backend.context import prompt as legacy_prompt
 
 from backend.transport.ws import DashboardEventBus
 
@@ -136,7 +137,7 @@ def test_legacy_planner_handoff_is_separate_from_latest_user_line(tmp_path):
 
     gateway, _, _ = setup_gateway(tmp_path, [])
     prefix = _handoff_prompt_prefix({"goal": "An agent's handoff", "decisions": ["Example"]})
-    prompt = gateway.runtime_planner._build_llm_plan_prompt(
+    prompt = legacy_prompt.build_llm_plan_prompt(gateway.runtime_planner.projection,
         "Keep my exact wording.", [], [], observe={"sessionHandoff": prefix},
     )
     user_line, observation = prompt.split("用户最新消息：", 1)[1].split("\n\n", 1)

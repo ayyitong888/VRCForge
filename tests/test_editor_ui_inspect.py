@@ -31,7 +31,7 @@ class EditorUiInspectTests(unittest.TestCase):
         self.assertIs(UNITY_READ_TOOL_INPUT_SCHEMAS["vrcforge_inspect_editor_ui"], EDITOR_UI_INSPECT_SCHEMA)
         projected = canonical_unity_read_tool_input_schema("vrcforge_inspect_editor_ui")
         self.assertEqual(projected["required"], ["projectPath"])
-        descriptor = dashboard_server.AGENT_GATEWAY.shared_agent_tool_descriptor(
+        descriptor = dashboard_server.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(
             "vrcforge_inspect_editor_ui", write=False, exposure_layer="planning"
         )
         self.assertEqual(descriptor["name"], "vrcforge_inspect_editor_ui")

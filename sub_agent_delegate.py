@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from sub_agent_roles import DEFAULT_SUB_AGENT_ROLE, load_sub_agent_roles, SubAgentRole
+from sub_agent_roles import load_sub_agent_roles, SubAgentRole
 from agent_command_safety import normalize_filesystem_path
 from agent_runtime_skill_executor import ReadScope, RuntimeSkillTool
 from agent_subagent_runtime import project_child_handoff_evidence, redact_child_result_references
@@ -589,72 +589,6 @@ def build_sub_agent_roles(*, data_dir: str | Path | None = None,
                           builtin_dir: str | Path | None = None) -> list[SubAgentRole]:
     """Load packaged role declarations and user additions from DATA_DIR."""
     return load_sub_agent_roles(data_dir=data_dir, builtin_dir=builtin_dir)
-
-
-def build_sub_agent_input_schema(
-    roles: list[SubAgentRole] | None = None,
-    *,
-    read_only_roles_only: bool = False,
-) -> dict[str, Any]:
-    """Build the public delegate schema from the executable role catalogue."""
-
-    roles = roles if roles is not None else build_sub_agent_roles()
-    if read_only_roles_only:
-        roles = [role for role in roles if role.read_only]
-    role_ids = [role.id for role in roles]
-    return {
-        "type": "object",
-        "additionalProperties": False,
-        "properties": {
-            "role": {
-                "type": "string",
-                "enum": role_ids,
-                "description": f"Optional; omit for {DEFAULT_SUB_AGENT_ROLE} for general read-only research. "
-                "Choose a conversational agent for interpretation or follow-up questions. "
-                "Single-run inspectors return the results of their predefined operation. " + "; ".join(
-                    f"{role.id} ({'conversational agent' if role.handler in {'llm_readonly', 'llm_worker'} else 'single-run inspector'}, "
-                    f"{role.title}): {role.description}" for role in roles
-                ),
-            },
-            "task": {"type": "string", "description": "Bounded task for the selected role. Use actual line breaks for multiline instructions."},
-            "provider": {"type": "string", "description": "Optional provider override; takes precedence over legacy params.provider."},
-            "model": {"type": "string", "description": "Optional provider model override; defaults to the configured provider model."},
-            "thinkingLevel": {"type": "string", "description": "Optional reasoning level; takes precedence over legacy params.thinkingLevel."},
-            "systemPrompt": {"type": "string", "description": "Optional role instructions for this child session. Preserve actual line breaks and indentation."},
-            "maxSteps": {"type": "integer", "minimum": 1,
-                         "description": "Optional model request budget. Omit to run until completion. Reaching an explicit budget pauses the child."},
-            "selectedMaterials": {
-                "type": "array", "items": {"type": "object"},
-                "description": "Select only short excerpts or verified facts needed for this child task. For Skill guidance, "
-                "pass the adopted short constraint and its guidanceSource with exact name, optional file, page and version. "
-                "The child can read the installed file as needed. Keep whole Skill bodies and catalogs in the parent. "
-                "Parent resultRef and archiveId values cannot be read by the child. Include the necessary short fact if it depends on an earlier receipt.",
-            },
-            "prompt": {"type": "string", "description": "Alias for task. Use actual line breaks for multiline instructions."},
-            "displayName": {"type": "string"},
-            "display_name": {"type": "string"},
-            "parentSessionId": {"type": "string"},
-            "parent_session_id": {"type": "string"},
-            "projectPath": {"type": "string", "description": "Exact absolute filesystem path of the project bound to this task."},
-            "projectRoot": {"type": "string", "description": "Alias for projectPath. Supply the same absolute filesystem path."},
-            "project_path": {"type": "string", "description": "Alias for projectPath. Supply the same absolute filesystem path."},
-            "params": {
-                "type": "object",
-                "additionalProperties": True,
-                "properties": {
-                    "packagePath": {"type": "string", "description": "Required by outfit_package_inspection and outfit_import_plan_review."},
-                    "package_path": {"type": "string", "description": "Existing alias accepted by outfit_package_inspection."},
-                    "maxEntries": {"type": "integer", "minimum": 1, "maximum": 50000},
-                    "toolName": {"type": "string", "description": "Required by skill_delegate; exact allowlisted tool or Skill name."},
-                    "tool_name": {"type": "string", "description": "Existing alias of toolName."},
-                    "skillParams": {"type": "object", "additionalProperties": True},
-                    "skill_params": {"type": "object", "additionalProperties": True},
-                    "skillArguments": {"type": "string"},
-                    "skill_arguments": {"type": "string"},
-                },
-            },
-        },
-    }
 
 
 def build_sub_agent_role_handlers(

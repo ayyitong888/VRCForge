@@ -1,4 +1,6 @@
 from __future__ import annotations
+from backend.context import prompt as legacy_prompt
+from backend.context.observations import RuntimePlannerDesktopObservation
 
 from backend.host.settings import configure_paths
 import json
@@ -10,9 +12,9 @@ from backend.external.config import AgentGatewayConfig
 from backend.skills.catalog import summarize_skill_registry
 from agent_task_loop import AgentTaskLoop
 from bundled_skill_delivery import SKILL_NAME, deliver_bundled_guide
-from runtime_planner_service import (
-    PlannerCatalogSnapshot, PlannerModelResult, PlannerSkill, PlannerTool, RuntimePlannerService,
-)
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerSkill, PlannerTool
+from backend.agent.contracts import PlannerModelResult
+from runtime_planner_service import RuntimePlannerService
 
 
 @pytest.fixture
@@ -34,7 +36,7 @@ def test_general_planning_provider_receives_compact_guide_metadata(installed_gui
     app, gateway = installed_guide
     prompts = []
     planner = RuntimePlannerService(
-        catalog=app._RuntimePlannerCatalog(), desktop=app._RuntimePlannerDesktopObservation(),
+        catalog=app.create_runtime_planner_catalog(), desktop=RuntimePlannerDesktopObservation(app.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=SimpleNamespace(plan=lambda prompt: (prompts.append(prompt) or PlannerModelResult('{"action":"reply","reply":"fixture"}'))),
     )
     planner.plan_agent_turn(
@@ -47,7 +49,7 @@ def test_general_planning_provider_receives_compact_guide_metadata(installed_gui
     assert "project_environment/files" in prompts[0]
     assert '{"block":"project_environment/files","tools":["read_installed_skill"]}' in prompts[0]
     assert "# Purpose and triggering" not in prompts[0]  # Full instructions stay lazy.
-    snapshot = app._RuntimePlannerCatalog().read("planning", project_context_active=False)
+    snapshot = app.create_runtime_planner_catalog().read("planning", project_context_active=False)
     names = {tool.runtime_name for tool in snapshot.visible_tools}
     assert {"vrcforge_list_installed_skills", "vrcforge_read_installed_skill"} <= names
     assert "vrcforge_register_project" not in names
@@ -64,7 +66,7 @@ def test_actual_skill_reader_content_reaches_next_provider_turn(installed_guide,
     assert len(content) > 600
     prompts = []
     planner = RuntimePlannerService(
-        catalog=app._RuntimePlannerCatalog(), desktop=app._RuntimePlannerDesktopObservation(),
+        catalog=app.create_runtime_planner_catalog(), desktop=RuntimePlannerDesktopObservation(app.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=SimpleNamespace(plan=lambda prompt: (prompts.append(prompt) or PlannerModelResult('{"action":"reply","reply":"fixture"}'))),
     )
     planner.plan_agent_turn(
@@ -77,7 +79,7 @@ def test_actual_skill_reader_content_reaches_next_provider_turn(installed_guide,
     assert content.splitlines()[-1] in prompts[0]
     assert "SkillReadPolicy=" in prompts[0]
 
-    wire_output = json.dumps(planner.native_result_observation(
+    wire_output = json.dumps(planner.projection.observe_result(
         {"tool": "vrcforge_read_installed_skill", "status": "executed", "result": read["result"]},
     ), ensure_ascii=False)
     native = json.loads(wire_output)
@@ -127,7 +129,7 @@ def test_disabled_unavailable_and_model_hidden_skills_are_not_advertised():
         ),
     )
     planner = RuntimePlannerService(catalog=SimpleNamespace(read=lambda *_args, **_kwargs: catalog), desktop=SimpleNamespace())
-    prompt = planner._build_llm_plan_prompt("Help", [], internal_tool_blocks=["core"])
+    prompt = legacy_prompt.build_llm_plan_prompt(planner.projection, "Help", [], internal_tool_blocks=["core"])
     assert "visible-guide" in prompt
     assert all(name not in prompt for name in ("disabled-guide", "invalid-guide", "manual-only-guide"))
 
@@ -135,7 +137,7 @@ def test_disabled_unavailable_and_model_hidden_skills_are_not_advertised():
 def test_readable_metadata_does_not_enable_general_mode_package_execution(installed_guide):
     app, _gateway = installed_guide
     planner = RuntimePlannerService(
-        catalog=app._RuntimePlannerCatalog(), desktop=app._RuntimePlannerDesktopObservation(),
+        catalog=app.create_runtime_planner_catalog(), desktop=RuntimePlannerDesktopObservation(app.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=SimpleNamespace(plan=lambda _prompt: PlannerModelResult(
             '{"action":"skill","skill_tool":"vrcforge-first-run-guide","skill_params":{}}'
         )),
@@ -156,7 +158,7 @@ def test_shared_skill_runtime_names_route_through_registered_internal_alias(inst
     assert read["status"] == "executed"
     prompts = []
     planner = RuntimePlannerService(
-        catalog=app._RuntimePlannerCatalog(), desktop=app._RuntimePlannerDesktopObservation(),
+        catalog=app.create_runtime_planner_catalog(), desktop=RuntimePlannerDesktopObservation(app.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=SimpleNamespace(plan=lambda prompt: (prompts.append(prompt) or PlannerModelResult(json.dumps({
             "action": "skill", "skill_tool": name, "skill_params": arguments,
         })))),
@@ -209,7 +211,7 @@ def test_activated_bundled_guide_allows_its_readonly_discovery_and_support_reads
         ("vrcforge_read_installed_skill", {"name": SKILL_NAME, "file": "references/repair-guide.md"}),
     ):
         planner = RuntimePlannerService(
-            catalog=app._RuntimePlannerCatalog(), desktop=app._RuntimePlannerDesktopObservation(),
+            catalog=app.create_runtime_planner_catalog(), desktop=RuntimePlannerDesktopObservation(app.AGENT_GATEWAY.desktop.desktop_action_observation),
             model=SimpleNamespace(plan=lambda _prompt: PlannerModelResult(json.dumps({
                 "action": "skill", "skill_tool": name, "skill_params": arguments,
             }))),

@@ -52,7 +52,7 @@ def test_http_child_records_configured_route_even_when_worker_fails_before_provi
 
 def test_delegate_schema_and_http_accept_optional_explicit_budget_without_twelve_step_cap():
     from dashboard_api_models import SubAgentCreateRequest
-    from sub_agent_delegate import build_sub_agent_input_schema
+    from backend.tools.schemas import build_sub_agent_input_schema
 
     budget = build_sub_agent_input_schema()["properties"]["maxSteps"]
     assert budget["minimum"] == 1

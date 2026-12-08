@@ -1,5 +1,6 @@
 """Run a registry-owned child through the existing supervised Agent runtime."""
 from __future__ import annotations
+from backend.context import observations
 
 import json
 import re
@@ -13,7 +14,7 @@ from background_goal_runtime import classify_runtime_step_failure
 from diagnostic_privacy import redact_public_evidence
 from planner_structured_tool_evidence import project_structured_tool_evidence
 from runtime_error_schema import runtime_error
-from runtime_planner_service import RuntimePlannerService, sanitize_planner_observation_text
+from backend.context.observations import sanitize_planner_observation_text
 
 _CURRENT_CHILD = ContextVar("sub_agent_runtime_owner", default=None)
 
@@ -82,7 +83,7 @@ def project_child_handoff_evidence(tool: str, result: Any, *, max_chars: int) ->
         return sanitize_planner_observation_text(redact_child_result_references(str(value)), limit)
 
     evidence = project_structured_tool_evidence(result, sanitize_text=sanitize, max_chars=max_chars)
-    completeness = RuntimePlannerService.model_source_completeness({"tool": tool, "result": result})
+    completeness = observations.model_source_completeness({"tool": tool, "result": result})
     if completeness:
         evidence["sourceCompleteness"] = completeness
     evidence["sourceIncomplete"] = bool(evidence.get("sourceTruncated") or any(

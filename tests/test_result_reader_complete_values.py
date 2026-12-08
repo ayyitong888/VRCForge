@@ -8,7 +8,7 @@ from agent_tool_result_reader import (
     result_continuation, retain_model_information,
     page_item_request_arguments,
 )
-from runtime_planner_service import sanitize_planner_observation_text as sanitize
+from backend.context.observations import sanitize_planner_observation_text as sanitize
 
 
 def step_for(payload, owner=False):

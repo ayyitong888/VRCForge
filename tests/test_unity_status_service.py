@@ -335,7 +335,7 @@ def test_core_inventory_is_diagnostic_not_an_agent_callable_catalog(monkeypatch,
     assert result["vrcForgeToolNames"] == names
     assert result["toolNameNamespace"] == "unity_core"
     assert result["agentCallable"] is False
-    observation = dashboard_server.RUNTIME_PLANNER.native_result_observation({
+    observation = dashboard_server.RUNTIME_PLANNER.projection.observe_result({
         "tool": "vrcforge_unity_tools", "kind": "skill", "status": "executed", "result": result,
     })
     assert '"toolNameNamespace":"unity_core"' in observation["observation"]

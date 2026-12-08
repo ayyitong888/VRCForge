@@ -33,5 +33,5 @@ def test_existing_scene_save_still_requires_saved_scene_identity(tmp_path, name)
 
 def test_registered_first_save_advertises_the_project_scope():
     import dashboard_server
-    descriptor = dashboard_server.AGENT_GATEWAY.shared_agent_tool_descriptor("vrcforge_save_new_scene", write=True)
+    descriptor = dashboard_server.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor("vrcforge_save_new_scene", write=True)
     assert descriptor["requiredIdentity"]["scope"] == "project"

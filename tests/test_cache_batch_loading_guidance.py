@@ -54,7 +54,7 @@ def test_independent_leaf_loads_share_one_model_response_and_survive_restart(tmp
     from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts
     from tests.test_native_runtime_gateway import call, run, setup_gateway
     from tests.test_runtime_planner_service import FakeCatalog
-    from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool
+    from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
     import threading
 
     tools = (

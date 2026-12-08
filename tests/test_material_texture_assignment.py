@@ -201,8 +201,8 @@ def test_material_texture_tool_is_shared_supervised_and_execution_only() -> None
     assert preview_schema == {**schema, "properties": {key: value for key, value in schema["properties"].items()
                                                       if key != "checkpointChoice"}}
 
-    planning = dashboard_server._RuntimePlannerCatalog().read("planning")
-    execution = dashboard_server._RuntimePlannerCatalog().read("execution")
+    planning = dashboard_server.create_runtime_planner_catalog().read("planning")
+    execution = dashboard_server.create_runtime_planner_catalog().read("execution")
     assert name not in {tool.runtime_name for tool in planning.visible_tools}
     tool = next(item for item in execution.visible_tools if item.runtime_name == name)
     assert tool.block == "appearance/textures_visual_properties"

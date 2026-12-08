@@ -10,7 +10,7 @@ from contextlib import nullcontext
 import dashboard_server as server
 from background_goal_runtime import RuntimeLaneBudget
 from fastapi.testclient import TestClient
-from runtime_planner_service import PlannerModelResult, PlannerTurnMetadata
+from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
 from sub_agent_collaboration_service import (
     SubAgentCollaborationPorts,
     SubAgentCollaborationService,

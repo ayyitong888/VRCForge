@@ -41,8 +41,8 @@ def test_original_zcode_menu_argument_failure_leads_receipt(tmp_path, arguments,
     assert external["mutationStarted"] is False and external["committed"] is False
     internal = gateway.approval_transactions._execute_write_request(
         "vrcforge_execute_unity_editor_menu", arguments, "fixture-native")
-    planner = RuntimePlannerService.__new__(RuntimePlannerService)
-    visible = planner.native_result_observation({"kind": "write", **internal})
+    planner = RuntimePlannerService(catalog=None, desktop=None)
+    visible = planner.projection.observe_result({"kind": "write", **internal})
     assert reason in json.dumps(visible)
     assert gateway._approvals == {}
 

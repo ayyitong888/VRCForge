@@ -49,5 +49,5 @@ def test_legacy_object_selector_keeps_the_supplied_object_path(tmp_path):
 def test_registered_component_tools_advertise_their_actual_target_scope():
     import dashboard_server
     for name, scope in [('vrcforge_add_component', 'object'), ('vrcforge_add_modular_avatar_component', 'object'), ('vrcforge_create_component_feature', 'object'), ('vrcforge_remove_component', 'component'), ('vrcforge_set_property', 'component')]:
-        descriptor = dashboard_server.AGENT_GATEWAY.shared_agent_tool_descriptor(name, write=True)
+        descriptor = dashboard_server.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(name, write=True)
         assert descriptor['requiredIdentity']['scope'] == scope

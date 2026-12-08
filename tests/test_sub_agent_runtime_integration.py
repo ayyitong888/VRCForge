@@ -1,5 +1,7 @@
 """Fixture-provider acceptance for the isolated read-only child runtime."""
 from __future__ import annotations
+from backend.context import instructions as context_instructions
+from backend.context import prompt as prompt_projection
 
 import json
 import os
@@ -18,7 +20,7 @@ from sub_agent_collaboration_service import SubAgentCollaborationPorts, SubAgent
 from sub_agent_delegate import build_sub_agent_role_handlers, build_sub_agent_roles, run_outfit_package_inspection
 from tests.test_native_runtime_gateway import call, setup_gateway
 from tests.test_native_permission_modes import _set_mode
-from runtime_planner_service import PlannerModelResult, PlannerTurnMetadata
+from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
 
 
 class RecordingTurn:
@@ -89,7 +91,7 @@ def test_unity_child_can_inspect_a_renderer_on_its_first_model_turn(tmp_path, mo
     gateway.register_tool(name, original.description, original.category,
                           lambda args: reads.append(args) or {"ok": True}, write=False)
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
-    gateway.runtime_planner._catalog = server._RuntimePlannerCatalog()
+    gateway.runtime_planner._catalog = server.create_runtime_planner_catalog()
     result = _run(gateway, tmp_path, project_path=str(project), max_steps=5)
     assert [args["gameObjectPath"] for args in reads] == ["Donor/Tail"]
     assert result["ok"] and len(model.requests) == 2
@@ -555,14 +557,14 @@ def test_child_history_system_prompt_and_model_are_bound_without_parent_history(
     gateway._runtime_session_state.begin_native_turn(
         "parent-session", binding=binding, turn_id="parent-turn",
         message="PARENT PRIVATE HISTORY SENTINEL")
-    parent_instructions = gateway.runtime_planner._read_global_instructions()
+    parent_instructions = context_instructions.read_global_instructions(gateway.runtime_planner._global_instructions)
     result = _run(gateway, tmp_path)
     request = model.requests[0]
     messages = request["messages"] if isinstance(request, dict) else request.messages
     assert "PARENT PRIVATE HISTORY SENTINEL" not in json.dumps(messages)
     instructions = request["instructions"] if isinstance(request, dict) else request.instructions
     assert "Use evidence from both reads." in instructions
-    assert gateway.runtime_planner._read_global_instructions() == parent_instructions
+    assert context_instructions.read_global_instructions(gateway.runtime_planner._global_instructions) == parent_instructions
     bound = gateway.runtime_planner._turn.requests[1]
     assert bound.get("sessionId") == "child-session-1" or bound.get("session_id") == "child-session-1"
     assert gateway._runtime_session_state.native_conversation(
@@ -681,7 +683,7 @@ def test_role_allowlist_filters_native_and_legacy_tool_catalogs_including_empty_
     with gateway.runtime_planner.bind_role_instructions(
         "Role instructions", allowed_tools=("vrcforge_read_text_file",),
     ):
-        legacy_allowed_prompt = gateway.runtime_planner._build_llm_plan_prompt(
+        legacy_allowed_prompt = prompt_projection.build_llm_plan_prompt(gateway.runtime_planner.projection,
             "Read selected project files.", [], observe={"planMode": True},
             exposure_layer="planning", project_context_active=True,
             project_path=str(tmp_path), global_instructions="", project_instructions="",
@@ -690,7 +692,7 @@ def test_role_allowlist_filters_native_and_legacy_tool_catalogs_including_empty_
     assert "vrcforge_search_text" not in legacy_allowed_prompt
 
     with gateway.runtime_planner.bind_role_instructions("Role instructions", allowed_tools=()):
-        legacy_prompt = gateway.runtime_planner._build_llm_plan_prompt(
+        legacy_prompt = prompt_projection.build_llm_plan_prompt(gateway.runtime_planner.projection,
             "Read selected project files.", [], observe={"planMode": True},
             exposure_layer="planning", project_context_active=True,
             project_path=str(tmp_path), global_instructions="", project_instructions="",

@@ -12,7 +12,8 @@ import pytest
 from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, runtime_state, setup_gateway
 from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop
 from agent_gateway import AgentGateway
-from runtime_planner_service import PlannerModelResult, RuntimePlannerService
+from backend.agent.contracts import PlannerModelResult
+from runtime_planner_service import RuntimePlannerService
 from agent_runtime_native_turn import NativeRuntimeTurn
 from agent_runtime_session_state import (
     NATIVE_RUNTIME_CONTEXT_PREFIX, NATIVE_RUNTIME_STATE_PREFIX, project_native_runtime_state_history,
@@ -82,7 +83,7 @@ def test_native_delegate_running_result_remains_pending_for_terminal_callback(tm
 
     turn = NativeRuntimeTurn(
         gateway.runtime_sessions,
-        Planner(),
+        Planner().native_result_observation,
         "native-delegate-session",
         "turn-delegate",
         binding,
@@ -128,7 +129,7 @@ def test_native_pending_dispatch_returns_receipt_before_post_tool_request(tmp_pa
         @staticmethod
         def native_result_observation(item, **_kwargs):
             return item
-    turn = NativeRuntimeTurn(gateway.runtime_sessions, Planner(), "dispatch-session", "dispatch-turn",
+    turn = NativeRuntimeTurn(gateway.runtime_sessions, Planner().native_result_observation, "dispatch-session", "dispatch-turn",
         "binding", "Set up the fixture then inspect its result", [], None, None, None)
     turn.admit(call("setup-call", tool, {}), tool_names=[tool])
     turn.next_receipt()
@@ -161,7 +162,7 @@ def test_native_receipt_public_content_is_emitted_once_for_queued_calls(tmp_path
 
     turn = NativeRuntimeTurn(
         gateway.runtime_sessions,
-        Planner(),
+        Planner().native_result_observation,
         "native-queued-content-session",
         "turn-queued-content",
         "fixture-provider-model-route",
@@ -204,7 +205,7 @@ def test_native_settles_approval_wrapper_when_inner_write_result_is_terminal_fai
 
     turn = NativeRuntimeTurn(
         gateway.runtime_sessions,
-        Planner(),
+        Planner().native_result_observation,
         "native-recovery-session",
         "turn-009",
         binding,
@@ -394,7 +395,7 @@ def test_native_approval_pending_survives_gateway_restart_and_reject_resume_pair
     restarted, model = _write_gateway(tmp_path, [{"role": "assistant", "content": "rejected after restart"}], invoked)
     if legacy_provider_switch:
         from contextlib import nullcontext
-        from runtime_planner_service import PlannerTurnMetadata
+        from backend.agent.contracts import PlannerTurnMetadata
 
         monkeypatch.setattr(restarted.runtime_planner._turn, "bind", lambda request: nullcontext(
             PlannerTurnMetadata(native_binding="new-provider-model-effort", provider_route="a" * 64)))

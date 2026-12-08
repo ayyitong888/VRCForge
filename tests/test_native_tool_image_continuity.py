@@ -15,7 +15,8 @@ import dashboard_server as server
 from native_tool_images import collect_tool_images
 from responses_native_protocol import build_responses_input
 from scene_capture_preview import publish_scene_capture_preview
-from runtime_planner_service import PlannerTurnMetadata, RuntimePlannerService
+from backend.agent.contracts import PlannerTurnMetadata
+from runtime_planner_service import RuntimePlannerService
 from tests.native_planner_fixture import NativePlannerFixture
 from test_native_context_guard import _Catalog, _Desktop, _NativeModel, _Turn
 from test_texture_asset_preview import ASSET, preview_env
@@ -94,7 +95,7 @@ def test_latest_scene_and_texture_survive_tool_order_and_duplicate_texture_reads
     texture_latest = _texture_step(texture, "texture-latest")
     steps = [scene, texture_old, texture_latest] if scene_first else [texture_old, texture_latest, scene]
 
-    content = collect_tool_images(steps, server._read_native_tool_image_resource, str(project))
+    content = collect_tool_images(steps, server.RUNTIME_PLANNER._tool_image_reader, str(project))
 
     images = _image_parts(content)
     captions = _source_captions(content)
@@ -115,7 +116,7 @@ def test_repeated_scene_source_deduplicates_and_latest_reference_replaces_old(im
         _scene_step(scenes[0], "scene-latest"),
     ]
 
-    content = collect_tool_images(steps, server._read_native_tool_image_resource, str(project))
+    content = collect_tool_images(steps, server.RUNTIME_PLANNER._tool_image_reader, str(project))
 
     captions = _source_captions(content)
     images = _image_parts(content)
@@ -131,7 +132,7 @@ def test_many_texture_repeats_do_not_crowd_out_distinct_scene_images(image_sourc
     steps.extend(_texture_step(texture, f"texture-repeat-{index}") for index in range(8))
     steps.extend(_scene_step(preview, f"scene-extra-{index}") for index, preview in enumerate(scenes[1:]))
 
-    content = collect_tool_images(steps, server._read_native_tool_image_resource, str(project))
+    content = collect_tool_images(steps, server.RUNTIME_PLANNER._tool_image_reader, str(project))
 
     captions = _source_captions(content)
     images = _image_parts(content)
@@ -159,7 +160,7 @@ def test_collection_caps_at_four_distinct_resources(image_sources, tmp_path):
         ))
     steps = [_scene_step(preview, f"scene-{index}") for index, preview in enumerate(previews)]
 
-    content = collect_tool_images(steps, server._read_native_tool_image_resource, str(project))
+    content = collect_tool_images(steps, server.RUNTIME_PLANNER._tool_image_reader, str(project))
 
     captions = _source_captions(content)
     images = _image_parts(content)
@@ -181,7 +182,7 @@ def test_latest_authentication_failure_is_unavailable_and_never_reuses_older_sam
     try:
         def record_read(preview, project_path):
             reads.append(preview["resourceUri"])
-            return server._read_native_tool_image_resource(preview, project_path)
+            return server.RUNTIME_PLANNER._tool_image_reader(preview, project_path)
 
         content = collect_tool_images(steps, record_read, str(project))
     finally:
@@ -212,7 +213,7 @@ def test_latest_texture_revision_replaces_same_base_resource_and_keeps_scene(ima
 
     def record_read(preview, project_path):
         reads.append(preview["resourceUri"])
-        return server._read_native_tool_image_resource(preview, project_path)
+        return server.RUNTIME_PLANNER._tool_image_reader(preview, project_path)
 
     content = collect_tool_images(
         [
@@ -250,7 +251,7 @@ def test_preview_descriptor_hashes_are_not_required_for_current_resource(image_s
 
     def record_read(preview, project_path):
         reads.append(preview["resourceUri"])
-        return server._read_native_tool_image_resource(preview, project_path)
+        return server.RUNTIME_PLANNER._tool_image_reader(preview, project_path)
 
     content = collect_tool_images(
         [
@@ -298,7 +299,7 @@ def test_native_texture_and_scene_resources_are_read_and_decoded_once(image_sour
     monkeypatch.setattr(Image, "open", image_open)
     content = collect_tool_images(
         [_texture_step(texture, "texture-once"), _scene_step(scenes[0], "scene-once")],
-        server._read_native_tool_image_resource,
+        server.RUNTIME_PLANNER._tool_image_reader,
         str(project),
     )
 
@@ -385,7 +386,7 @@ def test_animated_png_with_valid_resource_hash_is_unavailable(image_sources, kin
         }
         step = _texture_step(preview, "texture-animated")
 
-    content = collect_tool_images([step], server._read_native_tool_image_resource, str(project))
+    content = collect_tool_images([step], server.RUNTIME_PLANNER._tool_image_reader, str(project))
 
     assert not _image_parts(content)
     assert any("image unavailable" in caption.lower() for caption in _source_captions(content))
@@ -403,7 +404,7 @@ def test_real_native_planner_and_responses_input_receive_two_images_without_hist
         desktop=_Desktop(),
         model=model,
         turn=_Turn(PlannerTurnMetadata(verified_context_limit=100_000)),
-        tool_image_reader=server._read_native_tool_image_resource,
+        tool_image_reader=server.RUNTIME_PLANNER._tool_image_reader,
     )
     native = NativePlannerFixture([{"role": "user", "content": "Compare the scene and texture previews."}])
     usage = {}

@@ -17,7 +17,7 @@ def registered_rejection(monkeypatch, tmp_path):
     config = AgentGatewayConfig(enabled=True)
     monkeypatch.setattr(gateway.external_config, "ensure_config", lambda: config)
     name = "vrcforge_manage_fx_animator"
-    descriptor = gateway.shared_agent_tool_descriptor(name, write=True)
+    descriptor = gateway.external_catalog.shared_agent_tool_descriptor(name, write=True)
     assert descriptor["_meta"]["permission"].lower() == "write"
     assert gateway._write_handlers[name].requires_approved_execution_context
     monkeypatch.setattr(type(gateway.approval_transactions), "prepare_external_mcp_write",

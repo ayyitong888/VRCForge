@@ -26,7 +26,7 @@ from fastapi.testclient import TestClient
 import chat_attachment_vault
 from backend.sessions import attachments as chat_attachments
 import dashboard_server
-from runtime_planner_service import planner_safe_tool_result_fields
+from backend.context.observations import planner_safe_tool_result_fields
 from chat_attachment_vault import (
     ChatAttachmentVault,
     ChatAttachmentVaultError,

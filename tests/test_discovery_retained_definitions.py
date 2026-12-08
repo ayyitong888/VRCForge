@@ -3,9 +3,11 @@ from __future__ import annotations
 import json
 import threading
 
+from backend.context.native import retained_tool_definitions
 from agent_runtime_native_turn import NativeRuntimeTurn
 from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts
-from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool, RuntimePlannerService
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
+from runtime_planner_service import RuntimePlannerService
 from tests.test_runtime_planner_service import FakeCatalog
 
 
@@ -77,10 +79,10 @@ def test_reused_load_does_not_repeat_definition_retained_in_native_tool_history(
     tools = _catalog()
     planner = _planner(tools)
     state = AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(threading.RLock()))
-    turn = NativeRuntimeTurn(state, planner, "retained", "turn", "binding", "Inspect FX.", [], None, None, None)
+    turn = NativeRuntimeTurn(state, planner.projection.observe_result, "retained", "turn", "binding", "Inspect FX.", [], None, None, None)
     state.load_internal_tool_block_selected("retained", BLOCK, ["read_fx_state"])
 
-    first_observation = planner.native_result_observation(_load_step())
+    first_observation = planner.projection.observe_result(_load_step())
     state.append_native_assistant("retained", binding="binding", message=_assistant_call("first"))
     state.settle_native_call(
         "retained", binding="binding", call_id="first",
@@ -103,18 +105,18 @@ def test_reused_load_does_not_repeat_definition_retained_in_native_tool_history(
 def test_loaded_leaf_union_projects_only_new_definitions_after_prior_leaf_load() -> None:
     tools = _catalog()
     planner = _planner(tools)
-    first = planner.native_result_observation(
+    first = planner.projection.observe_result(
         _load_step_with_tools("loaded", ["read_fx_state"])
     )
     history = [{
         "role": "tool",
         "content": json.dumps({"observations": [first]}),
     }]
-    retained = NativeRuntimeTurn._retained_tool_definitions(history)
+    retained = retained_tool_definitions(history)
 
     # Session selection is the monotonic A+B union.  The loader response must
     # still project only B because A's exact definition is already retained.
-    second = planner.native_result_observation(
+    second = planner.projection.observe_result(
         _load_step_with_tools("loaded", ["read_fx_state", "read_fx_parameters"]),
         retained_tool_definitions=retained,
     )
@@ -124,14 +126,14 @@ def test_loaded_leaf_union_projects_only_new_definitions_after_prior_leaf_load()
 def test_same_name_definition_change_is_reprojected() -> None:
     tools = _catalog()
     planner = _planner(tools)
-    first = planner.native_result_observation(
+    first = planner.projection.observe_result(
         _load_step_with_tools("loaded", ["read_fx_state"])
     )
     history = [{
         "role": "tool",
         "content": json.dumps({"observations": [first]}),
     }]
-    retained = NativeRuntimeTurn._retained_tool_definitions(history)
+    retained = retained_tool_definitions(history)
     changed = PlannerTool(
         "read_fx_state",
         "Read the changed FX state.",
@@ -142,7 +144,7 @@ def test_same_name_definition_change_is_reprojected() -> None:
         write=False,
     )
     planner = _planner((changed, tools[1]))
-    second = planner.native_result_observation(
+    second = planner.projection.observe_result(
         _load_step_with_tools("loaded", ["read_fx_state"]),
         retained_tool_definitions=retained,
     )
@@ -165,9 +167,9 @@ def test_retained_projection_does_not_reexpose_tool_after_activation_permission_
         computer_use_model_invocable=False,
     )
     planner = RuntimePlannerService(catalog=FakeCatalog(planning=snapshot, execution=snapshot), desktop=None)
-    observation = planner.native_result_observation(
+    observation = planner.projection.observe_result(
         _load_step_with_tools("loaded", ["desktop_capture"]),
-        retained_tool_definitions=NativeRuntimeTurn._retained_tool_definitions([]),
+        retained_tool_definitions=retained_tool_definitions([]),
     )
     assert "loadedToolDefinitions" not in observation
 
@@ -176,13 +178,13 @@ def test_reload_after_history_definition_loss_rehydrates_and_call_tool_still_exe
     tools = _catalog()
     planner = _planner(tools)
     state = AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(threading.RLock()))
-    turn = NativeRuntimeTurn(state, planner, "reloaded", "turn", "binding", "Continue FX.", [], None, None, None)
+    turn = NativeRuntimeTurn(state, planner.projection.observe_result, "reloaded", "turn", "binding", "Continue FX.", [], None, None, None)
     state.load_internal_tool_block_selected("reloaded", BLOCK, ["read_fx_state"])
 
     # The session selection survives, while this compacted/restarted history has
     # no prior loader observation from which to retain a definition name.
-    assert NativeRuntimeTurn._retained_tool_definitions(turn.snapshot()["messages"]) == {}
-    observation = planner.native_result_observation(_load_step("reused"), retained_tool_definitions={})
+    assert retained_tool_definitions(turn.snapshot()["messages"]) == {}
+    observation = planner.projection.observe_result(_load_step("reused"), retained_tool_definitions={})
     assert [item["name"] for item in observation["loadedToolDefinitions"]] == ["read_fx_state"]
     assert state.internal_tool_selections("reloaded") == {BLOCK: ["read_fx_state"]}
 

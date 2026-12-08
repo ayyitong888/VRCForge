@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.context import budget as context_budget
 
 from contextlib import contextmanager
 from tests.native_planner_fixture import NativePlannerFixture
@@ -7,12 +8,9 @@ import json
 
 import pytest
 
-from runtime_planner_service import (
-    PlannerCatalogSnapshot,
-    PlannerModelResult,
-    PlannerTurnMetadata,
-    RuntimePlannerService,
-)
+from backend.tools.contracts import PlannerCatalogSnapshot
+from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
+from runtime_planner_service import RuntimePlannerService
 
 
 @dataclass
@@ -142,7 +140,7 @@ def test_native_soft_trigger_uses_exact_prior_input_without_relaxing_hard_gate(
     native_turn = NativePlannerFixture(request["messages"])
 
     with planner.bind_turn({}):
-        prior_guard = planner.native_context_guard(previous_request)
+        prior_guard = context_budget.native_context_guard(planner.current_turn_metadata, planner.work_context_budget, previous_request)
         assert prior_guard["requestTokens"] == previous_estimate
         usage = {
             "nativeContextGuard": {
@@ -164,7 +162,7 @@ def test_native_soft_trigger_uses_exact_prior_input_without_relaxing_hard_gate(
 
 
 def test_native_guard_does_not_compact_calibrated_133k_input_just_because_it_has_images():
-    from runtime_planner_service import NATIVE_VISUAL_BLOCK_TOKEN_ESTIMATE
+    from backend.context.attachments import NATIVE_VISUAL_BLOCK_TOKEN_ESTIMATE
 
     metadata = PlannerTurnMetadata(verified_context_limit=272_000, provider="chatgpt",
                                    model="fixture-vision", provider_route="fixture-route")
@@ -179,7 +177,7 @@ def test_native_guard_does_not_compact_calibrated_133k_input_just_because_it_has
     turn = NativePlannerFixture(after["messages"])
     turn.session_id = "fixture-session"
     with planner.bind_turn({}):
-        previous = planner.native_context_guard(before, session_id=turn.session_id)
+        previous = context_budget.native_context_guard(planner.current_turn_metadata, planner.work_context_budget, before, session_id=turn.session_id)
         usage = {
             "nativeContextGuard": {**previous, "observedInputTokens": 133_000,
                                    "observedProvider": metadata.provider, "observedModel": metadata.model},

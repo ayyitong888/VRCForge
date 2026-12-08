@@ -95,7 +95,7 @@ def test_avatar_domain_skills_are_agentic_bounded_and_use_real_tools(
     assert set(skill["supportFiles"]) == expected_support_files
     internal_execution = {
         tool.runtime_name
-        for tool in dashboard_server._RuntimePlannerCatalog().read(
+        for tool in dashboard_server.create_runtime_planner_catalog().read(
             "execution", project_context_active=True,
         ).routable_tools
     }

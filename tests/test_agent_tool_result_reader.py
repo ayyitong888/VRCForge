@@ -1,10 +1,12 @@
+from backend.context import assembly as context_assembly
+from backend.context import observations
+from backend.context import prompt as legacy_prompt
 import json
 from unittest.mock import patch
 
 import pytest
 
-from runtime_planner_service import RuntimePlannerService
-from runtime_planner_service import sanitize_planner_observation_text as sanitize
+from backend.context.observations import sanitize_planner_observation_text as sanitize
 from agent_tool_result_reader import (
     MAX_PAGE_CHARS, TOOL_NAME, bind_tool_result_context, observation_result_continuation,
     page_next_request_arguments, read_tool_result, result_continuation, result_reference,
@@ -38,7 +40,7 @@ def test_lookup_pages_exact_public_members_and_preserves_source_coordinates():
         page = read(step, jsonPointer="/prefabCandidates", matchNameOrPath="Target", limit=1)
         assert page["lookup"]["retainedItems"] == 86
         assert page["totalItems"] == 2 and page["hasMore"] is True
-        assert RuntimePlannerService.model_source_completeness({"tool": TOOL_NAME, "result": page}) == []
+        assert observations.model_source_completeness({"tool": TOOL_NAME, "result": page}) == []
         assert page["items"][0]["jsonPointer"] == "/prefabCandidates/40"
         request = page_next_request_arguments(page)
         assert request and request["matchNameOrPath"] == "Target"
@@ -130,7 +132,7 @@ def test_real_gateway_issues_current_turn_ref_and_reader_recovers_tail_parameter
             return {"planner": "llm", "skillNeeded": True, "skillTool": name, "skillParams": {}, "continueLoop": True, "nextStep": "call_skill"}
         seen.append(state[-1])
         if len(state) == 1:
-            observation = gateway.runtime_planner._llm_loop_step_observation(state[-1])
+            observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, gateway.runtime_planner.projection, state[-1])
             assert "resultContinuation=" in observation
             continuation = state[-1]["resultRead"]
             assert any(row["jsonPointer"] == "/parameters" and row["count"] == 28 for row in continuation["collections"])
@@ -145,7 +147,7 @@ def test_real_gateway_issues_current_turn_ref_and_reader_recovers_tail_parameter
             return {"planner": "llm", "skillNeeded": True, "skillTool": request["tool"],
                     "skillParams": request["arguments"], "continueLoop": True, "nextStep": "call_skill"}
         assert state[-1]["result"]["items"][0]["value"] == scan_result()["parameters"][27]
-        observation = gateway.runtime_planner._llm_loop_step_observation(state[-1])
+        observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, gateway.runtime_planner.projection, state[-1])
         assert "衣柜" in observation and '"type":"Int"' in observation
         return {"planner": "llm", "reply": "衣柜 Int", "nextStep": "done",
                 "completionClaim": {"satisfied": True, "evidenceActionIds": [step["actionId"] for step in state]}}
@@ -166,14 +168,14 @@ def test_reader_is_fresh_core_read_in_both_contexts_and_layers():
     import dashboard_server
     for project in (False, True):
         for layer in ("planning", "execution"):
-            catalog = dashboard_server._RuntimePlannerCatalog().read(layer, project_context_active=project)
+            catalog = dashboard_server.create_runtime_planner_catalog().read(layer, project_context_active=project)
             tool = next(item for item in catalog.visible_tools if item.runtime_name == TOOL_NAME)
             assert tool.block == "core" and not tool.write
             assert set(tool.input_schema["properties"]) - {"promptSkillProvenance"} == {
                 "resultRef", "messageId", "executionId", "source", "jsonPointer", "offset", "limit",
                 "textOffset", "matchNameOrPath", "historyQuery", "archiveId", "receiptId",
             }
-            prompt = dashboard_server.AGENT_GATEWAY.runtime_planner._build_llm_plan_prompt(
+            prompt = legacy_prompt.build_llm_plan_prompt(dashboard_server.AGENT_GATEWAY.runtime_planner.projection,
                 "Read omitted data", [], exposure_layer=layer, project_context_active=project, internal_tool_blocks=["core"])
             assert "- read_tool_result" in prompt
 
@@ -290,7 +292,7 @@ def test_recovery_pages_reach_the_resumed_provider_with_their_actual_scope():
         call_id = f"archive-read-{index}"
         state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": None, "tool_calls": [
             {"id": call_id, "type": "function", "function": {"name": "read_tool_result", "arguments": json.dumps(args)}}]})
-        observation = planner.native_result_observation({"kind": "skill", "status": "executed", "tool": TOOL_NAME, "result": result})
+        observation = planner.projection.observe_result({"kind": "skill", "status": "executed", "tool": TOOL_NAME, "result": result})
         state.settle_native_call("s", binding="b", call_id=call_id, content=json.dumps({"observations": [observation]}))
     plan(planner, turn)
     request = model.requests[-1]
@@ -507,7 +509,7 @@ def test_missing_result_field_returns_bounded_legal_pointer_hints():
 
 def test_live_reader_schema_exposes_executable_bounds_and_rejects_r2_mistakes():
     import dashboard_server
-    from runtime_planner_service import validate_planner_tool_arguments
+    from backend.tools.schemas import validate_planner_tool_arguments
     from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
 
     schema = canonical_unity_read_tool_input_schema(TOOL_NAME)
@@ -520,7 +522,7 @@ def test_live_reader_schema_exposes_executable_bounds_and_rejects_r2_mistakes():
     assert schema["properties"]["offset"]["minimum"] == 0
     assert "RFC6901" in schema["properties"]["jsonPointer"]["description"]
     assert "~1" in schema["properties"]["jsonPointer"]["description"]
-    catalog = dashboard_server._RuntimePlannerCatalog().read("planning", project_context_active=True)
+    catalog = dashboard_server.create_runtime_planner_catalog().read("planning", project_context_active=True)
     actual = next(tool for tool in catalog.visible_tools if tool.runtime_name == TOOL_NAME)
     valid = {"resultRef": "result_" + "a" * 32, "jsonPointer": "/parameters", "offset": 6, "limit": 20}
     assert validate_planner_tool_arguments(actual.input_schema, valid)["ok"]
@@ -545,7 +547,7 @@ def test_reader_caps_large_item_request_and_preserves_exact_next_page():
 
 def test_planner_only_suggests_a_leading_slash_for_a_valid_exact_read():
     from agent_tool_result_reader import INPUT_SCHEMA
-    from runtime_planner_service import validate_planner_tool_arguments
+    from backend.tools.schemas import validate_planner_tool_arguments
 
     request = {"resultRef": "result_" + "b" * 32, "jsonPointer": "state/a~1b",
                "source": "owner_model", "limit": 33, "offset": 7, "matchNameOrPath": "Actual asset"}
@@ -573,7 +575,7 @@ def test_reader_next_request_survives_real_gateway_redaction_and_observation():
                 assert persisted["nextRequest"]["arguments"]["jsonPointer"] == pointer
                 following = read_tool_result(persisted["nextRequest"]["arguments"], sanitize=sanitize)
                 assert following["offset"] == 1
-                observation = RuntimePlannerService._llm_loop_step_observation(
+                observation = observations.llm_loop_step_observation(context_assembly.complete_model_information,
                     None, {"tool": TOOL_NAME, "status": "executed", "result": persisted})
                 assert json.dumps(persisted["nextRequest"], ensure_ascii=False, separators=(",", ":")) in observation
 

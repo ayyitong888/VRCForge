@@ -1,4 +1,12 @@
 from __future__ import annotations
+from backend.context import assembly as context_assembly
+from backend.context import observations
+from backend.context import prompt as legacy_prompt
+from backend.context.observations import RuntimePlannerDesktopObservation
+from backend.external.catalog import EXTERNAL_MCP_TYPED_WRAPPER_CAPABILITIES
+from backend.tools import scoped_catalog
+from backend.tools.contracts import RUNTIME_BLOCKED_SKILLS
+from backend.tools.contracts import WRAPPER_ONLY_WRITE_TARGETS
 
 from backend.unity import job_status
 
@@ -18,11 +26,8 @@ from backend.providers.configuration_service import ProviderApiConfig
 from provider_request_ledger import ProviderRequestLedger
 from responses_native_protocol import parse_native_response, stream_response
 from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING
-from runtime_planner_service import (
-    PlannerCatalogSnapshot,
-    PlannerModelResult,
-    PlannerTool,
-)
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
+from backend.agent.contracts import PlannerModelResult
 from profiled_tool_registry import CapabilityProfile
 from vrchat_blendshape_agent import LlmPlanResponse
 
@@ -47,7 +52,7 @@ def test_real_compile_mcp_result_exposes_typed_diagnostic_to_next_planner_turn()
         job_status, "invoke_unity_mcp", return_value=core,
     ):
         result = job_status.read_agent_compile_errors({"maxErrors": 20})
-    observation = service()._llm_loop_step_observation({
+    observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, service().projection, {
         "tool": "vrcforge_get_compile_errors", "status": "executed", "result": result,
     })
     assert "CS0117" in observation and "Describe" in observation
@@ -88,7 +93,7 @@ def test_queued_asset_queries_route_without_reading_installed_skills(monkeypatch
         pytest.fail("Queued direct calls must not rebuild the installed Skill catalogue")
 
     monkeypatch.setattr(type(dashboard_server.AGENT_GATEWAY.skills), "build_skill_registry", unexpected_read)
-    planner = RuntimePlannerService(catalog=dashboard_server._RuntimePlannerCatalog(), desktop=None, model=object())
+    planner = RuntimePlannerService(catalog=dashboard_server.create_runtime_planner_catalog(), desktop=None, model=object())
     turn = make_native_planner_turn(planner, "Find the two assets")
     args = {"query": "City_Noir", "typeName": "Prefab", "folder": "Assets", "limit": 50}
     calls = [
@@ -113,7 +118,7 @@ def test_queued_mixed_batch_rechecks_installed_skill_and_original_admission(monk
     row = {"name": guide, "source": "user", "skillType": "package", "enabled": True}
     monkeypatch.setattr(type(dashboard_server.AGENT_GATEWAY.skills), "build_skill_registry",
                         lambda *a, **kw: {"skills": [row.copy()]})
-    planner = RuntimePlannerService(catalog=dashboard_server._RuntimePlannerCatalog(), desktop=None, model=object())
+    planner = RuntimePlannerService(catalog=dashboard_server.create_runtime_planner_catalog(), desktop=None, model=object())
     def route(names, admitted):
         turn = make_native_planner_turn(planner, "Read the selected items")
         calls = [{"id": name, "type": "function", "function": {"name": "call_tool",
@@ -420,7 +425,7 @@ def test_runtime_catalog_reads_one_config_snapshot_per_turn_and_keeps_planning_r
         return config
 
     monkeypatch.setattr(gateway.external_config, "ensure_config", current_config)
-    catalog = dashboard_server._RuntimePlannerCatalog()
+    catalog = dashboard_server.create_runtime_planner_catalog()
 
     first = catalog.read(EXPOSURE_LAYER_EXECUTION)
     first_read_count = config_reads
@@ -539,7 +544,7 @@ def test_internal_tool_index_lists_only_tools_visible_in_the_requested_planner_l
     )
 
     with patch.object(
-        dashboard_server._RuntimePlannerCatalog,
+        scoped_catalog.RuntimePlannerCatalog,
         "read",
         return_value=snapshot,
     ) as read:
@@ -984,7 +989,7 @@ def test_provider_deadline_errors_are_structured_and_reclaim_worker(phase: str, 
 
 
 def test_catalog_filters_only_visible_tools_and_keeps_full_routing_metadata() -> None:
-    catalog = dashboard_server._RuntimePlannerCatalog()
+    catalog = dashboard_server.create_runtime_planner_catalog()
     planning = catalog.read(EXPOSURE_LAYER_PLANNING)
     execution = catalog.read(EXPOSURE_LAYER_EXECUTION)
     gateway = dashboard_server.AGENT_GATEWAY
@@ -993,34 +998,34 @@ def test_catalog_filters_only_visible_tools_and_keeps_full_routing_metadata() ->
     expected_planning = {
         name
         for name, tool in gateway._tools.items()
-        if gateway.tool_available(tool, config, EXPOSURE_LAYER_PLANNING, external=False)
-        and dashboard_server._runtime_planner_provider_capability_visible(tool)
+        if gateway.external_catalog.tool_available(tool, config, EXPOSURE_LAYER_PLANNING, external=False)
+        and scoped_catalog.provider_capability_visible(tool, catalog.vision_capability)
     }
     expected_execution = {
         name
         for name, tool in gateway._tools.items()
-        if gateway.tool_available(tool, config, EXPOSURE_LAYER_EXECUTION, external=False)
-        and dashboard_server._runtime_planner_provider_capability_visible(tool)
+        if gateway.external_catalog.tool_available(tool, config, EXPOSURE_LAYER_EXECUTION, external=False)
+        and scoped_catalog.provider_capability_visible(tool, catalog.vision_capability)
     }
     routable_writes = {
         name
         for name in gateway._write_handlers
         if name not in gateway._tools
-        and (name not in dashboard_server.WRAPPER_ONLY_WRITE_TARGETS or (
+        and (name not in WRAPPER_ONLY_WRITE_TARGETS or (
             name == "vrcforge_repair_project_chat_store"
             and gateway._write_handlers[name].external_mcp_capability
-            == dashboard_server.EXTERNAL_MCP_TYPED_WRAPPER_CAPABILITIES[name]
+            == EXTERNAL_MCP_TYPED_WRAPPER_CAPABILITIES[name]
         ))
     }
     visible_execution_writes = {
         name
         for name, handler in gateway._write_handlers.items()
         if name in routable_writes
-        and gateway.write_handler_available(handler, config, EXPOSURE_LAYER_EXECUTION)
+        and gateway.external_catalog.write_handler_available(handler, config, EXPOSURE_LAYER_EXECUTION)
     }
     expected_execution.update(visible_execution_writes)
     expected_routable = set(gateway._tools) | routable_writes
-    runtime_only_exclusions = (dashboard_server.RUNTIME_BLOCKED_SKILLS - {"vrcforge_execute_shell"}) | {
+    runtime_only_exclusions = (RUNTIME_BLOCKED_SKILLS - {"vrcforge_execute_shell"}) | {
         # Channel-owned selection is absent from ordinary desktop/Unity catalogs.
         "vrcforge_request_project_selection",
     }
@@ -1038,7 +1043,7 @@ def test_catalog_filters_only_visible_tools_and_keeps_full_routing_metadata() ->
     assert {item.runtime_name for item in planning.visible_tools} == expected_planning
     assert {item.runtime_name for item in execution.visible_tools} == expected_execution
     for snapshot, layer in ((planning, EXPOSURE_LAYER_PLANNING), (execution, EXPOSURE_LAYER_EXECUTION)):
-        browser_visible = gateway.tool_available(gateway._tools["vrcforge_browser"], config, layer, external=False)
+        browser_visible = gateway.external_catalog.tool_available(gateway._tools["vrcforge_browser"], config, layer, external=False)
         routable = expected_routable if browser_visible else expected_routable - {"vrcforge_browser"}
         assert {item.runtime_name for item in snapshot.routable_tools} == routable
     for profile, snapshot in (
@@ -1058,7 +1063,7 @@ def test_catalog_filters_only_visible_tools_and_keeps_full_routing_metadata() ->
 
 
 def test_no_project_catalog_exposes_only_general_agent_capabilities() -> None:
-    catalog = dashboard_server._RuntimePlannerCatalog()
+    catalog = dashboard_server.create_runtime_planner_catalog()
 
     planning = catalog.read(
         EXPOSURE_LAYER_PLANNING,
@@ -1077,7 +1082,7 @@ def test_no_project_catalog_exposes_only_general_agent_capabilities() -> None:
     routable_runtime = {item.runtime_name for item in execution.routable_tools}
     setup_reads = {"vrcforge_project_lifecycle_status", "vrcforge_project_create_plan"}
     setup_writes = {"vrcforge_create_project", "vrcforge_register_project", "vrcforge_select_project"}
-    general = dashboard_server.RUNTIME_PLANNER_GENERAL_AGENT_TOOLS
+    general = scoped_catalog.RUNTIME_PLANNER_GENERAL_AGENT_TOOLS
     assert planning_runtime - general == setup_reads
     assert execution_runtime - general == setup_reads | setup_writes
     assert routable_runtime - general == setup_reads | setup_writes
@@ -1176,9 +1181,9 @@ def test_internal_indexed_catalog_loads_per_session_without_leaking_to_external_
 
 
 def test_internal_catalog_labels_core_tools_as_core_for_exact_load() -> None:
-    leaves = dashboard_server._internal_tool_block_leaves(
+    leaves = scoped_catalog.internal_tool_block_leaves(dashboard_server.AGENT_GATEWAY.runtime_planner.catalog_view.read(
         "execution", project_context_active=True,
-    )
+    ))
     health = next(item for item in leaves if item["name"] == "find_files")
     assert health["block"] == "core"
     session_id = "core-exact-load-regression"
@@ -1204,11 +1209,11 @@ def test_internal_catalog_labels_core_tools_as_core_for_exact_load() -> None:
 
 def test_no_project_planner_prompt_is_general_and_omits_unity_tools() -> None:
     planner = dashboard_server.RuntimePlannerService(
-        catalog=dashboard_server._RuntimePlannerCatalog(),
-        desktop=dashboard_server._RuntimePlannerDesktopObservation(),
+        catalog=dashboard_server.create_runtime_planner_catalog(),
+        desktop=RuntimePlannerDesktopObservation(dashboard_server.AGENT_GATEWAY.desktop.desktop_action_observation),
     )
 
-    prompt = planner._build_llm_plan_prompt(
+    prompt = legacy_prompt.build_llm_plan_prompt(planner.projection,
         r"看下Q:\虚构资料\星海アーカイブ\NebulaArchive是怎么加密的",
         [],
         project_context_active=False,
@@ -1238,8 +1243,8 @@ def test_no_project_planner_can_select_know_yourself_readiness() -> None:
             )
 
     planner = dashboard_server.RuntimePlannerService(
-        catalog=dashboard_server._RuntimePlannerCatalog(),
-        desktop=dashboard_server._RuntimePlannerDesktopObservation(),
+        catalog=dashboard_server.create_runtime_planner_catalog(),
+        desktop=RuntimePlannerDesktopObservation(dashboard_server.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=Model(),
     )
 
@@ -1256,11 +1261,11 @@ def test_no_project_planner_can_select_know_yourself_readiness() -> None:
 
 def test_connection_help_prompt_uses_docs_without_a_fixed_readiness_entrypoint() -> None:
     planner = dashboard_server.RuntimePlannerService(
-        catalog=dashboard_server._RuntimePlannerCatalog(),
-        desktop=dashboard_server._RuntimePlannerDesktopObservation(),
+        catalog=dashboard_server.create_runtime_planner_catalog(),
+        desktop=RuntimePlannerDesktopObservation(dashboard_server.AGENT_GATEWAY.desktop.desktop_action_observation),
     )
 
-    prompt = planner._build_llm_plan_prompt(
+    prompt = legacy_prompt.build_llm_plan_prompt(planner.projection,
         "MCP 一直连不上怎么办？",
         [],
         project_context_active=False,
@@ -1283,8 +1288,8 @@ def test_no_project_planner_rejects_unity_tool_while_project_turn_keeps_it() -> 
             )
 
     planner = dashboard_server.RuntimePlannerService(
-        catalog=dashboard_server._RuntimePlannerCatalog(),
-        desktop=dashboard_server._RuntimePlannerDesktopObservation(),
+        catalog=dashboard_server.create_runtime_planner_catalog(),
+        desktop=RuntimePlannerDesktopObservation(dashboard_server.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=Model(),
     )
 
@@ -1375,7 +1380,7 @@ def test_catalog_exposes_visual_audit_for_any_configured_vision_capability(
         "current_vision_config",
         return_value=vision_config,
     ):
-        planning = dashboard_server._RuntimePlannerCatalog().read(
+        planning = dashboard_server.create_runtime_planner_catalog().read(
             EXPOSURE_LAYER_PLANNING
         )
 

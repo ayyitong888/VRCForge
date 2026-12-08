@@ -108,7 +108,7 @@ def test_cancelled_after_model_reply_preserves_model_text(tmp_path, monkeypatch)
 
 
 def test_stop_after_native_compaction_keeps_committed_compaction_receipt(tmp_path, monkeypatch):
-    from runtime_planner_service import PlannerTurnMetadata
+    from backend.agent.contracts import PlannerTurnMetadata
     from tests.test_native_context_compaction import Compactor
     from tests.test_native_context_guard import _Turn
 

@@ -1,4 +1,6 @@
 from __future__ import annotations
+from backend.context import assembly as context_assembly
+from backend.context import observations
 
 from backend.host.settings import configure_paths
 import io
@@ -727,11 +729,11 @@ class DesktopExecutorTests(unittest.TestCase):
                 vision = gateway.desktop.desktop_action_vision_analysis("inspect settings", result)
                 self.assertEqual(vision["status"], "analyzed")
                 self.assertTrue(seen[-1]["dataUrl"].startswith("data:image/png;base64,"))
-            planner = object.__new__(RuntimePlannerService)
+            planner = RuntimePlannerService(catalog=None, desktop=None)
             planner._desktop = SimpleNamespace(  # type: ignore[attr-defined]  # noqa: SLF001
                 summarize_action_result=gateway.desktop.desktop_action_observation
             )
-            observation = planner._llm_loop_step_observation(  # noqa: SLF001
+            observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, planner.projection,   # noqa: SLF001
                 {"tool": "vrcforge_agent_desktop_action", "result": result, "desktopVision": vision}
             )
 

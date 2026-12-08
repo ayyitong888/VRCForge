@@ -1,13 +1,17 @@
+
+import json
+
 """Resolve installed guidance and scoped historical leads for the current work item."""
 
-from concurrent.futures import CancelledError
 import re
+from concurrent.futures import CancelledError
+from dataclasses import dataclass
 
+from agent_investigation_context import compact_investigation, investigation_context, investigation_focus
+from backend.common.values import ensure_dict
 from credential_redaction import redact_credential_text
 from diagnostic_dreaming import diagnostic_record_version
-
 from tool_discovery_search import _QUERY_FILLER_WORDS, _terms
-
 
 # These are addresses in domain receipts. A display name alone does not identify an instance.
 _ADDRESS_FIELDS = (
@@ -77,6 +81,15 @@ def _matching_clue(query_terms, label):
         if "\u4e00" <= term[0] <= "\u9fff" and any(term[i:i + 3] in label for i in range(len(term) - 2)):
             return True
     return False
+
+
+@dataclass
+class SkillSelection:
+    projection: dict
+    tool_query: str = ""
+    entry: dict | None = None
+    page_query: str = ""
+    expand: bool = False
 
 
 class KnowledgeContext:
@@ -169,10 +182,26 @@ class KnowledgeContext:
             visit(arguments, {}, True)
         return refs
 
-    def resolve(self, *, user_intent="", entities=None, selection=None, prior=None, visible=(),
-                expand=False, tool_name="", search=None, entries=None, clues=None, visible_clues=(), visible_evidence=None):
-        result = self._resolve_skill(user_intent=user_intent, entities=entities, selection=selection, prior=prior,
-                                     visible=visible, expand=expand, tool_name=tool_name, search=search, entries=entries)
+    def resolve(self, skill, *, user_intent="", entities=None, selection=None, visible=(),
+                expand=False, tool_matches=None, clues=None, visible_clues=(), visible_evidence=None):
+        result = skill.projection
+        if tool_matches is not None:
+            result["toolHints"] = self._tool_hints(tool_matches)
+        elif skill.entry:
+            terms = _terms(skill.tool_query)
+            tools = skill.entry.get("allowedTools", ())
+            ranked = sorted(tools, key=lambda tool: len(terms & _terms(tool)), reverse=True)
+            result["toolHints"] = [{"name": tool} for tool in ranked[:3] if terms & _terms(tool)]
+        if skill.expand:
+            try:
+                pages = self._read(skill.entry, result["sources"][0], visible, skill.page_query, (selection or {}).get("offset"))
+            except CancelledError:
+                result["diagnostics"] = [{"stage": "read", "status": "cancelled"}]
+            except (KeyError, OSError, RuntimeError, ValueError) as exc:
+                result["diagnostics"] = [{"stage": "read", "status": "failed", "message": redact_credential_text(str(exc))}]
+            else:
+                if pages:
+                    result["deliveries"] = pages
         if (selection or {}).get("name") and not selection.get("clueId"):
             return result
         clues = self.clue_snapshot() if clues is None else clues
@@ -213,7 +242,7 @@ class KnowledgeContext:
             result.setdefault("historicalClues", []).append(clue)
         return result
 
-    def _resolve_skill(self, *, user_intent, entities, selection, prior, visible, expand, tool_name, search, entries):
+    def select_skill(self, *, user_intent, entities, selection, prior, expand, tool_name, entries):
         selection = selection or {}
         prior = prior or {}
         objects = entities or []
@@ -238,37 +267,21 @@ class KnowledgeContext:
                 expand = expand and bool(query or objects or tool_name or user_intent == entry["name"])
             else:
                 directory = candidates or entries.values()
-                return {"sources": [], "catalog": [_pointer(row) for row in directory],
-                        "objects": objects, "toolHints": self._tool_hints(search, query or tool_name or user_intent)}
+                return SkillSelection({"sources": [], "catalog": [_pointer(row) for row in directory],
+                                      "objects": objects, "toolHints": []}, tool_query=query or tool_name or user_intent)
         if entry is None:
-            return {"sources": [], "catalog": [_pointer(row) for row in entries.values()],
-                    "objects": objects, "toolHints": []}
+            return SkillSelection({"sources": [], "catalog": [_pointer(row) for row in entries.values()],
+                                  "objects": objects, "toolHints": []})
 
         file = selection.get("file") or (previous.get("file") if previous.get("name") == entry["name"] else "") or "SKILL.md"
         if file != "SKILL.md" and file not in entry.get("supportFiles", ()):
-            return {"sources": [], "catalog": [row for row in self.catalog(entries) if row["name"] == entry["name"]],
-                    "objects": objects, "toolHints": []}
+            return SkillSelection({"sources": [], "catalog": [row for row in self.catalog(entries) if row["name"] == entry["name"]],
+                                  "objects": objects, "toolHints": []})
         source = {**_pointer(entry), "file": file}
         if not query:
             query = " ".join(dict.fromkeys(ref["value"] for ref in objects if ref["kind"] not in _ADDRESS_FIELDS))
-        hints = self._tool_hints(search, query or tool_name or user_intent)
-        if not hints and not search:
-            terms = _terms(query or tool_name or user_intent)
-            tools = entry.get("allowedTools", ())
-            ranked = sorted(tools, key=lambda tool: len(terms & _terms(tool)), reverse=True)
-            hints = [{"name": tool} for tool in ranked[:3] if terms & _terms(tool)]
-        result = {"sources": [source], "objects": objects, "toolHints": hints}
-        if expand:
-            try:
-                pages = self._read(entry, source, visible, query, selection.get("offset"))
-            except CancelledError:
-                result["diagnostics"] = [{"stage": "read", "status": "cancelled"}]
-            except (KeyError, OSError, RuntimeError, ValueError) as exc:
-                result["diagnostics"] = [{"stage": "read", "status": "failed", "message": redact_credential_text(str(exc))}]
-            else:
-                if pages:
-                    result["deliveries"] = pages
-        return result
+        return SkillSelection({"sources": [source], "objects": objects, "toolHints": []},
+                             tool_query=query or tool_name or user_intent, entry=entry, page_query=query, expand=expand)
 
     @staticmethod
     def _matches(entries, query, objects, tool_name):
@@ -292,10 +305,7 @@ class KnowledgeContext:
         return [row for score, row in ranked if score == best]
 
     @staticmethod
-    def _tool_hints(search, query):
-        if not query or not search:
-            return []
-        found = search(query)
+    def _tool_hints(found):
         hints = []
         for match in found.get("matches", ())[:2]:
             names = match["toolNames"]
@@ -347,3 +357,117 @@ class KnowledgeContext:
                     if source["file"] != "SKILL.md" else {}),
                  "start": left, "end": right, "totalChars": len(text), "text": text[left:right]}
                 for left, right in missing_delivery_spans(source, visible, start, min(len(text), start + size))]
+
+
+def project_knowledge(sources, read_preferences, list_diagnostic_records, project_root):
+    def historical_records():
+        if project_root and read_preferences()["crossSessionEnabled"]:
+            return list_diagnostic_records(project_root)
+        return []
+    return KnowledgeContext(sources, historical_records=historical_records)
+
+
+def delivered_pages(deliveries, visible):
+    shown = []
+    for page in deliveries:
+        if not missing_delivery_spans(page, visible, page["start"], page["end"]):
+            shown.append({**{k: page[k] for k in ("name", "file", "version", "start", "end", "totalChars")},
+                          "bodyVisible": page["start"] == 0 and page["end"] == page["totalChars"]})
+    return shown
+
+
+def todo_knowledge_focus(latest_feedback, active_todo, steps, human_input):
+    context = investigation_context(
+        latest_feedback, active_todo, steps,
+    )
+    live_todos = {row["progressId"] for row in active_todo
+                  if row.get("status") not in {"completed", "deleted", "cancelled"}}
+    active = [row for row in active_todo
+              if row.get("status") == "in_progress" and row.get("investigation")]
+    linked = context.get("linkedProgressIds", ())
+    focused = [row for row in active if row["progressId"] in linked]
+    if not latest_feedback and not human_input:
+        focused = active
+    knowledge_owner = focused[0] if len(focused) == 1 else None
+    # An unlinked new message can use the active work as a reference without assigning ownership.
+    reference_items = active if not linked and latest_feedback.get("clientTurnId") else focused
+    current_questions = []
+    for row in reference_items:
+        investigation = row["investigation"]
+        view = compact_investigation(investigation_focus(investigation))
+        if reports := investigation.get("useOutcomes"):
+            view["useOutcomes"] = [
+                {key: report[key][:200] if key == "note" else report[key]
+                 for key in ("experienceId", "outcome", "note", "actionStatus", "observationStatus", "attribution")
+                 if key in report} for report in reports[-3:]
+            ]
+        if view:
+            current_questions.append(view)
+    intent = str(latest_feedback.get("text") or "")
+    focus = (intent, [row["progressId"] for row in reference_items], current_questions)
+    return context, live_todos, knowledge_owner, current_questions, focus
+
+
+def knowledge_step_evidence(steps, previous_blocker):
+    objects = []
+    tool_name = ""
+    blocker = None
+    for step in steps:
+        if step.get("historical") or not step.get("actionId"):
+            continue
+        refs = KnowledgeContext.entity_refs(step.get("result"), step.get("arguments"))
+        if refs:
+            tool_name = step.get("tool", "")
+            objects.extend(ref for ref in refs if ref not in objects)
+        outcome = ensure_dict(step.get("outcome"))
+        if (outcome.get("status") or step.get("status")) in {"failed", "blocked", "not_executed"}:
+            blocker = {"tool": step.get("tool"), "reason": str(outcome.get("why") or step.get("error")
+                                                               or outcome.get("reason") or "")[:400]}
+    blocked = bool(blocker and blocker != previous_blocker)
+    return objects, tool_name, blocker, blocked
+
+
+def merge_related_knowledge(found, diagnostics, prior):
+    if diagnostics:
+        found["diagnostics"] = [*diagnostics, *found.get("diagnostics", ())]
+    if prior.get("deliveries") and found.get("sources") == prior.get("sources") and not found.get("diagnostics"):
+        pages = list(found.get("deliveries", ()))
+        pages.extend(page for page in prior["deliveries"] if page not in pages)
+        found["deliveries"] = pages
+    return found
+
+
+def stored_selection(stored, focus_changed, objects, catalog):
+    selection = stored if focus_changed and not objects else {}
+    if selection:
+        source = next((row for row in catalog if row.get("name") == selection["name"]), None)
+        if source is None:
+            selection = {}
+        elif source.get("version") != selection.get("version"):
+            selection = {key: selection[key] for key in ("name", "file")}
+    return selection
+
+
+def selection_prompt(user_intent, investigation, catalog):
+    return (
+        "Choose an installed method or a relevant historical lead for the current question. Historical leads are "
+        "tentative checks, not current facts. Use the reported effects and execution status from this investigation "
+        "to decide whether to try another lead or inspect the actual controls. For a lead return its catalog clueId. "
+        'Return {"name": "<catalog name>", "file": "<catalog file>", "query": "<short section or tool search>"} '
+        'or {"query":"<tool search>"} for discovery alone. Return {} if none applies.\n'
+        + json.dumps({"userIntent": user_intent, "currentInvestigation": investigation, "catalog": catalog},
+                     ensure_ascii=False, separators=(",", ":"))
+    )
+
+
+def selection_result(selected, catalog):
+    if not isinstance(selected, dict):
+        return {"diagnostics": [{"stage": "selection", "status": "failed", "message": "Expected a JSON object."}]}
+    clue_id = selected.get("clueId")
+    if isinstance(clue_id, str) and any(row.get("clueId") == clue_id for row in catalog):
+        return {"clueId": clue_id}
+    name = selected.get("name")
+    if not isinstance(name, str) or name not in {row.get("name") for row in catalog}:
+        return {"query": selected["query"]} if isinstance(selected.get("query"), str) else {
+            "diagnostics": [{"stage": "selection", "status": "no_match"}]}
+    return {key: selected[key] for key in ("name", "file", "query") if isinstance(selected.get(key), str)}

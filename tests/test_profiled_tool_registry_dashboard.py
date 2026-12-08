@@ -47,7 +47,7 @@ def test_runtime_profiles_keep_general_capabilities_and_add_unity_tools() -> Non
 
 
 def test_planner_catalog_preserves_model_alias_and_internal_runtime_name() -> None:
-    catalog = dashboard._RuntimePlannerCatalog().read(
+    catalog = dashboard.create_runtime_planner_catalog().read(
         "execution",
         project_context_active=True,
     )
@@ -145,9 +145,9 @@ def test_shared_general_handlers_read_project_but_reject_project_write(monkeypat
 
 
 def test_model_catalog_exposes_the_package_and_attachment_arguments_the_owners_need():
-    from runtime_planner_service import validate_planner_tool_arguments
+    from backend.tools.schemas import validate_planner_tool_arguments
 
-    catalog = dashboard._RuntimePlannerCatalog().read("execution", project_context_active=True)
+    catalog = dashboard.create_runtime_planner_catalog().read("execution", project_context_active=True)
     tools = {tool.name: tool for tool in catalog.visible_tools}
     for name, arguments in (
         ("unity_package_install_request", {"packageId": "com.example.package", "preferredManager": "vrc-get"}),

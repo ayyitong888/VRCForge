@@ -1,4 +1,7 @@
 """Real CU handlers with isolated files and no connected desktop bridge."""
+from backend.context import selection as tool_selection
+from backend.context.observations import RuntimePlannerDesktopObservation
+from backend.tools import scoped_catalog
 from backend.unity import checkpoint_io
 import asyncio
 from contextlib import nullcontext
@@ -41,20 +44,20 @@ def foreground_unity_turn(tmp_path, monkeypatch):
 @pytest.mark.parametrize(("foreground", "plan_mode", "visible"), [(True, False, True), (True, True, False), (False, False, False)])
 def test_unity_desktop_visibility_is_host_owned_without_developer_setup(tmp_path, monkeypatch, foreground, plan_mode, visible):
     import dashboard_server
-    from runtime_planner_service import RuntimePlannerService
 
     gateway, turn = foreground_unity_turn(tmp_path, monkeypatch)
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
     dashboard_server.register_agent_gateway_tools()
-    monkeypatch.setattr(dashboard_server, "_RUNTIME_PROFILED_TOOL_REGISTRY", dashboard_server._build_runtime_profiled_tool_registry())
+    registry = scoped_catalog.build_runtime_profiled_tool_registry(*gateway.external_catalog.registered_definitions())
+    monkeypatch.setattr(dashboard_server, "_RUNTIME_PROFILED_TOOL_REGISTRY", registry)
     config = gateway.external_config.ensure_config()
     assert config.developer_options_enabled is False
     assert config.computer_use_enabled is False
     with gateway.desktop.runtime_turn_context({**turn, "planMode": plan_mode}, desktop_foreground=foreground):
         assert gateway.desktop.computer_use_model_invocable(config) is visible
         layer = "planning" if plan_mode else "execution"
-        catalog = dashboard_server._RuntimePlannerCatalog().read(layer, project_context_active=True)
-        _, default_tools = RuntimePlannerService._select_plan_tools(catalog, ["core"], {}, project_context_active=True)
+        catalog = dashboard_server.create_runtime_planner_catalog().read(layer, project_context_active=True)
+        _, default_tools = tool_selection.select_plan_tools(catalog, ["core"], {}, project_context_active=True)
         assert any(tool.name == "agent_desktop_action" for tool in default_tools) is visible
     assert gateway.desktop.computer_use_model_invocable(config) is False
 
@@ -71,14 +74,14 @@ def test_question_answer_matches_composer_tool_visibility(
     import dashboard_server
     from agent_task_loop import TASK_LOOP_SCHEMA
     from dashboard_api_models import AgentQuestionAnswerRequest
-    from runtime_planner_service import RuntimePlannerService
     from tests.test_dashboard_server import bind_test_runtime_planner
 
     gateway, turn = foreground_unity_turn(tmp_path, monkeypatch)
     bind_test_runtime_planner(gateway, lambda _prompt: {"text": "{}"})
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
     dashboard_server.register_agent_gateway_tools()
-    monkeypatch.setattr(dashboard_server, "_RUNTIME_PROFILED_TOOL_REGISTRY", dashboard_server._build_runtime_profiled_tool_registry())
+    registry = scoped_catalog.build_runtime_profiled_tool_registry(*gateway.external_catalog.registered_definitions())
+    monkeypatch.setattr(dashboard_server, "_RUNTIME_PROFILED_TOOL_REGISTRY", registry)
     session_id = turn["sessionId"]
     project_root = turn["projectPath"]
     leaf = "project_environment/assets_packages"
@@ -95,9 +98,9 @@ def test_question_answer_matches_composer_tool_visibility(
     def capture(params, **_kwargs):
         active = params["_projectContextActive"]
         layer = "planning" if params["planMode"] else "execution"
-        catalog = dashboard_server._RuntimePlannerCatalog().read(layer, project_context_active=active)
+        catalog = dashboard_server.create_runtime_planner_catalog().read(layer, project_context_active=active)
         selections = gateway.runtime_sessions.internal_tool_selections(session_id)
-        _, tools = RuntimePlannerService._select_plan_tools(
+        _, tools = tool_selection.select_plan_tools(
             catalog, gateway.runtime_sessions.internal_tool_blocks(session_id),
             {"internalToolSelections": selections}, project_context_active=active,
         )
@@ -214,7 +217,8 @@ def test_native_desktop_observation_completes_and_input_links_approval(tmp_path,
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(checkpoint_io, "prepare_unity_checkpoint_sync", lambda _root: {"ok": True})
     dashboard_server.register_agent_gateway_tools()
-    monkeypatch.setattr(dashboard_server, "_RUNTIME_PROFILED_TOOL_REGISTRY", dashboard_server._build_runtime_profiled_tool_registry())
+    registry = scoped_catalog.build_runtime_profiled_tool_registry(*gateway.external_catalog.registered_definitions())
+    monkeypatch.setattr(dashboard_server, "_RUNTIME_PROFILED_TOOL_REGISTRY", registry)
     params = {"operation": operation}
     if operation == "click":
         params.update(windowHandle=101, screenshotId="screen-1", x=14, y=21)
@@ -252,7 +256,7 @@ def test_native_desktop_observation_completes_and_input_links_approval(tmp_path,
         replies.append(readback_after_approval)
     model = NativeModel([*replies, finish])
     gateway.bind_runtime_planner(RuntimePlannerService(
-        catalog=dashboard_server._RuntimePlannerCatalog(), desktop=dashboard_server._RuntimePlannerDesktopObservation(),
+        catalog=dashboard_server.create_runtime_planner_catalog(), desktop=RuntimePlannerDesktopObservation(dashboard_server.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=model, turn=NativeTurn(),
     ))
     monkeypatch.setattr(gateway.desktop, "request_desktop_action", dispatch_input)

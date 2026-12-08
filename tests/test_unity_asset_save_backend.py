@@ -48,10 +48,10 @@ def test_single_asset_save_has_matching_inner_and_external_tool_surface() -> Non
         ("vrc_save_asset", {"assetPath": "Assets/Menu.asset", "preview": False})
     ]
 
-    write_descriptor = dashboard_server.AGENT_GATEWAY.shared_agent_tool_descriptor(
+    write_descriptor = dashboard_server.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(
         "vrcforge_save_asset", write=True, exposure_layer="execution",
     )
-    preview_descriptor = dashboard_server.AGENT_GATEWAY.shared_agent_tool_descriptor(
+    preview_descriptor = dashboard_server.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(
         "vrcforge_preview_save_asset", write=False, exposure_layer="planning",
     )
     assert write_descriptor["inputSchema"]["required"] == [
@@ -60,7 +60,7 @@ def test_single_asset_save_has_matching_inner_and_external_tool_surface() -> Non
     assert "When NOT to use:" in dashboard_server.AGENT_GATEWAY._write_handlers["vrcforge_save_asset"].description
     assert preview_descriptor["name"] == "vrcforge_preview_save_asset"
 
-    internal = dashboard_server._RuntimePlannerCatalog().read(
+    internal = dashboard_server.create_runtime_planner_catalog().read(
         "execution", project_context_active=True,
     )
     internal_names = {tool.runtime_name for tool in internal.routable_tools}

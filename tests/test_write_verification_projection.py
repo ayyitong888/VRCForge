@@ -10,7 +10,7 @@ from backend.common import values as backend_values
 import dashboard_server
 from agent_tool_result_reader import bind_tool_result_context, read_tool_result
 from agent_write_verification_summary import bounded_write_verification_summary
-from runtime_planner_service import sanitize_planner_observation_text
+from backend.context.observations import sanitize_planner_observation_text
 from tests.test_native_runtime_gateway import call, finish, setup_gateway
 
 

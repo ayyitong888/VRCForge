@@ -1,3 +1,8 @@
+from backend.context import assembly as context_assembly
+from backend.context import observations
+from backend.context import prompt as legacy_prompt
+from backend.external.catalog import EXTERNAL_MCP_TYPED_WRAPPER_CAPABILITIES
+from backend.tools.contracts import WRAPPER_ONLY_WRITE_TARGETS
 from backend.workspace import readiness as workspace_readiness
 from backend.host import lifecycle as host_lifecycle
 from backend.host import cli as host_cli
@@ -142,15 +147,10 @@ from provider_test_integration_service import (
     ProviderTestServicePorts,
 )
 from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION
-from runtime_planner_service import (
-    PlannerCatalogSnapshot,
-    PlannerModelResult,
-    PlannerSkill,
-    PlannerTool,
-    PlannerTurnMetadata,
-    RUNTIME_PLANNER_TOOL_OBSERVATION_MAX_CHARS,
-    RuntimePlannerService,
-)
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerSkill, PlannerTool
+from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
+from backend.context.observations import RUNTIME_PLANNER_TOOL_OBSERVATION_MAX_CHARS
+from runtime_planner_service import RuntimePlannerService
 from scripts.evaluate_agent_harness import _find_runtime_receipt
 from skill_packages import SkillPackageError, SkillPackageService
 from skill_package_controller import SkillPackageController
@@ -190,7 +190,7 @@ class _TestRuntimePlannerCatalog:
         visible_tools = tuple(
             self._tool(tool)
             for tool in self._gateway._tools.values()
-            if self._gateway.tool_available(tool, config, exposure_layer)
+            if self._gateway.external_catalog.tool_available(tool, config, exposure_layer)
         )
         skills = tuple(
             PlannerSkill(
@@ -868,7 +868,7 @@ class DashboardServerTests(unittest.TestCase):
             listed = call("list_conversations")
             self.assertEqual([row["chatLink"] for row in listed["items"]], [link])
             for tool, result in [("list_conversations", listed), ("read_conversation", second)]:
-                observation = dashboard_server.RUNTIME_PLANNER.native_result_observation({
+                observation = dashboard_server.RUNTIME_PLANNER.projection.observe_result({
                     "tool": f"vrcforge_{tool}", "kind": "skill", "status": "completed", "result": result,
                 })["observation"]
                 self.assertIn(link, observation)
@@ -917,7 +917,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertFalse(tail["messages"][0]["truncated"])
             self.assertEqual(tail["nextOffset"], 2)
             self.assertEqual(read({**params, "offset": tail["nextOffset"]})["messages"][0]["text"], "Another question.")
-            observation = dashboard_server.RUNTIME_PLANNER.native_result_observation({
+            observation = dashboard_server.RUNTIME_PLANNER.projection.observe_result({
                 "tool": "vrcforge_read_conversation", "kind": "skill", "status": "completed", "result": tail,
             })["observation"]
             projected = json.JSONDecoder().raw_decode(observation.split("structuredEvidence=", 1)[1])[0]["data"]
@@ -3854,7 +3854,7 @@ class DashboardServerTests(unittest.TestCase):
                 use_test_runtime_planner(
                     dashboard_server.AGENT_GATEWAY,
                     lambda _prompt: next(responses),
-                    catalog=dashboard_server._RuntimePlannerCatalog(),
+                    catalog=dashboard_server.create_runtime_planner_catalog(),
                 ),
                 TestClient(dashboard_server.app) as client,
             ):
@@ -4734,7 +4734,7 @@ class DashboardServerTests(unittest.TestCase):
             observe = gateway.runtime_observe(project_root=str(project_a))
             titles = {item["title"] for item in observe["goals"]["items"]}
             bind_test_runtime_planner(gateway, lambda _prompt: {})
-            prompt = gateway.runtime_planner._message_with_runtime_context("continue", observe)  # noqa: SLF001
+            prompt = context_assembly.message_with_runtime_context(gateway.runtime_planner.projection, "continue", observe)  # noqa: SLF001
 
         self.assertEqual(titles, {"Goal A", "Goal A paused"})
         self.assertIn("Long-running goals:", prompt)
@@ -8933,7 +8933,7 @@ class DashboardServerTests(unittest.TestCase):
             name
             for name, handler in gateway._write_handlers.items()
             if name not in gateway._tools
-            and name not in dashboard_server.WRAPPER_ONLY_WRITE_TARGETS
+            and name not in WRAPPER_ONLY_WRITE_TARGETS
             and not handler.advanced
         }
         self.assertTrue(real_write_handlers)
@@ -8962,8 +8962,8 @@ class DashboardServerTests(unittest.TestCase):
                 enabled=False,
             ),
         ):
-            planning = dashboard_server._RuntimePlannerCatalog().read("planning")
-            execution = dashboard_server._RuntimePlannerCatalog().read("execution")
+            planning = dashboard_server.create_runtime_planner_catalog().read("planning")
+            execution = dashboard_server.create_runtime_planner_catalog().read("execution")
 
         planning_visible = {tool.name for tool in planning.visible_tools}
         planning_routable = {tool.runtime_name: tool for tool in planning.routable_tools}
@@ -8987,10 +8987,10 @@ class DashboardServerTests(unittest.TestCase):
         repair_name = "vrcforge_repair_project_chat_store"
         self.assertEqual(
             gateway._write_handlers[repair_name].external_mcp_capability,
-            dashboard_server.EXTERNAL_MCP_TYPED_WRAPPER_CAPABILITIES[repair_name],
+            EXTERNAL_MCP_TYPED_WRAPPER_CAPABILITIES[repair_name],
         )
         self.assertEqual(
-            dashboard_server.WRAPPER_ONLY_WRITE_TARGETS.intersection(execution_tools),
+            WRAPPER_ONLY_WRITE_TARGETS.intersection(execution_tools),
             {repair_name},
         )
         self.assertTrue(execution_tools[repair_name].write)
@@ -9013,7 +9013,7 @@ class DashboardServerTests(unittest.TestCase):
                 gateway,
                 lambda _prompt: {"action": "reply", "reply": "unused"},
             )
-            prompt = planner._build_llm_plan_prompt(
+            prompt = legacy_prompt.build_llm_plan_prompt(planner.projection,
                 "continue after tool execution",
                 history=[],
                 loop_state=[
@@ -9054,7 +9054,7 @@ class DashboardServerTests(unittest.TestCase):
                     },
                 ],
             )
-            observation = planner._llm_loop_step_observation(
+            observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, planner.projection,
                 {
                     "tool": "shell",
                     "result": {
@@ -9534,7 +9534,7 @@ class DashboardServerTests(unittest.TestCase):
             )
             with (
                 bind_test_unity_path_guard(guard),
-                use_test_runtime_planner(dashboard_server.AGENT_GATEWAY, lambda _prompt: next(responses), catalog=dashboard_server._RuntimePlannerCatalog()),
+                use_test_runtime_planner(dashboard_server.AGENT_GATEWAY, lambda _prompt: next(responses), catalog=dashboard_server.create_runtime_planner_catalog()),
                 TestClient(dashboard_server.app) as client,
             ):
                 low = client.post(
@@ -9624,7 +9624,7 @@ class DashboardServerTests(unittest.TestCase):
                 use_test_runtime_planner(
                     dashboard_server.AGENT_GATEWAY,
                     lambda _prompt: next(responses),
-                    catalog=dashboard_server._RuntimePlannerCatalog(),
+                    catalog=dashboard_server.create_runtime_planner_catalog(),
                 ),
                 TestClient(dashboard_server.app) as client,
             ):
@@ -9720,7 +9720,7 @@ class DashboardServerTests(unittest.TestCase):
                 use_test_runtime_planner(
                     dashboard_server.AGENT_GATEWAY,
                     lambda _prompt: next(responses),
-                    catalog=dashboard_server._RuntimePlannerCatalog(),
+                    catalog=dashboard_server.create_runtime_planner_catalog(),
                 ),
                 TestClient(dashboard_server.app) as client,
             ):
@@ -12014,7 +12014,7 @@ class DashboardServerTests(unittest.TestCase):
         observed_skill = next(item for item in observed_registry["skills"] if item["name"] == "face-tuning-workflow")
         self.assertNotIn("vrcforge_refresh_execution_target", observed_skill["allowedTools"])
 
-        planner_catalog = dashboard_server._RuntimePlannerCatalog().read(
+        planner_catalog = dashboard_server.create_runtime_planner_catalog().read(
             "execution", project_context_active=True
         )
         planner_tool_names = {item.name for item in planner_catalog.visible_tools}
@@ -16051,7 +16051,7 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertEqual((result["status"], result["processId"]), ("launched", 17))
                 self.assertEqual(handler.handler({"projectPath": str(project)})["status"], "already_open")
                 launch.assert_called_once_with([str(editor), "-projectPath", project.as_posix()], editor, project)
-            catalog = dashboard_server._RuntimePlannerCatalog()
+            catalog = dashboard_server.create_runtime_planner_catalog()
             for layer, visible in (("execution", True), ("planning", False)):
                 nodes = catalog.read(layer, project_context_active=True).visible_tools
                 self.assertEqual([(t.name, t.block) for t in nodes if t.runtime_name == name],

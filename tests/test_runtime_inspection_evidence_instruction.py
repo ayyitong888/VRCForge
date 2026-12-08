@@ -1,8 +1,11 @@
 """Both planner protocols must retain read-only evidence limitations."""
+from backend.context import native as native_context
+from backend.context import prompt as legacy_prompt
 
 import pytest
 
-from runtime_planner_service import PlannerCatalogSnapshot, RuntimePlannerService
+from backend.tools.contracts import PlannerCatalogSnapshot
+from runtime_planner_service import RuntimePlannerService
 
 
 class Catalog:
@@ -19,10 +22,10 @@ def test_inspection_claims_follow_visible_evidence_scope(native, project):
                   project_path="C:/fixture" if project else None,
                   global_instructions="", project_instructions="")
     if native:
-        request, _ = planner._build_native_plan_request([], **kwargs)
+        request, _ = native_context.build_native_plan_request(planner.projection, [], **kwargs)
         prompt = request["instructions"]
     else:
-        prompt = planner._build_llm_plan_prompt("Inspect only", [], **kwargs)
+        prompt = legacy_prompt.build_llm_plan_prompt(planner.projection, "Inspect only", [], **kwargs)
     for rule in (
         "Read a retained result page only if it contains evidence the task still needs",
         "Distinguish configured bindings from observed behavior",
@@ -38,10 +41,10 @@ def test_troubleshooting_guidance_reaches_both_runtime_protocols(native, project
                   internal_tool_blocks=["core"], project_path="C:/fixture" if project else None,
                   global_instructions="", project_instructions="")
     if native:
-        request, _ = planner._build_native_plan_request([], **kwargs)
+        request, _ = native_context.build_native_plan_request(planner.projection, [], **kwargs)
         prompt = request["instructions"]
     else:
-        prompt = planner._build_llm_plan_prompt("Diagnose the reported failure", [], **kwargs)
+        prompt = legacy_prompt.build_llm_plan_prompt(planner.projection, "Diagnose the reported failure", [], **kwargs)
     assert "Start from the actual error and existing receipts" in prompt
     assert "when it can resolve a concrete uncertainty" in prompt
     assert "smallest targeted check" in prompt

@@ -6,7 +6,7 @@ from contextlib import nullcontext
 
 import pytest
 
-from runtime_planner_service import PlannerTurnMetadata
+from backend.agent.contracts import PlannerTurnMetadata
 from tests.test_native_runtime_gateway import call, runtime_state
 from tests.test_sub_agent_runtime_integration import _child_gateway, _finish
 

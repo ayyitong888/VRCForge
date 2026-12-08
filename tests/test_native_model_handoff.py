@@ -1,3 +1,5 @@
+from backend.context import budget as context_budget
+from backend.context import native as native_context
 import json
 from pathlib import PureWindowsPath
 
@@ -66,7 +68,7 @@ def _pair(state, index, *, wait=False):
 
 
 def _request(planner, snapshot, observe=None):
-    return planner._build_native_plan_request(snapshot["messages"], observe=observe or {}, exposure_layer="execution",
+    return native_context.build_native_plan_request(planner.projection, snapshot["messages"], observe=observe or {}, exposure_layer="execution",
         project_context_active=False, project_path="", internal_tool_blocks=(),
         global_instructions="ORIGINAL_AGENT_RULES", project_instructions="EXACT_PROJECT_AGENTS")[0]
 
@@ -438,16 +440,16 @@ def test_successful_native_compaction_at_or_above_trigger_pauses_without_locking
     assert not store._read_only_path("s").exists()
     assert restored.native_conversation("s", binding="b")["compactionPressureLimit"] == 16_000
 
-    resumed = NativeRuntimeTurn(restored, planner, "s", "current", "b", "", [], None, None, None, compaction_only=True)
-    real_guard = planner.native_context_guard
+    resumed = NativeRuntimeTurn(restored, planner.projection.observe_result, "s", "current", "b", "", [], None, None, None, compaction_only=True)
+    real_guard = context_budget.native_context_guard
 
     measured = 14_000
 
-    def at_pressure(request, **kwargs):
-        guard = real_guard(request, **kwargs)
+    def at_pressure(metadata, work_budget, request, **kwargs):
+        guard = real_guard(metadata, work_budget, request, **kwargs)
         return {**guard, "beforeTokens": measured, "blocked": measured >= guard["hardLimitTokens"]}
 
-    monkeypatch.setattr(planner, "native_context_guard", at_pressure)
+    monkeypatch.setattr(context_budget, "native_context_guard", at_pressure)
     resumed.allow_pressure_send = True
     assert plan(planner, resumed)["nextStep"] == "done"
     resumed.allow_pressure_send = False

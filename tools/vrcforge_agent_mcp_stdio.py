@@ -961,7 +961,7 @@ def run_stdio_server(
     def call_tool(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if tool_name in {"vrcforge_list_tool_blocks", "vrcforge_load_tool_block", "vrcforge_unload_tool_block",
                          "vrcforge_list_prompts", "vrcforge_get_prompt"}:
-            from runtime_planner_service import validate_planner_tool_arguments
+            from backend.tools.schemas import validate_planner_tool_arguments
 
             controls = catalogue.prompt_controls() if tool_name.endswith("prompt") or tool_name.endswith("prompts") else catalogue.block_controls()
             descriptor = next(item for item in controls if item["name"] == tool_name)

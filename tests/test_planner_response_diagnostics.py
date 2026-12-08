@@ -2,7 +2,8 @@ import json
 
 import pytest
 
-from runtime_planner_service import PlannerModelResult, parse_llm_plan_response
+from backend.agent.contracts import PlannerModelResult
+from backend.agent.responses import parse_llm_plan_response
 from test_runtime_planner_service import FakeModel, service
 
 

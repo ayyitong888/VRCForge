@@ -1,3 +1,6 @@
+from backend.agent import responses as planner_responses
+from backend.context import assembly as context_assembly
+from backend.context import observations
 import json
 import os
 import re
@@ -14,12 +17,9 @@ from agent_tool_result_reader import (
     read_tool_result,
     retain_model_information,
 )
-from runtime_planner_service import (
-    PlannerCatalogSnapshot,
-    PlannerTool,
-    RuntimePlannerService,
-    sanitize_planner_observation_text,
-)
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
+from runtime_planner_service import RuntimePlannerService
+from backend.context.observations import sanitize_planner_observation_text
 
 
 @pytest.mark.parametrize("native", [False, True], ids=["legacy", "native"])
@@ -41,11 +41,11 @@ def test_owned_shell_process_output_reaches_model_and_retained_pages(native: boo
         result.update(lineOffset=1, nextLineOffset=20, lineCount=35, cursor=len(output))
     step = {"index": 0, "kind": "skill", "tool": "vrcforge_shell_process", "status": "executed",
             "actionId": "audit-action", "result": result, "outcome": {"status": "completed"}}
-    complete = planner.complete_model_information(step, native_contract=native)
+    complete = context_assembly.complete_model_information(planner.projection, step, native_contract=native)
     step.update(retain_model_information("audit-owner", "audit-turn", "", step, {"text": complete},
                                          sanitize_planner_observation_text))
-    observation = (planner.native_result_observation(step)["observation"] if native
-                   else planner._llm_loop_step_observation(step))
+    observation = (planner.projection.observe_result(step)["observation"] if native
+                   else observations.llm_loop_step_observation(context_assembly.complete_model_information, planner.projection, step))
     assert marker in observation
     assert "modelInformationContinuation=" in observation
     assert "PRIVATE_CONTROL_TOKEN" not in complete
@@ -196,7 +196,7 @@ def test_poll_correction_requests_existing_tool_block_before_invocation(native):
     if native:
         control = PlannerTool("vrcforge_runtime_action", "", "control", effect="session")
         receipt = call("wrong-poll", control.name, payload)
-        admission, rejected = planner._native_action_payload(receipt, [control, loader], catalog=catalog)
+        admission, rejected = planner_responses.native_action_payload(receipt, [control, loader], catalog=catalog)
         assert admission is None
         guidance = rejected["summary"]
     else:

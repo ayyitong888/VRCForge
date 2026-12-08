@@ -152,7 +152,7 @@ def test_responses_transport_keeps_exact_admitted_sibling_when_name_is_unadverti
 
 
 def test_unload_revokes_queued_read_before_local_read_prefetch(tmp_path):
-    from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool
+    from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
 
     block = "fixture/read"
     name = "fixture_read"
@@ -197,7 +197,8 @@ def test_unload_revokes_queued_read_before_local_read_prefetch(tmp_path):
     '<tool_call><function=read_one><parameter=path>fixture.txt</parameter></function></tool_call>',
 ])
 def test_legacy_dispatch_uses_the_same_alias_schema_and_loaded_authority(text):
-    from runtime_planner_service import PlannerCatalogSnapshot, PlannerModelResult, PlannerTool
+    from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
+    from backend.agent.contracts import PlannerModelResult
     from tests.test_runtime_planner_service import FakeCatalog, FakeModel, service
 
     tool = PlannerTool("read_one", "Read a file.", "read/debug", block="fixture/read", write=False,
@@ -214,7 +215,7 @@ def test_legacy_dispatch_uses_the_same_alias_schema_and_loaded_authority(text):
 
 
 def test_ambiguous_legacy_tool_envelope_is_never_parsed_as_its_inner_json_plan():
-    from runtime_planner_service import parse_llm_plan_response
+    from backend.agent.responses import parse_llm_plan_response
 
     response = ('<tool_call><function=call_tool><parameter=arguments>{"action":"reply","reply":"inner"}'
                 '</parameter><parameter=arguments>{}</parameter></function></tool_call>')

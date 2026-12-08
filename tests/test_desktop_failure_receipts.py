@@ -1,3 +1,5 @@
+from backend.context.observations import RuntimePlannerDesktopObservation
+from backend.tools import scoped_catalog
 from types import SimpleNamespace
 
 import pytest
@@ -82,7 +84,8 @@ def test_gateway_recovers_after_desktop_preflight_failure(tmp_path, monkeypatch)
     gateway, turn = foreground_unity_turn(tmp_path, monkeypatch)
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
     dashboard_server.register_agent_gateway_tools()
-    monkeypatch.setattr(dashboard_server, "_RUNTIME_PROFILED_TOOL_REGISTRY", dashboard_server._build_runtime_profiled_tool_registry())
+    registry = scoped_catalog.build_runtime_profiled_tool_registry(*gateway.external_catalog.registered_definitions())
+    monkeypatch.setattr(dashboard_server, "_RUNTIME_PROFILED_TOOL_REGISTRY", registry)
 
     def dispatch(request, **_scope):
         if request["params"]["operation"] == "focus_window":
@@ -99,7 +102,7 @@ def test_gateway_recovers_after_desktop_preflight_failure(tmp_path, monkeypatch)
         finish,
     ])
     gateway.bind_runtime_planner(RuntimePlannerService(
-        catalog=dashboard_server._RuntimePlannerCatalog(), desktop=dashboard_server._RuntimePlannerDesktopObservation(),
+        catalog=dashboard_server.create_runtime_planner_catalog(), desktop=RuntimePlannerDesktopObservation(dashboard_server.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=model, turn=NativeTurn(),
     ))
     result = gateway.runtime_message({**turn, "message": "Identify the current Unity window."}, desktop_foreground=True)

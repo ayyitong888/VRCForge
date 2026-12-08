@@ -2,10 +2,8 @@
 import pytest
 from backend.unity import capture as unity_capture, vision_audit
 import dashboard_server as dashboard
-from runtime_planner_service import (
-    planner_tool_input_schema, validate_planner_tool_arguments,
-    managed_multi_capture_receipt, managed_multi_visual_audit_consumed_without_retry,
-)
+from backend.tools.schemas import planner_tool_input_schema, validate_planner_tool_arguments
+from backend.context.observations import managed_multi_capture_receipt, managed_multi_visual_audit_consumed_without_retry
 from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
 
 
@@ -116,14 +114,14 @@ def test_native_invalid_audit_can_correct_and_finish(tmp_path, multi):
     catalog = gateway.runtime_planner._catalog
     fixture_tool = catalog._tool
     catalog._tool = lambda value: replace(fixture_tool(value), block="core", input_schema=
-        gateway.shared_agent_tool_descriptor(value.name, write=False, exposure_layer="execution")["inputSchema"]) if value.name == audit_tool else fixture_tool(value)
+        gateway.external_catalog.shared_agent_tool_descriptor(value.name, write=False, exposure_layer="execution")["inputSchema"]) if value.name == audit_tool else fixture_tool(value)
     fixture_read = catalog.read
     def read_catalog(*args, **kwargs):
         snapshot = fixture_read(*args, **kwargs)
         # Production exposes task-internal vision to Runtime, not external MCP.
         if multi:
             internal = gateway._tools[audit_tool]
-            if gateway.tool_available(internal, gateway.external_config.ensure_config(), external=False):
+            if gateway.external_catalog.tool_available(internal, gateway.external_config.ensure_config(), external=False):
                 snapshot = replace(snapshot, visible_tools=(*snapshot.visible_tools, catalog._tool(internal)))
         return snapshot
     catalog.read = read_catalog

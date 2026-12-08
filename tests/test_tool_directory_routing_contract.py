@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.tools import scoped_catalog
 
 import dashboard_server
 import pytest
@@ -54,7 +55,7 @@ def test_directory_projection_and_runtime_catalog_agree() -> None:
     for runtime_name, expected_owner in _OWNER_CONTRACT.items():
         assert runtime_name in by_leaf[expected_owner]
 
-    catalog = dashboard_server._RuntimePlannerCatalog().read(
+    catalog = dashboard_server.create_runtime_planner_catalog().read(
         "execution", project_context_active=True
     )
     actual = {tool.runtime_name: tool.block for tool in catalog.routable_tools}
@@ -116,7 +117,7 @@ def test_core_tools_remain_resident_but_are_not_claimed_by_lazy_leaves() -> None
         internal_tool_block_for_name("vrcforge_" + name, "unity") == "core"
         for name in core_names
     )
-    catalog = dashboard_server._RuntimePlannerCatalog().read(
+    catalog = dashboard_server.create_runtime_planner_catalog().read(
         "planning", project_context_active=True
     )
     actual = {tool.runtime_name: tool.block for tool in catalog.visible_tools}
@@ -140,7 +141,7 @@ def test_core_tools_remain_resident_but_are_not_claimed_by_lazy_leaves() -> None
 def test_full_catalog_reaches_the_same_non_core_leaf(
     exposure_layer: str, project_context_active: bool
 ) -> None:
-    catalog = dashboard_server._RuntimePlannerCatalog().read(
+    catalog = dashboard_server.create_runtime_planner_catalog().read(
         exposure_layer, project_context_active=project_context_active
     )
     expected = {
@@ -154,9 +155,9 @@ def test_full_catalog_reaches_the_same_non_core_leaf(
         for tool in catalog.visible_tools
         if tool.block == "core"
     }
-    leaves = dashboard_server._internal_tool_block_leaves(
+    leaves = scoped_catalog.internal_tool_block_leaves(dashboard_server.AGENT_GATEWAY.runtime_planner.catalog_view.read(
         exposure_layer, project_context_active=project_context_active
-    )
+    ))
     directory = build_internal_tool_block_tree(
         loaded_blocks={"core"}, leaves=leaves
     )
@@ -173,7 +174,7 @@ def test_full_catalog_reaches_the_same_non_core_leaf(
     assert core_runtime_names
     native_core = (
         set(_CORE_TOOLS)
-        | set(dashboard_server.RUNTIME_PLANNER_CORE_AGENT_TOOLS)
+        | set(scoped_catalog.RUNTIME_PLANNER_CORE_AGENT_TOOLS)
     )
     assert core_runtime_names <= native_core | {"vrcforge_list_internal_tool_blocks"}
 
@@ -184,6 +185,8 @@ def test_desktop_directory_reports_settings_and_turn_grant_separately(tmp_path, 
     isolated = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "_desktop", isolated.desktop)
     monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.external_config, "ensure_config", isolated.external_config.ensure_config)
+    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.external_catalog, "desktop", isolated.desktop)
+    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.runtime_planner, "_catalog", dashboard_server.create_runtime_planner_catalog())
     name = "agent_desktop_action"
     owner = "core"
     params = {"block": owner, "tools": [name], "exposureLayer": "execution"}

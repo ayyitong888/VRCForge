@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
 from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
 
 

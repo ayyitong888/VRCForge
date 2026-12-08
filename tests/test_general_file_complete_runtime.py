@@ -1,6 +1,6 @@
 import dashboard_server
 from agent_tool_result_reader import bind_tool_result_context, read_tool_result, retain_model_information
-from runtime_planner_service import planner_read_output_evidence, sanitize_planner_observation_text
+from backend.context.observations import planner_read_output_evidence, sanitize_planner_observation_text
 
 
 def test_runtime_file_tail_survives_old_byte_and_character_limits(tmp_path):

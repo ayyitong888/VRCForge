@@ -1,4 +1,5 @@
 """Cross-block loader rejections must report the authoritative owner block."""
+from backend.tools import scoped_catalog
 import dashboard_server
 from concurrent.futures import ThreadPoolExecutor
 
@@ -10,9 +11,9 @@ SHAPES = "unity_scan_blendshapes"
 
 
 def _execution_leaves():
-    return dashboard_server._internal_tool_block_leaves(
+    return scoped_catalog.internal_tool_block_leaves(dashboard_server.AGENT_GATEWAY.runtime_planner.catalog_view.read(
         "execution", project_context_active=True
-    )
+    ))
 
 
 def _load(session_id, block, tools):
@@ -77,7 +78,7 @@ def test_mixed_avatar_load_returns_independently_executable_leaf_calls():
         assert "exact requested tools" not in str(result.get("nextActions"))
         for call in result["loadCalls"]:
             assert _load("", **call["arguments"])["selectedTools"] == call["arguments"]["tools"]
-        observation = dashboard_server.RUNTIME_PLANNER.native_result_observation({
+        observation = dashboard_server.RUNTIME_PLANNER.projection.observe_result({
             "tool": "vrcforge_load_internal_tool_block", "status": "failed", "result": result,
         }, project_context_active=True)
         assert observation["loadCalls"] == result["loadCalls"]

@@ -80,7 +80,7 @@ def test_omitted_root_defaults_match_explicit_root_and_keep_argument_snapshot():
 
 
 def test_registered_gameobject_schema_rejects_root_path_via_real_planner_validator():
-    from runtime_planner_service import validate_planner_tool_arguments
+    from backend.tools.schemas import validate_planner_tool_arguments
     from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 
     result = validate_planner_tool_arguments(

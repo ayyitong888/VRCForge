@@ -1,17 +1,16 @@
 """Prompt construction reuses one scoped snapshot, never a global catalog cache."""
 from __future__ import annotations
+from backend.context import assembly as context_assembly
+from backend.context import native as native_context
+from backend.context import prompt as legacy_prompt
 
 import copy
 from dataclasses import dataclass, field
 
 import pytest
 
-from runtime_planner_service import (
-    PlannerCatalogSnapshot,
-    PlannerSkill,
-    PlannerTool,
-    RuntimePlannerService,
-)
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerSkill, PlannerTool
+from runtime_planner_service import RuntimePlannerService
 
 
 @dataclass
@@ -25,12 +24,12 @@ class CountingCatalog:
         return self.execution if layer == "execution" else self.planning
 
 
-class IndependentContextPlanner(RuntimePlannerService):
-    """Model the former independent context read, for byte-for-byte parity."""
-
-    def _message_with_runtime_context(self, message, observe, **kwargs):
+def independent_context_read(operation):
+    """Model the former independent catalog read for byte-for-byte parity."""
+    def project(*args, **kwargs):
         kwargs.pop("catalog", None)
-        return super()._message_with_runtime_context(message, observe, **kwargs)
+        return operation(*args, **kwargs)
+    return project
 
 
 def _catalog():
@@ -59,15 +58,18 @@ OBSERVE = {
 
 @pytest.mark.parametrize("active", [True, False])
 @pytest.mark.parametrize("layer", ["planning", "execution"])
-def test_legacy_prompt_uses_one_snapshot_and_preserves_context_and_schemas(active, layer):
+def test_legacy_prompt_uses_one_snapshot_and_preserves_context_and_schemas(active, layer, monkeypatch):
     catalog = _catalog()
     planner = RuntimePlannerService(catalog=catalog, desktop=object())
     reference_catalog = _catalog()
-    reference = IndependentContextPlanner(catalog=reference_catalog, desktop=object())
+    reference = RuntimePlannerService(catalog=reference_catalog, desktop=object())
     arguments = dict(observe=copy.deepcopy(OBSERVE), exposure_layer=layer, project_context_active=active)
 
-    prompt = planner._build_llm_plan_prompt("Inspect", [], **arguments)
-    expected = reference._build_llm_plan_prompt("Inspect", [], **arguments)
+    prompt = legacy_prompt.build_llm_plan_prompt(planner.projection, "Inspect", [], **arguments)
+    with monkeypatch.context() as reference_patch:
+        reference_patch.setattr(context_assembly, "message_with_runtime_context",
+                                independent_context_read(context_assembly.message_with_runtime_context))
+        expected = legacy_prompt.build_llm_plan_prompt(reference.projection, "Inspect", [], **arguments)
 
     assert catalog.reads == [(layer, active)]
     assert reference_catalog.reads == [(layer, active), (layer, active)]
@@ -80,18 +82,21 @@ def test_legacy_prompt_uses_one_snapshot_and_preserves_context_and_schemas(activ
 
 @pytest.mark.parametrize("active", [True, False])
 @pytest.mark.parametrize("layer", ["planning", "execution"])
-def test_native_snapshot_reuse_preserves_fixed_prefix_tools_and_history(active, layer):
+def test_native_snapshot_reuse_preserves_fixed_prefix_tools_and_history(active, layer, monkeypatch):
     catalog = _catalog()
     planner = RuntimePlannerService(catalog=catalog, desktop=object())
-    reference = IndependentContextPlanner(catalog=_catalog(), desktop=object())
+    reference = RuntimePlannerService(catalog=_catalog(), desktop=object())
     messages = [{"role": "user", "content": "Exact request\n  with spaces"}]
     original_messages = copy.deepcopy(messages)
     arguments = dict(observe=copy.deepcopy(OBSERVE), exposure_layer=layer, project_context_active=active,
                      project_path=None, internal_tool_blocks=None, global_instructions="",
                      project_instructions="")
 
-    request, _ = planner._build_native_plan_request(messages, **arguments)
-    expected, _ = reference._build_native_plan_request(messages, **arguments)
+    request, _ = native_context.build_native_plan_request(planner.projection, messages, **arguments)
+    with monkeypatch.context() as reference_patch:
+        reference_patch.setattr(context_assembly, "runtime_context_slot_texts",
+                                independent_context_read(context_assembly.runtime_context_slot_texts))
+        expected, _ = native_context.build_native_plan_request(reference.projection, messages, **arguments)
 
     assert catalog.reads == ([("execution", active), ("planning", active)] if layer == "execution"
                              else [("planning", active)])
@@ -104,12 +109,12 @@ def test_native_snapshot_reuse_preserves_fixed_prefix_tools_and_history(active, 
 def test_catalog_is_fresh_for_each_prompt_and_profile():
     catalog = _catalog()
     planner = RuntimePlannerService(catalog=catalog, desktop=object())
-    first = planner._build_llm_plan_prompt("Inspect", [], project_context_active=False)
+    first = legacy_prompt.build_llm_plan_prompt(planner.projection, "Inspect", [], project_context_active=False)
     catalog.planning = PlannerCatalogSnapshot(
         visible_tools=(PlannerTool("new_read", "Read new data.", "read", block="core", write=False),),
         skills=(PlannerSkill("new-guide", source="user", skill_type="package"),),
     )
-    second = planner._build_llm_plan_prompt("Inspect", [], project_context_active=True)
+    second = legacy_prompt.build_llm_plan_prompt(planner.projection, "Inspect", [], project_context_active=True)
 
     assert catalog.reads == [("planning", False), ("planning", True)]
     assert "asset-guide" in first and "new-guide" not in first
@@ -121,7 +126,7 @@ def test_standalone_context_still_reads_its_own_snapshot():
     catalog = _catalog()
     planner = RuntimePlannerService(catalog=catalog, desktop=object())
 
-    context = planner.complete_runtime_context_information(copy.deepcopy(OBSERVE), project_context_active=False)
+    context = context_assembly.complete_runtime_context_information(planner.projection, copy.deepcopy(OBSERVE), project_context_active=False)
 
     assert catalog.reads == [("planning", False)]
     assert "asset-guide" in context and "Exact attachment fact." in context
@@ -134,7 +139,7 @@ def test_connection_guidance_exposes_the_readiness_tool_under_its_runtime_alias(
     snapshot = PlannerCatalogSnapshot(visible_tools=(readiness,))
     planner = RuntimePlannerService(catalog=CountingCatalog(snapshot, snapshot), desktop=object())
 
-    prompt = planner._build_llm_plan_prompt("Connection failed", [], project_context_active=active)
+    prompt = legacy_prompt.build_llm_plan_prompt(planner.projection, "Connection failed", [], project_context_active=active)
 
     assert "- custom_readiness runtimeAlias=vrcforge_know_yourself: When to use: Inspect readiness." in prompt
     assert "discover and load the relevant read-only diagnostic tools" in prompt
@@ -154,7 +159,7 @@ def test_connection_guidance_never_invents_or_exposes_an_unavailable_readiness_t
     snapshot = PlannerCatalogSnapshot(visible_tools=(readiness,) if readiness else ())
     planner = RuntimePlannerService(catalog=CountingCatalog(snapshot, snapshot), desktop=object())
 
-    prompt = planner._build_llm_plan_prompt("Inspect", [], internal_tool_blocks=["core"])
+    prompt = legacy_prompt.build_llm_plan_prompt(planner.projection, "Inspect", [], internal_tool_blocks=["core"])
 
     assert "Readiness and connection diagnosis:" not in prompt
     assert "call custom_readiness before" not in prompt

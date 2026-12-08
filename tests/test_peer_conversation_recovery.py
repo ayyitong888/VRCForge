@@ -102,7 +102,7 @@ def test_restarted_wake_chain_reaches_model_tool_and_human_restarts_it(tmp_path,
                            "plan/preview", tool, effect="session")
     restored.register_tool("vrcforge_load_internal_tool_block", "When to use: load. When NOT to use: write.",
                            "read/debug", host.load_internal_tool_block, effect="session")
-    restored.runtime_planner._catalog = host._RuntimePlannerCatalog()
+    restored.runtime_planner._catalog = host.create_runtime_planner_catalog()
 
     def run_queued(project=None):
         return asyncio.run(host.app_agent_runtime_message(host.AgentRuntimeMessageRequest(

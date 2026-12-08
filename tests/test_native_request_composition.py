@@ -6,11 +6,8 @@ from native_request_composition import (
     generated_message_digest,
     result_page_ledger,
 )
-from runtime_planner_service import (
-    _bind_native_image_blocks,
-    _native_measurement_projection,
-    _refresh_native_provenance,
-)
+from backend.context.attachments import _bind_native_image_blocks, _refresh_native_provenance
+from backend.context.budget import _native_measurement_projection
 
 
 def _host_messages():

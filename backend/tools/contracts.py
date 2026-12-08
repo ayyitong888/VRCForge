@@ -1,8 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from types import MappingProxyType
+from typing import Any, Callable, Mapping, Protocol, Sequence
+
+from backend.tools import schemas
 
 from desktop_worker import DesktopActionBrokerError
 from external_tool_result_contract import build_external_tool_error
@@ -186,3 +189,97 @@ def normalize_exposure_layer(value: Any) -> str:
     if layer not in {EXPOSURE_LAYER_PLANNING, EXPOSURE_LAYER_EXECUTION}:
         raise AgentGatewayError("exposureLayer must be planning or execution.", status_code=400)
     return layer
+
+
+@dataclass(frozen=True, slots=True)
+class PlannerTool:
+    name: str
+    description: str
+    category: str
+    runtime_name: str = ""
+    capabilities: tuple[str, ...] = ()
+    write: bool | None = None
+    advanced: bool = False
+    requires_user_activation: bool = False
+    block: str = "core"
+    input_contract: tuple[str, ...] = ()
+    input_schema: Mapping[str, object] = field(default_factory=dict)
+    effect: ToolEffect | str | None = None
+
+    def __post_init__(self) -> None:
+        effect = declared_tool_effect(self.effect, self.write)
+        object.__setattr__(self, "effect", effect)
+        if self.write is None:
+            object.__setattr__(self, "write", self.effective_effect is ToolEffect.WRITE)
+        runtime_name = str(self.runtime_name or self.name).strip()
+        capabilities = tuple(
+            dict.fromkeys(str(item).strip() for item in self.capabilities if str(item).strip())
+        )
+        contract = tuple(self.input_contract or schemas.planner_tool_input_contract(runtime_name))
+        schema = schemas.bounded_planner_tool_schema(
+            self.input_schema or schemas._contract_shallow_schema(contract)
+        )
+        object.__setattr__(self, "runtime_name", runtime_name)
+        object.__setattr__(self, "block", str(self.block or "core").strip() or "core")
+        object.__setattr__(self, "capabilities", capabilities)
+        object.__setattr__(self, "input_contract", contract)
+        object.__setattr__(self, "input_schema", MappingProxyType(schema))
+
+    @property
+    def effective_effect(self) -> ToolEffect:
+        return self.effect or ToolEffect.WRITE
+
+
+def resolve_catalog_tool(tools: tuple[PlannerTool, ...] | list[PlannerTool], name: str) -> PlannerTool | None:
+    """Resolve only explicit typed names within the caller's existing catalogue."""
+    exact = next((tool for tool in tools if tool.name == name), None)
+    if exact is not None:
+        return exact
+    aliases = {tool.name: tool for tool in tools if tool.runtime_name == name}
+    # One implementation may have distinct capability projections (e.g. Shell).
+    # An ambiguous runtime name must never pick one of those capabilities.
+    return next(iter(aliases.values())) if len(aliases) == 1 else None
+
+
+@dataclass(frozen=True, slots=True)
+class PlannerSkill:
+    name: str
+    title: str = ""
+    source: str = ""
+    distribution: str = ""
+    skill_type: str = ""
+    category: str = ""
+    description: str = ""
+    when_to_use: str = ""
+    enabled: bool = True
+    available: bool = True
+    disable_model_invocation: bool = False
+    instruction_only: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class PlannerCatalogSnapshot:
+    visible_tools: tuple[PlannerTool, ...] = ()
+    routable_tools: tuple[PlannerTool, ...] = ()
+    skills: tuple[PlannerSkill, ...] = ()
+    computer_use_model_invocable: bool = False
+
+
+class PlannerCatalogPort(Protocol):
+    """Read visible prompt tools plus the full deterministic routing inventory."""
+    def read(
+        self,
+        exposure_layer: str,
+        *,
+        project_context_active: bool = True,
+    ) -> PlannerCatalogSnapshot: ...
+
+
+RUNTIME_BLOCKED_SKILLS = {
+    "vrcforge_agent_message",
+    "vrcforge_execute_shell",
+    "vrcforge_execute_approved_shell",
+    "vrcforge_request_apply",
+    "vrcforge_apply_approved",
+    "vrcforge_restore_last_backup",
+}

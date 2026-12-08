@@ -4,7 +4,7 @@ import re
 from agent_native_history_store import NativeHistoryStore
 from agent_runtime_session_state import native_model_history
 from context_compaction import MODEL_HANDOFF_PREFIX, compact_context
-from runtime_planner_service import _bind_native_image_blocks
+from backend.context.attachments import _bind_native_image_blocks
 from tests.test_native_context_compaction import fixture
 from tests.test_native_model_handoff import _request
 

@@ -133,7 +133,7 @@ def test_native_progress_tool_maps_live_todo_before_next_model_request(tmp_path)
 
 
 def test_legacy_progress_tool_maps_decision_on_the_next_plan(tmp_path):
-    from runtime_planner_service import PlannerModelResult, PlannerTurnMetadata
+    from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
     from tests.test_runtime_planner_service import FakeTurn
 
     gateway, _, _ = setup_gateway(tmp_path, [])

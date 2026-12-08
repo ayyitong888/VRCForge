@@ -2,7 +2,7 @@
 import pytest
 from jsonschema import Draft202012Validator
 
-from agent_gateway import _external_project_input_schema
+from backend.external.gateway_catalog import _external_project_input_schema
 from tests.mcp_schema_assertions import assert_preview_matches_write_inputs
 
 NAMES = ['apply_tuning_preset', 'create_component_feature', 'export_vrm', 'plan_face_tuning', 'preview_component_feature', 'preview_constraint_sources', 'reapply_tuning_history', 'rollback_parameters', 'run_face_tuning', 'save_new_scene', 'undo_blendshapes']
@@ -16,7 +16,7 @@ def test_registered_schema_has_fields_and_internal_parity(catalog,suffix):
     gateway,tools=catalog;name="vrcforge_"+suffix
     schema=tools[name]["inputSchema"]
     assert set(schema["properties"])-{"promptSkillProvenance","executionTarget"}
-    internal = gateway.shared_agent_tool_descriptor(name, write=name in gateway._write_handlers)["inputSchema"]
+    internal = gateway.external_catalog.shared_agent_tool_descriptor(name, write=name in gateway._write_handlers)["inputSchema"]
     assert schema == _external_project_input_schema(name, internal)
     assert not {"settings_path","unity_host","unity_port","unity_instance","api_key","model"}&schema["properties"].keys()
     Draft202012Validator.check_schema(schema)

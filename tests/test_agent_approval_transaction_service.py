@@ -85,7 +85,7 @@ def test_internal_preparation_failure_reaches_native_observation_with_cause(tmp_
     assert result["result"]["writeFailure"]["mutationStarted"] is False
     assert result["result"]["writeFailure"]["committed"] is False
     assert "Prepared outfit expected asset path is invalid." in json.dumps(result)
-    observation = planner_service().native_result_observation({"kind":"write", **result})
+    observation = planner_service().projection.observe_result({"kind":"write", **result})
     assert observation["outcome"]["status"] == "not_executed"
     assert "Prepared outfit expected asset path is invalid." in json.dumps(observation)
     assert gateway._approvals == {}

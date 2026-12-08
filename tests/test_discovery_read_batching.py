@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.context import native as native_context
 
 from agent_native_history_store import project_native_binding
 import json
@@ -16,7 +17,7 @@ def test_native_instructions_batch_independent_result_refs_with_exact_cursors():
         desktop=None,
     )
 
-    request, _tools = planner._build_native_plan_request(
+    request, _tools = native_context.build_native_plan_request(planner.projection,
         [{"role": "user", "content": "Read two independent result pages."}],
         observe={},
         exposure_layer="planning",

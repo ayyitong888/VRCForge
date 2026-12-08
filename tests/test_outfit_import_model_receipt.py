@@ -1,8 +1,9 @@
+from backend.context import assembly as context_assembly
 import json
 
 from agent_tool_result_reader import result_continuation
 from outfit_import_planner import IMPORT_PLAN_SCHEMA
-from runtime_planner_service import RuntimePlannerService, sanitize_planner_observation_text
+from backend.context.observations import sanitize_planner_observation_text
 
 
 def test_package_preview_delivers_readiness_and_partial_inventory_before_details():
@@ -21,7 +22,7 @@ def test_package_preview_delivers_readiness_and_partial_inventory_before_details
         }
         step = {"index": 0, "tool": "vrcforge_plan_outfit_import", "status": "ok", "result": result}
         step["resultRead"] = result_continuation("session", "turn", "project", step, sanitize_planner_observation_text)
-        observation = RuntimePlannerService.complete_model_information(None, step)
+        observation = context_assembly.complete_model_information(None, step)
         encoded = observation.split("; importReceipt=")[1].split("; resultContinuation=")[0]
         receipt = json.loads(encoded)
         assert receipt["readyToApply"] is ready

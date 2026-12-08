@@ -293,3 +293,12 @@ def public_runtime_payload(value: object) -> object:
     if isinstance(value, list):
         return [public_runtime_payload(item) for item in value]
     return value
+
+
+def _unique_model_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    value: dict[str, Any] = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError("A tool argument field is repeated.")
+        value[key] = item
+    return value

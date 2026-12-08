@@ -56,6 +56,9 @@ class UserInstructions:
             message="User constraints are active." if content.lstrip("\ufeff").strip() else "User AGENTS.md is empty.",
         )
 
+    def read_content(self) -> str:
+        return self.read().content
+
     def read_notes(self) -> dict[str, Any]:
         path = self.path
         content = path.read_text(encoding="utf-8") if path.exists() else ""

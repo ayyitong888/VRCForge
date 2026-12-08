@@ -1,6 +1,6 @@
 import pytest
 import dashboard_server
-from runtime_planner_service import planner_read_output_evidence
+from backend.context.observations import planner_read_output_evidence
 from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 
 

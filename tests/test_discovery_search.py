@@ -3,7 +3,8 @@ from copy import deepcopy
 import pytest
 
 import dashboard_server
-from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool, RuntimePlannerService
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
+from runtime_planner_service import RuntimePlannerService
 from tool_discovery_search import search_tool_leaves
 from tests.test_runtime_planner_service import FakeCatalog
 
@@ -121,7 +122,7 @@ def test_task_query_selects_fx_update_bundle_for_english_and_chinese_requests():
 
 
 def test_real_task_query_prefers_fx_manage_bundle_over_ensure_state():
-    catalog = dashboard_server._RuntimePlannerCatalog().read(
+    catalog = dashboard_server.create_runtime_planner_catalog().read(
         "execution", project_context_active=True
     )
 
@@ -164,7 +165,7 @@ def test_scan_query_stays_read_only_and_does_not_infer_preview_pair():
 
 
 def test_explicit_preview_search_loads_blendshape_preview_after_write_and_scan_are_loaded():
-    catalog = dashboard_server._RuntimePlannerCatalog().read(
+    catalog = dashboard_server.create_runtime_planner_catalog().read(
         "execution", project_context_active=True
     )
     block = "avatar_structure/mesh_shape_data"
@@ -197,7 +198,7 @@ def test_explicit_preview_search_stays_read_only_even_with_an_exact_write_pair()
     "read inspect mesh blendshape current weight; set preview blendshape weight with approval",
 ])
 def test_mixed_blendshape_task_ranks_writers_by_topic_relevance(query):
-    catalog = dashboard_server._RuntimePlannerCatalog().read(
+    catalog = dashboard_server.create_runtime_planner_catalog().read(
         "execution", project_context_active=True
     )
 
@@ -285,7 +286,7 @@ def test_planning_query_filters_write_tools_before_search(monkeypatch):
         def read(self, exposure_layer, *, project_context_active=True):
             return catalog
 
-    monkeypatch.setattr(dashboard_server, "_RuntimePlannerCatalog", Catalog)
+    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.runtime_planner, "_catalog", Catalog())
     result = dashboard_server.load_internal_tool_block({
         "sessionId": "discovery-planning-filter",
         "query": "FX animator",
@@ -322,14 +323,14 @@ def test_native_reused_projection_only_defines_missing_tools():
     }
 
     loaded_step = {**step, "result": {**step["result"], "status": "loaded"}}
-    loaded = planner.native_result_observation(loaded_step)
+    loaded = planner.projection.observe_result(loaded_step)
     retained = {item["name"]: item for item in loaded["loadedToolDefinitions"]}
-    complete = planner.native_result_observation(
+    complete = planner.projection.observe_result(
         step, retained_tool_definitions=retained
     )
     assert "loadedToolDefinitions" not in complete
 
-    partial = planner.native_result_observation(
+    partial = planner.projection.observe_result(
         step, retained_tool_definitions={"preview_fx_animator": retained["preview_fx_animator"]}
     )
     assert [item["name"] for item in partial["loadedToolDefinitions"]] == ["manage_fx_animator"]
@@ -343,7 +344,7 @@ def test_repeated_loader_call_reuses_session_without_second_state_mutation(monke
         def read(self, exposure_layer, *, project_context_active=True):
             return catalog
 
-    monkeypatch.setattr(dashboard_server, "_RuntimePlannerCatalog", Catalog)
+    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.runtime_planner, "_catalog", Catalog())
     state = dashboard_server.AGENT_GATEWAY.runtime_sessions
     original = type(state).load_internal_tool_block_selected
     mutations = []
@@ -371,7 +372,7 @@ def test_repeated_loader_call_reuses_session_without_second_state_mutation(monke
 
 
 def test_unknown_modification_does_not_match_unrelated_real_schema_description():
-    catalog = dashboard_server._RuntimePlannerCatalog().read("execution", project_context_active=True)
+    catalog = dashboard_server.create_runtime_planner_catalog().read("execution", project_context_active=True)
     result = search_tool_leaves("change nonexistent-zorb", catalog.visible_tools, {})
     assert result["status"] == "empty"
     assert result["matches"] == []

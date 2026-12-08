@@ -11,6 +11,8 @@ mocked, while the agent loop, approval request, checkpoint boundary, write
 handler dispatch, and fallback behavior are exercised through the real backend
 path.
 """
+from backend.context import assembly as context_assembly
+from backend.context import observations as context_observations
 
 
 from backend.host.settings import configure_paths
@@ -43,7 +45,7 @@ from agent_task_loop import (
     canonical_action_id,
 )
 from backend.providers.configuration_service import ProviderApiConfig
-from runtime_planner_service import PlannerModelResult
+from backend.agent.contracts import PlannerModelResult
 from vrchat_blendshape_agent import LlmPlanResponse
 from agent_runtime_skill_executor import AgentRuntimeSkillExecutor
 from execution_target import EXECUTION_TARGET_SCHEMA, canonical_namespace
@@ -1818,7 +1820,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 observations.append(None)
                 return {"planner": "test", "shellCommand": "echo fixture", "shellParams": {},
                         "continueLoop": True, "nextStep": "call_shell"}
-            observations.append(self.gateway.runtime_planner._llm_loop_step_observation(kwargs["loop_state"][-1]))
+            observations.append(context_observations.llm_loop_step_observation(context_assembly.complete_model_information, self.gateway.runtime_planner.projection, kwargs["loop_state"][-1]))
             return {"planner": "test", "reply": "Inspected", "continueLoop": False, "nextStep": "done"}
 
         with patch.object(self.gateway.runtime_planner, "plan_agent_turn", side_effect=plan), patch.object(
@@ -2699,7 +2701,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 for item in (loop_state or [])
                 if str(item.get("actionId") or "")
             ]
-            observation = gateway.runtime_planner._llm_loop_step_observation(loop_state[-1])
+            observation = context_observations.llm_loop_step_observation(context_assembly.complete_model_information, gateway.runtime_planner.projection, loop_state[-1])
             for action_id in completed:
                 self.assertIn(action_id, observation)
             return {
@@ -4836,7 +4838,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         project = self._unity_project()
         model_tool_name = next(
             tool.name
-            for tool in dashboard_server._RuntimePlannerCatalog().read(
+            for tool in dashboard_server.create_runtime_planner_catalog().read(
                 "execution", project_context_active=True
             ).routable_tools
             if tool.runtime_name == "vrcforge_create_gameobject"
@@ -4997,7 +4999,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertIn("scanSummary=", prompts[2])
         self.assertIn(scan_step["resultRead"]["resultRef"], prompts[2])
         from agent_tool_result_reader import bind_tool_result_context, read_tool_result
-        from runtime_planner_service import sanitize_planner_observation_text
+        from backend.context.observations import sanitize_planner_observation_text
         with bind_tool_result_context(result["sessionId"], result["turnId"], str(project), result["steps"]):
             page = read_tool_result({"resultRef": scan_step["resultRead"]["resultRef"],
                                      "jsonPointer": "/materials"}, sanitize=sanitize_planner_observation_text)
@@ -5575,7 +5577,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                     "nextStep": "call_shell",
                 }
             observations.append(
-                gateway.runtime_planner._llm_loop_step_observation(loop_state[-1])
+                context_observations.llm_loop_step_observation(context_assembly.complete_model_information, gateway.runtime_planner.projection, loop_state[-1])
                 if loop_state
                 else str(observe)
             )

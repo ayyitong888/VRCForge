@@ -46,7 +46,7 @@ def test_existing_avatar_outfit_operations_still_reject_project_only_target(tmp_
 def test_registered_import_descriptor_advertises_project_scope():
     import dashboard_server
 
-    descriptor = dashboard_server.AGENT_GATEWAY.shared_agent_tool_descriptor(
+    descriptor = dashboard_server.AGENT_GATEWAY.external_catalog.shared_agent_tool_descriptor(
         "vrcforge_import_outfit_package", write=True
     )
     assert descriptor["requiredIdentity"]["scope"] == "project"

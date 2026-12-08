@@ -60,7 +60,7 @@ def test_stdio_named_load_rejects_edge_whitespace_at_the_exact_field(monkeypatch
 
 
 def test_schema_errors_include_exact_enum_suggested_field_and_type_example():
-    from runtime_planner_service import validate_planner_tool_arguments
+    from backend.tools.schemas import validate_planner_tool_arguments
 
     schema = {"type": "object", "additionalProperties": False, "properties": {
         "mode": {"enum": ["linear", "constant"]}, "speed": {"type": "number", "minimum": 1},

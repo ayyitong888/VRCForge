@@ -51,7 +51,7 @@ def test_ndmf_unavailable_budget_warning_remains_in_the_model_tool_channel(carri
             "result": result, "outcome": {"status": "ok"}}
 
     planner = RuntimePlannerService(catalog=None, desktop=None)
-    projected = planner.native_result_observation(step)
+    projected = planner.projection.observe_result(step)
     assert projected["budgetVerification"] == budget
     assert "budgetVerification=" not in projected["observation"]
     assert "reply" not in projected

@@ -13,7 +13,7 @@ from agent_runtime_native_turn import NativeRuntimeTurn
 def _native(gateway, sid="receipt-session", cid="receipt-client", callback=None):
     gateway.runtime_sessions.begin_turn(session_id=sid, turn_id="receipt-turn", client_turn_id=cid)
     return NativeRuntimeTurn(
-        gateway.runtime_sessions, SimpleNamespace(native_result_observation=lambda item, **_kw: item), sid, "receipt-turn",
+        gateway.runtime_sessions, lambda item, **_kw: item, sid, "receipt-turn",
         "offline-binding", "original task", [], None, None, None, client_turn_id=cid,
         on_steer_consumed=callback,
     )

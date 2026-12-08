@@ -63,7 +63,7 @@ def test_published_scene_preview_flows_through_dashboard_reader_into_native_mode
     project, _registry, _context_id, preview = published_scene_capture
     result = {"ok": True, "preview": preview}
     content = collect_tool_images(
-        [_step(result)], server._read_native_tool_image_resource, str(project)
+        [_step(result)], server.RUNTIME_PLANNER._tool_image_reader, str(project)
     )
 
     assert len(content) == 2
@@ -99,7 +99,7 @@ def test_scene_preview_reader_rejects_context_project_and_capture_mismatch(
     try:
         content = collect_tool_images(
             [_step({"ok": True, "preview": preview})],
-            server._read_native_tool_image_resource,
+            server.RUNTIME_PLANNER._tool_image_reader,
             project_path,
         )
     finally:
@@ -149,7 +149,7 @@ def test_multi_capture_preview_transport_does_not_consume_capture_receipt(
     step["tool"] = "vrcforge_capture_multi_screenshot"
 
     content = collect_tool_images(
-        [step], server._read_native_tool_image_resource, str(project)
+        [step], server.RUNTIME_PLANNER._tool_image_reader, str(project)
     )
 
     assert len(content) == 2
@@ -204,7 +204,7 @@ def test_approved_capture_restores_runtime_resource_scope_and_projects_complete_
     with gateway.resources.resource_context(context_id):
         content = collect_tool_images(
             [_step({**result, "status": "applied"})],
-            server._read_native_tool_image_resource,
+            server.RUNTIME_PLANNER._tool_image_reader,
             str(project),
         )
     assert len(content) == 2

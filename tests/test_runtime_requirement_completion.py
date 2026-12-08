@@ -1,7 +1,7 @@
 import json
 
 from context_compaction import MODEL_HANDOFF_PREFIX
-from runtime_planner_service import PlannerModelResult, PlannerTurnMetadata
+from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
 from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
 from tests.test_runtime_planner_service import FakeTurn
 from tests.test_todo_requirement_links import seed_graph

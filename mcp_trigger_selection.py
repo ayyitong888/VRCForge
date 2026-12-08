@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from runtime_planner_service import parse_llm_plan_response
+from backend.agent.responses import parse_llm_plan_response
 from tool_effect import ToolEffect, descriptor_tool_effect
 
 

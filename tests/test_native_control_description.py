@@ -1,8 +1,11 @@
+from backend.context import native as native_context
+from backend.context import prompt as legacy_prompt
 import json
 
 import pytest
 
-from runtime_planner_service import RuntimePlannerService, PlannerCatalogSnapshot
+from runtime_planner_service import RuntimePlannerService
+from backend.tools.contracts import PlannerCatalogSnapshot
 
 
 class Catalog:
@@ -17,7 +20,7 @@ class Catalog:
 ])
 def test_native_control_schema_is_fixed_and_runtime_state_describes_allowed_actions(layer, plan_mode, expected):
     planner = RuntimePlannerService(catalog=Catalog(), desktop=None)
-    request, _ = planner._build_native_plan_request([], observe={'planMode': plan_mode},
+    request, _ = native_context.build_native_plan_request(planner.projection, [], observe={'planMode': plan_mode},
         exposure_layer=layer, project_context_active=True, project_path='C:/fixture',
         internal_tool_blocks=['core'], global_instructions='', project_instructions='')
     control = request['tools'][-1]['function']
@@ -53,12 +56,12 @@ def test_permission_and_checkpoint_use_host_state_in_both_protocols(execution_mo
     planner = RuntimePlannerService(catalog=Catalog(), desktop=None)
     observe = {"runtime": {"executionMode": execution_mode, "gatewayEnabled": False},
                "checkpointChoice": {"mode": "skip", "quote": "omit actual user quote"}}
-    request, _ = planner._build_native_plan_request(
+    request, _ = native_context.build_native_plan_request(planner.projection,
         [], observe=observe, exposure_layer="planning", project_context_active=False, project_path=None,
         internal_tool_blocks=["core"], global_instructions="", project_instructions="",
     )
     state = json.loads(request["messages"][-1]["content"].split(": ", 1)[1])
-    legacy = planner._build_llm_plan_prompt("inspect", [], observe=observe, project_context_active=False)
+    legacy = legacy_prompt.build_llm_plan_prompt(planner.projection, "inspect", [], observe=observe, project_context_active=False)
     assert state["executionMode"] == execution_mode
     assert state["checkpointChoice"] == {"mode": "skip"}
     legacy_state = next(line for line in legacy.splitlines() if line.startswith("Current operation state (data): "))

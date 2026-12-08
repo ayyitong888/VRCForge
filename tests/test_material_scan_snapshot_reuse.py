@@ -14,7 +14,7 @@ import dashboard_server  # Configure the Unity domain ports used by this fixture
 from agent_scan_result_store import ScanResultStore
 from agent_tool_result_reader import result_continuation
 from dashboard_api_models import ShaderMaterialScanRequest
-from runtime_planner_service import sanitize_planner_observation_text
+from backend.context.observations import sanitize_planner_observation_text
 from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
 
 

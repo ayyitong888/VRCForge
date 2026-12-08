@@ -1,4 +1,6 @@
 """A strict scanner result must not be mistaken for general wardrobe absence."""
+from backend.context import assembly as context_assembly
+from backend.context import observations
 import copy
 import ast
 from pathlib import Path
@@ -59,7 +61,6 @@ def test_empty_int_scan_cannot_rule_out_bool_or_blendtree_clothing():
 
 
 def test_ordinary_transition_scan_does_not_advertise_any_state_only_pattern():
-    from runtime_planner_service import RuntimePlannerService
 
     snapshot = {"ok": True, "wardrobes": [], "wardrobeCandidates": [{
         "parameterName": "Clothes", "animatorEvidence": {
@@ -72,7 +73,7 @@ def test_ordinary_transition_scan_does_not_advertise_any_state_only_pattern():
     assert result["recognitionCoverage"]["automaticPattern"] == "int_menu_equals_transition_object_activation"
     assert result["wardrobeCandidates"] == before["wardrobeCandidates"]
     assert snapshot == before
-    text = RuntimePlannerService._llm_loop_step_observation(None, {
+    text = observations.llm_loop_step_observation(context_assembly.complete_model_information, None, {
         "tool": "vrcforge_scan_wardrobe", "status": "executed", "result": result,
     }, native_contract=True)
     assert "int_menu_equals_transition_object_activation" in text
@@ -99,7 +100,6 @@ def test_candidate_semantics_distinguish_value_matches_from_playback_sequences()
 
 
 def test_candidate_semantics_reach_native_model_observation():
-    from runtime_planner_service import RuntimePlannerService
 
     result = scan({"ok": True, "wardrobes": [], "wardrobeCandidates": [{
         "parameterName": "Clothes", "controls": [{"value": 5, "fxCandidates": [
@@ -107,7 +107,7 @@ def test_candidate_semantics_reach_native_model_observation():
             {"fxSourceStateName": "C", "fxStateName": "D"},
         ]}],
     }]})
-    text = RuntimePlannerService._llm_loop_step_observation(None, {
+    text = observations.llm_loop_step_observation(context_assembly.complete_model_information, None, {
         "tool": "vrcforge_scan_wardrobe", "status": "executed", "result": result,
     }, native_contract=True)
     assert "unordered_matches_not_playback_sequence" in text
@@ -138,9 +138,8 @@ def test_candidate_counts_report_filter_scope_without_changing_source_counts():
 
 
 def test_candidate_count_scope_reaches_native_model_without_fixture_answers():
-    from runtime_planner_service import RuntimePlannerService
     result = scan({"ok": True, "wardrobes": [], "wardrobeCandidates": []})
-    text = RuntimePlannerService._llm_loop_step_observation(None, {
+    text = observations.llm_loop_step_observation(context_assembly.complete_model_information, None, {
         "tool": "vrcforge_scan_wardrobe", "status": "executed", "result": result,
     }, native_contract=True)
     assert "equals_matches_for_this_parameter_in_first_matching_layer" in text

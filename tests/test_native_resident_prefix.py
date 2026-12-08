@@ -1,7 +1,9 @@
+from backend.context import native as native_context
 import json
 from copy import deepcopy
 
-from runtime_planner_service import PlannerCatalogSnapshot, PlannerTool, RuntimePlannerService
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
+from runtime_planner_service import RuntimePlannerService
 
 
 class Catalog:
@@ -14,7 +16,7 @@ class Catalog:
 
 
 def build(planner, messages=(), *, layer='planning', observe=None, blocks=('core',)):
-    return planner._build_native_plan_request(list(messages), observe=observe or {}, exposure_layer=layer,
+    return native_context.build_native_plan_request(planner.projection, list(messages), observe=observe or {}, exposure_layer=layer,
         project_context_active=True, project_path='C:/fixture', internal_tool_blocks=blocks,
         global_instructions='', project_instructions='')[0]
 

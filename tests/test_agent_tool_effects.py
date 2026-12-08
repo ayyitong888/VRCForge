@@ -34,13 +34,13 @@ def test_all_first_party_runtime_tools_and_projections_share_the_declared_effect
     assert gateway._tools and gateway._write_handlers
     assert all(tool.effect is not None for tool in gateway._tools.values())
     for tool in gateway._tools.values():
-        descriptor = gateway.shared_agent_tool_descriptor(tool.name, write=False, config=config)
+        descriptor = gateway.external_catalog.shared_agent_tool_descriptor(tool.name, write=False, config=config)
         assert descriptor["effect"] == descriptor["_meta"]["effect"] == tool.effect.value, tool.name
     for handler in gateway._write_handlers.values():
-        descriptor = gateway.shared_agent_tool_descriptor(handler.name, write=True, config=config)
+        descriptor = gateway.external_catalog.shared_agent_tool_descriptor(handler.name, write=True, config=config)
         assert descriptor["effect"] == descriptor["_meta"]["effect"] == "write", handler.name
     for project_context in (True, False):
-        catalog = dashboard_server._RuntimePlannerCatalog().read(
+        catalog = dashboard_server.create_runtime_planner_catalog().read(
             "execution", project_context_active=project_context,
         )
         for tool in catalog.routable_tools:
@@ -88,8 +88,8 @@ def test_missing_effect_uses_the_existing_write_approval(mode: str, tmp_path: Pa
     assert tool.effect is None
     assert tool.write is True
     assert tool.effective_effect is ToolEffect.WRITE
-    assert not gateway.tool_available(tool, config, "planning", external=False)
-    assert gateway.tool_available(tool, config, "execution", external=False)
+    assert not gateway.external_catalog.tool_available(tool, config, "planning", external=False)
+    assert gateway.external_catalog.tool_available(tool, config, "execution", external=False)
     assert not gateway.external_catalog.read_tool_block(tool, config)
     assert gateway.runtime_skills.execute(name, {}, "fixture")["status"] == "blocked"
 

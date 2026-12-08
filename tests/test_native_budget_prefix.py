@@ -1,14 +1,19 @@
+from backend.context import budget as context_budget
+from backend.context import instructions as context_instructions
+from backend.context import native as native_context
 from copy import deepcopy
 import json
 
 import pytest
 
-from runtime_planner_service import estimate_runtime_context_tokens, PlannerCatalogSnapshot, PlannerSkill, PlannerTool, RuntimePlannerService
+from backend.context.budget import estimate_runtime_context_tokens
+from runtime_planner_service import RuntimePlannerService
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerSkill, PlannerTool
 from tests.test_native_context_compaction import Compactor, fixture
 
 
 def build(planner, messages, budget=None):
-    return planner._build_native_plan_request(
+    return native_context.build_native_plan_request(planner.projection,
         messages, observe={} if budget is None else {'modelTurnBudget': budget},
         exposure_layer='execution', project_context_active=True, project_path='C:/fixture',
         internal_tool_blocks=['core'], global_instructions='constant global', project_instructions='constant project',
@@ -52,11 +57,11 @@ def test_compaction_retains_runtime_state_without_budget_and_guard_counts_it(suc
     with planner.bind_turn({}):
         result, guard = planner.maybe_compact_native_context(request, turn)
         assert result['messages'][-1] == request['messages'][-1]
-        measured = {**result, 'messages': planner._project_provider_history(result['messages'])}
+        measured = {**result, 'messages': context_instructions.project_provider_history(planner.current_turn_metadata, result['messages'])}
         tokens = estimate_runtime_context_tokens(json.dumps(measured, ensure_ascii=False, separators=(',', ':')))
         assert guard['beforeTokens'] == tokens
         without_budget = {**result, 'messages': result['messages'][:-1]}
-        assert planner.native_context_guard(without_budget)['beforeTokens'] < guard['beforeTokens']
+        assert context_budget.native_context_guard(planner.current_turn_metadata, planner.work_context_budget, without_budget)['beforeTokens'] < guard['beforeTokens']
     assert turn.compaction['applied'] is success
     assert all(message['role'] != 'system' for message in state.native_conversation('s', binding='b')['messages'])
     assert 'modelTurnBudget' not in json.dumps(state.native_conversation('s', binding='b'))
@@ -77,7 +82,7 @@ def test_entire_runtime_state_changes_only_tail_and_keeps_tool_authority():
     planner = RuntimePlannerService(catalog=catalog, desktop=None)
     history = [{'role': 'user', 'content': 'fixture'}]
     def make(blocks, layer='execution', observe=None, path='C:/fixture'):
-        return planner._build_native_plan_request(history, observe=observe or {}, exposure_layer=layer,
+        return native_context.build_native_plan_request(planner.projection, history, observe=observe or {}, exposure_layer=layer,
             project_context_active=True, project_path=path, internal_tool_blocks=blocks,
             global_instructions='constant global', project_instructions='constant project')[0]
     def state(request):

@@ -27,7 +27,7 @@ def test_policy_stays_append_only_in_final_provider_payload_and_after_disk_resta
     scope = {"tool": "vrcforge_scan_fx_animator", "scanSnapshot": {
         "persisted": True, "scope": "validated_scope", "freshness": "validated",
         "scanScope": {"schema": "vrcforge.scan_scope.v1", "dependencyCoverage": "complete"}}}
-    turn = NativeRuntimeTurn(gateway.runtime_sessions, gateway.runtime_planner,
+    turn = NativeRuntimeTurn(gateway.runtime_sessions, gateway.runtime_planner.projection.observe_result,
                              session, uuid.uuid4().hex, binding, uuid.uuid4().hex, [scope], None, None, None)
     before = native_request(gateway.runtime_planner, turn, tmp_path)
     turn.persist_request_context(before["messages"][:-1])
@@ -41,7 +41,7 @@ def test_policy_stays_append_only_in_final_provider_payload_and_after_disk_resta
     assert is_scan_result_policy_message(first["messages"][prefix_length])
     saved = turn.snapshot()["messages"]
     restarted, _, _ = setup_gateway(tmp_path, [])
-    resumed = NativeRuntimeTurn(restarted.runtime_sessions, restarted.runtime_planner,
+    resumed = NativeRuntimeTurn(restarted.runtime_sessions, restarted.runtime_planner.projection.observe_result,
                                 session, uuid.uuid4().hex, binding, uuid.uuid4().hex, [], None, None, None)
     resumed.persist_scan_result_policy()
     second = wire(native_request(restarted.runtime_planner, resumed, tmp_path))

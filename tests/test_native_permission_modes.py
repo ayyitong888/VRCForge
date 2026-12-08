@@ -47,7 +47,7 @@ def test_native_vpm_install_uses_local_permission_with_external_gateway_disabled
     loader = dashboard_server.AGENT_GATEWAY._tools["vrcforge_load_internal_tool_block"]
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
     gateway.bind_runtime_planner(RuntimePlannerService(
-        catalog=dashboard_server._RuntimePlannerCatalog(),
+        catalog=dashboard_server.create_runtime_planner_catalog(),
         desktop=_TestRuntimePlannerDesktop(gateway),
         model=model,
         turn=NativeTurn(),

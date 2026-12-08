@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.context.observations import RuntimePlannerDesktopObservation
 
 from backend.host.settings import configure_paths
 import json
@@ -11,7 +12,8 @@ import pytest
 import bundled_skill_delivery as delivery
 from backend.external.config import AgentGatewayConfig
 from agent_task_loop import AgentTaskLoop
-from runtime_planner_service import PlannerModelResult, RuntimePlannerService
+from backend.agent.contracts import PlannerModelResult
+from runtime_planner_service import RuntimePlannerService
 from skill_packages import SkillPackageService
 
 
@@ -163,7 +165,7 @@ def test_installed_docs_content_reaches_the_next_model_turn(docs_profile):
     read = gateway.runtime_skills.execute(delivery.DOCS_SKILL_NAME, {}, "docs-model-turn")["result"]
     prompts = []
     planner = RuntimePlannerService(
-        catalog=app._RuntimePlannerCatalog(), desktop=app._RuntimePlannerDesktopObservation(),
+        catalog=app.create_runtime_planner_catalog(), desktop=RuntimePlannerDesktopObservation(app.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=SimpleNamespace(plan=lambda prompt: (prompts.append(prompt) or PlannerModelResult('{"action":"reply","reply":"fixture"}'))),
     )
     planner.plan_agent_turn(

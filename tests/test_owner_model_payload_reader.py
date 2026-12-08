@@ -2,7 +2,7 @@ from agent_tool_result_reader import (
     bind_tool_result_context, model_payload_continuation, read_tool_result,
     retain_model_information, result_continuation, page_next_request_arguments,
 )
-from runtime_planner_service import sanitize_planner_observation_text
+from backend.context.observations import sanitize_planner_observation_text
 
 
 def _sanitize(value, limit):

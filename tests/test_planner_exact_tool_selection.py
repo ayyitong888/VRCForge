@@ -1,6 +1,11 @@
+from backend.context import assembly as context_assembly
+from backend.context import observations
+from backend.context import prompt as legacy_prompt
 import json
 
-from runtime_planner_service import PlannerCatalogSnapshot, PlannerModelResult, PlannerTool, planner_tool_input_schema
+from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
+from backend.agent.contracts import PlannerModelResult
+from backend.tools.schemas import planner_tool_input_schema
 from test_runtime_planner_service import FakeCatalog, FakeModel, service
 
 
@@ -22,7 +27,7 @@ def fixture():
 
 
 def test_subset_projects_only_selected_alias_and_keeps_core_complete_schema():
-    prompt = fixture()._build_llm_plan_prompt("inspect", [], internal_tool_blocks=["domain/read"],
+    prompt = legacy_prompt.build_llm_plan_prompt(fixture().projection, "inspect", [], internal_tool_blocks=["domain/read"],
         observe={"internalToolSelections": {"core": [], "domain/read": ["wanted_inspect"]}})
     assert "wanted_inspect description" in prompt
     assert "other_inspect description" not in prompt
@@ -35,7 +40,7 @@ def test_subset_projects_only_selected_alias_and_keeps_core_complete_schema():
 
 def test_whole_or_absent_selection_preserves_full_loaded_block():
     for selections in ({}, {"domain/read": None}):
-        prompt = fixture()._build_llm_plan_prompt("inspect", [], internal_tool_blocks=["domain/read"],
+        prompt = legacy_prompt.build_llm_plan_prompt(fixture().projection, "inspect", [], internal_tool_blocks=["domain/read"],
             observe={"internalToolSelections": selections})
         assert "wanted_inspect description" in prompt
         assert "other_inspect description" in prompt
@@ -43,7 +48,7 @@ def test_whole_or_absent_selection_preserves_full_loaded_block():
 
 def test_load_receipt_retains_selected_names_and_whole_mode():
     for selected in (["wanted_inspect"], None):
-        observation = fixture()._llm_loop_step_observation({"tool": "vrcforge_load_internal_tool_block", "status": "executed",
+        observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, fixture().projection, {"tool": "vrcforge_load_internal_tool_block", "status": "executed",
             "result": {"ok": True, "status": "loaded", "block": "domain/read", "loadedBlocks": ["core", "domain/read"],
                        "selectionMode": "whole" if selected is None else "subset", "selectedTools": selected}})
         receipt = json.loads(observation.split("toolBlockReceipt=", 1)[1])
@@ -67,7 +72,7 @@ def test_selection_cannot_expose_tools_outside_visible_catalog_or_activation_gat
     hidden = PlannerTool(name="hidden_probe", runtime_name="vrcforge_hidden_probe", description="hidden probe description",
         category="read", block="domain/read", requires_user_activation=True, write=False)
     planner = service(catalog=FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=(hidden,), computer_use_model_invocable=False)))
-    prompt = planner._build_llm_plan_prompt("inspect", [], internal_tool_blocks=["domain/read"],
+    prompt = legacy_prompt.build_llm_plan_prompt(planner.projection, "inspect", [], internal_tool_blocks=["domain/read"],
         observe={"internalToolSelections": {"domain/read": ["hidden_probe", "unregistered_write"]}})
     assert "hidden probe description" not in prompt
     assert "- unregistered_write" not in prompt

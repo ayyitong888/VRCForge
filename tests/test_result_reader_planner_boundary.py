@@ -1,3 +1,7 @@
+from backend.agent import responses as planner_responses
+from backend.context import assembly as context_assembly
+from backend.context import native as native_context
+from backend.context import observations
 from copy import deepcopy
 import json
 import pytest
@@ -31,9 +35,9 @@ def test_result_read_continuation_uses_catalog_planner_name_without_changing_run
 @pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("project_active", [False, True])
 def test_observation_projects_catalog_name_without_mutating_retained_result(page, native, project_active):
-    from dashboard_server import _RuntimePlannerCatalog
+    from dashboard_server import create_runtime_planner_catalog
 
-    service = RuntimePlannerService(catalog=_RuntimePlannerCatalog(), desktop=None)
+    service = RuntimePlannerService(catalog=create_runtime_planner_catalog(), desktop=None)
     step = {
         "tool": "fixture_read_tool",
         "result": {"items": [{"name": "fixture"}]},
@@ -47,10 +51,10 @@ def test_observation_projects_catalog_name_without_mutating_retained_result(page
         step["result"] = {"schema": PAGE_SCHEMA, "items": [{"name": "fixture"}],
                           "hasMore": True, **step.pop("resultRead")}
     original = deepcopy(step)
-    observation = (service.native_result_observation(step)["observation"] if native
-                   else service._llm_loop_step_observation(step))
+    observation = (service.projection.observe_result(step)["observation"] if native
+                   else observations.llm_loop_step_observation(context_assembly.complete_model_information, service.projection, step))
     assert '"tool":"read_tool_result"' in observation
-    request, selected = service._build_native_plan_request(
+    request, selected = native_context.build_native_plan_request(service.projection,
         [{"role": "tool", "tool_call_id": "read", "content": observation}],
         observe={}, exposure_layer="planning", project_context_active=project_active,
         project_path="", internal_tool_blocks=["core"], global_instructions="", project_instructions="",
@@ -62,17 +66,17 @@ def test_observation_projects_catalog_name_without_mutating_retained_result(page
     assert next_call["tool"] not in names
     receipt = {"role": "assistant", "tool_calls": [{"id": "read-next", "type": "function",
         "function": {"name": "call_tool", "arguments": json.dumps(next_call)}}]}
-    payload, rejection = service._native_action_payload(receipt, selected)
+    payload, rejection = planner_responses.native_action_payload(receipt, selected)
     assert rejection is None
     assert payload["skill_tool"] == next_call["tool"]
     assert payload["skill_params"] == next_call["arguments"]
     direct = deepcopy(receipt)
     direct["tool_calls"][0]["function"] = {"name": next_call["tool"], "arguments": json.dumps(next_call["arguments"])}
-    direct_payload, direct_rejection = service._native_action_payload(direct, selected)
+    direct_payload, direct_rejection = planner_responses.native_action_payload(direct, selected)
     assert direct_rejection is None
     assert direct_payload == payload
     unselected = [tool for tool in selected if tool.name != next_call["tool"]]
-    hidden_payload, hidden_rejection = service._native_action_payload(direct, unselected)
+    hidden_payload, hidden_rejection = planner_responses.native_action_payload(direct, unselected)
     assert hidden_payload is None
     assert hidden_rejection["issues"] == [{"path": "arguments", "code": "tool_not_visible"}]
     assert next_call["arguments"] == original["result" if page else "resultRead"]["nextRequest"]["arguments"]
