@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 
+from dataclasses import replace
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -12,6 +14,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
+from backend.application.capture import request_supervised_vision_capture
+from backend.transport.http.vision import build_vision_http_router
 from backend.unity import capture, shaders
 from backend.common import values as backend_values
 import dashboard_server as dashboard
@@ -31,7 +35,11 @@ def app_capture_client(tmp_path, monkeypatch):
     gateway.external_config.save_config(config)
     for name in ("vrcforge_capture_screenshot", "vrcforge_capture_multi_screenshot"):
         gateway._write_handlers[name] = production_handlers[name]
-    monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
+    service = dashboard.SHADER_VISION_PROTECTION
+    request_capture = partial(request_supervised_vision_capture, approvals=gateway.approval_transactions)
+    monkeypatch.setattr(service, "_vision", replace(
+        service._vision, request_supervised_capture=request_capture, request_supervised_multi_capture=request_capture,
+    ))
     monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path / "artifacts")
 
     def unexpected_core(*_args, **_kwargs):
@@ -40,9 +48,7 @@ def app_capture_client(tmp_path, monkeypatch):
     monkeypatch.setattr(dashboard, "invoke_unity_mcp", unexpected_core)
     # Mount the production endpoint functions without unrelated desktop auth/lifespan.
     app = FastAPI()
-    app.add_api_route("/api/vision/capture", dashboard.capture_avatar_screenshot, methods=["POST"])
-    app.add_api_route("/api/vision/capture-multi", dashboard.capture_avatar_multi_screenshot, methods=["POST"])
-    app.include_router(dashboard.vision_routes.capture_status)
+    app.include_router(build_vision_http_router(lambda: service))
     with TestClient(app, raise_server_exceptions=False) as client:
         yield client, gateway
 

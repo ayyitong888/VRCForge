@@ -1,3 +1,4 @@
+from unity_execution_plans_scene import build_ensure_animator_state_request, build_ensure_expression_menu_control_request, build_ensure_expression_parameter_request
 from backend.unity import backup
 import random
 
@@ -570,9 +571,9 @@ def test_create_wardrobe_plan_has_shared_builder_parity_and_passes_preview_false
     params = {"avatarPath": "Avatar", "parameterName": "Clothes", "writeDefaults": "no"}
     expected = build_create_wardrobe_core_calls(params, False)
     rebuilt = [
-        dashboard.build_ensure_expression_parameter_request(expected[0][1], False),
-        dashboard.build_ensure_animator_state_request(expected[1][1], False),
-        dashboard.build_ensure_expression_menu_control_request(expected[2][1], False),
+        build_ensure_expression_parameter_request(expected[0][1], False),
+        build_ensure_animator_state_request(expected[1][1], False),
+        build_ensure_expression_menu_control_request(expected[2][1], False),
     ]
     assert build_workflow_execution_plan("vrcforge_create_wardrobe", params) == expected
     assert len(expected) == 3

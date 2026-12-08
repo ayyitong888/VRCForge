@@ -13,6 +13,7 @@ from backend.unity import animation
 import backend.unity.parameters as parameters
 import backend.unity.outfits as outfits
 from agent_approval_policy import OWNED_ROLLBACK_ARGUMENT
+from dashboard_api_models import ParameterApplyOptimizationRequest
 from agent_gateway import AgentGateway
 from agent_task_loop import TASK_LOOP_SCHEMA
 from approved_unity_execution import current_approved_unity_execution
@@ -333,7 +334,7 @@ def test_task_parameter_rollback_supports_non_bool_target_value_type(monkeypatch
         return backend_values.McpResult(0, "", "", {"data": data})
 
     monkeypatch.setattr(parameters, "invoke_unity_mcp", invoke)
-    applied = parameters.apply_parameter_optimization_sync(dashboard_server.ParameterApplyOptimizationRequest(
+    applied = parameters.apply_parameter_optimization_sync(ParameterApplyOptimizationRequest(
         avatarPath="Assets/A.prefab",
         suggestions=[{"name": "Scale", "currentType": "Float", "suggestedType": "Int"}],
         dry_run=False,

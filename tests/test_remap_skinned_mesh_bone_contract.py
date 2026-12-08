@@ -1,4 +1,5 @@
 from __future__ import annotations
+from unity_execution_plans_scene import build_scene_execution_plan
 
 from types import SimpleNamespace
 from pathlib import Path
@@ -45,7 +46,7 @@ def test_remap_schema_is_shared_and_exposed_in_avatar_block() -> None:
 
 
 def test_remap_execution_plan_freezes_one_exact_core_call() -> None:
-    calls = dashboard_server.build_scene_execution_plan(
+    calls = build_scene_execution_plan(
         "vrcforge_remap_skinned_mesh_bone",
         {
             "gameObjectPath": "Avatar/Shinano_CatEars",

@@ -21,7 +21,7 @@ def test_standard_router_loads_runtime_observation_in_gm_leaf(tmp_path, monkeypa
             return {"tools": gateway.build_external_mcp_tools(layer, tool_blocks=tool_blocks)}
 
         def call_tool(self, name, arguments, **kwargs):
-            return gateway.call_external_mcp_tool(name, arguments)
+            return gateway.external_tools.call_external_mcp_tool(name, arguments)
 
     captured = {}
     monkeypatch.setattr(stdio, "run_standard_stdio_loop", lambda router: captured.update(router=router))

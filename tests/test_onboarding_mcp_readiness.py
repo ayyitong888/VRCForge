@@ -24,7 +24,7 @@ def test_first_run_diagnosis_is_discoverable_and_callable_without_unity(tmp_path
     )
     tools = gateway.build_external_mcp_tools("planning", ["core"])
     assert "vrcforge_know_yourself" in {tool["name"] for tool in tools}
-    result = gateway.call_external_mcp_tool("vrcforge_know_yourself", {})
+    result = gateway.external_tools.call_external_mcp_tool("vrcforge_know_yourself", {})
     assert result["result"]["projectDiscovery"] == observed["projectDiscovery"]
 
 
@@ -63,7 +63,7 @@ def test_external_gateway_binds_trusted_caller_for_provider_independent_readines
         )
 
     gateway.register_tool("vrcforge_know_yourself", "diagnosis", "read/debug", handler, write=False)
-    result = gateway.call_external_mcp_tool("vrcforge_know_yourself", {"callerContext": "internal_agent"})
+    result = gateway.external_tools.call_external_mcp_tool("vrcforge_know_yourself", {"callerContext": "internal_agent"})
 
     assert result["result"]["callerContext"] == "external_mcp"
     assert result["result"]["provider"]["requiredForReadiness"] is False

@@ -347,7 +347,7 @@ def test_shader_handlers_are_bound_to_prepared_execution() -> None:
         handler = dashboard_server.AGENT_GATEWAY._write_handlers[target]  # noqa: SLF001
         assert handler.request_preparer is preparer
         assert handler.requires_approved_execution_context is True
-        assert handler.approved_execution_plan_builder is dashboard_server.build_prepared_execution_plan
+        assert handler.approved_execution_plan_builder is build_prepared_execution_plan
 
 
 def test_shader_preparers_reject_caller_supplied_prepared_seal() -> None:

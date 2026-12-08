@@ -1,3 +1,7 @@
+from dashboard_api_models import AvatarBlendshapeListRequest
+from unity_execution_plans_scene import build_ensure_animator_state_request, build_ensure_expression_parameter_request
+from unity_execution_plans_workflows import build_workflow_execution_plan
+from backend.application import supervised_writes
 from backend.unity import approved_writes, backup, checkpoint_footprint, checkpoint_io
 import asyncio
 import hashlib
@@ -14,6 +18,7 @@ from collections.abc import Callable, Mapping
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock, patch
@@ -4633,9 +4638,16 @@ class DashboardServerTests(unittest.TestCase):
     def test_external_mcp_pending_callback_broadcasts_approval_refresh(self) -> None:
         async def exercise() -> AsyncMock:
             broadcast = AsyncMock()
-            with patch.object(dashboard_server.EVENT_BUS, "broadcast", broadcast):
-                dashboard_server._notify_mcp_pending_approval({"id": "approval-id"})
-                await asyncio.sleep(0)
+            notify = partial(
+                dashboard_server.mcp_transport._notify_mcp_pending_approval,
+                broadcast_approvals=partial(
+                    dashboard_server.approvals_application.broadcast_current_approvals,
+                    list_approvals=dashboard_server.AGENT_GATEWAY.approval_transactions.list_approvals,
+                    broadcast=broadcast,
+                ),
+            )
+            notify({"id": "approval-id"})
+            await asyncio.sleep(0)
             return broadcast
 
         broadcast = asyncio.run(exercise())
@@ -4671,7 +4683,7 @@ class DashboardServerTests(unittest.TestCase):
             name, "Propose a disposable write.", "medium", write_confirmed,
         )
         gateway.external_catalog.register_external_mcp_unity_tool(name, "avatar")
-        proposal = gateway.call_external_mcp_tool(name, {"value": 1})
+        proposal = gateway.external_tools.call_external_mcp_tool(name, {"value": 1})
         confirmation = proposal["confirmation"]
         operation_id = confirmation["operationId"]
         route = f"/api/app/agent/approvals/{operation_id}/approve"
@@ -4695,18 +4707,18 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(client.post(route, json={"globalOnly": True}, headers=app_headers).status_code, 409)
             after = client.get("/api/app/bootstrap?deferAgentCatalog=true", headers=app_headers).json()
             self.assertEqual(after["externalMcpConfirmations"], [])
-            declined = gateway.call_external_mcp_tool(name, {"value": 2})["confirmation"]
+            declined = gateway.external_tools.call_external_mcp_tool(name, {"value": 2})["confirmation"]
             reject_route = f"/api/app/agent/approvals/{declined['operationId']}/reject"
             decision = client.post(reject_route, json={"globalOnly": True}, headers=app_headers)
             self.assertEqual(decision.status_code, 200)
             self.assertEqual(decision.json()["approval"]["status"], "rejected")
         self.assertEqual(executed, [])
-        result = gateway.call_external_mcp_tool(name, {"value": 1, "confirmation": confirmation})
+        result = gateway.external_tools.call_external_mcp_tool(name, {"value": 1, "confirmation": confirmation})
         self.assertEqual(result["status"], "done")
         self.assertEqual(result["outcome"]["readback"], {"value": "1"})
         self.assertEqual(target.read_bytes(), b"1")
         self.assertEqual(executed, [{"value": 1}])
-        declined_result = gateway.call_external_mcp_tool(name, {"value": 2, "confirmation": declined})
+        declined_result = gateway.external_tools.call_external_mcp_tool(name, {"value": 2, "confirmation": declined})
         self.assertEqual(declined_result["status"], "denied")
         self.assertEqual(executed, [{"value": 1}])
         self.assertEqual(target.read_bytes(), b"1")
@@ -6654,7 +6666,7 @@ class DashboardServerTests(unittest.TestCase):
             patch("backend.unity.tuning.serialize_blendshape_details", return_value=[]),
         ):
             payload = tuning.AVATAR_TUNING_WORKFLOWS.read_avatar_blendshapes(
-                dashboard_server.AvatarBlendshapeListRequest()
+                AvatarBlendshapeListRequest()
             )
 
         self.assertEqual(payload["generatedAtUtc"], export_payload["generatedAtUtc"])
@@ -6676,7 +6688,7 @@ class DashboardServerTests(unittest.TestCase):
             patch("backend.unity.tuning.serialize_blendshape_details", return_value=[{"blendshapeName": "BodyHide"}]) as serialize,
         ):
             payload = tuning.AVATAR_TUNING_WORKFLOWS.read_avatar_blendshapes(
-                dashboard_server.AvatarBlendshapeListRequest(filterScope="all")
+                AvatarBlendshapeListRequest(filterScope="all")
             )
 
         serialize.assert_called_once_with(export_payload, selected, "all")
@@ -6686,11 +6698,11 @@ class DashboardServerTests(unittest.TestCase):
     def test_blendshape_scan_rejects_invalid_or_conflicting_scope(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "one of 'face', 'face_static', 'face_unknown', or 'all'"):
             tuning.resolve_blendshape_filter_scope(
-                dashboard_server.AvatarBlendshapeListRequest(scope="body")
+                AvatarBlendshapeListRequest(scope="body")
             )
         with self.assertRaisesRegex(RuntimeError, "Conflicting scope"):
             tuning.resolve_blendshape_filter_scope(
-                dashboard_server.AvatarBlendshapeListRequest(scope="all", filterScope="face")
+                AvatarBlendshapeListRequest(scope="all", filterScope="face")
             )
 
     def test_external_dashboard_request_preserves_avatar_path_selector(self) -> None:
@@ -8999,7 +9011,7 @@ class DashboardServerTests(unittest.TestCase):
                 item["name"] for item in gateway.build_manifest("planning")["tools"]
             }
             with self.assertRaisesRegex(AgentGatewayError, "Unknown or unavailable"):
-                gateway.call_tool(
+                gateway.tool_calls.call_tool(
                     "vrcforge_vision_audit_multi",
                     {"captureReceipt": "external-receipt"},
                     agent_name="external-agent",
@@ -11441,11 +11453,11 @@ class DashboardServerTests(unittest.TestCase):
             {"parameterName": "Clothes", "writeDefaults": "false", "saved": "false", "networkSynced": "false"},
             preview=False,
         )
-        parameter = dashboard_server.build_ensure_expression_parameter_request(
+        parameter = build_ensure_expression_parameter_request(
             {"parameterName": "Clothes", "saved": "false", "networkSynced": "false"},
             preview=False,
         )
-        animator = dashboard_server.build_ensure_animator_state_request(
+        animator = build_ensure_animator_state_request(
             {"layerName": "Clothes", "stateName": "Default", "parameterName": "Clothes", "writeDefaults": "false"},
             preview=False,
         )
@@ -11458,7 +11470,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertFalse(animator["writeDefaults"])
 
     def test_ensure_animator_state_forwards_optional_time_parameter_fields(self) -> None:
-        request = dashboard_server.build_ensure_animator_state_request(
+        request = build_ensure_animator_state_request(
             {"layerName": "Face", "stateName": "Jaw", "parameterName": "Jaw", "parameterType": "Float",
              "time_parameter_active": True, "time_parameter": "Jaw"},
             preview=True,
@@ -11539,7 +11551,7 @@ class DashboardServerTests(unittest.TestCase):
         arguments = {"parameterName": "Clothes", "menuName": False}
         self.assertEqual(
             handler.approved_execution_plan_builder(arguments),
-            dashboard_server.build_workflow_execution_plan(
+            build_workflow_execution_plan(
                 "vrcforge_create_wardrobe",
                 arguments,
             ),
@@ -18359,7 +18371,7 @@ namespace VRCForge.Editor
             "create_apply_request",
             return_value={"ok": True, "approval": {"id": "approval_test"}},
         ):
-            result = dashboard_server.request_supervised_unity_write(
+            result = dashboard_server.REQUEST_SUPERVISED_WRITE(
                 "vrcforge_apply_shader_tuning",
                 dashboard_server.ShaderMaterialApplyRequest(
                     avatar_path="Scene/HeroAvatar",
@@ -19045,7 +19057,7 @@ namespace VRCForge.Editor
         )
         self.assertIs(
             registration.request_preparer,
-            dashboard_server.prepare_avatar_scoped_tuning_write_request,
+            supervised_writes.prepare_avatar_scoped_tuning_write_request,
         )
 
     def test_registered_clothing_fx_live_uses_fixed_lower_port_once(self) -> None:
@@ -19773,7 +19785,7 @@ namespace VRCForge.Editor
         dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         with patch("backend.unity.vision_audit.run_provider_vision_audit_bytes") as mock_audit:
             with self.assertRaisesRegex(AgentGatewayError, "Unknown or unavailable"):
-                dashboard_server.AGENT_GATEWAY.call_tool(
+                dashboard_server.AGENT_GATEWAY.tool_calls.call_tool(
                     "vrcforge_vision_audit_multi",
                     {"imagePaths": ["D:/private.png"], "angles": ["front"]},
                 )
@@ -20057,7 +20069,7 @@ namespace VRCForge.Editor
         config.enabled = True
         dashboard_server.AGENT_GATEWAY.external_config.save_config(config)
         with patch("backend.unity.vision_audit.run_provider_vision_audit_bytes") as mock_audit:
-            payload = dashboard_server.AGENT_GATEWAY.call_tool(
+            payload = dashboard_server.AGENT_GATEWAY.tool_calls.call_tool(
                 "vrcforge_vision_audit",
                 {"image_path": "D:/private.png"},
             )

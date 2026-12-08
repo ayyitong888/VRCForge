@@ -1,4 +1,5 @@
 from __future__ import annotations
+from dashboard_api_models import AvatarEncryptionPlanRequest, AvatarEncryptionPreviewRequest, AvatarEncryptionScanRequest
 
 import json
 from dataclasses import replace
@@ -104,7 +105,7 @@ def make_encryption_inventory() -> dict:
 
 def test_avatar_encryption_scan_prioritizes_liltoon_then_poiyomi_and_blocks_others() -> None:
     payload = unity_protection.scan_avatar_encryption_sync(
-        dashboard_server.AvatarEncryptionScanRequest(
+        AvatarEncryptionScanRequest(
             avatar_path="Scene/HeroAvatar",
             inventory=make_encryption_inventory(),
         )
@@ -129,7 +130,7 @@ def test_avatar_encryption_scan_prioritizes_liltoon_then_poiyomi_and_blocks_othe
 
 def test_avatar_encryption_plan_blocks_until_private_addon_is_configured() -> None:
     payload = unity_protection.plan_avatar_encryption_sync(
-        dashboard_server.AvatarEncryptionPlanRequest(
+        AvatarEncryptionPlanRequest(
             avatar_path="Scene/HeroAvatar",
             inventory=make_encryption_inventory(),
             confirm_creator_owned_assets=True,
@@ -162,7 +163,7 @@ def test_avatar_encryption_plan_blocks_until_private_addon_is_configured() -> No
 def test_avatar_encryption_plan_is_request_ready_when_private_addon_is_configured(monkeypatch) -> None:
     monkeypatch.setenv(unity_protection.AVATAR_ENCRYPTION_ADDON_URL_ENV, "http://127.0.0.1:9876")
     payload = unity_protection.plan_avatar_encryption_sync(
-        dashboard_server.AvatarEncryptionPlanRequest(
+        AvatarEncryptionPlanRequest(
             avatar_path="Scene/HeroAvatar",
             inventory=make_encryption_inventory(),
             profile="standard",
@@ -184,7 +185,7 @@ def test_avatar_encryption_plan_is_request_ready_when_private_addon_is_configure
 @pytest.mark.parametrize("profile", ["lite", "standard", "paranoid"])
 def test_avatar_encryption_all_profiles_block_quest(profile: str) -> None:
     payload = unity_protection.plan_avatar_encryption_sync(
-        dashboard_server.AvatarEncryptionPlanRequest(
+        AvatarEncryptionPlanRequest(
             avatar_path="Scene/HeroAvatar",
             inventory=make_encryption_inventory(),
             profile=profile,
@@ -202,14 +203,14 @@ def test_avatar_encryption_all_profiles_block_quest(profile: str) -> None:
 
 @pytest.mark.parametrize("field", ["platform", "targetPlatform"])
 def test_avatar_encryption_apply_request_blocks_mobile_platform_aliases(field: str) -> None:
-    payload = dashboard_server.request_avatar_encryption_apply_sync(
+    payload = dashboard_server.SHADER_VISION_PROTECTION.request_protection_apply(
         {
             "avatarPath": "Scene/HeroAvatar",
             "inventory": make_encryption_inventory(),
             field: "quest",
             "confirmCreatorOwnedAssets": True,
         },
-        target_family="liltoon",
+        target_shader_family="liltoon",
         agent_name="unit-test",
     )
 
@@ -220,7 +221,7 @@ def test_avatar_encryption_apply_request_blocks_mobile_platform_aliases(field: s
 
 def test_avatar_encryption_paranoid_profile_reports_blocked_proof_gate() -> None:
     payload = unity_protection.plan_avatar_encryption_sync(
-        dashboard_server.AvatarEncryptionPlanRequest(
+        AvatarEncryptionPlanRequest(
             avatar_path="Scene/HeroAvatar",
             inventory=make_encryption_inventory(),
             protectionProfile="paranoid",
@@ -238,7 +239,7 @@ def test_avatar_encryption_paranoid_profile_reports_blocked_proof_gate() -> None
 
 def test_avatar_encryption_quest_profile_alias_does_not_enable_mobile_path() -> None:
     payload = unity_protection.plan_avatar_encryption_sync(
-        dashboard_server.AvatarEncryptionPlanRequest(
+        AvatarEncryptionPlanRequest(
             avatar_path="Scene/HeroAvatar",
             inventory=make_encryption_inventory(),
             profile="quest",
@@ -252,7 +253,7 @@ def test_avatar_encryption_quest_profile_alias_does_not_enable_mobile_path() -> 
 
 def test_avatar_encryption_public_plan_ignores_implementation_layer_inputs() -> None:
     payload = unity_protection.plan_avatar_encryption_sync(
-        dashboard_server.AvatarEncryptionPlanRequest(
+        AvatarEncryptionPlanRequest(
             avatar_path="Scene/HeroAvatar",
             inventory=make_encryption_inventory(),
             profile="standard",
@@ -267,7 +268,7 @@ def test_avatar_encryption_public_plan_ignores_implementation_layer_inputs() -> 
 
 def test_avatar_encryption_preview_does_not_write_and_includes_rollback_policy() -> None:
     payload = unity_protection.preview_avatar_encryption_sync(
-        dashboard_server.AvatarEncryptionPreviewRequest(
+        AvatarEncryptionPreviewRequest(
             avatar_path="Scene/HeroAvatar",
             inventory=make_encryption_inventory(),
             confirm_creator_owned_assets=True,
@@ -304,7 +305,7 @@ def test_avatar_encryption_rest_scan_uses_camelcase_avatar_path(monkeypatch) -> 
 
 def test_avatar_encryption_preview_blocks_standalone_caller_supplied_plan() -> None:
     payload = unity_protection.preview_avatar_encryption_sync(
-        dashboard_server.AvatarEncryptionPreviewRequest(
+        AvatarEncryptionPreviewRequest(
             plan={
                 "selectedCandidates": [
                     {
@@ -336,7 +337,7 @@ def test_avatar_encryption_preview_blocks_standalone_caller_supplied_plan() -> N
 
 def test_avatar_encryption_preview_rebuilds_forged_quest_plan_from_inventory() -> None:
     payload = unity_protection.preview_avatar_encryption_sync(
-        dashboard_server.AvatarEncryptionPreviewRequest(
+        AvatarEncryptionPreviewRequest(
             avatar_path="Scene/HeroAvatar",
             inventory=make_encryption_inventory(),
             platform="quest",
@@ -370,7 +371,7 @@ def test_avatar_encryption_preview_rebuilds_forged_quest_plan_from_inventory() -
 
 def test_avatar_encryption_plan_blocks_requested_unsupported_family_without_fallback() -> None:
     payload = unity_protection.plan_avatar_encryption_sync(
-        dashboard_server.AvatarEncryptionPlanRequest(
+        AvatarEncryptionPlanRequest(
             avatar_path="Scene/HeroAvatar",
             inventory=make_encryption_inventory(),
             targetShaderFamilies=["Arktoon"],
@@ -388,7 +389,7 @@ def test_avatar_encryption_plan_blocks_requested_unsupported_family_without_fall
 def test_avatar_encryption_plan_filters_external_target_selection(monkeypatch) -> None:
     monkeypatch.setenv(unity_protection.AVATAR_ENCRYPTION_ADDON_URL_ENV, "http://127.0.0.1:9876")
     payload = unity_protection.plan_avatar_encryption_sync(
-        dashboard_server.AvatarEncryptionPlanRequest(
+        AvatarEncryptionPlanRequest(
             avatar_path="Scene/HeroAvatar",
             inventory=make_encryption_inventory(),
             materialIds=["mat_poiyomi_jacket"],
@@ -404,7 +405,7 @@ def test_avatar_encryption_plan_filters_external_target_selection(monkeypatch) -
 
 def test_avatar_encryption_plan_blocks_missing_external_target_selection() -> None:
     payload = unity_protection.plan_avatar_encryption_sync(
-        dashboard_server.AvatarEncryptionPlanRequest(
+        AvatarEncryptionPlanRequest(
             avatar_path="Scene/HeroAvatar",
             inventory=make_encryption_inventory(),
             rendererPaths=["Scene/HeroAvatar/MissingRenderer"],
@@ -501,14 +502,14 @@ def test_avatar_encryption_tools_are_projected_as_request_only_writes() -> None:
 
 def test_avatar_encryption_apply_request_blocks_without_private_addon() -> None:
     dashboard_server.AGENT_GATEWAY._approvals.clear()
-    payload = dashboard_server.request_avatar_encryption_apply_sync(
+    payload = dashboard_server.SHADER_VISION_PROTECTION.request_protection_apply(
         {
             "avatarPath": "Scene/HeroAvatar",
             "projectPath": "E:/unity/Hero",
             "inventory": make_encryption_inventory(),
             "confirmCreatorOwnedAssets": True,
         },
-        target_family="liltoon",
+        target_shader_family="liltoon",
         agent_name="unit-test",
     )
 
@@ -520,14 +521,14 @@ def test_avatar_encryption_apply_request_blocks_without_private_addon() -> None:
 def test_avatar_encryption_liltoon_apply_request_creates_explicit_connector_approval(monkeypatch) -> None:
     monkeypatch.setenv(unity_protection.AVATAR_ENCRYPTION_ADDON_URL_ENV, "http://127.0.0.1:9876")
     dashboard_server.AGENT_GATEWAY._approvals.clear()
-    payload = dashboard_server.request_avatar_encryption_apply_sync(
+    payload = dashboard_server.SHADER_VISION_PROTECTION.request_protection_apply(
         {
             "avatarPath": "Scene/HeroAvatar",
             "projectPath": "E:/unity/Hero",
             "inventory": make_encryption_inventory(),
             "confirmCreatorOwnedAssets": True,
         },
-        target_family="liltoon",
+        target_shader_family="liltoon",
         agent_name="unit-test",
     )
 
@@ -558,14 +559,14 @@ def test_pending_approvals_created_by_tests_never_reach_the_real_user_snapshot(m
     approval_owner = dashboard_server.AGENT_GATEWAY.approval_transactions
     real_snapshot = approval_owner._ports.audit_log_path().with_name("pending-approvals.json")
     snapshot_before = real_snapshot.read_bytes() if real_snapshot.exists() else None
-    payload = dashboard_server.request_avatar_encryption_apply_sync(
+    payload = dashboard_server.SHADER_VISION_PROTECTION.request_protection_apply(
         {
             "avatarPath": "Scene/HeroAvatar",
             "projectPath": "E:/unity/Hero",
             "inventory": make_encryption_inventory(),
             "confirmCreatorOwnedAssets": True,
         },
-        target_family="liltoon",
+        target_shader_family="liltoon",
         agent_name="unit-test",
     )
 
@@ -580,7 +581,7 @@ def test_pending_approvals_created_by_tests_never_reach_the_real_user_snapshot(m
 def test_avatar_encryption_apply_request_blocks_output_folder_escape(monkeypatch) -> None:
     monkeypatch.setenv(unity_protection.AVATAR_ENCRYPTION_ADDON_URL_ENV, "http://127.0.0.1:9876")
     dashboard_server.AGENT_GATEWAY._approvals.clear()
-    payload = dashboard_server.request_avatar_encryption_apply_sync(
+    payload = dashboard_server.SHADER_VISION_PROTECTION.request_protection_apply(
         {
             "avatarPath": "Scene/HeroAvatar",
             "projectPath": "E:/unity/Hero",
@@ -588,7 +589,7 @@ def test_avatar_encryption_apply_request_blocks_output_folder_escape(monkeypatch
             "outputFolder": "../Outside",
             "confirmCreatorOwnedAssets": True,
         },
-        target_family="liltoon",
+        target_shader_family="liltoon",
         agent_name="unit-test",
     )
 
@@ -605,14 +606,14 @@ def test_avatar_encryption_apply_request_keeps_long_constraints_out_of_write_arg
     monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.instructions, "_path", lambda: constraints_path)
     dashboard_server.AGENT_GATEWAY._approvals.clear()
 
-    payload = dashboard_server.request_avatar_encryption_apply_sync(
+    payload = dashboard_server.SHADER_VISION_PROTECTION.request_protection_apply(
         {
             "avatarPath": "Scene/HeroAvatar",
             "projectPath": "E:/unity/Hero",
             "inventory": make_encryption_inventory(),
             "confirmCreatorOwnedAssets": True,
         },
-        target_family="liltoon",
+        target_shader_family="liltoon",
         agent_name="unit-test",
     )
 
@@ -630,7 +631,7 @@ def test_avatar_encryption_apply_request_keeps_long_constraints_out_of_write_arg
 
 
 def test_avatar_encryption_remove_request_requires_manifest_or_avatar_target() -> None:
-    payload = dashboard_server.request_avatar_encryption_remove_sync(
+    payload = dashboard_server.SHADER_VISION_PROTECTION.request_protection_remove(
         {
             "confirmRemove": True,
         },
@@ -645,7 +646,7 @@ def test_avatar_encryption_remove_request_requires_manifest_or_avatar_target() -
 def test_avatar_encryption_remove_request_blocks_manifest_outside_project(monkeypatch) -> None:
     monkeypatch.setenv(unity_protection.AVATAR_ENCRYPTION_ADDON_URL_ENV, "http://127.0.0.1:9876")
     dashboard_server.AGENT_GATEWAY._approvals.clear()
-    payload = dashboard_server.request_avatar_encryption_remove_sync(
+    payload = dashboard_server.SHADER_VISION_PROTECTION.request_protection_remove(
         {
             "confirmRemove": True,
             "projectPath": "E:/unity/Hero",
@@ -662,7 +663,7 @@ def test_avatar_encryption_remove_request_blocks_manifest_outside_project(monkey
 def test_avatar_encryption_remove_request_normalizes_manifest_and_output_folder(monkeypatch) -> None:
     monkeypatch.setenv(unity_protection.AVATAR_ENCRYPTION_ADDON_URL_ENV, "http://127.0.0.1:9876")
     dashboard_server.AGENT_GATEWAY._approvals.clear()
-    payload = dashboard_server.request_avatar_encryption_remove_sync(
+    payload = dashboard_server.SHADER_VISION_PROTECTION.request_protection_remove(
         {
             "confirmRemove": True,
             "projectPath": "E:/unity/Hero",

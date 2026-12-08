@@ -63,8 +63,8 @@ def test_actual_finalizer_and_resource_keep_observation_frames(tmp_path, monkeyp
         lambda values: triggers.append(values["jobId"]) or {"ok": True, "status": "pending", "jobId": values["jobId"], "mutationStarted": True},
         verification_finalize_handler=observation.runtime_observation_finalize, pre_write_checkpoint_required=False)
     gateway.external_catalog.register_external_mcp_unity_tool(name, "avatar")
-    proposal = gateway.call_external_mcp_tool(name, request)
-    result = gateway.call_external_mcp_tool(name, {**request, "confirmation": review_external_proposal(gateway, proposal)})
+    proposal = gateway.external_tools.call_external_mcp_tool(name, request)
+    result = gateway.external_tools.call_external_mcp_tool(name, {**request, "confirmation": review_external_proposal(gateway, proposal)})
     assert result["status"] == "pending" and triggers == [request["jobId"]] and polls == []
     starter = dict(result["result"])
     actual = observation.runtime_observation_finalize(request, {}, starter)
@@ -232,14 +232,14 @@ def test_public_external_observation_pending_allows_same_project_write(tmp_path)
     gateway.external_catalog.register_external_mcp_unity_tool(setter, "avatar")
     from test_runtime_observation import args as observation_args
     start_args = {**observation_args(), "projectPath": str(project)}
-    proposal = gateway.call_external_mcp_tool(start, start_args)
-    pending = gateway.call_external_mcp_tool(
+    proposal = gateway.external_tools.call_external_mcp_tool(start, start_args)
+    pending = gateway.external_tools.call_external_mcp_tool(
         start, {**start_args, "confirmation": review_external_proposal(gateway, proposal)}
     )
     assert pending["status"] == "pending" and pending["result"]["jobId"] == "pending-job"
     setter_args = {"projectPath": str(project), "avatarPath": "Root/Avatar", "parameterName": "衣柜", "value": 0}
-    proposal = gateway.call_external_mcp_tool(setter, setter_args)
-    applied = gateway.call_external_mcp_tool(
+    proposal = gateway.external_tools.call_external_mcp_tool(setter, setter_args)
+    applied = gateway.external_tools.call_external_mcp_tool(
         setter, {**setter_args, "confirmation": review_external_proposal(gateway, proposal)}
     )
     assert applied["status"] == "done" and applied["result"]["readback"] == {"afterValue": 0}

@@ -212,7 +212,7 @@ def test_production_play_registration_denies_disconnected_external_write_before_
     )
 
     with pytest.raises(AgentGatewayError, match="Gateway is disabled"):
-        gateway.call_external_mcp_tool(
+        gateway.external_tools.call_external_mcp_tool(
             name, {"projectPath": str(project), **arguments}
         )
 

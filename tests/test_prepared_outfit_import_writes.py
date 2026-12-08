@@ -1568,7 +1568,7 @@ def test_preparer_rejects_reserved_and_handler_is_bound() -> None:
     assert handler.request_preparer == dashboard_server.PREPARED_OUTFIT_IMPORT_PREPARER.prepare
     assert handler.handler == dashboard_server.PREPARED_OUTFIT_IMPORT_APPROVED_WRITE.execute
     assert handler.requires_approved_execution_context is True
-    assert handler.approved_execution_plan_builder is dashboard_server.build_prepared_execution_plan
+    assert handler.approved_execution_plan_builder is build_prepared_execution_plan
     assert handler.verification_profile == "unity_asset_write_console"
     assert handler.verification_prepare_handler is None
     assert handler.verification_finalize_handler is checkpoint_io.finalize_persisted_scene_console_verification

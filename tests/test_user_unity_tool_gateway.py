@@ -1,3 +1,6 @@
+from backend.host import register_writes
+from backend.workspace import connection
+from backend.transport.http.skills import build_package_router
 from backend.unity import checkpoint_footprint
 from backend.unity import core_install, import_jobs
 from types import SimpleNamespace
@@ -34,7 +37,7 @@ def test_install_registration_uses_application_store_and_requires_manual_approva
         "files": [{"target": {"targetRelativePath": "Assets/VRCForgeUserTools/user.test/Editor/Tool.cs"}, "sha256": "source-digest"}],
     })))
     monkeypatch.setattr(dashboard.SKILL_PACKAGES, "skill_package_service", lambda: package_store)
-    monkeypatch.setattr(dashboard, "UserUnityToolService", factory)
+    monkeypatch.setattr(register_writes, "UserUnityToolService", factory)
     handler = dashboard.AGENT_GATEWAY._write_handlers["vrcforge_install_user_unity_tools"]
     args, preview = handler.request_preparer({"packageId": "user.test", "projectPath": "project", "preparedPlan": {"forged": True}}, None)
     factory.assert_called_once_with(
@@ -176,10 +179,11 @@ def test_disabled_package_cannot_invoke_and_dispatch_plan_is_exact():
     assert execution_plan(arguments) == [("vrc_invoke_user_tool", {k: arguments[k] for k in ("packageId", "packageDigest", "toolId", "arguments")})]
 
 
-def test_install_route_only_queues_supervised_write(monkeypatch):
+def test_install_route_only_queues_supervised_write():
     queue = Mock(return_value={"ok": True, "status": "pending_approval"})
-    monkeypatch.setattr(dashboard, "request_supervised_unity_write", queue)
-    result = dashboard.app_install_unity_user_tools("user.test", {"projectPath": "project", "packageId": "wrong"})
+    router = build_package_router(dashboard.SKILL_PACKAGES, request_write=queue)
+    install = next(route.endpoint for route in router.routes if route.name == "app_install_unity_user_tools")
+    result = install("user.test", {"projectPath": "project", "packageId": "wrong"})
     assert result["status"] == "pending_approval"
     assert queue.call_args.args == ("vrcforge_install_user_unity_tools", {"projectPath": "project", "packageId": "user.test"})
 
@@ -195,8 +199,8 @@ def test_registered_user_tool_invocation_serializes_real_mcp_result_losslessly(m
     envelope = {"structuredContent": structured, "isError": structured["success"] is False, "content": []}
     core_result = McpResult(exit_code=0, stdout="", stderr="", payload=envelope)
     core = Mock(return_value=core_result)
-    monkeypatch.setattr(dashboard, "invoke_unity_mcp", core)
-    monkeypatch.setattr(dashboard, "load_dashboard_settings", lambda _request: object())
+    monkeypatch.setattr(register_writes, "invoke_unity_mcp", core)
+    monkeypatch.setattr(connection, "load_dashboard_settings", lambda _request, *, api_config: object())
     handler = dashboard.AGENT_GATEWAY._write_handlers["vrcforge_invoke_user_unity_tool"]
     result = handler.handler({"packageId": "user.test", "packageDigest": "digest", "toolId": "user.echo", "arguments": {}, "projectPath": "project"})
     persisted = json.loads(json.dumps(result))
@@ -227,8 +231,8 @@ def test_registered_user_tool_result_reaches_actual_internal_approval_outcome(tm
         return McpResult(exit_code=0, stdout="", stderr="", payload=envelope)
 
     monkeypatch.setattr(dashboard.SKILL_PACKAGES, "skill_package_service", lambda: package_store)
-    monkeypatch.setattr(dashboard, "load_dashboard_settings", lambda _request: object())
-    monkeypatch.setattr(dashboard, "invoke_unity_mcp", invoke)
+    monkeypatch.setattr(connection, "load_dashboard_settings", lambda _request, *, api_config: object())
+    monkeypatch.setattr(register_writes, "invoke_unity_mcp", invoke)
     monkeypatch.setattr(type(service), "_create_pre_write_checkpoint", lambda *_args: {
         "ok": True, "id": "user-result-checkpoint", "projectRoot": str(tmp_path),
     })

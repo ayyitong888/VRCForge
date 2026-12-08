@@ -135,7 +135,7 @@ def test_real_gateway_project_rejection_survives_stdio_http_hop(monkeypatch, tmp
     name = "vrcforge_list_avatars"
     calls = []
     gateway.register_tool(name, "List avatars", "read/debug", lambda args: calls.append(args), write=False)
-    router = Mcp2026Router(lambda _: [{"name": name}], gateway.call_external_mcp_tool)
+    router = Mcp2026Router(lambda _: [{"name": name}], gateway.external_tools.call_external_mcp_tool)
     bridge = VRCForgeBridge(base_url="http://127.0.0.1:8757", config_path=tmp_path / "gateway.json",
                             timeout_seconds=0.1, start_runtime=False)
 

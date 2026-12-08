@@ -296,8 +296,8 @@ def test_add_outfit_receipt_completes_internal_and_external_transactions(
         gateway.external_catalog.register_external_mcp_unity_tool(
             "vrcforge_add_outfit", "integrations/modular-avatar"
         )
-        proposal = gateway.call_external_mcp_tool("vrcforge_add_outfit", arguments)
-        result = gateway.call_external_mcp_tool(
+        proposal = gateway.external_tools.call_external_mcp_tool("vrcforge_add_outfit", arguments)
+        result = gateway.external_tools.call_external_mcp_tool(
             "vrcforge_add_outfit",
             {
                 **arguments,
@@ -359,8 +359,8 @@ def test_add_outfit_transaction_keeps_missing_object_and_core_failure_failed(
         gateway.external_catalog.register_external_mcp_unity_tool(
             "vrcforge_add_outfit", "integrations/modular-avatar"
         )
-        proposal = gateway.call_external_mcp_tool("vrcforge_add_outfit", arguments)
-        result = gateway.call_external_mcp_tool(
+        proposal = gateway.external_tools.call_external_mcp_tool("vrcforge_add_outfit", arguments)
+        result = gateway.external_tools.call_external_mcp_tool(
             "vrcforge_add_outfit",
             {
                 **arguments,
@@ -435,7 +435,7 @@ def test_add_outfit_handler_requires_prepared_one_use_context() -> None:
         dashboard_server.PREPARED_ADD_OUTFIT_PREPARER
     ).prepare
     assert handler.requires_approved_execution_context is True
-    assert handler.approved_execution_plan_builder is dashboard_server.build_prepared_execution_plan
+    assert handler.approved_execution_plan_builder is build_prepared_execution_plan
 
 
 def test_first_outfit_install_without_binding_does_not_require_a_strict_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1018,7 +1018,7 @@ def test_add_outfit_owner_ports_are_narrow_and_registry_keeps_checkpoint_contrac
     assert handler.request_preparer.__self__ is dashboard_server.PREPARED_ADD_OUTFIT_PREPARER
     assert handler.requires_approved_execution_context is True
     assert handler.checkpoint_prepare_handler is checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync
-    assert handler.approved_execution_plan_builder is dashboard_server.build_prepared_execution_plan
+    assert handler.approved_execution_plan_builder is build_prepared_execution_plan
     with pytest.raises(ValueError, match="needs runtime readback"):
         build_workflow_execution_plan("vrcforge_add_outfit", {})
 

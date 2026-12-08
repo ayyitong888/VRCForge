@@ -199,7 +199,7 @@ def test_external_mcp_direct_target_passes_through_to_write_handler(tmp_path, mo
         effect_declared=True,
         requires_approved_execution_context=False,
     )
-    monkeypatch.setattr(gateway, "_guard_external_mcp_project_scope", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(gateway.external_tools, "guard_project_scope", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(gateway.external_catalog, "write_handler_block", lambda *_args: True)
     monkeypatch.setattr(gateway, "shared_agent_tool_descriptor", lambda *_args, **_kwargs: {})
     prepared = []
@@ -213,8 +213,8 @@ def test_external_mcp_direct_target_passes_through_to_write_handler(tmp_path, mo
         "execute_prepared_external_mcp_write",
         lambda *_args, **_kwargs: {"operationId": "fixture-operation"},
     )
-    monkeypatch.setattr(gateway, "_external_mcp_write_result", lambda *_args: {"status": "done", "operationId": "fixture-operation"})
-    result = gateway.call_external_mcp_tool(
+    monkeypatch.setattr(gateway.external_tools, "write_result", lambda *_args: {"status": "done", "operationId": "fixture-operation"})
+    result = gateway.external_tools.call_external_mcp_tool(
         name,
         {
             "projectPath": str(tmp_path),

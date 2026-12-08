@@ -64,7 +64,7 @@ def test_external_full_permission_executes_local_unity_writes_without_confirmati
     gateway.external_catalog.register_external_mcp_unity_tool(tool_name, "avatar")
 
     arguments = _local_edit(tool_name, tmp_path)
-    result = gateway.call_external_mcp_tool(tool_name, arguments)
+    result = gateway.external_tools.call_external_mcp_tool(tool_name, arguments)
 
     assert result["status"] == "pending"
     assert "confirmation" not in result
@@ -99,7 +99,7 @@ def test_external_write_promotes_nested_core_receipt_facts(tmp_path: Path) -> No
         "avatar",
     )
 
-    result = gateway.call_external_mcp_tool(
+    result = gateway.external_tools.call_external_mcp_tool(
         "vrcforge_nested_receipt_write",
         {"value": 2},
     )
@@ -137,7 +137,7 @@ def test_external_other_modes_preserve_high_risk_user_confirmation(
     gateway.external_catalog.register_external_mcp_unity_tool(tool_name, "avatar")
 
     arguments = _local_edit(tool_name, tmp_path)
-    result = gateway.call_external_mcp_tool(tool_name, arguments)
+    result = gateway.external_tools.call_external_mcp_tool(tool_name, arguments)
 
     assert result["status"] == "awaiting_approval"
     assert result["confirmation"]["targetTool"] == tool_name
@@ -180,7 +180,7 @@ def test_checkpoint_restore_and_irreversible_upload_always_require_confirmation(
             "expectedAvatarGlobalObjectId": "avatar-fixture", "expectedCurrentPipelineId": "avtr_fixture",
             "expectedSdkUserId": "usr_fixture", "expectedPlatform": "StandaloneWindows64",
         }
-    result = gateway.call_external_mcp_tool(tool_name, arguments)
+    result = gateway.external_tools.call_external_mcp_tool(tool_name, arguments)
 
     auto_in_full_permission = (
         tool_name == "vrcforge_build_and_upload_avatar"
@@ -213,13 +213,13 @@ def test_external_full_permission_cannot_claim_an_incident_restore(monkeypatch, 
     )
     gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_restore_checkpoint", "avatar")
 
-    unbound = gateway.call_external_mcp_tool(
+    unbound = gateway.external_tools.call_external_mcp_tool(
         "vrcforge_restore_checkpoint", {"checkpointId": "other-checkpoint", "preview": False}
     )
     assert unbound["status"] == "awaiting_approval"
     assert executed == []
 
-    bound = gateway.call_external_mcp_tool(
+    bound = gateway.external_tools.call_external_mcp_tool(
         "vrcforge_restore_checkpoint",
         {
             "checkpointId": "checkpoint-bound",
@@ -229,13 +229,13 @@ def test_external_full_permission_cannot_claim_an_incident_restore(monkeypatch, 
     )
     assert bound["status"] == "not_executed"
     assert executed == []
-    bound = gateway.call_external_mcp_tool(
+    bound = gateway.external_tools.call_external_mcp_tool(
         "vrcforge_restore_checkpoint", {"checkpointId": "checkpoint-bound", "preview": False},
     )
     assert bound["status"] == "awaiting_approval"
     assert executed == []
 
-    mismatched_id = gateway.call_external_mcp_tool(
+    mismatched_id = gateway.external_tools.call_external_mcp_tool(
         "vrcforge_restore_checkpoint",
         {"checkpointId": "checkpoint-bound", "recoveryId": "wrong-recovery", "preview": False},
     )
@@ -266,7 +266,7 @@ def test_full_permission_keeps_all_rollback_tools_manual(
 
     arguments = ({"projectPath": str(tmp_path), "snapshot_path": "snapshot.json"}
                  if tool_name == "vrcforge_rollback_parameters" else {"receiptId": "rollback-fixture"})
-    result = gateway.call_external_mcp_tool(tool_name, arguments)
+    result = gateway.external_tools.call_external_mcp_tool(tool_name, arguments)
 
     assert result["status"] == "awaiting_approval"
     assert executed == []

@@ -198,6 +198,6 @@ def test_reload_after_history_definition_loss_rehydrates_and_call_tool_still_exe
         lambda params: invoked.append(params) or {"ok": True, "state": "fixture"},
         write=False,
     )
-    result = gateway.call_tool("read_fx_state", {"avatarPath": "Avatar"})
+    result = gateway.tool_calls.call_tool("read_fx_state", {"avatarPath": "Avatar"})
     assert result["status"] == "ok"
     assert invoked == [{"avatarPath": "Avatar"}]

@@ -856,7 +856,7 @@ class DesktopExecutorTests(unittest.TestCase):
                 with Image.open(io.BytesIO(image.content)) as captured_image:
                     self.assertEqual(captured_image.getpixel((0, 0)), (12, 34, 56))
                 with self.assertRaisesRegex(AgentGatewayError, "Gateway is disabled"):
-                    gateway.call_tool("vrcforge_capture_screenshot", {"projectPath": project_path})
+                    gateway.tool_calls.call_tool("vrcforge_capture_screenshot", {"projectPath": project_path})
             finally:
                 patches.close()
 
@@ -1059,7 +1059,7 @@ class DesktopExecutorTests(unittest.TestCase):
                 with gateway.desktop.runtime_turn_context({
                     **scope, "_computerUseRequested": True, "_computerUseGrantId": grant["grantId"],
                 }):
-                    outcome = gateway.call_tool(
+                    outcome = gateway.tool_calls.call_tool(
                         "vrcforge_agent_desktop_action",
                         {
                             "action": "computer_use",

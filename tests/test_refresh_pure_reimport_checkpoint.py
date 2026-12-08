@@ -92,7 +92,7 @@ def test_registered_reimport_disconnected_external_call_rejected(tmp_path):
     gateway.external_config.save_config(config)
     from backend.tools.contracts import AgentGatewayError
     with pytest.raises(AgentGatewayError, match="Gateway is disabled"):
-        gateway.call_external_mcp_tool(NAME, {'projectPath': str(project), 'reimportAssets': [item()]})
+        gateway.external_tools.call_external_mcp_tool(NAME, {'projectPath': str(project), 'reimportAssets': [item()]})
 
 
 

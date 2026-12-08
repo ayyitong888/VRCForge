@@ -1,3 +1,4 @@
+from unity_execution_plans_scene import build_ensure_animator_state_request
 from pathlib import Path
 
 import pytest
@@ -112,7 +113,7 @@ def test_ensure_animator_state_freezes_time_parameter_fields() -> None:
             },
         )
     ]
-    assert plan[0][1] == dashboard_server.build_ensure_animator_state_request(
+    assert plan[0][1] == build_ensure_animator_state_request(
         {
             "avatarPath": "SampleAvatar_Alt",
             "layerName": "SampleFT_LeftEye",

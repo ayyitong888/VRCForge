@@ -119,7 +119,7 @@ def test_external_vsk_export_rejects_inline_keys_and_existing_outputs_without_wr
     with isolated_external_vsk_gateway() as root:
         write_test_skill(root)
         output = root / "blocked.vsk"
-        inline = dashboard_server.AGENT_GATEWAY.call_external_mcp_tool(
+        inline = dashboard_server.AGENT_GATEWAY.external_tools.call_external_mcp_tool(
             "vrcforge_export_skill_package",
             {
                 "skillName": "external-vsk-roundtrip",
@@ -136,7 +136,7 @@ def test_external_vsk_export_rejects_inline_keys_and_existing_outputs_without_wr
         assert not output.exists()
 
         output.write_text("keep", encoding="utf-8")
-        existing = dashboard_server.AGENT_GATEWAY.call_external_mcp_tool(
+        existing = dashboard_server.AGENT_GATEWAY.external_tools.call_external_mcp_tool(
             "vrcforge_export_skill_package",
             {
                 "skillName": "external-vsk-roundtrip",
@@ -154,7 +154,7 @@ def test_external_vsk_export_rejects_inline_keys_and_existing_outputs_without_wr
         key_path.write_bytes(
             dashboard_server.SKILL_PACKAGES.skill_package_service().generate_signing_keypair().private_key_pem
         )
-        released = dashboard_server.AGENT_GATEWAY.call_external_mcp_tool(
+        released = dashboard_server.AGENT_GATEWAY.external_tools.call_external_mcp_tool(
             "vrcforge_export_skill_package",
             {
                 "skillName": "external-vsk-roundtrip",
@@ -172,7 +172,7 @@ def test_external_vsk_export_missing_user_skill_is_truthful_pre_route_rejection(
     with isolated_external_vsk_gateway() as root:
         output = root / "missing-user-skill.vsk"
 
-        rejected = dashboard_server.AGENT_GATEWAY.call_external_mcp_tool(
+        rejected = dashboard_server.AGENT_GATEWAY.external_tools.call_external_mcp_tool(
             "vrcforge_export_skill_package",
             {
                 "skillName": "missing-user-skill",
@@ -201,7 +201,7 @@ def test_external_vsk_dev_export_preflight_import_roundtrip_preserves_handler_re
         write_test_skill(root)
         output = root / "roundtrip.vsk"
 
-        exported = dashboard_server.AGENT_GATEWAY.call_external_mcp_tool(
+        exported = dashboard_server.AGENT_GATEWAY.external_tools.call_external_mcp_tool(
             "vrcforge_export_skill_package",
             {
                 "skillName": "external-vsk-roundtrip",
@@ -213,7 +213,7 @@ def test_external_vsk_dev_export_preflight_import_roundtrip_preserves_handler_re
         assert Path(exported["result"]["exported"]["package_path"]) == output
         assert output.is_file()
 
-        preflight = dashboard_server.AGENT_GATEWAY.call_external_mcp_tool(
+        preflight = dashboard_server.AGENT_GATEWAY.external_tools.call_external_mcp_tool(
             "vrcforge_preflight_skill_package",
             {"packagePath": str(output)},
         )
@@ -221,7 +221,7 @@ def test_external_vsk_dev_export_preflight_import_roundtrip_preserves_handler_re
         assert preflight["result"]["ok"] is True
         package_id = preflight["result"]["preview"]["manifest"]["id"]
 
-        imported = dashboard_server.AGENT_GATEWAY.call_external_mcp_tool(
+        imported = dashboard_server.AGENT_GATEWAY.external_tools.call_external_mcp_tool(
             "vrcforge_import_skill_package",
             {
                 "packagePath": str(output),
@@ -264,7 +264,7 @@ def test_external_vsk_roundtrip_crosses_stdio_and_reads_back_an_isolated_import(
             arguments: dict[str, object],
             **_kwargs: object,
         ) -> dict[str, object]:
-            return gateway.call_external_mcp_tool(tool_name, arguments)
+            return gateway.external_tools.call_external_mcp_tool(tool_name, arguments)
 
     captured: dict[str, object] = {}
     monkeypatch.setattr(

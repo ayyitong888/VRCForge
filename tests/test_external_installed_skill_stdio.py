@@ -87,7 +87,7 @@ def test_installed_skill_stdio_branch_loads_only_when_requested(
             arguments: dict[str, object],
             **_kwargs: object,
         ) -> dict[str, object]:
-            return gateway.call_external_mcp_tool(name, arguments)
+            return gateway.external_tools.call_external_mcp_tool(name, arguments)
 
     captured: dict[str, object] = {}
     monkeypatch.setattr(stdio, "run_stdio_loop", lambda router: captured.setdefault("router", router))

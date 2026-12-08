@@ -36,7 +36,7 @@ def test_real_gateway_registration_trusted_scope_and_external_rejection(tmp_path
     from backend.tools.contracts import AgentGatewayError
     gateway.external_config.path.parent.mkdir(parents=True, exist_ok=True)
     gateway.external_config.path.write_text(json.dumps({"enabled": True, "require_token": False}), encoding="utf-8")
-    external = gateway.call_tool(TOOL_NAME, {"sessionId": "forged", "chatId": "chat", "clientTurnId": "turn"})
+    external = gateway.tool_calls.call_tool(TOOL_NAME, {"sessionId": "forged", "chatId": "chat", "clientTurnId": "turn"})
     assert external["status"] == "failed" and external["errorCode"] == "runtime_scope_untrusted"
     assert not seen
     result = gateway._tools[TOOL_NAME].handler({

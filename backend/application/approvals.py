@@ -1,7 +1,7 @@
 """Application orchestration for approval projections and restore requests."""
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from backend.common.values import public_runtime_payload
@@ -17,6 +17,12 @@ def display_approval(approval: dict[str, Any]) -> dict[str, Any]:
         for key in ("arguments", "resultSummary", "paramsSummary", "preview"):
             projected.pop(key, None)
     return projected
+
+
+def broadcast_current_approvals(
+    *, list_approvals: Callable[[], list[dict[str, Any]]], broadcast: Callable[..., Awaitable[None]],
+) -> Awaitable[None]:
+    return broadcast("agentApprovals", {"approvals": [display_approval(row) for row in list_approvals()]})
 
 
 def public_approval_http_payload(payload: Mapping[str, Any]) -> dict[str, Any]:

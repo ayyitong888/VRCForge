@@ -39,13 +39,10 @@ def test_screenshot_tools_are_registered_as_approved_context_writes_not_direct_r
     assert "def capture_scene_view_direct" not in SOURCE
     assert "def capture_blendshape_visual_proof" not in SOURCE + TUNING_SOURCE
     assert "Capture is deferred to a separately approved screenshot write." in TUNING_SOURCE
-    assert 'AGENT_GATEWAY.register_tool("vrcforge_capture_screenshot"' not in SOURCE
-    registry = next(
-        node
-        for node in ast.parse(SOURCE).body
-        if isinstance(node, ast.FunctionDef) and node.name == "register_agent_gateway_tools"
-    )
+    write_source = (ROOT / "backend/host/register_writes.py").read_text(encoding="utf-8")
+    registry = ast.parse(write_source)
     for tool_name in ("vrcforge_capture_screenshot", "vrcforge_capture_multi_screenshot"):
+        assert tool_name not in dashboard_server.AGENT_GATEWAY._tools
         registration = next(
             node
             for node in ast.walk(registry)
@@ -56,7 +53,7 @@ def test_screenshot_tools_are_registered_as_approved_context_writes_not_direct_r
             and isinstance(node.args[0], ast.Constant)
             and node.args[0].value == tool_name
         )
-        block = ast.get_source_segment(SOURCE, registration) or ""
+        block = ast.get_source_segment(write_source, registration) or ""
         assert "request_preparer=" in block
         assert "requires_approved_execution_context=True" in block
         assert "approved_execution_plan_builder=build_prepared_execution_plan" in block

@@ -135,20 +135,20 @@ def test_missing_effect_requires_app_confirmation_for_external_mcp(tmp_path: Pat
 
     # An unclassified tool cannot turn its write into a trusted preview.
     args = {"projectPath": str(project), "value": "exact", "preview": True}
-    direct = gateway.call_tool(name, args, agent_name="fixture")
+    direct = gateway.tool_calls.call_tool(name, args, agent_name="fixture")
     assert direct["status"] == "pending"
     assert direct["approval"]["requiresExplicitApproval"] is True
     assert not handled
-    proposal = gateway.call_external_mcp_tool(name, args)
+    proposal = gateway.external_tools.call_external_mcp_tool(name, args)
     assert proposal["status"] == "awaiting_approval"
     assert not handled
-    rejected = gateway.call_external_mcp_tool(
+    rejected = gateway.external_tools.call_external_mcp_tool(
         name, {**args, "confirmation": {**proposal["confirmation"], "decision": "approve"}},
     )
     assert rejected["status"] == "awaiting_approval" and not handled
 
     confirmation = review_external_proposal(gateway, proposal)
-    applied = gateway.call_external_mcp_tool(name, {**args, "confirmation": confirmation})
+    applied = gateway.external_tools.call_external_mcp_tool(name, {**args, "confirmation": confirmation})
     assert applied["status"] == "done"
     assert applied["checkpointId"] == applied["checkpoint"]["id"]
     assert applied["checkpoint"]["status"] in {"created", "ready"}
@@ -212,7 +212,7 @@ def test_external_app_artifact_tools_keep_their_existing_direct_lane(name: str, 
     )}
 
     arguments = {"projectPath": str(tmp_path)} if block == "project" else {"recoveryId": "fixture"}
-    result = gateway.call_external_mcp_tool(name, arguments)
+    result = gateway.external_tools.call_external_mcp_tool(name, arguments)
     assert result["status"] == "done"
     assert result["result"]["persistedReadback"] is True
     assert calls == [arguments]

@@ -27,8 +27,8 @@ def execute(tmp_path):
         pre_write_checkpoint_required=False,
     )
     gateway.external_catalog.register_external_mcp_unity_tool(name, "avatar")
-    proposal = gateway.call_external_mcp_tool(name, {})
-    result = gateway.call_external_mcp_tool(name, {
+    proposal = gateway.external_tools.call_external_mcp_tool(name, {})
+    result = gateway.external_tools.call_external_mcp_tool(name, {
         "confirmation": review_external_proposal(gateway, proposal)
     })
     assert result["status"] == "done"
@@ -229,6 +229,6 @@ def test_unrelated_finalizer_schema_is_not_given_editor_completion_projection(tm
         pre_write_checkpoint_required=False,
     )
     gateway.external_catalog.register_external_mcp_unity_tool(name, "avatar")
-    proposal = gateway.call_external_mcp_tool(name, {})
-    result = gateway.call_external_mcp_tool(name, {"confirmation": review_external_proposal(gateway, proposal)})
+    proposal = gateway.external_tools.call_external_mcp_tool(name, {})
+    result = gateway.external_tools.call_external_mcp_tool(name, {"confirmation": review_external_proposal(gateway, proposal)})
     assert "completionVerification" not in result

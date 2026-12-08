@@ -93,7 +93,7 @@ def test_external_chat_repair_is_execution_only_and_keeps_real_approval_boundary
             "expectedDigest": hashlib.sha256(original).hexdigest(),
             "storeId": store_id,
         }
-        pending = gateway.call_external_mcp_tool(name, arguments, agent_name="external-test")
+        pending = gateway.external_tools.call_external_mcp_tool(name, arguments, agent_name="external-test")
         assert pending["status"] == "awaiting_approval"
         assert pending["confirmation"]["decisionSurface"] == "vrcforge_app"
         assert pending["mutationStarted"] is False
@@ -101,7 +101,7 @@ def test_external_chat_repair_is_execution_only_and_keeps_real_approval_boundary
         assert list(project.glob(".vrcforge/chat-transcripts.json.vrcforge-backup-*")) == []
 
         confirmation = review_external_proposal(gateway, pending)
-        applied = gateway.call_external_mcp_tool(
+        applied = gateway.external_tools.call_external_mcp_tool(
             name,
             {**arguments, "confirmation": confirmation},
             agent_name="external-test",

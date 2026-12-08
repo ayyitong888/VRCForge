@@ -123,7 +123,7 @@ def test_external_call_user_is_visible_and_uses_project_root_from_execution_targ
     target["editor"] = {"unityPid": os.getpid(), "processStartTime": start, "coreInstanceId": "core-1"}
     target["namespace"] = canonical_namespace(target)
     with gateway.resources.resource_context("external:trusted-chat"):
-        result = gateway.call_external_mcp_tool(
+        result = gateway.external_tools.call_external_mcp_tool(
             "vrcforge_call_user",
             {
                 "kind": "visual_checkpoint",
@@ -148,7 +148,7 @@ def test_external_call_user_rejects_unbound_or_forged_scope(tmp_path: Path) -> N
     project.mkdir()
     with gateway.resources.resource_context("external:unbound-chat"):
         with pytest.raises(AgentGatewayError, match="authenticated project binding"):
-            gateway.call_external_mcp_tool(
+            gateway.external_tools.call_external_mcp_tool(
                 "vrcforge_call_user",
                 {"question": "Cannot claim this project", "projectRoot": str(project), **HANDOFF},
             )
@@ -160,7 +160,7 @@ def test_external_call_user_uses_existing_non_unity_project_binding(tmp_path: Pa
     project.mkdir()
     gateway.workspace_guard.register_runtime_project_scope(str(project))
     with gateway.resources.resource_context("external:chat-only"):
-        result = gateway.call_external_mcp_tool(
+        result = gateway.external_tools.call_external_mcp_tool(
             "vrcforge_call_user",
             {"question": "Need a human visual check", "projectRoot": str(project), **HANDOFF},
         )
@@ -175,7 +175,7 @@ def test_external_call_user_rejects_missing_handoff_when_scope_is_valid(tmp_path
     project.mkdir()
     gateway.workspace_guard.register_runtime_project_scope(str(project))
     with gateway.resources.resource_context("external:chat-only"):
-        result = gateway.call_external_mcp_tool(
+        result = gateway.external_tools.call_external_mcp_tool(
             "vrcforge_call_user", {"question": "Need a human check", "projectRoot": str(project)},
         )
     assert (result["status"], result["reason"], result["errorCode"]) == (

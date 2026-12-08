@@ -692,7 +692,7 @@ def test_actual_missing_project_guard_returns_http409_without_recovery(tmp_path,
     gateway.register_tool(name, "Read encryption candidates.", "read/debug", lambda args: calls.append(args), write=False)
     router = Mcp2026Router(
         lambda _params: [{"name": name}],
-        lambda tool, arguments: gateway.call_external_mcp_tool(tool, arguments),
+        lambda tool, arguments: gateway.external_tools.call_external_mcp_tool(tool, arguments),
     )
     with TestClient(create_asgi_app(router)) as client:
         response = client.post(
@@ -734,7 +734,7 @@ def test_actual_list_avatars_ambiguity_returns_known_projects_and_selection_acti
     gateway.register_tool(name, "List avatars from the selected Unity project.", "read/debug", lambda args: calls.append(args), write=False)
     router = Mcp2026Router(
         lambda _params: [{"name": name}],
-        lambda tool, arguments: gateway.call_external_mcp_tool(tool, arguments),
+        lambda tool, arguments: gateway.external_tools.call_external_mcp_tool(tool, arguments),
     )
 
     with TestClient(create_asgi_app(router)) as client:
@@ -771,7 +771,7 @@ def test_actual_project_catalog_status_without_path_runs_with_multiple_scopes(tm
     )
     router = Mcp2026Router(
         lambda _params: [{"name": name}],
-        lambda tool, arguments: gateway.call_external_mcp_tool(tool, arguments),
+        lambda tool, arguments: gateway.external_tools.call_external_mcp_tool(tool, arguments),
     )
 
     with TestClient(create_asgi_app(router)) as client:

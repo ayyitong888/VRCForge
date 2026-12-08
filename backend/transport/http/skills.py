@@ -1,6 +1,7 @@
-"""HTTP endpoints for the Skill catalog, distribution packages and Path-to-Skill."""
+"""HTTP endpoints for skills, package management and supervised Unity tool installation."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import contextmanager
 from typing import Any, Iterator
 
@@ -102,8 +103,18 @@ def build_package_list_router(packages: SkillPackages) -> APIRouter:
     return router
 
 
-def build_package_router(packages: SkillPackages) -> APIRouter:
+def build_package_router(packages: SkillPackages, *, request_write: Callable[..., dict[str, Any]]) -> APIRouter:
     router = APIRouter()
+
+    @router.post("/api/app/skill-packages/{skill_package_id}/unity-tools/install")
+    def app_install_unity_user_tools(skill_package_id: str, request: dict[str, Any]) -> dict[str, Any]:
+        payload = dict(request or {})
+        payload["packageId"] = skill_package_id
+        return request_write(
+            "vrcforge_install_user_unity_tools",
+            payload,
+            reason="Install or update the declared Unity user tool in one exact project.",
+        )
 
     @router.post("/api/app/skill-packages/preflight")
     def app_preflight_skill_package(request: SkillPackagePathRequest) -> dict[str, Any]:

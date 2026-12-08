@@ -1,5 +1,12 @@
 from __future__ import annotations
 
+from backend.host import (
+    register_previews,
+    register_reads,
+    register_workflows,
+    register_writes,
+)
+from backend.tools.general import general_web_fetch_tool, general_web_search_tool, register_general_tools
 from backend.unity import validation_report_summary
 from sdk_panel_alerts import apply_sdk_panel_coverage, sdk_panel_alert_report
 import workspace_diff_service
@@ -45,7 +52,7 @@ from runtime_error_schema import runtime_error, runtime_error_from_exception, ru
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, SecretStr, ValidationError, model_validator
+from pydantic import SecretStr, ValidationError, model_validator
 from backend.common import atomic_io, redaction, values as backend_values
 from backend.common.atomic_io import stable_hash
 from backend.common.redaction import (
@@ -71,6 +78,9 @@ from backend.common.values import (
 from backend.external.config import normalize_checkpoint_archive_max_size_mb, roslyn_available
 from backend.tools.contracts import AgentGatewayError, WRAPPER_ONLY_WRITE_TARGETS, normalize_exposure_layer
 
+from backend.application import capture as capture_application
+from backend.application import protection as protection_application
+from backend.application import supervised_writes
 from backend.application import chats as chat_application
 from backend.application import approvals as approvals_application
 from backend.application import adjustments as adjustments_application
@@ -79,7 +89,7 @@ from backend.application import recoveries as recoveries_application
 from backend.approval.recovery import RecoveryReadback, broadcast_agent_recoveries
 from backend.application import projects as projects_application
 from backend.application import memory as memory_application, reflection as reflection_application
-from backend.sessions import handoff as session_handoff_storage, repair as session_repair
+from backend.sessions import handoff as session_handoff_storage
 from backend.sessions import attachments
 from backend.sessions import history as session_history
 from backend.sessions import project_index
@@ -97,17 +107,20 @@ from backend.transport.auth import (
     extract_bearer_token,
     is_cors_preflight_request,
 )
-from backend.transport.errors import http_error_detail, runtime_http_error, to_http_exception, with_unity_http_errors
+from backend.transport.errors import http_error_detail, runtime_http_error, to_http_exception, with_supervised_write_http_errors, with_unity_http_errors
 from backend.transport.http.access import build_router as build_access_router
 from backend.transport.http.connectors import build_connectors_router
 from backend.transport.http.desktop import build_computer_use_grants_router, build_desktop_actions_router
-from backend.transport.http.external_agent import build_external_packages_router, build_external_skills_router
+from backend.application.external_agent import ExternalAgentRequests
+from backend.transport import mcp as mcp_transport
+from backend.transport.http.external_agent import (
+    build_external_packages_router, build_external_skills_router, build_external_tools_router,
+)
 from backend.unity import (
     animation as unity_animation,
     asset_previews as unity_asset_previews,
     build as unity_build,
     capture as unity_capture,
-    core_install,
     editor as unity_editor,
     import_jobs as unity_import_jobs,
     inspection as unity_inspection,
@@ -134,10 +147,10 @@ from backend.unity.capture_angles import normalize_capture_angles
 from backend.transport.http.optimization import build_optimization_router
 from backend.transport.http.outfits import build_outfits_router
 from backend.transport.http.packages import build_packages_router
-from backend.transport.http.wardrobe import build_wardrobe_http_routes
+from backend.transport.http.wardrobe import build_wardrobe_http_router
 from backend.transport.http.protection import build_protection_http_router
-from backend.transport.http.shaders import build_shader_http_routes
-from backend.transport.http.vision import build_vision_http_routes
+from backend.transport.http.shaders import build_shader_http_router
+from backend.transport.http.vision import build_vision_http_router
 from backend.transport.http.handoff import build_handoff_fork_router, build_handoff_read_router
 from backend.transport.http.home import build_router as build_home_router
 from backend.application.goals import BackgroundGoalActions
@@ -155,36 +168,13 @@ from app_update_service import AppUpdateService
 from agent_command_safety import normalize_filesystem_path
 from general_agent_tools import (
     GENERAL_AGENT_WEB_TOOL_METADATA,
-    MAX_READ_BYTES as GENERAL_MAX_READ_BYTES,
     extract_explicit_local_roots,
-    find_files as general_find_files,
-    list_directory as general_list_directory,
-    read_text_file as general_read_text_file,
-    search_text as general_search_text,
-    web_fetch as general_web_fetch,
-    web_search as general_web_search,
 )
-from pdf_document_reader import pdf_options, read_pdf_path, set_pdf_next_request
-from local_image_reader import (
-    TOOL_DESCRIPTION as LOCAL_IMAGE_READER_DESCRIPTION,
-    TOOL_NAME as LOCAL_IMAGE_READER_TOOL_NAME,
-    read_local_image,
-)
-from general_agent_write_tools import (
-    GENERAL_AGENT_WRITE_TOOLS,
-    apply_patch as general_apply_patch,
-    delete_path as general_delete_path,
-    edit_file as general_edit_file,
-    general_write_manual_approval_reason,
-    move_path as general_move_path,
-    write_file as general_write_file,
-)
+from pdf_document_reader import read_pdf_path
 from external_tool_result_contract import build_external_tool_error
-from agent_unity_path_guard import UNITY_PROJECT_ACCESS, path_is_within
+from agent_unity_path_guard import UNITY_PROJECT_ACCESS
 from backend.workspace import connection as workspace_connection, guard as workspace_guard
-from backend.workspace.connection import (
-    build_agent_connection_request, build_agent_dashboard_request, build_agent_shader_request,
-)
+from backend.workspace.connection import build_agent_connection_request, build_agent_dashboard_request
 from profiled_tool_registry import CapabilityProfile, ProfiledToolRegistry, ToolSet
 from internal_tool_blocks import (
     CANONICAL_TOOL_BLOCKS,
@@ -248,8 +238,6 @@ from component_feature_write import (
 )
 from generated_asset_relocation import (
     TOOL_NAME as GENERATED_ASSET_RELOCATION_TOOL,
-    build_wrapper_arguments as build_generated_asset_relocation_wrapper_arguments,
-    build_execution_plan as build_generated_asset_relocation_execution_plan,
 )
 from unity_asset_move import (
     TOOL_NAME as ASSET_MOVE_CORE_TOOL,
@@ -297,7 +285,6 @@ from parameter_bit_packing import (
     build_wrapper_arguments as build_parameter_bit_packing_wrapper_arguments,
 )
 from scene_object_copy import (
-    DUPLICATE_TOOL_NAME as DUPLICATE_SCENE_OBJECT_TOOL,
     PREFAB_TOOL_NAME as SAVE_SCENE_OBJECT_AS_PREFAB_TOOL,
     build_wrapper_arguments as build_scene_object_copy_wrapper_arguments,
 )
@@ -323,11 +310,6 @@ from texture_import_settings import (
 from model_import_settings import (
     TOOL_NAME as MODEL_IMPORT_SETTINGS_TOOL,
     build_wrapper_arguments as build_model_import_settings_wrapper_arguments,
-)
-from unity_editor_dialog_tools import (
-    inspect_unity_editor_dialogs,
-    prepare_unity_editor_dialog_action,
-    handle_unity_editor_dialog,
 )
 from project_asset_copy import (
     TOOL_NAME as PROJECT_ASSET_COPY_TOOL,
@@ -378,7 +360,6 @@ from model_provider_adapters import (
 from provider_runtime_adapters import ProviderRuntimeRequest
 from prepared_unity_execution import (
     PREPARED_UNITY_EXECUTION_ARGUMENT_KEY,
-    build_prepared_execution_plan,
     prepared_call,
     prepared_evidence,
 )
@@ -393,7 +374,6 @@ from prepared_archive_imports import (
     prepare_zip_member_materialization,
 )
 from prepared_loose_outfit_import import execute_loose_outfit_import, prepare_loose_outfit_import
-from tuning_record_discovery import page_tuning_records
 from prepared_shader_tuning_writes import (
     require_avatar_material_scope,
     require_shader_receipt_avatar,
@@ -404,23 +384,9 @@ from prepared_shader_tuning_writes import (
 )
 from prepared_file_imports import verify_directory, verify_regular_file
 from unity_execution_plans_scene import (
-    SCENE_EXECUTION_PLAN_TARGETS,
-    build_scene_execution_plan,
     ASSET_SAVE_CORE_TOOL,
     build_save_asset_core_arguments,
-    build_save_asset_wrapper_arguments,
-    build_ensure_expression_parameter_request,
-    build_ensure_expression_menu_control_request,
-    build_ensure_animator_state_request,
     scene_object_selector_matches,
-)
-from unity_execution_plans_tuning import (
-    TUNING_EXECUTION_PLAN_TARGETS,
-    build_tuning_execution_plan,
-)
-from unity_execution_plans_workflows import (
-    WORKFLOW_EXECUTION_PLAN_TARGETS,
-    build_workflow_execution_plan,
 )
 from external_agent_connector_installer import (
     ConnectorInstallError,
@@ -454,8 +420,6 @@ from optimization_service import (
     OPTIMIZATION_APPLY_REQUEST_DEFINITIONS,
     OPTIMIZATION_GATEWAY_TOOL_NAMES,
     OPTIMIZER_DEPENDENCIES,
-    OPTIMIZATION_TOOL_DEFINITIONS,
-    STABLE_OPTIMIZATION_APPLY_REQUEST_DEFINITIONS,
     build_optimization_report,
     build_optimization_tool_result,
     normalize_tool_name,
@@ -554,8 +518,6 @@ from prepared_outfit_import_workflow_service import (
     PreparedOutfitImportApprovedWriteService,
     PreparedOutfitImportPreparer,
     PreparedOutfitImportPreparerPorts,
-    classify_prepared_outfit_import_risk,
-    prepared_outfit_import_manual_confirmation_reason,
     verify_unitypackage_asset_content,
 )
 import outfit_import_planner as outfit_import_planner_domain
@@ -574,11 +536,8 @@ from session_store_integrity import (
     scan_session_store,
     scan_session_stores,
 )
-from project_chat_store_read_service import inspect_project_chat_store
 from backend.skills.packages import SkillPackages
 from skill_packages import SkillPackageError
-from user_unity_tool_gateway import apply_install, execution_plan as user_tool_execution_plan, install_refresh_request, invoke_user_tool, list_user_tools, prepare_install
-from user_unity_tool_service import UserUnityToolService
 from project_catalog_discovery import ProjectCatalogDiscovery, ProjectCatalogDiscoveryPorts
 from project_catalog_registration_service import (
     ProjectCatalogRegistrationService,
@@ -876,7 +835,6 @@ from dashboard_api_models import (
     DiagnosticsConfigRequest,
     SupportBundleRequest,
     SupportFeedbackPreviewRequest,
-    AvatarBlendshapeListRequest,
     ManualBlendshapeItem,
     ManualBlendshapeApplyRequest,
     UndoBlendshapeRequest,
@@ -884,27 +842,16 @@ from dashboard_api_models import (
     ShaderMaterialPlanRequest,
     ShaderMaterialApplyRequest,
     ShaderMaterialRestoreRequest,
-    AvatarEncryptionResearchRequest,
-    AvatarEncryptionScanRequest,
-    AvatarEncryptionPlanRequest,
-    AvatarEncryptionPreviewRequest,
-    AvatarEncryptionApplyRequest,
-    AvatarEncryptionRemoveRequest,
     AdjustmentCheckpointCreateRequest,
     AdjustmentCheckpointUpdateRequest,
     AdjustmentCheckpointOverwriteRequest,
     AdjustmentCheckpointSelectRequest,
     InterruptedApplyRecoveryResolveRequest,
-    ClothingToggleRequest,
     CameraVector3,
     VisionCaptureRequest,
-    VisionCaptureStatusRequest,
     ClothingApplyFxRequest,
-    ParameterApplyOptimizationRequest,
-    ParameterRollbackRequest,
     VisionCaptureMultiRequest,
     ManagedVisionAuditMultiRequest,
-    AgentToolRequest,
     AgentSessionRequest,
     AgentRuntimeMessageRequest,
     AgentHarnessJourneyReceiptRequest,
@@ -922,9 +869,6 @@ from dashboard_api_models import (
     BuildTestReadinessRequest,
     OptimizationPlanRequest,
     OptimizationToolRequest,
-    OptimizationApplyRequest,
-    OutfitImportPlanRequest,
-    PackageInstallPlanRequest,
     SubAgentCreateRequest,
     SubAgentResumeRequest,
     SubAgentMergeRequest,
@@ -938,18 +882,6 @@ from dashboard_api_models import (
 APPROVAL_REVISION_REASON_CODES = frozenset({
     "wrong_arguments", "wrong_target", "insufficient_context", "policy_objection", "other",
 })
-
-
-class AgentMcpMount:
-    def __init__(self) -> None:
-        self.app = None
-
-    async def __call__(self, scope, receive, send) -> None:
-        if self.app is None:
-            response = JSONResponse({"ok": False, "error": "Agent MCP app is not ready."}, status_code=503)
-            await response(scope, receive, send)
-            return
-        await self.app(scope, receive, send)
 
 
 app = FastAPI(title="VRCForge Dashboard", version=read_vrcforge_version())
@@ -1627,51 +1559,49 @@ AGENT_GATEWAY.bind_runtime_subagent_control(
 AGENT_GATEWAY.bind_runtime_subagent_adoption(
     lambda task_id: SUB_AGENT_COLLABORATION.get_task(task_id, include_events=False)
 )
-AGENT_MCP_MOUNT = AgentMcpMount()
+BROADCAST_CURRENT_APPROVALS = partial(
+    approvals_application.broadcast_current_approvals,
+    list_approvals=AGENT_GATEWAY.approval_transactions.list_approvals,
+    broadcast=EVENT_BUS.broadcast,
+)
+EXTERNAL_AGENT_REQUESTS = ExternalAgentRequests(
+    calls=AGENT_GATEWAY.tool_calls, guard_project_scope=AGENT_GATEWAY._guard_external_mcp_project_scope,
+    broadcast_approvals=BROADCAST_CURRENT_APPROVALS,
+    transactions=AGENT_GATEWAY.approval_transactions,
+    list_progress=AGENT_GATEWAY.progress.list,
+    list_questions=AGENT_GATEWAY.questions.list,
+    list_desktop_actions=AGENT_GATEWAY.desktop.list_desktop_actions,
+    broadcast=EVENT_BUS.broadcast,
+    broadcast_goal_state=BACKGROUND_GOALS.broadcast_background_goal_state,
+)
+AGENT_MCP_MOUNT = mcp_transport.AgentMcpMount()
 AGENT_MCP_APP = None
 AGENT_MCP_CONTEXT = None
 
 
-def _notify_mcp_pending_approval(_approval: dict[str, Any]) -> None:
-    """Schedule the narrow external-MCP pending-approval UI refresh."""
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        return
-    loop.create_task(EVENT_BUS.broadcast("agentApprovals", {"approvals": [approvals_application.display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]}))
+def _publish_agent_mcp_app(app_payload) -> None:
+    global AGENT_MCP_APP, AGENT_MCP_CONTEXT
+    AGENT_MCP_APP = app_payload
+    AGENT_MCP_CONTEXT = None
+    AGENT_MCP_MOUNT.app = app_payload
 
 
-def _notify_mcp_connection_changed() -> None:
-    """Push only the external connection component after session lifecycle changes."""
-    loop = asyncio.get_running_loop()
-    loop.create_task(EVENT_BUS.broadcast(
-        "agentConnection", {"component": build_external_agent_connection_component()},
-    ))
-
-
-async def initialize_agent_mcp_mount() -> None:
-    global AGENT_MCP_APP
-    global AGENT_MCP_CONTEXT
-
-    try:
-        app_payload = create_agent_mcp_app(AGENT_GATEWAY, on_pending_approval=_notify_mcp_pending_approval,
-                                           on_connection_changed=_notify_mcp_connection_changed)
-        AGENT_MCP_APP = app_payload
-        AGENT_MCP_CONTEXT = None
-        AGENT_MCP_MOUNT.app = app_payload
-        DASHBOARD_LOGS.emit_log("info", "agent", "Agent MCP app initialized.", {"mcpPath": "/mcp"})
-        await asyncio.Event().wait()
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:  # noqa: BLE001 - external MCP must not block the desktop agent.
-        AGENT_MCP_APP = None
-        AGENT_MCP_CONTEXT = None
-        AGENT_MCP_MOUNT.app = None
-        DASHBOARD_LOGS.emit_log("warn", "agent", "Agent MCP app failed to initialize; desktop normal-agent mode remains available.", {"error": str(exc)})
-    finally:
-        AGENT_MCP_CONTEXT = None
-        AGENT_MCP_APP = None
-        AGENT_MCP_MOUNT.app = None
+_notify_mcp_pending_approval = partial(
+    mcp_transport._notify_mcp_pending_approval, broadcast_approvals=EXTERNAL_AGENT_REQUESTS.broadcast_approvals,
+)
+_notify_mcp_connection_changed = partial(
+    mcp_transport._notify_mcp_connection_changed, broadcast=EVENT_BUS.broadcast,
+    connection_component=lambda: build_external_agent_connection_component(),
+)
+initialize_agent_mcp_mount = partial(
+    mcp_transport.initialize_agent_mcp_mount,
+    create_app=lambda: create_agent_mcp_app(
+        AGENT_GATEWAY, on_pending_approval=_notify_mcp_pending_approval,
+        on_connection_changed=_notify_mcp_connection_changed,
+    ),
+    publish_app=_publish_agent_mcp_app,
+    emit_log=DASHBOARD_LOGS.emit_log,
+)
 
 
 @app.middleware("http")
@@ -3129,7 +3059,9 @@ def cancel_app_desktop_screenshot(approval_id: str, project_root: str) -> None:
 app.include_router(build_desktop_actions_router(
     AGENT_GATEWAY.desktop,
     EVENT_BUS,
-    request_screenshot=lambda arguments, root: request_app_desktop_screenshot(arguments, root),
+    request_screenshot=lambda arguments, root: capture_application.request_app_desktop_screenshot(
+        arguments, root, request_capture=SHADER_VISION_PROTECTION.request_avatar_screenshot,
+    ),
     cancel_screenshot=cancel_app_desktop_screenshot,
     list_display_approvals=lambda: [approvals_application.display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()],
 ))
@@ -3819,143 +3751,12 @@ app.include_router(project_routes.build_project_prefs_router(
 app.include_router(build_catalog_router(AGENT_GATEWAY.skills))
 
 
-def request_model_to_dict(request: Any) -> dict[str, Any]:
-    if isinstance(request, BaseModel):
-        return request.model_dump(by_alias=True)
-    if isinstance(request, dict):
-        return dict(request)
-    return {}
-
-
-def is_unity_write_preview_request(request: Any, *, allow_mock_execute: bool) -> bool:
-    if bool(getattr(request, "dry_run", False)):
-        return True
-    if allow_mock_execute and bool(getattr(request, "mock_execute", False)):
-        return True
-    return False
-
-
-def build_supervised_unity_write_arguments(request: Any, extra_arguments: dict[str, Any] | None = None) -> dict[str, Any]:
-    arguments = request_model_to_dict(request)
-    if not any(arguments.get(key) for key in ("project_root", "projectRoot", "project_path", "projectPath")):
-        selected_project = str(getattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", "") or "").strip()
-        if selected_project:
-            arguments["project_path"] = selected_project
-    if extra_arguments:
-        arguments.update(extra_arguments)
-    return arguments
-
-
-def prepare_avatar_scoped_tuning_write_request(
-    arguments: dict[str, Any],
-    caller_preview: Any,
-) -> tuple[dict[str, Any], Any]:
-    """Freeze the avatar fallback before approval for deterministic tuning writes."""
-    prepared = copy.deepcopy(arguments or {})
-    snake_avatar = prepared.get("avatar_path")
-    camel_avatar = prepared.get("avatarPath")
-    if snake_avatar and camel_avatar and str(snake_avatar).strip() != str(camel_avatar).strip():
-        raise AgentGatewayError("Conflicting avatar_path and avatarPath values.", status_code=400)
-    avatar_path = str(
-        camel_avatar
-        or snake_avatar
-        or getattr(avatar_tuning.DASHBOARD_RUNTIME, "current_avatar_path", "")
-        or ""
-    ).strip()
-    if not avatar_path:
-        raise AgentGatewayError(
-            "The exact avatar path must be known before approval.",
-            status_code=409,
-        )
-    prepared.pop("avatar_path", None)
-    prepared["avatarPath"] = avatar_path
-    return prepared, caller_preview
-
-
-def request_supervised_unity_write(
-    target_tool: str,
-    request: Any,
-    *,
-    reason: str,
-    preview_callback: Callable[[], dict[str, Any]] | None = None,
-    allow_mock_execute: bool = False,
-    extra_arguments: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Queue a live Unity write; only the approved gateway handler may execute it.
-
-    Preview-only requests deliberately retain their existing no-Unity-write path.
-    The gateway creates the pre-write checkpoint immediately before the approved
-    handler, so a request cannot create a checkpoint and then bypass approval.
-    """
-    if preview_callback is not None and is_unity_write_preview_request(
-        request,
-        allow_mock_execute=allow_mock_execute,
-    ):
-        return preview_callback()
-
-    arguments = build_supervised_unity_write_arguments(request, extra_arguments)
-    try:
-        created = AGENT_GATEWAY.approval_transactions.create_apply_request(
-            {
-                "target_tool": target_tool,
-                "arguments": arguments,
-                "reason": reason,
-                "agent_name": "dashboard",
-            }
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("internal_error", exc.status_code, exc) from exc
-    approval = ensure_dict(created.get("approval"))
-    if created.get("autoApproved"):
-        execution_result = created.get("result")
-        if isinstance(execution_result, dict):
-            return {
-                **execution_result,
-                "status": str(created.get("status") or "executed"),
-                "autoApproved": True,
-                "approval": approval,
-                "approvalId": str(created.get("approvalId") or approval.get("id") or ""),
-                "execution": created,
-            }
-        return {
-            **created,
-            "approval": approval,
-            "approvalId": str(created.get("approvalId") or approval.get("id") or ""),
-            "execution": created,
-        }
-    return {
-        "ok": bool(created.get("ok", True)),
-        "status": "pending_approval",
-        "approval": approval,
-        "approvalId": str(approval.get("id") or ""),
-        "message": "Unity write is waiting for approval. A checkpoint will be created immediately before execution.",
-    }
-
-
-def request_supervised_vision_capture(
-    target_tool: str,
-    request: Any,
-    *,
-    reason: str,
-) -> dict[str, Any]:
-    """Create a capture approval without exposing its approved execution handler."""
-
-    return AGENT_GATEWAY.approval_transactions.create_apply_request(
-        {
-            "target_tool": target_tool,
-            "arguments": request.model_dump(by_alias=True),
-            "reason": reason,
-        }
-    )
-
-
-def request_app_desktop_screenshot(arguments: dict[str, Any], project_root: str) -> dict[str, Any]:
-    arguments = dict(arguments)
-    if project_root:
-        arguments.pop("project_path", None)
-        arguments["projectPath"] = project_root
-    return SHADER_VISION_PROTECTION.request_avatar_screenshot(VisionCaptureRequest(**arguments))
-
+REQUEST_SUPERVISED_WRITE = with_supervised_write_http_errors(partial(
+    supervised_writes.request_supervised_unity_write, approvals=AGENT_GATEWAY.approval_transactions,
+))
+REQUEST_VISION_CAPTURE = partial(
+    capture_application.request_supervised_vision_capture, approvals=AGENT_GATEWAY.approval_transactions,
+)
 
 EXTERNAL_CONNECTORS = ExternalConnectors(AGENT_GATEWAY.external_config, AGENT_GATEWAY.skills)
 SKILL_PACKAGES = SkillPackages(
@@ -4199,18 +4000,7 @@ def app_uninstall_external_agent_connector(request: ExternalAgentConnectorAction
 app.include_router(build_package_list_router(SKILL_PACKAGES))
 
 
-@app.post("/api/app/skill-packages/{skill_package_id}/unity-tools/install")
-def app_install_unity_user_tools(skill_package_id: str, request: dict[str, Any]) -> dict[str, Any]:
-    payload = dict(request or {})
-    payload["packageId"] = skill_package_id
-    return request_supervised_unity_write(
-        "vrcforge_install_user_unity_tools",
-        payload,
-        reason="Install or update the declared Unity user tool in one exact project.",
-    )
-
-
-app.include_router(build_package_router(SKILL_PACKAGES))
+app.include_router(build_package_router(SKILL_PACKAGES, request_write=REQUEST_SUPERVISED_WRITE))
 
 
 @app.post("/api/app/validation/report")
@@ -4238,59 +4028,22 @@ def app_optimization_tool(request: OptimizationToolRequest) -> dict[str, Any]:
     return OPTIMIZATION.build_tool(tool_name, params)
 
 
-@app.post("/api/app/optimization/apply-request")
-async def app_optimization_apply_request(request: OptimizationApplyRequest) -> dict[str, Any]:
-    params = request.model_dump(by_alias=True)
-    try:
-        payload = OPTIMIZATION.request_apply(
-            params,
-            agent_name="desktop-agent",
-        )
-    except (AgentGatewayError, ValueError) as exc:
-        status_code = exc.status_code if isinstance(exc, AgentGatewayError) else 400
-        raise runtime_http_error("workflow_request_failed", status_code, exc) from exc
-    if not payload.get("ok"):
-        raise HTTPException(status_code=400, detail=payload)
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [approvals_application.display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
-    return payload
-
-
-app.include_router(build_optimization_router(lambda: OPTIMIZATION))
+app.include_router(build_optimization_router(
+    lambda: OPTIMIZATION, broadcast_approvals=BROADCAST_CURRENT_APPROVALS,
+))
 
 
 app.include_router(project_routes.build_project_index_router())
 
 
-app.include_router(build_outfits_router(lambda: WARDROBE_OUTFIT_WORKFLOWS))
+app.include_router(build_outfits_router(
+    lambda: WARDROBE_OUTFIT_WORKFLOWS, broadcast_approvals=BROADCAST_CURRENT_APPROVALS,
+))
 
 
-@app.post("/api/app/outfit-imports/request")
-async def app_request_outfit_import(request: OutfitImportPlanRequest) -> dict[str, Any]:
-    params = request.model_dump(by_alias=True)
-    try:
-        payload = WARDROBE_OUTFIT_WORKFLOWS.request_outfit_import(
-            params,
-            agent_name="desktop-agent",
-        )
-    except (AgentGatewayError, WardrobeOutfitWorkflowError) as exc:
-        raise runtime_http_error("workflow_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [approvals_application.display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
-    return payload
-
-
-app.include_router(build_packages_router(lambda: PACKAGE_INSTALL_WORKFLOWS))
-
-
-@app.post("/api/app/package-install/request")
-async def app_package_install_request(request: PackageInstallPlanRequest) -> dict[str, Any]:
-    payload = PACKAGE_INSTALL_WORKFLOWS.request_install(
-        request.model_dump(by_alias=True),
-        agent_name="desktop-agent",
-    )
-    if not payload.get("ok"):
-        raise HTTPException(status_code=400, detail=payload)
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [approvals_application.display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
-    return payload
+app.include_router(build_packages_router(
+    lambda: PACKAGE_INSTALL_WORKFLOWS, broadcast_approvals=BROADCAST_CURRENT_APPROVALS,
+))
 
 
 subagent_routes.queries = SUB_AGENT_COLLABORATION
@@ -6347,71 +6100,7 @@ def agent_runtime_session(session_id: str, request: Request) -> dict[str, Any]:
         raise runtime_http_error("agent_runtime_request_failed", exc.status_code, exc) from exc
 
 
-@app.post("/api/agent/tool/{tool_name}")
-async def call_agent_tool(tool_name: str, request: Request, tool_request: AgentToolRequest) -> dict[str, Any]:
-    authenticate_agent_request(request, allow_disabled=False)
-    params = dict(tool_request.params or {})
-    try:
-        if tool_name == "vrcforge_request_apply":
-            target = str(params.get("target_tool") or params.get("targetTool") or "").strip()
-            arguments = ensure_dict(params.get("arguments") or params.get("params"))
-            AGENT_GATEWAY._guard_external_mcp_project_scope(target, arguments)
-        else:
-            AGENT_GATEWAY._guard_external_mcp_project_scope(tool_name, params)
-        payload = await asyncio.to_thread(
-            AGENT_GATEWAY.call_tool,
-            tool_name,
-            params,
-            tool_request.agent_name,
-        )
-    except AgentGatewayError as exc:
-        if exc.failure_phase == "external_mcp_project_scope_validation" and exc.external_error.get("status") == "not_executed":
-            raise HTTPException(status_code=exc.status_code, detail=exc.external_error) from exc
-        raise runtime_http_error("internal_error", exc.status_code, exc) from exc
-    session_id = str(params.get("sessionId") or params.get("session_id") or "")
-    project_root = str(params.get("projectRoot") or params.get("project_root") or params.get("projectPath") or "")
-    if tool_name.startswith("vrcforge_progress_"):
-        await EVENT_BUS.broadcast("agentProgress", AGENT_GATEWAY.progress.list(limit=30, session_id=session_id, project_root=project_root))
-    elif tool_name in {"vrcforge_ask_user", "vrcforge_call_user"}:
-        await EVENT_BUS.broadcast("agentQuestions", AGENT_GATEWAY.questions.list(limit=30, session_id=session_id, project_root=project_root, include_answered=True))
-    elif tool_name == "vrcforge_agent_desktop_action":
-        await EVENT_BUS.broadcast("agentDesktopActions", AGENT_GATEWAY.desktop.list_desktop_actions(limit=30, session_id=session_id, project_root=project_root))
-    elif tool_name == "vrcforge_apply_approved":
-        await EVENT_BUS.broadcast("agentApprovals", {"approvals": [approvals_application.display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
-        if isinstance(payload, dict) and payload.get("goalDelivery") is not None:
-            await BACKGROUND_GOALS.broadcast_background_goal_state({})
-    return payload
-
-
-@app.get("/api/agent/approvals")
-def read_agent_approvals(request: Request) -> dict[str, Any]:
-    authenticate_agent_request(request, allow_disabled=False)
-    approvals = AGENT_GATEWAY.approval_transactions.list_approvals()
-    return {"ok": True, "approvals": approvals, "count": len(approvals)}
-
-
-@app.post("/api/agent/approvals/{approval_id}/approve")
-async def approve_agent_approval(approval_id: str, request: Request) -> dict[str, Any]:
-    authenticate_agent_approval_request(request)
-    try:
-        payload = AGENT_GATEWAY.approval_transactions.approve(approval_id)
-    except AgentGatewayError as exc:
-        raise runtime_http_error("approval_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [approvals_application.display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
-    return payload
-
-
-@app.post("/api/agent/approvals/{approval_id}/reject")
-async def reject_agent_approval(approval_id: str, request: Request) -> dict[str, Any]:
-    authenticate_agent_approval_request(request)
-    try:
-        payload = AGENT_GATEWAY.approval_transactions.reject(approval_id)
-    except AgentGatewayError as exc:
-        raise runtime_http_error("approval_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [approvals_application.display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
-    if payload.get("goalDelivery") is not None:
-        await BACKGROUND_GOALS.broadcast_background_goal_state({})
-    return payload
+app.include_router(build_external_tools_router(AGENT_GATEWAY.external_config, EXTERNAL_AGENT_REQUESTS))
 
 
 @app.get("/api/agent/logs")
@@ -6634,362 +6323,25 @@ app.include_router(project_routes.build_unity_connection_router(
 ))
 
 
-app.include_router(tuning_routes.avatar_reads)
+app.include_router(tuning_routes.router)
 
 
-@app.post("/api/pipeline/run")
-async def run_pipeline(request: DashboardRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(avatar_tuning.AVATAR_TUNING_WORKFLOWS.request_face_tuning, request)
-
-
-@app.post("/api/blendshapes/apply")
-async def apply_manual_blendshapes(request: ManualBlendshapeApplyRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(
-        avatar_tuning.AVATAR_TUNING_WORKFLOWS.request_manual_blendshape_apply,
-        request,
-    )
-
-
-@app.post("/api/blendshapes/undo")
-async def undo_manual_blendshapes(request: UndoBlendshapeRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(
-        avatar_tuning.AVATAR_TUNING_WORKFLOWS.request_manual_blendshape_undo,
-        request,
-    )
-
-
-app.include_router(tuning_routes.history)
-
-
-@app.post("/api/tuning/history/{history_id}/reapply")
-async def reapply_tuning_history(history_id: str, request: DashboardRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(
-        avatar_tuning.AVATAR_TUNING_WORKFLOWS.request_reapply_tuning_history,
-        history_id,
-        request,
-    )
-
-
-app.include_router(tuning_routes.presets)
-
-
-@app.post("/api/tuning/presets/{preset_id}/apply")
-async def apply_tuning_preset(preset_id: str, request: DashboardRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(
-        avatar_tuning.AVATAR_TUNING_WORKFLOWS.request_apply_tuning_preset,
-        preset_id,
-        request,
-    )
-
-
-app.include_router(tuning_routes.preset_management)
-
-
-wardrobe_routes = build_wardrobe_http_routes(lambda: WARDROBE_OUTFIT_WORKFLOWS)
-app.include_router(wardrobe_routes.scan)
-
-
-@app.post("/api/clothes/toggle")
-async def toggle_clothing(request: ClothingToggleRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(WARDROBE_OUTFIT_WORKFLOWS.request_toggle_clothing, request)
-
-
-app.include_router(wardrobe_routes.generate_fx)
-
-
-@app.post("/api/clothes/apply-fx")
-async def apply_clothing_fx(request: ClothingApplyFxRequest) -> dict[str, Any]:
-    try:
-        return await asyncio.to_thread(
-            WARDROBE_OUTFIT_WORKFLOWS.request_apply_clothing_fx,
-            request,
-        )
-    except RuntimeError as exc:
-        raise to_http_exception(exc) from exc
-
-
-app.include_router(wardrobe_routes.parameters)
-
-
-@app.post("/api/parameters/apply-optimization")
-async def apply_parameter_optimization(request: ParameterApplyOptimizationRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(
-        request_supervised_unity_write,
-        "vrcforge_apply_parameter_optimization",
-        request,
-        reason="Apply the selected parameter optimization to the Unity avatar.",
-        preview_callback=lambda: unity_parameters.apply_parameter_optimization_sync(request),
-    )
-
-
-@app.post("/api/parameters/rollback")
-async def rollback_parameter_optimization(request: ParameterRollbackRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(
-        request_supervised_unity_write,
-        "vrcforge_rollback_parameters",
-        request,
-        reason="Restore the selected Unity avatar parameter snapshot.",
-    )
+app.include_router(build_wardrobe_http_router(
+    lambda: WARDROBE_OUTFIT_WORKFLOWS, request_write=REQUEST_SUPERVISED_WRITE,
+))
 
 
 def shader_vision_protection_service() -> ShaderVisionProtectionService:
     return SHADER_VISION_PROTECTION
 
 
-shader_routes = build_shader_http_routes(shader_vision_protection_service)
-app.include_router(shader_routes.scan_plan)
-
-
-@app.post("/api/shader/apply")
-async def apply_shader_material_plan(request: ShaderMaterialApplyRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(
-        SHADER_VISION_PROTECTION.request_shader_material_apply,
-        request,
-    )
-
-
-@app.post("/api/shader/restore")
-async def restore_shader_material_plan(request: ShaderMaterialRestoreRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(
-        SHADER_VISION_PROTECTION.request_shader_material_restore,
-        request,
-    )
-
-
-app.include_router(shader_routes.history)
-
-
-@app.post("/api/shader/history/{history_id}/reapply")
-async def reapply_shader_tuning_history(history_id: str, request: ShaderMaterialPlanRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(
-        SHADER_VISION_PROTECTION.request_shader_history_reapply,
-        history_id,
-        request,
-    )
-
-
-app.include_router(shader_routes.presets)
-
-
-@app.post("/api/shader/presets/{preset_id}/apply")
-async def apply_shader_tuning_preset(preset_id: str, request: ShaderMaterialPlanRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(
-        SHADER_VISION_PROTECTION.request_shader_preset_apply,
-        preset_id,
-        request,
-    )
-
-
-app.include_router(shader_routes.preset_management)
+app.include_router(build_shader_http_router(shader_vision_protection_service))
 
 
 app.include_router(build_protection_http_router(shader_vision_protection_service))
 
 
-@app.post("/api/avatar-encryption/apply-request")
-async def avatar_encryption_apply_request(request: AvatarEncryptionApplyRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(
-        SHADER_VISION_PROTECTION.request_protection_apply,
-        request.model_dump(by_alias=True),
-        request.target_shader_family,
-        agent_name="desktop-agent",
-    )
-
-
-@app.post("/api/avatar-encryption/remove-request")
-async def avatar_encryption_remove_request(request: AvatarEncryptionRemoveRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(
-        SHADER_VISION_PROTECTION.request_protection_remove,
-        request.model_dump(by_alias=True),
-        agent_name="desktop-agent",
-    )
-
-
-@app.post("/api/vision/capture")
-async def capture_avatar_screenshot(request: VisionCaptureRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(SHADER_VISION_PROTECTION.request_avatar_screenshot, request)
-
-
-vision_routes = build_vision_http_routes(shader_vision_protection_service)
-app.include_router(vision_routes.capture_status)
-
-
-@app.post("/api/vision/capture-multi")
-async def capture_avatar_multi_screenshot(request: VisionCaptureMultiRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(
-        SHADER_VISION_PROTECTION.request_avatar_multi_screenshot,
-        request,
-    )
-
-
-app.include_router(vision_routes.audits)
-
-
-def request_avatar_encryption_apply_sync(
-    params: dict[str, Any],
-    target_family: str | None = None,
-    agent_name: str = "external-agent",
-) -> dict[str, Any]:
-    params = dict(params or {})
-    family = unity_protection.normalize_avatar_encryption_shader_family(target_family or params.get("targetShaderFamily") or params.get("target_shader_family") or "")
-    if family not in unity_protection.AVATAR_ENCRYPTION_PRIMARY_SHADER_FAMILIES:
-        families = unity_protection.normalize_avatar_encryption_target_families(params.get("targetShaderFamilies") or params.get("target_shader_families"))
-        family = families[0] if families and families[0] in unity_protection.AVATAR_ENCRYPTION_PRIMARY_SHADER_FAMILIES else ""
-    if family not in unity_protection.AVATAR_ENCRYPTION_PRIMARY_SHADER_FAMILIES:
-        return {"ok": False, "status": "blocked", "error": "targetShaderFamily must be lilToon or Poiyomi for avatar-encryption apply requests."}
-
-    params["targetShaderFamilies"] = [family]
-    request = AvatarEncryptionApplyRequest(**params)
-    preview = SHADER_VISION_PROTECTION.preview_protection(request)
-    plan = ensure_dict(preview.get("plan"))
-    hard_gate = ensure_dict(plan.get("hardGate"))
-    write_targets = ensure_list_payload(preview.get("writeTargetsPreview") or [], "avatar encryption write target preview")
-    blocked_reasons: list[str] = []
-    if hard_gate.get("status") != "request_ready":
-        blocked_reasons.extend(str(item) for item in ensure_list_payload(hard_gate.get("blockingIds") or [], "avatar encryption hard gate blockers"))
-    if not request.confirm_creator_owned_assets:
-        blocked_reasons.append("ownership.confirm_creator_owned_assets_required")
-    if not write_targets:
-        blocked_reasons.append("targets.no_liltoon_or_poiyomi_targets")
-
-    if blocked_reasons:
-        return {
-            "ok": False,
-            "status": "blocked",
-            "error": "; ".join(blocked_reasons),
-            "preview": preview,
-        }
-
-    avatar_path = str(plan.get("avatarPath") or request.avatar_path or "").strip()
-    project_path = normalize_path_string(request.project_path or "")
-    try:
-        output_folder = unity_protection.normalize_avatar_encryption_output_folder(request.output_folder, project_path)
-    except AgentGatewayError as exc:
-        return {"ok": False, "status": "blocked", "error": str(exc), "preview": preview}
-    profile = ensure_dict(plan.get("profile"))
-    apply_arguments = {
-        "avatarPath": avatar_path,
-        "projectPath": project_path,
-        "profile": str(profile.get("id") or unity_protection.AVATAR_ENCRYPTION_RECOMMENDED_PROFILE),
-        "protectionProfile": str(profile.get("id") or unity_protection.AVATAR_ENCRYPTION_RECOMMENDED_PROFILE),
-        "targetShaderFamily": family,
-        "targets": write_targets,
-        "outputFolder": output_folder,
-        "platform": str(ensure_dict(plan.get("platform")).get("id") or request.target_platform or request.platform or "pc"),
-        "targetPlatform": str(ensure_dict(plan.get("platform")).get("id") or request.target_platform or request.platform or "pc"),
-        "connectorContract": "private-addon-rest-v1",
-        "preview": bool(request.preview_unity_write),
-        "confirmCreatorOwnedAssets": True,
-        "saveAssets": bool(request.save_assets),
-    }
-    request_preview = {
-        **preview,
-        "readyToRequest": True,
-        "targetTool": unity_protection.AVATAR_ENCRYPTION_ADDON_APPLY_TOOL,
-        "targetShaderFamily": family,
-        "applyArguments": {
-            **apply_arguments,
-            "targets": write_targets,
-        },
-        "directApplyVisible": False,
-        "requiresExplicitApproval": True,
-        "checkpointRequired": True,
-        "rollback": {
-            "removeRequestTool": "vrcforge_avatar_encryption_remove_request",
-            "checkpointRestoreTool": "vrcforge_restore_checkpoint",
-            "manifestRequired": True,
-        },
-        "limitations": [
-            "MVP blocks targets that still need additional validation.",
-            "The public repository provides only the connector and supervised request path.",
-            "Lite/Standard are available request profiles; Paranoid is blocked until additional proof is complete.",
-            "A configured private Avatar Encryption addon is required for execution.",
-        ],
-    }
-    return AGENT_GATEWAY.approval_transactions.create_apply_request(
-        {
-            "target_tool": unity_protection.AVATAR_ENCRYPTION_ADDON_APPLY_TOOL,
-            "arguments": apply_arguments,
-            "reason": f"Request supervised Avatar Encryption apply for {unity_protection.avatar_encryption_shader_family_label(family)}.",
-            "preview": request_preview,
-            "agent_name": agent_name,
-            "requires_explicit_approval": True,
-            "explicit_approval_reason": "Avatar Encryption apply changes selected avatar assets; explicit approval is required even when global auto mode is enabled.",
-        },
-        internal_wrapper=True,
-    )
-
-
-def request_avatar_encryption_remove_sync(params: dict[str, Any], agent_name: str = "external-agent") -> dict[str, Any]:
-    params = dict(params or {})
-    request = AvatarEncryptionRemoveRequest(**params)
-    if not request.confirm_remove:
-        return {
-            "ok": False,
-            "status": "blocked",
-            "error": "confirmRemove=true is required before creating an avatar-encryption remove request.",
-        }
-    if not str(request.manifest_path or "").strip() and not str(request.avatar_path or "").strip():
-        return {
-            "ok": False,
-            "status": "blocked",
-            "error": "manifestPath or avatarPath is required before creating an avatar-encryption remove request.",
-        }
-    addon_status = unity_protection.avatar_encryption_addon_status_sync()
-    if not addon_status["connector"]["configured"]:
-        return {
-            "ok": False,
-            "status": "blocked",
-            "error": "addon.private_module_not_configured",
-            "connector": addon_status["connector"],
-        }
-    project_path = normalize_path_string(request.project_path or "")
-    try:
-        output_folder = unity_protection.normalize_avatar_encryption_output_folder(request.output_folder, project_path)
-        manifest_path = unity_protection.normalize_avatar_encryption_manifest_path(request.manifest_path, project_path)
-    except AgentGatewayError as exc:
-        return {"ok": False, "status": "blocked", "error": str(exc), "connector": addon_status["connector"]}
-    arguments = {
-        "avatarPath": request.avatar_path or "",
-        "projectPath": project_path,
-        "manifestPath": manifest_path,
-        "outputFolder": output_folder,
-        "deleteGeneratedAssets": bool(request.delete_generated_assets),
-        "preview": bool(request.preview_unity_write),
-        "confirmRemove": True,
-        "saveAssets": bool(request.save_assets),
-    }
-    preview = {
-        "ok": True,
-        "schema": unity_protection.AVATAR_ENCRYPTION_SCHEMA,
-        "addonVersion": unity_protection.AVATAR_ENCRYPTION_ADDON_VERSION,
-        "previewOnly": True,
-        "readyToRequest": True,
-        "targetTool": unity_protection.AVATAR_ENCRYPTION_ADDON_REMOVE_TOOL,
-        "directApplyVisible": False,
-        "requiresExplicitApproval": True,
-        "checkpointRequired": True,
-        "avatarPath": request.avatar_path or "",
-        "manifestPath": manifest_path,
-        "outputFolder": output_folder,
-        "deleteGeneratedAssets": bool(request.delete_generated_assets),
-        "rollback": {
-            "checkpointRestoreTool": "vrcforge_restore_checkpoint",
-            "checkpointStillAvailable": True,
-        },
-    }
-    return AGENT_GATEWAY.approval_transactions.create_apply_request(
-        {
-            "target_tool": unity_protection.AVATAR_ENCRYPTION_ADDON_REMOVE_TOOL,
-            "arguments": arguments,
-            "reason": "Request supervised Avatar Encryption remove/restore.",
-            "preview": preview,
-            "agent_name": agent_name,
-            "requires_explicit_approval": True,
-            "explicit_approval_reason": "Avatar Encryption remove restores renderer mesh/material references and may delete generated assets; explicit approval is required.",
-        },
-        internal_wrapper=True,
-    )
+app.include_router(build_vision_http_router(shader_vision_protection_service))
 
 
 def apply_avatar_encryption_sync(params: dict[str, Any]) -> dict[str, Any]:
@@ -9354,18 +8706,6 @@ def _initial_workspace_selection() -> workspace_selection.DashboardState:
     )
 
 
-def authenticate_agent_approval_request(request: Request):
-    try:
-        return AGENT_GATEWAY.approval_transactions.authenticate_approval(
-            headers=dict(request.headers),
-            query_params=dict(request.query_params),
-            client_host=request.client.host if request.client else "",
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("approval_request_failed", exc.status_code, exc) from exc
-
-
-
 def get_unitypackage_import_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     payload = unity_job_status._read_unitypackage_import_status_sync(params)
     if payload.get("status") == "completed":
@@ -10285,440 +9625,18 @@ def delegate_sub_agent_runtime(params: dict[str, Any] | None = None) -> dict[str
 
 
 def register_agent_gateway_tools() -> None:
-    component_configuration_guidance = (
-        "For Modular Avatar configuration, use vrcforge_inspect_modular_avatar_component, "
-        "vrcforge_preview_add_modular_avatar_component, then vrcforge_add_modular_avatar_component "
-        "(action=update for an existing inspected instance). MA references map exact field names to "
-        "scene hierarchy-path strings or Assets paths; nested AvatarObjectReference values use "
-        "{referencePath: ...}. For VRCFury, use vrcforge_scan_vrcfury, "
-        "then vrcforge_preview_component_feature and vrcforge_create_component_feature for a NEW "
-        "Toggle or Armature Link. VRCFury gameObjectPath/target paths are exact slash-delimited "
-        "scene-root hierarchy paths without a leading/trailing slash, backslash, or . / .. segments. "
-        "Editing existing VRCFury features is unsupported by that writer: "
-        "report the capability gap; do not replace or duplicate an existing feature as a workaround. "
+    register_write_handler = register_writes.bind_write_handler(
+        approvals=AGENT_GATEWAY.approval_transactions,
+        core_write_targets=VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS,
     )
-    def register_write_handler(
-        name: str,
-        description: str,
-        risk_level: str,
-        handler: Callable[[dict[str, Any]], Any],
-        **metadata: Any,
-    ) -> None:
-        if name in VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS:
-            metadata["requires_approved_execution_context"] = True
-            metadata["checkpoint_prepare_handler"] = unity_checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync
-            # Screenshot capture only overwrites the dashboard's managed PNG
-            # artifact. It never mutates Assets/Packages/ProjectSettings, so
-            # binding the Unity-project checkpoint helper would be misleading
-            # even though the handler remains approval-bound.
-            if name in {"vrcforge_capture_screenshot", "vrcforge_capture_multi_screenshot"}:
-                metadata["checkpoint_prepare_handler"] = None
-        if name in SCENE_EXECUTION_PLAN_TARGETS:
-            metadata["approved_execution_plan_builder"] = (
-                lambda arguments, exact_target=name: build_scene_execution_plan(
-                    exact_target,
-                    arguments,
-                )
-            )
-        if name in TUNING_EXECUTION_PLAN_TARGETS:
-            metadata["request_preparer"] = prepare_avatar_scoped_tuning_write_request
-            metadata["approved_execution_plan_builder"] = (
-                lambda arguments, exact_target=name: build_tuning_execution_plan(
-                    exact_target,
-                    arguments,
-                )
-            )
-        if name in WORKFLOW_EXECUTION_PLAN_TARGETS:
-            metadata["approved_execution_plan_builder"] = (
-                lambda arguments, exact_target=name: build_workflow_execution_plan(
-                    exact_target,
-                    arguments,
-                )
-            )
-        AGENT_GATEWAY.approval_transactions.register_write_handler(
-            name,
-            description,
-            risk_level,
-            handler,
-            **metadata,
-        )
-
-    def user_tool_service() -> UserUnityToolService:
-        def official_app_tool_names() -> set[str]:
-            # These are the same application-owned registries projected to
-            # Agent manifests; user C# tools remain behind the single typed
-            # vrc_invoke_user_tool entry and are never inserted here.
-            with AGENT_GATEWAY._lock:
-                return set(AGENT_GATEWAY._tools) | set(AGENT_GATEWAY._write_handlers)
-
-        return UserUnityToolService(
-            SKILL_PACKAGES.skill_package_service(),
-            core_tree_identity=core_install._unity_core_tree_identity,
-            official_tool_names=official_app_tool_names,
-        )
-
-    def invoke_user_core(args: dict[str, Any], name: str, payload: dict[str, Any]) -> Any:
-        return invoke_unity_mcp(load_dashboard_settings(build_agent_connection_request(args)), name, payload)
-
-    register_write_handler(
-        "vrcforge_install_user_unity_tools",
-        "when-to-use: install a declared user tool from an enabled installed package into the selected Unity project. To revise an installed tool, install and enable the new verified package version, then use operation=update for the same package, tool and source path. After the write, read the user-tool catalog for compile diagnostics and the fresh package digest. when-NOT-to-use: ordinary Skill import, arbitrary C# paths, or overwriting unrelated assets.",
-        "high",
-        lambda args: apply_install(args, user_tool_service(), lambda request: unity_import_jobs.refresh_asset_database_sync(request, wait_for_reload=True)),
-        request_preparer=lambda args, preview: prepare_install(args, preview, user_tool_service()),
-        manual_approval_resolver=lambda _args, _preview: "Installing user Editor code requires explicit approval before Unity can compile or run it.",
-        external_mcp_capability="verified_user_unity_tool_install_v1",
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=lambda args: unity_import_jobs.build_refresh_asset_database_execution_plan(install_refresh_request(args)),
-        pre_write_checkpoint_required=True,
-        checkpoint_prepare_handler=unity_checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync,
+    register_writes.register_user_unity_tools(
+        register_write_handler=register_write_handler,
+        registry=AGENT_GATEWAY,
+        load_dashboard_settings=load_dashboard_settings,
+        official_app_tool_names=AGENT_GATEWAY.registered_tool_names,
+        skill_packages=SKILL_PACKAGES,
     )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_list_user_unity_tools",
-        "when-to-use: discover compiled user Unity tools available for the current project and their effective execution readiness after VRCForge package checks. disabledBy=vrcforge_package_store identifies the App's package enablement switch; coreEnabled/coreReason retain the original Unity Core state. when-NOT-to-use: listing ordinary Skills or treating compilation as permission to invoke a disabled package.",
-        "read/debug",
-        lambda args: list_user_tools(args, user_tool_service(), lambda name, payload: backend_values.extract_tool_result_payload(invoke_user_core(args, name, payload))),
-        write=False,
-    )
-    register_write_handler(
-        "vrcforge_invoke_user_unity_tool",
-        "when-to-use: execute one discovered user Unity tool after approval. when-NOT-to-use: arbitrary type invocation or a disabled, stale, or uncompiled tool; discovery is not execution approval.",
-        "high",
-        lambda args: invoke_user_tool(args, user_tool_service(), lambda name, payload: invoke_user_core(args, name, payload)).payload,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=user_tool_execution_plan,
-        checkpoint_prepare_handler=unity_checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync,
-    )
-
-    def general_params(params: object) -> dict[str, Any]:
-        raw = ensure_dict(params or {})
-        return {
-            str(key): value
-            for key, value in raw.items()
-            if str(key) not in {"token", "apiKey", "secret"}
-        }
-
-    def bounded_int(value: object, default: int, ceiling: int) -> int:
-        try:
-            return max(0, min(int(value), ceiling))
-        except (TypeError, ValueError):
-            return default
-
-    def general_read_continuation(result: dict[str, Any], tool: str, raw: dict[str, Any]) -> None:
-        if result.get("nextOffset") is None:
-            return
-        # Replay only public read parameters. Authorization roots are injected
-        # afresh by the caller boundary, never included in a model cursor.
-        names = {"path", "projectPath", "pattern", "query", "maxDepth", "max_depth",
-                 "maxCount", "max_count", "maxFileBytes", "max_file_bytes", "caseSensitive", "case_sensitive"}
-        arguments = {key: value for key, value in raw.items() if key in names}
-        for legacy, canonical in (("max_depth", "maxDepth"), ("max_count", "maxCount"),
-                                  ("max_file_bytes", "maxFileBytes"), ("case_sensitive", "caseSensitive")):
-            if legacy in arguments:
-                arguments.setdefault(canonical, arguments.pop(legacy))
-        arguments["offset"] = result["nextOffset"]
-        result["nextRequest"] = {"tool": tool, "arguments": arguments}
-
-    def general_list_directory_tool(params: object) -> dict[str, Any]:
-        raw = general_params(params)
-        allowed_roots = raw.pop("_generalAllowedRoots", [])
-        result = general_list_directory(
-            raw.get("path", ""),
-            allowed_roots=allowed_roots if isinstance(allowed_roots, list) else [],
-            max_depth=bounded_int(raw.get("maxDepth", raw.get("max_depth", 1)), 1, 8),
-            max_count=bounded_int(raw.get("maxCount", raw.get("max_count", 200)), 200, 200),
-            offset=raw.get("offset", 0),
-        )
-        general_read_continuation(result, "vrcforge_list_directory", raw)
-        result["summary"] = json.dumps(
-            [{key: entry[key] for key in ("name", "type", "size") if key in entry} for entry in result.get("entries", [])],
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-        result["notice"] = (
-            "Directory listing is incomplete because the entry limit was reached. "
-            "Do not infer that unlisted entries are absent; follow nextRequest for the next page."
-            if result.get("truncated") else
-            "Directory listing is complete within the requested depth. Do not repeat it through "
-            "Shell dir/ls/Get-ChildItem; continue with find_files, search_text, or read_text_file "
-            "when more evidence is needed."
-        )
-        return result
-
-    def general_read_text_file_tool(params: object) -> dict[str, Any]:
-        raw = general_params(params)
-        allowed_roots = raw.pop("_generalAllowedRoots", [])
-        roots_list = allowed_roots if isinstance(allowed_roots, list) else []
-        raw_path_text = str(raw.get("path") or "").strip()
-        if raw_path_text.casefold().endswith((".unity", ".prefab")):
-            candidate_roots: list[Path] = []
-            if str(raw.get("projectPath") or "").strip():
-                candidate_roots.append(Path(os.path.abspath(str(raw["projectPath"]))))
-            for root_item in roots_list:
-                if str(root_item or "").strip():
-                    candidate_roots.append(Path(os.path.abspath(str(root_item))))
-            if not os.path.isabs(raw_path_text) and candidate_roots:
-                candidate_file = Path(os.path.abspath(candidate_roots[0] / raw_path_text))
-            else:
-                candidate_file = Path(os.path.abspath(raw_path_text))
-            if not candidate_roots or any(path_is_within(candidate_file, root_dir) for root_dir in candidate_roots):
-                for root_dir in candidate_roots:
-                    if not path_is_within(candidate_file, root_dir):
-                        continue
-                    rel_asset = os.path.relpath(candidate_file, root_dir).replace("\\", "/")
-                    if not rel_asset.startswith("Assets/"):
-                        continue
-                    live = unity_scene._inspect_open_unity_asset_in_memory(str(root_dir), rel_asset)
-                    if isinstance(live, dict) and live.get("isOpenInEditor") is True and isinstance(live.get("liveInspection"), Mapping):
-                        live_text = json.dumps(dict(live["liveInspection"]), ensure_ascii=False, indent=2)
-                        lines = live_text.splitlines(keepends=True)
-                        s_line = raw.get("startLine")
-                        e_line = raw.get("endLine")
-                        if s_line is not None or e_line is not None:
-                            start_idx = max(1, int(s_line or 1))
-                            end_idx = min(len(lines), int(e_line if e_line is not None else len(lines)))
-                            live_text = "".join(lines[start_idx - 1:end_idx])
-                        return {
-                            "path": str(candidate_file),
-                            "assetPath": rel_asset,
-                            "source": "unity_live_memory",
-                            "isOpenInEditor": True,
-                            "isOpenDirtyInEditor": bool(live.get("isOpenDirtyInEditor", live["liveInspection"].get("sceneDirty", False))),
-                            "text": live_text,
-                            "summary": live_text,
-                            "status": "truncated", "truncated": True, "sourceComplete": False,
-                            "next": {"action": "follow_instruction", "instruction": unity_scene.LIVE_INSPECTION_NEXT},
-                            "redacted": False,
-                            "liveInspection": dict(live["liveInspection"]),
-                            "note": unity_scene.LIVE_INSPECTION_NOTE,
-                        }
-        result = general_read_text_file(
-            raw.get("path", ""),
-            allowed_roots=roots_list,
-            max_bytes=bounded_int(raw.get("maxBytes", raw.get("max_bytes", GENERAL_MAX_READ_BYTES)), GENERAL_MAX_READ_BYTES, GENERAL_MAX_READ_BYTES),
-            start_line=raw.get("startLine"),
-            end_line=raw.get("endLine"),
-            text_offset=raw.get("textOffset"),
-            page_chars=raw.get("pageChars", 32_000),
-            enable_source_paging=True,
-            pdf_read=pdf_options(raw),
-            max_output_chars=(
-                bounded_int(raw["maxOutputChars"], 32_000, 32_000)
-                if raw.get("maxOutputChars") is not None
-                else None
-            ),
-        )
-        if result.get("documentType") == "pdf":
-            set_pdf_next_request(result, "vrcforge_read_text_file", raw)
-            return result
-        if result.get("hasMore") is True:
-            arguments = {key: value for key, value in raw.items() if key in {
-                "path", "projectPath", "startLine", "endLine", "maxBytes", "pageChars",
-            }}
-            arguments.update(textOffset=result["nextTextOffset"])
-            result["nextRequest"] = {"tool": "vrcforge_read_text_file", "arguments": arguments}
-        if raw_path_text.casefold().endswith((".unity", ".prefab")):
-            result["note"] = unity_scene.SAVED_ASSET_TEXT_NOTE
-        result["summary"] = str(result.get("text") or "")
-        return result
-
-    def general_read_local_image_tool(params: object) -> dict[str, Any]:
-        raw = general_params(params)
-        allowed_roots = raw.pop("_generalAllowedRoots", [])
-        return read_local_image(
-            raw,
-            allowed_roots=allowed_roots if isinstance(allowed_roots, list) else [],
-        )
-
-    def general_find_files_tool(params: object) -> dict[str, Any]:
-        raw = general_params(params)
-        allowed_roots = raw.pop("_generalAllowedRoots", [])
-        result = general_find_files(
-            raw.get("path", ""),
-            allowed_roots=allowed_roots if isinstance(allowed_roots, list) else [],
-            pattern=str(raw.get("pattern", "*")),
-            max_depth=bounded_int(raw.get("maxDepth", raw.get("max_depth", 8)), 8, 8),
-            max_count=bounded_int(raw.get("maxCount", raw.get("max_count", 200)), 200, 200),
-            offset=raw.get("offset", 0),
-        )
-        general_read_continuation(result, "vrcforge_find_files", raw)
-        root = Path(str(result.get("path") or "."))
-        result["summary"] = json.dumps(
-            [
-                str(candidate.relative_to(root)) if candidate.is_relative_to(root) else str(item.get("name") or "")
-                for item in result.get("files", [])
-                for candidate in [Path(str(item.get("path") or ""))]
-            ],
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-        return result
-
-    def general_search_text_tool(params: object) -> dict[str, Any]:
-        raw = general_params(params)
-        allowed_roots = raw.pop("_generalAllowedRoots", [])
-        case_sensitive = raw.get("caseSensitive", raw.get("case_sensitive", True))
-        if isinstance(case_sensitive, str):
-            case_sensitive = case_sensitive.strip().lower() not in {"", "0", "false", "no", "off"}
-        result = general_search_text(
-            raw.get("path", ""),
-            str(raw.get("query", "")),
-            allowed_roots=allowed_roots if isinstance(allowed_roots, list) else [],
-            pattern=str(raw.get("pattern", "*")),
-            max_depth=bounded_int(raw.get("maxDepth", raw.get("max_depth", 8)), 8, 8),
-            max_count=bounded_int(raw.get("maxCount", raw.get("max_count", 200)), 200, 200),
-            max_file_bytes=bounded_int(raw.get("maxFileBytes", raw.get("max_file_bytes", 1_048_576)), 1_048_576, GENERAL_MAX_READ_BYTES),
-            case_sensitive=bool(case_sensitive),
-            offset=raw.get("offset", 0),
-        )
-        general_read_continuation(result, "vrcforge_search_text", raw)
-        result["summary"] = json.dumps(
-            [
-                {"file": Path(str(item.get("path") or "")).name, "line": item.get("line"), "text": item.get("text")}
-                for item in result.get("matches", [])
-            ],
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-        return result
-
-    def general_write_guard(path: object, **_context: Any) -> bool:
-        return workspace_guard.refresh_unity_project_path_guard().is_write_allowed(path)
-
-    def general_edit_file_tool(params: object) -> dict[str, Any]:
-        raw = general_params(params)
-        return general_edit_file(
-            str(raw.get("path") or ""),
-            raw.get("content", ""),
-            path_guard=general_write_guard,
-        )
-
-    def general_write_file_tool(params: object) -> dict[str, Any]:
-        raw = general_params(params)
-        return general_write_file(
-            str(raw.get("path") or ""),
-            raw.get("content", ""),
-            path_guard=general_write_guard,
-            overwrite=normalize_bool(raw.get("overwrite"), False),
-        )
-
-    def general_delete_path_tool(params: object) -> dict[str, Any]:
-        raw = general_params(params)
-        return general_delete_path(str(raw.get("path") or ""), path_guard=general_write_guard)
-
-    def general_move_path_tool(params: object) -> dict[str, Any]:
-        raw = general_params(params)
-        return general_move_path(
-            str(raw.get("source") or ""),
-            str(raw.get("destination") or ""),
-            path_guard=general_write_guard,
-            overwrite=normalize_bool(raw.get("overwrite"), False),
-        )
-
-    def general_apply_patch_tool(params: object) -> dict[str, Any]:
-        raw = general_params(params)
-        return general_apply_patch(
-            str(raw.get("path") or ""),
-            str(raw.get("patch") or ""),
-            path_guard=general_write_guard,
-        )
-
-    def general_web_fetch_tool(params: object) -> dict[str, Any]:
-        raw = general_params(params)
-        result = general_web_fetch(
-            str(raw.get("url") or ""),
-            timeout=float(raw.get("timeout") or 10.0),
-            max_bytes=bounded_int(raw.get("maxBytes", raw.get("max_bytes", 2 * 1024 * 1024)), 2 * 1024 * 1024, 2 * 1024 * 1024),
-            pdf_read=pdf_options(raw),
-        )
-        if result.get("documentType") == "pdf":
-            set_pdf_next_request(result, "vrcforge_web_fetch", raw)
-        if isinstance(result.get("text"), str):
-            result["summary"] = result["text"]
-        return result
-
-    def general_web_search_tool(params: object) -> dict[str, Any]:
-        raw = general_params(params)
-        result = general_web_search(
-            str(raw.get("query") or ""),
-            timeout=float(raw.get("timeout") or 10.0),
-            max_results=bounded_int(raw.get("maxResults", raw.get("max_results", 5)), 5, 10),
-            offset=raw.get("offset", 0),
-        )
-        result["summary"] = json.dumps(result.get("results") or [], ensure_ascii=False, separators=(",", ":"))
-        return result
-
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_list_directory",
-        "when-to-use: inspect a bounded local directory tree during read-only planning. when-NOT-to-use: do not use for writes, deletion, process control, or Unity project changes. Negative example: do not call it merely to explain what directory listing means.",
-        "read/debug",
-        general_list_directory_tool,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_read_text_file",
-        "when-to-use: read an authorized UTF-8 text file or PDF as local evidence. For PDFs, startPage and maxPages select physical pages (1-based), renderScannedPages includes low-text page images, and maxBytes applies only to inline UTF-8 text. Uploaded PDF attachments have a 10 MiB limit. For UTF-8 text, the complete file is decoded and redacted before optional startLine/endLine selection (1-based, inclusive). maxBytes is the inline threshold (default and maximum 4 MiB), larger files use source pages, and maxOutputChars does not discard source text. Follow nextRequest to continue. when-NOT-to-use: do not use for other binary files, writes, secrets, or Unity project changes. Negative example: do not treat a resource-limit failure as proof of file contents.",
-        "read/debug",
-        general_read_text_file_tool,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        LOCAL_IMAGE_READER_TOOL_NAME,
-        LOCAL_IMAGE_READER_DESCRIPTION,
-        "read/debug",
-        general_read_local_image_tool,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_find_files",
-        "when-to-use: find bounded regular files by pattern in a local directory during read-only planning. when-NOT-to-use: do not use for writes, deletion, process control, or Unity project changes. Negative example: do not call it for a hypothetical path that was not requested.",
-        "read/debug",
-        general_find_files_tool,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_search_text",
-        "when-to-use: search bounded UTF-8 text files for a requested string during read-only planning. when-NOT-to-use: do not use for binary files, writes, secrets, or Unity project changes. Negative example: do not call it for general questions unrelated to local evidence.",
-        "read/debug",
-        general_search_text_tool,
-        write=False,
-    )
-    general_write_handlers = {
-        "edit_file": general_edit_file_tool,
-        "write_file": general_write_file_tool,
-        "delete_path": general_delete_path_tool,
-        "move_path": general_move_path_tool,
-        "apply_patch": general_apply_patch_tool,
-    }
-
-    for metadata in GENERAL_AGENT_WRITE_TOOLS:
-        model_name = str(metadata["name"])
-        internal_name = f"vrcforge_{model_name}"
-        description = str(metadata["description"])
-        handler = general_write_handlers[model_name]
-        AGENT_GATEWAY.register_tool(
-            internal_name,
-            description,
-            "supervised-write",
-            handler,
-            write=True,
-        )
-        register_write_handler(
-            internal_name,
-            description,
-            "medium",
-            handler,
-            manual_approval_resolver=(
-                lambda arguments, _preview, exact_name=model_name: general_write_manual_approval_reason(
-                    exact_name, arguments
-                )
-            ),
-            approval_category=f"general-file-{model_name.replace('_', '-')}",
-            allow_future_category=True,
-            # Host-file operations retain approval and path guards without
-            # requiring a checkpoint of an unrelated Unity project.
-            pre_write_checkpoint_required=False,
-        )
+    register_general_tools(AGENT_GATEWAY.register_tool, register_write_handler)
     AGENT_GATEWAY.register_tool(
         "vrcforge_web_fetch",
         str(GENERAL_AGENT_WEB_TOOL_METADATA["web_fetch"]["description"]),
@@ -10981,365 +9899,38 @@ def register_agent_gateway_tools() -> None:
     AGENT_GATEWAY.register_tool("vrcforge_execute_approved_shell", "When to use: apply the exact stored payload of a Shell approval through its checkpoint transaction. When NOT to use: do not call it with a new command or without the approval owner flow.", "supervised-write", AGENT_GATEWAY.shell.execute_approved, write=True)
     AGENT_GATEWAY.register_tool("vrcforge_skill_manifest", "List VRCForge Agent Gateway skills.", "read/debug", lambda params: AGENT_GATEWAY.build_manifest(normalize_exposure_layer(ensure_dict(params).get("exposureLayer"))), write=False)
     AGENT_GATEWAY.register_tool("vrcforge_skill_check", "Validate VRCForge Agent Gateway skill packages.", "read/debug", lambda params: AGENT_GATEWAY.skills.check_skill_registry(exposure_layer=normalize_exposure_layer(ensure_dict(params).get("exposureLayer"))), write=False)
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_list_installed_skills",
-        "When to use: discover enabled user-installed Skills through their lightweight names, titles, and descriptions before selecting one. When NOT to use: do not request full instructions, support-file content, builtin tools, or package import/export from the compact index.",
-        "read/debug",
-        EXTERNAL_INSTALLED_SKILL_REGISTRY.list_installed_skills,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_get_knowledge_context",
-        "When to use: submit the user's current question or observed avatar to find relevant installed guidance, "
-        "read its selected passage, or continue a topic using the returned contextId on related tool calls. "
-        "When NOT to use: do not supply another topic's handle or use guidance as Unity state or approval. "
-        "Negative example: opening a new outfit investigation does not resume a previous outfit's context.",
-        "read/debug", AGENT_GATEWAY.external_knowledge.query, write=False, effect="session",
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_read_installed_skill",
-        "When to use: read one enabled installed Skill's instructions and declared support-file index, or read one exact declared support file when needed. When NOT to use: do not list all Skills, read arbitrary host files, invoke a Skill, or bypass approval for its tools.",
-        "read/debug",
-        EXTERNAL_INSTALLED_SKILL_REGISTRY.read_installed_skill,
-        write=False,
+    register_reads.register_installed_skill_reads(
+        registry=AGENT_GATEWAY,
+        external_installed_skill_registry=EXTERNAL_INSTALLED_SKILL_REGISTRY,
+        external_knowledge=AGENT_GATEWAY.external_knowledge,
     )
     AGENT_GATEWAY.register_tool("vrcforge_tool_registry", "List standardized VRCForge tool metadata for Desktop, MCP, and CLI surfaces.", "read/debug", _build_app_planner_tool_registry, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_external_agent_connectors", "Generate loopback MCP connector templates for external coding agents without exposing plaintext tokens.", "read/debug", EXTERNAL_CONNECTORS.connector_bundle_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_list_skill_packages", "Inspect .vsk packages installed in VRCForge and their App-level enabled state, independently of Unity Core's compiled catalog.", "read/debug", SKILL_PACKAGES.list_skill_packages_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_preflight_skill_package", "When to use: inspect and verify one existing local .vsk Skill package before import. When NOT to use: do not treat preflight as proof that the package was installed. Negative example: use import, not preflight, when the requested outcome is an installed Skill.", "plan/preview", SKILL_PACKAGES.preflight_skill_package_sync, write=False)
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_preview_path_to_skill",
-        "When to use: turn structured evidence from a completed workflow into a sanitized, portable Skill source preview before creating files. When NOT to use: do not use it to install an existing .vsk, write source files, or claim an export exists. Negative example: preflight an existing package instead of rebuilding it from a summary.",
-        "plan/preview",
-        SKILL_PACKAGES.path_preview.preview,
-        write=False,
+    register_reads.register_workspace_reads(
+        registry=AGENT_GATEWAY,
+        build_full_health_payload=build_full_health_payload,
+        dashboard_logs=DASHBOARD_LOGS,
+        doctor_report_for_agent_sync=doctor_report_for_agent_sync,
+        external_connectors=EXTERNAL_CONNECTORS,
+        know_yourself_readiness=KNOW_YOURSELF_READINESS,
+        load_dashboard_settings=load_dashboard_settings,
+        publish_project_selection_state=publish_project_selection_state,
+        skill_packages=SKILL_PACKAGES,
+        unity_status=UNITY_STATUS,
+        wardrobe_outfit_workflows=WARDROBE_OUTFIT_WORKFLOWS,
     )
-    AGENT_GATEWAY.register_tool("vrcforge_scan_project_index", "Scan and update the local project index, returning only structural file deltas and scanner-family hints.", "read/debug", workspace_projects.scan_project_index_sync, write=False, effect="write")
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_inspect_outfit_package",
-        "When to use: inspect a UnityPackage, Booth ZIP/folder, or loose outfit folder, or continue its sourceRead with the exact archiveCursor. "
-        "When NOT to use: do not read paid asset binary contents, apply an import, or page an already retained tool result with this source tool.",
-        "read/debug",
-        WARDROBE_OUTFIT_WORKFLOWS.inspect_outfit_package,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_inspect_chat_attachment",
-        "when-to-use: inspect an attachment uploaded to the current chat by its exact payloadHash. Read physical PDF pages with startPage/maxPages, optionally render low-text pages with renderScannedPages, and follow nextRequest. Also supports guarded archive listings, single-entry text via entryPath, and image header metadata. when-NOT-to-use: do not use for direct paths, URLs, attachments from other chats, or writing into Unity. Negative example: use web_fetch for a linked PDF URL.",
-        "read/debug",
-        attachments.inspect_chat_attachment_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool("vrcforge_plan_outfit_import", "When to use: preview a supervised import for a UnityPackage, Booth folder, or all files in a loose outfit folder, without writing Unity project files. For loose PNG/JPG/JPEG files without source .meta that will be assigned to avatar materials, list their exact source-folder-relative names in avatarTexturePaths to preview mip streaming setup and readback. When NOT to use: do not choose a primary model from multiple standalone FBX files or treat a lone FBX file as a complete source folder. Negative example: do not list a UI icon or an existing Unity texture in avatarTexturePaths.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.plan_outfit_import, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_health", "Read VRCForge backend and component health.", "read/debug", lambda _params: build_full_health_payload(), write=False)
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_doctor_report",
-        "When to use: inspect the structured VRCForge Doctor report (runtime, Unity bridge, skills registry, checkpoint backend, session storage, and fixable check IDs) when diagnosing environment or connection issues instead of asking the user to open Doctor manually. When NOT to use: do not use it to mutate files, inspect Unity scene hierarchy/assets, or run repairs. Negative example: do not call this to scan avatar meshes or materials.",
-        "read/debug",
-        doctor_report_for_agent_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_know_yourself",
-        "When to use: optionally read one broad VRCForge readiness snapshot when a connection problem spans unknown provider, project, Core or Unity layers. When NOT to use: documentation-only questions, a failure already identified by narrower current evidence, mandatory preflight for ordinary Unity reads, or unrelated Internet/GitHub support. Negative example: do not run a broad snapshot again after exact project and missing-Core evidence already identify the required installation. A diagnostic report alone does not complete an authorized repair.",
-        "read/debug",
-        KNOW_YOURSELF_READINESS.know_yourself_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_unity_status",
-        "Read Unity MCP bridge status.",
-        "read/debug",
-        lambda params: workspace_processes.agent_unity_status_sync(
-            params, load_dashboard_settings(build_agent_connection_request(params)), UNITY_STATUS,
-            logs=DASHBOARD_LOGS, publish_state=publish_project_selection_state,
-        ),
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_list_execution_targets",
-        "When to use: List current Unity execution targets to inspect the exact identity of the running project, Scene, Avatar, object or component before binding. When NOT to use: Do not use hierarchy names as identity or treat candidates as write approval. Negative example: Choose one of two same-named Avatars without an exact GlobalObjectId.",
-        "read/debug",
-        unity_editor.list_execution_targets_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_get_scene_view_display",
-        "When to use: inspect active Unity Scene View shading and lighting when a preview looks wrong. When NOT to use: do not use to inspect Game View or diagnose a missing material asset. Negative example: do not infer the build's lighting from Scene View settings.",
-        "read/debug",
-        lambda params: unity_observation._scene_view_display_sync(params, "vrc_get_scene_view_display"),
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_unity_tools",
-        "When to use: diagnose which commands are registered in Unity Core. "
-        "When NOT to use: discover Agent-callable tools or select a task tool; use load_internal_tool_block "
-        "to browse and load them. Returned vrc_* names are Core diagnostics, not callable Agent names.",
-        "read/debug",
-        lambda params: UNITY_STATUS.build_unity_tools_snapshot(
-            load_dashboard_settings(build_agent_connection_request(params))
-        ),
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool("vrcforge_list_avatars", "List avatars from the current Unity project.", "read/debug", lambda params: avatar_tuning.AVATAR_TUNING_WORKFLOWS.read_avatars(build_agent_dashboard_request(params)), write=False)
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_scan_blendshapes",
-        "Read avatar blendshape names, current weights and renderer identity. "
-        "When to use: pass blendshapeNames for known exact case-sensitive names and rendererPaths for known renderers. "
-        "scope=face lists face-related shapes including expressions; scope=face_static lists evidence-classified "
-        "static sculpt candidates and a bounded preview of ambiguous shapes; use scope=face_unknown to inspect "
-        "the full ambiguous set; scope=all preserves the complete inventory. "
-        "When NOT to use: do not treat face as a static-sculpt filter or use this read tool to change weights/materials. "
-        "Negative example: 'set the dress blendshape to 100' requires a separate approved write.",
-        "read/debug",
-        lambda params: avatar_tuning.AVATAR_TUNING_WORKFLOWS.read_avatar_blendshapes(AvatarBlendshapeListRequest(
-            **build_agent_dashboard_request(params).model_dump(),
-            rendererPaths=params.get("rendererPaths"),
-            blendshapeNames=params.get("blendshapeNames"),
-        )),
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool("vrcforge_scan_materials", "When to use: read actual material slots, shader names, and null slots for specific renderers. For a face/body or other named object, first discover its exact path with vrcforge_get_gameobject, then pass rendererPaths for only those objects. Use indexOnly for whole-avatar material inventory or tuning. When NOT to use: do not use inventory pages to infer whether a specific slot is empty, or use the scan to assign materials. Negative example: a missing inventory row does not prove a null material slot.", "read/debug", lambda params: SHADER_VISION_PROTECTION.scan_shader_materials(ShaderMaterialScanRequest(**params)), write=False)
-    for name, reader, collection in (
-        ("vrcforge_list_shader_tuning_history", SHADER_VISION_PROTECTION.read_shader_tuning_history, "records"),
-        ("vrcforge_list_shader_tuning_presets", SHADER_VISION_PROTECTION.read_shader_tuning_presets, "presets"),
-        ("vrcforge_list_tuning_history", avatar_tuning.AVATAR_TUNING_WORKFLOWS.list_tuning_history, "records"),
-        ("vrcforge_list_tuning_presets", avatar_tuning.AVATAR_TUNING_WORKFLOWS.list_tuning_presets, "presets"),
-    ):
-        AGENT_GATEWAY.register_tool(
-            name,
-            "Read saved " + ("shader/material" if "shader" in name else "face/blendshape")
-            + " tuning " + collection + " with exact IDs and paginated changes. "
-            "when-to-use: discover an existing historyId or presetId before selecting a saved tuning operation; follow nextOffset while hasMore. "
-            "when-NOT-to-use: do not use to apply or undo changes, inspect live values, or claim records belong to the current project; applying a preset requires a separate approved write.",
-            "read/debug",
-            lambda params, reader=reader, collection=collection: page_tuning_records(reader, collection, params),
-            write=False,
-        )
-    AGENT_GATEWAY.register_tool("vrcforge_scan_modular_avatar", "Detect the Modular Avatar package and scan avatars for Modular Avatar components.", "read/debug", lambda params: ADDON_INSPECTION.scan_addon_framework_sync("modular_avatar", params or {}), write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_inspect_modular_avatar_component", "when-to-use: read a Modular Avatar component's presence, count, type, scene dirty state, references and writable nested field shapes before configuring it. For empty or unresolved references, read the intended root with vrcforge_read_avatar_descriptor, then check the target hierarchy with vrcforge_get_gameobject and the field value with vrcforge_get_property; reuse evidence already read. VCC installing the SDK does not attach a Descriptor to arbitrary objects. when-NOT-to-use: inspection does not write; for example, do not use it to apply a Bindings or Objects change.", "read/debug", unity_backup.inspect_modular_avatar_component_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_scan_vrcfury", "Detect the VRCFury package and scan avatars for VRCFury components.", "read/debug", lambda params: ADDON_INSPECTION.scan_addon_framework_sync("vrcfury", params or {}), write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_scan_avatar_items", "Scan avatar hierarchy items including wardrobe-related objects and component types.", "read/debug", WARDROBE_OUTFIT_WORKFLOWS.scan_avatar_items, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_scan_fx_animator", "When to use: inspect the avatar FX controller, including Write Defaults. For a WD audit pass writeDefaultsOnly:true. Use writeDefaultsStatus, On/Off counts and state examples directly to answer whether WD is mixed. Read layers only if specific additional states are needed. When NOT to use: do not infer conventions in other controllers or modify states. Negative example: a mixed result does not authorize normalizing existing states.", "read/debug", unity_inspection.scan_fx_animator_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_scan_animation_bindings", "When to use: inspect exact bindings and keys in named AnimationClips, or discover bindings on an avatar/controller; prefer clipPaths plus case-sensitive bindingSelectors for a narrow read, then bindingView=index/details and follow paging.nextRequest or each binding's nextKeyRequest. When NOT to use: mesh geometry, shader/material properties, or paging through unrelated clips to answer a few known bindings. Negative example: for one named clip's m_IsActive curve, do not enumerate the whole project; select that exact clip and binding.", "read/debug", unity_inspection.scan_animation_bindings_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_scan_avatar_controls", "Scan expression menu controls and linked parameters for an avatar.", "read/debug", WARDROBE_OUTFIT_WORKFLOWS.scan_avatar_controls, write=False)
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_scan_avatar_reference_diagnostics",
-        "When to use: inspect one avatar hierarchy for Unity-reported missing scripts and broken serialized references, including inactive objects, and read menu parameter declaration facts. When NOT to use: do not treat ordinary unassigned fields or implicit SDK parameters as errors, scan project assets, or use this optional diagnostic as a prerequisite for normal editing. Negative example: a null optional field does not mean the avatar is broken.",
-        "read/debug", unity_animation.scan_avatar_reference_diagnostics_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool("vrcforge_scan_wardrobe", "When to use: Inspect Int wardrobe patterns across menu values, FX AnyState and ordinary-state Equals transitions, clip object toggles, and Write Defaults. Multiple or unresolved destinations remain ambiguous and require further FX/clip reads. When NOT to use: Do not infer complete topology or live switching effects from this scan alone. Negative example: an ambiguous candidate is not a verified safe switching sequence.", "read/debug", WARDROBE_OUTFIT_WORKFLOWS.scan_wardrobe, write=False)
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_scan_parameters",
-        (
-            "When to use: Inspect an avatar's VRChat Expression Parameters asset, including "
-            "parameter usage, cost, and linked animator or menu references.\n"
-            "When NOT to use: Do not use to inspect FX Animator layers/states or expression "
-            "menu controls; use their dedicated read tools instead.\n"
-            "Negative example: Read the FX Animator state machine."
-        ),
-        "read/debug",
-        unity_animation.scan_avatar_parameters_gateway_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool("vrcforge_run_validation_report", "When to use: read available avatar checks and the selected avatar's existing SDK Builder alert cache in one report. Unknown SDK coverage is incomplete, not a clean result. When NOT to use: do not refresh the SDK panel, fix assets, build, or treat cached checks as Build & Test success. Negative example: compile-clean alone does not establish SDK-panel readiness.", "read/debug", build_validation_report_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_build_test_readiness", "Run the read-only Build & Test readiness gate without building, publishing, or repairing automatically.", "read/debug", build_test_readiness_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_optimization_plan", "Build the read-only vrcforge.optimization.v1 model optimization dashboard plan and recommended step order without modifying the Unity project.", "plan/preview", OPTIMIZATION.build_plan, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_optimization_validation_delta", "Compare before/after/rollback vrcforge.validation.v1 reports for one optimizer step without writing project files.", "read/debug", OPTIMIZATION.build_validation_delta, write=False)
-    for definition in OPTIMIZATION_TOOL_DEFINITIONS:
-        gateway_tool = definition["gatewayName"]
-        external_tool = definition["externalName"]
-        AGENT_GATEWAY.register_tool(
-            gateway_tool,
-            definition["description"],
-            definition["category"],
-            lambda params, _tool=external_tool: OPTIMIZATION.build_tool(
-                _tool,
-                params or {},
-            ),
-            write=False,
-        )
-    for definition in STABLE_OPTIMIZATION_APPLY_REQUEST_DEFINITIONS:
-        gateway_tool = str(definition["gatewayName"])
-        external_tool = str(definition["externalName"])
-        AGENT_GATEWAY.register_tool(
-            gateway_tool,
-            str(definition["description"]),
-            "supervised-write",
-            lambda params, _tool=external_tool: OPTIMIZATION.request_apply(
-                {**ensure_dict(params or {}), "tool": _tool},
-                agent_name=str(ensure_dict(params or {}).get("agent_name") or ensure_dict(params or {}).get("agentName") or "external-agent"),
-            ),
-            write=True,
-        )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_avatar_encryption_research_report",
-        "Build the read-only Avatar Encryption / Anti-Rip addon research packet.",
-        "read/debug",
-        lambda params: SHADER_VISION_PROTECTION.build_protection_research_report(AvatarEncryptionResearchRequest(**(params or {}))),
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_avatar_encryption_scan",
-        "Scan shader material inventory for lilToon/Poiyomi avatar-encryption candidates and compatibility-only blockers.",
-        "read/debug",
-        lambda params: SHADER_VISION_PROTECTION.scan_protection_candidates(AvatarEncryptionScanRequest(**(params or {}))),
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_avatar_encryption_plan",
-        "Build a read-only Avatar Encryption / Anti-Rip addon plan without writing Unity assets.",
-        "plan/preview",
-        lambda params: SHADER_VISION_PROTECTION.plan_protection(AvatarEncryptionPlanRequest(**(params or {}))),
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_avatar_encryption_preview",
-        "Preview future avatar-encryption mesh/material write targets without writing Unity assets.",
-        "plan/preview",
-        lambda params: SHADER_VISION_PROTECTION.preview_protection(AvatarEncryptionPreviewRequest(**(params or {}))),
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_avatar_encryption_addon_status",
-        "Read the private Avatar Encryption addon connector status.",
-        "read/debug",
-        lambda params: SHADER_VISION_PROTECTION.read_protection_addon_status(),
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_avatar_encryption_liltoon_apply_request",
-        "Request supervised lilToon Avatar Encryption apply through approval, checkpoint, generated copies, and rollback.",
-        "supervised-write",
-        lambda params: SHADER_VISION_PROTECTION.request_protection_apply(
-            ensure_dict(params or {}),
-            "liltoon",
-            agent_name=str(ensure_dict(params or {}).get("agent_name") or ensure_dict(params or {}).get("agentName") or "external-agent"),
-        ),
-        write=True,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_avatar_encryption_poiyomi_apply_request",
-        "Request supervised Poiyomi Avatar Encryption apply through approval, checkpoint, generated copies, and rollback.",
-        "supervised-write",
-        lambda params: SHADER_VISION_PROTECTION.request_protection_apply(
-            ensure_dict(params or {}),
-            "poiyomi",
-            agent_name=str(ensure_dict(params or {}).get("agent_name") or ensure_dict(params or {}).get("agentName") or "external-agent"),
-        ),
-        write=True,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_avatar_encryption_remove_request",
-        "Request supervised Avatar Encryption remove/restore through approval, checkpoint, and generated asset cleanup.",
-        "supervised-write",
-        lambda params: SHADER_VISION_PROTECTION.request_protection_remove(
-            ensure_dict(params or {}),
-            agent_name=str(ensure_dict(params or {}).get("agent_name") or ensure_dict(params or {}).get("agentName") or "external-agent"),
-        ),
-        write=True,
-    )
-    AGENT_GATEWAY.register_tool("vrcforge_preview_ensure_expression_parameter", "Preview creating or updating an avatar expression parameter without writing.", "plan/preview", lambda params: unity_animation.ensure_expression_parameter_sync(params, preview=True), write=False)
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_preview_save_asset",
-        "When to use: preview saving one exact existing dirty Unity project asset after the user explicitly asked to persist that asset. This preview reads the loaded asset's dirty state and never writes. When NOT to use: do not use it for a Scene, for all dirty assets, or to trigger implicit autosave. Negative example: if the target is clean, report that no save is needed.",
-        "plan/preview",
-        unity_approved_writes.preview_save_asset_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool("vrcforge_preview_ensure_expression_menu_control", "Preview creating or updating an expression menu control without writing.", "plan/preview", lambda params: unity_animation.ensure_expression_menu_control_sync(params, preview=True), write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_ensure_animator_state", "When to use: preview one FX layer, state and transition, including resolved Write Defaults. Omit writeDefaults to preserve an existing state or resolve the convention for a new one. Supply an explicit boolean for a new state when the applicable convention is mixed. A generated Off-state motion includes a placeholder timing curve. When NOT to use: do not use to apply an edit or normalize existing states. Negative example: previewing an FX transition does not approve changing Write Defaults.", "plan/preview", lambda params: unity_animation.ensure_animator_state_sync(params, preview=True), write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_read_avatar_descriptor", "Read VRCAvatarDescriptor viewpoint, lip sync, visemes, expression assets, playable layers, and eye-look summary.", "read/debug", unity_animation.read_avatar_descriptor_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_write_avatar_descriptor", "Preview changing selected VRCAvatarDescriptor fields without writing.", "plan/preview", lambda params: unity_animation.write_avatar_descriptor_sync(params, preview=True), write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_write_animation_curve", "Preview one AnimationClip binding edit or an atomic curves batch without writing. For shader Color/Vector animation, supply explicit curves for every component to preserve; alpha-only animation can leave RGB zero rather than inherit the material. See the input schema example; substitute inspected original values. bindingTargetValidated checks binding resolution, not runtime MaterialPropertyBlock values or transitions. Static material values are not runtime override values.", "plan/preview", lambda params: unity_animation.write_animation_curve_sync(params, preview=True), write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_manage_expression_parameters", "Preview deleting, renaming, reordering, or updating existing expression parameters without writing.", "plan/preview", lambda params: unity_animation.manage_expression_parameters_sync(params, preview=True), write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_manage_expression_menu", "Preview expression menu control create/update/delete/reorder without writing.", "plan/preview", lambda params: unity_animation.manage_expression_menu_sync(params, preview=True), write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_manage_fx_animator", "When to use: preview one FX edit or an atomic ordered batch without writing. Single mode resolves the Avatar FX controller unless an exact existing controllerPath is supplied; avatarPath identifies the Avatar when needed. Single ensure_layer creates only that layer; single ensure_state creates a missing layer and state. update_state requires an existing state in either mode. Omit writeDefaults to preserve existing states or resolve the convention for new ones. For a new state with mixed applicable convention, supply an explicit boolean. Creating a Write Defaults Off state, switching one to Off, or changing its motion requires a non-empty clip. Single mode can add a placeholder timing curve to a newly approved clip. Batch mode uses existing clips only. The first state added to an empty layer becomes its default; review batch preview plan.layers[].machine.defaultState. Batch mode requires controllerPath and existing unambiguous layers; it never creates controllers or layers. Batch ensure_state can add a state only within an existing layer and needs an existing motionClipPath when creating that state. Batch motionClipPath must name an existing clip and needs animatorRootPath for scene binding checks, or assetOnly=true for reusable asset-only authoring. A single state edit returns authoritative stateChange.before/after; compare expectedSpeed if you want a pre-write speed check. When NOT to use: do not treat this preview as write approval or infer the prior state from requested values. Negative example: a changed controller requires a new preview.", "plan/preview", lambda params: unity_animation.manage_fx_animator_sync(params, preview=True), write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_restore_backup", "Preview which files a safe backup restore would overwrite, without writing.", "plan/preview", unity_backup.preview_safe_backup_restore_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_scan_avatar_performance", "Calculate VRChat SDK performance statistics and rank for an avatar.", "read/debug", unity_backup.scan_avatar_performance_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_package_manager_status", "Detect vrc-get/ALCOM/vpm CLIs and addon package install state.", "read/debug", PACKAGE_INSTALL_WORKFLOWS.package_manager_status, write=False)
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_external_tool_blocks",
-        "when-to-use: discover the compact external MCP tool-block tree before loading one relevant block with tools/list. when-NOT-to-use: do not call it repeatedly after the needed block name is already known, and do not treat it as a Unity or project mutation tool. Negative example: do not load every block merely because one avatar property must be read.",
-        "read/debug",
-        AGENT_GATEWAY.external_catalog.external_mcp_tool_block_index,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_inspect_project_chat_store",
-        "when-to-use: inspect one selected project's chat-store integrity before requesting a repair. when-NOT-to-use: do not use to read chat content or mutate the store. Negative example: do not inspect an unselected or guessed project path.",
-        "read/debug",
-        lambda params: inspect_project_chat_store(
-            params,
-            resolve_project_root=project_index.resolve_chat_project_root,
-            target_factory=session_repair.project_chat_repair_target,
-        ),
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_project_lifecycle_status",
-        "when-to-use: inspect installed local Unity/VRChat project templates and backend-neutral registration capabilities before creating a project. when-NOT-to-use: do not use it to create, move, rename, or delete a project. Negative example: do not call it merely to explain what a Unity project is.",
-        "read/debug",
-        workspace_projects.PROJECT_LIFECYCLES.status,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_project_create_plan",
-        "when-to-use: validate an exact absent projectPath and local template before a requested project creation. when-NOT-to-use: do not use it for an existing project, project deletion, or a hypothetical request. Negative example: do not plan creation when the user only asks where projects are stored.",
-        "plan/preview",
-        workspace_projects.PROJECT_LIFECYCLES.plan_create,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_project_catalog_registration_status",
-        "when-to-use: inspect whether one existing Unity project is registered in the installed VCC, ALCOM/vrc-get, and Unity Hub catalogues without changing them. when-NOT-to-use: do not use it to create, open, move, rename, delete, or register a project. Negative example: do not call it merely because a user mentions VCC.",
-        "read/debug",
-        workspace_projects.PROJECT_CATALOG_REGISTRATIONS.status,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool("vrcforge_package_install_plan", "when-to-use: plan a VPM install or requested upgrade by exact package ID. For an Agent install, select vrc-get when available and omit repository to use the configured sources. Use the current plan to proceed with the install request. when-NOT-to-use: do not use it for manifest edits, adding a repository, importing a UnityPackage, or upgrading without upgrade=true and a target packageVersion. Negative example: a repository link found during package discovery is not an install argument.", "plan/preview", PACKAGE_INSTALL_WORKFLOWS.plan_install, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_package_install_request", "when-to-use: request supervised VPM package installation or an explicitly requested package upgrade through the selected package manager; creates an approval request only. when-NOT-to-use: do not use it for direct manifest edits, arbitrary UnityPackages, or an upgrade without a newer packageVersion and upgrade=true. Negative example: do not call it to bypass the installed-package-first safety gate.", "supervised-write", lambda params: PACKAGE_INSTALL_WORKFLOWS.request_install(params or {}, agent_name=str((params or {}).get("agent_name") or (params or {}).get("agentName") or "external-agent")), write=True)
-    AGENT_GATEWAY.register_tool("vrcforge_diagnose_package_install_errors", "Read package-manager output and Unity compile errors to explain plugin/package install failures without repairing automatically.", "read/debug", PACKAGE_INSTALL_WORKFLOWS.diagnose_install, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_setup_outfit", "Check Modular Avatar Setup Outfit readiness for an outfit object, without writing.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.preview_setup_outfit, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_add_wardrobe_outfit", "when-to-use: preview adding an already installed outfit to an existing Int parameter and FX Equals layer, including the first outfit on a newly created skeleton; supply verified object paths and the approved explicit value. Existing clips are preserved, so inspect mutual-exclusion curves separately. when-NOT-to-use: do not use to instantiate or fit a prefab, infer object paths, or treat preview as runtime acceptance. Negative example: an empty strict scan is not permission to recreate an existing skeleton.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.preview_add_wardrobe_outfit, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_add_outfit_part", "Preview adding an int-gated part toggle (e.g. a hat) to one outfit value of an int-exclusive wardrobe: Bool parameter, dedicated FX layer (int Equals N AND bool gating), on/off clips, and menu toggle, without writing.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.preview_add_outfit_part, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_add_modular_avatar_component", "When to use: preview adding or updating an installed Modular Avatar component by supported alias or fully-qualified nadena.dev.modular_avatar.core type on an exact scene object, without writing. action=update requires the existing componentIndex and expectedComponentGlobalObjectId obtained by inspection; it changes fields/references on that instance. When NOT to use: do not use it for VRCFury features, other namespaces, or bulk avatar conversion. Negative example: do not use generic add_component for MA, create duplicate components, or use generic set_property to update existing MA structured fields.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.preview_add_modular_avatar_component, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_manage_wardrobe", "Preview destructive or structural wardrobe management actions (remove/rename/reorder outfits, set default value, delete wardrobe) without writing.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.preview_manage_wardrobe, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_create_wardrobe", "when-to-use: preview an explicitly requested new one-value wardrobe skeleton (Int parameter, default FX state and menu). It is not a strict verified wardrobe; install the first outfit separately and use preview_add_wardrobe_outfit/add_wardrobe_outfit. when-NOT-to-use: do not repeat creation after a zero strict scan or assume the skeleton permits full add_outfit. Negative example: existing menu/FX evidence must not be overwritten because no wardrobe was recognized.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.preview_create_wardrobe, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_add_outfit", "when-to-use: preview exact prefab installation and optional Setup Outfit. manageWardrobe=true requires an existing strict verified wardrobe; manageWardrobe=false installs without binding and supports first-outfit preparation. No wardrobe is auto-created. For a new skeleton, follow installation with preview_add_wardrobe_outfit/add_wardrobe_outfit and complete approved mutual-exclusion curves before a fresh scan. when-NOT-to-use: do not use to bind an already installed outfit or bootstrap a skeleton with manageWardrobe=true. Negative example: repeating create_wardrobe cannot satisfy the strict scan.", "plan/preview", WARDROBE_OUTFIT_WORKFLOWS.preview_add_outfit, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_list_checkpoints", "List retained VRCForge restore points, including project-file archives, local-state archives, and project chat archives. Each entry reports its checkpoint strategy and restore scope.", "read/debug", lambda params: AGENT_GATEWAY.checkpoint_recovery.list_checkpoints(params or {}), write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_restore_checkpoint", "Preview restoring Assets/Packages/ProjectSettings from a VRCForge checkpoint.", "plan/preview", lambda params: AGENT_GATEWAY.checkpoint_recovery.preview_restore_checkpoint(params or {}), write=False)
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_list_interrupted_apply_recoveries",
-        "When to use: inspect interrupted, partial, or unverified approved writes scoped to the current Unity project instance so the agent can check status, poll an existing job, or inspect affected assets. When NOT to use: do not call this expecting unrelated deleted-project history or assume it blocks normal writes. Negative example: do not re-import a package solely because a prior import shows partial readback; inspect the existing job or assets first.",
-        "read/debug",
-        lambda params: AGENT_GATEWAY.checkpoint_recovery.list_interrupted_apply_recoveries(params or {}),
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool("vrcforge_preview_interrupted_apply_recovery", "Preview the checkpoint restore path for an interrupted approved write.", "plan/preview", lambda params: AGENT_GATEWAY.checkpoint_recovery.preview_interrupted_apply_recovery(params or {}), write=False)
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_recheck_interrupted_apply_recovery",
-        "When to use: recheck one exact active interrupted/partial write recovery by recoveryId against current Unity and disk evidence so the agent can verify and settle it without asking the user to click UI buttons. When NOT to use: do not call this to restore files, mutate Unity assets, or guess a missing recoveryId. Negative example: do not recheck an unrelated or already settled recovery instead of inspecting vrcforge_list_interrupted_apply_recoveries first.",
-        "read/debug",
-        RECHECK_INTERRUPTED_APPLY_RECOVERY,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool("vrcforge_export_interrupted_apply_incident_bundle", "Export a local incident bundle for an interrupted approved write.", "read/debug", lambda params: AGENT_GATEWAY.checkpoint_recovery.export_interrupted_apply_incident_bundle(params or {}), write=False, effect="write")
-    AGENT_GATEWAY.register_tool("vrcforge_capture_status", "Read current Play Mode / Gesture Manager capture status.", "read/debug", lambda params: SHADER_VISION_PROTECTION.read_vision_capture_status(VisionCaptureStatusRequest(**params)), write=False)
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_gesture_manager_status",
-        "When to use: read the connected Gesture Manager Play Mode avatar, its bounded recursive menu tree, expression-parameter asset identity, and selected runtime parameters; use parameterNames or parameterPrefix before includeParameters to keep context focused. When NOT to use: do not call it outside a Unity project, to persist Animator/menu/assets, or request every parameter when a narrow selection answers the question. Negative example: do not use it to guess whether an unopened Gesture Manager package is installed.",
-        "read/debug",
-        gesture_manager_status_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_vision_audit",
-        "When to use: run an advisory Vision audit on the latest VRCForge-managed screenshot. When NOT to use: do not provide or upload an arbitrary local image path. Negative example: do not use this tool to inspect a file outside the VRCForge capture directory.",
-        "read/debug",
-        with_unity_http_errors(unity_capture.audit_latest_managed_screenshot_for_agent),
-        write=False,
+    register_workflows.register_avatar_workflows(
+        registry=AGENT_GATEWAY,
+        addon_inspection=ADDON_INSPECTION,
+        build_test_readiness_sync=build_test_readiness_sync,
+        build_validation_report_sync=build_validation_report_sync,
+        checkpoint_recovery=AGENT_GATEWAY.checkpoint_recovery,
+        external_catalog=AGENT_GATEWAY.external_catalog,
+        gesture_manager_status_sync=gesture_manager_status_sync,
+        optimization=OPTIMIZATION,
+        package_install_workflows=PACKAGE_INSTALL_WORKFLOWS,
+        recheck_interrupted_apply_recovery=RECHECK_INTERRUPTED_APPLY_RECOVERY,
+        shader_vision_protection=SHADER_VISION_PROTECTION,
+        wardrobe_outfit_workflows=WARDROBE_OUTFIT_WORKFLOWS,
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_vision_audit_multi",
@@ -11355,1174 +9946,70 @@ def register_agent_gateway_tools() -> None:
         audit_managed_avatar_multi_screenshot_for_agent,
         write=False,
     )
-    from unity_host_diagnostics import register_host_diagnostic_tools
-    register_host_diagnostic_tools(AGENT_GATEWAY)
-    from unity_yaml_inspection import register_yaml_inspection
-    register_yaml_inspection(
-        AGENT_GATEWAY,
-        workspace_projects.resolve_target_project,
-        live_inspector=unity_scene._inspect_open_unity_asset_in_memory,
+    register_workflows.register_unity_workflows(
+        registry=AGENT_GATEWAY,
+        dashboard_logs=DASHBOARD_LOGS,
+        get_unitypackage_import_status_sync=get_unitypackage_import_status_sync,
+        preview_move_asset_sync=preview_move_asset_sync,
+        publish_project_selection_state=publish_project_selection_state,
+        read_recent_logs_tool=read_recent_logs_tool,
+    )
+    register_previews.register_previews(
+        register_write_handler=register_write_handler,
+        registry=AGENT_GATEWAY,
+        preview_atomic_reference_rename_sync=preview_atomic_reference_rename_sync,
+        preview_component_feature_sync=preview_component_feature_sync,
+        preview_constraint_sources_sync=preview_constraint_sources_sync,
+        preview_material_texture_assignment_sync=preview_material_texture_assignment_sync,
+        preview_material_variant_flatten_sync=preview_material_variant_flatten_sync,
+        preview_model_import_settings_sync=preview_model_import_settings_sync,
+        preview_parameter_bit_packing_sync=preview_parameter_bit_packing_sync,
+        preview_project_asset_copy_sync=preview_project_asset_copy_sync,
+        preview_renderer_material_slot_sync=preview_renderer_material_slot_sync,
+        preview_scene_asset_duplicate_sync=preview_scene_asset_duplicate_sync,
+        preview_scene_object_copy_sync=preview_scene_object_copy_sync,
+        preview_texture_import_settings_sync=preview_texture_import_settings_sync,
+        shader_vision_protection=SHADER_VISION_PROTECTION,
+    )
+    register_writes.register_writes(
+        approvals=AGENT_GATEWAY.approval_transactions,
+        register_write_handler=register_write_handler,
+        registry=AGENT_GATEWAY,
+        apply_avatar_encryption_sync=apply_avatar_encryption_sync,
+        apply_shader_material_plan_approved_sync=apply_shader_material_plan_approved_sync,
+        apply_shader_tuning_preset_approved_sync=apply_shader_tuning_preset_approved_sync,
+        avatar_tuning_approved_writes=AVATAR_TUNING_APPROVED_WRITES,
+        capture_avatar_multi_screenshot_approved_sync=capture_avatar_multi_screenshot_approved_sync,
+        capture_avatar_screenshot_approved_sync=capture_avatar_screenshot_approved_sync,
+        checkpoint_recovery=AGENT_GATEWAY.checkpoint_recovery,
+        core_write_targets=VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS,
+        doctor_safe_fix_for_agent_sync=doctor_safe_fix_for_agent_sync,
+        duplicate_project_asset_sync=duplicate_project_asset_sync,
+        duplicate_scene_asset_sync=duplicate_scene_asset_sync,
+        execute_shell_payload=AGENT_GATEWAY.shell.execute_payload,
+        external_installed_skill_registry=EXTERNAL_INSTALLED_SKILL_REGISTRY,
+        gesture_manager_enter_play_mode_finalize=gesture_manager_enter_play_mode_finalize,
+        package_install_approved_write=PACKAGE_INSTALL_APPROVED_WRITE,
+        prepare_atomic_reference_rename_request=prepare_atomic_reference_rename_request,
+        prepare_component_feature_request=prepare_component_feature_request,
+        prepare_constraint_sources_request=prepare_constraint_sources_request,
+        prepare_material_shader_assignment_request=prepare_material_shader_assignment_request,
+        prepare_material_texture_assignment_request=prepare_material_texture_assignment_request,
+        prepare_material_variant_flatten_request=prepare_material_variant_flatten_request,
+        prepare_model_import_settings_request=prepare_model_import_settings_request,
+        prepare_move_asset_request=prepare_move_asset_request,
+        prepare_parameter_bit_packed_clone_request=prepare_parameter_bit_packed_clone_request,
+        prepare_renderer_material_slot_request=prepare_renderer_material_slot_request,
+        prepare_scene_object_prefab_request=prepare_scene_object_prefab_request,
+        prepare_texture_import_settings_request=prepare_texture_import_settings_request,
+        reapply_shader_tuning_history_approved_sync=reapply_shader_tuning_history_approved_sync,
+        remove_avatar_encryption_sync=remove_avatar_encryption_sync,
+        restore_shader_material_plan_approved_sync=restore_shader_material_plan_approved_sync,
+        skill_packages=SKILL_PACKAGES,
+        unity_console_completion_verifier=UNITY_CONSOLE_COMPLETION_VERIFIER,
+        wardrobe_outfit_approved_writes=WARDROBE_OUTFIT_APPROVED_WRITES,
+        wardrobe_outfit_workflows=WARDROBE_OUTFIT_WORKFLOWS,
     )
-    AGENT_GATEWAY.register_tool("vrcforge_scan_thry_avatar_performance", "Call VRC Avatar Performance Tools / Thry read-only VRAM and mesh memory calculator for an avatar.", "read/debug", unity_validation.scan_thry_avatar_performance_sync, write=False)
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_read_recent_logs",
-        "Read recent VRCForge dashboard logs. When to use: use the default memory source for current in-process entries, or explicitly select disk and a filename from its retained-log listing for historical entries. When NOT to use: do not provide arbitrary host paths, silently fall back between sources, or use this for raw stdout/stderr. Negative example: do not guess a log filename; select one from the disk listing first.",
-        "read/debug",
-        read_recent_logs_tool,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_get_compile_errors",
-        "When to use: read Unity C# compiler errors and warnings before or after a change. For SDK Builder errors use vrcforge_read_vrchat_sdk_builder_alerts; for NDMF use vrcforge_get_ndmf_errors. When NOT to use: do not clear Console rows, change scripts, or treat compilation as SDK-panel validation. Negative example: zero compiler errors does not mean the SDK Builder has no alerts.",
-        "read/debug",
-        unity_job_status.read_agent_compile_errors,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_get_ndmf_errors",
-        "When to use: read errors from NDMF's last report currently retained in memory, matching the report shown by Show NDMF Console, with its original message, severity, avatar, plugin and pass. When NOT to use: do not start a build, enter Play, clear errors, or use this to inspect native modal dialogs. Negative example: do not call this tool to fix or rerun a failed build.",
-        "read/debug",
-        unity_job_status.read_agent_ndmf_errors,
-        write=False,
-    )
-    from core_upgrade_readiness import await_core_upgrade_snapshot
-
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_core_upgrade_status",
-        "When to use: check Core connectivity after opening the matching Editor, or verify compilation after a Core installation. For an existing installation, omit installedAt and use the live Core read in the ready receipt. After installing or updating Core, use projectPath and installedAt from the install receipt. To date compilation evidence after an AssetDatabase refresh, pass the refresh time as refreshedAt. If compileSnapshotAfterRefresh is null, the receipt does not establish whether that refresh was followed by a compilation. When NOT to use: do not reinstall or restart the Editor solely because a reload is pending. Negative example: do not check Core startup again before ordinary scene edits when the current connection already works.",
-        "read/debug",
-        partial(core_install.agent_core_upgrade_status_sync, confirm_selection=partial(
-            workspace_processes.confirm_agent_project_selection, logs=DASHBOARD_LOGS, publish_state=publish_project_selection_state,
-        )),
-        await_observation=await_core_upgrade_snapshot,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_get_refresh_asset_database_status",
-        "When to use: read an existing AssetDatabase refresh after a wait or reconnect using its original projectPath and jobId. When NOT to use: do not start or retry a refresh, or poll a different kind of job. Negative example: do not query a UnityPackage import ID with this tool.",
-        "read/debug",
-        unity_import_jobs.get_refresh_asset_database_status_sync,
-        polling=True,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_get_unitypackage_import_status",
-        "When to use: resume read-only status polling for an existing VRCForge UnityPackage import after a timeout or reconnect, using its exact jobId. When NOT to use: do not use it to start or retry an import, guess a jobId, restore a checkpoint, or dismiss a recovery record. Negative example: do not call this tool with a package path when no import job has been started.",
-        "read/debug",
-        get_unitypackage_import_status_sync,
-        polling=True,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_get_setup_outfit_status",
-        "When to use: read one existing Modular Avatar Setup Outfit job by its exact jobId after a timeout or reconnect. When NOT to use: do not start, retry, cancel, approve, restore, or infer completion from a missing job. Negative example: do not call it with an outfit path or without the exact project executionTarget.",
-        "read/debug",
-        unity_job_status.get_setup_outfit_status_sync,
-        polling=True,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_get_build_test_status",
-        "When to use: poll one existing local VRChat SDK Build & Test job by its exact jobId and read the Core result unchanged. When NOT to use: do not start another build, guess a jobId, upload, publish, retry automatically, or restore the project. Negative example: do not call it with an avatar path before vrcforge_build_test_avatar has returned a jobId.",
-        "read/debug",
-        unity_build.get_build_test_status_sync,
-        polling=True,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_read_vrchat_sdk_builder_alerts",
-        "When to use: after the VRChat SDK Builder has already completed Review Any Alerts for one exact selected Avatar, read every cached project/avatar error, warning, performance, info, and link entry with its original message, blocker state, target, and Select/Auto Fix availability. When NOT to use: do not open or refresh the SDK panel, select another Avatar, execute Select/Auto Fix, build, upload, or treat an unavailable/stale cache as an empty clean result. Negative example: this read does not repair a constraint warning. Use the diagnostic fix tool for the exact reported action when it is in scope of the task.",
-        "read/debug",
-        unity_build.read_vrchat_sdk_builder_alerts_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_avatar_upload_readiness",
-        "When to use: inspect one exact private-or-public VRChat avatar upload request, including selected-avatar identity, account, active platform, metadata, styles, content warnings, author tags, thumbnail, and explicit public-SDK coverage limits. When NOT to use: do not upload, change metadata, enumerate private SDK-panel Alerts/Auto Fix, or infer remote success. Negative example: do not call it when the user only wants local Build & Test.",
-        "read/debug",
-        unity_build.avatar_upload_readiness_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_get_avatar_upload_status",
-        "When to use: poll one existing VRChat avatar upload job by its exact jobId and return the Core result unchanged, including build/upload phases and remote commit uncertainty. When NOT to use: do not start or retry an upload, guess a jobId, change visibility, or restore local files. Negative example: do not call it with an avatar path before vrcforge_build_and_upload_avatar returns a jobId.",
-        "read/debug",
-        unity_build.get_avatar_upload_status_sync,
-        polling=True,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_preview_unity_constraint_conversion",
-        "When to use: inspect one exact Unity IConstraint, its ordered sources, scene identity, and SDK-equivalent VRChat constraint before conversion. When NOT to use: do not mutate, bulk-convert an avatar, target an already-VRChat constraint, or infer a component index. Negative example: do not call it for a PhysBone warning.",
-        "plan/preview",
-        unity_build.preview_unity_constraint_conversion_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool("vrcforge_get_property", f"When to use: {component_configuration_guidance} read a bound component using propertyPath for a direct field/property, including Transform localPosition, localRotation, localScale and lossyScale for position, rotation, scale and bone proportions; or serializedPropertyPath for a nested serialized leaf or Array.data[n] element; object references retain exact identities. Use queries for one sample of simple properties across bound components. When NOT to use: do not write, mix scalar and batch arguments, or use nested paths inside queries. Negative example: assigning a renderer value requires the approved setter.", "read/debug", unity_editor.read_component_property_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_diagnostic_fix", "When to use: resolve one autoFix.action from the current NDMF or SDK report without invoking it; retain its original message and actual targets. Native callback scope is opaque. When NOT to use: do not guess actions or treat a retained NDMF report as a fresh build. Negative example: availability does not prove the action will resolve the issue.", "plan/preview", lambda params: unity_editor.diagnostic_fix_sync(params, preview=True), write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_inspect_editor_capabilities", "When to use: discover loaded Unity plugin MenuItem metadata or open Editor windows before selecting an exact entry point. When NOT to use: do not invoke callbacks or treat discovery as completed setup. Negative example: triggering a listed setup menu requires approval.", "read/debug", unity_editor.inspect_editor_capabilities_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_inspect_editor_ui", "When to use: inspect visible Unity Editor UI Toolkit elements, main Toolbar controls, DockArea panel tabs, SceneView overlays, UI Toolkit popups/dropdowns, and IMGUIContainer host bounds with Win32 windowHandle and vision/capture pixel rectangles before clicking via vrcforge_agent_desktop_action. When NOT to use: do not mutate Editor state, inspect native Win32 dialogs (use vrcforge_inspect_unity_editor_dialogs), or guess individual IMGUI row coordinates inside an IMGUIContainer (use OCR on the screenshot instead). Negative example: do not call this to edit Inspector values or click buttons directly.", "read/debug", unity_editor.inspect_editor_ui_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_inspect_material_properties", "When to use: inspect one exact Assets/*.mat: Shader properties and Stencil values, shader.assetPath, shader.defaultRenderQueue, renderQueue.effective, and renderQueue.materialOverride (-1 follows the Shader queue). Queue values describe current Editor material state; use search and offset/limit to narrow property rows. For lilToon second or third main texture layers, inspect the existing base texture, overlay texture slot and scalar enable switch before binding or enabling the layer. When NOT to use: do not assign values, infer fields from plugin names, or claim GPU/rendered state. Negative example: to check a material's stencil reference, inspect its exact .mat and follow the returned page; do not infer it from the shader or material name.", "read/debug", unity_editor.inspect_material_properties_sync, write=False)
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_scan_inbound_reference_closure",
-        "When to use: prove which serialized object references, animation binding paths, framework paths, and PhysBone/Contact parameter consumers still point into exact scene roots or components before cleanup. "
-        "When NOT to use: do not treat it as deletion approval, do not use an indeterminate result as proof, and do not use it to mutate or restore a scene. "
-        "Negative example: do not delete a component merely because its name looks unused.",
-        "read/debug",
-        unity_inspection.scan_inbound_reference_closure_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_inspect_skinned_mesh_bone_usage",
-        "When to use: inspect the exact renderer bone-array indices referenced by non-zero SkinnedMeshRenderer weights before bone remapping or cleanup. "
-        "When NOT to use: do not use for general hierarchy listing, mesh geometry extraction, or modifying renderer bones. "
-        "Negative example: list every GameObject under an avatar.",
-        "read/debug",
-        unity_skinning.inspect_skinned_mesh_bone_usage_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_inspect_skinned_mesh_deformation",
-        "When to use: read one SkinnedMeshRenderer's in-memory Rest/Play deformation, finite-vertex, AABB, percentile-distance, and reconstructed skin-matrix metrics before dynamic avatar-part acceptance. When NOT to use: do not use for mesh export, renderer replacement, or any asset/scene write. Negative example: do not call it to repair a deformed mesh.",
-        "read/debug",
-        unity_skinning.inspect_skinned_mesh_deformation_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool("vrcforge_get_gameobject", "Describe a scene GameObject: path, active state, tag/layer, parent, children, and components.", "read/debug", unity_scene.get_gameobject_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_find_assets", "When to use: find Unity project assets with AssetDatabase query, type, and optional folder filters before inspecting exact results. When NOT to use: ordinary filename/content search outside the Unity asset database (use Files search), or reading asset contents (use get_asset_info). Negative example: to locate a shader or AnimationClip under Assets, use this instead of `rg --files`; to find a filename in arbitrary project docs, use Files search.", "read/debug", unity_scene.find_assets_sync, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_get_asset_info", "When to use: inspect one exact Unity asset by path/GUID for metadata, or read supported Assets UTF-8 shader, preset, .mat, and .anim source with includeText/textSearch; optionally read its adjacent .meta with includeMetaText. Use a literal textSearch and bounded line/byte windows, then continue from returned match/page offsets or read the immutable Resource chunks until complete. When NOT to use: find candidate paths (use find_assets), inspect imported/GPU/runtime shader state (use material/renderer inspection), or dump many unrelated files. Negative example: search a known .shader for one Stencil declaration with textSearch rather than requesting a broad full-text dump.", "read/debug", partial(unity_scene.get_asset_info_sync, registry=AGENT_GATEWAY.resources.registry), write=False)
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_preview_move_asset",
-        "When to use: validate an exact existing Unity asset or folder, its GUID, and a new destination within Assets without moving anything. When not to use: searching by approximate name, selecting a scene object, or replacing an existing destination. Negative example: inspect a vague folder name with find_assets before previewing a move.",
-        "read/debug", preview_move_asset_sync, write=False,
-    )
-    AGENT_GATEWAY.register_tool("vrcforge_plan_face_tuning", "Generate a face tuning plan without applying it.", "plan/preview", lambda params: avatar_tuning.AVATAR_TUNING_WORKFLOWS.plan_face_tuning(build_agent_dashboard_request(params)), write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_plan_shader_tuning", "Generate a shader/material tuning plan without applying it.", "plan/preview", lambda params: SHADER_VISION_PROTECTION.generate_shader_material_plan(build_agent_shader_request(params)), write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_blendshape_apply", "When to use: preview exact BlendShape changes without writing; a live project preview returns each target's previous and target weights. When NOT to use: do not apply changes or treat a preview as a completed edit. Negative example: asking for a preview does not authorize modifying the avatar.", "plan/preview", avatar_tuning.AVATAR_TUNING_WORKFLOWS.preview_agent_blendshape_apply, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_preview_shader_apply", "Preview shader/material apply payload without writing to Unity.", "plan/preview", SHADER_VISION_PROTECTION.preview_shader_apply, write=False)
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_preview_material_shader_assignment",
-        "When to use: preview one persistent material selector or up to 128 pure asset shader assignments and their shared impact without writing; or preview keywordChanges or propertyChanges with optional renderQueue on one saved independent material without changing its shader. For a lilToon second or third main texture layer, preview its declared scalar enable switch in propertyChanges (e.g. _UseMain2ndTex=1) and apply via vrcforge_set_material_shader. Preview the overlay texture binding separately. When NOT to use: do not mix these modes, edit undeclared/non-scalar properties through propertyChanges, batch renderer selectors, or treat preview as a write. Negative example: do not change every shader to fix one missing texture.",
-        "plan/preview",
-        SHADER_VISION_PROTECTION.preview_material_shader_assignment,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_preview_material_variant_flatten",
-        "When to use: preview flattening one exact persistent Material Variant while preserving effective values. When NOT to use: do not use for shader assignment, reparenting, creation, or batches. Negative example: do not flatten every material in an avatar.",
-        "plan/preview", preview_material_variant_flatten_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_preview_material_texture_assignment",
-        "When to use: preview one existing project Material texture binding or 1..128 assignments, each binding an exact persistent Material, an installed shader Texture property, and an existing Texture2D, without writing. For a transparent PNG overlay, preview binding it to a verified second or third main texture layer (e.g. lilToon _Main2ndTex), keeping the base texture. This can show the overlay on the material without baking or merging image files. Apply via vrcforge_set_material_texture. For a separate enable switch, use vrcforge_preview_material_shader_assignment. When NOT to use: do not use for PNG alpha compositing to a new file, mix assignments with single-target fields, edit pixels, create textures, change shader parameters, or treat a preview as an applied assignment. Negative example: do not call it to repaint a face texture.",
-        "plan/preview",
-        preview_material_texture_assignment_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_preview_renderer_material_slot",
-        "When to use: preview one exact Renderer slot or up to 256 assignments in one saved scene. Single mode targets one Renderer by rendererPath and slotIndex; batch rows each require rendererPath plus rendererComponentId from read/preview. Batch mode takes no scenePath/avatarPath selector and binds one scene resolved from the paths; its executionTarget scope must be scene or avatar (not component). The preview binds renderer identities, scene state, and material evidence for approval. When NOT to use: do not mutate, mix scenes, target a batch by hierarchy alone, or tune shader properties. Negative example: do not replace every face material because one expression overlay is opaque.",
-        "plan/preview",
-        preview_renderer_material_slot_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_preview_scene_object_duplicate",
-        "Preview one create-new scene object duplicate without writing project files.",
-        "plan/preview",
-        lambda params: preview_scene_object_copy_sync(params or {}, DUPLICATE_SCENE_OBJECT_TOOL),
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_preview_scene_object_prefab",
-        "Preview saving one scene object as a create-new generated prefab without writing project files.",
-        "plan/preview",
-        lambda params: preview_scene_object_copy_sync(params or {}, SAVE_SCENE_OBJECT_AS_PREFAB_TOOL),
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_preview_unpack_prefab",
-        "When to use: inspect one exact prefab instance under the bound Avatar before requesting unpack approval; returns the current object, prefab and saved-scene identities without writing. When NOT to use: do not use to unpack, guess an object identity, or retry an already unpacked object as if it were a prefab. Negative example: preview=true on vrcforge_unpack_prefab is not the read-only entry; call this tool instead.",
-        "plan/preview",
-        unity_import_jobs.preview_unpack_prefab_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_preview_project_asset_duplicate",
-        "When to use: preview one create-new copy, or a bounded copies array with existing parents, of materials (.mat), controllers, ScriptableObject assets, animations, or override controllers in Assets/VRCForgeGenerated before deriving final Avatar assets. Choose an existing folder classified by Avatar and asset type; never place project output in Assets/VRCForge. "
-        "When NOT to use: do not overwrite or modify the source material, move, merge, import, or copy scripts, DLLs, prefabs, textures, or arbitrary files. "
-        "Negative example: do not call this tool to replace an existing FX controller in place.",
-        "plan/preview",
-        preview_project_asset_copy_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_preview_scene_asset_duplicate",
-        "When to use: preview one create-new copy of an exact saved Assets scene and optionally bind opening the copy as the only active scene. "
-        "When NOT to use: do not overwrite, move, rename, merge, save dirty scenes, or copy arbitrary files. "
-        "Negative example: do not call it with an existing destination scene.",
-        "plan/preview",
-        preview_scene_asset_duplicate_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_preview_texture_import_settings",
-        "Preview one bounded texture importer settings change without writing project files.",
-        "plan/preview",
-        preview_texture_import_settings_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_preview_model_import_settings",
-        "Preview the isReadable setting for one exact model asset. Use this for script access to imported mesh data; do not use it for Streaming Mip Maps or batches.",
-        "plan/preview",
-        preview_model_import_settings_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_preview_constraint_sources",
-        "Preview one exact ordered constraint-source replacement without writing project files.",
-        "plan/preview",
-        preview_constraint_sources_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_preview_component_feature",
-        "When to use: preview one exact VRCFury Toggle or Armature Link creation through the installed VRCFury public API, including package/API compatibility and persisted-scene preconditions. When NOT to use: do not call it when VRCFury is absent, to edit an existing VRCFury feature, or for a plain Unity/Modular Avatar component. Negative example: do not use this preview to add a Modular Avatar Merge Armature.",
-        "plan/preview",
-        preview_component_feature_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_preview_parameter_bit_packing",
-        "Preview one source-preserving parameter bit-packing build on a temporary avatar clone without writing project files.",
-        "plan/preview",
-        preview_parameter_bit_packing_sync,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_preview_atomic_reference_rename",
-        "Preview one complete object or parameter reference migration without writing project files.",
-        "plan/preview",
-        preview_atomic_reference_rename_sync,
-        write=False,
-    )
-    register_write_handler(
-        "vrcforge_create_project",
-        "when-to-use: create one requested Unity/VRChat project at an exact absent path from a validated installed or explicit local template, publish it atomically, and register it in VRCForge. when-NOT-to-use: do not use it to overwrite, move, rename, or delete an existing project. Negative example: do not call it when the user only asks which templates are installed. External VCC, ALCOM, and Unity Hub catalogues are reported as explicit capabilities or handoffs rather than assumed.",
-        "medium",
-        workspace_projects.create_project_lifecycle_sync,
-        request_preparer=workspace_projects.PROJECT_LIFECYCLES.prepare_create,
-        pre_write_checkpoint_required=False,
-    )
-    register_write_handler(
-        "vrcforge_install_unity_core",
-        "When to use: atomically install or upgrade the package-verified VRCForge Unity Core in one exact existing Unity project when Core is missing or diagnosis confirms an incompatible protocol or incomplete or mixed-version official Core files that the bundled Core can repair. A refused connection to an existing installation calls for checking whether the exact project is open, starting its matching Editor when closed, and rechecking Core after startup. A previously loaded Core may still answer while its on-disk replacement fails compilation. Request approval for the exact project before writing; preserve the installation receipt and backup, then use vrcforge_core_upgrade_status and fresh compile diagnostics to verify the repair. When NOT to use: do not use it for avatar assets, arbitrary UnityPackages, more than one project, ordinary model edits, unrelated SDK/third-party compile errors, or automatic user-level rollback. Negative example: do not reinstall an existing Core in response to connection refused, slow Unity startup, or an unidentified compile failure.",
-        "high",
-        core_install.install_verified_unity_core_sync,
-        request_preparer=core_install.prepare_verified_unity_core_install_request,
-        pre_write_checkpoint_required=False,
-    )
-    register_write_handler(
-        "vrcforge_restore_unity_core",
-        "When to use: only after explicit user approval, restore one exact retained VRCForge Core backup whose backup and currently installed tree still match the install receipt. When NOT to use: do not use automatically after an unrelated failure, for avatar assets, for a different project, or when either tree changed after the receipt. Negative example: do not restore an older Core merely because Unity is still compiling. A failed copy compensates only this tool's own partial file transaction and never invokes a user checkpoint restore.",
-        "high",
-        core_install.restore_unity_core_sync,
-        pre_write_checkpoint_required=False,
-    )
-    register_write_handler(
-        "vrcforge_register_project",
-        "when-to-use: register one existing validated Unity project in the VRCForge catalogue so external tools can discover it. when-NOT-to-use: do not use it to create, move, rename, delete, or open a project, and do not claim it registers private VCC/ALCOM/Unity Hub catalogues. Negative example: do not call it for a missing directory.",
-        "medium",
-        workspace_projects.register_project_lifecycle_sync,
-        pre_write_checkpoint_required=False,
-    )
-    register_write_handler(
-        "vrcforge_register_project_catalog",
-        "when-to-use: register one existing validated Unity project in exactly one explicitly selected installed catalogue: VCC, ALCOM/vrc-get, or Unity Hub. when-NOT-to-use: do not use it to create, open, move, rename, or delete a project; do not target multiple catalogues in one call; and do not use it for an unknown settings schema. Negative example: do not call it just because Unity Editor opened the project. The selected manager must reload after a successful write.",
-        "medium",
-        workspace_projects.register_project_catalog_sync,
-        request_preparer=workspace_projects.PROJECT_CATALOG_REGISTRATIONS.prepare_register,
-        pre_write_checkpoint_required=False,
-    )
-    register_write_handler(
-        "vrcforge_open_unity_project",
-        "When-to-use: open the exact existing Unity project in its matching installed Editor for a requested connection, dependency resolution or project launch. Reuses a running instance for that project. A launched or already_open receipt identifies the Editor process; use Core status for compilation and connection. A subsequent authenticated Core status for that exact process synchronizes the selected App project. When-NOT-to-use: do not switch scenes, restart an editor or install an SDK with this tool. Negative example: do not launch Unity for a read-only inventory.",
-        "low",
-        workspace_processes.open_agent_unity_project_sync,
-        pre_write_checkpoint_required=False,
-    )
-    register_write_handler(
-        "vrcforge_select_project",
-        "when-to-use: select one existing validated Unity project as the active VRCForge project before reading or writing through its MCP Core. when-NOT-to-use: do not use it to create, register, open, move, rename, or delete a project. Negative example: do not call it when the user only asks which projects are available.",
-        "low",
-        workspace_selection.select_project_lifecycle_sync,
-        pre_write_checkpoint_required=False,
-    )
-    register_write_handler(
-        "vrcforge_rollback_project_lifecycle",
-        "when-to-use: after explicit user confirmation, rollback one receipt-bound VRCForge project creation or registration whose exact identity is unchanged. when-NOT-to-use: do not use it as automatic failure recovery, for an unrelated project, or when the user has not approved rollback. Negative example: do not call it merely because a later package import failed. Created projects are moved to a visible sibling recovery directory and are never silently deleted.",
-        "high",
-        workspace_projects.rollback_project_lifecycle_sync,
-        pre_write_checkpoint_required=False,
-    )
-    register_write_handler(
-        "vrcforge_rollback_project_catalog_registration",
-        "when-to-use: only after explicit user confirmation, restore one exact manager catalogue snapshot from a receipt when that catalogue has not changed since registration. when-NOT-to-use: do not use it automatically after another failure, for a different project or catalogue, or after later catalogue edits. Negative example: do not remove a project from VCC merely because Unity compilation failed.",
-        "high",
-        workspace_projects.rollback_project_catalog_registration_sync,
-        pre_write_checkpoint_required=False,
-    )
-    register_write_handler(
-        "vrcforge_create_installed_skill",
-        "When to use: create and immediately install one new user-authored Skill with explicit instructions in VRCForge's existing shared Skill registry. When NOT to use: do not overwrite an existing Skill, bypass approval, import a .vsk package, or create arbitrary host files.",
-        "medium",
-        EXTERNAL_INSTALLED_SKILL_REGISTRY.create_installed_skill,
-    )
-    register_write_handler("vrcforge_import_skill_package", "When to use: atomically import one verified local .vsk package into the user Skill store. When NOT to use: do not use it only to inspect package identity or contents. Negative example: call preflight, not import, for a read-only package check.", "medium", SKILL_PACKAGES.controller.import_package)
-    register_write_handler(
-        "vrcforge_export_skill_package",
-        "When to use: export one installed user Skill to a new local .vsk path, optionally signing a release with a local key file. When NOT to use: do not overwrite an existing destination or send private-key material inline. Negative example: choose a new outputPath instead of replacing an existing package.",
-        "medium",
-        SKILL_PACKAGES.export_skill_package_sync,
-        request_preparer=SKILL_PACKAGES.prepare_skill_package_export_write_request,
-    )
-    register_write_handler(
-        "vrcforge_write_path_to_skill",
-        "When to use: after reviewing a Path-to-Skill preview, write its sanitized source to a new destination and optionally export a new development .vsk through the existing controller. When NOT to use: do not overwrite existing output, install a package, sign a release, or bypass VRCForge approval. Negative example: use preview_path_to_skill when the user has not requested files to be created.",
-        "medium",
-        SKILL_PACKAGES.path_write.write,
-    )
-    register_write_handler("vrcforge_set_skill_package_enabled", "Enable or disable an installed .vsk package in VRCForge's package store and its projected user skill. This changes App enablement, not Unity manifests or compiled Core.", "medium", SKILL_PACKAGES.controller.set_enabled)
-    register_write_handler("vrcforge_uninstall_skill_package", "Uninstall an installed .vsk skill package and optionally remove its projected user skill.", "medium", SKILL_PACKAGES.controller.uninstall)
-    register_write_handler(
-        "vrcforge_repair_project_chat_store",
-        "Repair a digest-bound project chat transcript store after explicit approval.",
-        "medium",
-        session_repair.repair_project_chat_store_sync,
-        external_mcp_capability="digest_bound_chat_store_repair_v1",
-    )
-    register_write_handler(
-        "vrcforge_doctor_safe_fix",
-        "When to use: run one bounded Doctor mode='safe' repair for a specific fixable checkId observed in vrcforge_doctor_report (such as app.config, checkpoint.backend, skills.registry, session.storage, unity.mcp.bridge, or unity.mcp.instance) so the agent can repair local runtime/bridge issues without making the user click Doctor buttons. When NOT to use: never use mode='force', never guess a checkId, and never use it to modify Unity user assets or reinstall third-party packages. Negative example: do not call this on a healthy check or a read-only security check.",
-        "medium",
-        doctor_safe_fix_for_agent_sync,
-        pre_write_checkpoint_required=False,
-    )
-    AGENT_GATEWAY.register_tool("vrcforge_request_apply", "Request user approval for a write operation.", "supervised-write", AGENT_GATEWAY.approval_transactions.create_apply_request, write=True)
-    AGENT_GATEWAY.register_tool("vrcforge_apply_approved", "Apply a previously approved write operation.", "supervised-write", AGENT_GATEWAY.approval_transactions.apply_approved, write=True)
-    AGENT_GATEWAY.register_tool("vrcforge_restore_last_backup", "Request approval to restore the last face or shader backup.", "supervised-write", partial(approvals_application.request_agent_restore_last_backup, create_apply_request=AGENT_GATEWAY.approval_transactions.create_apply_request), write=True)
-    register_write_handler(
-        "vrcforge_create_safe_backup",
-        "When to use: create a new project-owned backup directory and manifest from exact source assets and saved scene files. Sources are read without saving unsaved editor state. When NOT to use: do not treat this disk snapshot as a backup of unsaved memory or overwrite an existing backup. Negative example: do not invoke backup as a Save All operation.",
-        "medium",
-        unity_backup.create_safe_backup_sync,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=unity_backup.build_safe_backup_execution_plan,
-        pre_write_checkpoint_required=False,
-    )
-    register_write_handler(
-        "vrcforge_capture_screenshot",
-        "Capture one fixed dashboard scene-view artifact through VRCForge approval. "
-        "The only writable target is the managed dashboard latest PNG; no Unity project checkpoint or rollback is used. "
-        "When to use: capture one requested current view or one named angle; an external Agent may call this "
-        "atomic tool once per angle while it owns the multi-angle audit loop. "
-        "When NOT to use: do not treat one capture as complete multi-angle coverage, and do not request multiple "
-        "images in one call.",
-        "medium",
-        capture_avatar_screenshot_approved_sync,
-        request_preparer=unity_capture.prepare_capture_screenshot_request,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_prepared_execution_plan,
-        pre_write_checkpoint_required=False,
-        approval_category="visual-capture",
-        allow_future_category=True,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_get_runtime_observation",
-        "When to use: query one existing finite observation job on its exact Avatar and Editor, including partial status and actual frame cadence. When NOT to use: do not start or repeat a parameter change. Negative example: do not query a job against another Avatar.",
-        "runtime/observation", unity_observation.runtime_observation_status_sync,
-        polling=True,
-        write=False,
-    )
-    register_write_handler(
-        "vrcforge_start_runtime_observation",
-        "When to use: trigger one existing GM parameter once and observe actual parameter, playable state and frame artifacts over 0.1–10 seconds on the exact connected Avatar. When NOT to use: do not change assets, enter Play Mode, assume exact frame rate or retry a pending job. Negative example: do not use this as a general script executor.",
-        "medium", unity_observation.runtime_observation_start_sync,
-        request_preparer=unity_observation.prepare_runtime_observation_request,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=lambda args: [("vrc_start_runtime_observation", {key: args[key] for key in ("avatarPath", "parameterName", "value", "durationSeconds", "frameCount", "width", "height", "cameraPosition", "targetPosition", "upVector", "fieldOfView", "parameterSteps", "rendererProbes", "jobId", "outputDirectory") if key in args})],
-        verification_finalize_handler=unity_observation.runtime_observation_finalize,
-        pre_write_checkpoint_required=False,
-    )
-    register_write_handler(
-        "vrcforge_gesture_manager_enter_play_mode",
-        "When to use: with exactly one active Gesture Manager, enter Play Mode through Gesture Manager 3.9.9's public editor/runtime path and return the connected manager/avatar identity. Project Play callbacks may save or generate assets; this transition does not claim asset rollback. When NOT to use: do not use generic Play Mode as a substitute, do not create another manager, and do not use this to change runtime parameters. Negative example: do not call it when two active Gesture Managers are present and guess which one should control the avatar.",
-        "low",
-        unity_observation.gesture_manager_enter_play_mode_sync,
-        request_preparer=lambda args, preview: unity_observation.prepare_play_mode_transition_request(
-            args, preview, required_scope="avatar",
-        ),
-        verification_finalize_handler=gesture_manager_enter_play_mode_finalize,
-        pre_write_checkpoint_required=False,
-    )
-    register_write_handler(
-        "vrcforge_gesture_manager_set_parameter",
-        "When to use: set one exact existing Gesture Manager parameter on the currently connected Play Mode avatar, then read back the applied value. When NOT to use: do not create parameters, edit Animator assets, change scene files, or call it before Gesture Manager is connected. Negative example: do not use it to add a missing VelocityZ parameter to an AnimatorController.",
-        "low",
-        unity_observation.gesture_manager_set_parameter_sync,
-        pre_write_checkpoint_required=False,
-    )
-    register_write_handler(
-        "vrcforge_select_scene_object",
-        "When to use: select and ping one exact loaded-scene GameObject so the Unity Inspector shows that object. When NOT to use: do not use selection as proof that an object exists or to mutate scene data. Negative example: do not select an Avatar merely to claim its descriptor is valid.",
-        "low",
-        unity_observation.select_scene_object_sync,
-        pre_write_checkpoint_required=False,
-    )
-    register_write_handler(
-        "vrcforge_restore_scene_view_shaded",
-        "When to use: return the active Unity Scene View to standard Shaded display and scene lighting. When NOT to use: do not use to edit scene assets, materials, or Game View. Negative example: do not use it to fix a shader asset that fails to compile.",
-        "low",
-        lambda params: unity_observation._scene_view_display_sync(params, "vrc_restore_scene_view_shaded"),
-        pre_write_checkpoint_required=False,
-    )
-    register_write_handler(
-        "vrcforge_set_play_mode",
-        "When to use: request one explicit Unity Play Mode state, then poll capture/status until the requested state is observed. Project Play callbacks may save or generate assets; the inverse transition does not undo those writes. When NOT to use: do not treat transition_scheduled as final verification and do not use it while Unity is compiling or updating. Negative example: do not repeatedly toggle Play Mode when one pending transition has not completed.",
-        "low",
-        unity_observation.set_play_mode_sync,
-        request_preparer=lambda args, preview: unity_observation.prepare_play_mode_transition_request(
-            args, preview, required_scope="project",
-        ),
-        verification_finalize_handler=unity_observation.set_play_mode_finalize,
-        pre_write_checkpoint_required=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_inspect_unity_editor_dialogs",
-        "When to use: inspect the selected Unity project's native modal dialog, popup window, message and enabled buttons "
-        "when Unity looks frozen, is not responding to a Core read, or is waiting for confirmation. "
-        "This read-only probe can report Done, OK, Cancel, save, import, overwrite, retry and continue prompts. "
-        "Unity 卡住 或 没反应 时，查看原生 弹窗 或 窗口 的文字和可用 按钮。 "
-        "When NOT to use: a window title alone does not establish readable content or support for custom-drawn controls. "
-        "Negative example: never guess a button from an old screenshot.",
-        "read/debug", inspect_unity_editor_dialogs,
-        write=False,
-    )
-    register_write_handler(
-        "vrcforge_handle_unity_editor_dialog",
-        "When to use: dismiss an exact observed native Unity dialog with action=dismiss (close/cancel only, no source approval or button needed), or press one exact observed native Unity dialog button with action=press. Optionally provide sourceApprovalId to continue an active approved operation using its existing checkpoint; without it, the UI click follows the existing approval flow and claims no checkpoint or rollback. Actual asset writes remain subject to their existing approval and checkpoint rules. Inspect the dialog first. A Reload button can discard unsaved in-memory scene or Editor changes, which cannot be restored. In full-permission mode, handle ordinary confirmations yourself within the approved task. When NOT to use: do not use an old approval, enlarge asset write scope, guess a button, or claim dialog closure proves asset success. Negative example: never press an unrelated overwrite button without the needed approval.",
-        "high",
-        lambda params: handle_unity_editor_dialog(params, source_approval_lookup=AGENT_GATEWAY.approval_transactions.get_native_dialog_source_approval),
-        request_preparer=lambda params, preview: prepare_unity_editor_dialog_action(params, preview, source_approval_lookup=AGENT_GATEWAY.approval_transactions.get_native_dialog_source_approval),
-        pre_write_checkpoint_required=False,
-    )
-    register_write_handler(
-        "vrcforge_build_test_avatar",
-        "When to use: start one local-only VRChat SDK Build & Test for an exact loaded avatar after readiness passes, including rechecking a repair within the authorized task. Poll vrcforge_get_build_test_status with the returned jobId. The SDK may assign a local blueprint ID and dirty the scene. Review observed writes and any recovery receipt before continuing. When NOT to use: do not upload, publish, start a second concurrent build, use an ambiguous avatar, or infer success from readiness alone. Negative example: do not call it to publish an avatar to VRChat.",
-        "medium",
-        unity_build.build_test_avatar_sync,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=unity_build.build_test_avatar_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_build_and_upload_avatar",
-        "When to use: after exact readiness and an explicit visibility-aware confirmation, build and upload one exact avatar through the public VRChat SDK, then poll vrcforge_get_avatar_upload_status. When NOT to use: do not auto-retry, silently fall back between public/private, run private SDK-panel Auto Fix, upload an ambiguous avatar, or claim local checkpoints can undo remote changes. Negative example: do not call it for local Build & Test.",
-        "critical",
-        unity_build.build_and_upload_avatar_sync,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=unity_build.build_and_upload_avatar_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_set_texture_import_settings",
-        "When to use: apply one preview-bound persistent TextureImporter change to one exact texture asset after "
-        "the external Agent has selected its size and compression. When NOT to use: do not batch textures, infer "
-        "visual priorities, or run a general optimizer; call once per reviewed texture. Negative example: do not "
-        "lower every avatar texture merely because one clothing texture is oversized.",
-        "medium",
-        unity_approved_writes.unity_mcp_write_sync,
-        request_preparer=prepare_texture_import_settings_request,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_set_model_import_settings",
-        "When to use: apply the approved isReadable change to one exact model asset after reviewing its importer preview. When NOT to use: do not batch models or change texture streaming; call once per reviewed model. Negative example: do not enable Read/Write on every model as a general fix.",
-        "medium",
-        unity_approved_writes.unity_mcp_write_sync,
-        request_preparer=prepare_model_import_settings_request,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_set_material_shader",
-        "When to use: assign an exact installed shader to one preview-bound persistent material slot or up to 128 pure material asset assignments with one checkpoint after inspecting shared renderer and asset impact; or edit declared keywordChanges or scalar propertyChanges with optional renderQueue on one saved independent material while retaining its shader and untouched values. For a lilToon second or third main texture layer, use a declared scalar propertyChanges entry for its enable switch (e.g. _UseMain2ndTex), after vrcforge_preview_material_shader_assignment. When NOT to use: do not mix modes, infer rendering settings, edit undeclared/non-scalar properties, batch renderer selectors, replace a material asset, or guess a shader name. Negative example: do not call it to make every material use lilToon.",
-        "medium",
-        unity_approved_writes.unity_mcp_write_sync,
-        request_preparer=prepare_material_shader_assignment_request,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_flatten_material_variant",
-        "When to use: flatten one preview-bound exact persistent Material Variant after reviewing inherited-value evidence. When NOT to use: do not use for shader assignment, reparenting, creation, or batches. Negative example: do not flatten an unreviewed material family.",
-        "medium", unity_approved_writes.unity_mcp_write_sync,
-        request_preparer=prepare_material_variant_flatten_request,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_set_material_texture",
-        "When to use: apply one preview-bound persistent Material texture assignment or 1..128 assignments under one checkpoint, then save and read back every affected material. Each assignment binds an existing Assets Texture2D and a Texture property exposed by the installed shader. A transparent overlay can be assigned to a declared secondary texture slot without replacing the base; this does not toggle the layer. When NOT to use: do not mix assignments with single-target fields, edit pixels, create assets, change shaders, or bypass the checkpoint. Negative example: do not rewrite every material merely because one face texture needs a localized repair.",
-        "medium",
-        unity_approved_writes.unity_mcp_write_sync,
-        request_preparer=prepare_material_texture_assignment_request,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_set_renderer_material_slot",
-        "When to use: set one preview-bound Renderer.sharedMaterials slot or up to 256 assignments in one scene, then read back every affected renderer array. Single mode uses rendererPath and slotIndex; batch rows also require rendererComponentId from a read or preview. The batch executionTarget scope is scene or avatar. Slots already using their requested material succeed unchanged; the scene changes in memory only for rows that need editing. When NOT to use: do not mix scenes, target a batch by hierarchy alone, or edit material properties. Negative example: do not swap every face slot merely because one expression overlay renders opaque.",
-        "medium",
-        unity_approved_writes.unity_mcp_write_sync,
-        request_preparer=prepare_renderer_material_slot_request,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_set_constraint_sources",
-        "When to use: replace the complete ordered source list of one exact VRChat constraint component after previewing its current identity and scene state. When NOT to use: do not create a constraint, edit UnityEngine constraints, append an inferred source, or target an unsaved scene. Negative example: do not call it merely because an accessory should follow the head.",
-        "medium",
-        unity_approved_writes.unity_mcp_write_sync,
-        request_preparer=prepare_constraint_sources_request,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_convert_unity_constraint",
-        "When to use: convert one preview-bound Unity IConstraint to its VRChat SDK equivalent and rebind referenced animation curves, then save and read back the scene. When NOT to use: do not bulk-convert, infer selectors, convert an existing VRChat constraint, or treat SDK issues as success. Negative example: do not call it merely because the avatar has a low performance rating.",
-        "medium",
-        unity_build.convert_unity_constraint_sync,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=unity_build.convert_unity_constraint_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_save_scene_object_as_prefab",
-        "When to use: save one exact scene object as one new prefab in an existing classified folder below Assets/VRCForgeGenerated/Prefabs after a create-new preview proves the destination is absent. When NOT to use: do not overwrite an existing prefab, unpack or replace the source object, save outside the generated root, or batch objects. Negative example: do not put an Avatar prefab in the Assets/VRCForge plugin folder or update an existing outfit prefab in place.",
-        "medium",
-        unity_approved_writes.unity_mcp_write_sync,
-        request_preparer=prepare_scene_object_prefab_request,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_build_parameter_bit_packed_clone",
-        "When to use: create one new source-preserving Avatar clone whose eligible synced parameters are packed by the verified VRCFury build callback, after inspecting exclusions and behavior evidence. When NOT to use: do not modify the source Avatar, use it when the exact callback identity is unavailable, or treat fewer bits as proof of behavioral parity. Negative example: do not pack face-tracking floats merely to reach a smaller parameter count.",
-        "high",
-        unity_approved_writes.unity_mcp_write_sync,
-        request_preparer=prepare_parameter_bit_packed_clone_request,
-        manual_approval_resolver=unity_approved_writes.unity_mcp_manual_approval_reason,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_atomic_reference_rename",
-        "When to use: perform one preview-bound complete GameObject or parameter rename when every supported inbound reference must migrate atomically. When NOT to use: do not use it for cosmetic display labels, partial reference changes, unknown serialized formats, or multiple unrelated renames. Negative example: do not rename an Animator parameter without also migrating its menu, conditions, clips, contacts, and PhysBone references.",
-        "high",
-        unity_approved_writes.unity_mcp_write_sync,
-        request_preparer=prepare_atomic_reference_rename_request,
-        manual_approval_resolver=unity_approved_writes.unity_mcp_manual_approval_reason,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_capture_multi_screenshot",
-        "Capture up to four fixed-angle dashboard scene-view artifacts through VRCForge approval. "
-        "The only writable targets are the managed dashboard latest PNGs; no Unity project checkpoint or rollback is used. "
-        "When to use: the task asks for two or more named angles, full view coverage, comparison, or a multi-angle visual audit. "
-        "When NOT to use: the task asks for only one current view or one screenshot.",
-        "medium",
-        capture_avatar_multi_screenshot_approved_sync,
-        request_preparer=unity_capture.prepare_capture_multi_screenshot_request,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_prepared_execution_plan,
-        pre_write_checkpoint_required=False,
-        approval_category="visual-capture",
-        allow_future_category=True,
-    )
-    register_write_handler(
-        "vrcforge_apply_blendshapes",
-        "When to use: apply a previewed Blendshape weight change to the exact mesh and renderer after requesting approval. Use vrcforge_preview_blendshape_apply to read the current and proposed weight first. When NOT to use: do not change animation curves, guess the mesh, or treat a preview as a write. Negative example: a request to inspect weights does not authorize applying them.",
-        "medium",
-        AVATAR_TUNING_APPROVED_WRITES.execute_manual_apply,
-        request_preparer=AVATAR_TUNING_APPROVED_WRITES.prepare_manual_apply,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_prepared_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_run_face_tuning",
-        "Run and apply a generated face tuning plan through VRCForge.",
-        "high",
-        AVATAR_TUNING_APPROVED_WRITES.execute_face_tuning,
-        request_preparer=AVATAR_TUNING_APPROVED_WRITES.prepare_face_tuning,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_prepared_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_apply_shader_tuning",
-        "Apply validated shader/material tuning changes through VRCForge.",
-        "high",
-        apply_shader_material_plan_approved_sync,
-        request_preparer=unity_shaders.prepare_shader_material_apply_request,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_prepared_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_restore_shader_tuning",
-        "Restore the last shader/material tuning undo point.",
-        "medium",
-        restore_shader_material_plan_approved_sync,
-        request_preparer=unity_shaders.prepare_shader_material_restore_request,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_prepared_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_reapply_tuning_history",
-        "Reapply one saved face-tuning history record through VRCForge.",
-        "high",
-        AVATAR_TUNING_APPROVED_WRITES.execute_reapply_history,
-        request_preparer=AVATAR_TUNING_APPROVED_WRITES.prepare_reapply_history,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_prepared_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_apply_tuning_preset",
-        "Apply one saved face-tuning preset through VRCForge.",
-        "high",
-        AVATAR_TUNING_APPROVED_WRITES.execute_apply_preset,
-        request_preparer=AVATAR_TUNING_APPROVED_WRITES.prepare_apply_preset,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_prepared_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_reapply_shader_tuning_history",
-        "Reapply one saved shader-tuning history record through VRCForge.",
-        "high",
-        reapply_shader_tuning_history_approved_sync,
-        request_preparer=unity_shaders.prepare_reapply_shader_tuning_history_request,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_prepared_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_apply_shader_tuning_preset",
-        "Apply one saved shader-tuning preset through VRCForge.",
-        "high",
-        apply_shader_tuning_preset_approved_sync,
-        request_preparer=unity_shaders.prepare_apply_shader_tuning_preset_request,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_prepared_execution_plan,
-    )
-    register_write_handler(
-        unity_protection.AVATAR_ENCRYPTION_ADDON_APPLY_TOOL,
-        "Hand off approved Avatar Encryption apply requests to a configured private addon connector.",
-        "high",
-        apply_avatar_encryption_sync,
-    )
-    register_write_handler(
-        unity_protection.AVATAR_ENCRYPTION_ADDON_REMOVE_TOOL,
-        "Hand off approved Avatar Encryption remove requests to a configured private addon connector.",
-        "high",
-        remove_avatar_encryption_sync,
-    )
-    register_write_handler(
-        "vrcforge_undo_blendshapes",
-        "Undo the last Blendshape apply snapshot for an avatar.",
-        "medium",
-        AVATAR_TUNING_APPROVED_WRITES.execute_manual_undo,
-        request_preparer=AVATAR_TUNING_APPROVED_WRITES.prepare_manual_undo,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_prepared_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_apply_clothing_fx",
-        "When to use: create simple clothing toggle FX after approval. For a new layer, omit the item's writeDefaults to inherit a uniform controller convention, or supply an explicit boolean if mixed. When NOT to use: do not normalize existing states or replace their controllers. Negative example: do not use this to turn Write Defaults off across an avatar.",
-        "high",
-        WARDROBE_OUTFIT_APPROVED_WRITES.apply_clothing_fx,
-    )
-    register_write_handler(
-        "vrcforge_apply_parameter_optimization",
-        "Apply avatar parameter optimization through VRCForge.",
-        "high",
-        lambda params: unity_parameters.apply_parameter_optimization_sync(ParameterApplyOptimizationRequest(**params)),
-    )
-    register_write_handler(
-        "vrcforge_rollback_parameters",
-        "Rollback avatar parameter optimization through VRCForge.",
-        "medium",
-        unity_parameters.rollback_parameter_optimization_sync,
-        request_preparer=unity_parameters.prepare_rollback_parameter_optimization_request,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_prepared_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_setup_outfit",
-        "Run Modular Avatar Setup Outfit on an outfit object through VRCForge.",
-        "high",
-        WARDROBE_OUTFIT_APPROVED_WRITES.setup_outfit,
-    )
-    register_write_handler(
-        "vrcforge_add_wardrobe_outfit",
-        "when-to-use: after approval, add an installed outfit to an existing Int parameter and FX Equals layer, including the first outfit on a new skeleton. Supply verified object paths and an explicit approved value; omission allocates max+1. Generated clips and menus default to Assets/VRCForgeGenerated. Adds a clip/state/menu and preserves existing clips, whose mutual-exclusion curves require separate approved edits. when-NOT-to-use: do not use to instantiate/fit a prefab or claim full runtime switching from this receipt. Negative example: do not recreate a skeleton merely because its strict scan is empty.",
-        "high",
-        WARDROBE_OUTFIT_APPROVED_WRITES.add_wardrobe_outfit,
-        request_preparer=lambda values, caller_preview: prepare_wardrobe_request(
-            values, caller_preview, operation="add_wardrobe_outfit",
-            preview=lambda tool, query: WARDROBE_OUTFIT_WORKFLOWS.preview_add_wardrobe_outfit(query),
-        ),
-    )
-    register_write_handler(
-        "vrcforge_manage_wardrobe",
-        "Manage an existing int-exclusive wardrobe: remove/rename/reorder outfits, set default value, or delete wardrobe bindings through VRCForge.",
-        "high",
-        WARDROBE_OUTFIT_APPROVED_WRITES.manage_wardrobe,
-    )
-    register_write_handler(
-        "vrcforge_add_outfit_part",
-        "Add an int-gated part toggle (e.g. a hat) to one outfit value of an existing int-exclusive wardrobe: create a Bool parameter, author a dedicated FX layer gated on (int Equals N AND bool), set the part scene-default off, and add a menu toggle through VRCForge.",
-        "high",
-        WARDROBE_OUTFIT_APPROVED_WRITES.add_outfit_part,
-    )
-    register_write_handler(
-        "vrcforge_add_modular_avatar_component",
-        "When to use: add or update one installed Modular Avatar component by supported alias or fully-qualified nadena.dev.modular_avatar.core type on an exact scene object. For action=update, use the inspected componentIndex and expectedComponentGlobalObjectId. Scene references use exact hierarchy paths (optionally relative to avatarPath); asset references use exact Assets paths. references maps exact member names to path strings. In fields, scalar/enum members take their declared values; nested AvatarObjectReference values use {referencePath: <path>}, while nested Unity object references use an asset path string. Default action=add retains add behavior. When NOT to use: do not use it for VRCFury features, types outside the Modular Avatar namespace, or bulk avatar conversion. Negative example: do not use generic add_component for MA, generic set_property for existing MA structured fields, or duplicates to work around an update.",
-        "medium",
-        WARDROBE_OUTFIT_APPROVED_WRITES.add_modular_avatar_component,
-        verification_finalize_handler=unity_checkpoint_io.finalize_add_modular_avatar_component_verification_sync,
-    )
-    register_write_handler(
-        "vrcforge_create_component_feature",
-        "When to use: create one preview-bound NEW VRCFury Toggle or Armature Link on an exact saved-scene object through the installed VRCFury public API, then verify serialized readback and the saved scene. Provide scenePath as an exact Assets/.../*.unity path and gameObjectPath as a slash-delimited scene-root hierarchy path without leading/trailing slash, backslash, or . / .. segments. Supply feature fields flat, under arguments, or under params; if both nested forms are supplied, arguments takes precedence, so send only one. Existing-feature editing and deletion are unsupported. When NOT to use: do not use it when VRCFury is absent or to create Modular Avatar components. Negative example: do not call it to add a Modular Avatar Menu Installer or replace an existing VRCFury feature.",
-        "medium",
-        unity_approved_writes.unity_mcp_write_sync,
-        request_preparer=prepare_component_feature_request,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
-    )
-    from unity_wardrobe_checkpoint import prepare_wardrobe_request
-
-    register_write_handler(
-        "vrcforge_create_wardrobe",
-        "when-to-use: create an explicitly approved new one-value wardrobe skeleton (Int parameter, default FX state and menu). The receipt verifies that skeleton only. Install the first outfit separately, use preview_add_wardrobe_outfit/add_wardrobe_outfit, complete approved mutual-exclusion curves, then fresh-scan. when-NOT-to-use: do not treat this as a complete wardrobe or repeat creation to satisfy add_outfit's strict gate. Negative example: an empty scan does not prove absence of existing structure.",
-        "high",
-        WARDROBE_OUTFIT_APPROVED_WRITES.create_wardrobe,
-        request_preparer=lambda values, caller_preview: prepare_wardrobe_request(
-            values, caller_preview, preview=lambda tool, query: {
-                "vrc_ensure_expression_parameter": unity_animation.ensure_expression_parameter_sync,
-                "vrc_ensure_animator_state": unity_animation.ensure_animator_state_sync,
-                "vrc_ensure_expression_menu_control": unity_animation.ensure_expression_menu_control_sync,
-            }[tool](query, preview=True),
-        ),
-    )
-    register_write_handler(
-        "vrcforge_ensure_expression_parameter",
-        "Create or update an avatar expression parameter through VRCForge.",
-        "medium",
-        lambda params: unity_animation.ensure_expression_parameter_sync(params, preview=False),
-        request_preparer=lambda values, caller_preview: unity_animation.prepare_ensure_primitive_request(
-            values, caller_preview, build_request=build_ensure_expression_parameter_request,
-            preview_core=unity_animation.ensure_expression_parameter_sync, expected_action="ensure_expression_parameter",
-        ),
-    )
-    register_write_handler(
-        "vrcforge_ensure_expression_menu_control",
-        "Create or update an avatar expression menu control through VRCForge.",
-        "medium",
-        lambda params: unity_animation.ensure_expression_menu_control_sync(params, preview=False),
-        request_preparer=lambda values, caller_preview: unity_animation.prepare_ensure_primitive_request(
-            values, caller_preview, build_request=build_ensure_expression_menu_control_request,
-            preview_core=unity_animation.ensure_expression_menu_control_sync, expected_action="ensure_expression_menu_control",
-        ),
-    )
-    register_write_handler(
-        "vrcforge_ensure_animator_state",
-        "When to use: apply an approved preview for one FX layer, state and transition. Omit writeDefaults to preserve an existing state or resolve the convention for a new one. Supply an explicit boolean for a new state when the applicable convention is mixed. A generated Off-state motion includes a placeholder timing curve. When NOT to use: do not normalize multiple states. Negative example: adding a transition does not authorize flipping Write Defaults on its destination state.",
-        "high",
-        lambda params: unity_animation.ensure_animator_state_sync(params, preview=False),
-        request_preparer=lambda values, caller_preview: unity_animation.prepare_ensure_primitive_request(
-            values, caller_preview, build_request=build_ensure_animator_state_request,
-            preview_core=unity_animation.ensure_animator_state_sync, expected_action="ensure_animator_state",
-        ),
-    )
-    register_write_handler(
-        "vrcforge_write_avatar_descriptor",
-        "Update selected VRCAvatarDescriptor fields through VRCForge.",
-        "medium",
-        lambda params: unity_animation.write_avatar_descriptor_sync(params, preview=False),
-        verification_profile="persisted_scene_write_console",
-        verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
-        fresh_readback_required=True,
-    )
-    register_write_handler(
-        "vrcforge_write_animation_curve",
-        "Create, replace, delete, or retarget one AnimationClip binding, or atomically set curves on one or more existing clips. For shader Color/Vector animation, supply explicit curves for every component to preserve; alpha-only animation can leave RGB zero rather than inherit the material. See the input schema example; substitute inspected original values. Verified asset readback confirms stored curves, not runtime MaterialPropertyBlock values or transitions. Static material values are not runtime override values. When to use: exact single or batch curve authoring. When NOT to use: unbounded/new multi-clip creation, general workflow planning, or silent overwrite.",
-        "medium",
-        lambda params: unity_animation.write_animation_curve_sync(params, preview=False),
-        request_preparer=unity_animation.prepare_animation_curve_request,
-    )
-    register_write_handler(
-        "vrcforge_manage_expression_parameters",
-        "Delete, rename, reorder, or update existing expression parameters through VRCForge.",
-        "high",
-        lambda params: unity_animation.manage_expression_parameters_sync(params, preview=False),
-    )
-    register_write_handler(
-        "vrcforge_manage_expression_menu",
-        "Create, update, delete, or reorder expression menu controls through VRCForge.",
-        "high",
-        lambda params: unity_animation.manage_expression_menu_sync(params, preview=False),
-        request_preparer=unity_animation.prepare_expression_menu_request,
-    )
-    register_write_handler(
-        "vrcforge_manage_fx_animator",
-        "When to use: create, update, or delete FX layers, states and transitions on one controller. Single mode resolves the Avatar FX controller unless an exact existing controllerPath is supplied; avatarPath identifies the Avatar when needed. Single ensure_layer creates only that layer; single ensure_state creates a missing layer and state. update_state requires an existing state in either mode. Omit writeDefaults to preserve existing states or resolve the convention for new ones. For a new state with mixed applicable convention, supply an explicit boolean. Creating a Write Defaults Off state, switching one to Off, or changing its motion requires a non-empty clip. Single mode can add a placeholder timing curve to a newly approved clip. Batch mode uses existing clips only. The first state added to an empty layer becomes its default; review batch preview plan.layers[].machine.defaultState. Batch mode requires controllerPath and existing unambiguous layers; it never creates controllers or layers. Batch ensure_state adds a missing state only within an existing layer and requires an existing motionClipPath; batch mode never creates clips. For batch motionClipPath, supply animatorRootPath for scene binding validation or assetOnly=true for reusable asset-only authoring. For multiple deletions on one controller, use one atomic edits batch of delete_layer entries with exact unique layerName; delete synced dependents before their target. Preserve clip and subasset references; preview and approve the complete batch. When NOT to use: do not assume a batch creates missing layers or controllers, delete referenced parameters, or use multiple controllers in one request. Negative example: a changed controller requires a new preview.",
-        "high",
-        lambda params: unity_animation.manage_fx_animator_sync(params, preview=False),
-    )
-    register_write_handler(
-        "vrcforge_add_outfit",
-        "when-to-use: install an exact prefab after approval, optionally unpack and run Setup Outfit. manageWardrobe=true binds to an existing strict verified wardrobe; false installs without scanning, creating or binding a wardrobe, including first-outfit preparation. For a new skeleton then use preview_add_wardrobe_outfit/add_wardrobe_outfit with exact objects and an explicit approved value. when-NOT-to-use: do not bootstrap a one-value skeleton with manageWardrobe=true or reinstall an existing outfit. Negative example: repeating create_wardrobe does not satisfy the strict gate.",
-        "high",
-        WARDROBE_OUTFIT_APPROVED_WRITES.add_outfit,
-        request_preparer=WARDROBE_OUTFIT_APPROVED_WRITES.prepare_add_outfit,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_prepared_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_import_outfit_package",
-        "When to use: import an approved UnityPackage or copy every file in a loose outfit folder into Assets/. Use the exact packagePath and plan the import before approval. For new loose PNG/JPG/JPEG files without source .meta that will be assigned to avatar materials, pass the same exact source-folder-relative avatarTexturePaths used in the plan. The approved import enables streaming on those textures when mipmaps are enabled and returns avatarTextureReadback before a separate material assignment. targetFolder applies to loose folders only; UnityPackages retain their recorded paths. Code-bearing imports require the full-project checkpoint. The loose-folder receipt names C# scripts that Unity compiles and compatible DLLs it loads. When NOT to use: do not modify existing texture importers, assign material slots, pick a primary model among multiple FBX files, or use this as a general archive extractor. Negative example: leave a UI icon out of avatarTexturePaths.",
-        "medium",
-        WARDROBE_OUTFIT_APPROVED_WRITES.import_package,
-        risk_level_resolver=classify_prepared_outfit_import_risk,
-        manual_approval_resolver=prepared_outfit_import_manual_confirmation_reason,
-        request_preparer=WARDROBE_OUTFIT_APPROVED_WRITES.prepare_import_package,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_prepared_execution_plan,
-        verification_profile="unity_asset_write_console",
-        verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
-    )
-    register_write_handler(
-        "vrcforge_add_component",
-        f"When to use: {component_configuration_guidance} after reading the exact component type and binding one scene GameObject, add a legal built-in or custom MonoBehaviour component through approval. The known UnityEngine.CanvasGroup path uses a scene checkpoint; other types use a full-project checkpoint because their add callbacks may affect assets. Inspect the returned component and project after dispatch. When NOT to use: do not add an unknown component type without checking its exact assembly-qualified identity or bypass the checkpoint/approval path. Negative example: do not treat a custom plugin MonoBehaviour addition as scene-only; use vrcforge_preview_add_modular_avatar_component then vrcforge_add_modular_avatar_component for Modular Avatar types.",
-        "medium",
-        unity_scene.add_component_sync,
-        verification_profile="persisted_scene_write_console",
-        verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
-    )
-    register_write_handler(
-        "vrcforge_remove_component",
-        "When to use: remove one exact bound Unity Component from its scene GameObject through approval; non-CanvasGroup types use a full-project checkpoint because removal callbacks may affect assets. When NOT to use: do not remove by an ambiguous type or stale component identity. Negative example: do not remove a different component than the exact type and GlobalObjectId approved for this request.",
-        "medium",
-        unity_scene.remove_component_sync,
-        verification_profile="persisted_scene_write_console",
-        verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
-    )
-    register_write_handler(
-        "vrcforge_set_property",
-        f"When to use: {component_configuration_guidance} assign one component value through approval, using propertyPath for a direct field/property or serializedPropertyPath for a serialized nested scalar, Array.data[n] element or object-reference leaf. Read the exact component first. When NOT to use: do not mix both paths, invoke methods or edit unknown fields. Negative example: use the discovered menu execution tool for a plugin setup callback.",
-        "medium",
-        unity_scene.set_component_property_sync,
-        verification_profile="persisted_scene_write_console",
-        verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
-    )
-    from unity_editor_extension_tools import diagnostic_fix_request
-    register_write_handler(
-        "vrcforge_apply_diagnostic_fix",
-        "When to use: invoke one native autoFix.action selected from the current NDMF or SDK report within the authorized repair task, through the active permission mode and full-project checkpoint policy. Use the diagnostic's original message and associated targets. Recheck the SDK validation refresh or run a fresh NDMF build as required by the repair. Inspect any partial effects and follow the matching checkpoint recovery. When NOT to use: do not fix all warnings in bulk, guess callback scope, upload, or substitute a custom algorithm for a native fix. Negative example: a returned callback with no fresh validation does not establish that the warning is resolved.",
-        "high", unity_editor.diagnostic_fix_sync,
-        approved_execution_plan_builder=lambda args: [("vrc_apply_diagnostic_fix", diagnostic_fix_request(args))],
-    )
-    from unity_editor_extension_tools import editor_menu_request
-    register_write_handler(
-        "vrcforge_execute_unity_editor_menu",
-        "When to use: after inspecting editor capabilities, trigger one exact discovered plugin menu with explicit selection identities through the active permission mode and checkpoint policy. Inspect the resulting objects, assets or window after dispatch. Inspect partial effects and follow the matching checkpoint recovery if the callback fails. When NOT to use: do not assume dispatch completed plugin setup or bypass a supported property writer. Negative example: opening a setup window does not complete an avatar configuration.",
-        "high", unity_editor.execute_unity_editor_menu_sync,
-        approved_execution_plan_builder=lambda args: [("vrc_execute_unity_editor_menu", editor_menu_request(args))],
-    )
-    register_write_handler(
-        "vrcforge_create_gameobject",
-        "Create a new empty GameObject in the scene through VRCForge.",
-        "medium",
-        unity_scene.create_gameobject_sync,
-        approval_category="scene-object-create",
-        allow_future_category=True,
-        verification_profile="persisted_scene_write_console",
-        verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
-    )
-    register_write_handler(
-        "vrcforge_rename_gameobject",
-        "When to use: rename one exact scene GameObject by globalObjectId or hierarchy path and scenePath. When NOT to use: do not rename asset files or guess among ambiguous objects. Negative example: do not rename every Body object in loaded scenes.",
-        "low",
-        unity_scene.rename_gameobject_sync,
-        verification_profile="persisted_scene_write_console",
-        verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
-    )
-    register_write_handler(
-        "vrcforge_reparent_gameobject",
-        "When to use: move one exact scene GameObject under an exact parent in the same scene or set zero-based siblingIndex. For duplicate paths use globalObjectId and newParentGlobalObjectId; omit the parent for scene root. For sorting without changing animation paths, select the current parent. When NOT to use: do not move objects between scenes or create hierarchy cycles. Negative example: do not move an Avatar under its own child.",
-        "medium",
-        unity_scene.reparent_gameobject_sync,
-        verification_profile="persisted_scene_write_console",
-        verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
-    )
-    register_write_handler(
-        "vrcforge_delete_gameobject",
-        "When to use: delete one exact approved scene GameObject and its children by globalObjectId or hierarchy path and scenePath. When NOT to use: do not delete asset files or guess among ambiguous objects. Negative example: do not remove every Body object in loaded scenes.",
-        "high",
-        unity_scene.delete_gameobject_sync,
-        verification_profile="persisted_scene_write_console",
-        verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
-    )
-    register_write_handler(
-        "vrcforge_set_gameobject_active",
-        "When to use: persist one exact scene GameObject active-self change after approval and a disk checkpoint. "
-        "When NOT to use: do not use for temporary screenshot or Editor preview toggles; use "
-        "vrcforge_toggle_scene_object with saveAssets=false for that explicitly authorized ephemeral state.",
-        "low",
-        unity_scene.set_gameobject_active_sync,
-        verification_profile="persisted_scene_write_console",
-        verification_finalize_handler=unity_checkpoint_io.finalize_persisted_scene_console_verification,
-    )
-    register_write_handler(
-        "vrcforge_instantiate_prefab",
-        "Instantiate a prefab asset into the active scene (optionally under a parent) through VRCForge.",
-        "medium",
-        unity_import_jobs.instantiate_prefab_sync,
-    )
-    register_write_handler(
-        "vrcforge_duplicate_scene_object",
-        "When to use: duplicate one exact saved-scene hierarchy under one exact parent as a create-new sibling or child after previewing both identities. When NOT to use: do not overwrite, replace, move, or rename an existing object, copy across an unsaved scene, or use it when a prefab instance is required. Negative example: do not call it to replace FinalAvatar with a duplicate.",
-        "medium",
-        unity_asset_previews.duplicate_scene_object_sync,
-        request_preparer=lambda params, caller_preview: unity_approved_writes.prepare_unity_mcp_write_request(
-            build_scene_object_copy_wrapper_arguments(params or {}, DUPLICATE_SCENE_OBJECT_TOOL),
-            caller_preview,
-        ),
-        risk_level_resolver=unity_asset_previews.classify_duplicate_scene_object_risk,
-    )
-    register_write_handler(
-        "vrcforge_duplicate_project_asset",
-        "When to use: create one independent, create-new Unity authoring asset below Assets/VRCForgeGenerated after an exact verified preview. Single-copy mode may preview and create missing destination parent folders atomically with the copy; the preview lists those folders. Batch copies (1..128) require existing destination parent folders and run under one checkpoint. This lets a final Avatar be edited without mutating imported shared source assets. Choose a folder classified by Avatar and asset type; never place project output in Assets/VRCForge. "
-        "When NOT to use: do not overwrite, move, merge, delete, import, or copy scripts, DLLs, prefabs, textures, or arbitrary files. "
-        "Negative example: do not call this tool with an existing destination or use it to clone a whole package.",
-        "medium",
-        duplicate_project_asset_sync,
-        request_preparer=lambda params, caller_preview: unity_approved_writes.prepare_unity_mcp_write_request(
-            build_project_asset_copy_wrapper_arguments(params or {}),
-            caller_preview,
-        ),
-        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_duplicate_scene_asset",
-        "When to use: create one independent saved Assets scene copy after an exact preview, optionally making the copy the only open active scene. "
-        "When NOT to use: do not overwrite, move, rename, merge, silently save dirty scenes, or bypass Unity AssetDatabase. "
-        "Negative example: do not call it to replace Assets/2.unity in place.",
-        "medium",
-        duplicate_scene_asset_sync,
-        request_preparer=lambda params, caller_preview: unity_approved_writes.prepare_unity_mcp_write_request(
-            build_scene_asset_duplicate_wrapper_arguments(params or {}),
-            caller_preview,
-        ),
-        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_move_asset",
-        "When to use: move or rename one exact Unity asset or folder below Assets while preserving its GUID and .meta. Preview both paths, require the user's explicit instruction and quote through the approval flow, then inspect the verified destination and Console. When not to use: replacing an existing asset, moving an asset under Packages, or moving a scene GameObject. Negative example: use reparent_gameobject to move a GameObject under another scene parent.",
-        "medium", unity_approved_writes.unity_mcp_write_sync,
-        request_preparer=prepare_move_asset_request,
-        checkpoint_prepare_handler=unity_checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_unpack_prefab",
-        "When to use: unpack one exact prefab instance after vrcforge_preview_unpack_prefab and explicit approval; the request rechecks and freezes current object, prefab, dependency and scene identities. When NOT to use: do not pass preview=true, unpack an already plain object, or reuse stale target references after unpack. Negative example: use vrcforge_preview_unpack_prefab for inspection, then rebind after the approved persisted unpack.",
-        "high",
-        unity_import_jobs.unpack_prefab_sync,
-        request_preparer=unity_import_jobs.prepare_unpack_prefab_request,
-    )
-    register_write_handler(
-        "vrcforge_install_vpm_package",
-        "Install a VPM package through the sealed vrc-get adapter; ALCOM/VCC are optional UI handoffs and are never required backends.",
-        "medium",
-        PACKAGE_INSTALL_APPROVED_WRITE.execute,
-        request_preparer=PACKAGE_INSTALL_APPROVED_WRITE.prepare,
-        closed_project_archive_check=unity_checkpoint_io._checkpoint_restore_editor_is_definitely_closed,
-        external_mcp_capability="sealed_vrc_get_install_v1",
-    )
-    register_write_handler(
-        "vrcforge_refresh_asset_database",
-        "when-to-use: refresh one exact selected Unity project's AssetDatabase after externally installed or replaced assets must be discovered, optionally resolving Package Manager dependencies only when requested. when-NOT-to-use: do not call it just to inspect project state, do not enable package resolution unless needed, and do not treat a successful refresh as proof that compilation succeeded. Negative example: do not refresh an unrelated project because another Unity window has stale assets. This is a low-risk editor refresh atom; compilation or initialization is reported separately and does not make the refresh itself destructive.",
-        "low",
-        unity_import_jobs.refresh_asset_database_sync,
-        approved_execution_plan_builder=unity_import_jobs.build_refresh_asset_database_execution_plan,
-        pre_write_checkpoint_required=unity_import_jobs._refresh_asset_database_checkpoint_required,
-        verification_profile="unity_refresh_console",
-        verification_finalize_handler=lambda arguments, baseline, result: UNITY_CONSOLE_COMPLETION_VERIFIER.finalize(
-            "unity_refresh_console", arguments, baseline, result,
-        ),
-    )
-    register_write_handler(
-        "vrcforge_configure_optimizer_component",
-        "Configure one delegated optimizer component on an avatar after approval; no external agent direct apply is exposed.",
-        "high",
-        unity_optimization.configure_optimizer_component_sync,
-        request_preparer=unity_optimization.prepare_configure_optimizer_component_request,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_prepared_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_restore_safe_backup",
-        "Restore files from a safe backup snapshot through VRCForge.",
-        "high",
-        unity_backup.restore_safe_backup_sync,
-    )
-    register_write_handler(
-        "vrcforge_create_project_checkpoint",
-        "When to use: for a requested project backup, create an existing-format checkpoint of Assets, Packages and ProjectSettings before work performed outside the bridge. When NOT to use: do not use this manual tool for routine pre-write checkpoints, claim later external edits are monitored, or restore files with it. Negative example: inspecting a project does not authorize creating a checkpoint.",
-        "medium",
-        AGENT_GATEWAY.approval_transactions.create_manual_project_checkpoint,
-        pre_write_checkpoint_required=False,
-    )
-    register_write_handler(
-        "vrcforge_restore_checkpoint",
-        "When to use: restore one exact pre-write VRCForge checkpoint for its bound project. A matching incident from the current approved task can use that task's recovery authority. Other restores follow manual approval. When NOT to use: do not substitute an unrelated checkpoint, target another project, or retry a recovery the runtime has blocked. Negative example: a failed write alone does not identify which checkpoint to restore.",
-        "high",
-        lambda params: AGENT_GATEWAY.checkpoint_recovery.restore_checkpoint(params or {}),
-    )
-    register_write_handler(
-        "vrcforge_resolve_interrupted_apply_recovery",
-        "Mark an interrupted approved write as manually resolved after explicit confirmation.",
-        "medium",
-        lambda params: AGENT_GATEWAY.checkpoint_recovery.resolve_interrupted_apply_recovery(params or {}),
-    )
-    register_write_handler(
-        "vrcforge_save_asset",
-        "When to use: preview and save one exact existing dirty project asset in the authorized task through the active permission mode. It saves only that asset, and a clean asset is a no-op. When NOT to use: do not use for Scenes, project-wide SaveAssets, implicit persistence, or a different path. Negative example: use vrcforge_scene_save for a Scene and do not save other dirty assets as a side effect.",
-        "medium",
-        unity_approved_writes.unity_mcp_write_sync,
-        request_preparer=lambda params, _preview: (build_save_asset_wrapper_arguments(params or {}), None),
-        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_scene_save",
-        "When to use: explicitly save the active scene or save_as to a new Assets scene. The preview lists dirty assets selected by GUID, or all eligible dirty assets with saveProjectAssets=true. VPM package assets stay in memory. When NOT to use: never save implicitly or overwrite a different scene. Negative example: an unrelated dirty material stays in memory.",
-        "high",
-        unity_approved_writes.unity_mcp_write_sync,
-        request_preparer=lambda params, preview: unity_approved_writes.prepare_stage1_atomic_request(params, preview, SCENE_SAVE_TOOL),
-        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
-        fresh_readback_required=True,
-    )
-    register_write_handler(
-        "vrcforge_scene_transition",
-        "When to use: after preview and approval, use one exact scene operation. For a dirty loaded scene, call set_active only to select the already-loaded scene, then call vrcforge_scene_save separately to persist it; set_active itself never saves. When NOT to use: never open_single, new_saved, or reload_saved while any loaded scene is dirty; never unload a dirty target or the last loaded scene; do not substitute a transition for vrcforge_scene_save. Negative example: do not reload a dirty scene to discard edits.",
-        "high",
-        unity_approved_writes.unity_mcp_write_sync,
-        request_preparer=lambda params, preview: unity_approved_writes.prepare_stage1_atomic_request(params, preview, SCENE_TRANSITION_TOOL),
-        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
-        fresh_readback_required=True,
-    )
-    register_write_handler(
-        "vrcforge_texture_patch",
-        "When to use: create a new PNG by applying a uniform color to one bounded region or mask of an exact source texture, preserving pixels outside the patch and in protected regions. When NOT to use: do not alpha composite two color images, bake material layers, inpaint, generate imagery, overwrite a source/output, edit non-PNG assets, or bind a material. Negative example: do not use this to redesign a whole texture or replace vrcforge_set_material_texture.",
-        "medium",
-        unity_approved_writes.unity_mcp_write_sync,
-        request_preparer=lambda params, preview: unity_approved_writes.prepare_stage1_atomic_request(params, preview, TEXTURE_PATCH_TOOL),
-        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
-        fresh_readback_required=True,
-    )
-    register_write_handler(
-        "vrcforge_user_adjustment_handoff",
-        "When to use: prepare, finalize, or abort a checkpointed cross-turn Unity Scene handle that lets the user manually drag one exactly identified Transform, skinned bone, constrained object, or PhysBone chain. When NOT to use: do not guess by hierarchy path, continue after Scene/Avatar/object replacement, or delete user changes on finalize failure. Negative example: do not use this for unattended automatic placement.",
-        "high",
-        unity_approved_writes.unity_mcp_write_sync,
-        request_preparer=lambda params, preview: unity_approved_writes.prepare_stage1_atomic_request(params, preview, USER_ADJUSTMENT_HANDOFF_TOOL),
-        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
-        fresh_readback_required=True,
-    )
-    register_write_handler(
-        "vrcforge_save_new_scene",
-        "when-to-use: save the active unsaved Unity scene to an exact new Assets .unity path and persist the assets listed in the approval. when-NOT-to-use: do not overwrite an existing scene or metadata file, replace scene contents, or save assets outside the approved list. Negative example: do not call this to inspect a scene.",
-        "medium",
-        unity_approved_writes.unity_mcp_write_sync,
-        request_preparer=unity_approved_writes.prepare_save_new_scene_request,
-        checkpoint_prepare_handler=unity_checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_unity_mcp_write",
-        "Run an allowlisted VRCForge static Unity MCP write tool through the approval and rollback checkpoint boundary.",
-        "high",
-        unity_approved_writes.unity_mcp_write_sync,
-        request_preparer=unity_approved_writes.prepare_unity_mcp_write_request,
-        manual_approval_resolver=unity_approved_writes.unity_mcp_manual_approval_reason,
-        checkpoint_prepare_handler=unity_checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=unity_approved_writes.build_unity_mcp_write_execution_plan,
-    )
-    register_write_handler(
-        GENERATED_ASSET_RELOCATION_TOOL.replace("vrc_", "vrcforge_", 1),
-        "Relocate exact generated Unity assets out of the VRCForge plugin directory while preserving GUIDs.",
-        "high",
-        unity_approved_writes.unity_mcp_write_sync,
-        request_preparer=lambda params, caller_preview: unity_approved_writes.prepare_unity_mcp_write_request(
-            build_generated_asset_relocation_wrapper_arguments(params or {}),
-            caller_preview,
-        ),
-        manual_approval_resolver=unity_approved_writes.unity_mcp_manual_approval_reason,
-        checkpoint_prepare_handler=unity_checkpoint_footprint.prepare_authoritative_unity_checkpoint_sync,
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=build_generated_asset_relocation_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_export_vrm",
-        "Export one selected humanoid scene avatar as validated VRM 1.0 through an installed compatible UniVRM package. Requires author metadata, confirmRights=true, approval, and a pre-write checkpoint.",
-        "medium",
-        unity_approved_writes.export_vrm_sync,
-        risk_level_resolver=lambda params: "high" if normalize_bool(params.get("overwrite")) else "medium",
-        requires_approved_execution_context=True,
-        approved_execution_plan_builder=unity_approved_writes.build_export_vrm_execution_plan,
-    )
-    register_write_handler(
-        "vrcforge_toggle_scene_object",
-        "When to use: toggle one exact scene object such as a wardrobe item; use saveAssets=false only for an explicitly authorized temporary Editor preview, keeping the in-memory before/after state pending for later restoration. "
-        "When NOT to use: do not use saveAssets=false for authoring or persisted wardrobe changes; use saveAssets=true for a normal saved change, or use vrcforge_set_gameobject_active when the requested operation is a persisted active-self write.",
-        "medium",
-        unity_backup.toggle_scene_object_sync,
-        pre_write_checkpoint_required=unity_backup._scene_toggle_checkpoint_required,
-    )
-    register_write_handler(
-        "vrcforge_remap_skinned_mesh_bone",
-        "When to use: remap one exact SkinnedMeshRenderer bone slot after checking the expected current bone and mesh identity. When NOT to use: do not bulk-remap bones, guess a slot, or bypass the Unity atomic readback. Negative example: do not call this without a confirmed expectedCurrentBonePath and expectedMeshName.",
-        "high",
-        unity_skinning.remap_skinned_mesh_bone_sync,
-    )
-    register_write_handler(
-        "vrcforge_shell_execute",
-        "Execute an approved high-risk shell command.",
-        "high",
-        AGENT_GATEWAY.shell.execute_payload,
-    )
-    missing_core_targets = VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS.difference(
-        AGENT_GATEWAY.approval_transactions.registered_write_target_names()
-    )
-    if missing_core_targets:
-        raise RuntimeError(
-            "VRCForge Unity write registry is incomplete: "
-            + ", ".join(sorted(missing_core_targets))
-        )
 
 
 PROVIDER_CONFIGURATION.current_api_config()
@@ -12878,7 +10365,7 @@ WARDROBE_OUTFIT_WORKFLOWS = WardrobeOutfitWorkflowService(
             **kwargs,
         ),
         create_apply_request=AGENT_GATEWAY.approval_transactions.create_apply_request,
-        request_supervised_write=request_supervised_unity_write,
+        request_supervised_write=REQUEST_SUPERVISED_WRITE,
         scan_avatar_items=WARDROBE_ARTIFACT_READ.scan_avatar_items,
         scan_avatar_controls=WARDROBE_ARTIFACT_READ.scan_avatar_controls,
         scan_wardrobe=WARDROBE_ARTIFACT_READ.scan_wardrobe,
@@ -13125,7 +10612,7 @@ avatar_tuning.AVATAR_TUNING_WORKFLOWS = AvatarTuningWorkflowService(
         run_face_tuning=tuning_routes.with_tuning_http_errors(avatar_tuning._run_face_tuning_adapter),
         preview_manual_blendshapes=tuning_routes.with_tuning_http_errors(avatar_tuning._preview_manual_blendshapes_adapter),
         preview_agent_blendshape_apply=avatar_tuning._preview_agent_blendshape_adapter,
-        request_supervised_write=request_supervised_unity_write,
+        request_supervised_write=REQUEST_SUPERVISED_WRITE,
         load_history=avatar_tuning.AVATAR_TUNING_STORES.load_history,
         load_presets=avatar_tuning.AVATAR_TUNING_STORES.load_presets,
         load_locked_blendshapes=avatar_tuning.AVATAR_TUNING_STORES.load_locked_blendshapes,
@@ -13202,13 +10689,14 @@ OPTIMIZATION = OptimizationWorkflowService(
     )
 )
 unity_shaders.capture_material_scan_result = AGENT_GATEWAY.tool_results.capture_material_scan_result
+protection_preview = with_unity_http_errors(unity_protection.preview_avatar_encryption_sync)
 SHADER_VISION_PROTECTION = ShaderVisionProtectionService(
     ShaderWorkflowPorts(
         scan=with_unity_http_errors(unity_shaders.scan_shader_materials_sync),
         plan=with_unity_http_errors(unity_shaders.generate_shader_material_plan_sync),
         preview_apply=unity_shaders.preview_agent_shader_apply,
         preview_material_assignment=preview_material_shader_assignment_sync,
-        request_supervised_write=request_supervised_unity_write,
+        request_supervised_write=REQUEST_SUPERVISED_WRITE,
         load_history_store=unity_shaders.load_shader_tuning_history_store,
         load_preset_store=unity_shaders.load_shader_tuning_preset_store,
         create_preset=with_unity_http_errors(unity_shaders.create_shader_tuning_preset_sync),
@@ -13221,9 +10709,9 @@ SHADER_VISION_PROTECTION = ShaderVisionProtectionService(
         review_vision=with_unity_http_errors(unity_shaders.review_shader_material_vision_sync),
     ),
     VisionAuditWorkflowPorts(
-        request_supervised_capture=request_supervised_vision_capture,
+        request_supervised_capture=REQUEST_VISION_CAPTURE,
         read_capture_status=with_unity_http_errors(unity_capture.read_vision_capture_status_sync),
-        request_supervised_multi_capture=request_supervised_vision_capture,
+        request_supervised_multi_capture=REQUEST_VISION_CAPTURE,
         audit_capture=with_unity_http_errors(unity_capture.audit_avatar_screenshot_sync),
         audit_multi_capture=with_unity_http_errors(vision_audit.audit_avatar_multi_screenshot_sync),
     ),
@@ -13231,10 +10719,15 @@ SHADER_VISION_PROTECTION = ShaderVisionProtectionService(
         research_report=unity_protection.build_avatar_encryption_research_report_sync,
         scan=with_unity_http_errors(unity_protection.scan_avatar_encryption_sync),
         plan=with_unity_http_errors(unity_protection.plan_avatar_encryption_sync),
-        preview=with_unity_http_errors(unity_protection.preview_avatar_encryption_sync),
+        preview=protection_preview,
         addon_status=unity_protection.avatar_encryption_addon_status_sync,
-        request_supervised_apply=request_avatar_encryption_apply_sync,
-        request_supervised_remove=request_avatar_encryption_remove_sync,
+        request_supervised_apply=partial(
+            protection_application.request_avatar_encryption_apply_sync,
+            approvals=AGENT_GATEWAY.approval_transactions, preview_protection=protection_preview,
+        ),
+        request_supervised_remove=partial(
+            protection_application.request_avatar_encryption_remove_sync, approvals=AGENT_GATEWAY.approval_transactions,
+        ),
     ),
 )
 

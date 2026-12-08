@@ -158,8 +158,8 @@ def test_actual_gateway_finalizer_default_is_compact_and_complete(tmp_path,monke
     gateway.approval_transactions.register_write_handler(name,"Observation","high",lambda _:copy.deepcopy(initial),
         verification_finalize_handler=observation.runtime_observation_finalize,pre_write_checkpoint_required=False)
     gateway.external_catalog.register_external_mcp_unity_tool(name,"avatar")
-    proposal=gateway.call_external_mcp_tool(name,args)
-    result=gateway.call_external_mcp_tool(name,{**args,"confirmation":review_external_proposal(gateway, proposal)})
+    proposal=gateway.external_tools.call_external_mcp_tool(name,args)
+    result=gateway.external_tools.call_external_mcp_tool(name,{**args,"confirmation":review_external_proposal(gateway, proposal)})
     assert result["ok"] is True,result
     assert len(json.dumps(result,ensure_ascii=False).encode())<35000
     evidence=result["result"]["completionVerification"]

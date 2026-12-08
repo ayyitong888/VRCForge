@@ -15,7 +15,7 @@ def scan(snapshot):
 
 
 def test_registered_scan_description_covers_both_transition_sources():
-    tree = ast.parse((Path(__file__).resolve().parents[1] / "dashboard_server.py").read_text(encoding="utf-8"))
+    tree = ast.parse((Path(__file__).resolve().parents[1] / "backend/host/register_workflows.py").read_text(encoding="utf-8"))
     calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
              and isinstance(node.func, ast.Attribute) and node.func.attr == "register_tool"
              and node.args and isinstance(node.args[0], ast.Constant)

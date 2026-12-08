@@ -222,13 +222,18 @@ def test_legacy_external_tool_endpoint_rejects_missing_project(tmp_path, monkeyp
     config = gateway.external_config.ensure_config()
     config.enabled = True
     gateway.external_config.save_config(config)
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(
-        dashboard_server, "authenticate_agent_request", partial(authenticate_agent_request, config=gateway.external_config),
-    )
-    monkeypatch.setattr(gateway, "call_tool", lambda *_: pytest.fail("External tool dispatched without a project"))
+    from dataclasses import replace
+    from fastapi import FastAPI
+    from backend.transport.http.external_agent import build_external_tools_router
 
-    client = TestClient(dashboard_server.app, client=("127.0.0.1", 51234))
+    actions = replace(
+        dashboard_server.EXTERNAL_AGENT_REQUESTS, calls=gateway.tool_calls,
+        transactions=gateway.approval_transactions, guard_project_scope=gateway._guard_external_mcp_project_scope,
+    )
+    app = FastAPI()
+    app.include_router(build_external_tools_router(gateway.external_config, actions))
+    monkeypatch.setattr(gateway.tool_calls, "call_tool", lambda *_: pytest.fail("External tool dispatched without a project"))
+    client = TestClient(app, client=("127.0.0.1", 51234))
     try:
         response = client.post(
             "/api/agent/tool/" + tool_name,
@@ -310,7 +315,7 @@ def test_project_scope_error_preserves_not_executed_over_http_and_stdio(tmp_path
     gateway.workspace_guard.set_connected_projects_provider(lambda: roots)
     name = "vrcforge_scan_blendshapes"
     descriptor = {"name": name, "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}}
-    router = Mcp2026Router(lambda _: [descriptor], gateway.call_external_mcp_tool)
+    router = Mcp2026Router(lambda _: [descriptor], gateway.external_tools.call_external_mcp_tool)
     bridge = VRCForgeBridge(base_url="http://127.0.0.1:8757", config_path=gateway.external_config.path, timeout_seconds=1, start_runtime=False)
     monkeypatch.delenv("VRCFORGE_AGENT_TOKEN", raising=False)
     monkeypatch.setitem(bridge._listed_tool_effects, name, False)

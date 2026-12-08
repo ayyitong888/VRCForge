@@ -68,7 +68,7 @@ def test_original_core_error_reaches_next_native_request_and_external_caller(tmp
         config = gateway.external_config.ensure_config()
         config.enabled = True
         gateway.external_config.save_config(config)
-        external = gateway.call_tool(name, params)
+        external = gateway.tool_calls.call_tool(name, params)
         external_wire = json.dumps(external)
         for expected in ("component_property_read_failed", "MissingField", "correct MissingField", "System.MissingFieldException"):
             assert expected in external_wire

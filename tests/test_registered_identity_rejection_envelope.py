@@ -29,7 +29,7 @@ def registered_rejection(monkeypatch, tmp_path):
 @pytest.mark.parametrize("modern", [False, True])
 def test_actual_registered_argument_rejection_has_consistent_no_write_envelope(registered_rejection, modern):
     gateway, descriptor, name, arguments = registered_rejection
-    call = lambda n, a: gateway.call_external_mcp_tool(n, a)
+    call = lambda n, a: gateway.external_tools.call_external_mcp_tool(n, a)
     params = {"name": name, "arguments": arguments}
     if modern:
         router = Mcp2026Router(lambda _params: [descriptor], call)
@@ -62,7 +62,7 @@ def test_actual_registered_argument_rejection_has_consistent_no_write_envelope(r
                                     {"commitState": "unknown"}, {"committed": True}])
 def test_nested_rejection_does_not_override_conflicting_outer_write_facts(registered_rejection, outer):
     gateway, _, name, arguments = registered_rejection
-    rejection = gateway.call_external_mcp_tool(name, arguments)
+    rejection = gateway.external_tools.call_external_mcp_tool(name, arguments)
     result = {"ok": False, "errorDetails": deepcopy(rejection["errorDetails"])}
     result.update(outer)
     actual = ensure_operation_result(result, write=True)

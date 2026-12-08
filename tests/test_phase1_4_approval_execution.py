@@ -91,7 +91,7 @@ def test_internal_and_external_approvals_do_not_expire_after_ten_minutes(
     )
     gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_long_wait_ext", "integrations/modular-avatar")
     ext_args = {"projectPath": str(project)}
-    proposal = gateway.call_external_mcp_tool("vrcforge_long_wait_ext", ext_args)
+    proposal = gateway.external_tools.call_external_mcp_tool("vrcforge_long_wait_ext", ext_args)
     confirmation = proposal["confirmation"]
     assert "expiresAt" not in confirmation
     clock[0] += 650.0
@@ -103,7 +103,7 @@ def test_internal_and_external_approvals_do_not_expire_after_ten_minutes(
     )
     assert decided["ok"] is True
     clock[0] += 650.0
-    executed = gateway.call_external_mcp_tool(
+    executed = gateway.external_tools.call_external_mcp_tool(
         "vrcforge_long_wait_ext",
         {**ext_args, "confirmation": confirmation},
     )

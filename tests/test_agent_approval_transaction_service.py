@@ -511,9 +511,9 @@ def test_external_gesture_manager_pending_receipt_skips_connection_finalizer() -
         from tests.external_mcp_approval_support import review_external_proposal
         name = "vrcforge_gesture_manager_enter_play_mode"
         gateway.external_catalog.register_external_mcp_unity_tool(name, "avatar")
-        proposal = gateway.call_external_mcp_tool(name, arguments)
+        proposal = gateway.external_tools.call_external_mcp_tool(name, arguments)
         confirmation = review_external_proposal(gateway, proposal)
-        result = gateway.call_external_mcp_tool(name, {**arguments, "confirmation": confirmation})
+        result = gateway.external_tools.call_external_mcp_tool(name, {**arguments, "confirmation": confirmation})
 
         assert finalized is False
         assert result["status"] == "pending"

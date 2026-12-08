@@ -1,3 +1,4 @@
+from unity_execution_plans_scene import build_ensure_animator_state_request, build_ensure_expression_menu_control_request, build_ensure_expression_parameter_request
 from backend.unity import checkpoint_footprint, checkpoint_io
 from backend.unity import editor as unity_editor
 from backend.unity import animation
@@ -123,9 +124,9 @@ def test_unsealed_wardrobe_plan_is_rejected(wardrobe_case):
 def test_sealed_expected_paths_reach_exact_primitive_requests(wardrobe_case):
     server, root, arguments, target, paths, inspected = wardrobe_case
     from wardrobe_outfit_workflow_service import build_create_wardrobe_core_calls
-    builders = {"vrc_ensure_expression_parameter": server.build_ensure_expression_parameter_request,
-                "vrc_ensure_animator_state": server.build_ensure_animator_state_request,
-                "vrc_ensure_expression_menu_control": server.build_ensure_expression_menu_control_request}
+    builders = {"vrc_ensure_expression_parameter": build_ensure_expression_parameter_request,
+                "vrc_ensure_animator_state": build_ensure_animator_state_request,
+                "vrc_ensure_expression_menu_control": build_ensure_expression_menu_control_request}
     for tool, request in build_create_wardrobe_core_calls(arguments, False):
         assert builders[tool](request, False) == request
 
@@ -150,7 +151,6 @@ def test_checkpoint_archive_covers_existing_graph_and_records_new_outputs(wardro
 
 
 def test_add_binding_has_same_prepared_asset_and_scene_guards(wardrobe_case, monkeypatch):
-    from types import SimpleNamespace
     from prepared_unity_execution import build_prepared_execution_plan
     from wardrobe_outfit_workflow_service import build_add_wardrobe_outfit_request
     server, root, arguments, target, paths, inspected = wardrobe_case
@@ -158,7 +158,7 @@ def test_add_binding_has_same_prepared_asset_and_scene_guards(wardrobe_case, mon
     raw.update(_checkpointTargetTool="vrcforge_add_wardrobe_outfit", outfitName="City", objectPaths=["Outfit"], value=1)
     plan = {"action": "add_wardrobe_outfit", "avatarPath": "Avatar", "value": 1,
             "checkpointAssetPaths": ["Assets/FX.controller", "Assets/Menu.asset", "Assets/Nested.asset", "Assets/Main.unity", "Assets/Generated/City.anim"]}
-    monkeypatch.setattr(server, "WARDROBE_OUTFIT_WORKFLOWS", SimpleNamespace(preview_add_wardrobe_outfit=lambda query: {"ok": True, "preview": True, "plan": deepcopy(plan)}))
+    monkeypatch.setattr(server.WARDROBE_OUTFIT_WORKFLOWS, "preview_add_wardrobe_outfit", lambda query: {"ok": True, "preview": True, "plan": deepcopy(plan)})
     handler = server.AGENT_GATEWAY._write_handlers["vrcforge_add_wardrobe_outfit"]
     assert handler.request_preparer is not None
     sealed, _ = handler.request_preparer(raw, None)

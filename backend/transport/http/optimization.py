@@ -1,19 +1,38 @@
-"""Read-only HTTP endpoints for optimizer validation deltas and proofs."""
+"""HTTP endpoints for supervised optimization requests, validation deltas and proofs."""
 
 import mimetypes
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
+from backend.tools.contracts import AgentGatewayError
 from backend.transport.errors import runtime_http_error
-from dashboard_api_models import OptimizationValidationDeltaRequest
+from dashboard_api_models import OptimizationApplyRequest, OptimizationValidationDeltaRequest
 from optimization_workflow_service import OptimizationWorkflowService
 
 
-def build_optimization_router(workflow: Callable[[], OptimizationWorkflowService]) -> APIRouter:
+def build_optimization_router(
+    workflow: Callable[[], OptimizationWorkflowService], *, broadcast_approvals: Callable[[], Awaitable[None]],
+) -> APIRouter:
     router = APIRouter()
+
+    @router.post("/api/app/optimization/apply-request")
+    async def app_optimization_apply_request(request: OptimizationApplyRequest) -> dict[str, Any]:
+        params = request.model_dump(by_alias=True)
+        try:
+            payload = workflow().request_apply(
+                params,
+                agent_name="desktop-agent",
+            )
+        except (AgentGatewayError, ValueError) as exc:
+            status_code = exc.status_code if isinstance(exc, AgentGatewayError) else 400
+            raise runtime_http_error("workflow_request_failed", status_code, exc) from exc
+        if not payload.get("ok"):
+            raise HTTPException(status_code=400, detail=payload)
+        await broadcast_approvals()
+        return payload
 
     @router.post("/api/app/optimization/validation-delta")
     def app_optimization_validation_delta(request: OptimizationValidationDeltaRequest) -> dict[str, Any]:

@@ -17,7 +17,7 @@ from runtime_planner_service import planner_read_output_evidence
 
 @pytest.fixture(scope="module")
 def web_adapters():
-    tree = ast.parse((Path(__file__).resolve().parents[1] / "dashboard_server.py").read_text(encoding="utf-8"))
+    tree = ast.parse((Path(__file__).resolve().parents[1] / "backend/tools/general.py").read_text(encoding="utf-8"))
     names = {"general_web_fetch_tool", "general_web_search_tool"}
     nodes = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name in names]
     assert len(nodes) == 2

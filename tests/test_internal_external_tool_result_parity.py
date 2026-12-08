@@ -259,7 +259,7 @@ def test_internal_agent_and_external_mcp_2026_keep_identical_canonical_results(
 
     results: dict[str, tuple[dict[str, object], dict[str, object]]] = {}
     for case, raw_payload in payloads.items():
-        internal = gateway.call_tool(
+        internal = gateway.tool_calls.call_tool(
             TOOL_NAME,
             {"case": case},
             agent_name="internal-runtime",

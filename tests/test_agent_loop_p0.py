@@ -2364,7 +2364,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             autospec=True,
             side_effect=create_task,
         ):
-            result = self.gateway.call_tool(
+            result = self.gateway.tool_calls.call_tool(
                 "vrcforge_delegate_subagent",
                 {
                     "role": "project_index_review",

@@ -1,4 +1,4 @@
-"""HTTP endpoints for avatar-protection research, planning and preview."""
+"""HTTP endpoints for avatar-protection research, previews and supervised requests."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ from typing import Any
 from fastapi import APIRouter
 
 from dashboard_api_models import (
+    AvatarEncryptionApplyRequest,
+    AvatarEncryptionRemoveRequest,
     AvatarEncryptionPlanRequest,
     AvatarEncryptionPreviewRequest,
     AvatarEncryptionResearchRequest,
@@ -40,5 +42,22 @@ def build_protection_http_router(service: ServiceProvider) -> APIRouter:
     @router.post("/api/avatar-encryption/preview")
     async def avatar_encryption_preview(request: AvatarEncryptionPreviewRequest) -> dict[str, Any]:
         return await asyncio.to_thread(service().preview_protection, request)
+
+    @router.post("/api/avatar-encryption/apply-request")
+    async def avatar_encryption_apply_request(request: AvatarEncryptionApplyRequest) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            service().request_protection_apply,
+            request.model_dump(by_alias=True),
+            request.target_shader_family,
+            agent_name="desktop-agent",
+        )
+
+    @router.post("/api/avatar-encryption/remove-request")
+    async def avatar_encryption_remove_request(request: AvatarEncryptionRemoveRequest) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            service().request_protection_remove,
+            request.model_dump(by_alias=True),
+            agent_name="desktop-agent",
+        )
 
     return router

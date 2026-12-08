@@ -9,6 +9,7 @@ import threading
 import asyncio
 import time
 import httpx
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -566,7 +567,7 @@ def test_external_read_returns_raw_result_and_same_normalized_outcome_as_interna
         {"name": "vrcforge_external_raw_read", "arguments": {}},
         bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
-    internal = gateway.call_tool("vrcforge_external_raw_read", {}, agent_name="internal-runtime")
+    internal = gateway.tool_calls.call_tool("vrcforge_external_raw_read", {}, agent_name="internal-runtime")
 
     assert external["result"] == raw
     assert external["status"] == "ok"
@@ -610,7 +611,7 @@ def test_successful_gameobject_layer_and_phase_are_not_failure_cause_fields(
         {"name": "vrcforge_external_gameobject_read", "arguments": {}},
         bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
-    internal = gateway.call_tool(
+    internal = gateway.tool_calls.call_tool(
         "vrcforge_external_gameobject_read",
         {},
         agent_name="internal-runtime",
@@ -692,7 +693,7 @@ def test_read_rejection_preserves_core_routing_in_internal_and_external_receipts
         {"name": name, "arguments": {}},
         result_mode="full", bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
-    internal = gateway.call_tool(name, {}, agent_name="internal-runtime")
+    internal = gateway.tool_calls.call_tool(name, {}, agent_name="internal-runtime")
     for receipt in (external, internal):
         assert receipt["status"] == "failed"
         assert receipt["result"] == raw
@@ -739,7 +740,7 @@ def test_internal_read_failure_projects_the_same_canonical_envelope_as_external(
         {"name": "vrcforge_inspect_skinned_mesh_bone_usage", "arguments": {"projectPath": str(tmp_path), "gameObjectPath": "Avatar/Body"}},
         bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
-    internal = gateway.call_tool(
+    internal = gateway.tool_calls.call_tool(
         "vrcforge_inspect_skinned_mesh_bone_usage", {"gameObjectPath": "Avatar/Body"}, agent_name="internal-runtime"
     )
 
@@ -787,7 +788,7 @@ def test_direct_write_rejection_retains_core_no_write_facts(tmp_path: Path, exte
             result_mode="full", bearer=gateway.external_config.ensure_config().token,
         )["result"]["structuredContent"]
     else:
-        response = gateway.call_tool(name)
+        response = gateway.tool_calls.call_tool(name)
 
     assert response["status"] == "not_executed"
     assert response["toolRoutingStarted"] is False
@@ -833,7 +834,7 @@ def test_post_dispatch_gateway_failure_keeps_completed_write_receipt(
         assert "error" not in reply, reply
         response = reply["result"]["structuredContent"]
     else:
-        response = gateway.call_tool(name)
+        response = gateway.tool_calls.call_tool(name)
 
     assert calls == [name]
     assert response["status"] == response["outcome"]["status"] == "done"
@@ -942,7 +943,7 @@ def test_gateway_records_optional_provenance_without_gate(tmp_path: Path, extern
     gateway.register_tool(name, "Read a fixture.", "unity",
                           lambda args: calls.append(args) or {"ok": True}, write=False)
     gateway.external_catalog.register_external_mcp_unity_tool(name, "diagnostics")
-    call = gateway.call_external_mcp_tool if external else gateway.call_tool
+    call = gateway.external_tools.call_external_mcp_tool if external else gateway.tool_calls.call_tool
 
     result = call(name, {"promptSkillProvenance": {
         "skillId": "missing-skill", "version": "old", "contentHash": "stale", "supportContentHash": "stale",
@@ -964,7 +965,7 @@ def test_gateway_admission_rejection_records_pre_routing_facts(
     config = gateway.external_config.ensure_config()
     config.enabled = enabled
     gateway.external_config.save_config(config)
-    call = gateway.call_external_mcp_tool if external else gateway.call_tool
+    call = gateway.external_tools.call_external_mcp_tool if external else gateway.tool_calls.call_tool
 
     with pytest.raises(AgentGatewayError) as rejected:
         call("vrcforge_unregistered_fixture")
@@ -1020,7 +1021,7 @@ def test_nested_read_failure_has_identical_internal_and_external_outcome(tmp_pat
         {"name": "vrcforge_external_nested_failed_read", "arguments": {}},
         bearer=gateway.external_config.ensure_config().token,
     )["result"]["structuredContent"]
-    internal = gateway.call_tool(
+    internal = gateway.tool_calls.call_tool(
         "vrcforge_external_nested_failed_read",
         {},
         agent_name="internal-runtime",
@@ -1207,7 +1208,7 @@ def test_external_catalogue_shares_only_explicit_unity_tools_and_blocks(tmp_path
     assert "vrcforge_create_gameobject" in all_names
     assert {"vrcforge_skill_manifest", "vrcforge_write_file"}.isdisjoint(all_names)
     with pytest.raises(AgentGatewayError, match="Unknown or unavailable MCP tool"):
-        gateway.call_external_mcp_tool("vrcforge_write_file", {"path": "ignored"})
+        gateway.external_tools.call_external_mcp_tool("vrcforge_write_file", {"path": "ignored"})
 
 
 def test_unity_read_schemas_are_precise_for_both_external_and_internal_agents(tmp_path: Path) -> None:
@@ -2913,8 +2914,8 @@ def test_gateway_projects_nested_failure_and_unverified_write_without_false_succ
         write=True,
     )
 
-    failed = gateway.call_tool("nested-failure")
-    unverified = gateway.call_tool("unverified-write")
+    failed = gateway.tool_calls.call_tool("nested-failure")
+    unverified = gateway.tool_calls.call_tool("unverified-write")
 
     assert failed["status"] == "failed"
     assert failed["outcome"]["status"] == "failed"
@@ -3568,7 +3569,10 @@ def test_authenticated_stdio_presence_changes_broadcast_dashboard_component(tmp_
 
     monkeypatch.setattr(dashboard_server.EVENT_BUS, "broadcast", broadcast)
     app = create_agent_mcp_app(
-        gateway, on_connection_changed=dashboard_server._notify_mcp_connection_changed,
+        gateway, on_connection_changed=partial(
+            dashboard_server.mcp_transport._notify_mcp_connection_changed, broadcast=broadcast,
+            connection_component=dashboard_server.build_external_agent_connection_component,
+        ),
     )
 
     headers = {"Authorization": f"Bearer {gateway.external_config.ensure_config().token}"}

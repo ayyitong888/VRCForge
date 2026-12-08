@@ -117,7 +117,7 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
     catalog = dashboard._RuntimePlannerCatalog()
     assert not any(tool.runtime_name == "vrcforge_browser" for tool in catalog.read("execution").routable_tools)
     with pytest.raises(AgentGatewayError, match="unavailable"):
-        gateway.call_tool("vrcforge_browser", {"operation": "read"})
+        gateway.tool_calls.call_tool("vrcforge_browser", {"operation": "read"})
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Page) as server:
         worker = Thread(target=server.serve_forever, daemon=True)

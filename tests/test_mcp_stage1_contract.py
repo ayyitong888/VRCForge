@@ -96,7 +96,7 @@ def test_gateway_read_and_supervised_write_return_operation_and_fresh_readback_c
 
     gateway.register_tool("vrcforge_stage1_read", "Read one exact value.", "unity", lambda _args: {"ok": True, "value": 1}, write=False)
     gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_stage1_read", "diagnostics")
-    read_result = gateway.call_external_mcp_tool("vrcforge_stage1_read", {})
+    read_result = gateway.external_tools.call_external_mcp_tool("vrcforge_stage1_read", {})
     assert read_result["operationId"].startswith("mcpread_")
     assert read_result["mutationStarted"] is False
     assert read_result["status"] == "ok" and read_result["result"]["value"] == 1
@@ -122,13 +122,13 @@ def test_gateway_read_and_supervised_write_return_operation_and_fresh_readback_c
         verification_finalize_handler=read_back,
     )
     gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_stage1_supervised_write", "avatar")
-    proposal = gateway.call_external_mcp_tool("vrcforge_stage1_supervised_write", {"value": 2})
+    proposal = gateway.external_tools.call_external_mcp_tool("vrcforge_stage1_supervised_write", {"value": 2})
     assert proposal["outcome"]["status"] == "awaiting_approval"
     assert "VRCForge App" in proposal["nextAction"] and "arguments.confirmation" in proposal["nextAction"]
     assert proposal["mutationStarted"] is False and proposal["mutationApplied"] is False
     assert not target.exists()
     confirmation = review_external_proposal(gateway, proposal)
-    write_result = gateway.call_external_mcp_tool("vrcforge_stage1_supervised_write", {"value": 2, "confirmation": confirmation})
+    write_result = gateway.external_tools.call_external_mcp_tool("vrcforge_stage1_supervised_write", {"value": 2, "confirmation": confirmation})
     assert write_result["operationId"] == proposal["operationId"] == confirmation["operationId"]
     assert target.read_text(encoding="utf-8") == "2"
     assert write_result["readback"] == {"value": "2"}

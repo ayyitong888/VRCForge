@@ -65,3 +65,16 @@ def with_unity_http_errors[**P, R](operation: Callable[P, R]) -> Callable[P, R]:
             raise to_http_exception(exc.error) from exc.error
 
     return call
+
+
+def with_supervised_write_http_errors[**P, R](operation: Callable[P, R]) -> Callable[P, R]:
+    from backend.application.supervised_writes import SupervisedWriteRejected
+
+    @wraps(operation)
+    def call(*args: P.args, **kwargs: P.kwargs) -> R:
+        try:
+            return operation(*args, **kwargs)
+        except SupervisedWriteRejected as exc:
+            raise runtime_http_error("internal_error", exc.error.status_code, exc.error) from exc.error
+
+    return call

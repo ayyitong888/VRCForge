@@ -88,7 +88,7 @@ def test_native_vpm_install_uses_local_permission_with_external_gateway_disabled
         gateway.approval_transactions.auto_approval_reviewer = allow_review
 
     with pytest.raises(AgentGatewayError, match="Agent Gateway is disabled"):
-        gateway.call_external_mcp_tool(tool_name, arguments, agent_name="internal-runtime")
+        gateway.external_tools.call_external_mcp_tool(tool_name, arguments, agent_name="internal-runtime")
     assert not installed
     response = run(gateway, tmp_path, projectRoot=str(project), message=f"Install {package_id}.")
     attempts = [step for step in response["steps"] if step["tool"] == tool_name]

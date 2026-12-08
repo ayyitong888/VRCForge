@@ -212,7 +212,9 @@ def test_optimization_gateway_handlers_bind_exact_owner_methods(monkeypatch) -> 
             calls.append(("apply", params["tool"], params, agent_name))
             return {"ok": True}
 
-    monkeypatch.setattr(dashboard_server, "OPTIMIZATION", FakeOptimization())
+    fake = FakeOptimization()
+    monkeypatch.setattr(owner, "build_tool", fake.build_tool)
+    monkeypatch.setattr(owner, "request_apply", fake.request_apply)
     for definition in OPTIMIZATION_TOOL_DEFINITIONS:
         tool = dashboard_server.AGENT_GATEWAY._tools[definition["gatewayName"]]
         assert tool.category == definition["category"]

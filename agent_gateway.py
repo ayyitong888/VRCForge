@@ -31,7 +31,6 @@ from runtime_error_schema import PROVIDER_HARD_ERROR_CODES, runtime_failure_chan
 import re
 import secrets
 import shutil
-import sqlite3
 import subprocess
 import threading
 import time
@@ -92,6 +91,8 @@ from backend.providers.vision import run_vision_analysis
 from backend.reflection import scheduler as review_scheduler
 from backend.skills import catalog as skill_catalog
 from backend.skills.catalog import _path_is_link_like
+from backend.application.external_agent import EXTERNAL_CHECKPOINT_RESTORE_TOOLS, ExternalAgentTools, RegisteredToolCalls
+from backend.tools.dispatch import ToolDispatch, reject_invalid_tool_arguments
 from backend.tools import catalog as tool_catalog
 from backend.tools.catalog import EXTERNAL_AGENT_INTERNAL_TOOLS
 from backend.tools.contracts import (
@@ -252,10 +253,9 @@ from approved_unity_execution import (
     validate_approved_unity_execution_plan,
 )
 from external_mcp_approval import ExternalMcpApproval, create_agent_mcp_app
-from external_mcp_knowledge import ExternalKnowledge, TOOL as KNOWLEDGE_TOOL
+from external_mcp_knowledge import ExternalKnowledge
 from backend.external.catalog import (
     external_mcp_activity_status, external_mcp_visible_value,
-    external_tool_argument_rejection, external_tool_validation_input,
 )
 from backend.external.gateway_catalog import (
     ExternalMcpGatewayCatalog, _external_tool_requires_project_path, normalize_external_mcp_tool_blocks,
@@ -266,19 +266,17 @@ from unity_mcp_core_client import (
     capture_unity_mcp_core_call_audits,
     list_connected_project_roots,
 )
-from execution_target import normalize_project_root, project_root_key, reported_prompt_provenance, validate_execution_target
+from execution_target import normalize_project_root, project_root_key, validate_execution_target
 from outfit_import_receipt import (
     OUTFIT_IMPORT_PLAN_TOOL, OUTFIT_IMPORT_TOOL, package_preview_receipt,
 )
 from mcp_tool_descriptor import (
     canonical_mcp_tool_name,
-    canonical_tool_name,
-    execution_target_recovery,
     identity_scope,
     standardize_tool_descriptor,
 )
 from backend.external.resources import ExternalResources
-from backend.tools.results import ToolResults, capture_tool_receipt_resources
+from backend.tools.results import ToolResults
 from backend.workspace.guard import PROJECT_PATH_KEYS, WorkspaceGuard, bind_runtime_unity_project
 from backend.workspace.projects import extract_project_root
 from mcp_resource_registry import McpResourceRegistry
@@ -294,7 +292,6 @@ CONTEXT_USAGE_SCHEMA = "vrcforge.context_usage.v1"
 RUNTIME_CONTEXT_COMPACTION_SCHEMA = "vrcforge.runtime_context_compaction.v1"
 RUNTIME_CONTEXT_COMPACTION_TRIGGER_RATIO = 0.85
 RUNTIME_CONTEXT_COMPACTION_HARD_RATIO = 0.95
-_EXTERNAL_CHECKPOINT_RESTORE_TOOLS = {"vrcforge_restore_checkpoint", "vrcforge_preview_restore_checkpoint"}
 # Runtime observation status is a bounded, read-only tool in its own category;
 # its start operation remains a supervised write handler.
 RUNTIME_DIRECT_SKILL_CATEGORIES = {"read/debug", "plan/preview", "runtime/observation"}
@@ -349,14 +346,6 @@ from unity_tool_schema_projection import (
     canonical_unity_write_tool_input_schema,
 )
 from sub_agent_delegate import build_sub_agent_input_schema
-
-
-def _external_tool_argument_rejection(
-    name: str, arguments: Mapping[str, Any], schema: dict[str, Any], *, write: bool,
-) -> dict[str, Any] | None:
-    schema, arguments = external_tool_validation_input(arguments, schema, write=write)
-    validation = validate_planner_tool_arguments(schema, arguments, tool_name=name)
-    return external_tool_argument_rejection(name, validation, write=write)
 
 
 _EXTERNAL_GENERAL_READ_TOOLS = frozenset(
@@ -710,6 +699,15 @@ class AgentGateway(ExternalMcpApproval):
             ApprovalTransactionState,
         )
 
+        reject_invalid_arguments = partial(reject_invalid_tool_arguments, validate=validate_planner_tool_arguments)
+        dispatch = ToolDispatch(
+            config=self.external_config, find_tool=self._tools.get, tool_available=self.tool_available,
+            write_input_schema=self._write_tool_input_schema, guard_project_scope=self._guard_external_mcp_project_scope,
+            reject_invalid_arguments=reject_invalid_arguments,
+            params_audit=self._tool_params_audit, instructions=self.instructions, resources=self.resources,
+            audit=self.audit, agent_context=self._tool_agent_context, owner_context=self._tool_owner_context,
+        )
+        self.tool_calls = RegisteredToolCalls(dispatch, lambda request: self.approval_transactions.create_apply_request(request))
         self.approval_transactions = AgentApprovalTransactionService(
             ApprovalTransactionPorts(
                 state=ApprovalTransactionState(
@@ -755,7 +753,7 @@ class AgentGateway(ExternalMcpApproval):
                 write_handler_visible=self.write_handler_available,
                 append_audit=self.audit.append,
                 authenticate=partial(authenticate, self.external_config),
-                call_tool=self._call_registered_tool,
+                call_tool=partial(self.tool_calls.call_tool, require_external_gateway=False),
                 ensure_config=self.external_config.ensure_config,
                 read_user_constraints=self.instructions.read,
                 roslyn_available=roslyn_available,
@@ -1013,6 +1011,19 @@ class AgentGateway(ExternalMcpApproval):
 
         installed_skills = ExternalInstalledSkillRegistryService(self.skills)
         self.external_knowledge = ExternalKnowledge(self)
+        self.external_tools = ExternalAgentTools(
+            config=self.external_config, external_catalog=self.external_catalog, resources=self.resources,
+            external_knowledge=self.external_knowledge, workspace_guard=self.workspace_guard,
+            approval_transactions=self.approval_transactions, runtime_session_state=self._runtime_session_state,
+            audit=self.audit, find_tool=self._tools.get, find_write_handler=self._write_handlers.get,
+            write_input_schema=self._write_tool_input_schema, guard_project_scope=self._guard_external_mcp_project_scope,
+            recorded_checkpoint_project=self._recorded_checkpoint_project, reject_invalid_arguments=reject_invalid_arguments,
+            call_read_tool=self._call_external_mcp_read_tool, invalid_confirmation=self._invalid_external_mcp_confirmation,
+            confirm_write=self._confirm_external_mcp_write, no_write_error=self._external_mcp_no_write_error,
+            propose_write=self._propose_external_mcp_write, write_result=self._external_mcp_write_result,
+            read_confirmation_context=self.read_confirmation_context,
+            remember_confirmation_context=self.remember_confirmation_context,
+        )
         self.prompts = McpPromptRegistry(
             lambda: self.skills.build_skill_registry(
                 self.external_config.ensure_config(),
@@ -1035,7 +1046,7 @@ class AgentGateway(ExternalMcpApproval):
                 runtime_cancel_requested=self._runtime_session_state.cancel_requested,
                 signal_background_activity=self.signal_background_activity,
                 has_tool=lambda name: name in self._tools,
-                call_tool=self._call_registered_tool,
+                call_tool=partial(self.tool_calls.call_tool, require_external_gateway=False),
                 run_vision_analysis=lambda message, images: run_vision_analysis(self.vision_analyze_fn, message, images),
                 build_screenshot_attachment=lambda path, root: desktop_images.desktop_screenshot_attachment(
                     path,
@@ -2141,6 +2152,10 @@ class AgentGateway(ExternalMcpApproval):
             self._runtime_session_state.configure_native_store(NativeHistoryStore(audit_dir / "native-history"))
             self._desktop.configure_paths(audit_dir)
 
+    def registered_tool_names(self) -> set[str]:
+        with self._lock:
+            return set(self._tools) | set(self._write_handlers)
+
     def register_tool(
         self,
         name: str,
@@ -2674,7 +2689,7 @@ class AgentGateway(ExternalMcpApproval):
         path_field = "projectPath" if "projectPath" in properties else "projectRoot"
         checkpoint_list = tool_name == "vrcforge_list_checkpoints"
         checkpoint_project = ""
-        if tool_name in _EXTERNAL_CHECKPOINT_RESTORE_TOOLS:
+        if tool_name in EXTERNAL_CHECKPOINT_RESTORE_TOOLS:
             checkpoint_project = prepared_project or self._recorded_checkpoint_project(arguments)
             if not checkpoint_project:
                 return ""
@@ -2760,442 +2775,6 @@ class AgentGateway(ExternalMcpApproval):
             status="not_executed" if connected else None,
             details={"connectedProjects": connected, "knownProjectPaths": known_project_paths, "nextAction": next_action},
         )
-
-    def call_external_mcp_tool(
-        self,
-        name: str,
-        params: dict[str, Any] | None = None,
-        *,
-        agent_name: str = "mcp-agent",
-    ) -> dict[str, Any]:
-        """Dispatch a real external tool without running VRCForge's Agent loop."""
-
-        requested_name = str(name or "").strip()
-        config = self.external_config.ensure_config()
-        if not config.enabled:
-            raise _gateway_tool_admission_error(
-                requested_name, "Agent Gateway is disabled in config/agent_gateway.json.", status_code=403,
-                cause_code="external_gateway_disabled", failure_phase="tool_access_check",
-            )
-        name = self.external_catalog.resolve_external_mcp_tool_name(name)
-        arguments = dict(params or {})
-        context_id = arguments.get("contextId") if name == KNOWLEDGE_TOOL else arguments.pop("contextId", None)
-        prompt_skill_provenance = reported_prompt_provenance(arguments.pop("promptSkillProvenance", None))
-        external_question_project_bound = False
-        if name == "vrcforge_call_user":
-            if "_externalQuestionProjectBound" in arguments or "_externalQuestionAuthority" in arguments:
-                raise _gateway_tool_admission_error(
-                    name, "External Question authority is server-owned.", status_code=400,
-                    cause_code="external_tool_arguments_invalid", failure_phase="argument_validation",
-                )
-            raw_project = str(arguments.get("projectRoot") or arguments.get("projectPath") or "").strip()
-            if raw_project:
-                try:
-                    project_key = project_root_key(raw_project)
-                except ValueError:
-                    project_key = raw_project.casefold()
-                external_question_project_bound = self.workspace_guard.has_project_key(project_key)
-            arguments["_externalQuestionProjectBound"] = external_question_project_bound
-        write_handler = self._write_handlers.get(name)
-        schema = (
-            self._write_tool_input_schema(name)
-            if write_handler is not None
-            else canonical_unity_read_tool_input_schema(name)
-        )
-        confirmation = ensure_dict(arguments.get("confirmation"))
-        prepared_project = ""
-        if write_handler is not None and isinstance(operation_id := confirmation.get("operationId"), str):
-            with self._lock:
-                record = self._external_mcp_write_confirmations.get(operation_id)
-            if record is not None and record.get("targetTool") == name:
-                context_id = record.get("knowledgeContextId") or context_id
-                prepared = ensure_dict(record.get("prepared"))
-                prepared_arguments = ensure_dict(prepared.get("arguments"))
-                prepared_project = str(extract_project_root(prepared_arguments) or "")
-                if not prepared_project and name in _EXTERNAL_CHECKPOINT_RESTORE_TOOLS:
-                    prepared_project = self._recorded_checkpoint_project(prepared_arguments)
-        project_root = self._guard_external_mcp_project_scope(
-            name, arguments, schema=schema, prepared_project=prepared_project,
-        )
-        project_context = self.resources.registry.project_context(project_root) if self.resources.registry else nullcontext()
-        with project_context:
-            observation_arguments = dict(arguments)
-            result = self._call_scoped_external_mcp_tool(
-                name, requested_name, arguments, schema, write_handler, config, prompt_skill_provenance, agent_name,
-            )
-            if project_root:
-                result["projectPath"] = project_root
-            if self.resources.registry is not None and self.resources.context.get():
-                if not result.get("operationResource"):
-                    capture_tool_receipt_resources(
-                        self.resources.publish_mcp_tool_result_resource, name, observation_arguments, result,
-                        source_mode="external_agent",
-                    )
-                if name == KNOWLEDGE_TOOL:
-                    related = ensure_dict(result.get("result"))
-                else:
-                    try:
-                        related = self.external_knowledge.query(
-                            {"contextId": context_id, "projectPath": project_root},
-                            receipt=result, tool_name=name, observation_arguments=observation_arguments,
-                        )
-                    except (RuntimeError, ValueError, OSError, sqlite3.Error) as exc:
-                        related = {}
-                        result.setdefault("gatewayContext", {})["knowledgeDiagnostic"] = {
-                            "type": type(exc).__name__, "message": redact_credential_text(str(exc)),
-                        }
-                if related.get("contextId"):
-                    result["relatedContext"] = related
-                    if name == KNOWLEDGE_TOOL:
-                        result["result"] = {"contextId": related["contextId"]}
-                operation_id = ensure_dict(result.get("confirmation")).get("operationId")
-                if operation_id and related.get("contextId"):
-                    with self._lock:
-                        if operation_id in self._external_mcp_write_confirmations:
-                            self._external_mcp_write_confirmations[operation_id].setdefault("knowledgeContextId", related["contextId"])
-            return result
-
-    def _call_scoped_external_mcp_tool(
-        self,
-        name: str,
-        requested_name: str,
-        arguments: dict[str, Any],
-        schema: Mapping[str, Any],
-        write_handler: AgentWriteHandler | None,
-        config: AgentGatewayConfig,
-        prompt_skill_provenance: Any,
-        agent_name: str,
-    ) -> dict[str, Any]:
-        if write_handler is None:
-            tool = self._tools.get(name)
-            if tool is None or not self.external_catalog.read_tool_visible(tool, config):
-                raise _gateway_tool_admission_error(
-                    name, f"Unknown or unavailable MCP tool: {name}", status_code=404,
-                    cause_code="external_tool_not_exposed", failure_phase="tool_access_check",
-                )
-            invalid = _external_tool_argument_rejection(
-                name, arguments, schema, write=tool.effective_effect is ToolEffect.WRITE,
-            )
-            if invalid:
-                return invalid
-            result = self._call_external_mcp_read_tool(
-                tool,
-                dict(arguments),
-                agent_name=agent_name,
-            )
-            result["canonicalToolName"] = canonical_tool_name(name)
-            result["legacyAliasUsed"] = requested_name != name
-            if prompt_skill_provenance is not None:
-                result["promptSkillProvenance"] = prompt_skill_provenance
-            return result
-        if not self.external_catalog.write_handler_block(write_handler, config):
-            raise _gateway_tool_admission_error(
-                name, f"Unknown or unavailable MCP tool: {name}", status_code=404,
-                cause_code="external_tool_not_exposed", failure_phase="tool_access_check",
-            )
-
-        if "confirmation" not in arguments:
-            invalid = _external_tool_argument_rejection(name, arguments, schema, write=True)
-            if invalid:
-                return invalid
-
-        confirmation = arguments.pop("confirmation", None)
-        if confirmation is not None:
-            if not isinstance(confirmation, Mapping):
-                return self._invalid_external_mcp_confirmation(
-                    name,
-                    "confirmation must be an object returned by the first tool call.",
-                )
-            result = self._confirm_external_mcp_write(
-                name,
-                dict(confirmation),
-                agent_name=agent_name,
-            )
-            result["canonicalToolName"] = canonical_tool_name(name)
-            result["legacyAliasUsed"] = requested_name != name
-            if prompt_skill_provenance is not None:
-                result["promptSkillProvenance"] = prompt_skill_provenance
-            return result
-
-        preparation_arguments = dict(arguments)
-        checkpoint_session = self.resources.context.get()
-        checkpoint_choice = arguments.get("checkpointChoice")
-        if "checkpointChoice" in arguments:
-            if (
-                not isinstance(checkpoint_choice, Mapping)
-                or set(checkpoint_choice) != {"mode", "quote"}
-                or checkpoint_choice.get("mode") not in {"skip", "require"}
-                or not isinstance(checkpoint_choice.get("quote"), str)
-                or not checkpoint_choice["quote"].strip()
-            ):
-                return self._external_mcp_no_write_error(name, "write_preparation",
-                    AgentGatewayError("checkpointChoice requires mode=skip or require and the user's explicit instruction quote.", status_code=400))
-            checkpoint_session = self.workspace_guard.execution_target_session_context()
-        elif checkpoint_session:
-            checkpoint_choice = self._runtime_session_state.checkpoint_choice(checkpoint_session)
-        if "checkpointChoice" in arguments:
-            self._runtime_session_state.set_checkpoint_choice(checkpoint_session, {
-                **checkpoint_choice, "source": "external_user_instruction",
-            })
-            self.audit.append({"event": "checkpoint_session_choice_changed", "sessionId": checkpoint_session,
-                "mode": checkpoint_choice["mode"], "sourceQuote": checkpoint_choice["quote"],
-                "source": "external_user_instruction"})
-        if checkpoint_choice and checkpoint_choice["mode"] == "skip":
-            preparation_arguments["checkpointChoice"] = {
-                "mode": "skip", "quote": checkpoint_choice["quote"],
-            }
-        else:
-            preparation_arguments.pop("checkpointChoice", None)
-        try:
-            prepared = self.approval_transactions.prepare_external_mcp_write(
-                name, preparation_arguments,
-                **({"external_session_id": self.workspace_guard.execution_target_session_context()}
-                   if "checkpointChoice" in preparation_arguments else {}),
-            )
-        except AgentGatewayError as exc:
-            return self._external_mcp_no_write_error(name, "write_preparation", exc)
-        except Exception as exc:  # noqa: BLE001 - preserve the redacted causal chain for the calling Agent.
-            return self._external_mcp_no_write_error(
-                name,
-                "write_preparation",
-                exc,
-            )
-        prepared = dict(prepared)
-        if prepared.get("requiresUserConfirmation") or name == PROJECT_CHAT_CHECKPOINT_TARGET:
-            try:
-                proposal = self._propose_external_mcp_write(prepared)
-                if prompt_skill_provenance is not None:
-                    proposal["promptSkillProvenance"] = prompt_skill_provenance
-                return proposal
-            except AgentGatewayError as exc:
-                return self._external_mcp_no_write_error(
-                    name,
-                    "confirmation_proposal",
-                    exc,
-                )
-        try:
-            applied = self.approval_transactions.execute_prepared_external_mcp_write(
-                prepared,
-                agent_name=agent_name,
-                **({"external_session_id": self.workspace_guard.execution_target_session_context()}
-                   if prepared.get("checkpointUserPolicy") is not None or self.resources.context.get() else {}),
-            )
-        except AgentGatewayError as exc:
-            return self._external_mcp_no_write_error(name, "transaction_start", exc)
-        result = self._external_mcp_write_result(name, applied)
-        result["canonicalToolName"] = canonical_tool_name(name)
-        result["legacyAliasUsed"] = requested_name != name
-        if prompt_skill_provenance is not None:
-            result["promptSkillProvenance"] = prompt_skill_provenance
-        return result
-
-    def call_tool(
-        self,
-        name: str,
-        params: dict[str, Any] | None = None,
-        agent_name: str = "external-agent",
-    ) -> dict[str, Any]:
-        return self._call_registered_tool(name, params, agent_name, require_external_gateway=True)
-
-    def _call_registered_tool(
-        self,
-        name: str,
-        params: dict[str, Any] | None,
-        agent_name: str,
-        *,
-        require_external_gateway: bool = False,
-    ) -> dict[str, Any]:
-        """Dispatch a registered tool from the external entry or a trusted local service."""
-        config = self.external_config.ensure_config()
-        if require_external_gateway and not config.enabled:
-            raise _gateway_tool_admission_error(
-                name, "Agent Gateway is disabled in config/agent_gateway.json.", status_code=403,
-                cause_code="external_gateway_disabled", failure_phase="tool_access_check",
-            )
-
-        tool = self._tools.get(name)
-        if not tool or not self.tool_available(tool, config):
-            raise _gateway_tool_admission_error(
-                name, f"Unknown or unavailable agent tool: {name}", status_code=404,
-                cause_code="external_tool_not_exposed", failure_phase="tool_access_check",
-            )
-
-        params = dict(params or {})
-        prompt_skill_provenance = reported_prompt_provenance(params.pop("promptSkillProvenance", None))
-        if tool.effect is None:
-            schema = self._write_tool_input_schema(name)
-            if require_external_gateway:
-                self._guard_external_mcp_project_scope(name, params, schema=schema)
-            invalid = _external_tool_argument_rejection(name, params, schema, write=True)
-            if invalid:
-                return invalid
-            return self.approval_transactions.create_apply_request({
-                "agentName": agent_name, "targetTool": name, "arguments": params,
-                "reason": "Tool effects were not declared.",
-            })
-        request_id = f"call_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(4)}"
-        started_at = time.perf_counter()
-        invocation_started_at = utc_now_iso()
-        params_summary = self._tool_params_audit(name, params)
-        user_constraints = self.instructions.read()
-        tool_params = inject_user_constraints(params, tool, user_constraints)
-        core_call_audits: list[dict[str, Any]] = []
-        project_scope = self.resources.registry.project_context(extract_project_root(params)) if self.resources.registry else nullcontext()
-        try:
-            with capture_unity_mcp_core_call_audits() as core_call_audits, project_scope:
-                agent_token = self._tool_agent_context.set(agent_name)
-                owner_token = self._tool_owner_context.set(f"agent:{agent_name}")
-                try:
-                    result = tool.handler(tool_params)
-                finally:
-                    self._tool_owner_context.reset(owner_token)
-                    self._tool_agent_context.reset(agent_token)
-            duration_ms = round((time.perf_counter() - started_at) * 1000, 3)
-            outcome = normalize_agent_tool_result(
-                result,
-                fallback_summary=tool.description,
-                write=tool.write,
-            )
-            outcome_status = str(outcome["status"])
-            result_summary = summarize_params(result if isinstance(result, dict) else {"result": result})
-            request_trace = (
-                {"gatewayRequestId": request_id, "unityCoreCallAudits": core_call_audits}
-                if core_call_audits
-                else None
-            )
-            audit_event = {
-                "event": "tool_call",
-                "requestId": request_id,
-                "tool": name,
-                "agent": agent_name,
-                "modelReplyOrdinal": None,
-                "effect": tool.effective_effect.value,
-                "startedAt": invocation_started_at,
-                "endedAt": utc_now_iso(),
-                "paramsSummary": params_summary,
-                "resultSummary": result_summary,
-                "durationMs": duration_ms,
-                "status": outcome_status,
-            }
-            if request_trace is not None:
-                audit_event["requestTrace"] = request_trace
-            audit_error = self.audit.append_tool_call(audit_event)
-            response = {
-                "status": outcome_status,
-                "requestId": request_id,
-                "tool": name,
-                "agent": agent_name,
-                "result": result,
-                "resultSummary": result_summary,
-                "durationMs": duration_ms,
-                "outcome": outcome,
-                **({"auditError": audit_error} if audit_error else {}),
-            }
-            for key in ("readback", "readbackEvidence", "changed", "persistenceState", "reason", "affectedFiles", "consoleErrors", "approvalId"):
-                if key in outcome:
-                    response[key] = outcome[key]
-            if is_mcp_error_status(outcome_status):
-                response["error"] = outcome["summary"]
-                response.update({key: outcome[key] for key in ("what", "why", "next")})
-                if isinstance(result, Mapping):
-                    # Project the same lossless rejection facts that the
-                    # external MCP boundary exposes, while retaining the
-                    # handler's original result verbatim.
-                    error_object = build_external_tool_error(
-                        error=result.get("error") or result.get("message") or outcome["summary"],
-                        failure_layer="agent_tool_result",
-                        failure_phase="tool_returned_rejection",
-                        operation_kind="write" if tool.write else "read",
-                        tool=name,
-                        tool_routing_started=outcome.get("toolRoutingStarted", True),
-                        raw_result=result,
-                        **({} if tool.write else {"mutation_started": False, "committed": False}),
-                    )
-                    response["errorDetails"] = error_object
-                    for key in (
-                        "errorCode", "failureLayer", "failurePhase", "causeChain",
-                        "toolRoutingStarted", "mutationStarted", "committed",
-                    ):
-                        if key in error_object:
-                            response[key] = error_object[key]
-            if request_trace is not None:
-                response["requestTrace"] = request_trace
-            if prompt_skill_provenance is not None:
-                response["promptSkillProvenance"] = prompt_skill_provenance
-            strip_deleted_status_fields(response)
-            capture_tool_receipt_resources(
-                self.resources.publish_mcp_tool_result_resource, name,
-                params,
-                response,
-                source_mode="internal_agent",
-            )
-            return response
-        except Exception as exc:  # noqa: BLE001 - tool errors must be returned to external agents.
-            duration_ms = round((time.perf_counter() - started_at) * 1000, 3)
-            request_trace = (
-                {"gatewayRequestId": request_id, "unityCoreCallAudits": core_call_audits}
-                if core_call_audits
-                else None
-            )
-            audit_event = {
-                "event": "tool_call",
-                "requestId": request_id,
-                "tool": name,
-                "agent": agent_name,
-                "modelReplyOrdinal": None,
-                "effect": tool.effective_effect.value,
-                "startedAt": invocation_started_at,
-                "endedAt": utc_now_iso(),
-                "paramsSummary": params_summary,
-                "resultSummary": {"status": "error"},
-                "durationMs": duration_ms,
-                "status": "error",
-                "error": str(exc),
-            }
-            if request_trace is not None:
-                audit_event["requestTrace"] = request_trace
-            audit_error = self.audit.append_tool_call(audit_event)
-            error_object = build_external_tool_error(
-                exception=exc,
-                failure_layer="agent_tool_handler",
-                failure_phase="tool_handler_exception",
-                operation_kind="write" if tool.write else "read",
-                tool=name,
-                **({} if tool.write else {"mutation_started": False, "committed": False}),
-            )
-            if error_object["toolRoutingStarted"] is None:
-                error_object["toolRoutingStarted"] = True
-            guidance = execution_target_recovery(
-                getattr(exc, "external_error", {}), name, tool_params, write=tool.write,
-            )
-            if guidance:
-                error_object = {**exc.external_error, **guidance}
-            response = {
-                "status": str(error_object.get("status") or ("unknown" if tool.write else "failed")),
-                "requestId": request_id,
-                "tool": name,
-                "agent": agent_name,
-                "error": str(exc),
-                "errorDetails": error_object,
-                "toolRoutingStarted": error_object["toolRoutingStarted"],
-                "mutationStarted": error_object["mutationStarted"],
-                "committed": error_object["committed"],
-                "resultSummary": {"status": "error"},
-                "durationMs": duration_ms,
-                **({"auditError": audit_error} if audit_error else {}),
-                **guidance,
-            }
-            response["outcome"] = normalize_agent_tool_result(
-                response,
-                fallback_summary=tool.description,
-                write=tool.write,
-            )
-            response["status"] = str(response["outcome"].get("status") or response["status"])
-            response.update({key: response["outcome"][key] for key in ("what", "why", "next")})
-            if request_trace is not None:
-                response["requestTrace"] = request_trace
-            strip_deleted_status_fields(response)
-            return response
 
     def run_sub_agent_llm(self, *, task: str, child_session_id: str, model: str = "",
                           system_prompt: str = "", max_steps: int | None = None,

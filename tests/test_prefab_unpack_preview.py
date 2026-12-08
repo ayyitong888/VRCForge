@@ -36,7 +36,7 @@ def test_static_read_preview_and_write_preparer_are_exposed():
     assert identity_scope("vrcforge_preview_unpack_prefab") == "avatar"
     assert identity_scope("vrcforge_unpack_prefab", write=True) == "avatar"
     assert PHASE_BY_TOOL["unity_preview_unpack_prefab"] != "unknown"
-    tree = ast.parse(Path("dashboard_server.py").read_text(encoding="utf-8"))
+    tree = ast.parse(Path("backend/host/register_writes.py").read_text(encoding="utf-8"))
     registration = next(n for n in ast.walk(tree) if isinstance(n, ast.Call)
                         and isinstance(n.func, ast.Name) and n.func.id == "register_write_handler"
                         and n.args and isinstance(n.args[0], ast.Constant) and n.args[0].value == "vrcforge_unpack_prefab")

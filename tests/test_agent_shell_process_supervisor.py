@@ -773,25 +773,25 @@ def test_gateway_ignores_forged_process_owner_fields(tmp_path: Path) -> None:
         write=True,
     )
 
-    started = gateway.call_tool(
+    started = gateway.tool_calls.call_tool(
         "fixture_shell_execute",
         {"command": "fixture", "background": True},
         agent_name="agent-a",
     )["result"]
     assert started["status"] == "running"
-    forged = gateway.call_tool(
+    forged = gateway.tool_calls.call_tool(
         "fixture_shell_process",
         {"action": "list", "runtimeSessionId": "agent:agent-a"},
         agent_name="agent-b",
     )["result"]
     assert forged["count"] == 0
-    owned = gateway.call_tool(
+    owned = gateway.tool_calls.call_tool(
         "fixture_shell_process",
         {"action": "list"},
         agent_name="agent-a",
     )["result"]
     assert owned["count"] == 1
-    forged_control = gateway.call_tool(
+    forged_control = gateway.tool_calls.call_tool(
         "fixture_shell_process",
         {"action": "poll", "sessionId": started["sessionId"]},
         agent_name="agent-a",
@@ -799,7 +799,7 @@ def test_gateway_ignores_forged_process_owner_fields(tmp_path: Path) -> None:
     assert forged_control["status"] == "not_executed", forged_control
     assert "not found" in forged_control["outcome"]["why"]
     assert process.writes == []
-    controlled = gateway.call_tool(
+    controlled = gateway.tool_calls.call_tool(
         "fixture_shell_process",
         {
             "action": "poll",
@@ -809,7 +809,7 @@ def test_gateway_ignores_forged_process_owner_fields(tmp_path: Path) -> None:
         agent_name="agent-a",
     )
     assert controlled["result"]["session"]["sessionId"] == started["sessionId"]
-    written = gateway.call_tool(
+    written = gateway.tool_calls.call_tool(
         "fixture_shell_process",
         {
             "action": "write",

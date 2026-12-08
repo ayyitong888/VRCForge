@@ -234,9 +234,25 @@ def test_shader_vision_protection_owner_has_no_direct_execution_or_migration_sea
     assert "request_supervised_multi_capture: SupervisedCaptureRequestPort" in source
 
 
+def _registration_calls(name: str) -> str:
+    paths = [
+        ROOT / "dashboard_server.py",
+        ROOT / "backend/tools/general.py",
+        *(ROOT / "backend/host").glob("register_*.py"),
+    ]
+    calls = []
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and (
+                isinstance(node.func, ast.Attribute) and node.func.attr == name
+                or isinstance(node.func, ast.Name) and node.func.id == name
+            ):
+                calls.append(ast.unparse(node))
+    return "\n".join(calls)
+
+
 def test_dashboard_routes_and_mcp_entries_use_the_typed_controller_only() -> None:
-    source = (ROOT / "dashboard_server.py").read_text(encoding="utf-8")
-    tree = ast.parse(source)
     import dashboard_server as dashboard
     from backend.unity import capture
 
@@ -279,19 +295,7 @@ def test_dashboard_routes_and_mcp_entries_use_the_typed_controller_only() -> Non
         assert result == {"from": method}
         operation.assert_called_once()
 
-    registry = next(
-        node
-        for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name == "register_agent_gateway_tools"
-    )
-    tool_calls = [
-        node
-        for node in ast.walk(registry)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "register_tool"
-    ]
-    tool_source = "\n".join(ast.get_source_segment(source, call) or "" for call in tool_calls)
+    tool_source = _registration_calls("register_tool")
     for method in (
         "scan_shader_materials",
         "generate_shader_material_plan",
@@ -306,7 +310,7 @@ def test_dashboard_routes_and_mcp_entries_use_the_typed_controller_only() -> Non
         "request_protection_apply",
         "request_protection_remove",
     ):
-        assert f"SHADER_VISION_PROTECTION.{method}" in tool_source
+        assert f"shader_vision_protection.{method}" in tool_source
     assert "audit_latest_managed_screenshot_for_agent" in tool_source
     assert "audit_avatar_screenshot_sync(VisionAuditRequest())" in inspect.getsource(
         capture.audit_latest_managed_screenshot_for_agent
@@ -332,32 +336,19 @@ def test_dashboard_keeps_only_approved_execution_roots_and_raw_capture_request_p
             "capture_avatar_multi_screenshot_sync",
         }
     )
-    capture_adapter = next(
-        node
-        for node in tree.body
-        if isinstance(node, ast.FunctionDef)
-        and node.name == "request_supervised_vision_capture"
-    )
-    capture_source = ast.get_source_segment(source, capture_adapter) or ""
-    assert "AGENT_GATEWAY.approval_transactions.create_apply_request" in capture_source
-    assert '"target_tool": target_tool' in capture_source
-    assert '"arguments": request.model_dump(by_alias=True)' in capture_source
-    assert '"reason": reason' in capture_source
-    assert "request_supervised_unity_write" not in capture_source
+    from backend.application.capture import request_supervised_vision_capture
 
-    registry = next(
-        node
-        for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name == "register_agent_gateway_tools"
-    )
-    tool_calls = [
-        ast.get_source_segment(source, node) or ""
-        for node in ast.walk(registry)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "register_tool"
-    ]
-    exposed = "\n".join(tool_calls)
+    request = Mock()
+    request.model_dump.return_value = {"avatarPath": "Avatar"}
+    approvals = Mock()
+    result = request_supervised_vision_capture("capture", request, reason="preview", approvals=approvals)
+    request.model_dump.assert_called_once_with(by_alias=True)
+    approvals.create_apply_request.assert_called_once_with({
+        "target_tool": "capture", "arguments": {"avatarPath": "Avatar"}, "reason": "preview",
+    })
+    assert result is approvals.create_apply_request.return_value
+
+    exposed = _registration_calls("register_tool")
     for forbidden in (
         "apply_shader_material_plan_approved_sync",
         "restore_shader_material_plan_approved_sync",
@@ -373,21 +364,7 @@ def test_dashboard_keeps_only_approved_execution_roots_and_raw_capture_request_p
     ):
         assert forbidden not in exposed
 
-    write_calls = "\n".join(
-        ast.get_source_segment(source, node) or ""
-        for node in ast.walk(registry)
-        if isinstance(node, ast.Call)
-        and (
-            (
-                isinstance(node.func, ast.Attribute)
-                and node.func.attr == "register_write_handler"
-            )
-            or (
-                isinstance(node.func, ast.Name)
-                and node.func.id == "register_write_handler"
-            )
-        )
-    )
+    write_calls = _registration_calls("register_write_handler")
     for executor in (
         "apply_shader_material_plan_approved_sync",
         "restore_shader_material_plan_approved_sync",

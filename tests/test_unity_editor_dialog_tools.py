@@ -167,7 +167,7 @@ def test_standalone_reload_uses_generic_approval_without_core_binding(context, m
     )
     gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_handle_unity_editor_dialog", "project")
 
-    result = gateway.call_external_mcp_tool("vrcforge_handle_unity_editor_dialog", arguments)
+    result = gateway.external_tools.call_external_mcp_tool("vrcforge_handle_unity_editor_dialog", arguments)
 
     if execution_mode == "roslyn_full_auto":
         assert result["status"] == "done"
@@ -289,7 +289,7 @@ def test_external_mcp_dismiss_uses_native_lane_without_core(context, monkeypatch
         tools.handle_unity_editor_dialog, request_preparer=tools.prepare_unity_editor_dialog_action,
         pre_write_checkpoint_required=False)
     gateway.external_catalog.register_external_mcp_unity_tool("vrcforge_handle_unity_editor_dialog", "project")
-    result = gateway.call_external_mcp_tool("vrcforge_handle_unity_editor_dialog", args)
+    result = gateway.external_tools.call_external_mcp_tool("vrcforge_handle_unity_editor_dialog", args)
     assert result["status"] == "done", result
     close.assert_called_once_with(4242, 101)
     click.assert_not_called()

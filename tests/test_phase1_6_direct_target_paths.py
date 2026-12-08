@@ -1,8 +1,8 @@
 from __future__ import annotations
+from unity_execution_plans_scene import build_scene_execution_plan
 
 import base64
 import copy
-from dataclasses import replace
 import hashlib
 from pathlib import Path
 from typing import Any
@@ -154,7 +154,7 @@ def _register_direct_property_tools(
         return prepare_component_property_checkpoint(
             project_root,
             arguments,
-            build_plan=dashboard_server.build_scene_execution_plan,
+            build_plan=build_scene_execution_plan,
             inspect_owner=_get_property,
             prepare=fake_prepare,
         )
@@ -173,12 +173,12 @@ def _register_direct_property_tools(
         "medium",
         _set_property,
         checkpoint_prepare_handler=_prepare_checkpoint,
-        approved_execution_plan_builder=lambda args: dashboard_server.build_scene_execution_plan("vrcforge_set_property", args),
+        approved_execution_plan_builder=lambda args: build_scene_execution_plan("vrcforge_set_property", args),
         requires_approved_execution_context=True,
     )
-    gateway.approval_transactions._ports = replace(
-        gateway.approval_transactions._ports,
-        is_unity_project_root=lambda root: str(root) in fake_cores or Path(root).is_dir(),
+    monkeypatch.setattr(
+        "backend.approval.transactions.is_unity_project_root",
+        lambda root: str(root) in fake_cores or Path(root).is_dir(),
     )
 
 

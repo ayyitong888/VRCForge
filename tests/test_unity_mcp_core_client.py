@@ -991,7 +991,7 @@ def test_agent_gateway_persists_outer_to_core_request_trace_when_handler_strips_
         write=False,
     )
     try:
-        outcome = gateway.call_tool("vrcforge_trace_fixture", {}, agent_name="trace-test")
+        outcome = gateway.tool_calls.call_tool("vrcforge_trace_fixture", {}, agent_name="trace-test")
     finally:
         server.close()
 
@@ -1054,7 +1054,7 @@ def test_agent_gateway_persists_outer_to_core_request_trace_on_core_failure(
         write=False,
     )
 
-    outcome = gateway.call_tool("vrcforge_failure_trace_fixture", {}, agent_name="trace-test")
+    outcome = gateway.tool_calls.call_tool("vrcforge_failure_trace_fixture", {}, agent_name="trace-test")
 
     assert outcome["status"] == "failed"
     trace = outcome["requestTrace"]

@@ -58,9 +58,9 @@ def test_manual_checkpoint_archives_and_restores_project_files_including_package
 
     request = {"projectPath": str(project)}
     with gateway.resources.resource_context(session):
-        proposal = gateway.call_external_mcp_tool(tool, request)
+        proposal = gateway.external_tools.call_external_mcp_tool(tool, request)
         assert proposal["status"] == "awaiting_approval", proposal
-        receipt = gateway.call_external_mcp_tool(tool, {
+        receipt = gateway.external_tools.call_external_mcp_tool(tool, {
             **request,
             "confirmation": review_external_proposal(gateway, proposal),
         })

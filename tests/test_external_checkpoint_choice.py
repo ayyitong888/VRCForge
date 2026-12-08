@@ -58,7 +58,7 @@ def arguments(project, **extra):
 
 def call(gateway, args, session="external:first"):
     with gateway.resources.resource_context(session):
-        return gateway.call_external_mcp_tool(TOOL, args)
+        return gateway.external_tools.call_external_mcp_tool(TOOL, args)
 
 
 def events(gateway):

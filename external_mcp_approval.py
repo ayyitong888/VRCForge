@@ -34,6 +34,20 @@ if TYPE_CHECKING:
 class ExternalMcpApproval:
     """Approval state and receipt projection owned by the Gateway."""
 
+    def read_confirmation_context(self, operation_id: str, target: str) -> tuple[str, dict[str, Any]] | None:
+        with self._lock:
+            record = self._external_mcp_write_confirmations.get(operation_id)
+            if record is None or record.get("targetTool") != target:
+                return None
+            prepared = ensure_dict(record.get("prepared"))
+            return record.get("knowledgeContextId") or "", dict(ensure_dict(prepared.get("arguments")))
+
+    def remember_confirmation_context(self, operation_id: str, context_id: str) -> None:
+        with self._lock:
+            record = self._external_mcp_write_confirmations.get(operation_id)
+            if record is not None:
+                record.setdefault("knowledgeContextId", context_id)
+
     def _propose_external_mcp_write(
         self,
         prepared: Mapping[str, Any],
@@ -608,7 +622,7 @@ def create_agent_mcp_app(
     ) -> dict[str, Any]:
         # Keep a started operation and its receipt in the same worker. Closing
         # the response stream can cancel the await, while the operation settles.
-        result = withdrawn if withdrawn is not None else gateway.call_external_mcp_tool(
+        result = withdrawn if withdrawn is not None else gateway.external_tools.call_external_mcp_tool(
             name, arguments, agent_name="mcp-agent",
         )
         try:

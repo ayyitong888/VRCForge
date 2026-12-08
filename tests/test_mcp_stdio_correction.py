@@ -180,11 +180,11 @@ def test_external_blendshape_argument_error_precedes_unity_dispatch(tmp_path, mo
         calls.append(arguments)
         return {"ok": True}
 
-    monkeypatch.setattr(gateway, "_call_external_mcp_read_tool", read)
+    monkeypatch.setattr(gateway.external_tools, "call_read_tool", read)
     name = "vrcforge_scan_blendshapes"
     gateway.register_tool(name, "Scan blendshapes", "avatar", lambda _: {}, write=False)
     valid = {"projectPath": str(tmp_path), "scope": "all", "blendshapeNames": ["Ears_on"]}
-    result = gateway.call_external_mcp_tool(name, {**valid, **invalid})
+    result = gateway.external_tools.call_external_mcp_tool(name, {**valid, **invalid})
     assert result["status"] == "failed"
     assert result["recoveryAction"] == "fix_and_retry"
     assert result["mutationStarted"] is False
@@ -194,12 +194,13 @@ def test_external_blendshape_argument_error_precedes_unity_dispatch(tmp_path, mo
     if field == "blendshapeNames":
         assert issue["example"] == ["Ears_on"]
     assert calls == []
-    assert gateway.call_external_mcp_tool(name, valid)["ok"] is True
+    assert gateway.external_tools.call_external_mcp_tool(name, valid)["ok"] is True
     assert calls == [valid]
 
 
 def test_external_project_guard_and_argument_correction_share_schema(tmp_path, monkeypatch):
     import agent_gateway
+    from backend.application import external_agent
 
     gateway = agent_gateway.AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     config = gateway.external_config.ensure_config()
@@ -214,8 +215,9 @@ def test_external_project_guard_and_argument_correction_share_schema(tmp_path, m
         projected.append(tool)
         return project_schema
 
+    monkeypatch.setattr(external_agent, "canonical_unity_read_tool_input_schema", project)
     monkeypatch.setattr(agent_gateway, "canonical_unity_read_tool_input_schema", project)
-    response = gateway.call_external_mcp_tool(name, {"project_path": str(tmp_path), "scope": "wrong"})
+    response = gateway.external_tools.call_external_mcp_tool(name, {"project_path": str(tmp_path), "scope": "wrong"})
     assert response["recoveryAction"] == "fix_and_retry"
     assert response["issues"][0]["path"] == "scope"
     assert projected == [name]
@@ -250,7 +252,7 @@ def test_external_write_branch_error_returns_tool_result_before_target_binding(t
     assert receipt["toolRoutingStarted"] is False and receipt["mutationStarted"] is False
     assert any("never both" in issue["expected"] for issue in receipt["issues"])
     assert json.loads(result["content"][0]["text"])["issues"] == receipt["issues"]
-    valid = gateway.call_external_mcp_tool(name, {
+    valid = gateway.external_tools.call_external_mcp_tool(name, {
         "projectPath": str(tmp_path),
         "sourceAssetPath": "Assets/Example.mat",
         "destinationAssetPath": "Assets/VRCForgeGenerated/Example.mat",

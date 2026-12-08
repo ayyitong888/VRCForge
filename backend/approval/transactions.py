@@ -1658,7 +1658,7 @@ class AgentApprovalTransactionService:
         bounded_verification_profile = str(verification_profile or "").strip()[:80]
         if bounded_verification_profile and verification_finalize_handler is None:
             raise ValueError("A declared write verification profile requires a finalize handler.")
-        self._ports.state.write_handlers[name] = AgentWriteHandler(
+        registered = AgentWriteHandler(
             name=name,
             description=description,
             risk_level=risk_level,
@@ -1681,6 +1681,8 @@ class AgentApprovalTransactionService:
             closed_project_archive_check=closed_project_archive_check,
             effect_declared=effect_declared,
         )
+        with self._ports.state.shared_state_lock:
+            self._ports.state.write_handlers[name] = registered
 
     def registered_write_target_names(self) -> set[str]:
         with self._ports.state.shared_state_lock:

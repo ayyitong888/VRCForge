@@ -76,7 +76,7 @@ def test_runtime_import_and_external_import_run_without_execution_target_binding
     assert "executionTarget" not in prepared[0]
     assert "executionTarget" not in approval["arguments"]
 
-    proposal = gateway.call_external_mcp_tool(OUTFIT_IMPORT_TOOL, arguments)
+    proposal = gateway.external_tools.call_external_mcp_tool(OUTFIT_IMPORT_TOOL, arguments)
     assert proposal["status"] == "awaiting_approval"
     assert len(prepared) == 2
 

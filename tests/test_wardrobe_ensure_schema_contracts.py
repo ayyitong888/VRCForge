@@ -1,4 +1,5 @@
 """Actual registered wardrobe/ensure schema projections; no Unity writes."""
+from unity_execution_plans_scene import build_ensure_animator_state_request
 import pytest
 from jsonschema import Draft202012Validator
 
@@ -62,12 +63,12 @@ def test_ensure_aliases_keep_defaults_except_write_defaults(descriptors):
     args = {**identity, "projectPath": "X:/FixtureProject", "layer_name": "Wardrobe", "state_name": "Dress", "parameter_name": "Clothes"}
     schema = catalog["vrcforge_preview_ensure_animator_state"]["inputSchema"]
     Draft202012Validator(schema).validate(args)
-    request = server.build_ensure_animator_state_request(args, True)
+    request = build_ensure_animator_state_request(args, True)
     assert request["parameterType"] == schema["properties"]["parameterType"]["default"] == "Int"
     assert request["conditionMode"] == schema["properties"]["conditionMode"]["default"] == "Equals"
     assert "default" not in schema["properties"]["writeDefaults"]
     assert "writeDefaults" not in request
-    assert server.build_ensure_animator_state_request({**args, "write_defaults": "false"}, True)["writeDefaults"] is False
+    assert build_ensure_animator_state_request({**args, "write_defaults": "false"}, True)["writeDefaults"] is False
     assert list(Draft202012Validator(schema).iter_errors(identity))
 
 

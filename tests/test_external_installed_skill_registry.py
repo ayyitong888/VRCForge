@@ -64,7 +64,7 @@ def write_installed_skill(
 
 
 def external_result(tool: str, params: dict[str, object] | None = None) -> dict[str, object]:
-    return dashboard_server.AGENT_GATEWAY.call_external_mcp_tool(tool, params or {})
+    return dashboard_server.AGENT_GATEWAY.external_tools.call_external_mcp_tool(tool, params or {})
 
 
 def test_installed_skill_tools_are_lazy_read_only_in_both_exposure_layers(tmp_path: Path) -> None:

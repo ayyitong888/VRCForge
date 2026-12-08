@@ -38,7 +38,7 @@ def test_optional_bound_read_publishes_verified_identity(tmp_path, monkeypatch):
         tool_name="vrcforge_scan_animation_bindings",
     )
     arguments = {"projectPath": str(tmp_path), "executionTarget": target}
-    result = gateway.call_external_mcp_tool("vrcforge_scan_animation_bindings", arguments)
+    result = gateway.external_tools.call_external_mcp_tool("vrcforge_scan_animation_bindings", arguments)
     gateway.resources.publish_mcp_tool_result_resource("vrcforge_scan_animation_bindings", arguments, result, source_mode="test")
     receipt = gateway.resources.read_mcp_resource(result["operationResource"])["structuredContent"]
 
@@ -51,7 +51,7 @@ def test_optional_bound_read_publishes_verified_identity(tmp_path, monkeypatch):
 
 def test_ordinary_unbound_read_keeps_its_existing_behavior(tmp_path, monkeypatch):
     gateway = _gateway(tmp_path, monkeypatch, lambda _: {"ok": True, "materials": []})
-    result = gateway.call_external_mcp_tool("vrcforge_scan_materials", {"projectPath": str(tmp_path)})
+    result = gateway.external_tools.call_external_mcp_tool("vrcforge_scan_materials", {"projectPath": str(tmp_path)})
     assert result["status"] in {"ok", "empty"}
     assert "executionTarget" not in result
 

@@ -61,13 +61,13 @@ def test_external_write_obeys_per_action_approval_mode(tmp_path: Path, risk: str
         assert gateway.approval_transactions.permission_state()["perActionApproval"] is True
     else:
         assert gateway.approval_transactions.permission_state()["autoApprove"] is True
-    result = gateway.call_external_mcp_tool("vrcforge_permission_probe", {"value": 1})
+    result = gateway.external_tools.call_external_mcp_tool("vrcforge_permission_probe", {"value": 1})
     assert result["status"] == "awaiting_approval"
     assert executed == []
     if mode == "auto":
         assert "independent approval reviewer" in result["reason"]
     confirmation = review_external_proposal(gateway, result, decision)
-    resolved = gateway.call_external_mcp_tool("vrcforge_permission_probe", {"value": 1, "confirmation": confirmation})
+    resolved = gateway.external_tools.call_external_mcp_tool("vrcforge_permission_probe", {"value": 1, "confirmation": confirmation})
     assert resolved["status"] == ("pending" if decision == "approve" else "denied")
     assert executed == ([{"value": 1}] if decision == "approve" else [])
     assert len(reviews) == (1 if mode == "auto" else 0)
@@ -105,7 +105,7 @@ def test_external_auto_uses_only_the_app_review_for_eligible_writes(
         return decision
 
     gateway.approval_transactions.auto_approval_reviewer = app_review
-    result = gateway.call_external_mcp_tool(name, {"value": 1})
+    result = gateway.external_tools.call_external_mcp_tool(name, {"value": 1})
 
     assert result["status"] == expected
     assert executed == ([{"value": 1}] if expected == "pending" else [])
@@ -130,5 +130,5 @@ def test_external_auto_without_app_task_context_waits_for_manual_review(tmp_path
         record, lambda _prompt: pytest.fail("No App task context to review"),
     )
 
-    result = gateway.call_external_mcp_tool(name, {"value": 1})
+    result = gateway.external_tools.call_external_mcp_tool(name, {"value": 1})
     assert result["status"] == "awaiting_approval"
