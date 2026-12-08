@@ -16,6 +16,7 @@ from chat_attachment_vault import ChatAttachmentVault, bind_attachment_inspectio
 from native_tool_images import collect_tool_images
 from backend.tools.contracts import EXPOSURE_LAYER_PLANNING
 from backend.context.observations import planner_read_output_evidence
+from tests.app_turn_fixture import bind_app_turns
 from tests.test_native_runtime_gateway import call, finish as finish_native_turn, setup_gateway
 
 
@@ -172,7 +173,7 @@ def test_chat_pdf_uses_existing_vault_attachment_reference(tmp_path, monkeypatch
     ])
     gateway.register_tool(name, "When to use: inspect a chat attachment. When NOT to use: read other files.",
                           "plan/preview", handler, write=False)
-    monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
+    bind_app_turns(monkeypatch, dashboard, gateway)
     with TestClient(dashboard.app) as client:
         response = client.post("/api/app/agent/message", json={
             "message": "Read the uploaded PDF.", "chatId": "pdf-chat", "clientTurnId": "read-owned-pdf",

@@ -31,9 +31,9 @@ def test_runtime_mutation_does_not_block_event_loop(operation, monkeypatch):
                 ticks += 1
                 await asyncio.sleep(0.005)
 
-        gateway = SimpleNamespace(turns=SimpleNamespace(cancellation=SimpleNamespace(request_runtime_cancel=slow_result)), runtime_runs=SimpleNamespace(list_runs=lambda **kwargs: {}))
         queue = SimpleNamespace(submit_runtime_steer=slow_result, enqueue_runtime_followup=slow_result)
-        monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+        monkeypatch.setattr(composition.APP_TURNS.engine.cancellation, "request_runtime_cancel", slow_result)
+        monkeypatch.setattr(composition.APP_TURNS, "runs", SimpleNamespace(list_runs=lambda **kwargs: {}))
         monkeypatch.setattr(composition, "RUNTIME_QUEUE_PORT", queue)
         monkeypatch.setattr(composition.EVENT_BUS, "broadcast", AsyncMock())
         if operation == "cancel":
@@ -71,10 +71,9 @@ def test_runtime_cancel_acknowledges_stop_before_owned_work_cleanup(monkeypatch)
         return {"ok": True, "status": "cancel_requested", "dispatchStopped": True}
 
     async def exercise():
-        gateway = SimpleNamespace(turns=SimpleNamespace(cancellation=SimpleNamespace(request_runtime_cancel=request_stop)))
         background = BackgroundTasks()
         notifications = []
-        monkeypatch.setattr(composition, "AGENT_GATEWAY", gateway)
+        monkeypatch.setattr(composition.APP_TURNS.engine.cancellation, "request_runtime_cancel", request_stop)
         monkeypatch.setattr(composition.EVENT_BUS, "broadcast_from_sync", lambda *event: notifications.append(event))
         route = post_endpoint("/api/app/agent/runs/cancel")
         request = SimpleNamespace(session_id="session", turn_id="turn", client_turn_id="cid", reason="user_stop")
