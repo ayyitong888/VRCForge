@@ -1,7 +1,5 @@
-"""Execute the real async route bodies with slow synchronous service ports."""
-import ast
+"""Exercise the registered async routes with slow synchronous service ports."""
 import asyncio
-from pathlib import Path
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -10,19 +8,16 @@ from fastapi import BackgroundTasks
 import pytest
 
 from dashboard_api_models import AgentRuntimeQueueRequest
+import dashboard_server
 
 
-def load_route(name, namespace):
-    tree = ast.parse((Path(__file__).resolve().parents[1] / "dashboard_server.py").read_text(encoding="utf-8"))
-    node = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == name)
-    node.decorator_list = []
-    module = ast.Module(body=[ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0), node], type_ignores=[])
-    exec(compile(ast.fix_missing_locations(module), "dashboard_server.py", "exec"), namespace)
-    return namespace[name]
+def post_endpoint(path):
+    return next(route.endpoint for route in dashboard_server.app.routes
+                if route.path == path and "POST" in route.methods)
 
 
 @pytest.mark.parametrize("operation", ["cancel", "steer", "enqueue"])
-def test_runtime_mutation_does_not_block_event_loop(operation):
+def test_runtime_mutation_does_not_block_event_loop(operation, monkeypatch):
     def slow_result(*args, **kwargs):
         time.sleep(0.15)
         return {"ok": True, "accepted": True}
@@ -38,12 +33,14 @@ def test_runtime_mutation_does_not_block_event_loop(operation):
 
         gateway = SimpleNamespace(request_runtime_cancel=slow_result, runtime_runs=SimpleNamespace(list_runs=lambda **kwargs: {}))
         queue = SimpleNamespace(submit_runtime_steer=slow_result, enqueue_runtime_followup=slow_result)
-        namespace = {"asyncio": asyncio, "AGENT_GATEWAY": gateway, "RUNTIME_QUEUE_PORT": queue,
-                     "EVENT_BUS": SimpleNamespace(broadcast=AsyncMock()), "AgentGatewayError": RuntimeError}
-        route = load_route("app_agent_runtime_cancel" if operation == "cancel" else "app_agent_runtime_queue", namespace)
+        monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+        monkeypatch.setattr(dashboard_server, "RUNTIME_QUEUE_PORT", queue)
+        monkeypatch.setattr(dashboard_server.EVENT_BUS, "broadcast", AsyncMock())
         if operation == "cancel":
+            route = post_endpoint("/api/app/agent/runs/cancel")
             request = SimpleNamespace(session_id="session", turn_id="turn", client_turn_id="cid", reason="user stop")
         else:
+            route = post_endpoint("/api/app/agent/runs/queue")
             request = AgentRuntimeQueueRequest(
                 sessionId="session", laneId="session", clientTurnId="cid",
                 targetClientTurnId="owner" if operation == "steer" else None,
@@ -66,7 +63,7 @@ def test_runtime_mutation_does_not_block_event_loop(operation):
 
     asyncio.run(exercise())
 
-def test_runtime_cancel_acknowledges_stop_before_owned_work_cleanup():
+def test_runtime_cancel_acknowledges_stop_before_owned_work_cleanup(monkeypatch):
     cleaned = []
 
     def request_stop(params, *, defer_cleanup):
@@ -77,13 +74,9 @@ def test_runtime_cancel_acknowledges_stop_before_owned_work_cleanup():
         gateway = SimpleNamespace(request_runtime_cancel=request_stop)
         background = BackgroundTasks()
         notifications = []
-        namespace = {
-            "asyncio": asyncio,
-            "AGENT_GATEWAY": gateway,
-            "EVENT_BUS": SimpleNamespace(broadcast_from_sync=lambda *event: notifications.append(event)),
-            "AgentGatewayError": RuntimeError,
-        }
-        route = load_route("app_agent_runtime_cancel", namespace)
+        monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+        monkeypatch.setattr(dashboard_server.EVENT_BUS, "broadcast_from_sync", lambda *event: notifications.append(event))
+        route = post_endpoint("/api/app/agent/runs/cancel")
         request = SimpleNamespace(session_id="session", turn_id="turn", client_turn_id="cid", reason="user_stop")
         payload = await route(request, background)
 

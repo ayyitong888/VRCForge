@@ -6,6 +6,8 @@ import tempfile
 from pathlib import Path
 import pytest
 
+from backend.sessions import project_index as chat_project_index
+from backend.sessions import repair as chat_repair
 import dashboard_server
 from agent_gateway import AgentGateway
 from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING
@@ -22,10 +24,10 @@ def test_repair_readback_preserves_records_and_rejects_damaged_backup(tmp_path, 
     original = json.dumps({"version": 1, "chats": [valid, 17]}).encode() if partial else b'{"chats":['
     path.write_bytes(original)
     digest = hashlib.sha256(original).hexdigest()
-    key = dashboard_server.normalize_chat_project_key(str(project))
+    key = chat_project_index.normalize_chat_project_key(str(project))
     store_id = "session.chat.project." + hashlib.sha256(key.encode()).hexdigest()[:16]
     args = {"projectPath": str(project), "storeId": store_id, "expectedDigest": digest}
-    result = dashboard_server.repair_project_chat_store_sync(args)
+    result = chat_repair.repair_project_chat_store_sync(args)
     assert result["ok"] and result["verified"]
     assert target_effect_verified(result)
     assert result["status"] == ("repaired" if partial else "quarantined")
@@ -33,7 +35,7 @@ def test_repair_readback_preserves_records_and_rejects_damaged_backup(tmp_path, 
         assert json.loads(path.read_text())["chats"] == [valid]
     else:
         assert not path.exists()
-    repeated = dashboard_server.repair_project_chat_store_sync(args)
+    repeated = chat_repair.repair_project_chat_store_sync(args)
     assert repeated["status"] == "already_repaired" and repeated["verified"]
     assert target_effect_verified(repeated)
     backup = path.parent / result["backupBasename"]
@@ -43,7 +45,7 @@ def test_repair_readback_preserves_records_and_rejects_damaged_backup(tmp_path, 
         backup.write_bytes(b"unexpected content")
     target = SessionStoreTarget(store_id, path, "project_owned", "json", required_list_field="chats", required_list_item_kind="chat")
     assert verify_session_store_repair(target, digest)["state"] == "failed"
-    assert not dashboard_server.repair_project_chat_store_sync(args)["ok"]
+    assert not chat_repair.repair_project_chat_store_sync(args)["ok"]
 
 
 def _project(root: Path) -> Path:
@@ -70,7 +72,7 @@ def test_external_chat_repair_is_execution_only_and_keeps_real_approval_boundary
             "vrcforge_repair_project_chat_store",
             "Repair a digest-bound project chat transcript store after explicit approval.",
             "medium",
-            dashboard_server.repair_project_chat_store_sync,
+            chat_repair.repair_project_chat_store_sync,
             external_mcp_capability="digest_bound_chat_store_repair_v1",
         )
         name = "vrcforge_repair_project_chat_store"
@@ -83,7 +85,7 @@ def test_external_chat_repair_is_execution_only_and_keeps_real_approval_boundary
         assert "executionTarget" not in descriptor["inputSchema"]["properties"]
         assert {"projectPath", "projectRoot", "expectedDigest", "storeId"} <= set(descriptor["inputSchema"]["properties"])
 
-        key = dashboard_server.normalize_chat_project_key(str(project))
+        key = chat_project_index.normalize_chat_project_key(str(project))
         store_id = "session.chat.project." + hashlib.sha256(key.encode()).hexdigest()[:16]
         arguments = {
             "projectRoot": str(project),

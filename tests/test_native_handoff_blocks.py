@@ -1,4 +1,6 @@
 from __future__ import annotations
+from backend.sessions import attachments as chat_attachments
+
 
 import json
 from threading import RLock
@@ -187,11 +189,11 @@ def test_inline_app_image_uses_chat_vault_and_rejects_invalid_material(tmp_path,
     from chat_attachment_vault import ChatAttachmentVault, bind_attachment_inspection_chat
 
     store = ChatAttachmentVault(tmp_path)
-    monkeypatch.setattr(dashboard_server, "chat_attachment_vault_store", lambda: store)
+    monkeypatch.setattr(chat_attachments, "chat_attachment_vault_store", lambda: store)
     data = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42m"
             "P8/x8AAwMCAO+/xLkAAAAASUVORK5CYII=")
     original = [{"name": "screenshot", "dataUrl": data}, {"name": "broken.png", "dataUrl": "data:image/png;base64,?"}]
-    archived = dashboard_server._vault_inline_runtime_images(original, "owner-chat")
+    archived = chat_attachments._vault_inline_runtime_images(original, "owner-chat")
     assert archived[0]["dataUrl"] == data and "vaultPayloadHash" not in original[0]
     assert archived[1] == original[1]
     with bind_attachment_inspection_chat(("owner-chat",)):

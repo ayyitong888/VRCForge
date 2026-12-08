@@ -1,3 +1,6 @@
+from backend.sessions import project_index as chat_project_index
+from backend.sessions import transcripts
+
 from contextlib import contextmanager
 import asyncio
 import json
@@ -82,8 +85,8 @@ def test_title_source_survives_production_storage_and_snapshot_transport(tmp_pat
     from chat_snapshot_transport import snapshot_page
     from dashboard_api_models import ChatTranscriptsRequest
 
-    monkeypatch.setattr(server, "chat_transcripts_path", lambda: tmp_path / "chats.json")
-    monkeypatch.setattr(server, "chat_project_index_path", lambda: tmp_path / "projects.json")
+    monkeypatch.setattr(chat_project_index, "chat_transcripts_path", lambda: tmp_path / "chats.json")
+    monkeypatch.setattr(chat_project_index, "chat_project_index_path", lambda: tmp_path / "projects.json")
     chats = [
         {"id": "auto-chat", "title": "First request", "titleSource": "auto", "items": [
             {"id": "auto-user", "type": "user", "text": "first"},
@@ -92,7 +95,7 @@ def test_title_source_survives_production_storage_and_snapshot_transport(tmp_pat
             {"id": "manual-user", "type": "user", "text": "first"},
         ]},
     ]
-    result, _, _ = server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=chats))
+    result, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=chats))
     assert result["ok"] is True
     saved = json.loads((tmp_path / "chats.json").read_text(encoding="utf-8"))["chats"]
     assert [chat["titleSource"] for chat in saved] == ["auto", "manual"]

@@ -1,4 +1,6 @@
 from __future__ import annotations
+from backend.transport import models as chat_models
+
 
 import pytest
 from PIL import Image
@@ -8,6 +10,7 @@ from chat_resource_image import read_chat_scene_image_resource
 from backend.external.resource_contract import McpResourceError
 from mcp_resource_registry import McpResourceRegistry
 from scene_capture_preview import publish_scene_capture_preview
+from backend.sessions import handoff as session_handoff_storage
 import dashboard_server as server
 from starlette.requests import Request
 from fastapi.testclient import TestClient
@@ -117,15 +120,15 @@ def test_authenticated_chat_image_endpoint_uses_scoped_chat_and_registry(tmp_pat
         lookups.append((chat_id, scope))
         return chat if chat_id == chat["id"] and scope == str(project) else None
 
-    monkeypatch.setattr(server, "_load_handoff_chat", load_chat)
-    request = server.ChatResourceImageRequest(
+    monkeypatch.setattr(session_handoff_storage, "_load_handoff_chat", load_chat)
+    request = chat_models.ChatResourceImageRequest(
         uri=uri,
         chatId=chat["id"],
         projectPath=str(project),
         sessionId=session_id,
         clientTurnId=client_turn_id,
     )
-    result = server.app_agent_resource_image(request)
+    result = next(route.endpoint for route in server.app.routes if route.name == "app_agent_resource_image")(request)
     assert result["ok"] is True
     assert result["mimeType"] == "image/png"
     assert result["sha256"]
@@ -148,7 +151,7 @@ def test_chat_image_http_route_is_registered_and_requires_app_auth(tmp_path, mon
     monkeypatch.setattr(server.AGENT_GATEWAY.resources, "registry", registry)
     monkeypatch.setattr(server.APP_AUTH, "required", True)
     monkeypatch.setattr(server.APP_AUTH, "session_token", "isolated-chat-resource-test-token")
-    monkeypatch.setattr(server, "_load_handoff_chat", lambda chat_id, scope: (
+    monkeypatch.setattr(session_handoff_storage, "_load_handoff_chat", lambda chat_id, scope: (
         chat if chat_id == chat["id"] and scope == str(project) else None
     ))
     body = {

@@ -30,6 +30,7 @@ PROJECT_CATALOG_REGISTRATIONS: ProjectCatalogRegistrationService
 PROJECT_LIFECYCLES: ProjectLifecycleService
 PROJECT_MEMORY_INDEX_DIR: Path
 PROJECT_PREFS_MAX_PATHS = 64
+PROJECT_PREFS_FILENAME = "custom-projects.json"
 _DESKTOP_MANAGER_REGISTRATION_LOCK = Lock()
 ManagerLocator = Callable[[], Iterable[Mapping[str, Any]]]
 
@@ -45,7 +46,7 @@ def extract_project_root(payload: dict[str, Any]) -> Path | None:
 
 
 def project_prefs_path(constraints_path: Path) -> Path:
-    return constraints_path.parent / "custom-projects.json"
+    return constraints_path.parent / PROJECT_PREFS_FILENAME
 
 
 def load_project_prefs(path: Path) -> dict[str, Any]:

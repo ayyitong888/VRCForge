@@ -228,8 +228,8 @@ def test_authenticated_app_route_uses_exact_ledger_readback(tmp_path, monkeypatc
     ledger, _ = make_ledger(tmp_path)
     add_timeline(ledger, 0)
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", SimpleNamespace(runtime_runs=ledger))
-    assert dashboard_server.app_agent_runtime_timeline(sessionId="session", clientTurnId="client")["events"][0]["sequence"] == 0
-    assert any(route.path == "/api/app/agent/runs/timeline" for route in dashboard_server.app.routes)
+    route = next(route for route in dashboard_server.app.routes if route.path == "/api/app/agent/runs/timeline")
+    assert route.endpoint(sessionId="session", clientTurnId="client")["events"][0]["sequence"] == 0
 
 
 def test_timeline_route_inherits_existing_app_auth(tmp_path, monkeypatch):

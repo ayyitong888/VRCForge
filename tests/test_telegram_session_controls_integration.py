@@ -1,4 +1,5 @@
 """Offline complete session-control path, with isolated real transcript storage."""
+
 import asyncio
 import copy
 import os
@@ -28,6 +29,7 @@ async def worker(root):
         raise AssertionError("external network forbidden")
     socket.socket.connect = socket.create_connection = forbidden
     import dashboard_server as server
+    from backend.sessions import transcripts
     from dashboard_api_models import ChatTranscriptsRequest
     from channel_runtime_adapter import ChannelRuntimeAdapter
     from context_compaction import compact_context, normalize_compaction_recovery
@@ -99,7 +101,7 @@ async def worker(root):
                     {"id": f"a{turn}", "type": "agent", "response": {"ok": True, "plan": {"reply": "inspection complete " * 90, "summary": "Completed", "planner": "runtime", "shellNeeded": False}}}])
             snapshot = server._telegram_chat_snapshot()
             existing = snapshot["chats"]
-            saved, _, _ = server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[*existing, chat], sourceRevisions=snapshot["sourceRevisions"]))
+            saved, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[*existing, chat], sourceRevisions=snapshot["sourceRevisions"]))
             assert saved["ok"]
             store.set_binding(str(OWNER), scope, chat_id)
             store.watch_session(str(OWNER), scope, chat["sessionId"])

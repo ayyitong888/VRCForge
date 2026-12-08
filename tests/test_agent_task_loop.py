@@ -2029,7 +2029,7 @@ def test_checkpoint_from_applied_write_is_inline_after_approval_continuation() -
 
 
 def test_report_of_rejected_preview_keeps_the_action_failed() -> None:
-    from agent_runtime_run_ledger import AgentRuntimeRunLedger
+    from backend.sessions.runs import AgentRuntimeRunLedger
     from background_goal_runtime import classify_runtime_plan_outcome
 
     loop = AgentTaskLoop("Report the rejection of a read-only preview")

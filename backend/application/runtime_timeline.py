@@ -1,0 +1,90 @@
+"""Read tool details and timelines from live runs or archived chat records."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from backend.sessions import transcripts
+from backend.sessions.runs import AgentRuntimeRunLedger
+from chat_display_projection import detail_step, display_events, pick, response_events, run_owner, stored_steps
+
+
+class ChatTimelineNotFound(LookupError):
+    pass
+
+
+def read_tool_detail(
+    request: dict[str, Any],
+    *,
+    runtime_ledger: Callable[[], AgentRuntimeRunLedger],
+    live_tool_step: Callable[[], Callable[..., Any] | None],
+) -> dict[str, Any]:
+    if request.get("chatId") and request.get("itemId"):
+        item = transcripts._archived_display_item(request["chatId"], request["itemId"], request.get("projectPath", ""))
+        if item.get("type") == "result":
+            return {"ok": True, "step": {"kind": "shell", "result": item.get("result")}}
+        if item["type"] != "agent":
+            raise LookupError("The item does not contain a tool.")
+        response = item["response"]
+        events = response_events(response, item.get("timeline"))
+    elif isinstance(request.get("approvalId"), str) and request["approvalId"]:
+        return {"ok": True, "step": runtime_ledger().read_approval_step(request["approvalId"])}
+    elif all(isinstance(request.get(key), str) and request[key] for key in ("sessionId", "turnId", "clientTurnId")):
+        response = runtime_ledger().read_chat_turn(
+            request["sessionId"], request["clientTurnId"], request["turnId"], live_event=request.get("eventId", ""), include_recovery=False,
+            live_step=live_tool_step(),
+        )
+        if "liveStep" in response:
+            return {"ok": True, "step": response["liveStep"]}
+        events = response.get("timeline", [])
+    else:
+        raise LookupError("Tool invocation identity is missing.")
+    index = request.get("stepIndex")
+    embedded = {}
+    if event_id := request.get("eventId"):
+        event = next((row for row in events if row.get("id") == event_id), None)
+        if event is not None:
+            payload = event.get("payload") or {}
+            embedded = pick(payload, "arguments params paramsSummary input result error stdout stderr command cwd exitCode timedOut durationSeconds")
+        if index is None:
+            projected = display_events(events, stored_steps(response), {"turnId": request.get("turnId", "")})
+            display = next((row for row in projected if row.get("id") == event_id), {})
+            index = display.get("payload", {}).get("detailRef", {}).get("stepIndex")
+    if index is not None:
+        return {"ok": True, "step": {**embedded, **detail_step(response, index)}}
+    if embedded:
+        return {"ok": True, "step": {**pick(payload, "actionId tool status summary"), **embedded}}
+    raise LookupError("Tool invocation was not found.")
+
+
+def read_timeline(
+    *,
+    runtime_ledger: Callable[[], AgentRuntimeRunLedger],
+    session_id: str,
+    client_turn_id: str,
+    after_sequence: int,
+    limit: int,
+    chat_id: str,
+    item_id: str,
+    project_path: str,
+    turn_id: str,
+) -> dict[str, Any]:
+    if chat_id and item_id:
+        item = transcripts._archived_display_item(chat_id, item_id, project_path)
+        if item["type"] != "agent":
+            raise ChatTimelineNotFound("Chat timeline was not found.")
+        response = item["response"]
+        source = {"chatId": chat_id, "itemId": item_id, "projectPath": project_path}
+        events = display_events(response_events(response, item.get("timeline")), stored_steps(response), source)
+        start = max(0, after_sequence)
+        end = min(len(events), start + max(1, min(200, limit)))
+        return {"ok": True, "events": events[start:end], "nextSequence": end, "hasMore": end < len(events),
+                "run": {**run_owner(response), "status": "completed"}}
+    page = runtime_ledger().read_timeline(
+        session_id=session_id, client_turn_id=client_turn_id,
+        after_sequence=after_sequence, limit=limit, **({"turn_id": turn_id} if turn_id else {}),
+    )
+    if page.get("run"):
+        page["events"] = display_events(page["events"], [], run_owner(page["run"]))
+    return page

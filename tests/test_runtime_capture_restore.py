@@ -1,3 +1,6 @@
+from backend.sessions import handoff as session_handoff_storage
+from backend.transport import models as chat_models
+
 import copy
 import json
 import os
@@ -10,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_runtime_run_ledger import AgentRuntimeRunLedger, _terminal_continuation
+from backend.sessions.runs import AgentRuntimeRunLedger, _terminal_continuation
 from chat_resource_image import read_chat_scene_image_resource
 from mcp_resource_registry import McpResourceRegistry
 
@@ -103,14 +106,14 @@ def test_original_persisted_capture_restore_and_image_authorization(monkeypatch,
     registry = McpResourceRegistry(registry_dir)
     import dashboard_server as server
     monkeypatch.setattr(server, 'AGENT_GATEWAY', SimpleNamespace(resources=SimpleNamespace(registry=registry), runtime_runs=instance))
-    monkeypatch.setattr(server, '_load_handoff_chat', lambda chat_id, scope: chat
+    monkeypatch.setattr(session_handoff_storage, '_load_handoff_chat', lambda chat_id, scope: chat
                         if chat_id == chat['id'] and scope == chat['projectPath'] else None)
     for uri in uris:
         args = dict(uri=uri, session_id=chat['sessionId'], client_turn_id=client,
                     project_path=chat['projectPath'], chat=chat)
         with pytest.raises(ValueError, match='not present'):
             read_chat_scene_image_resource(registry, **args)
-        image = server.app_agent_resource_image(server.ChatResourceImageRequest(
+        image = next(route.endpoint for route in server.app.routes if route.name == "app_agent_resource_image")(chat_models.ChatResourceImageRequest(
             uri=uri, sessionId=chat['sessionId'], clientTurnId=client,
             chatId=chat['id'], projectPath=chat['projectPath']))
         assert image['ok'] is True

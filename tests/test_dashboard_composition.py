@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.sessions import transcripts
 import dashboard_server
 
 
@@ -27,6 +28,8 @@ EVENT_SOURCE_PATHS = (
     Path(__file__).parents[1] / "backend" / "transport" / "http" / "desktop.py",
     Path(__file__).parents[1] / "backend" / "transport" / "http" / "providers.py",
     Path(__file__).parents[1] / "backend" / "transport" / "http" / "projects.py",
+    Path(__file__).parents[1] / "backend" / "transport" / "http" / "runs.py",
+    Path(__file__).parents[1] / "backend" / "application" / "chats.py",
     Path(__file__).parents[1] / "memory_review_composition.py",
 )
 
@@ -359,11 +362,11 @@ def test_atomic_disk_and_chat_rollback_contract_preserves_exact_bytes(tmp_path: 
     created = tmp_path / "created.json"
     original = b"{\"exact\":true}\r\n"
     existing.write_bytes(original)
-    snapshots, parent_existence = dashboard_server.snapshot_chat_storage_files([existing, created])
+    snapshots, parent_existence = transcripts.snapshot_chat_storage_files([existing, created])
 
     atomic_io.atomic_write_bytes(existing, b"changed")
     atomic_io.atomic_write_bytes(created, b"created")
-    assert dashboard_server.restore_chat_storage_files(snapshots, parent_existence)
+    assert transcripts.restore_chat_storage_files(snapshots, parent_existence)
 
     assert existing.read_bytes() == original
     assert not created.exists()

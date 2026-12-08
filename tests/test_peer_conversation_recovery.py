@@ -5,6 +5,8 @@ from backend.transport.ws import DashboardEventBus
 import asyncio
 from unittest.mock import Mock
 
+from backend.sessions import handoff as session_handoff_storage
+from backend.sessions import project_index as chat_project_index
 import dashboard_server as host
 from tests.test_native_runtime_gateway import setup_gateway
 
@@ -54,14 +56,14 @@ def test_restarted_wake_chain_reaches_model_tool_and_human_restarts_it(tmp_path,
         monkeypatch.setattr(host, "_CROSS_SESSION_CONVERSATION_SERVICE", None)
 
     monkeypatch.setattr(host, "EVENT_BUS", DashboardEventBus(host.DASHBOARD_LOGS.write_socket_warning))
-    monkeypatch.setattr(host, "chat_transcripts_path", lambda: tmp_path / "app-chats.json")
-    monkeypatch.setattr(host, "chat_project_index_path", lambda: tmp_path / "chat-projects.json")
-    monkeypatch.setattr(host, "CHAT_REQUESTED_PROJECT_PATHS", {})
+    monkeypatch.setattr(chat_project_index, "chat_transcripts_path", lambda: tmp_path / "app-chats.json")
+    monkeypatch.setattr(chat_project_index, "chat_project_index_path", lambda: tmp_path / "chat-projects.json")
+    monkeypatch.setattr(chat_project_index, "CHAT_REQUESTED_PROJECT_PATHS", {})
 
     first, _, _ = setup_gateway(tmp_path, [])
     bind(first)
     for name in ("a", "b"):
-        assert host._create_handoff_chat({
+        assert session_handoff_storage._create_handoff_chat({
             "id": name, "sessionId": f"session-{name}", "title": name, "revision": 1,
             "projectPath": "", "projectType": "general", "items": [],
         }, "")["id"] == name

@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.workspace import projects as workspace_projects
+from backend.sessions import handoff as handoff_storage, project_index, transcripts
 import dashboard_server as host
 from tests.test_native_runtime_gateway import call, setup_gateway
 
@@ -27,15 +28,14 @@ def app_workflow(tmp_path, monkeypatch):
             "EVENT_BUS": DashboardEventBus(host.DASHBOARD_LOGS.write_socket_warning),
             "TELEGRAM_SERVICE": Mock(),
             "_CROSS_SESSION_CONVERSATION_SERVICE": None,
-            "CHAT_REQUESTED_PROJECT_PATHS": {},
-            "chat_transcripts_path": lambda: tmp_path / "app-chats.json",
-            "chat_project_index_path": lambda: tmp_path / "chat-projects.json",
         }.items():
             monkeypatch.setattr(host, key, value)
+        monkeypatch.setattr(project_index, "state_root", lambda: tmp_path)
+        monkeypatch.setattr(project_index, "CHAT_REQUESTED_PROJECT_PATHS", {})
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         draft = " \tCan we compare these?\n    Keep the exact indentation.\n  "
-        parent = host._create_handoff_chat({
+        parent = handoff_storage._create_handoff_chat({
             "id": "parent-chat", "title": "Parent title", "sessionId": "parent-runtime", "revision": 1,
             "projectPath": str(workspace), "projectType": project_type, "items": [
                 {"id": "first-input", "type": "user", "text": "Collect two examples."},
@@ -89,7 +89,7 @@ def test_one_step_app_handoff_consumes_only_separate_runtime_context(app_workflo
     assert response.status_code == 200, response.text
     created = response.json()
     assert created["chatLink"] == f"vrcforge://chat/{created['chatId']}"
-    target = host.read_single_chat(created["chatId"], str(destination), before=None, full=True)["chats"][0]
+    target = transcripts.read_single_chat(created["chatId"], str(destination), before=None, full=True)["chats"][0]
     assert target["projectPath"] == str(destination)
     card, = target["items"]
     assert card["type"] == "handoff_card" and card["initialHandoff"] is True
@@ -103,9 +103,9 @@ def test_one_step_app_handoff_consumes_only_separate_runtime_context(app_workflo
     assert result["plan"]["reply"] == "The comparison is ready."
     assert len(model.requests) == 1
     binding = {"session_id": created["sessionId"], "project_root": str(destination)}
-    assert host._consume_handoff_context(created["chatId"], "first-human", **binding)["payload"]["summary"] == handoff
-    assert host._consume_handoff_context(created["chatId"], "second-human", **binding) is None
-    assert host._load_handoff_chat(parent["id"], parent["projectPath"]) == parent
+    assert handoff_storage._consume_handoff_context(created["chatId"], "first-human", **binding)["payload"]["summary"] == handoff
+    assert handoff_storage._consume_handoff_context(created["chatId"], "second-human", **binding) is None
+    assert handoff_storage._load_handoff_chat(parent["id"], parent["projectPath"]) == parent
 
 
 def test_app_forks_latest_and_both_message_roles_with_cold_lineage(app_workflow, monkeypatch):
@@ -113,7 +113,7 @@ def test_app_forks_latest_and_both_message_roles_with_cold_lineage(app_workflow,
     checkpoints = Mock(return_value={"checkpoints": [{"id": "saved-checkpoint"}]})
     monkeypatch.setattr(type(gateway.checkpoint_recovery), "list_checkpoints", checkpoints)
     project = parent["projectPath"]
-    parent_before = deepcopy(host._load_handoff_chat(parent["id"], project))
+    parent_before = deepcopy(handoff_storage._load_handoff_chat(parent["id"], project))
     ids = set()
     sessions = set()
     for anchor, expected_point, expected_items, expected_draft in (
@@ -129,7 +129,7 @@ def test_app_forks_latest_and_both_message_roles_with_cold_lineage(app_workflow,
         receipt = response.json()
         assert receipt["chatLink"] == f"vrcforge://chat/{receipt['chatId']}"
         assert "forkDraft" not in receipt
-        child = host.read_single_chat(receipt["chatId"], project, before=None, full=True)["chats"][0]
+        child = transcripts.read_single_chat(receipt["chatId"], project, before=None, full=True)["chats"][0]
         ids.add(child["id"])
         sessions.add(child["sessionId"])
         assert child["forkedFromChatId"] == parent["id"] and child["forkSourceTitle"] == parent["title"]
@@ -144,7 +144,7 @@ def test_app_forks_latest_and_both_message_roles_with_cold_lineage(app_workflow,
         assert [(row["phase"], row["text"]) for row in messages] == [("final_answer", LEGACY_ASSISTANT_TEXT)]
         assert child.get("forkDraft") == expected_draft and "parentSessionId" not in child
     assert len(ids | {parent["id"]}) == len(sessions | {parent["sessionId"]}) == 4
-    assert host._load_handoff_chat(parent["id"], project) == parent_before
+    assert handoff_storage._load_handoff_chat(parent["id"], project) == parent_before
     assert model.requests == [] and invoked == []
     assert checkpoints.call_count == 3
 
@@ -201,10 +201,10 @@ def test_model_tools_create_handoff_and_fork_without_starting_child(app_workflow
         assert result["chatLink"] == f"vrcforge://chat/{result['chatId']}"
         assert result["sessionId"] != parent["sessionId"]
     assert not gateway.list_runtime_followups(session_id=new["chatId"])
-    child = host._load_handoff_chat(new["chatId"], parent["projectPath"])
+    child = handoff_storage._load_handoff_chat(new["chatId"], parent["projectPath"])
     assert len(child["items"]) == 1 and child["items"][0]["handoffSource"] == "agent"
     assert child["items"][0]["summary"]["summary"] == handoff
-    fork = host._load_handoff_chat(branch["chatId"], parent["projectPath"])
+    fork = handoff_storage._load_handoff_chat(branch["chatId"], parent["projectPath"])
     assert fork["forkedFromChatId"] == parent["id"] and fork["forkPointMessageId"] == "first-answer"
 
     service = host.cross_session_conversation_runtime()

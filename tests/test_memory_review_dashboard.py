@@ -13,6 +13,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from backend.sessions import transcripts
+from backend.transport.http import chats as chat_routes
 import dashboard_server
 from dashboard_api_models import ChatTranscriptsRequest
 from background_goal_runtime import ProviderPreflightCache, RuntimeLaneBudget
@@ -352,7 +354,7 @@ def memory_review_dashboard(tmp_path: Path):
     class TestAdapter:
         # Chat ownership lives with the dashboard adapter; the composition
         # ports only provide the shared state lock and suffix writers.
-        chat_lock = dashboard_server.CHAT_TRANSCRIPTS_LOCK
+        chat_lock = transcripts.CHAT_TRANSCRIPTS_LOCK
 
         def authorized_project_roots(self) -> list[str]:
             return [str(project), str(other_project)]
@@ -1587,7 +1589,7 @@ def test_source_commit_critical_section_blocks_every_source_writer_until_commit(
         assert await asyncio.to_thread(commit_entered.wait, 1)
         for name, lock in (
             ("gateway", dashboard_server.AGENT_GATEWAY._lock),
-            ("chat", dashboard_server.CHAT_TRANSCRIPTS_LOCK),
+            ("chat", transcripts.CHAT_TRANSCRIPTS_LOCK),
             ("task", dashboard_server.SUB_AGENT_COLLABORATION.source_commit_lock()),
             ("audit", dashboard_server.AGENT_GATEWAY._audit_append_lock),
         ):
@@ -1612,14 +1614,14 @@ def test_chat_delete_contends_with_each_real_review_commit(memory_review_dashboa
     gateway = dashboard_server.AGENT_GATEWAY
     monkeypatch.setenv("VRCFORGE_USER_DATA_DIR", str(env.root))
     scope, _ = env.composition.resolve_scope("user", "")
-    chat_lock = dashboard_server.CHAT_TRANSCRIPTS_LOCK
+    chat_lock = transcripts.CHAT_TRANSCRIPTS_LOCK
     store = gateway.runtime_sessions._ports.native_history_store
     store.save("discarded", {"binding": "fixture", "messages": []}, {})
     chat = {"id": "review-source", "items": [
         {"id": "u", "type": "user", "text": "Please remember that I prefer concise answers."},
         {"id": "a", "type": "agent", "response": {"plan": {"summary": "Understood.", "planner": "runtime", "shellNeeded": False}}},
     ]}
-    receipt, _, _ = dashboard_server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
+    receipt, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
     collect = dashboard_server.MEMORY_REVIEW.adapter.collect_sources
     monkeypatch.setattr(env.host, "_collect_sources", collect)
     assert len(collect(scope, "").sources) == 1
@@ -1640,7 +1642,7 @@ def test_chat_delete_contends_with_each_real_review_commit(memory_review_dashboa
         state = seed.json()
     if lane == "local":
         assert env.host._automatic_pipeline.read(scope)["sources"]
-        dashboard_server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[], sourceRevisions=receipt["sourceRevisions"]))
+        transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[], sourceRevisions=receipt["sourceRevisions"]))
 
     fresh = threading.Event()
     contended = threading.Event()
@@ -1667,10 +1669,10 @@ def test_chat_delete_contends_with_each_real_review_commit(memory_review_dashboa
 
     def discard():
         if fresh.wait(3):
-            deleted.append(asyncio.run(dashboard_server.app_delete_agent_chat("discarded")))
+            deleted.append(asyncio.run(chat_routes.app_delete_agent_chat("discarded")))
 
     monkeypatch.setattr(env.host, "_collect_sources", inventory)
-    monkeypatch.setattr(dashboard_server, "CHAT_TRANSCRIPTS_LOCK", DeleteLock())
+    monkeypatch.setattr(transcripts, "CHAT_TRANSCRIPTS_LOCK", DeleteLock())
     remover = threading.Thread(target=discard, daemon=True)
     remover.start()
     if lane == "accept":

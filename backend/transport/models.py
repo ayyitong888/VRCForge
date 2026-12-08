@@ -1,6 +1,8 @@
-"""Request bodies for the desktop project management endpoints."""
+"""Request bodies for project management and chat resource endpoints."""
 
-from pydantic import BaseModel
+from typing import Literal
+
+from pydantic import BaseModel, Field
 
 
 class DesktopCreateProjectRequest(BaseModel):
@@ -11,3 +13,29 @@ class DesktopCreateProjectRequest(BaseModel):
 
 class DesktopRegisterProjectManagersRequest(BaseModel):
     projectPath: str
+
+
+class ProjectRecycleRequest(BaseModel):
+    path: str
+    confirmation: Literal["DeLeTe"]
+    unregisterOnly: bool = False
+
+
+class ChatResourceImageRequest(BaseModel):
+    uri: str = Field(..., min_length=1, max_length=2048)
+    chat_id: str = Field(..., alias="chatId", min_length=1, max_length=256)
+    project_path: str = Field(..., alias="projectPath", min_length=1, max_length=4096)
+    session_id: str = Field(..., alias="sessionId", min_length=1, max_length=256)
+    client_turn_id: str = Field(..., alias="clientTurnId", min_length=1, max_length=256)
+
+    model_config = {"populate_by_name": True, "extra": "forbid"}
+
+
+class ChatResourceFileRequest(BaseModel):
+    path: str = Field(..., min_length=1, max_length=4096)
+    chat_id: str = Field(..., alias="chatId", min_length=1, max_length=256)
+    project_path: str = Field(..., alias="projectPath", min_length=1, max_length=4096)
+    session_id: str = Field(..., alias="sessionId", min_length=1, max_length=256)
+    client_turn_id: str = Field(..., alias="clientTurnId", min_length=1, max_length=256)
+
+    model_config = {"populate_by_name": True, "extra": "forbid"}

@@ -15,9 +15,9 @@ from unittest.mock import patch
 
 import pytest
 
-import agent_runtime_run_ledger as ledger_module
+from backend.sessions import runs as ledger_module
 from agent_gateway import AgentGateway
-from agent_runtime_run_ledger import AgentRuntimeRunLedger, AgentRuntimeRunLedgerPorts
+from backend.sessions.runs import AgentRuntimeRunLedger, AgentRuntimeRunLedgerPorts
 from agent_task_loop import AgentTaskLoop, prepare_shell_task_continuation
 from runtime_planner_service import PlannerCatalogSnapshot, PlannerTurnMetadata, RuntimePlannerService
 

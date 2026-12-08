@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import math
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import RLock
@@ -76,6 +78,20 @@ def selected_project_path_or(project_path: str | None = None) -> str:
     if value:
         return value
     return DASHBOARD_STATE.selected_project_path if DASHBOARD_STATE else ""
+
+
+@contextmanager
+def removing_project_selection(project_path: str) -> Iterator[Path]:
+    """Preserve the removal transaction's selection lock and clear its live binding on commit."""
+    key = normalize_path_string(project_path).casefold()
+    with _PROJECT_SELECTION_LOCK:
+        yield PROJECT_SNAPSHOT_SELECTION.selection_path
+        if normalize_path_string(DASHBOARD_STATE.selected_project_path).casefold() == key:
+            DASHBOARD_STATE.selected_project_path = ""
+            DASHBOARD_STATE.unity_instance = ""
+        pending = DASHBOARD_STATE.pending_agent_project_selection
+        if pending and pending[0] == key:
+            DASHBOARD_STATE.pending_agent_project_selection = None
 
 
 def sync_dashboard_project_selection(project_path: str) -> tuple[str, str, bool]:

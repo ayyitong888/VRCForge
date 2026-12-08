@@ -154,10 +154,11 @@ from agent_native_history_store import NativeHistoryStore, project_native_bindin
 from agent_runtime_native_turn import NativeRuntimeTurn
 from agent_progress_evidence import accepted_receipt, completion_checks, matched_checks, project_legacy_visual_feedback
 from channel_project_selection import TOOL_NAME as PROJECT_SELECTION_TOOL, register_channel_project_selection
-from agent_runtime_followup_queue import (
+from backend.sessions.queue import (
     AGENT_RELAY_INPUT_PREFIX, AgentRuntimeFollowupQueue, FollowupQueuePorts, cross_session_wake_chain,
 )
-from agent_runtime_run_ledger import AgentRuntimeRunLedger, AgentRuntimeRunLedgerPorts
+from backend.sessions import admission as session_admission, runs as session_runs
+from backend.sessions.runs import AgentRuntimeRunLedger, AgentRuntimeRunLedgerPorts
 from agent_runtime_event_projection import is_sub_agent_wait, project_runtime_turn_event, runtime_user_action_summary
 from request_usage_reconciliation import reconcile_request_usage
 from agent_runtime_skill_executor import (
@@ -4188,26 +4189,17 @@ class AgentGateway(ExternalMcpApproval):
             with self._lock:
                 self._runtime_continuation_condition.notify_all()
 
-    @contextmanager
     def runtime_session_idle_guard(self, session_id: str, timeout_seconds: float | None = None):
-        """Wait without holding the shared lock, then reserve idle state for local cleanup."""
-        deadline = None if timeout_seconds is None else time.monotonic() + max(0.0, timeout_seconds)
-        with self._runtime_continuation_condition:
-            while self._runtime_session_state.session_busy(session_id):
-                remaining = None if deadline is None else deadline - time.monotonic()
-                if remaining is not None and remaining <= 0:
-                    raise AgentGatewayError("The runtime session is still stopping.", status_code=409)
-                self._runtime_continuation_condition.wait(remaining)
-            yield
+        return session_admission.runtime_session_idle_guard(
+            self._runtime_continuation_condition, self._runtime_session_state.session_busy,
+            session_id, timeout_seconds,
+        )
 
     def wait_runtime_session_idle(self, session_id: str, *, cancelled: Callable[[], bool] | None = None) -> bool:
-        """Existing continuation workers wait before claiming durable parent delivery."""
-        with self._runtime_continuation_condition:
-            while self._runtime_session_state.session_busy(session_id):
-                if not self._runtime_continuation_accepting or (cancelled and cancelled()):
-                    return False
-                self._runtime_continuation_condition.wait(0.1 if cancelled else None)
-            return self._runtime_continuation_accepting and not (cancelled and cancelled())
+        return session_admission.wait_runtime_session_idle(
+            self._runtime_continuation_condition, self._runtime_session_state.session_busy,
+            lambda: self._runtime_continuation_accepting, session_id, cancelled=cancelled,
+        )
 
     def _admit_runtime_turn(
         self, *, session_id: str, turn_id: str, client_turn_id: str,
@@ -9243,39 +9235,10 @@ class AgentGateway(ExternalMcpApproval):
         }
 
     def get_runtime_session(self, session_id: str, *, client_turn_id: str = "") -> dict[str, Any]:
-        if str(client_turn_id or "").strip():
-            final_response = self._runtime_session_state.final_response(
-                session_id=session_id,
-                client_turn_id=client_turn_id,
-            )
-            if final_response.get("status") != "missing":
-                return final_response
-            continuation = self._runtime_run_ledger.read_terminal_continuation(
-                session_id=session_id,
-                client_turn_id=client_turn_id,
-                include_parked=True,
-            )
-            if continuation is None:
-                return final_response
-            response = dict(continuation)
-            response["ok"] = True
-            response["session_id"] = continuation["sessionId"]
-            response["turn_id"] = continuation["turnId"]
-            response["observe"] = {}
-            response_plan = dict(ensure_dict(continuation.get("plan")))
-            response_plan["shellNeeded"] = False
-            response["plan"] = response_plan
-            return {
-                "ok": True,
-                "sessionId": continuation["sessionId"],
-                "clientTurnId": continuation["clientTurnId"],
-                "status": "completed",
-                "response": response,
-            }
-        session = self._runtime_session_state.get_session(session_id)
-        if not session:
-            raise AgentGatewayError(f"Runtime session was not found: {session_id}", status_code=404)
-        return {"ok": True, "session": session}
+        return session_runs.get_runtime_session(
+            session_id, client_turn_id=client_turn_id, read_session=self._runtime_session_state.get_session,
+            read_final_response=self._runtime_session_state.final_response, ledger=self._runtime_run_ledger,
+        )
 
     def request_runtime_cancel(
         self, params: dict[str, Any] | None = None, *, defer_cleanup: Callable[..., Any] | None = None,

@@ -1,3 +1,9 @@
+from backend.sessions import attachments as chat_attachments
+from backend.sessions import project_index as chat_project_index
+from backend.sessions import timeline as chat_timeline
+from backend.sessions import transcripts
+from backend.transport.http import chats as chat_routes
+
 import asyncio
 import json
 from unittest.mock import AsyncMock, Mock
@@ -5,10 +11,13 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
 import pytest
+from fastapi import BackgroundTasks
 from fastapi.testclient import TestClient
 
+from agent_runtime_event_projection import project_runtime_turn_event
 from backend.common import atomic_io
 import chat_transcript_archive as archive
+from dashboard_api_models import SingleChatTranscriptRequest
 
 
 def agent(item_id):
@@ -42,17 +51,17 @@ def chat_store(tmp_path, monkeypatch):
     project = tmp_path / "project"
     project.mkdir()
     project_path = project / ".vrcforge" / "chat-transcripts.json"
-    monkeypatch.setattr(server, "chat_transcripts_path", lambda: app_path)
-    monkeypatch.setattr(server, "chat_project_index_path", lambda: index_path)
-    monkeypatch.setattr(server, "CHAT_REQUESTED_PROJECT_PATHS", {})
-    monkeypatch.setattr(server, "CHAT_SAVE_RECEIPTS", {})
+    monkeypatch.setattr(chat_project_index, "chat_transcripts_path", lambda: app_path)
+    monkeypatch.setattr(chat_project_index, "chat_project_index_path", lambda: index_path)
+    monkeypatch.setattr(chat_project_index, "CHAT_REQUESTED_PROJECT_PATHS", {})
+    monkeypatch.setattr(transcripts, "CHAT_SAVE_RECEIPTS", {})
     monkeypatch.setattr(server, "capture_automatic_memory_after_chat_storage", lambda *_: {})
 
     class FakeVault:
         def retain_chat(self, *_):
             return {}
 
-    monkeypatch.setattr(server, "chat_attachment_vault_store", FakeVault)
+    monkeypatch.setattr(chat_attachments, "chat_attachment_vault_store", FakeVault)
     archive_reads = []
     real_read_blob = archive._read_blob
 
@@ -210,10 +219,10 @@ def test_unmounted_project_allows_healthy_writes_but_preserves_its_index_and_app
     scoped_chat = {"id": "scoped", "items": [user("scoped-item")]}
     write_store(app_path, [unmounted_chat, healthy_chat, scoped_chat])
     index_path.write_text(json.dumps({"version": 1, "projectPaths": [str(project)]}), encoding="utf-8")
-    real_classify = server.classify_project_path
-    monkeypatch.setattr(server, "classify_project_path", lambda path: "unmounted" if path == project else real_classify(path))
+    real_classify = chat_project_index.classify_project_path
+    monkeypatch.setattr(chat_project_index, "classify_project_path", lambda path: "unmounted" if path == project else real_classify(path))
     vault = Mock()
-    monkeypatch.setattr(server, "chat_attachment_vault_store", lambda: vault)
+    monkeypatch.setattr(chat_attachments, "chat_attachment_vault_store", lambda: vault)
 
     loaded = client.get("/api/app/chats").json()
     assert not loaded["writeBlocked"]
@@ -315,7 +324,7 @@ def test_single_patch_in_place_reads_only_its_store_and_reuses_archive(chat_stor
         "chatId": "selected", "chatProjectPath": str(project), "full": "1",
     }).json()
 
-    read_source = server._read_packed_chat_source
+    read_source = transcripts._read_packed_chat_source
     visited = []
 
     def traced(target, *args, **kwargs):
@@ -325,7 +334,7 @@ def test_single_patch_in_place_reads_only_its_store_and_reuses_archive(chat_stor
     def unexpected_decompression(*args, **kwargs):
         pytest.fail("the unchanged shard was already verified by the full read")
 
-    monkeypatch.setattr(server, "_read_packed_chat_source", traced)
+    monkeypatch.setattr(transcripts, "_read_packed_chat_source", traced)
     monkeypatch.setattr(archive.gzip, "GzipFile", unexpected_decompression)
     body = patch_request(loaded, title="Renamed", project_path=str(project))
     response = client.post("/api/app/chats/single", json=body)
@@ -496,7 +505,7 @@ def test_single_save_replays_committed_receipt_without_repeating_side_effects(ch
     vault.retain_chat.return_value = {}
     monkeypatch.setattr(server.EVENT_BUS, "broadcast", broadcast)
     monkeypatch.setattr(server, "capture_automatic_memory_after_chat_storage", capture)
-    monkeypatch.setattr(server, "chat_attachment_vault_store", lambda: vault)
+    monkeypatch.setattr(chat_attachments, "chat_attachment_vault_store", lambda: vault)
 
     committed = client.post("/api/app/chats/single", json=body)
     assert committed.status_code == 200, committed.text
@@ -515,7 +524,7 @@ def test_single_save_returns_receipt_before_notifications(chat_store, monkeypatc
     import dashboard_server as server
 
     async def save():
-        request = server.SingleChatTranscriptRequest(
+        request = SingleChatTranscriptRequest(
             chatId="selected", chat={"id": "selected", "items": [user("message")]},
             chatOriginId="single-async-origin", chatSaveId="single-async-save",
         )
@@ -523,16 +532,16 @@ def test_single_save_returns_receipt_before_notifications(chat_store, monkeypatc
         capture = Mock(return_value={})
         monkeypatch.setattr(server.EVENT_BUS, "broadcast", broadcast)
         monkeypatch.setattr(server, "capture_automatic_memory_after_chat_storage", capture)
-        tasks = server.BackgroundTasks()
-        receipt = await server.write_single_chat(request, tasks)
+        tasks = BackgroundTasks()
+        receipt = await chat_routes.write_single_chat(request, tasks)
         assert receipt["ok"] and receipt["chatDigests"]["selected"]
         broadcast.assert_not_awaited()
         capture.assert_not_called()
         await tasks()
         broadcast.assert_awaited_once()
         capture.assert_called_once()
-        replay_tasks = server.BackgroundTasks()
-        assert await server.write_single_chat(request, replay_tasks) == receipt
+        replay_tasks = BackgroundTasks()
+        assert await chat_routes.write_single_chat(request, replay_tasks) == receipt
         assert replay_tasks.tasks == []
 
     asyncio.run(save())
@@ -762,7 +771,7 @@ def test_following_send_recovers_lightweight_prior_turn_before_chat_ack(chat_sto
     recovery = {"sourceDigest": "first", "summaryDigest": "second", "summarySource": "model",
                 "sourceEntries": [{"role": "assistant", "text": "private-compaction-source"}]}
     raw = {**owner, "projectRoot": "", "observe": {}, "plan": {}, "contextCompaction": {"recovery": [recovery]}}
-    ref = server._desktop_turn(raw)["contextCompaction"]["recoveryTurn"]
+    ref = chat_timeline._desktop_turn(raw)["contextCompaction"]["recoveryTurn"]
     assert "private-compaction-source" not in json.dumps(ref)
     from tests.test_agent_runtime_run_ledger import make_ledger
     from types import SimpleNamespace
@@ -771,7 +780,7 @@ def test_following_send_recovers_lightweight_prior_turn_before_chat_ack(chat_sto
     ledger.append({**owner, "event": "runtime_turn_completed", "status": "completed", "chatTurnFields": fields})
     assert "private-compaction-source" not in ledger.log_path.read_text("utf8")
     monkeypatch.setattr(server, "AGENT_GATEWAY", SimpleNamespace(runtime_runs=ledger))
-    assert server._read_chat_compaction_recovery("chat", "", [ref], session_id="s") == [recovery]
+    assert transcripts._read_chat_compaction_recovery("chat", "", [ref], session_id="s") == [recovery]
 
 
 @pytest.mark.parametrize("context", [False, True])
@@ -813,7 +822,7 @@ def test_overview_and_background_projection_from_same_large_tools(chat_store, tm
     completion = {**ident, "ok": True, "continuationSource": "sub_agent_finished", "steps": steps,
                   "plan": {"reply": "Done", "summary": "Done", "planner": "agent", "nextStep": "done"}, "timeline": timeline}
     ledger.append({**ident, "event": "runtime_turn_completed", "status": "completed", "steps": steps,
-                   "continuationEvent": server.project_runtime_turn_event(completion)})
+                   "continuationEvent": project_runtime_turn_event(completion)})
     monkeypatch.setattr(server, "AGENT_GATEWAY", SimpleNamespace(runtime_runs=ledger))
     monkeypatch.setattr(server, "TELEGRAM_SERVICE", None)
     monkeypatch.setattr(server, "_notify_cross_session_runtime_available", lambda: None)
@@ -821,7 +830,7 @@ def test_overview_and_background_projection_from_same_large_tools(chat_store, tm
     monkeypatch.setattr(server, "EVENT_BUS", SimpleNamespace(broadcast_from_sync=published.__setitem__))
     before_overview = ledger.list_runs(session_id="sample")
     overview = client.get("/api/app/agent/runs", params={"sessionId": "sample"})
-    before_event = server.project_runtime_turn_event(completion)
+    before_event = project_runtime_turn_event(completion)
     server.broadcast_runtime_turn_completed(completion)
     after_event = published["agentRuntimeTurn"]
     wire = lambda row: json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode()

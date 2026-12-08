@@ -11,6 +11,8 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.application import projects as project_application
+from backend.sessions import attachments, project_index, transcripts as chat_transcripts
 from backend.workspace import projects as workspace_projects
 from backend.workspace import selection as workspace_selection
 import dashboard_server as server
@@ -55,7 +57,7 @@ def test_recycle_reads_real_running_ledger_after_memory_review_source_commit(
     ))
     attempted = threading.Event()
     observed = []
-    chat = server.CHAT_TRANSCRIPTS_LOCK
+    chat = chat_transcripts.CHAT_TRANSCRIPTS_LOCK
     list_runs = gateway.runtime_runs.list_runs
 
     class RecycleChatLock:
@@ -75,10 +77,10 @@ def test_recycle_reads_real_running_ledger_after_memory_review_source_commit(
 
     def recycle():
         with pytest.raises(ValueError, match="Stop the active Agent run"):
-            server.recycle_unity_project_sync(str(project), unregister_only=True)
+            project_application.recycle_unity_project_sync(str(project), runs=gateway.runtime_runs, unregister_only=True)
         observed.append("rejected")
 
-    monkeypatch.setattr(server, "CHAT_TRANSCRIPTS_LOCK", RecycleChatLock())
+    monkeypatch.setattr(chat_transcripts, "CHAT_TRANSCRIPTS_LOCK", RecycleChatLock())
     monkeypatch.setattr(type(gateway.runtime_runs), "list_runs", read_runs)
     with server.MEMORY_REVIEW.source_commit():
         worker = threading.Thread(target=recycle, daemon=True)
@@ -96,13 +98,12 @@ def test_recycle_route_requires_confirmation_and_only_removes_selected_project(t
     other = unity_project(tmp_path / "other")
     path = project.as_posix()
     other_path = other.as_posix()
-    index, prefs, selection, hub = (tmp_path / name for name in ("chat-projects.json", "prefs.json", "selection.json", "hub.json"))
+    index, prefs, selection, hub = (tmp_path / name for name in ("chat-projects.json", "custom-projects.json", "selection.json", "hub.json"))
     hub.write_text(json.dumps({"schema_version": "v1", "data": {path: {}, other_path: {}}}))
     index.write_text(json.dumps({"version": 1, "projectPaths": [path, other_path]}))
     prefs.write_text(json.dumps({"version": 2, "customProjects": [{"path": p, "projectType": "unity"} for p in (path, other_path)], "hiddenPaths": []}))
     selection.write_text(json.dumps({"selectedProjectPath": path}))
-    monkeypatch.setattr(server, "chat_project_index_path", lambda: index)
-    monkeypatch.setattr(workspace_projects, "project_prefs_path", lambda _constraints: prefs)
+    monkeypatch.setattr(project_index, "state_root", lambda: tmp_path)
     monkeypatch.setattr(workspace_selection, "DASHBOARD_STATE", SimpleNamespace(
         selected_project_path=path, unity_instance="test", pending_agent_project_selection=(path.casefold(), 42),
     ))
@@ -137,7 +138,7 @@ def test_recycle_route_requires_confirmation_and_only_removes_selected_project(t
 
     def blocked(_path: Path):
         raise OSError("Windows refused the recycle operation")
-    monkeypatch.setattr(server, "remove_project_folder", blocked)
+    monkeypatch.setattr(project_application, "remove_project_folder", blocked)
     originals = {file: file.read_bytes() for file in (index, prefs, selection, hub)}
     assert client.post(url, headers=headers, json={"path": path, "confirmation": "DeLeTe"}).status_code == 409
     assert project.exists() and all(file.read_bytes() == content for file, content in originals.items())
@@ -146,7 +147,7 @@ def test_recycle_route_requires_confirmation_and_only_removes_selected_project(t
     def remove(p):
         p.rename(recovery)
         return ProjectRemoval("recycle")
-    monkeypatch.setattr(server, "remove_project_folder", remove)
+    monkeypatch.setattr(project_application, "remove_project_folder", remove)
     response = client.post(url, headers=headers, json={"path": path, "confirmation": "DeLeTe"})
     assert response.status_code == 200, response.text
     assert response.json()["deletionMode"] == "recycle"
@@ -170,7 +171,7 @@ def test_unregister_registered_project_after_directory_loss(tmp_path, monkeypatc
     survivor = tmp_path / "surviving-project"
     survivor_path = survivor.as_posix()
     index, prefs, selection, transcripts, hub = (
-        tmp_path / name for name in ("chat-projects.json", "prefs.json", "selection.json", "chat-transcripts.json", "hub.json")
+        tmp_path / name for name in ("chat-projects.json", "custom-projects.json", "selection.json", "chat-transcripts.json", "hub.json")
     )
     residual = registration == "transcripts"
     hub.write_text(json.dumps({"schema_version": "v1", "data": {survivor_path: {}, **({path: {}} if residual else {})}}))
@@ -224,10 +225,8 @@ def test_unregister_registered_project_after_directory_loss(tmp_path, monkeypatc
             blob.write_bytes(entry["data"])
 
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(server, "chat_project_index_path", lambda: index)
-    monkeypatch.setattr(server, "chat_transcripts_path", lambda: transcripts)
-    monkeypatch.setattr(workspace_projects, "project_prefs_path", lambda _constraints: prefs)
-    monkeypatch.setattr(server, "CHAT_REQUESTED_PROJECT_PATHS", {})
+    monkeypatch.setattr(project_index, "state_root", lambda: tmp_path)
+    monkeypatch.setattr(project_index, "CHAT_REQUESTED_PROJECT_PATHS", {})
     monkeypatch.setattr(workspace_selection, "DASHBOARD_STATE", SimpleNamespace(
         selected_project_path="", unity_instance="", pending_agent_project_selection=(survivor_path.casefold(), 42),
     ))
@@ -244,8 +243,8 @@ def test_unregister_registered_project_after_directory_loss(tmp_path, monkeypatc
     manager_processes = ["alcom.exe", "Unity Hub.exe"]
     monkeypatch.setattr(workspace_processes, "_enumerate_windows_process_names", lambda **kw: [{"name": name} for name in manager_processes])
     monkeypatch.setattr(workspace_processes, "list_running_unity_processes", lambda **kw: pytest.fail("Must not check Unity for unregister-only"))
-    monkeypatch.setattr(server, "remove_project_folder", lambda *_: pytest.fail("Must preserve the project path"))
-    monkeypatch.setattr(server, "chat_attachment_vault_store", lambda: vault)
+    monkeypatch.setattr(project_application, "remove_project_folder", lambda *_: pytest.fail("Must preserve the project path"))
+    monkeypatch.setattr(attachments, "chat_attachment_vault_store", lambda: vault)
     monkeypatch.setattr(server.APP_AUTH, "session_token", "recycle-test-token")
     async def no_log(*args, **kwargs):
         pass
@@ -259,7 +258,7 @@ def test_unregister_registered_project_after_directory_loss(tmp_path, monkeypatc
 
     def discover():
         return workspace_projects.discover_projects(
-            [tmp_path], include_external=True, catalogue_scan=scan, registered_paths=server.registered_project_paths(),
+            [tmp_path], include_external=True, catalogue_scan=scan, registered_paths=project_application.registered_project_paths(),
             running_projects=workspace_processes.discover_running_unity_projects(), unity_status=server.CURRENT_UNITY_STATUS,
         )
 
@@ -351,16 +350,14 @@ def test_physical_recycle_retires_old_recoveries_and_checkpoints_without_blockin
         "needsUserAttention": True, "targetTool": "vrcforge_scene_save",
     })
 
-    prefs = tmp_path / "prefs.json"
+    prefs = tmp_path / "custom-projects.json"
     prefs.write_text(json.dumps({"customProjects": [{"path": path, "projectType": "unity"}], "hiddenPaths": []}), encoding="utf-8")
-    transcripts = tmp_path / "transcripts.json"
+    transcripts = tmp_path / "chat-transcripts.json"
     transcripts.write_text(json.dumps({"chats": []}), encoding="utf-8")
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(workspace_projects, "PROJECT_LIFECYCLES", lifecycle)
-    monkeypatch.setattr(workspace_projects, "project_prefs_path", lambda _constraints: prefs)
-    monkeypatch.setattr(server, "chat_project_index_path", lambda: tmp_path / "missing-index.json")
-    monkeypatch.setattr(server, "chat_transcripts_path", lambda: transcripts)
-    monkeypatch.setattr(server, "registered_project_paths", lambda: [path])
+    monkeypatch.setattr(project_index, "state_root", lambda: tmp_path)
+    monkeypatch.setattr(project_application, "registered_project_paths", lambda: [path])
     monkeypatch.setattr(workspace_selection, "DASHBOARD_STATE", SimpleNamespace(
         selected_project_path=path, unity_instance="test", pending_agent_project_selection=None,
     ))
@@ -377,15 +374,15 @@ def test_physical_recycle_retires_old_recoveries_and_checkpoints_without_blockin
     monkeypatch.setattr(workspace_processes, "list_running_unity_processes", lambda **_: [])
 
     # Failed delete does not retire existing records.
-    monkeypatch.setattr(server, "remove_project_folder", lambda _p: (_ for _ in ()).throw(PermissionError("locked")))
+    monkeypatch.setattr(project_application, "remove_project_folder", lambda _p: (_ for _ in ()).throw(PermissionError("locked")))
     with pytest.raises(PermissionError):
-        server.recycle_unity_project_sync(path)
+        project_application.recycle_unity_project_sync(path, runs=gateway.runtime_runs)
     assert len(gateway.checkpoint_recovery.list_interrupted_apply_recoveries()["recoveries"]) == 1
     assert len(gateway.checkpoint_recovery.list_checkpoints({"projectRoot": path})["checkpoints"]) == 1
 
     # Successful physical delete retires old records even if an external folder appears at the same path.
-    monkeypatch.setattr(server, "remove_project_folder", lambda p: (shutil.rmtree(p), ProjectRemoval("recycle_bin"))[1])
-    res, _ = server.recycle_unity_project_sync(path)
+    monkeypatch.setattr(project_application, "remove_project_folder", lambda p: (shutil.rmtree(p), ProjectRemoval("recycle_bin"))[1])
+    res, _ = project_application.recycle_unity_project_sync(path, runs=gateway.runtime_runs)
     assert res["ok"] is True
     unity_project(tmp_path / "SameName")
     assert gateway.checkpoint_recovery.list_interrupted_apply_recoveries()["recoveries"] == []

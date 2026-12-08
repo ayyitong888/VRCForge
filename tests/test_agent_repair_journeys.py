@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from backend.sessions import project_index as chat_project_index
+from backend.sessions import repair as chat_repair
 import dashboard_server
 from agent_gateway import AgentGateway
 
@@ -31,9 +33,9 @@ class AgentRepairJourneyTests(unittest.TestCase):
                 "vrcforge_repair_project_chat_store",
                 "Repair project chat store.",
                 "medium",
-                dashboard_server.repair_project_chat_store_sync,
+                chat_repair.repair_project_chat_store_sync,
             )
-            key = dashboard_server.normalize_chat_project_key(str(project))
+            key = chat_project_index.normalize_chat_project_key(str(project))
             store_id = "session.chat.project." + hashlib.sha256(key.encode()).hexdigest()[:16]
             args = {
                 "projectRoot": str(project),

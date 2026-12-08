@@ -6,6 +6,8 @@ import asyncio
 import json
 import threading
 
+from backend.sessions import handoff as session_handoff_storage
+from backend.sessions import project_index as chat_project_index
 import dashboard_server as host
 from tests.test_native_runtime_gateway import setup_gateway
 
@@ -46,12 +48,12 @@ def test_background_relay_dispatch_overlaps_independent_chats_and_serializes_eac
     monkeypatch.setattr(host, "RUNTIME_QUEUE_PORT", gateway)
     monkeypatch.setattr(host, "EVENT_BUS", DashboardEventBus(host.DASHBOARD_LOGS.write_socket_warning))
     monkeypatch.setattr(host, "_CROSS_SESSION_CONVERSATION_SERVICE", None)
-    monkeypatch.setattr(host, "chat_transcripts_path", lambda: tmp_path / "app-chats.json")
-    monkeypatch.setattr(host, "chat_project_index_path", lambda: tmp_path / "chat-projects.json")
-    monkeypatch.setattr(host, "CHAT_REQUESTED_PROJECT_PATHS", {})
+    monkeypatch.setattr(chat_project_index, "chat_transcripts_path", lambda: tmp_path / "app-chats.json")
+    monkeypatch.setattr(chat_project_index, "chat_project_index_path", lambda: tmp_path / "chat-projects.json")
+    monkeypatch.setattr(chat_project_index, "CHAT_REQUESTED_PROJECT_PATHS", {})
 
     for chat in ("requester", "glossary", "import-test"):
-        host._create_handoff_chat({
+        session_handoff_storage._create_handoff_chat({
             "id": chat, "sessionId": f"{chat}-session", "title": chat,
             "revision": 1, "projectPath": "", "projectType": "general", "items": [],
         }, "")

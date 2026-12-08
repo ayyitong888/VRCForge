@@ -10,6 +10,7 @@ import pypdfium2
 import pytest
 
 from backend.tools import contracts as tool_contracts
+from backend.sessions import attachments as chat_attachments
 import dashboard_server as dashboard
 from chat_attachment_vault import ChatAttachmentVault, bind_attachment_inspection_chat
 from native_tool_images import collect_tool_images
@@ -136,8 +137,8 @@ def test_http_pdf_returns_pages(mixed_pdf, content_type):
 
 def test_chat_pdf_uses_existing_vault_attachment_reference(tmp_path, monkeypatch, mixed_pdf):
     vault = ChatAttachmentVault(tmp_path / "vault")
-    monkeypatch.setattr(dashboard, "chat_attachment_vault_store", lambda: vault)
-    monkeypatch.setattr(dashboard, "_chat_attachment_upload_path", lambda upload_id: tmp_path / upload_id)
+    monkeypatch.setattr(chat_attachments, "chat_attachment_vault_store", lambda: vault)
+    monkeypatch.setattr(chat_attachments, "_chat_attachment_upload_path", lambda upload_id: tmp_path / upload_id)
     with TestClient(dashboard.app) as client:
         begin = client.post("/api/app/chat-attachments/uploads", json={
             "name": "manual.pdf", "chatId": "pdf-chat", "declaredType": "application/pdf", "size": len(mixed_pdf),

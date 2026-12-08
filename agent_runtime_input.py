@@ -5,7 +5,7 @@ import json
 from collections.abc import Mapping, Sequence
 from enum import Enum
 
-from agent_runtime_followup_queue import AGENT_RELAY_INPUT_PREFIX
+from backend.sessions.queue import AGENT_RELAY_INPUT_PREFIX
 
 
 class RuntimeInputSource(str, Enum):

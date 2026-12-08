@@ -9,6 +9,8 @@ from unittest.mock import Mock
 
 import pytest
 
+from backend.sessions import handoff as session_handoff_storage
+from backend.sessions import project_index as chat_project_index
 import dashboard_server as host
 from tests.test_native_runtime_gateway import call, setup_gateway
 
@@ -169,9 +171,9 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
     monkeypatch.setattr(host, "EVENT_BUS", DashboardEventBus(host.DASHBOARD_LOGS.write_socket_warning))
     monkeypatch.setattr(host, "TELEGRAM_SERVICE", Mock())
     monkeypatch.setattr(host, "_CROSS_SESSION_CONVERSATION_SERVICE", None)
-    monkeypatch.setattr(host, "chat_transcripts_path", lambda: tmp_path / "app-chats.json")
-    monkeypatch.setattr(host, "chat_project_index_path", lambda: tmp_path / "chat-projects.json")
-    monkeypatch.setattr(host, "CHAT_REQUESTED_PROJECT_PATHS", {})
+    monkeypatch.setattr(chat_project_index, "chat_transcripts_path", lambda: tmp_path / "app-chats.json")
+    monkeypatch.setattr(chat_project_index, "chat_project_index_path", lambda: tmp_path / "chat-projects.json")
+    monkeypatch.setattr(chat_project_index, "CHAT_REQUESTED_PROJECT_PATHS", {})
 
     source = {
         "id": source_id, "sessionId": source_session, "revision": 1, "title": "Requester",
@@ -190,8 +192,8 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
                 "publicMessages": [{"id": "prior-final", "phase": "final_answer", "text": earlier_reply}],
             },
         }})
-    assert host._create_handoff_chat(source, workspace)["id"] == source_id
-    assert host._create_handoff_chat(target, workspace)["id"] == target_id
+    assert session_handoff_storage._create_handoff_chat(source, workspace)["id"] == source_id
+    assert session_handoff_storage._create_handoff_chat(target, workspace)["id"] == target_id
 
     service = host.cross_session_conversation_runtime()
 
@@ -231,7 +233,7 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
             assert result["plan"]["reply"] == "I left the note."
             assert len(model.requests) == 3
             assert gateway.list_runtime_followups(session_id=target_id) == []
-            saved = host._load_handoff_chat(target_id, workspace)
+            saved = session_handoff_storage._load_handoff_chat(target_id, workspace)
             note = next(item for item in saved["items"] if item.get("forwardedByAgent") is True)
             assert note["forwardedFrom"]["sourceChatId"] == source_id
             return await host.app_agent_runtime_message(host.AgentRuntimeMessageRequest(
@@ -262,7 +264,7 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
     assert "".join(receipt["reply"]["text"] for receipt in reads) == reply
     assert not reads[-1]["reply"]["truncated"]
     assert len(model.requests) == request_count
-    saved = host._load_handoff_chat(target_id, workspace)
+    saved = session_handoff_storage._load_handoff_chat(target_id, workspace)
     assert next(item for item in saved["items"] if item.get("id", "").startswith("runtime-reply-"))["response"]["plan"]["reply"] == reply
     target_runtime = next(call.args[0] for call in runtime.call_args_list if call.args[0]["chatId"] == target_id)
     assert target_runtime["_projectType"] == "general"
@@ -273,7 +275,7 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
         assert delivery["status"] == "delivered_to_active_turn"
         assert delivery["accepted"] is True
         assert delivery["completed"] is False
-        note = host._load_handoff_chat(source_id, workspace)["items"][-1]
+        note = session_handoff_storage._load_handoff_chat(source_id, workspace)["items"][-1]
         assert note["forwardedFrom"]["sourceChatId"] == target_id
         assert note["forwardedByAgent"] is True
         assert "I checked the glossary" in note["text"]

@@ -12,7 +12,7 @@ import dashboard_server
 import pytest
 
 from agent_gateway import AgentGateway
-from agent_runtime_run_ledger import AgentRuntimeRunLedger
+from backend.sessions.runs import AgentRuntimeRunLedger
 from agent_runtime_skill_executor import (
     AgentRuntimeSkillExecutor, AgentRuntimeSkillExecutorPorts, checkpoint_restore_absence_paths,
 )

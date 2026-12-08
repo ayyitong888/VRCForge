@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -15,13 +15,14 @@ from backend.diagnostics.logs import DashboardLogs
 from backend.tools.contracts import AgentGatewayError
 from backend.transport.auth import DashboardAuth, extract_bearer_token
 from backend.transport.errors import runtime_http_error
-from backend.transport.models import DesktopCreateProjectRequest, DesktopRegisterProjectManagersRequest
+from backend.transport.models import DesktopCreateProjectRequest, DesktopRegisterProjectManagersRequest, ProjectRecycleRequest
 from backend.transport.ws import DashboardEventBus
 from backend.unity import core_install
 from backend.workspace import connection, processes, projects, selection
 from dashboard_api_models import (
     ConnectionRequest, DashboardStateRequest, ProjectActionRequest, ProjectIndexScanRequest, ProjectInstallRequest, ProjectPrefsRequest,
 )
+from project_catalog_registration_service import ProjectCatalogRegistrationError
 from project_lifecycle_service import ProjectPathExistsError
 from unity_status_service import UnityStatusService
 from vrchat_blendshape_agent import Settings
@@ -112,6 +113,35 @@ def build_projects_router(
         except projects.DesktopProjectRequestError as exc:
             cause = exc.cause
             raise runtime_http_error("workflow_request_failed", 409, cause, message=_redact_dashboard_text(str(cause))) from cause
+
+    return router
+
+
+def build_project_recycle_router(
+    auth: DashboardAuth, events: DashboardEventBus, logs: DashboardLogs,
+    recycle: Callable[..., Awaitable[dict[str, Any]]],
+    read_recoveries: Callable[[], dict[str, Any]],
+) -> APIRouter:
+    router = APIRouter()
+
+    @router.post("/api/projects/recycle", include_in_schema=False)
+    async def recycle_unity_project(request: Request, body: ProjectRecycleRequest) -> dict[str, Any]:
+        supplied = extract_bearer_token(request)
+        if not auth.session_token or not hmac.compare_digest(supplied, auth.session_token):
+            raise HTTPException(status_code=401, detail="Project deletion requires a VRCForge app session.")
+        if auth.request_transport_component(request) != "ipc":
+            raise HTTPException(status_code=403, detail="Delete projects manually in the VRCForge desktop app.")
+        try:
+            result = await recycle(body.path, unregister_only=body.unregisterOnly)
+        except (ValueError, OSError, ProjectCatalogRegistrationError, processes.UnityProcessDiscoveryUnavailable) as exc:
+            raise runtime_http_error("workflow_request_failed", 409, exc, message=_redact_dashboard_text(str(exc))) from exc
+        await logs.emit_log_async(
+            "warn" if result.get("cleanupWarning") else "info", "project",
+            result.get("cleanupWarning") or "Unity project removed.",
+            {"projectPath": result["path"], "deletionMode": result["deletionMode"]},
+        )
+        await events.broadcast("agentRecoveries", read_recoveries())
+        return result
 
     return router
 

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Callable, NamedTuple
 
 from backend.common.values import public_runtime_payload
+from backend.tools.contracts import AgentGatewayError
 from background_goal_runtime import classify_runtime_plan_outcome, classify_runtime_step_failure, reported_read_action_ids
 from agent_runtime_event_projection import capture_timeline_from_steps, is_sub_agent_wait, project_runtime_turn_event
 from agent_tool_result_contract import SHELL_PREFLIGHT_REJECTION_CODES
@@ -1926,3 +1927,46 @@ class AgentRuntimeRunLedger:
         if plan_outcome == "parked":
             return "blocked"
         return "completed"
+
+
+def get_runtime_session(
+    session_id: str,
+    *,
+    read_session: Callable[[str], dict[str, Any] | None],
+    read_final_response: Callable[..., dict[str, Any]],
+    ledger: AgentRuntimeRunLedger,
+    client_turn_id: str = "",
+) -> dict[str, Any]:
+    if str(client_turn_id or "").strip():
+        final_response = read_final_response(
+            session_id=session_id,
+            client_turn_id=client_turn_id,
+        )
+        if final_response.get("status") != "missing":
+            return final_response
+        continuation = ledger.read_terminal_continuation(
+            session_id=session_id,
+            client_turn_id=client_turn_id,
+            include_parked=True,
+        )
+        if continuation is None:
+            return final_response
+        response = dict(continuation)
+        response["ok"] = True
+        response["session_id"] = continuation["sessionId"]
+        response["turn_id"] = continuation["turnId"]
+        response["observe"] = {}
+        response_plan = dict(_ensure_dict(continuation.get("plan")))
+        response_plan["shellNeeded"] = False
+        response["plan"] = response_plan
+        return {
+            "ok": True,
+            "sessionId": continuation["sessionId"],
+            "clientTurnId": continuation["clientTurnId"],
+            "status": "completed",
+            "response": response,
+        }
+    session = read_session(session_id)
+    if not session:
+        raise AgentGatewayError(f"Runtime session was not found: {session_id}", status_code=404)
+    return {"ok": True, "session": session}

@@ -13,10 +13,10 @@ from backend.transport.ws import DashboardEventBus
 import asyncio
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import dashboard_server
-from dashboard_server import (
+from backend.sessions import handoff as handoff_storage, project_index
+from backend.sessions.handoff import (
     _HANDOFF_CONTEXT_BUDGET,
     _HANDOFF_CONTEXT_FOOTER,
     _HANDOFF_CONTEXT_HEADER,
@@ -69,9 +69,7 @@ def test_prefix_body_stays_bounded() -> None:
 
 
 def test_consume_returns_the_prompt_prefix(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(
-        dashboard_server, "AGENT_GATEWAY", SimpleNamespace(user_constraints_path=tmp_path)
-    )
+    monkeypatch.setattr(project_index, "state_root", lambda: tmp_path)
     _enqueue_handoff_context("chat-1", {
         "contextId": "ctx-1", "handoffId": "h-1", "cardId": "c-1",
         "payloadDigest": "digest", "chatId": "chat-1",
@@ -97,7 +95,7 @@ def test_app_dispatch_binds_handoff_without_changing_human_source(tmp_path, monk
     gateway, model, _ = setup_gateway(tmp_path, [{"role": "assistant", "content": reply}] * 3)
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(dashboard_server, "EVENT_BUS", DashboardEventBus(dashboard_server.DASHBOARD_LOGS.write_socket_warning))
-    monkeypatch.setattr(dashboard_server, "_load_handoff_chat", lambda chat_id, scope: {
+    monkeypatch.setattr(handoff_storage, "_load_handoff_chat", lambda chat_id, scope: {
         "id": chat_id, "sessionId": "bound-session", "projectPath": "",
     })
     _enqueue_handoff_context("target-chat", {

@@ -11,6 +11,14 @@ from tests.test_native_permission_modes import MODES, _set_mode, _write_gateway_
 from tests.test_native_runtime_gateway import call, run, setup_gateway, finish
 
 
+@pytest.fixture
+def queue_routes():
+    from dashboard_server import app
+
+    return {method: route.endpoint for route in app.routes
+            if route.path == "/api/app/agent/runs/queue" for method in route.methods}
+
+
 def runtime_state(request):
     prefix = "Current runtime state (data): "
     return next(json.loads(item["content"][len(prefix):]) for item in reversed(request["messages"])
@@ -127,19 +135,19 @@ def test_plan_queue_envelope_survives_reload(tmp_path):
 
 
 @pytest.mark.parametrize("route", [{"provider": "custom", "model": "worker", "thinkingLevel": "high"}, None])
-def test_queue_admission_reload_and_dispatch_retain_orchestrator_route(tmp_path, monkeypatch, route):
+def test_queue_admission_reload_and_dispatch_retain_orchestrator_route(tmp_path, monkeypatch, route, queue_routes):
     from unittest.mock import Mock
     import dashboard_server as host
 
     gateway, _, _ = setup_gateway(tmp_path, [])
     monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
-    result = asyncio.run(host.app_agent_runtime_queue(AgentRuntimeQueueRequest(
+    result = asyncio.run(queue_routes["POST"](AgentRuntimeQueueRequest(
         sessionId="session", laneId="chat", targetClientTurnId="finished", clientTurnId="next",
         message="Continue", agentMode="orchestrator", subAgentRoute=route,
     )))
     restarted, _, _ = setup_gateway(tmp_path, [])
     monkeypatch.setattr(host, "AGENT_GATEWAY", restarted)
-    [entry] = host.app_agent_runtime_queue_list(sessionId="chat")["items"]
+    [entry] = queue_routes["GET"](sessionId="chat")["items"]
     assert (entry.get("agentMode"), entry.get("subAgentRoute")) == ("orchestrator", route)
     restarted.runtime_message = Mock(return_value={"ok": True, "sessionId": "session", "plan": {"nextStep": "done"}})
     asyncio.run(host.app_agent_runtime_message(AgentRuntimeMessageRequest(
@@ -150,7 +158,7 @@ def test_queue_admission_reload_and_dispatch_retain_orchestrator_route(tmp_path,
     assert (dispatched["agentMode"], dispatched.get("subAgentRoute"), dispatched["planMode"]) == ("orchestrator", route, False)
 
 
-def test_queue_steers_only_matching_active_orchestrator_route(tmp_path, monkeypatch):
+def test_queue_steers_only_matching_active_orchestrator_route(tmp_path, monkeypatch, queue_routes):
     import dashboard_server as host
 
     entered, release = threading.Event(), threading.Event()
@@ -168,7 +176,7 @@ def test_queue_steers_only_matching_active_orchestrator_route(tmp_path, monkeypa
     try:
         assert entered.wait(5)
         for input_id, route in [("same", with_route), ("changed", {**with_route, "thinkingLevel": "low"}), ("follow-main", None)]:
-            receipt = asyncio.run(host.app_agent_runtime_queue(AgentRuntimeQueueRequest(
+            receipt = asyncio.run(queue_routes["POST"](AgentRuntimeQueueRequest(
                 sessionId="native-session", clientTurnId=input_id, targetClientTurnId="native-turn",
                 message="Continue", agentMode="orchestrator", subAgentRoute=route,
             )))
@@ -224,7 +232,7 @@ def test_same_chat_execute_after_explicit_plan_exit_runs_authorized_request(tmp_
 
 
 @pytest.mark.parametrize("active_mode", [False, True])
-def test_mode_change_while_restored_turn_is_running_queues_its_own_mode(tmp_path, monkeypatch, active_mode):
+def test_mode_change_while_restored_turn_is_running_queues_its_own_mode(tmp_path, monkeypatch, active_mode, queue_routes):
     import dashboard_server as host
 
     entered, release = threading.Event(), threading.Event()
@@ -259,7 +267,7 @@ def test_mode_change_while_restored_turn_is_running_queues_its_own_mode(tmp_path
     worker.start()
     try:
         assert entered.wait(5)
-        reply = asyncio.run(host.app_agent_runtime_queue(AgentRuntimeQueueRequest(
+        reply = asyncio.run(queue_routes["POST"](AgentRuntimeQueueRequest(
             sessionId="native-session", targetClientTurnId="native-turn", clientTurnId="new-mode",
             message="Work in the mode selected for this message.", planMode=not active_mode,
         )))

@@ -9,6 +9,7 @@ import hashlib
 from pathlib import Path
 from unittest.mock import patch
 
+from backend.sessions import repair as chat_repair
 import dashboard_server
 from agent_task_loop import canonical_action_id
 from tests.test_agent_configured_provider_loop import (
@@ -73,7 +74,7 @@ def test_configured_loop_pending_approval_then_independent_readback(tmp_path: Pa
     store = project / ".vrcforge" / "chat-transcripts.json"
     original = b'{"chats":['
     store.write_bytes(original)
-    target = dashboard_server.project_chat_repair_target(project)
+    target = chat_repair.project_chat_repair_target(project)
     digest = hashlib.sha256(original).hexdigest()
     execution_target = {
         "schema": "vrcforge.execution_target.v1",

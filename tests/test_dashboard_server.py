@@ -33,6 +33,13 @@ from backend.providers import probe as provider_probe
 from backend.tools import contracts as tool_contracts
 from backend.tools.contracts import AgentGatewayError
 from sub_agent_roles import SubAgentRole
+from backend.sessions import attachments as chat_attachments
+from backend.sessions import handoff as session_handoff_storage
+from backend.sessions import project_index as chat_project_index
+from backend.sessions import repair as chat_repair
+from backend.sessions import timeline as chat_timeline
+from backend.sessions import transcripts
+from backend.transport.http import chats as chat_routes
 import dashboard_server
 from backend.unity import (
     animation,
@@ -56,6 +63,7 @@ import unity_status_service
 from unity_mcp_tool_contract import EXPECTED_TOOL_COUNT, EXPECTED_TOOL_NAMES, PRODUCT_VERSION
 import vrcforge_runtime_paths as runtime_paths
 from agent_task_loop import canonical_action_id
+from memory_consolidation_sources import MemoryScope
 from path_to_skill import build_path_to_skill_source
 from agent_command_safety import normalize_filesystem_path
 from agent_gateway import (
@@ -93,7 +101,7 @@ from agent_question_service import (
     GoalQuestionResolutionPort,
 )
 from agent_goal_service import AgentGoalServiceError
-from agent_runtime_run_ledger import AgentRuntimeRunLedger
+from backend.sessions.runs import AgentRuntimeRunLedger
 from optimization_workflow_service import (
     OptimizationWorkflowService,
     OptimizerProofStore,
@@ -773,10 +781,10 @@ class DashboardServerTests(unittest.TestCase):
         updated = {"id": "chat-1", "projectPath": "ProjectA", "revision": 3}
         saved = {**updated, "revision": 4}
         with (
-            patch.object(dashboard_server, "_load_handoff_chat") as load_chat,
-            patch.object(dashboard_server, "_write_handoff_chat_snapshot", return_value=saved) as write_snapshot,
+            patch.object(session_handoff_storage, "_load_handoff_chat") as load_chat,
+            patch.object(session_handoff_storage, "_write_handoff_chat_snapshot", return_value=saved) as write_snapshot,
         ):
-            result = dashboard_server._save_handoff_chat("chat-1", "ProjectA", updated, 3)
+            result = session_handoff_storage._save_handoff_chat("chat-1", "ProjectA", updated, 3)
 
         self.assertEqual(result, saved)
         load_chat.assert_not_called()
@@ -801,7 +809,7 @@ class DashboardServerTests(unittest.TestCase):
                 {"id": "foreign-chat", "projectPath": str(foreign),
                  "items": [{"id": "foreign", "type": "user", "text": "Foreign transcript"}]},
             ]
-            dashboard_server.write_chat_transcripts_storage(dashboard_server.ChatTranscriptsRequest(chats=chats))
+            transcripts.write_chat_transcripts_storage(dashboard_server.ChatTranscriptsRequest(chats=chats))
             tools = dashboard_server.AGENT_GATEWAY._tools
             context = {
                 "chatId": "source-chat", "sessionId": "source-session", "projectRoot": str(project),
@@ -850,7 +858,7 @@ class DashboardServerTests(unittest.TestCase):
     def test_conversation_read_can_recover_long_message_tail(self) -> None:
         with patch.object(dashboard_server, "_CROSS_SESSION_CONVERSATION_SERVICE", None):
             full_reply = "a" * 8500 + "\nFinal detail:\n    use the spare palette."
-            dashboard_server.write_chat_transcripts_storage(dashboard_server.ChatTranscriptsRequest(chats=[
+            transcripts.write_chat_transcripts_storage(dashboard_server.ChatTranscriptsRequest(chats=[
                 {"id": "long-peer", "sessionId": "peer-session", "items": [
                     {"id": "question", "type": "user", "text": "What did you find?"},
                     {"id": "reply", "type": "agent", "response": {"plan": {
@@ -881,8 +889,8 @@ class DashboardServerTests(unittest.TestCase):
         origin_id = "00000000-0000-4000-8000-000000000001"
         vault = SimpleNamespace(retain=lambda _references: {})
         with (
-            patch.object(dashboard_server, "write_chat_transcripts_storage", return_value=({"ok": True}, [], [])),
-            patch.object(dashboard_server, "chat_attachment_vault_store", return_value=vault),
+            patch.object(transcripts, "write_chat_transcripts_storage", return_value=({"ok": True}, [], [])),
+            patch.object(chat_attachments, "chat_attachment_vault_store", return_value=vault),
             patch.object(dashboard_server, "capture_automatic_memory_after_chat_storage", return_value={}),
             patch.object(dashboard_server.EVENT_BUS, "broadcast", new_callable=AsyncMock) as broadcast,
             TestClient(dashboard_server.app) as client,
@@ -1016,19 +1024,19 @@ class DashboardServerTests(unittest.TestCase):
             )
             tasks = dashboard_server.BackgroundTasks()
             with (
-                patch.object(dashboard_server, "chat_attachment_vault_store") as vault,
+                patch.object(chat_attachments, "chat_attachment_vault_store") as vault,
                 patch.object(dashboard_server, "capture_automatic_memory_after_chat_storage", return_value={}) as capture,
                 patch.object(dashboard_server.EVENT_BUS, "broadcast", new_callable=AsyncMock) as broadcast,
             ):
-                receipt = await dashboard_server.write_chat_transcripts(request, tasks)
+                receipt = await chat_routes.write_chat_transcripts(request, tasks)
                 self.assertTrue(receipt["ok"])
-                self.assertTrue(dashboard_server.chat_transcripts_path().is_file())
+                self.assertTrue(chat_project_index.chat_transcripts_path().is_file())
                 vault.return_value.retain.assert_called_once_with({})
                 broadcast.assert_not_awaited()
                 capture.assert_not_called()
                 await tasks()
                 broadcast.assert_awaited_once_with("chatStorageChanged", {"source": "app", "originId": request.chat_origin_id})
-                capture.assert_called_once_with([(dashboard_server.MemoryScope("user", "user"), "", [])])
+                capture.assert_called_once_with([(MemoryScope("user", "user"), "", [])])
 
         asyncio.run(save())
 
@@ -1174,9 +1182,9 @@ class DashboardServerTests(unittest.TestCase):
             except OSError as exc:
                 self.skipTest(f"directory symlink creation is unavailable: {exc}")
 
-            self.assertIsNone(dashboard_server.resolve_chat_project_root(str(linked_parent / project.name)))
-            self.assertIsNone(dashboard_server.project_chat_transcripts_path(str(linked_parent / project.name)))
-            self.assertIsNotNone(dashboard_server.resolve_chat_project_root(str(project)))
+            self.assertIsNone(chat_project_index.resolve_chat_project_root(str(linked_parent / project.name)))
+            self.assertIsNone(chat_project_index.project_chat_transcripts_path(str(linked_parent / project.name)))
+            self.assertIsNotNone(chat_project_index.resolve_chat_project_root(str(project)))
 
     def test_project_chat_source_overrides_embedded_project_path_and_never_touches_other_project(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1229,8 +1237,8 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             project = Path(temp_dir) / "AvatarProject"
             project.mkdir()
-            app_path = dashboard_server.chat_transcripts_path()
-            index_path = dashboard_server.chat_project_index_path()
+            app_path = chat_project_index.chat_transcripts_path()
+            index_path = chat_project_index.chat_project_index_path()
             project_path = project / ".vrcforge" / "chat-transcripts.json"
             app_path.parent.mkdir(parents=True, exist_ok=True)
             project_path.parent.mkdir()
@@ -1266,7 +1274,7 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_missing_project_is_reported_without_blocking_indexed_or_ad_hoc_reads(self) -> None:
         missing_project = str(Path(self.tuning_store_dir.name) / "missing-project")
-        index_path = dashboard_server.chat_project_index_path()
+        index_path = chat_project_index.chat_project_index_path()
         index_path.parent.mkdir(parents=True, exist_ok=True)
         index_path.write_text(json.dumps({"version": 1, "projectPaths": [missing_project]}), encoding="utf-8")
 
@@ -1289,7 +1297,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(ad_hoc.json()["recoveries"], [])
 
     def test_chat_get_quarantines_exponent_overflow_instead_of_returning_500(self) -> None:
-        app_path = dashboard_server.chat_transcripts_path()
+        app_path = chat_project_index.chat_transcripts_path()
         app_path.parent.mkdir(parents=True, exist_ok=True)
         app_path.write_text(
             '{"version":1,"chats":[{"id":"overflow","items":[],"future":1e999}]}',
@@ -1305,14 +1313,14 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(any(item["reason"] == "invalid_json" for item in response.json()["recoveries"]))
 
     def test_chat_get_blocks_oversized_record_count_without_loading_unsavable_state(self) -> None:
-        app_path = dashboard_server.chat_transcripts_path()
+        app_path = chat_project_index.chat_transcripts_path()
         app_path.parent.mkdir(parents=True, exist_ok=True)
         chats = [
             {
                 "id": f"chat-{index}",
                 "items": [{"id": f"u-{index}", "type": "user", "text": "keep"}],
             }
-            for index in range(dashboard_server.CHAT_TRANSCRIPTS_MAX_CHATS + 1)
+            for index in range(transcripts.CHAT_TRANSCRIPTS_MAX_CHATS + 1)
         ]
         app_path.write_text(json.dumps({"version": 1, "chats": chats}), encoding="utf-8")
 
@@ -1689,7 +1697,7 @@ class DashboardServerTests(unittest.TestCase):
             recovered = client.get("/api/app/runtime/continuations")
             self.assertEqual(recovered.status_code, 200)
             history.assert_called_once_with(limit=64)
-            self.assertEqual(recovered.json(), [dashboard_server._desktop_turn(continuation)])
+            self.assertEqual(recovered.json(), [chat_timeline._desktop_turn(continuation)])
             legacy = client.get("/api/app/bootstrap", params={"deferAgentCatalog": "true"})
             self.assertEqual(legacy.json()["runtimeContinuations"], recovered.json())
 
@@ -5693,7 +5701,7 @@ class DashboardServerTests(unittest.TestCase):
             store_path = project / ".vrcforge" / "chat-transcripts.json"
             store_path.parent.mkdir(parents=True)
             store_path.write_bytes(b'{"chats":[')
-            project_key = dashboard_server.normalize_chat_project_key(str(project))
+            project_key = chat_project_index.normalize_chat_project_key(str(project))
             suffix = hashlib.sha256(project_key.encode("utf-8", errors="replace")).hexdigest()[:16]
             target = dashboard_server.SessionStoreTarget(
                 f"session.chat.project.{suffix}",
@@ -5787,7 +5795,7 @@ class DashboardServerTests(unittest.TestCase):
             store_path.parent.mkdir(parents=True)
             original = b'{"chats":['
             store_path.write_bytes(original)
-            project_key = dashboard_server.normalize_chat_project_key(str(project))
+            project_key = chat_project_index.normalize_chat_project_key(str(project))
             suffix = hashlib.sha256(project_key.encode("utf-8", errors="replace")).hexdigest()[:16]
             target = dashboard_server.SessionStoreTarget(
                 f"session.chat.project.{suffix}", store_path, "project_owned", "json"
@@ -5818,11 +5826,11 @@ class DashboardServerTests(unittest.TestCase):
             store_path.parent.mkdir(parents=True)
             original = b'{"chats":['
             store_path.write_bytes(original)
-            project_key = dashboard_server.normalize_chat_project_key(str(project))
+            project_key = chat_project_index.normalize_chat_project_key(str(project))
             suffix = hashlib.sha256(project_key.encode("utf-8", errors="replace")).hexdigest()[:16]
             store_id = f"session.chat.project.{suffix}"
 
-            result = dashboard_server.repair_project_chat_store_sync(
+            result = chat_repair.repair_project_chat_store_sync(
                 {
                     "projectRoot": str(project),
                     "expectedDigest": hashlib.sha256(original).hexdigest(),
@@ -5838,7 +5846,7 @@ class DashboardServerTests(unittest.TestCase):
             )
             self.assertEqual(backup.read_bytes(), original)
 
-            repeated = dashboard_server.repair_project_chat_store_sync(
+            repeated = chat_repair.repair_project_chat_store_sync(
                 {
                     "projectRoot": str(project),
                     "expectedDigest": hashlib.sha256(original).hexdigest(),
@@ -5862,9 +5870,9 @@ class DashboardServerTests(unittest.TestCase):
                 "vrcforge_repair_project_chat_store",
                 "Repair project chat store.",
                 "medium",
-                dashboard_server.repair_project_chat_store_sync,
+                chat_repair.repair_project_chat_store_sync,
             )
-            project_key = dashboard_server.normalize_chat_project_key(str(project))
+            project_key = chat_project_index.normalize_chat_project_key(str(project))
             suffix = hashlib.sha256(project_key.encode("utf-8", errors="replace")).hexdigest()[:16]
             arguments = {
                 "projectRoot": str(project),
@@ -5912,9 +5920,9 @@ class DashboardServerTests(unittest.TestCase):
                 "vrcforge_repair_project_chat_store",
                 "Repair project chat store.",
                 "medium",
-                dashboard_server.repair_project_chat_store_sync,
+                chat_repair.repair_project_chat_store_sync,
             )
-            project_key = dashboard_server.normalize_chat_project_key(str(project))
+            project_key = chat_project_index.normalize_chat_project_key(str(project))
             suffix = hashlib.sha256(project_key.encode("utf-8", errors="replace")).hexdigest()[:16]
             arguments = {
                 "projectRoot": str(project),
@@ -15647,7 +15655,7 @@ class DashboardServerTests(unittest.TestCase):
                         {"APPDATA": str(empty_catalog), "LOCALAPPDATA": str(empty_catalog)},
                         clear=False,
                     ),
-                    patch("dashboard_server.registered_project_paths", return_value={}),
+                    patch("backend.application.projects.registered_project_paths", return_value={}),
                     patch(
                         "backend.workspace.processes.list_running_unity_processes",
                         return_value=[
@@ -18676,7 +18684,7 @@ namespace VRCForge.Editor
                         clear=False,
                     ),
                     patch("backend.workspace.processes.discover_running_unity_projects", return_value=[]),
-                    patch("dashboard_server.registered_project_paths", return_value={}),
+                    patch("backend.application.projects.registered_project_paths", return_value={}),
                 ):
                     refreshed = workspace_selection.PROJECT_SNAPSHOT_SELECTION.refresh_project_snapshot_cache_sync()
                     cached = workspace_selection.PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False)
@@ -18775,7 +18783,7 @@ namespace VRCForge.Editor
                 os.environ,
                 {"APPDATA": str(roaming_app_data), "LOCALAPPDATA": str(local_app_data)},
                 clear=False,
-            ), patch("dashboard_server.registered_project_paths", return_value={}), patch(
+            ), patch("backend.application.projects.registered_project_paths", return_value={}), patch(
                 "backend.workspace.processes.discover_running_unity_projects", return_value=[]
             ):
                 with patch.object(workspace_selection.DASHBOARD_STATE, "project_roots", []):

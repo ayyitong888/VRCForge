@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import dashboard_server
 from agent_gateway import AgentGateway
-from agent_runtime_run_ledger import AgentRuntimeRunLedger
+from backend.sessions.runs import AgentRuntimeRunLedger
 
 
 class DashboardRuntimeLoopTests(unittest.TestCase):
