@@ -582,7 +582,7 @@ def _without_legacy_memory_slots(messages: list[dict[str, Any]]) -> list[dict[st
 
 
 def _project_handoff_guidance(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    from agent_handoff_guidance import guidance_continuation, without_legacy_guidance_prose
+    from agent_handoff_guidance import guidance_continuation, project_legacy_guidance_prose
 
     projected = []
     handoff_index = None
@@ -595,7 +595,15 @@ def _project_handoff_guidance(messages: list[dict[str, Any]]) -> list[dict[str, 
             if isinstance(locators, list):
                 if payload.pop("guidanceReadStatus", None) is not None and handoff_index is not None:
                     summary = projected[handoff_index]
-                    projected[handoff_index] = {**summary, "content": without_legacy_guidance_prose(summary["content"], locators)}
+                    content, notes = project_legacy_guidance_prose(summary["content"], locators)
+                    projected[handoff_index] = {**summary, "content": content}
+                    if notes:
+                        payload["historicalGuidanceNotes"] = {
+                            "scope": "Earlier Skill delivery notes. Retain their task facts and constraints. "
+                                     "Past reread directions describe the earlier turn. Use guidanceRecovery "
+                                     "for a specific missing section required by the current action.",
+                            "quotes": notes,
+                        }
                 handoff_index = None
                 recovery = ensure_dict(payload.pop("guidanceRecovery", None))
                 source = ensure_dict(recovery.get("source"))

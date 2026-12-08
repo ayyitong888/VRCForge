@@ -222,10 +222,24 @@ def deferred_review_plan(question_id: str) -> dict[str, Any]:
     }
 
 
+def conflicting_write_receipts(plan: Mapping[str, Any], assessment: Mapping[str, Any]) -> list[dict[str, Any]]:
+    claim = ensure_dict(plan.get("completionClaim") or plan.get("completion_claim"))
+    if claim.get("satisfied") is not True or ensure_dict(assessment.get("completionGate")).get("reason") != "tool_failed":
+        return []
+    return [
+        {"actionId": action["actionId"], "tool": action["tool"], "status": action["status"],
+         **({"target": action["target"]} if action.get("target") else {}),
+         **{key: action["outcome"][key] for key in ("summary", "why", "nextAction", "next", "jobId", "executionId", "checkpointId")
+            if action["outcome"].get(key)}}
+        for action in ensure_dict(assessment.get("task")).get("actions", [])
+        if action.get("kind") == "write" and action.get("status") in {"partial", "unknown", "rollback_failed"}
+    ]
+
+
 def native_incomplete_reply_reason(
     plan: Mapping[str, Any], assessment: Mapping[str, Any],
     *, active_todo: object, zero_progress: bool, native_binding, child_read_only, task_loop,
-    native_incomplete_reply_continuations, native_incomplete_reply_limit,
+    native_incomplete_reply_continuations, native_incomplete_reply_limit, conflicting_writes=(),
 ) -> str:
     """Return a bounded continuation reason for a premature native final."""
     if not native_binding or plan.get("outputTruncation"):
@@ -253,6 +267,9 @@ def native_incomplete_reply_reason(
     task_status = str(task_snapshot.get("status") or "").strip().casefold()
     todo_pending = any(isinstance(item, Mapping) and item.get("status") in {"pending", "in_progress"}
                        for item in active_todo) if isinstance(active_todo, list) else False
+    if conflicting_writes:
+        return ("native_incomplete_reply_limit" if native_incomplete_reply_continuations >= native_incomplete_reply_limit
+                else "unresolved_write")
     if reason in blocker_reasons or status in {"needs_user_action", "awaiting_user", "pending", "unknown", "running"}:
         return ""
     if (child_read_only and status != "failed" and assessment.get("nextStep") == "done"

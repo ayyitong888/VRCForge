@@ -7,19 +7,32 @@ from agent_handoff_legacy_receipt import projected_object
 from agent_tool_result_reader import PAGE_SCHEMA
 
 
-def without_legacy_guidance_prose(text, locators):
-    """Remove only identifiable delivery fragments from a legacy handoff."""
+def project_legacy_guidance_prose(text, locators):
+    """Separate source-labeled Skill notes from the model's active handoff."""
+    notes = []
+    narrative, separator, graph = text.partition("\n\nCurrent handoff graph (data): ")
+    kept = []
+    for line in narrative.splitlines(keepends=True):
+        if "bodyVisible=" in line and any(
+            isinstance(source, dict) and source.get("name") and isinstance(source.get("archiveId"), str) and source["archiveId"]
+            and source["archiveId"] in line and f"`{source['name']}`" in line
+            and f"`{source.get('file') or 'SKILL.md'}`" in line for source in locators
+        ):
+            notes.append(line.rstrip("\r\n"))
+        else:
+            kept.append(line)
+    text = "".join(kept)
     for source in locators:
         if not isinstance(source, dict) or not isinstance(source.get("archiveId"), str):
             continue
         archive = rf"archive[ \t]+`?{re.escape(source['archiveId'])}`?"
         visibility = r"`?bodyVisible=(?:false|true)`?"
-        separator = r"[ \t]*[,，;；][ \t]*"
+        punctuation = r"[ \t]*[,，;；][ \t]*"
         file = source.get("file") or "SKILL.md"
-        old_request = rf"继续前须先读取 `{re.escape(file)}`{separator}"
-        fragment = rf"(?:(?:{old_request})?{archive}{separator}{visibility}|{visibility}{separator}{archive})"
+        old_request = rf"继续前须先读取 `{re.escape(file)}`{punctuation}"
+        fragment = rf"(?:(?:{old_request})?{archive}{punctuation}{visibility}|{visibility}{punctuation}{archive})"
         text = re.sub(fragment + r"[。.]?", "", text)
-    return text.rstrip()
+    return text.rstrip() + separator + graph, notes
 
 
 def _skill_identity(value):

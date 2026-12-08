@@ -287,3 +287,22 @@ def test_later_compaction_page_keeps_an_unresolved_guidance_need():
     )
     assert result["ok"] and len(prompts) >= 2
     assert result["_guidanceNeed"] == need
+
+
+def test_legacy_skill_delivery_note_does_not_schedule_a_read_or_discard_its_task_facts():
+    _, planner, _, _ = fixture(prior=False)
+    archive_id = "b" * 64 + ":13"
+    source = {"name": "wardrobe", "file": "SKILL.md", "archiveId": archive_id, "bodyVisible": False}
+    delivery = (f"继续前读取当前安装的 `wardrobe`，文件 `SKILL.md`，archive `{archive_id}`。"
+                "当前记录 `bodyVisible=false`。保留作者原装，尚未保存场景。")
+    action = "核对当前实例的参数预算。"
+    history = [{"role": "assistant", "content": MODEL_HANDOFF_PREFIX + action + "\n" + delivery},
+               native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({
+                   "archivedGuidanceReads": [source], "guidanceReadStatus": "Earlier coverage hint."})),
+               {"role": "user", "content": delivery}]
+    projected = context_instructions.project_provider_history(planner.turn_scope.metadata, history)
+    assert projected[0]["content"] == MODEL_HANDOFF_PREFIX + action
+    ctx = json.loads(projected[1]["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
+    assert ctx["historicalGuidanceNotes"]["quotes"] == [delivery]
+    assert "guidanceRecovery" not in ctx
+    assert projected[2] == history[2]

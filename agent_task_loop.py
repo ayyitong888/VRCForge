@@ -2976,11 +2976,14 @@ class AgentTaskLoop:
                             },
                             "completionGate": {"status": status, "reason": "write_readback_pending"},
                             "task": self.snapshot("paused")}
-                if not isinstance(claim, Mapping) or claim.get("satisfied") is not True:
+                # A conversational final carries no verification claim. When
+                # judging a claim, outstanding writes count even if uncited.
+                if not isinstance(claim, Mapping) or not isinstance(claim.get("satisfied"), bool):
                     continue
-                cited = claim.get("evidenceActionIds") or claim.get("evidence_action_ids") or []
-                if not isinstance(cited, list) or action.get("actionId") not in cited:
-                    continue
+                if action.get("kind") != "write":
+                    cited = claim.get("evidenceActionIds") or claim.get("evidence_action_ids") or []
+                    if not claim["satisfied"] or not isinstance(cited, list) or action.get("actionId") not in cited:
+                        continue
             if status in {"failed", "needs_user_action", "awaiting_approval", "rolled_back", "partial", "unknown", "rollback_failed"} and isinstance(outcome, Mapping):
                 replacement = completion_gate_plan(gated, outcome)
                 if replacement is not None:

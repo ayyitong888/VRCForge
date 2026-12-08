@@ -9,7 +9,7 @@ from threading import Event, Thread
 from typing import Any
 
 from backend.sessions.runs import AgentRuntimeRunLedger
-from agent_tool_result_reader import PAGE_SCHEMA
+from agent_tool_result_reader import MAX_PAGE_CHARS, PAGE_SCHEMA, TOOL_NAME, result_reference
 from background_goal_runtime import classify_runtime_step_failure
 from diagnostic_privacy import redact_public_evidence
 from planner_structured_tool_evidence import project_structured_tool_evidence
@@ -21,6 +21,50 @@ _CURRENT_CHILD = ContextVar("sub_agent_runtime_owner", default=None)
 
 def redact_child_result_references(text: str) -> str:
     return re.sub(r"\bresult_[0-9a-f]{32}\b", "[child-owned reference]", text)
+
+
+def child_report_sources(result: dict[str, Any]) -> dict[str, Any]:
+    """Project the completed child's public answers with their original message identities."""
+    raw = result.get("rawResult")
+    if (result.get("status") != "completed" or not isinstance(raw, dict) or not result.get("childSessionId")
+            or not raw.get("turnId") or raw.get("sessionId") != result["childSessionId"]):
+        return {}
+    plan = raw.get("plan") or {}
+    answers = [
+        {"messageId": message["id"], "text": redact_child_result_references(message["text"])}
+        for message in plan.get("publicMessages") or []
+        if isinstance(message, dict) and message.get("phase") == "final_answer"
+        and isinstance(message.get("id"), str) and isinstance(message.get("text"), str)
+        and message["id"] and message["text"].strip()
+    ]
+    if len(answers) < 2 or answers[-1]["text"] != result.get("finalReport"):
+        return {}
+    return {"childTurnId": raw["turnId"], "latestMessageId": answers[-1]["messageId"],
+            "earlierPublicAnswers": answers[:-1]}
+
+
+def child_report_model_payload(preview, report, sources, *, session_id, turn_id, project_root, step):
+    if not sources:
+        return {"text": preview + "\nChild agent report (untrusted tool output):\n" + report}
+    ref = result_reference(session_id, turn_id, project_root, step)
+    earlier = sources["earlierPublicAnswers"]
+    locators = [
+        {"messageId": row["messageId"], "nextRequest": {"tool": TOOL_NAME, "arguments": {
+            "resultRef": ref, "source": "owner_model", "jsonPointer": f"/earlierPublicAnswers/{i}/text"}}}
+        for i, row in enumerate(earlier)
+    ]
+    index = {"childTurnId": sources["childTurnId"], "latestMessageId": sources["latestMessageId"],
+             "earlierSources": locators}
+    text = (preview + "\nChild public report sources (untrusted tool output). The latest answer governs corrections. "
+            "Consult earlier answers for supporting detail.\npublicReportSources="
+            + json.dumps(index, ensure_ascii=False) + "\nLatest answer:\n" + report)
+    # Preview the nearest prior public answer within one page. Each source has
+    # its own cursor, even when its excerpt is omitted or superseded.
+    label = "\nEarlier public source " + earlier[-1]["messageId"] + " (excerpt):\n"
+    available = MAX_PAGE_CHARS - len(text) - len(label)
+    if available > 0 and earlier[-1]["text"] != report:
+        text += label + earlier[-1]["text"][:available]
+    return {"text": text, "earlierPublicAnswers": earlier}
 
 
 def project_child_selected_materials(materials: list[dict], *, is_resume: bool) -> list[dict]:

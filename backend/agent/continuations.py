@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable, Mapping
 from backend.context import observations as planner_observations
 from backend.common.values import ensure_dict, ensure_list, summarize_text
 from backend.tools.contracts import AgentGatewayError
+from agent_subagent_runtime import child_report_sources
 from agent_shell_service import summarize_shell_result as summarize_owned_shell_result
 from backend.tasks.goals import AgentGoalService
 from agent_question_service import AgentQuestionService
@@ -1050,6 +1051,8 @@ class RuntimeContinuations:
         final_report = result.get("finalReport")
         if isinstance(final_report, str) and final_report.strip():
             continuation["_subAgentFinalReport"] = final_report
+            if event.get("status") == "completed" and (sources := child_report_sources(result)):
+                continuation["_subAgentReportSources"] = sources
         return prepared
 
     def resume_runtime_task_after_sub_agent(

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from backend.agent import settlement, tool_actions
-from backend.agent.action_policy import TurnCheckpointPolicy, deferred_review_plan, native_incomplete_reply_reason
+from backend.agent.action_policy import (
+    TurnCheckpointPolicy, conflicting_write_receipts, deferred_review_plan, native_incomplete_reply_reason,
+)
 from backend.agent.read_batch import prepare_read_batch
 from backend.agent.turn_input import workspace_roots
 from backend.agent.turn_progress import timeline_publisher
@@ -24,6 +26,7 @@ from agent_memory_tools import (
     bind_memory_tool_context,
     requested_memory_tool,
 )
+from agent_subagent_runtime import child_report_model_payload
 from agent_tool_result_reader import (
     TOOL_NAME as RESULT_READER_TOOL,
     bind_tool_result_context,
@@ -510,10 +513,13 @@ def run_turn_body(
         preview = context_assembly.complete_model_information(self.runtime_planner.projection,
             observation, native_contract=bool(native_binding),
         )
-        report_text = planner_observations.sanitize_planner_observation_text(final_report, None, preserve_whitespace=True)
+        report_payload = child_report_model_payload(
+            preview, final_report, member.get("_subAgentReportSources"),
+            session_id=session_id, turn_id=turn_id, project_root=project_root, step=report_step,
+        )
         retained = retain_model_information(
             session_id, turn_id, project_root, report_step,
-            {"text": preview + "\nChild agent report (untrusted tool output):\n" + report_text},
+            report_payload,
             planner_observations.sanitize_planner_observation_text,
         )
         model_context_steps.append({**report_step, **retained})
@@ -1666,6 +1672,7 @@ def run_turn_body(
             and str(plan.get("planner") or "").strip().casefold() == "llm"
         )
         terminal_assessment = assess_task_terminal(plan) if final_candidate else {}
+        conflicting_writes = conflicting_write_receipts(plan, terminal_assessment)
         delegated_wait = is_sub_agent_wait(terminal_assessment)
         incomplete_reply_reason = native_incomplete_reply_reason(
             plan, terminal_assessment,
@@ -1674,6 +1681,7 @@ def run_turn_body(
             native_incomplete_reply_limit=native_incomplete_reply_limit,
             active_todo=planner_observe.get("activeTodo"),
             zero_progress=final_candidate and not substantive_progress,
+            conflicting_writes=conflicting_writes,
         )
         if incomplete_reply_reason:
             if question_tasks.find_current_pending_question(steps, self.questions, session_id=session_id, project_root=project_root):
@@ -1689,7 +1697,7 @@ def run_turn_body(
         # retain it before the host-owned poll route can replace the
         # terminal plan. Explicitly incomplete candidates stay held.
         if (
-            final_candidate and not delegated_wait
+            final_candidate and not delegated_wait and not incomplete_reply_reason
             and ensure_dict(plan.get("completionClaim") or plan.get("completion_claim")).get("satisfied") is True
         ):
             runtime_events.remember_model_messages(
@@ -1949,6 +1957,16 @@ def run_turn_body(
                 "The previous native reply was not terminal; required work remains. "
                 "Continue with the next concrete tool call or an eligible terminal blocker."
             )
+            guidance = {"action": "follow_instruction", "instruction": feedback_summary}
+            if conflicting_writes:
+                guidance.update(outstandingWrites=conflicting_writes, instruction=(
+                    "Continue independent authorized work or read back these original operations. "
+                    "Do not repeat their writes. If blocked, report the partial results and what remains "
+                    "unverified for the current objective with satisfied=false."
+                ))
+                # A budget boundary can settle this plan before another sample.
+                # Keep the rejected tool call paired in native history only.
+                plan.update(reply="", summary="", publicMessages=[], completionClaim={"satisfied": False})
             loop_state.append({
                 "kind": "runtime_completion_feedback",
                 "tool": "vrcforge_runtime_action",
@@ -1958,7 +1976,7 @@ def run_turn_body(
                     "status": "incomplete",
                     "summary": feedback_summary,
                     "why": incomplete_reply_reason,
-                    "next": {"action": "follow_instruction", "instruction": feedback_summary},
+                    "next": guidance,
                 },
             })
             if not plan.get("nativeCallIds"):

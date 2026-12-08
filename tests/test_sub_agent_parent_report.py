@@ -304,6 +304,54 @@ def test_parent_pages_child_final_report_through_owner_model_reader(tmp_path, na
     assert RAW_SCAN_MARKER not in json.dumps(model.requests, ensure_ascii=False)
 
 
+def test_parent_receives_public_sources_and_can_open_a_superseded_answer(tmp_path):
+    gateway, model = _gateway_case(tmp_path, native=True)
+    answers = [
+        {"id": "first", "phase": "final_answer", "text": "The preview showed First.prefab."},
+        {"id": "progress", "phase": "commentary", "text": "Non-deliverable commentary."},
+        {"id": "revised", "phase": "final_answer", "text": "Correction: the selected file was Revised.prefab."},
+        {"id": "closing", "phase": "final_answer", "text": "The selected file was reported."},
+    ]
+    result = {"status": "completed", "childSessionId": "child", "finalReport": answers[-1]["text"],
+              "rawResult": {"turnId": "child-turn", "sessionId": "child", "plan": {"publicMessages": answers},
+                            "privateEvidence": RAW_SCAN_MARKER}}
+    captured = []
+
+    def read_source(request):
+        captured.append(request["messages"])
+        receipts = {m["tool_call_id"]: m["content"] for m in request["messages"] if m.get("role") == "tool"}
+        if "read-first-answer" in receipts:
+            response = {"role": "assistant", "content": "Read the earlier public source."}
+            return PlannerModelResult("", assistant_message=response, finish_reason="stop")
+        view = json.loads(receipts["delegate-child"])["observations"][0]["observation"]
+        if "publicReportSources=" not in view:
+            return PlannerModelResult("", assistant_message={"role": "assistant", "content": "No source to read."},
+                                      finish_reason="stop")
+        index, _ = json.JSONDecoder().raw_decode(view.split("publicReportSources=", 1)[1])
+        assert (index["childTurnId"], index["latestMessageId"]) == ("child-turn", "closing")
+        assert [item["messageId"] for item in index["earlierSources"]] == ["first", "revised"]
+        assert answers[2]["text"] in view and answers[3]["text"] in view
+        assert answers[0]["text"] not in view
+        follow = index["earlierSources"][0]["nextRequest"]
+        return PlannerModelResult("", assistant_message=call("read-first-answer", follow["tool"], follow["arguments"]),
+                                  finish_reason="tool_calls")
+
+    try:
+        gateway.turns.run_turn({"message": "Report the selected prefab.", "sessionId": "parent",
+                                "clientTurnId": "parent-turn", "projectRoot": str(tmp_path)})
+        model.plan_native = read_source
+        gateway.continuations.resume_runtime_task_after_sub_agent({
+            "subAgentTaskId": "child-report-task", "status": "completed", "result": result,
+            "taskSeed": gateway._parent_report_seed["seed"], "summary": result["finalReport"],
+        })
+    finally:
+        gateway.continuations.shutdown_runtime_continuations(0)
+    assert answers[2]["text"] in str(captured[0])
+    page = next(m for m in captured[-1] if m.get("tool_call_id") == "read-first-answer")
+    assert answers[0]["text"] in page["content"]
+    assert RAW_SCAN_MARKER not in str(captured) and answers[1]["text"] not in str(captured)
+
+
 def test_parent_reads_paused_child_coverage_and_owned_report(tmp_path):
     gateway, model = _gateway_case(tmp_path, native=True)
     child_ref = "result_" + "b" * 32

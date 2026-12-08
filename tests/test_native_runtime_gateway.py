@@ -1102,6 +1102,45 @@ def test_native_incomplete_reply_continues_and_drops_rejected_candidate(tmp_path
                for request in model.requests[1:])
 
 
+@pytest.mark.parametrize("report_blocker", [True, False])
+def test_successful_prerequisite_cannot_close_partial_write(tmp_path, report_blocker):
+    def connection_claim(index):
+        return call(f"final-{index}", "vrcforge_runtime_action", {
+            "action": "reply", "reply": "Connection verified.",
+            "completion_claim": {"satisfied": True, "evidence_action_ids": ["action_connection"]},
+        })
+
+    explain = call("blocked", "vrcforge_runtime_action", {
+        "action": "reply", "reply": "The import started and its asset readback is still missing.",
+        "completion_claim": {"satisfied": False, "evidence_action_ids": ["action_import"]},
+    })
+    replies = [connection_claim(0), explain] if report_blocker else [connection_claim(i) for i in range(3)]
+    gateway, model, invoked = setup_gateway(tmp_path, replies)
+    params = {"message": "Finish the outfit", "sessionId": "s", "clientTurnId": "c",
+              "projectRoot": str(tmp_path), "maxAgenticTurns": 5}
+    context = {**params, "objective": params["message"], "exposureLayer": "execution",
+               "priorActions": [{"kind": "write", "tool": "import_package", "actionId": "action_import",
+                                 "status": "partial", "outcome": {"status": "partial", "mutationStarted": True,
+                                 "jobId": "job-import", "summary": "Asset readback missing"}}]}
+    completion = {"kind": "skill", "tool": "connection_check", "actionId": "action_connection",
+                  "status": "completed", "outcome": {"status": "ok"}}
+    with gateway.turns.runtime_planner.turn_scope.bind(params):
+        result = gateway.turns.execute(params, task_continuation={"context": context, "completion": completion})
+
+    assert len(model.requests) == len(replies)
+    receipt, = [m for m in model.requests[1]["messages"] if m.get("tool_call_id") == "final-0"]
+    assert "job-import" in receipt["content"]
+    assert not invoked
+    assert "Connection verified." not in result["plan"]["reply"]
+    assert all(event.get("payload", {}).get("summary") != "Connection verified."
+               for event in result.get("timeline", ()) if event.get("kind") == "assistant")
+    if report_blocker:
+        assert result["plan"]["nextStep"] == "tool_failed"
+        assert result["plan"]["reply"] == "The import started and its asset readback is still missing."
+    else:
+        assert result["plan"]["nextStep"] == "paused"
+
+
 @pytest.mark.parametrize("update_first", [False, True])
 def test_native_pure_text_with_active_todo_gets_bounded_continuation(tmp_path, update_first):
     pending = {"items": [{"id": "todo", "title": "Finish the read", "status": "in_progress"}]}
