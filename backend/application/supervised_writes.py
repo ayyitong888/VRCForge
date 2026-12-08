@@ -105,8 +105,7 @@ def request_supervised_unity_write(
                 "arguments": arguments,
                 "reason": reason,
                 "agent_name": "dashboard",
-            },
-            user_selected_operation=True,
+            }
         )
     except AgentGatewayError as exc:
         raise SupervisedWriteRejected(exc) from exc

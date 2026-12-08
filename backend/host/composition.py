@@ -2019,7 +2019,7 @@ WARDROBE_OUTFIT_WORKFLOWS = WardrobeOutfitWorkflowService(
             archive_index=unity_outfits._outfit_archive_index(AGENT_GATEWAY.workspace_guard.execution_target_session_context),
             **kwargs,
         ),
-        create_apply_request=partial(AGENT_GATEWAY.approval_transactions.create_apply_request, user_selected_operation=True),
+        create_apply_request=AGENT_GATEWAY.approval_transactions.create_apply_request,
         request_supervised_write=REQUEST_SUPERVISED_WRITE,
         scan_avatar_items=WARDROBE_ARTIFACT_READ.scan_avatar_items,
         scan_avatar_controls=WARDROBE_ARTIFACT_READ.scan_avatar_controls,
@@ -2177,7 +2177,7 @@ PACKAGE_INSTALL_WORKFLOWS = PackageInstallWorkflowService(
         summarize_debug=dashboard_log_operations.summarize_debug_payload,
         read_compile_errors=unity_job_status.read_agent_compile_errors,
         redact_support=redaction.redact_sensitive,
-        create_apply_request=partial(AGENT_GATEWAY.approval_transactions.create_apply_request, user_selected_operation=True),
+        create_apply_request=AGENT_GATEWAY.approval_transactions.create_apply_request,
         sdk_package_ids=VRCHAT_SDK_PACKAGE_IDS,
     )
 )
@@ -2459,7 +2459,6 @@ _APPROVAL_REVIEW_REQUEST = partial(
 AGENT_GATEWAY.approval_transactions.auto_approval_reviewer = partial(
     approval_review.review_auto_approval, request_text=_APPROVAL_REVIEW_REQUEST,
 )
-AGENT_GATEWAY.approval_transactions.write_scope.request_text = _APPROVAL_REVIEW_REQUEST
 AGENT_GATEWAY.approval_transactions.scoped_approval_reviewer = AGENT_GATEWAY.approval_transactions.auto_approval_reviewer
 AGENT_GATEWAY.shell.bind_auto_reviewer(partial(approval_review.review_auto_shell, request_text=_APPROVAL_REVIEW_REQUEST))
 

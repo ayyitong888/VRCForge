@@ -345,7 +345,7 @@ def test_dashboard_keeps_only_approved_execution_roots_and_raw_capture_request_p
     request.model_dump.assert_called_once_with(by_alias=True)
     approvals.create_apply_request.assert_called_once_with({
         "target_tool": "capture", "arguments": {"avatarPath": "Avatar"}, "reason": "preview",
-    }, user_selected_operation=True)
+    })
     assert result is approvals.create_apply_request.return_value
 
     exposed = _registration_calls("register_tool")

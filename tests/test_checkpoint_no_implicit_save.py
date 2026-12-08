@@ -251,7 +251,6 @@ def test_full_permission_save_respects_current_task_deferral(tmp_path, defer_at_
     service = gateway.approval_transactions
     service.register_write_handler(name, "Save the scene", "high", save)
     service.checkpoint_prepare_handler = lambda _project: {"ok": True}
-    service.write_scope.request_text = lambda _prompt: '{"operationQuote":"Save this scene","checkpointSaveQuote":""}'
 
     def defer():
         gateway.progress_writes.create({
@@ -280,51 +279,31 @@ def test_full_permission_save_respects_current_task_deferral(tmp_path, defer_at_
     assert gateway.progress.scene_save_deferred("native-session", str(project))
 
 
-@pytest.mark.parametrize("reviewer", ["offline", "assistant_quote", "permission_changed"])
-def test_unlinked_full_permission_proposal_requires_one_exact_decision(tmp_path, reviewer):
+def test_full_permission_dispatches_the_agents_write_without_rechecking_chat_intent(tmp_path):
     from tests.test_native_permission_modes import _set_mode
     from tests.test_native_runtime_gateway import call, run, setup_gateway
 
     project = _project(tmp_path)
     name = "vrcforge_scene_save"
     args = {"action": "save", "scenePath": "Assets/Preview.unity", "projectPath": str(project)}
-    promise = "I will save the scene now."
-    proposal = {**call("first-save", name, args), "content": promise}
-    gateway, _, _ = setup_gateway(tmp_path, [proposal, call("second-save", name, args)])
+    proposal = call("save", name, args)
+    gateway, _, _ = setup_gateway(tmp_path, [proposal, {"role": "assistant", "content": "Done."}])
     _set_mode(gateway, "roslyn_full_auto")
     service = gateway.approval_transactions
     saved = []
 
     def save(values):
         saved.append(values["scenePath"])
-        return {"ok": True, "committed": True, "sceneSaved": True}
+        return {"ok": True, "committed": True, "sceneSaved": True, "persistedReadback": True}
 
     gateway.register_tool(name, "When to use: save. When NOT to use: inspect.", "write/fixture", save, write=True)
-    service.register_write_handler(name, "Save a scene", "medium", save, approval_category="scene", allow_future_category=True)
+    service.register_write_handler(name, "Save a scene", "high", save)
     service.checkpoint_prepare_handler = lambda _project: {"ok": True}
+    service.auto_approval_reviewer = lambda _: pytest.fail("Full Permission requested an independent review")
 
-    message = "Why is the scene different?"
-    if reviewer == "assistant_quote":
-        service.write_scope.request_text = lambda _: '{"operationQuote":"I will save the scene now.","checkpointSaveQuote":""}'
-    elif reviewer == "permission_changed":
-        message = "Save the scene."
-
-        def downgrade(_prompt):
-            _set_mode(gateway, "approval")
-            return '{"operationQuote":"Save the scene.","checkpointSaveQuote":""}'
-
-        service.write_scope.request_text = downgrade
-    first = run(gateway, project, clientTurnId="explain", message=message)
-    assert saved == []
-    assert first["write"]["status"] == "awaiting_approval"
-    first_id = first["write"]["approvalId"]
-    with pytest.raises(AgentGatewayError, match="cannot be remembered"):
-        service.approve_with_project_category_rule(first_id, expected_project_root=str(project))
-    service.approve(first_id, expected_project_root=str(project))
-    for _ in range(2):
-        assert service.apply_approved({"approvalId": first_id})["result"]["sceneSaved"]
-    assert saved == [args["scenePath"]]
-    second = run(gateway, project, clientTurnId="inspect-again", message="Inspect it again.")
-    assert second["write"]["status"] == "awaiting_approval"
-    assert second["write"]["approvalId"] != first_id
+    result = run(gateway, project, message="Why is the scene different?")
+    assert result["write"]["status"] == "done"
+    [approval] = service.list_approvals()
+    assert approval["status"] == "applied" and approval["checkpoint"]["ok"]
+    assert service.apply_approved({"approvalId": approval["id"]})["result"]["sceneSaved"]
     assert saved == [args["scenePath"]]

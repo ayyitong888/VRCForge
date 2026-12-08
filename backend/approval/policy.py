@@ -6,7 +6,7 @@ the shared state lock and callbacks from the composition root.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Mapping
 
 from backend.common.values import normalize_risk_level
 from backend.tools.contracts import AgentWriteHandler
@@ -14,12 +14,25 @@ from backend.tools.contracts import AgentWriteHandler
 AUTO_APPROVAL_MANUAL_WRITE_TOKENS = ("delete", "remove", "restore", "reset", "clear", "prune", "uninstall")
 WRITE_PATH_KEY_MARKERS = ("path", "root", "file", "dir", "directory", "folder")
 SCOPED_ALLOW_RULE_FORBIDDEN_TOKENS = ("delete", "remove", "restore", "shell", "package", "uninstall")
+_SCENE_SAVE_TARGETS = frozenset({"vrcforge_scene_save", "vrcforge_save_new_scene", "vrcforge_save_current_scene"})
+_CORE_SCENE_SAVE_TOOLS = frozenset({"vrc_scene_save", "vrc_save_new_scene", "vrc_save_current_scene"})
+
+
+def saves_scene(target: str, arguments: Mapping[str, Any], execution_plan: Mapping[str, Any] | None = None) -> bool:
+    if target in _SCENE_SAVE_TARGETS:
+        return True
+    core_tool = arguments.get("toolName") or arguments.get("tool_name")
+    if target == "vrcforge_unity_mcp_write" and str(core_tool or "") in _CORE_SCENE_SAVE_TOOLS:
+        return True
+    return any(call["toolName"] in _CORE_SCENE_SAVE_TOOLS for call in (execution_plan or {}).get("calls", ()))
 
 
 def write_handler_allows_future_category(
     write_handler: AgentWriteHandler, approval: dict[str, Any]
 ) -> bool:
-    if "writeAuthorization" in approval and approval.get("requiresExplicitApproval"):
+    if approval.get("requiresExplicitApproval") and ("writeAuthorization" in approval or saves_scene(
+        write_handler.name, approval.get("arguments") or {}, approval.get("approvedUnityExecutionPlan"),
+    )):
         return False
     if not write_handler.allow_future_category or not write_handler.approval_category:
         return False
