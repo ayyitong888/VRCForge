@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 from typing import Any
 
+from chat_resource_image import public_capture_previews
 from credential_redaction import redact_credential_text
 
 
@@ -71,8 +72,18 @@ def feedback_source(text: str, **source_ids: str) -> dict:
 
 
 def investigation_focus(summary):
-    """Current observations for selecting reference material."""
-    return {key: summary[key] for key in ("targetRefs", "currentQuestion", "observed") if summary and summary.get(key)}
+    """Bound the current comparison and keep the references behind its reported effect."""
+    compact = compact_investigation(summary)
+    return {key: compact[key] for key in ("targetRefs", "currentQuestion", "desired", "observed",
+                                           "lastAttempt", "feedbackRefs", "deliveryRefs", "refTotals") if key in compact}
+
+
+def investigation_query(focus):
+    """Search for a method using the question and the difference the work item reports."""
+    attempt = focus.get("lastAttempt") or {}
+    return "\n".join(filter(None, (focus.get("currentQuestion"), focus.get("desired"), focus.get("observed"),
+                                    attempt.get("expected"), attempt.get("effect"), attempt.get("disposition"),
+                                    *focus.get("targetRefs", ()))))
 
 
 def feedback_projection(question_task, investigation, visible):
@@ -127,36 +138,51 @@ def feedback_projection(question_task, investigation, visible):
     return task, investigation
 
 
-def investigation_context(feedback: dict, todos: list, steps: list) -> dict:
-    """Join explicit feedback links and recent receipt addresses without copying their contents."""
+def investigation_context(feedback: dict, todos: list) -> dict:
+    """Join an authenticated feedback source with existing work item references."""
     source_id = feedback.get("questionId") or feedback.get("inputId") or feedback.get("clientTurnId")
+    source_ids = {source_id} if source_id else set()
+    if question_id := feedback.get("questionId"):
+        source_ids.add("question-answer:" + question_id)
     view = {"latestFeedback": feedback} if feedback else {}
     linked = []
-    has_investigation = False
     for item in todos:
         if item.get("status") in {"deleted", "cancelled", "completed"}:
             continue
         investigation = item.get("investigation") or {}
-        has_investigation = has_investigation or bool(investigation)
-        if source_id and (source_id in investigation.get("feedbackRefs", [])
-                          or source_id in item.get("pendingVisualReviewIds", [])):
+        if (source_ids.intersection(investigation.get("feedbackRefs", ()))
+                or source_ids.intersection(item.get("pendingVisualReviewIds", ()))):
             linked.append(item["progressId"])
     if linked:
         view["linkedProgressIds"] = linked
-    if has_investigation:
-        receipts = []
-        for step in reversed(steps):
-            if step.get("historical") or not step.get("actionId"):
-                continue
-            reader = step.get("resultRead") or step.get("modelInformationRead") or {}
-            refs = {key: reader[key] for key in ("resultRef", "source") if reader.get(key)}
-            result = step.get("result")
-            if isinstance(result, dict) and result.get("captureEvidenceId"):
-                refs["captureEvidenceId"] = result["captureEvidenceId"]
-            if refs:
-                receipts.append({"actionId": step["actionId"], "tool": step["tool"], **refs})
-                if len(receipts) == 3:
-                    break
-        if receipts:
-            view["recentResults"] = receipts[::-1]
     return view
+
+
+def investigation_results(questions, steps):
+    """Keep current-turn receipt addresses for the focus and the latest observations."""
+    cited_actions = set()
+    for question in questions:
+        attempt = question.get("lastAttempt") or {}
+        cited_actions.update(question.get("deliveryRefs", ()))
+        cited_actions.update(attempt.get("deliveryRefs", ()))
+        if attempt.get("actionRef"):
+            cited_actions.add(attempt["actionRef"])
+    receipts = []
+    for step in reversed(steps):
+        if step.get("historical") or not step.get("actionId"):
+            continue
+        if len(receipts) >= 3 and step["actionId"] not in cited_actions:
+            continue
+        reader = step.get("resultRead") or step.get("modelInformationRead") or {}
+        refs = {key: reader[key] for key in ("resultRef", "source") if reader.get(key)}
+        if step.get("receiptId"):
+            refs["receiptId"] = step["receiptId"]
+        result = step.get("result")
+        if isinstance(result, dict):
+            if result.get("captureEvidenceId"):
+                refs["captureEvidenceId"] = result["captureEvidenceId"]
+            if frames := public_capture_previews(result):
+                refs["captures"] = frames
+        if refs:
+            receipts.append({**{key: step[key] for key in ("actionId", "tool", "status", "index") if key in step}, **refs})
+    return receipts[::-1]

@@ -600,6 +600,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
         self.project_knowledge = partial(
             knowledge.project_knowledge, installed_skills.knowledge_sources,
             self.memory_access.preferences, self.memory.store.list_diagnostic_records,
+            installed_catalog=installed_skills.list_installed_skills,
         )
         self.external_knowledge = ExternalKnowledge(self.resources, self.project_knowledge, self.build_external_mcp_tools)
         external_reads = ExternalToolReader(

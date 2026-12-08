@@ -68,6 +68,30 @@ def external_result(tool: str, params: dict[str, object] | None = None) -> dict[
     return composition.AGENT_GATEWAY.external_tools.call_external_mcp_tool(tool, params or {})
 
 
+def test_failed_external_tool_returns_a_guide_pointer_until_the_agent_requests_its_body(tmp_path, monkeypatch):
+    from mcp_resource_registry import McpResourceRegistry
+
+    gateway = composition.AGENT_GATEWAY
+    registry = McpResourceRegistry(tmp_path / "resources")
+    monkeypatch.setattr(gateway.resources, "registry", registry)
+    monkeypatch.setattr(gateway.resources, "context", registry.context)
+    with isolated_installed_skill_gateway(tmp_path), gateway.resources.resource_context("external:guide-test"):
+        write_installed_skill(tmp_path)
+        topic = registry.publish_knowledge_context("vrcforge://knowledge/test", {
+            "projection": {"sources": [{"name": "avatar-head-transplant", "file": "SKILL.md"}]},
+        })
+        found = gateway.external_knowledge.query(
+            {"contextId": topic["uri"]}, receipt={"status": "failed"}, tool_name="vrcforge_health",
+        )
+        source, = found["sources"]
+        assert source["name"] == "avatar-head-transplant"
+        assert not found.get("deliveries")
+        selected = gateway.external_knowledge.query({
+            "contextId": found["contextId"], "selection": {"name": source["name"], "file": source["file"]},
+        })
+        assert selected["deliveries"][0]["text"].startswith("Use Modular Avatar")
+
+
 def test_installed_skill_tools_are_lazy_read_only_in_both_exposure_layers(tmp_path: Path) -> None:
     with isolated_installed_skill_gateway(tmp_path):
         gateway = composition.AGENT_GATEWAY

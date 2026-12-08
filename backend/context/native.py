@@ -19,6 +19,7 @@ from backend.context import attachments as context_attachments
 from backend.context import instructions as context_instructions
 from backend.context import observations
 from backend.context import selection as tool_selection
+from backend.skills.scope import ACTIVATION_SCHEMA, tool_block_reason
 from backend.tools import contracts as tool_contracts
 from backend.tools import schemas as planner_schemas
 from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING
@@ -147,12 +148,18 @@ def build_native_plan_request(
             skills = inputs.catalog.read(exposure_layer, project_context_active=project_context_active).skills
         selected.extend(tool_contracts.PlannerTool(
             skill.name,
-            "When to use: explicitly activate this installed instruction Skill for the current task. "
-            "When NOT to use: to read its source or support files; use the Skill reader. "
+            "When to use: set activate=true to work under this Skill's tool restrictions. "
+            "When NOT to use: to consult guidance; use read_installed_skill with its name and optional file. "
             "Negative example: activating this Skill does not authorize writes. " + skill.description,
-            "runtime/skill", effect=ToolEffect.SESSION,
+            "runtime/skill", effect=ToolEffect.SESSION, input_schema=ACTIVATION_SCHEMA,
         ) for skill in skills if skill.instruction_only and skill.enabled and skill.available
             and not skill.disable_model_invocation and skill.name not in occupied)
+    # Calls from an earlier batch retain their identities for rejection at dispatch.
+    # The model's current inventory reflects the same policy as that dispatch.
+    dispatch_tools = selected
+    policy = observe.get("skillPolicy")
+    if policy:
+        selected = [tool for tool in selected if not tool_block_reason(policy, tool.runtime_name)]
     control_actions = tool_selection.control_actions(inputs.catalog.profile, observe)
     action_descriptions = {
         "reply": "reply ends the turn with completion evidence.",
@@ -227,7 +234,7 @@ def build_native_plan_request(
     if dispatch_only:
         # Queued calls still use fresh schemas and authority, but no model
         # request, history projection, or request composition is needed.
-        return {}, [*selected, dispatcher, control]
+        return {}, [*dispatch_tools, dispatcher, control]
     definitions = [{"type": "function", "function": {
         "name": tool.name,
         "description": observations.planner_tool_usage_description(tool.name, tool.description, write=tool.write),
@@ -240,6 +247,8 @@ def build_native_plan_request(
     state["allowedRuntimeActions"] = (["reply", "correct"] if mode_constraint or "shell" not in control_actions else
         ["reply", "shell", "correct", "enter_execution"] if exposure_layer == EXPOSURE_LAYER_PLANNING else
         ["reply", "shell", "correct"])
+    if tool_block_reason(policy, "vrcforge_execute_shell"):
+        state["allowedRuntimeActions"] = [action for action in state["allowedRuntimeActions"] if action != "shell"]
     if observe.get("planMode") is True:
         state["planMode"] = True
     if mode_constraint:
@@ -323,12 +332,13 @@ def build_native_plan_request(
     if (not child_read_only and current_message_index is not None and 0 <= current_message_index < len(messages)
             and messages[current_message_index].get("handoffUser")):
         turn_context_text = ""
-    skill_scope = context_instructions._runtime_skill_scope(observe, catalog=catalog, selected=selected)
+    skill_scope = context_instructions._runtime_skill_scope(observe, catalog=catalog, selected=dispatch_tools)
     memory_projection = {"memoryProjection": "scoped"} if stable_context_text.lstrip().startswith("Cross-conversation memory.") else {}
     stable_context = ({"runtimeContextInformation": stable_context_text, **memory_projection, **skill_scope}
                       if stable_context_text or skill_scope else {})
+    active_navigation = [tool for tool in navigation if not tool_block_reason(policy, tool.runtime_name)]
     turn_context: dict[str, Any] = {"runtimeContextTurn": turn_context_text,
-                                    "webResearch": _native_web_research_guidance(catalog, selected, navigation)}
+                                    "webResearch": _native_web_research_guidance(catalog, selected, active_navigation)}
     if session_handoff := observe.get("sessionHandoff"):
         turn_context["sessionHandoff"] = session_handoff
     if question_task := ensure_dict(observe.get("questionTask")):
@@ -500,7 +510,7 @@ def build_native_plan_request(
         }
         for tool in [*selected, *navigation, dispatcher, control]
     }}
-    return request, [*selected, dispatcher, control]
+    return request, [*dispatch_tools, dispatcher, control]
 
 
 def retained_tool_definitions(messages) -> dict[str, dict[str, Any]]:

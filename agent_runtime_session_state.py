@@ -855,7 +855,7 @@ class AgentRuntimeSessionState:
             # time. An in-flight delivery for the retired work keeps its original key.
             created = todo.get("createdAt", "")
             if delivered:
-                source = {k: delivered[k] for k in ("name", "file", "version") if k in delivered}
+                source = {k: delivered[k] for k in ("name", "file", "version", "target", "sources") if k in delivered}
                 if "start" in delivered:
                     source["offset"] = delivered["start"]
                 sources.setdefault(key, {})[created] = source

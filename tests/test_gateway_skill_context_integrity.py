@@ -112,7 +112,7 @@ def test_activation_delivers_actual_skill_body_only_on_the_first_native_http_req
     browse = {"action": "skill", "skill_tool": "load_internal_tool_block", "skill_params": {"tools": []}}
     records = []
     responses = [
-        {"action": "skill", "skill_tool": name},
+        {"action": "skill", "skill_tool": name, "skill_params": {"activate": True}},
         browse,
         {"assistant_text": "Finished reviewing the activated Skill."},
         {"action": "skill", "skill_tool": "load_internal_tool_block", "skill_params": {

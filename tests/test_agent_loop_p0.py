@@ -83,11 +83,6 @@ class AgentLoopP0Tests(unittest.TestCase):
             ),
         )
         self.fixture_provider_config_mock = self.fixture_provider_config.start()
-        # These fixtures script the main plan. Keep its optional directory selection offline too.
-        selection = patch.object(composition._RUNTIME_PLANNER_MODEL, "select_knowledge",
-                                 return_value=PlannerModelResult("{}"))
-        selection.start()
-        self.addCleanup(selection.stop)
         # Planner calls are mocked below, including turns with a provider override.
         # Resolve their metadata without contacting an unrelated provider catalogue.
         fixture_catalog = patch.object(

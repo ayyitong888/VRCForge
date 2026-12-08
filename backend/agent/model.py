@@ -23,8 +23,5 @@ class RuntimePlannerModel:
     def plan_native(self, request: Mapping[str, object]) -> PlannerModelResult:
         return self.plan(str(request["instructions"]), native_request=request)
 
-    def select_knowledge(self, prompt: str) -> PlannerModelResult:
-        return self.prepare().plan(prompt, _knowledge=True)
-
     def plan(self, prompt: str, *, native_request: Mapping[str, object] | None = None) -> PlannerModelResult:
         return self.prepare().plan(prompt, native_request=native_request)

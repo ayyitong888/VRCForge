@@ -891,6 +891,8 @@ def complete_runtime_context_parts(inputs, observe: dict[str, object], *,
             if reader is not None:
                 recipe = json.dumps({"block": reader.block, "tools": [reader.name]}, ensure_ascii=False, separators=(",", ":"))
                 lines.append(f"Load the guide reader if needed with {recipe}. Call {reader.name} with name, and file for a declared support file.")
+            if exposure_layer == "execution" and project_context_active and not context_instructions._read_only_runtime_constraint(observe):
+                lines.append("Reading a guide keeps the current tools. To adopt an available instruction Skill's tool scope, call its name with activate=true. To leave that scope, call exit_skill with its name and a reason.")
     return stable_lines, turn_lines
 
 

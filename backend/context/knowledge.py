@@ -1,13 +1,12 @@
 
-import json
-
 """Resolve installed guidance and scoped historical leads for the current work item."""
 
+import json
 import re
 from concurrent.futures import CancelledError
 from dataclasses import dataclass
 
-from agent_investigation_context import compact_investigation, investigation_context, investigation_focus
+from agent_investigation_context import investigation_context, investigation_focus, investigation_results
 from backend.common.values import ensure_dict
 from credential_redaction import redact_credential_text
 from diagnostic_dreaming import diagnostic_record_version
@@ -96,10 +95,17 @@ class SkillSelection:
 class KnowledgeContext:
     """Callers supply the current topic, visible ranges and authorized project records."""
 
-    def __init__(self, sources, reader=None, *, historical_records=None):
+    def __init__(self, sources, reader=None, *, historical_records=None, installed_catalog=None):
         self._sources = sources
         self._reader = reader
         self._historical_records = historical_records
+        self._installed_catalog = installed_catalog
+
+    def current_sources(self, sources):
+        if not sources or self._installed_catalog is None:
+            return sources
+        installed = {(row["name"], row.get("version")) for row in self._installed_catalog()["skills"]}
+        return [source for source in sources if (source["name"], source["version"]) in installed]
 
     def clue_snapshot(self):
         return {row["memoryId"]: row for row in self._historical_records()} if self._historical_records else {}
@@ -184,7 +190,8 @@ class KnowledgeContext:
         return refs
 
     def resolve(self, skill, *, user_intent="", entities=None, selection=None, visible=(),
-                expand=False, tool_matches=None, clues=None, visible_clues=(), visible_evidence=None):
+                expand=False, tool_matches=None, clues=None, visible_clues=(), visible_evidence=None,
+                method_details_only=False):
         result = skill.projection
         if tool_matches is not None:
             result["toolHints"] = self._tool_hints(tool_matches)
@@ -228,11 +235,11 @@ class KnowledgeContext:
                 continue
             clue = {**pointer, "label": "可尝试的历史线索", "sourceRefs": row.get("sourceRefs") or row.get("sourceExperienceRefs")}
             expanded = expand and (selected or entities or (selection or {}).get("query"))
-            if expanded:
+            if expanded and (method or not method_details_only):
                 fields = ("check", "distinguishingObservation") if method else ("usefulCheck", "observation", "resolution")
                 clue["details"] = {key: row[key] for key in fields}
             uses = row.get("useOutcomes", [])
-            if uses:
+            if uses and not method_details_only:
                 clue["useOutcomes"] = [
                     {**{key: use[key] for key in ("outcome", "note", "actionStatus", "observationStatus", "attribution", "reportKnown")
                         if key in use}, "sourceRef": use["sourceRef"],
@@ -360,27 +367,95 @@ class KnowledgeContext:
                 for left, right in missing_delivery_spans(source, visible, start, min(len(text), start + size))]
 
 
-def project_knowledge(sources, read_preferences, list_diagnostic_records, project_root):
+def project_knowledge(sources, read_preferences, list_diagnostic_records, project_root, *, installed_catalog=None):
     def historical_records():
         if project_root and read_preferences()["crossSessionEnabled"]:
             return list_diagnostic_records(project_root)
         return []
-    return KnowledgeContext(sources, historical_records=historical_records)
+    return KnowledgeContext(sources, historical_records=historical_records, installed_catalog=installed_catalog)
 
 
-def delivered_pages(deliveries, visible):
-    shown = []
-    for page in deliveries:
-        if not missing_delivery_spans(page, visible, page["start"], page["end"]):
-            shown.append({**{k: page[k] for k in ("name", "file", "version", "start", "end", "totalChars")},
-                          "bodyVisible": page["start"] == 0 and page["end"] == page["totalChars"]})
-    return shown
+def historical_knowledge_view(view, current):
+    """Keep only current reference ranges in a provider copy of an earlier automatic delivery."""
+    if not view.get("deliveries") and not view.get("historicalClues"):
+        return view
+    current = current or {}
+    reduced = {k: v for k, v in view.items() if k not in {"deliveries", "historicalClues"}}
+    for old in view.get("deliveries", ()):
+        for wanted in current.get("deliveries", ()):
+            if any(old.get(k) != wanted.get(k) for k in ("name", "file", "version")):
+                continue
+            start, end = max(old["start"], wanted["start"]), min(old["end"], wanted["end"])
+            if start < end:
+                text = old["text"][start - old["start"]:end - old["start"]]
+                if text == wanted["text"][start - wanted["start"]:end - wanted["start"]]:
+                    reduced.setdefault("deliveries", []).append({**old, "start": start, "end": end, "text": text})
+    for clue in view.get("historicalClues", ()):
+        if clue in current.get("historicalClues", ()):
+            reduced.setdefault("historicalClues", []).append(clue)
+    return reduced
+
+
+def scope_skill_receipts(messages, sources):
+    """Keep paired read receipts, replacing superseded Skill bodies with their owned receipt IDs."""
+    from agent_handoff_legacy_receipt import projected_object
+
+    def key(source):
+        return (source.get("name"), source.get("file") or "SKILL.md", source.get("version"))
+
+    wanted = {key(source) for source in sources}
+    page_owners = {}
+    records = []
+    for index, message in enumerate(messages):
+        text = message.get("content")
+        if message.get("role") != "tool" or not isinstance(text, str) or not any(
+            marker in text for marker in ("installedSkillRead", "installedSkillSource", "skillActivationSource", "retainedResultPage")
+        ):
+            continue
+        try:
+            receipt = json.loads(text)
+        except ValueError:
+            continue
+        for obs in receipt.get("observations", ()) if isinstance(receipt, dict) else ():
+            if not isinstance(obs, dict) or not isinstance(body := obs.get("observation", ""), str):
+                continue
+            full = obs.get("installedSkillRead")
+            if not full and obs.get("runtimeTool") == "vrcforge_read_installed_skill":
+                full = projected_object(body, "installedSkillRead")
+            source = obs.get("skillActivationSource") or obs.get("installedSkillSource") or full
+            page = projected_object(body, "modelInformationPage")
+            if source and (ref := page.get("resultRef")):
+                page_owners[ref] = source
+            elif not source and obs.get("runtimeTool") == "vrcforge_read_tool_result":
+                page = projected_object(body, "retainedResultPage")
+                source = page_owners.get(page.get("resultRef"))
+            if isinstance(source, dict) and source.get("name"):
+                records.append((index, receipt, obs, source, bool(full), page))
+    complete = set()
+    pages = set()
+    for index, receipt, obs, source, full, page in reversed(records):
+        identity = key(source)
+        items = page.get("items") or []
+        cursor = None
+        if page.get("resultRef") and isinstance(page.get("textOffset"), int) and len(items) == 1 and isinstance(items[0].get("value"), str):
+            cursor = (page["resultRef"], page.get("source"), page.get("jsonPointer"), page["textOffset"], len(items[0]["value"]))
+        if identity in wanted and identity not in complete and (cursor is None or cursor not in pages):
+            if full:
+                complete.add(identity)
+            elif cursor is not None:
+                pages.add(cursor)
+            continue
+        obs.pop("installedSkillRead", None)
+        obs.pop("skillActivationSource", None)
+        obs["installedSkillSource"] = {k: source[k] for k in ("name", "file", "version") if source.get(k)}
+        obs["observation"] = ""
+        message = messages[index]
+        obs["originalReceipt"] = {"receiptId": message["tool_call_id"]}
+        messages[index] = {**message, "content": json.dumps(receipt, ensure_ascii=False, separators=(",", ":"))}
 
 
 def todo_knowledge_focus(latest_feedback, active_todo, steps, human_input):
-    context = investigation_context(
-        latest_feedback, active_todo, steps,
-    )
+    context = investigation_context(latest_feedback, active_todo)
     live_todos = {row["progressId"] for row in active_todo
                   if row.get("status") not in {"completed", "deleted", "cancelled"}}
     active = [row for row in active_todo
@@ -395,7 +470,7 @@ def todo_knowledge_focus(latest_feedback, active_todo, steps, human_input):
     current_questions = []
     for row in reference_items:
         investigation = row["investigation"]
-        view = compact_investigation(investigation_focus(investigation))
+        view = investigation_focus(investigation)
         if reports := investigation.get("useOutcomes"):
             view["useOutcomes"] = [
                 {key: report[key][:200] if key == "note" else report[key]
@@ -404,7 +479,14 @@ def todo_knowledge_focus(latest_feedback, active_todo, steps, human_input):
             ]
         if view:
             current_questions.append(view)
+            # The SDK already receives the full investigation on this exact activeTodo snapshot.
+            context.setdefault("workItemRefs", []).append(
+                {key: row[key] for key in ("progressId", "instanceId", "updatedAt") if row.get(key)}
+            )
     intent = str(latest_feedback.get("text") or "")
+    if (any(row.get("investigation") and row["progressId"] in live_todos for row in active_todo)
+            and (receipts := investigation_results(current_questions, steps))):
+        context["recentResults"] = receipts
     focus = (intent, [row["progressId"] for row in reference_items], current_questions)
     return context, live_todos, knowledge_owner, current_questions, focus
 
@@ -432,49 +514,3 @@ def knowledge_step_evidence(steps, previous_blocker):
                                                                or outcome.get("reason") or "")[:400]}
     blocked = bool(blocker and blocker != previous_blocker)
     return objects, tool_name, blocker, blocked
-
-
-def merge_related_knowledge(found, diagnostics, prior):
-    if diagnostics:
-        found["diagnostics"] = [*diagnostics, *found.get("diagnostics", ())]
-    if prior.get("deliveries") and found.get("sources") == prior.get("sources") and not found.get("diagnostics"):
-        pages = list(found.get("deliveries", ()))
-        pages.extend(page for page in prior["deliveries"] if page not in pages)
-        found["deliveries"] = pages
-    return found
-
-
-def stored_selection(stored, focus_changed, objects, catalog):
-    selection = stored if focus_changed and not objects else {}
-    if selection:
-        source = next((row for row in catalog if row.get("name") == selection["name"]), None)
-        if source is None:
-            selection = {}
-        elif source.get("version") != selection.get("version"):
-            selection = {key: selection[key] for key in ("name", "file")}
-    return selection
-
-
-def selection_prompt(user_intent, investigation, catalog):
-    return (
-        "Choose an installed method or a relevant historical lead for the current question. Historical leads are "
-        "tentative checks, not current facts. Use the reported effects and execution status from this investigation "
-        "to decide whether to try another lead or inspect the actual controls. For a lead return its catalog clueId. "
-        'Return {"name": "<catalog name>", "file": "<catalog file>", "query": "<short section or tool search>"} '
-        'or {"query":"<tool search>"} for discovery alone. Return {} if none applies.\n'
-        + json.dumps({"userIntent": user_intent, "currentInvestigation": investigation, "catalog": catalog},
-                     ensure_ascii=False, separators=(",", ":"))
-    )
-
-
-def selection_result(selected, catalog):
-    if not isinstance(selected, dict):
-        return {"diagnostics": [{"stage": "selection", "status": "failed", "message": "Expected a JSON object."}]}
-    clue_id = selected.get("clueId")
-    if isinstance(clue_id, str) and any(row.get("clueId") == clue_id for row in catalog):
-        return {"clueId": clue_id}
-    name = selected.get("name")
-    if not isinstance(name, str) or name not in {row.get("name") for row in catalog}:
-        return {"query": selected["query"]} if isinstance(selected.get("query"), str) else {
-            "diagnostics": [{"stage": "selection", "status": "no_match"}]}
-    return {key: selected[key] for key in ("name", "file", "query") if isinstance(selected.get(key), str)}

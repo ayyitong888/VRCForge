@@ -110,7 +110,7 @@ class NativeBudget:
         session_id = native_turn.session_id
         guard = context_budget.native_context_guard(self.current_turn_metadata, self.work_context_budget, request, context_usage=context_usage, handoff_snapshot=view_snapshot,
                                          session_id=session_id,
-                                         resume_read_projection=resume_read_projection)
+                                         resume_read_projection=resume_read_projection, related_context=related_context)
         forced = force or rejected_input_tokens is not None
         if (not forced and
             not guard["blocked"]
@@ -428,7 +428,7 @@ class NativeBudget:
                 projected_snapshot = {"handoffArchive": {**projection["messageArchive"], **package_archive}}
                 return context_budget.native_context_guard(self.current_turn_metadata, self.work_context_budget, candidate_request(text, projection), context_usage=context_usage,
                                                  handoff_snapshot=projected_snapshot,
-                                                 resume_read_projection=resume_read_projection)["beforeTokens"]
+                                                 resume_read_projection=resume_read_projection, related_context=related_context)["beforeTokens"]
 
             graph_valid = parse_handoff_graph(summary) is not None
             full_summary = summary
@@ -487,7 +487,7 @@ class NativeBudget:
         final_guard = context_budget.native_context_guard(self.current_turn_metadata, self.work_context_budget, request, context_usage=context_usage,
                                                 handoff_snapshot=native_turn.snapshot(),
                                                 session_id=session_id,
-                                                resume_read_projection=resume_read_projection)
+                                                resume_read_projection=resume_read_projection, related_context=related_context)
         if metadata.get("applied") and metadata["blocked"]:
             final_guard["blocked"] = True
         return request, final_guard

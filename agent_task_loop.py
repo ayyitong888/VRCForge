@@ -44,6 +44,7 @@ from os.path import normcase, normpath
 from background_goal_runtime import classify_runtime_step_failure
 from agent_runtime_turn_identity import MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, continuation_client_turn_id
 from backend.sessions.queue import cross_session_wake_chain
+from backend.skills.scope import tool_block_reason
 from checkpoint_unity_evidence import restore_failure_replan
 from checkpoint_user_policy import (
     checkpoint_skip_authority_for_context,
@@ -2461,21 +2462,7 @@ class AgentTaskLoop:
         return dict(self._skill_policy)
 
     def skill_policy_block_reason(self, tool: str) -> str:
-        # Leaving instruction scope never grants a tool permission or completes
-        # an action. A Skill cannot trap its caller by hiding this control.
-        if tool == "vrcforge_exit_skill":
-            return ""
-        policy = self._skill_policy
-        if not policy:
-            return ""
-        tool = _bounded_text(tool, 160)
-        disallowed = set(policy.get("disallowedTools") or [])
-        if tool in disallowed:
-            return "skill_tool_disallowed"
-        allowed = set(policy.get("allowedTools") or [])
-        if allowed and tool not in allowed:
-            return "skill_tool_not_allowed"
-        return ""
+        return tool_block_reason(self._skill_policy, _bounded_text(tool, 160))
 
     def exit_skill(self, *, name: str, reason: str) -> dict[str, Any]:
         active = str(self._skill_policy.get("name") or "")

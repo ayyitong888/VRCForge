@@ -48,6 +48,8 @@ class ExternalInstalledSkillRegistryService:
                 "title": str(skill.get("title") or ""),
                 "description": str(skill.get("description") or ""),
                 "source": str(skill.get("source") or ""),
+                "version": skill.get("version") or skill.get("packageVersion")
+                           or package_metadata.get(skill.get("packageId"), {}).get("version"),
                 **({"distribution": str(skill["distribution"])} if skill.get("distribution") else {}),
                 "enabled": bool(skill.get("enabled")),
                 "nativePrompt": {

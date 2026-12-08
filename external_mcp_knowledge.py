@@ -8,7 +8,7 @@ from sqlite3 import Error as SQLiteError
 
 from backend.external.resources import resource_identity
 from execution_target import project_root_key, validate_execution_target
-from agent_investigation_context import investigation_focus, todo_investigation
+from agent_investigation_context import investigation_focus, investigation_query, todo_investigation
 from backend.context.knowledge import KnowledgeContext
 from backend.context.resources import read_knowledge_topic
 from investigation_sources import attribute_uses
@@ -145,7 +145,7 @@ class ExternalKnowledge:
             service = self.project_knowledge(project)
             focus = investigation_focus(investigation)
             focus_changed = "investigation" in arguments and focus != investigation_focus(state.get("investigation"))
-            question = "\n".join(filter(None, (focus.get("currentQuestion"), focus.get("observed"), *focus.get("targetRefs", ()))))
+            question = investigation_query(focus)
             if focus_changed and question and not selection:
                 selection = {"query": question}
             topic_entities = (entities + [ref for ref in previous.get("objects", ()) if ref not in entities])[:24]
@@ -177,12 +177,14 @@ class ExternalKnowledge:
             user_intent = "\n".join(filter(None, (intent, semantics, question)))
             current_entities = entities if focus_changed else topic_entities
             skill = service.select_skill(user_intent=user_intent, entities=current_entities, selection=selection,
-                                        prior={} if focus_changed else previous, expand=expand, tool_name=tool_name, entries=entries)
+                                        prior={} if focus_changed else previous, expand=receipt is None and expand,
+                                        tool_name=tool_name, entries=entries)
             matches = search_external_tools(skill.tool_query, self.build_external_mcp_tools("planning", ["*"]), {}
                                             ) if skill.tool_query else {}
             projection = service.resolve(
                 skill, user_intent=user_intent, entities=current_entities, selection=selection, visible=visible,
                 expand=expand, tool_matches=matches, visible_clues=visible_clues, visible_evidence=sources,
+                method_details_only=receipt is not None,
             )
             projection["objects"] = topic_entities
             if receipt is not None and not supplied and not (projection.get("sources") or projection.get("historicalClues")):

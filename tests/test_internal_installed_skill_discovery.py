@@ -15,6 +15,8 @@ from bundled_skill_delivery import SKILL_NAME, deliver_bundled_guide
 from backend.tools.contracts import PlannerCatalogSnapshot, PlannerSkill, PlannerTool
 from backend.agent.contracts import PlannerModelResult
 from backend.agent.planner import RuntimePlannerService
+from backend.context.native import build_native_plan_request
+from backend.context.selection import model_tool_payload
 
 
 @pytest.fixture
@@ -115,6 +117,46 @@ def test_loaded_real_guide_explicit_exit_restores_task_scope_not_user_permission
     # Caller-supplied names/session IDs cannot acquire another turn's loop.
     outside = gateway.runtime_skills.execute("vrcforge_exit_skill", {"name": SKILL_NAME, "reason": "outside"}, "test")
     assert outside["status"] == "failed"
+
+
+def test_model_skill_activation_requires_intent_and_exposes_effective_scope(installed_guide):
+    app, _gateway = installed_guide
+    planner = RuntimePlannerService(catalog=app.create_runtime_planner_catalog(), desktop=None)
+    loop = AgentTaskLoop("Inspect installed guides")
+
+    def request(layer="execution"):
+        return build_native_plan_request(
+            planner.projection, [], observe=loop.planner_projection(), exposure_layer=layer,
+            project_context_active=True, project_path="", internal_tool_blocks=["core"],
+            global_instructions="", project_instructions="",
+        )
+
+    before, tools = request()
+    for args in ({}, {"activate": False}):
+        _, rejection = model_tool_payload("call_tool", {"tool": SKILL_NAME, "arguments": args}, tools)
+        assert rejection and rejection["issues"][0]["path"] == "activate"
+    action, rejection = model_tool_payload(
+        "call_tool", {"tool": SKILL_NAME, "arguments": {"activate": True}}, tools,
+    )
+    assert not rejection and action["skill_tool"] == SKILL_NAME
+    assert SKILL_NAME not in {tool.name for tool in request("planning")[1]}
+    loop.activate_skill_policy(name=SKILL_NAME, allowed_tools=["vrcforge_list_directory"], disallowed_tools=[])
+    active, _ = request()
+    available = json.loads(active["messages"][-1]["content"].split(": ", 1)[1])["availableToolNames"]
+    assert "list_directory" in available and "exit_skill" in available
+    assert "load_internal_tool_block" not in available and "delegate_subagent" not in available
+    assert active["tools"] == before["tools"]
+    loop.exit_skill(name=SKILL_NAME, reason="Switch reference")
+    assert request()[0]["tools"] == before["tools"]
+
+    for args, admitted in (({}, False), ({"activate": False}, False), ({"activate": True}, True)):
+        reply = {"action": "skill", "skill_tool": SKILL_NAME, "skill_params": args}
+        legacy = RuntimePlannerService(
+            catalog=app.create_runtime_planner_catalog(), desktop=None,
+            model=SimpleNamespace(plan=lambda _prompt: PlannerModelResult(json.dumps(reply))),
+        )
+        plan = legacy.plan_agent_turn("Consult the guide", {"_projectContextActive": True}, {}, exposure_layer="execution")
+        assert bool(plan.get("skillNeeded")) == admitted
 
 
 def test_disabled_unavailable_and_model_hidden_skills_are_not_advertised():

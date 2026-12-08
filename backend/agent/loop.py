@@ -943,11 +943,8 @@ def run_turn_body(
     knowledge_focus = None
     knowledge_step_count = 0
     related_knowledge = {}
-    knowledge_catalog = None
     sent_knowledge = {}
     knowledge_blocker = None
-    knowledge_owner = None
-    live_todos = set()
     if native_question_answer:
         latest_feedback = feedback_source(native_question_answer["text"], questionId=native_question_answer["id"])
     elif authenticated_app_input and input_source.is_human:
@@ -1142,14 +1139,6 @@ def run_turn_body(
         task_loop.model_turns_used += 1
         if entry := sent_knowledge.pop("history", None):
             history.append(entry)
-        visible = sent_knowledge.pop("visible", ())
-        # Reuse only bytes we both hold and actually sent. The next provider projection
-        # can still drop those messages and will refill them from the original text.
-        shown = knowledge.delivered_pages(related_knowledge.get("deliveries", ()), visible)
-        sent_knowledge["pages"] = shown
-        if knowledge_owner and shown:
-            self._runtime_session_state.todo_knowledge_source(session_id, project_root, live_todos,
-                                                              knowledge_owner, delivered=shown[0])
         limit = task_loop.budget_policy.max_model_turns
         return limit is None or task_loop.model_turns_used < limit
 
@@ -1420,26 +1409,24 @@ def run_turn_body(
             intent = focus[0]
             fresh_steps = steps[knowledge_step_count:]
             if intent or current_questions or fresh_steps or related_knowledge:
+                target = [focus[1], [view.get("targetRefs", []) for view in current_questions]]
+                prior = related_knowledge if focus == knowledge_focus else {}
                 stored = self._runtime_session_state.todo_knowledge_source(session_id, project_root, live_todos, knowledge_owner)
-                if focus != knowledge_focus and any(view.get("useOutcomes") for view in current_questions):
-                    stored = {}
-                related_knowledge, knowledge_blocker, knowledge_catalog = self._runtime_related_knowledge(
+                if stored.get("target") == target:
+                    prior = {**prior, "sources": stored["sources"]}
+                related_knowledge, knowledge_blocker = self._runtime_related_knowledge(
                     self.project_knowledge(project_root), intent, current_questions, fresh_steps,
-                    related_knowledge if focus == knowledge_focus else {}, focus != knowledge_focus, stored,
-                    knowledge_blocker if focus == knowledge_focus else None, knowledge_catalog,
-                    sent_knowledge.get("pages", ()) if focus == knowledge_focus else (),
-                    session_id, runtime_exposure_layer, project_context_active,
+                    prior,
+                    knowledge_blocker if focus == knowledge_focus else None,
                 )
+                delivered = {"target": target, "sources": related_knowledge["sources"]}
+                if knowledge_owner and related_knowledge["sources"] and stored != delivered:
+                    self._runtime_session_state.todo_knowledge_source(
+                        session_id, project_root, live_todos, knowledge_owner, delivered=delivered,
+                    )
                 if take_runtime_cancellation():
                     last_plan = runtime_stop.cancelled_runtime_plan()
                     break
-                if any(d.get("status") == "cancelled" for d in related_knowledge.get("diagnostics", ())):
-                    steers = drain_inputs(take_siblings=not native_turn.has_queued_calls)
-                    if steers:
-                        record_consumed_steers(steers)
-                        for item in steers:
-                            history.extend(steering.legacy_runtime_steer_history(item))
-                        continue
             knowledge_focus, knowledge_step_count = focus, len(steps)
             if related_knowledge:
                 planner_observe["relatedContext"] = related_knowledge

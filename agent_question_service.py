@@ -1324,14 +1324,15 @@ class AgentQuestionService:
                 open_issues[issue_id] = {key: answer[key] for key in (
                     "questionId", "question", "answer", "resolution", "answeredAt",
                     "originTurnId", "originClientTurnId", "visualEvidenceTarget", "reviewedActionIds", "reviewedTodoIds",
+                    "reviewedVisualReceiptIds", "reviewedCaptures",
                 ) if key in answer}
         return list(open_issues.values())
 
     def model_visual_feedback(self, issues: list[dict[str, object]]) -> list[dict[str, object]]:
         """Carry the disputed question and its verdict together across task handoffs."""
         return [{
-            **{key: issue[key] for key in ("questionId", "visualEvidenceTarget", "reviewedActionIds",
-                                            "reviewedTodoIds") if key in issue},
+            **{key: issue[key] for key in ("questionId", "originTurnId", "visualEvidenceTarget", "reviewedActionIds",
+                                            "reviewedVisualReceiptIds", "reviewedCaptures", "reviewedTodoIds") if key in issue},
             "resolution": issue.get("resolution") or "feedback",
             **({"question": self._sanitize_answer_for_model(str(issue["question"]))} if issue.get("question") else {}),
             "answer": self._sanitize_answer_for_model(str(issue.get("answer") or "")),

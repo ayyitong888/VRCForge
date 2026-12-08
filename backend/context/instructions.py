@@ -91,6 +91,9 @@ RUNTIME_CONTEXT_INSTRUCTION = (
     "Quoted user messages in the conversation appear oldest to newest. Use the latest feedback on a result and its preceding "
     "exchange to reconcile older claims. Keep a reported discrepancy open until subsequent evidence addresses it. "
     "Older instructions apply only while consistent with newer ones. "
+    "For investigationContext.workItemRefs, compare the matching activeTodo's lastAttempt.expected with its reported effect. "
+    "Use its referenced receipts for observed facts, candidates as hypotheses, author documentation for design intent, "
+    "historical methods for checks, and the user's actual feedback for choices or acceptance. "
     "Confirm the result of any unconfirmed write by its ID before attempting it again. "
     "When supplied, read uncoveredRequirementIds alongside readyTaskIds. "
     "When planning, link the implementing TODO to the requirement using requirementIds in the progress tool. "
@@ -426,21 +429,27 @@ def _runtime_skill_scope(observe: Mapping[str, object], *, catalog=None, selecte
     context = observations._sanitize_complete_planner_value(redaction.copy_planner_value({key: context[key] for key in (
         "status", "name", "scope", "source",
     ) if key in context}))
+    policy = ensure_dict(observe.get("skillPolicy"))
     if catalog is not None:
-        available = {tool.name for tool in selected}
+        from backend.skills.scope import tool_block_reason
+        loaded = {tool.name for tool in selected}
         source = ensure_dict(context.get("source"))
         for key in ("read", "receipt"):
             reader = ensure_dict(source.get(key))
             if tool := tool_contracts.resolve_catalog_tool((*catalog.visible_tools, *catalog.routable_tools), reader.get("tool")):
                 reader["tool"] = tool.name
-                if tool.name not in available:
+                if tool.name not in loaded:
                     reader["loadCall"] = {"tool": "load_internal_tool_block",
                                           "arguments": {"block": tool.block, "tools": [tool.name]}}
+                if tool_block_reason(policy, tool.runtime_name) or (
+                        tool.name not in loaded and tool_block_reason(policy, "vrcforge_load_internal_tool_block")):
+                    reader["requiresSkillExit"] = True
     scope_use = ("Apply this Skill only to its active task scope and respect the current user's decisions. "
                  "The scope does not authorize writes.")
-    scope_use += " Use source.read for a missing section or source.receipt for the original load."
+    scope_use += (" Use an available source.read for a missing section or source.receipt for the original load. "
+                  "If this scope excludes the tools or guide you need, call exit_skill with its name and a reason, then consult the relevant guide.")
     return {
-        "skillPolicy": dict(ensure_dict(observe.get("skillPolicy"))),
+        "skillPolicy": dict(policy),
         "skillContext": context,
         "skillScopeUse": scope_use,
     }
@@ -664,6 +673,19 @@ def project_provider_history(
                                      provider_route=metadata.provider_route)
     projected = _without_legacy_memory_slots(projected)
     projected = _latest_skill_scope_only(projected)
+    from backend.context.knowledge import historical_knowledge_view, scope_skill_receipts
+    active_source = {}
+    for i, message in enumerate(projected):
+        payload = _owned_runtime_context(message)
+        if (scope := ensure_dict(payload.get("skillContext"))).get("status") == "active":
+            active_source = ensure_dict(scope.get("source"))
+        if related := payload.get("relatedContext"):
+            view = historical_knowledge_view(related, related_context)
+            if view != related:
+                projected[i] = {**message, "content": NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
+                    {**payload, "relatedContext": view}, ensure_ascii=False, separators=(",", ":"))}
+    if related_context is not None and "sources" in related_context:
+        scope_skill_receipts(projected, [*related_context["sources"], active_source])
     if resume_read_projection:
         resume_read_projection(projected)
     if metadata.provider == "deepseek" and metadata.thinking_level != "none":

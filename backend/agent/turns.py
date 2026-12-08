@@ -15,6 +15,7 @@ from backend.memory.store import AcceptedMemory
 import agent_command_safety as command_safety
 from backend.agent import failures as planner_failures
 from backend.agent import observe as runtime_observation
+from agent_investigation_context import investigation_query
 from backend.context import knowledge
 from backend.common import values as backend_values
 from backend.common.redaction import redact_sensitive
@@ -89,7 +90,6 @@ class TurnPlannerPort(Protocol):
 
     def bind_tool_profile(self, profile: str) -> AbstractContextManager: ...
     def bind_role_instructions(self, instructions: str, *, allowed_tools=None) -> AbstractContextManager: ...
-    def select_knowledge(self, user_intent, investigation, catalog): ...
     def validate_tool_arguments(self, tool_name: str, arguments: object, *, exposure_layer: str) -> dict[str, object]: ...
 
     def plan_agent_turn(
@@ -641,42 +641,35 @@ class TurnEngine:
                 context["_nativeConversation"] = adopted
         return binding
 
-    def _runtime_related_knowledge(self, service, intent, investigation, steps, prior, focus_changed, stored,
-                                   previous_blocker, previous_catalog, visible, session_id, exposure_layer, project_context_active):
-        objects, tool_name, blocker, blocked = knowledge.knowledge_step_evidence(steps, previous_blocker)
-        discovery = self.tool_for_name("vrcforge_load_internal_tool_block")
-
+    def _runtime_related_knowledge(self, service, intent, investigation, steps, prior, previous_blocker):
+        objects, _, blocker, _ = knowledge.knowledge_step_evidence(steps, previous_blocker)
+        # The installed directory and its reader are already in the planner catalog.
+        # Only the main agent chooses a file. Site observations can suggest a
+        # historical check but never open a Skill or change its permissions.
+        objects = objects or prior.get("objects", [])
+        result = {"objects": objects} if objects else {}
+        sources = list(prior.get("sources", ()))
+        for step in steps:
+            read = ensure_dict(step.get("result"))
+            if step.get("tool") != "vrcforge_read_installed_skill" or read.get("ok") is not True:
+                continue
+            source = {"name": read["name"], "file": read.get("file") or "SKILL.md", "version": read.get("version")}
+            sources = [s for s in sources if s["name"] != source["name"] or
+                       (s["version"] == source["version"] and s["file"] != source["file"])]
+            sources.append(source)
+        result["sources"] = []
         try:
-            entries = service.snapshot()
+            result["sources"] = service.current_sources(sources)
             clues = service.clue_snapshot()
-            catalog = [*service.catalog(entries), *service.clue_catalog(clues)]
-            if not catalog:
-                return {"diagnostics": [{"stage": "selection", "status": "no_match"}]}, blocker or previous_blocker, catalog
-            changed = catalog != previous_catalog
-            if not changed and not focus_changed and not blocked and (not objects or objects == prior.get("objects")):
-                return prior, previous_blocker, catalog
-            selection = knowledge.stored_selection(stored, focus_changed, objects, catalog)
-            diagnostics = []
-            if blocked or ((focus_changed or changed and not prior.get("sources")) and not selection and (intent or investigation)):
-                select = getattr(self.runtime_planner, "select_knowledge", None)
-                if select:
-                    selected = select(intent, [*investigation, *([blocker] if blocked else [])], catalog)
-                    diagnostics = selected.get("diagnostics", [])
-                    selection = selected
-            entities = objects or prior.get("objects")
-            skill = service.select_skill(entries=entries, user_intent=intent, entities=entities, selection=selection,
-                                        prior=prior, expand=True, tool_name=tool_name)
-            matches = None
-            if discovery:
-                matches = discovery.handler({"query": skill.tool_query, "tools": [], "sessionId": session_id,
-                                             "exposureLayer": exposure_layer, "projectContextActive": project_context_active}
-                                            ) if skill.tool_query else {}
-            found = service.resolve(skill, clues=clues, user_intent=intent, entities=entities, selection=selection,
-                                    visible=visible, expand=True, tool_matches=matches)
-            found = knowledge.merge_related_knowledge(found, diagnostics, prior)
-            return found, blocker or previous_blocker, catalog
+            if clues and (investigation or blocker):
+                query = "\n".join(filter(None, (intent, (blocker or {}).get("reason"),
+                                                  *(investigation_query(row) for row in investigation))))
+                result = service.resolve(knowledge.SkillSelection(result), user_intent=query, entities=objects,
+                                         selection={"query": query}, clues=clues, expand=True,
+                                         method_details_only=True)
         except (OSError, ValueError, RuntimeError) as exc:
-            return {"diagnostics": [{"stage": "lookup", "status": "failed", "message": type(exc).__name__}]}, blocker or previous_blocker, None
+            result["diagnostics"] = [{"stage": "lookup", "status": "failed", "message": type(exc).__name__}]
+        return result, blocker or previous_blocker
 
     def runtime_observe(self, session_id: str | None = None, project_root: str = "") -> dict[str, Any]:
         config = self.external_config.ensure_config()

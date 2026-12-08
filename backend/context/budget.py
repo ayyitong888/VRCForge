@@ -74,6 +74,7 @@ def native_context_guard(
     context_usage: Mapping[str, object] | None = None,
     handoff_snapshot: dict[str, Any] | None = None,
     resume_read_projection: Callable[[list[dict[str, Any]]], None] | None = None,
+    related_context: Mapping[str, Any] | None = None,
     messages_projected: bool = False,
     session_id: str | None = None,
 ) -> dict[str, object]:
@@ -88,7 +89,7 @@ def native_context_guard(
     messages = request.get("messages")
     if isinstance(messages, list) and not messages_projected:
         projected_messages = context_instructions.project_provider_history(metadata, messages, handoff_snapshot=handoff_snapshot,
-                                                            resume_read_projection=resume_read_projection)
+                                                            resume_read_projection=resume_read_projection, related_context=related_context)
         request = {**request, "messages": projected_messages}
     serialized = json.dumps(
         _native_measurement_projection(dict(request)),

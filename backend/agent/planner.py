@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-from concurrent.futures import CancelledError
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -24,12 +23,12 @@ from backend.context import assembly as context_assembly
 from backend.context import attachments as context_attachments
 from backend.context import budget as context_budget
 from backend.context import instructions as context_instructions
-from backend.context import knowledge, observations
+from backend.context import observations
 from backend.context import native as native_context
 from backend.context import prompt as legacy_prompt
 from backend.context import selection as tool_selection
-from backend.providers import errors as provider_errors
 from backend.providers.turn_model import PlannerTurnPort, PlannerTurnScope
+from backend.skills.scope import ACTIVATION_SCHEMA
 from backend.tools import contracts as tool_contracts
 from backend.tools import schemas as planner_schemas
 from backend.tools import scoped_catalog
@@ -113,22 +112,6 @@ class RuntimePlannerService:
         finally:
             self._role_instructions.reset(token)
             self.catalog_scope.allowed.reset(tools_token)
-
-    def select_knowledge(self, user_intent, investigation, catalog):
-        select = getattr(self._model, "select_knowledge", None)
-        if not catalog or not select:
-            return {"diagnostics": [{"stage": "selection", "status": "unavailable" if catalog else "no_match"}]}
-        prompt = knowledge.selection_prompt(user_intent, investigation, catalog)
-        from runtime_provider_steering import ProviderSteeredError
-        try:
-            selected = json.loads(select(prompt).text)
-        except provider_errors.PlannerProviderNotConfiguredError:
-            return {"diagnostics": [{"stage": "selection", "status": "unavailable"}]}
-        except (CancelledError, ProviderSteeredError):
-            return {"diagnostics": [{"stage": "selection", "status": "cancelled"}]}
-        except Exception as exc:
-            return {"diagnostics": [{"stage": "selection", "status": "failed", "message": type(exc).__name__}]}
-        return knowledge.selection_result(selected, catalog)
 
     @property
     def work_context_budget(self) -> int:
@@ -872,14 +855,17 @@ class RuntimePlannerService:
                 if visible_tool is None and skill_tool and exposure_layer == EXPOSURE_LAYER_EXECUTION and project_context_active:
                     skills = self.catalog_view.read(exposure_layer, project_context_active=True).skills
                     selected_skill = next((skill for skill in skills
-                                           if observations.normalize_skill_id(skill.name) == observations.normalize_skill_id(skill_tool)), None)
+                                           if skill.enabled and skill.available and not skill.disable_model_invocation
+                                           and observations.normalize_skill_id(skill.name) == observations.normalize_skill_id(skill_tool)), None)
                     known_tool = selected_skill is not None
+                    if known_tool and selected_skill.instruction_only:
+                        known_tool = not context_instructions._read_only_runtime_constraint(observe)
                 if known_tool:
-                    if visible_tool is not None:
+                    if visible_tool is not None or (selected_skill is not None and selected_skill.instruction_only and not native):
                         argument_validation = planner_schemas.validate_planner_tool_arguments(
-                            visible_tool.input_schema,
+                            visible_tool.input_schema if visible_tool is not None else ACTIVATION_SCHEMA,
                             skill_params,
-                            tool_name=visible_tool.runtime_name,
+                            tool_name=selected_runtime_tool,
                         )
                         if argument_validation.get("ok") is not True:
                             return planner_failures.planner_argument_error_plan(
