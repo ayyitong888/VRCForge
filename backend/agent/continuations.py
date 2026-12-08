@@ -28,6 +28,7 @@ from backend.sessions.runs import AgentRuntimeRunLedger
 from agent_runtime_event_projection import project_runtime_turn_event
 from agent_task_loop import repair_legacy_subagent_batch_identities, approval_task_context, prepare_approval_task_continuation, prepare_shell_task_continuation, prepare_sub_agent_task_continuation
 from backend.agent.turns import TurnEngine
+from backend.agent.action_policy import deferred_review_plan
 from backend.agent.turn_scope import _RUNTIME_TASK_LINK_AUTHORITY
 from backend.agent.events import QuestionUpdates
 from backend.approval.audit import AuditService
@@ -217,7 +218,7 @@ class RuntimeContinuations:
         """
         stable_id = str(question_id or "").strip()
         async_answer = task_seed.get("_questionBlocking") is False or task_seed.get("_questionKind") == "visual_checkpoint"
-        if async_answer:
+        if async_answer and not (task_seed.get("_questionBlocking") and task_seed.get("_questionResolution") == "later"):
             routed = self._route_async_question_answer(stable_id, task_seed, continuation_prompt)
             if routed is not None:
                 return routed
@@ -226,14 +227,27 @@ class RuntimeContinuations:
         with self._lock:
             if not self.turns._runtime_continuation_accepting or stable_id in self._question_continuations_inflight:
                 return {"ok": False, "status": "deferred", "questionId": stable_id}
+            saved = self.questions.get_public(stable_id) or {}
+            if saved.get("runtimeContinuationStatus") != "queued":
+                return {"ok": False, "status": saved.get("runtimeContinuationStatus") or "interrupted", "questionId": stable_id}
             self.questions.record_runtime_continuation(stable_id, "queued",
                 runtimeContinuationClientTurnId=client_turn_id, runtimeContinuationTurnId="")
             self._question_continuations_inflight.add(stable_id)
         def run() -> None:
             new_turn = True
             try:
-                if not self.wait_runtime_session_idle(session_id):
-                    return
+                with self._runtime_continuation_condition:
+                    self._runtime_continuation_condition.wait_for(lambda: (
+                        not self.turns._runtime_continuation_accepting or not self._runtime_session_state.session_busy(session_id)
+                        or (self.questions.get_public(stable_id) or {}).get("runtimeContinuationStatus") in {"cancelled", "delivered", "interrupted"}
+                    ))
+                    if not self.turns._runtime_continuation_accepting:
+                        return
+                    saved = self.questions.get_public(stable_id) or {}
+                    if saved.get("runtimeContinuationStatus") == "claimed" and saved.get("runtimeContinuationTurnId"):
+                        self.questions.record_runtime_continuation(stable_id, "interrupted", error="The receiving turn ended before confirming delivery.")
+                        self.turns.publish_question_update(stable_id)
+                        return
                 new_turn = async_answer or self._blocking_question_turn_closed(task_seed)
                 if not self.questions.claim_runtime_continuation(stable_id, client_turn_id=client_turn_id, continues_parent=not new_turn):
                     return
@@ -525,6 +539,8 @@ class RuntimeContinuations:
             # task's tool proposals, approvals, or snapshot over newer history.
             continuation = {key: continuation[key] for key in ("source", "questionId", "plannerObservation")}
             continuation["previousObjective"] = str(seed.get("objective") or "")
+            if seed.get("_questionBlocking") and seed.get("_questionResolution") == "later":
+                continuation["terminalPlan"] = deferred_review_plan(question_id)
         self.signal_background_activity("question_task_continuation")
         agent_name = str(prepared.get("agentName") or "desktop-agent")
         try:

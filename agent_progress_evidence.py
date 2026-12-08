@@ -86,6 +86,11 @@ def matched_checks(checks: list[dict[str, Any]], evidence: dict[str, str],
         if key in matched:
             continue
         for receipt in receipts:
+            if (receipt.get("visualAcceptance") and not (receipt.get("reviewedTodoIds") or rechecked_questions)
+                    and not {"questionId", "question", "visualEvidenceTarget", "reviewedCaptureIds", "reviewedActionIds"} &
+                    (check["arguments"].keys() | check["result"].keys())):
+                # An unlinked card cannot satisfy an unrelated TODO's bare pass selector.
+                continue
             if (receipt["tool"] == check["tool"] and _contains(receipt["arguments"], check["arguments"])
                     and _contains(receipt["result"], check["result"])):
                 matched[key] = receipt["id"]

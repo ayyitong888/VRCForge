@@ -94,7 +94,9 @@ def test_visual_answer_route_sends_each_non_skip_choice_after_origin_returns(tmp
         "sessionId": "runtime-session", "projectRoot": str(tmp_path),
         "items": [{"id": "review", "title": "Confirm appearance", "completionChecks": [{
             "tool": "vrcforge_ask_user", "result": {"question": question["question"], "resolution": "pass"},
-        }]}],
+        }]}, {"id": "another", "title": "A different appearance", "completionChecks": [
+            {"tool": "vrcforge_ask_user", "result": {"resolution": "pass"}},
+        ]}],
     })
     text = "请检查这件衣服的贴合情况" if choice == "custom" else "" if choice == "skip" else choice.title()
     request = AgentQuestionAnswerRequest.model_validate({
@@ -116,10 +118,14 @@ def test_visual_answer_route_sends_each_non_skip_choice_after_origin_returns(tmp
             assert completed.wait(5)
             assert results[0]["sessionId"] == first["sessionId"]
             assert results[0]["turnId"] != first["turnId"]
-            assert text in prompts[1]
+            if choice == "later":
+                assert len(prompts) == 1
+                assert results[0]["plan"]["completionGate"]["reason"] == "user_deferred"
+            else:
+                assert text in prompts[1]
         assert gateway.questions.list(session_id="runtime-session")["questions"] == []
-        [todo] = gateway.progress.list(session_id="runtime-session")["items"]
-        assert todo["status"] == ("completed" if choice == "pass" else "pending")
+        states = {todo["progressId"]: todo["status"] for todo in gateway.progress.list(session_id="runtime-session")["items"]}
+        assert states == {"review": "completed" if choice == "pass" else "pending", "another": "pending"}
         repeated = asyncio.run(server.question_routes.app_answer_agent_question(question["questionId"], request))
         assert repeated["idempotent"] is True
     finally:

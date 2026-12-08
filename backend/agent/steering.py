@@ -39,6 +39,10 @@ def question_input_owner(
     question_id = str(input_id)[len("question-answer:"):]
     question = read_questions(include_answered=True).get(question_id, {})
     seed = ensure_dict(question.get("runtimeTaskSeed"))
+    if (turn_id and question.get("runtimeContinuationStatus") == "claimed" and question.get("sessionId") == session_id
+            and question.get("runtimeContinuationTurnId") == turn_id
+            and question.get("runtimeContinuationClientTurnId") == client_turn_id):
+        return question
     if ((question.get("blocking", True) is False or question.get("kind") == "visual_checkpoint")
             and question.get("status") == "answered"
             and seed.get("sessionId") == session_id and seed.get("clientTurnId") == client_turn_id

@@ -41,6 +41,26 @@ def _question(request, text, target, calls, rechecks=""):
     })
 
 
+@pytest.mark.parametrize("resolution", ["later", "uncertain"])
+def test_unassessed_review_retains_the_capture_and_original_question(tmp_path, resolution):
+    gateway, _, _ = _write_gateway_for_mode(tmp_path, [])
+    scope = {"sessionId": "s", "projectRoot": str(tmp_path)}
+    gateway.progress_writes.replace({**scope, "items": [{"id": "appearance", "title": "Review appearance",
+        "completionChecks": [{"tool": CAPTURE, "result": {"readbackVerified": True}},
+                             {"tool": ASK, "result": {"resolution": "pass"}}]}]})
+    frame = "turn:capture"
+    gateway.progress.advance("s", str(tmp_path), [{"id": frame, "tool": CAPTURE, "arguments": {},
+                                                  "result": {"readbackVerified": True}}])
+    q = gateway.questions.create({**scope, "kind": "visual_checkpoint", "question": "Is the sleeve visible?",
+                                  "reviewedTodoIds": ["appearance"],
+                                  "_validatedVisualEvidence": {"reviewedVisualReceiptIds": [frame]}})["question"]
+    gateway.questions.answer(q["questionId"], {**scope, "resolution": resolution, "answer": resolution})
+    [todo] = gateway.progress.scoped_todos("s", str(tmp_path))
+    assert todo["completionEvidence"] == {"0": frame}
+    assert not todo.get("rejectedVisualActionIds")
+    assert todo["pendingVisualReviewIds"] == [q["questionId"]]
+
+
 @pytest.mark.parametrize("local", [True, False], ids=["covered-arm", "whole-outfit"])
 def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pass(tmp_path, monkeypatch, local):
     target = "Avatar/Arm" if local else "Avatar"

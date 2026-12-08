@@ -446,6 +446,8 @@ export function runtimeContinuationDeliveryState(
 ): "append" | "defer" | "stored" | "replace-failed" | "stale" {
   const clientTurnId = event.clientTurnId?.trim();
   const matches = (item: ConversationItem) => item.type === "agent" && continuationMatchesResponse(event, item.response);
+  const active = clientTurnId ? activeTurn(items, clientTurnId) : undefined;
+  if (active?.turnId && active.turnId !== clientTurnId && active.turnId !== event.turnId) return "stale";
   if ((event.continuationSource === "foreground_completed" || event.continuationSource === "sub_agent_waiting")
     && items.some((item) => item.type === "streaming" && clientTurnId && item.clientTurnId === clientTurnId
       && !isExternalRuntimeStream(item))) {
@@ -455,10 +457,11 @@ export function runtimeContinuationDeliveryState(
   if (!stored || stored.type !== "agent") return "append";
   const storedTime = Date.parse(stored.completedAt || stored.response.completedAt || "");
   const incomingTime = Date.parse(event.completedAt || "");
-  if (incomingTime < storedTime) return "stale";
   const storedTurn = stored.response.turnId || stored.response.turn_id;
+  const currentInvocation = storedTurn !== event.turnId && active?.turnId === event.turnId;
+  if (!currentInvocation && incomingTime < storedTime) return "stale";
   if (!liveReceipt && storedTurn && storedTurn !== clientTurnId && storedTurn !== event.turnId
-    && !(incomingTime > storedTime)) return "stale";
+    && !currentInvocation && !(incomingTime > storedTime)) return "stale";
   if ((event.continuationSource === "foreground_completed"
     && ["cancelled", "failed", "error", "interrupted"].includes(String(stored.response.status || "").toLowerCase()))
     || (event.continuationSource !== "foreground_interrupted" && isInterruptedRuntimeTurn(stored.response)

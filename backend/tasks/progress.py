@@ -467,6 +467,7 @@ class AgentProgressDomain:
         )) or ())
         review_todos = set(ensure_list(question.get("reviewedTodoIds")))
         rechecks = question.get("rechecksQuestionId")
+        unassessed = question.get("resolution") in {"later", "uncertain"}
         question_ref = {"question": question.get("question"), "questionId": question_id}
         # Select the checks that this question actually requested. The hypothetical
         # pass is used solely for selector matching and cannot complete a TODO.
@@ -496,18 +497,20 @@ class AgentProgressDomain:
                     or (set(reviewed_action_ids) | visual_actions).intersection(evidence.values())
                 ):
                     continue
-                revoked = question_checks | {slot for slot, action in evidence.items() if action in visual_actions}
-                if item.get("status") == "completed" and checks and not revoked:
+                revoked = set() if unassessed else question_checks | {slot for slot, action in evidence.items() if action in visual_actions}
+                if item.get("status") == "completed" and (unassessed or checks and not revoked):
                     # This answer raises a new discrepancy. The receipts that
                     # completed the original operation still stand.
                     continue
-                stale = set(ensure_list(item.get("rejectedVisualActionIds"))) | visual_actions
-                stale.update(action for slot, action in evidence.items() if slot in revoked)
+                stale = set(ensure_list(item.get("rejectedVisualActionIds")))
+                if not unassessed:
+                    stale.update(visual_actions)
+                    stale.update(action for slot, action in evidence.items() if slot in revoked)
                 self.journal.append(self.log_path, "vrcforge.agent_progress.v1", {
                     "event": "progress_updated", "progressId": item["progressId"],
                     "instanceId": item.get("instanceId"),
                     "sessionId": session_id, "projectRoot": item["projectRoot"],
-                    "status": "in_progress", "completionEvidence": {k: v for k, v in evidence.items() if k not in revoked},
+                    "status": item["status"] if unassessed else "in_progress", "completionEvidence": {k: v for k, v in evidence.items() if k not in revoked},
                     "completionPages": {k: v for k, v in ensure_dict(item.get("completionPages")).items() if k not in revoked},
                     "pendingVisualReviewIds": [review for review in (*pending_reviews, question_id) if review != rechecks],
                     "rejectedVisualActionIds": sorted(stale),

@@ -54,7 +54,7 @@ from backend.tools.results import ToolResults
 from backend.workspace.guard import WorkspaceGuard
 from backend.approval.audit import AuditService
 from backend.agent import loop, settlement, steering
-from backend.agent.cancellation import TurnCancellation
+from backend.agent.cancellation import TurnCancellation, cancelled_runtime_plan
 from backend.agent.steering import RuntimeSteering
 from backend.agent.turn_scope import TurnScope
 from typing import TYPE_CHECKING, Protocol
@@ -558,6 +558,7 @@ class TurnEngine:
         is_continuation: bool = False, plan_mode: bool = False,
         subagent_parent_turn: tuple[str, str, str] | None = None,
         agent_mode: str | None = None, sub_agent_route: Mapping[str, Any] | None = None,
+        lineage: Mapping[str, str] | None = None,
     ) -> None:
         """Serialize native conversation owners while keeping each caller's response."""
         with self._runtime_continuation_condition:
@@ -572,7 +573,20 @@ class TurnEngine:
                 )
             try:
                 while True:
-                    if waiting_cancelled.is_set() or not self._runtime_continuation_accepting:
+                    if waiting_cancelled.is_set():
+                        response = {"sessionId": session_id, "clientTurnId": client_turn_id, "turnId": turn_id,
+                                    "continuationSource": "foreground_completed", **(lineage or {}),
+                                    "status": "cancelled", "dispatchStopped": True, "unityWriteMayHaveExecuted": False,
+                                    "plan": cancelled_runtime_plan()}
+                        self._runtime_run_ledger.append({
+                            **response, "event": "runtime_turn_completed", "stepCount": 0,
+                            "continuationEvent": project_runtime_turn_event(response),
+                        })
+                        self._runtime_session_state.record_final_response(
+                            session_id=session_id, client_turn_id=client_turn_id, status="completed", response=response,
+                        )
+                        raise AgentGatewayError("The runtime turn was stopped before execution.", status_code=409)
+                    if not self._runtime_continuation_accepting:
                         raise AgentGatewayError("The runtime turn was stopped before execution.", status_code=409)
                     pending_child = self._runtime_subagent_parent_delivery_pending
                     if not is_continuation and pending_child is not None and pending_child(session_id):

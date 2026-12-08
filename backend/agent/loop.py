@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from backend.agent import settlement, tool_actions
-from backend.agent.action_policy import TurnCheckpointPolicy, native_incomplete_reply_reason
+from backend.agent.action_policy import TurnCheckpointPolicy, deferred_review_plan, native_incomplete_reply_reason
 from backend.agent.read_batch import prepare_read_batch
 from backend.agent.turn_input import workspace_roots
 from backend.agent.turn_progress import timeline_publisher
@@ -166,7 +166,7 @@ def run_turn_body(
     self._admit_runtime_turn(
         session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
         is_continuation=resuming_task, plan_mode=plan_mode, subagent_parent_turn=subagent_parent_turn,
-        agent_mode="execute" if is_child else mode, sub_agent_route=sub_agent_route,
+        agent_mode="execute" if is_child else mode, sub_agent_route=sub_agent_route, lineage=identity,
     )
     approval_continuation = continuation_source in {"approval_finished", "approval_revision_requested"}
     params["_runtimeAdmitted"] = True
@@ -954,6 +954,15 @@ def run_turn_body(
     if required_memory_tool and not orchestrator:
         task_loop.require_action(kind="write", tool=required_memory_tool)
 
+    def drain_inputs(*, take_siblings: bool) -> list[dict[str, Any]]:
+        items = self.steering._drain_runtime_steers(session_id, turn_id, client_turn_id)
+        if take_siblings and continuation_source == "question_answered" and continuation.get("questionId"):
+            items.extend(self.questions.claim_sibling_answers(
+                continuation["questionId"], session_id=session_id, project_root=project_root,
+                client_turn_id=client_turn_id, turn_id=turn_id,
+            ))
+        return items
+
     def record_consumed_steers(items: list[dict[str, Any]]) -> None:
         nonlocal loop_reminder_pending, wake_chain, visual_feedback, latest_feedback
         if project_context_active and any(str(item.get("inputId") or "").startswith("question-answer:") for item in items):
@@ -1333,12 +1342,9 @@ def run_turn_body(
                 last_plan = planner_failures.blocked_compaction_plan(compaction_result, phase="post_tool")
                 iterations += 1
                 break
-            # A steer arriving while the previous tool was running must
-            # be incorporated before this model request.  The post-plan
-            # drain below remains necessary for input that races with an
-            # in-flight provider call; this pre-boundary drain prevents a
-            # stale provider request after a completed tool batch.
-            steer_inputs = self.steering._drain_runtime_steers(session_id, turn_id, client_turn_id)
+        # Pick up inputs that arrived during the tool batch before sampling again.
+        if step_index > 0 or continuation_source == "question_answered":
+            steer_inputs = drain_inputs(take_siblings=not native_turn.has_queued_calls)
             if steer_inputs:
                 record_consumed_steers(steer_inputs)
                 for item in steer_inputs:
@@ -1422,7 +1428,7 @@ def run_turn_body(
                     last_plan = runtime_stop.cancelled_runtime_plan()
                     break
                 if any(d.get("status") == "cancelled" for d in related_knowledge.get("diagnostics", ())):
-                    steers = self.steering._drain_runtime_steers(session_id, turn_id, client_turn_id)
+                    steers = drain_inputs(take_siblings=not native_turn.has_queued_calls)
                     if steers:
                         record_consumed_steers(steers)
                         for item in steers:
@@ -1617,7 +1623,9 @@ def run_turn_body(
         # A user steer is accepted only for this exact active turn. Drain
         # after the current model boundary and before any newly planned
         # action executes, then re-plan from the synthetic user messages.
-        steer_inputs = self.steering._drain_runtime_steers(session_id, turn_id, client_turn_id)
+        # A sibling's saved answer joins the next sampling boundary. Finish independent
+        # tool work already proposed by this turn; a terminal reply can consume it now.
+        steer_inputs = drain_inputs(take_siblings=not any(plan.get(key) for key in ("skillNeeded", "writeNeeded", "shellNeeded")))
         if steer_inputs:
             record_consumed_steers(steer_inputs)
             for item in steer_inputs:
@@ -1667,6 +1675,14 @@ def run_turn_body(
             active_todo=planner_observe.get("activeTodo"),
             zero_progress=final_candidate and not substantive_progress,
         )
+        if incomplete_reply_reason:
+            if question_tasks.find_current_pending_question(steps, self.questions, session_id=session_id, project_root=project_root):
+                # The model finished the independent work. Settlement returns the pending card.
+                incomplete_reply_reason = ""
+            elif any(issue["questionId"] == latest_feedback.get("questionId") and issue.get("resolution") == "later"
+                     for issue in visual_feedback):
+                last_plan = {**plan, **deferred_review_plan(latest_feedback["questionId"])}
+                break
         completion_gate = ensure_dict(terminal_assessment.get("completionGate"))
         poll_target = completion_gate.get("pollTarget") if completion_gate.get("reason") == "tool_poll_required" else None
         # A model-marked successful reply is already an authored result;
@@ -2999,13 +3015,8 @@ def run_turn_body(
             # a seed that predates later tool calls.
             break
         if step_payload.get("pendingInteraction"):
-            pending = question_tasks.find_current_pending_question(steps, self.questions, session_id=session_id, project_root=project_root)
-            if pending is not None:
-                question = ensure_dict(ensure_dict(pending.get("result")).get("question"))
-                if question.get("blocking", True) is not False:
-                    # Only a blocking question parks this turn. Async answers
-                    # can still reach the original loop during independent work.
-                    plan["continueLoop"] = False
+            # A blocking handoff yields even if its separate answer turn is already queued.
+            plan["continueLoop"] = False
         elif tool_wait_timed_out:
             # Preserve the completed read receipt and give the model the
             # next decision. Cancellation and live user input still win.

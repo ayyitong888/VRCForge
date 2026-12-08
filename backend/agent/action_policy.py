@@ -213,6 +213,15 @@ class TurnCheckpointPolicy:
         return checkpoint_user_policy
 
 
+def deferred_review_plan(question_id: str) -> dict[str, Any]:
+    return {
+        "planner": "runtime", "nextStep": "paused", "continueLoop": False, "shellNeeded": False,
+        "businessStatus": {"code": "user_deferred", "message": "Visual review deferred; the task remains open."},
+        "completionGate": {"status": "pending", "reason": "user_deferred", "questionId": question_id},
+        "completionClaim": {"satisfied": False},
+    }
+
+
 def native_incomplete_reply_reason(
     plan: Mapping[str, Any], assessment: Mapping[str, Any],
     *, active_todo: object, zero_progress: bool, native_binding, child_read_only, task_loop,

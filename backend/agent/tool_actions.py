@@ -649,6 +649,9 @@ class TurnToolDispatch:
                                                   fallback_summary=str(owned_question.get("question") or ""))
             step_payload.update(status="executed", outcome=outcome)
             step_payload.pop("error", None)
+            if owned_question.get("runtimeContinuationClientTurnId") != self.client_turn_id:
+                # The saved answer has its own continuation; the blocked caller must yield to it.
+                step_payload["pendingInteraction"] = True
         if posted_question or requested_selection:
             step_payload["recordedInteraction"] = True
         if tool_result.get("ok") is True and ((posted_question and owned_question.get("blocking", True) is not False) or requested_selection):

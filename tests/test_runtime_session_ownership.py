@@ -125,6 +125,11 @@ def test_waiting_turn_stop_never_starts_after_owner_finishes(tmp_path, session_s
         with pytest.raises(Exception, match="stopped before execution"):
             future.result(timeout=3)
         assert not state.owns_turn(session_id="s", turn_id="b", client_turn_id="cb")
+    restarted = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    recovered = restarted.continuations.get_runtime_session("s", client_turn_id="cb")
+    assert recovered["response"]["plan"]["nextStep"] == "cancelled"
+    assert recovered["response"]["turnId"] == "b"
+    assert restarted.turns.cancellation.request_runtime_cancel({"sessionId": "s", "clientTurnId": "cb"})["alreadyTerminal"]
 
 
 @pytest.mark.parametrize("session_stop", [False, True])

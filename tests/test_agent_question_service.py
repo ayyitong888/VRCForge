@@ -499,7 +499,7 @@ def test_visual_fail_and_uncertain_close_question_without_acceptance(tmp_path: P
     assert duplicate["idempotent"] is True
     assert len(dispatched) == 1
     assert dispatched[0][1]["_authenticatedQuestionFeedbackPending"] is True
-    assert "investigate the disputed result" in dispatched[0][2]
+    assert ("investigate the disputed result" if resolution == "fail" else "unassessed, not rejected") in dispatched[0][2]
 
 
 def test_question_schema_exposes_structured_visual_resolution() -> None:
@@ -566,6 +566,17 @@ def test_question_dedup_is_call_user_scoped_and_persists_source(tmp_path: Path) 
     assert second["deduplicated"] is True
     assert legacy["question"]["questionId"] != first["question"]["questionId"]
     assert '"sourceTool": "call_user"' in (tmp_path / "agent-questions.jsonl").read_text(encoding="utf-8")
+
+
+def test_runtime_question_reuses_only_the_same_pending_choice_and_capture(tmp_path):
+    service = _service(tmp_path, threading.RLock(), [])
+    params = {"sessionId": "s", "kind": "visual_checkpoint", "question": "Which look?", "blocking": False,
+              "_runtimeTaskSeed": {"requestedTool": "vrcforge_ask_user", "turnId": "t", "clientTurnId": "c"},
+              "_validatedVisualEvidence": {"reviewedVisualReceiptIds": ["t:capture1"]}, "options": ["Blue", "Red"]}
+    original = service.create(params)["question"]["questionId"]
+    assert service.create(params)["question"]["questionId"] == original
+    assert service.create({**params, "options": ["Black", "White"]})["question"]["questionId"] != original
+    assert service.create({**params, "_validatedVisualEvidence": {"reviewedVisualReceiptIds": ["t:capture2"]}})["question"]["questionId"] != original
 
 
 def test_reposting_an_old_pending_handoff_keeps_its_question_id(tmp_path: Path) -> None:

@@ -58,12 +58,12 @@ CALL_USER_USAGE_INSTRUCTION = (
     "untested UI guesses, progress acknowledgments, or work the agent can complete. "
     "Before requesting clicks, confirm the requested control and action exist; do not invent UI instructions. "
     "Consolidate the same unresolved issue into one pending request rather than repeatedly interrupting. "
-    "For any requested appearance or motion edit, show the user the actual result in Unity or a current screenshot and use a visual_checkpoint before accepting it. "
+    "At the requested review point or final delivery, show the actual result in Unity or a current screenshot. Do not request acceptance for routine intermediate adjustments. "
     "Continue dependent work when the user accepts. If a position needs adjustment, use vrcforge_select_scene_object to select the exact movable object in Unity, then hand it to the user. "
     "Pause edits to that target while the user adjusts it. On handback, read the current transform and bindings, preserve the user adjustment, and finish the remaining approved work and review. "
     "Make the handoff the closing message when the run has to wait. Fill completedWork with the work actually finished, "
     "userAction with what the user must do, and afterUserAction with what you will do when they respond. "
-    "For a decision that permits independent work, set blocking=false and continue that work while the user responds. "
+    "For a decision or visual review that permits independent work, set blocking=false and continue that work unless the user asked you to wait. "
     "Existing approval and checkpoint requirements remain authoritative. "
 )
 QUESTION_CONFIRMATION_INSTRUCTION = (
@@ -85,7 +85,7 @@ QUESTION_LANGUAGE_INSTRUCTION = (
 QUESTION_INPUT_SCHEMA = {
     "type": "object", "required": ["question"], "additionalProperties": True,
     "properties": {
-        "blocking": {"type": "boolean", "default": True, "description": "Set false when there is independent work you can do while awaiting the answer. Continue with that work after posting the question and wait before dependent steps. Set true when progress needs the answer. Visual acceptance and Goal gates always block."},
+        "blocking": {"type": "boolean", "default": True, "description": "Set false to continue independent work during a decision or visual review. Dependent work waits. Set true when no independent work remains or the user asked to wait. Goal acceptance always blocks."},
         "header": {"type": "string", "maxLength": 120, "description": "A short heading in the user's language describing the help needed, without technical jargon."},
         "kind": {"type": "string", "enum": ["decision", "visual_checkpoint"],
                  "description": "Use decision for user input or visual_checkpoint to request the user's visual acceptance."},
@@ -197,7 +197,7 @@ class RuntimeQuestionResolutionPort:
     interrupt: Callable[[str, Mapping[str, object], str], object] | None = None
     settle_skip: Callable[[Mapping[str, object]], object] | None = None
     accept_visual: Callable[[Mapping[str, object]], object] | None = None
-    reject_visual: Callable[[Mapping[str, object]], object] | None = None
+    pending_visual: Callable[[Mapping[str, object]], object] | None = None
     separate_user_message: bool = False
 
 
@@ -625,7 +625,8 @@ class AgentQuestionService:
         project_root = self._scope_text(values, "projectRoot", "project_root", "projectPath")
         session_id = self._scope_text(values, "sessionId", "session_id")
         goal_delivery_id = str(values.get("goalDeliveryId") or values.get("goal_delivery_id") or "").strip()
-        blocking = not (values.get("blocking") is False and kind == "decision" and not goal_delivery_id)
+        goal_review = kind == "visual_checkpoint" and isinstance(runtime_seed, Mapping) and runtime_seed.get("acceptanceGoalId")
+        blocking = values.get("blocking") is not False or bool(goal_delivery_id or goal_review)
         if tool_loop_pause:
             option_ids = {option["id"] for option in options}
             if (kind != "decision" or not blocking or goal_delivery_id
@@ -687,21 +688,28 @@ class AgentQuestionService:
                         status_code=400,
                     )
                 event["rechecksQuestionId"] = rechecks
-            if source_tool == "call_user":
+            runtime_ask = event.get("originTurnId") and isinstance(runtime_seed, Mapping) and runtime_seed.get("requestedTool") == "vrcforge_ask_user"
+            if source_tool == "call_user" or runtime_ask:
                 for existing in self._project(include_answered=False).values():
                     if (
                         str(existing.get("sourceTool") or "") == source_tool
                         and str(existing.get("kind") or "decision") == kind
                         and existing.get("blocking", True) == event["blocking"]
-                        and (event["blocking"] or existing.get("originClientTurnId") == event.get("originClientTurnId"))
+                        and existing.get("originTurnId") == event.get("originTurnId")
+                        and (existing.get("goalDeliveryId") or "") == goal_delivery_id
                         and str(existing.get("question") or "") == question
+                        and existing.get("options", []) == options
                         and str(existing.get("rechecksQuestionId") or "") == rechecks
                         and existing.get("reviewedTodoIds", []) == event.get("reviewedTodoIds", [])
+                        and existing.get("visualEvidenceTarget") == event.get("visualEvidenceTarget")
+                        and existing.get("reviewedActionIds", []) == event.get("reviewedActionIds", [])
+                        and existing.get("reviewedCaptures", []) == event.get("reviewedCaptures", [])
+                        and existing.get("reviewedVisualReceiptIds", []) == event.get("reviewedVisualReceiptIds", [])
                         and str(existing.get("sessionId") or "") == session_id
                         and self._scope.normalize_path(str(existing.get("projectRoot") or ""))
                         == self._scope.normalize_path(project_root)
                     ):
-                        if not project_user_action_summary(existing.get("userActionSummary")):
+                        if action_summary and not project_user_action_summary(existing.get("userActionSummary")):
                             self._persistence.append({
                                 "event": "question_handoff_recorded", "questionId": existing["questionId"],
                                 "userActionSummary": action_summary,
@@ -852,7 +860,7 @@ class AgentQuestionService:
         if (answered.get("kind") == "visual_checkpoint" and answered.get("selectedOptionId") != "skip"
                 and self._runtime_resolution is not None):
             receipt = (self._runtime_resolution.accept_visual if answered.get("resolution") == "pass"
-                       else self._runtime_resolution.reject_visual)
+                       else self._runtime_resolution.pending_visual)
             if receipt is not None:
                 receipt(deepcopy(answered))
         # A persisted answer can precede an interrupted Goal projection. Its
@@ -941,15 +949,45 @@ class AgentQuestionService:
             self.record_runtime_continuation(question_id, "claimed", runtimeContinuesParent=continues_parent, **identity)
             return True
 
+    def claim_sibling_answers(self, question_id: str, *, session_id: str, project_root: str,
+                              turn_id: str, client_turn_id: str) -> list[dict[str, object]]:
+        """Take ordinary answers from the same originating task into its active answer turn."""
+        with _locked(self._persistence.shared_state_lock):
+            questions = self._project(include_answered=True)
+            owner = questions.get(question_id, {})
+            if (owner.get("sessionId") != session_id or owner.get("projectRoot") != project_root
+                    or not owner.get("originTurnId") or not owner.get("runtimeTaskId")
+                    or owner.get("runtimeContinuationStatus") != "claimed"
+                    or owner.get("runtimeContinuationClientTurnId") != client_turn_id):
+                return []
+            items = []
+            for sibling_id, row in questions.items():
+                if (sibling_id == question_id or row.get("runtimeContinuationStatus") != "queued"
+                        or not row.get("runtimeContinuationClientTurnId") or row.get("runtimeContinuationTurnId")
+                        or row.get("kind") != "decision" or row.get("status") != "answered"
+                        or any(row.get(key) != owner.get(key) for key in (
+                            "sessionId", "projectRoot", "originTurnId", "originClientTurnId", "runtimeTaskId"))
+                        or (row.get("runtimeTaskSeed") or {}).get("requestedTool") not in {"vrcforge_ask_user", "vrcforge_call_user"}):
+                    continue
+                self.record_runtime_continuation(sibling_id, "claimed", runtimeContinuationClientTurnId=client_turn_id,
+                                                 runtimeContinuationTurnId=turn_id, runtimeContinuesParent=False)
+                items.append({"inputId": "question-answer:" + sibling_id,
+                              "message": self._continuation_prompt(row, answer_reference=True),
+                              "authenticatedAnswer": self._sanitize_answer_for_model(str(row.get("answer") or "")),
+                              "attachments": row.get("attachments") or []})
+            return items
+
     def cancel_queued_runtime_continuation(self, *, session_id: str, client_turn_id: str) -> bool:
         """Cancel an answer's own queued turn before it claims the runtime."""
         with _locked(self._persistence.shared_state_lock):
             for question_id, question in self._project(include_answered=True).items():
                 if (question.get("sessionId") == session_id
-                        and question.get("runtimeContinuationStatus") == "queued"
+                        and question.get("runtimeContinuationStatus") in {"queued", "cancelled"}
+                        and not question.get("runtimeContinuationTurnId")
                         and question.get("runtimeContinuationClientTurnId") == client_turn_id
                         and question.get("originClientTurnId") != client_turn_id):
-                    self.record_runtime_continuation(question_id, "cancelled", runtimeQuestionFeedbackPending=False)
+                    if question.get("runtimeContinuationStatus") == "queued":
+                        self.record_runtime_continuation(question_id, "cancelled", runtimeQuestionFeedbackPending=False)
                     return True
         return False
 
@@ -987,6 +1025,9 @@ class AgentQuestionService:
         if self._runtime_resolution is not None:
             if self._runtime_resolution.interrupt is not None:
                 for question in interrupted:
+                    if question.get("runtimeContinuationTurnId"):
+                        # Claimed inside an existing answer turn. Its own run ledger owns the terminal.
+                        continue
                     seed = deepcopy(dict(question.get("runtimeTaskSeed") or {}))
                     seed["_continuedParent"] = question.get("runtimeContinuesParent") is True
                     if claimed_id := question.get("runtimeContinuationClientTurnId"):
@@ -1317,8 +1358,8 @@ class AgentQuestionService:
             if resolution != "pass":
                 disposition = "skip" if selected_option_id == "skip" else resolution or "feedback without a verdict"
                 guidance = f"Visual checkpoint response is {disposition}. It does not approve the preview. "
-                if disposition in {"later", "skip"}:
-                    guidance += "Continue independent work. Do not ask the same question again in this turn."
+                if disposition in {"later", "uncertain", "skip"}:
+                    guidance += "The result remains unassessed, not rejected. Honor the user's answer and continue only independent authorized work. Do not repeat the question."
                 else:
                     guidance += "Use the user's feedback to investigate the disputed result before requesting another review."
         answer_line = (f"Answer source: question-answer:{values['questionId']}" if answer_reference

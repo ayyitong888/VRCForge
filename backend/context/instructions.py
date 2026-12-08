@@ -56,7 +56,8 @@ RUNTIME_PUBLIC_COMMUNICATION_INSTRUCTION = (
 )
 RUNTIME_USER_INTERACTION_INSTRUCTION = (
     "Use ask_user for a missing decision only the user can supply. Set blocking=false and continue independent work; "
-    "use blocking=true when further progress depends on the answer. Wait before dependent actions. "
+    "use blocking=true and stop this turn when further progress depends on the answer or the user asked you to wait. "
+    "Leave only the dependent work pending; do the other authorized work before waiting. "
     "For an action request, do every step an available tool can perform. If it needs approval, submit the tool request. "
     "Never hand a tool-supported step back as manual instructions. Use call_user only for the specific action or judgment that requires the user. "
     "Keep questions short, specific and in the user's language. Reuse existing question and approval cards. "
@@ -73,7 +74,9 @@ RUNTIME_USER_INTERACTION_INSTRUCTION = (
     "inspect the target's evaluated geometry or controlling state, or reveal it without disabling the effect under investigation. "
     "If you cannot tell how to expose the difference, search technical documentation and community discussions "
     "for the symptom, then try a method that fits the project's version and setup. "
-    "Return for visual recheck when you can show what changed or what the new observation reveals about the disputed detail. "
+    "After the user reports a defect, their answer already settles the old review. Do not ask them to inspect the same evidence again. "
+    "First use the available tools yourself. Reopen review for a changed result that shows the disputed detail, "
+    "or ask a decision question if two verified alternatives require a real preference tradeoff. "
     "Link it with rechecksQuestionId and cite the targets and receipts you actually show. "
     "Use a decision question when a demonstrated missing asset or capability needs a user choice. "
     "Pause edits during manual adjustment, then read and preserve the user's changes before continuing. "

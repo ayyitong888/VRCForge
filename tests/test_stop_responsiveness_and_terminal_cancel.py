@@ -74,6 +74,29 @@ def test_late_cancel_on_terminal_turn_short_circuits_without_duplicate_events(tm
     )
 
 
+def test_concurrent_stops_acknowledge_one_live_dispatch_and_schedule_one_cleanup(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    owner = {"session_id": "session", "turn_id": "server-turn", "client_turn_id": "client-turn"}
+    assert gateway.runtime_sessions.begin_turn(**owner)
+    assert gateway.runtime_sessions.admit_core_dispatch(**owner, write=True, settlement_read=False)
+    cleanups = []
+    barrier = threading.Barrier(2)
+
+    def stop(params):
+        barrier.wait(3)
+        return gateway.turns.cancellation.request_runtime_cancel(params, defer_cleanup=lambda *a, **kw: cleanups.append(kw))
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(stop, (owner, {"session_id": "session", "client_turn_id": "client-turn"})))
+    assert all(r["dispatchStopped"] and r["unityWriteMayHaveExecuted"] for r in results)
+    assert len(cleanups) == 1
+    assert sum(r["event"] == "runtime_turn_cancel_requested" for r in gateway.runtime_runs.read_events(limit=0)) == 1
+    assert not gateway.runtime_sessions.admit_core_dispatch(**owner, write=True, settlement_read=False)
+    assert gateway.runtime_sessions.admit_core_dispatch(**owner, write=False, settlement_read=True)
+
+
 def test_late_cancel_on_ledger_only_terminal_turn_short_circuits(tmp_path: Path) -> None:
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     session_id = "session-ledger"

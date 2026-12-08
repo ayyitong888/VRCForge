@@ -37,6 +37,10 @@ def terminal_cancel_response(
                 final = sessions.final_response(
                     session_id=session_id, client_turn_id=client_turn_id,
                 )
+                if final.get("status") == "missing" and not turn_id:
+                    saved = runs.read_terminal_continuation(session_id=session_id, client_turn_id=client_turn_id)
+                    if saved and ensure_dict(saved.get("plan")).get("nextStep") == "cancelled":
+                        final = {"status": "completed", "response": saved}
                 if final.get("status") in {"completed", "failed"}:
                     resp = ensure_dict(final.get("response"))
                     resp_turn_id = str(resp.get("turnId") or resp.get("turn_id") or "").strip()
@@ -90,20 +94,21 @@ def terminal_cancel_response(
 
 def mark_runtime_stop(
     state_lock, sessions, approvals, followups, *, session_id: str, turn_id: str, client_turn_id: str, reason: str,
-) -> tuple[tuple[str, str, str] | None, bool, bool]:
+) -> tuple[tuple[str, str, str] | None, bool, bool, bool]:
     with state_lock:
+        already_stopped = sessions.dispatch_stopped(session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id)
         target = sessions.mark_cancel_requested(
             session_id=session_id,
             turn_id=turn_id,
             client_turn_id=client_turn_id,
             reason=reason,
         )
-        if target:
+        if target and not already_stopped:
             approvals.cancel_queued_session(*target)
         exact_turn = bool(target and all(target) and sessions.dispatch_stopped(
             session_id=target[0], turn_id=target[1], client_turn_id=target[2],
         ))
-        if exact_turn:
+        if exact_turn and not already_stopped:
             try:
                 followups.transition_steers(
                     session_id=target[0], turn_id=target[1], client_turn_id=target[2], stopping=True,
@@ -115,7 +120,7 @@ def mark_runtime_stop(
         unity_write_may_have_executed = bool(exact_turn and sessions.core_write_admitted(
             session_id=target[0], turn_id=target[1], client_turn_id=target[2],
         ))
-    return target, exact_turn, unity_write_may_have_executed
+    return target, exact_turn, unity_write_may_have_executed, already_stopped and exact_turn
 
 
 def cancel_turn_questions_at_pause(questions, sessions, session_id: str, turn_id: str, client_turn_id: str) -> None:
@@ -176,49 +181,46 @@ class TurnCancellation:
             )
             if question_id:
                 self.publish_question_update(question_id)
+            with self._runtime_continuation_condition:
+                self._runtime_continuation_condition.notify_all()
             return {"ok": True, "status": "cancelled", "sessionId": session_id,
                     "clientTurnId": client_turn_id, "dispatchStopped": True}
-        terminal = terminal_cancel_response(
-            self._lock, self._runtime_session_state, self._runtime_run_ledger,
-            session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
-        )
-        if terminal is not None:
-            return terminal
-        target, exact_turn, unity_write_may_have_executed = mark_runtime_stop(
-            self._lock, self._runtime_session_state, self.approval_transactions, self._runtime_followup_queue,
-            session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id, reason=reason,
-        )
+        event = None
         with self._runtime_continuation_condition:
-            self._runtime_continuation_condition.notify_all()
-        if target is None:
-            raise AgentGatewayError(
-                "The runtime cancellation identity does not match one active turn.",
-                status_code=409,
+            terminal = terminal_cancel_response(
+                self._lock, self._runtime_session_state, self._runtime_run_ledger,
+                session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
             )
-        session_id, turn_id, client_turn_id = target
+            if terminal is not None:
+                return terminal
+            target, exact_turn, unity_write_may_have_executed, already_stopped = mark_runtime_stop(
+                self._lock, self._runtime_session_state, self.approval_transactions, self._runtime_followup_queue,
+                session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id, reason=reason,
+            )
+            if target is None:
+                raise AgentGatewayError("The runtime cancellation identity does not match one active turn.", status_code=409)
+            session_id, turn_id, client_turn_id = target
+            if already_stopped:
+                return {"ok": True, "status": "cancel_requested", "dispatchStopped": True,
+                        "unityWriteMayHaveExecuted": unity_write_may_have_executed}
+            self._runtime_continuation_condition.notify_all()
+            if exact_turn:
+                event = self._runtime_run_ledger.append({
+                    "event": "runtime_turn_cancel_requested", "status": "cancel_requested",
+                    "sessionId": session_id, "turnId": turn_id, "clientTurnId": client_turn_id,
+                    "reason": reason, "cancellationReason": reason, "dispatchStopped": True,
+                    "unityWriteMayHaveExecuted": unity_write_may_have_executed,
+                })
         # Before admission the client identity reserves only its own stop.
         # There is no worker or tool result to clean up at this point.
         if defer_cleanup is not None and session_id and client_turn_id and not turn_id:
             return {"ok": True, "status": "cancel_requested", "dispatchStopped": True,
                     "unityWriteMayHaveExecuted": False}
-        event = None
-        if exact_turn:
-            event = self._runtime_run_ledger.append({
-                "event": "runtime_turn_cancel_requested",
-                "status": "cancel_requested",
-                "sessionId": session_id,
-                "turnId": turn_id,
-                "clientTurnId": client_turn_id,
-                "reason": reason,
-                "cancellationReason": reason,
-                "dispatchStopped": True,
-                "unityWriteMayHaveExecuted": unity_write_may_have_executed,
-            })
-            if defer_cleanup is not None:
-                defer_cleanup(self._cancel_runtime_owned_work, session_id=session_id, turn_id=turn_id,
-                              client_turn_id=client_turn_id, reason=reason, stop_event=event)
-                return {"ok": True, "status": "cancel_requested", "event": event, "dispatchStopped": True,
-                        "unityWriteMayHaveExecuted": unity_write_may_have_executed}
+        if event is not None and defer_cleanup is not None:
+            defer_cleanup(self._cancel_runtime_owned_work, session_id=session_id, turn_id=turn_id,
+                          client_turn_id=client_turn_id, reason=reason, stop_event=event)
+            return {"ok": True, "status": "cancel_requested", "event": event, "dispatchStopped": True,
+                    "unityWriteMayHaveExecuted": unity_write_may_have_executed}
         return self._cancel_runtime_owned_work(
             session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id, reason=reason, stop_event=event,
         )

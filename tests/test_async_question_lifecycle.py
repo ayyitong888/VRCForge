@@ -53,13 +53,14 @@ def _question_app(gateway, monkeypatch):
             yield client, event_bus
 
 
-def test_async_question_does_not_end_independent_runtime_work(tmp_path):
+@pytest.mark.parametrize("kind", ["decision", "visual_checkpoint"])
+def test_async_question_does_not_end_independent_runtime_work(tmp_path, kind):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.continuations.create_runtime_question, effect="session")
     reads = []
     gateway.register_tool("vrcforge_fixture_read", "When to use: read. When NOT to use: write.", "read/debug", lambda _p: reads.append(True) or {"ok": True, "summary": "independent evidence"}, write=False)
     replies = iter([
-        {"action": "skill", "skill_tool": "vrcforge_ask_user", "skill_params": {"question": "Which outfit next?", "blocking": False}},
+        {"action": "skill", "skill_tool": "vrcforge_ask_user", "skill_params": {"question": "Which outfit next?", "kind": kind, "blocking": False}},
         {"action": "skill", "skill_tool": "vrcforge_fixture_read", "skill_params": {}},
         {"action": "reply", "reply": "Independent inspection is complete; awaiting the outfit choice.", "completion_claim": {"satisfied": False}},
     ])
@@ -193,9 +194,10 @@ def test_active_answer_steers_exact_turn_without_a_second_provider(tmp_path, mon
     assert saved["runtimeContinuationStatus"] == "delivered"
 
 
-def test_async_request_cannot_disable_visual_or_goal_gates(tmp_path):
+def test_async_request_cannot_disable_explicit_wait_or_goal_gates(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    for extra in ({"kind": "visual_checkpoint"}, {"goalDeliveryId": "goal-delivery"}, {"blocking": True}):
+    for extra in ({"kind": "visual_checkpoint", "blocking": True}, {"goalDeliveryId": "goal-delivery"},
+                  {"kind": "visual_checkpoint", "_runtimeTaskSeed": {"acceptanceGoalId": "active-goal"}}):
         created = _question(gateway, tmp_path, **extra)
         assert created["question"]["blocking"] is True
         assert created["outcome"]["status"] == "needs_user_action"
@@ -725,7 +727,7 @@ def test_skip_older_question_during_newer_native_request(tmp_path, monkeypatch, 
         assert not skipped_questions(after_skip)
 
 
-@pytest.mark.parametrize("resolution", ["later", "uncertain", "pass", "fail"])
+@pytest.mark.parametrize("resolution", ["uncertain", "pass", "fail"])
 def test_visual_answer_to_returned_turn_starts_with_user_answer(tmp_path, resolution):
     session_id = "native-continuation-session"
     gateway, model = _write_gateway(tmp_path, [
@@ -762,7 +764,7 @@ def test_visual_answer_to_returned_turn_starts_with_user_answer(tmp_path, resolu
     assert json.loads(results[0]["content"])["status"] == "answered"
 
 
-@pytest.mark.parametrize("resolution", ["later", "pass"])
+@pytest.mark.parametrize("resolution", ["uncertain", "pass"])
 def test_visual_answer_during_blocking_tool_never_starts_another_turn(tmp_path, resolution):
     session_id = "native-continuation-session"
     gateway, model = _write_gateway(tmp_path, [
@@ -812,3 +814,108 @@ def test_async_delivery_receipt_cannot_settle_other_session_question(tmp_path):
     gateway.turns._settle_async_question_steers(["question-answer:" + question["questionId"]], session_id="unrelated", client_turn_id="origin-cid")
     saved = gateway.questions._project(include_answered=True)[question["questionId"]]
     assert saved["runtimeContinuationStatus"] == "queued"
+
+
+@pytest.mark.parametrize("during_tool", [False, True])
+def test_blocking_visual_deferral_pauses_without_requesting_a_model(tmp_path, during_tool):
+    session = "native-continuation-session"
+    gateway, model = _write_gateway(tmp_path, [
+        call("review", "vrcforge_ask_user", {"kind": "visual_checkpoint", "question": "Review the sleeve?"}),
+    ], [])
+    done, finals = threading.Event(), []
+    gateway.turns._runtime_turn_completed = lambda result: (finals.append(result), done.set())
+
+    def answer(question):
+        return gateway.questions.answer(question["questionId"], {"sessionId": session, "answer": "Later", "resolution": "later"})
+
+    def ask(params):
+        result = gateway.continuations.create_runtime_question(params)
+        if during_tool:
+            answer(result["question"])
+        return result
+
+    gateway.register_tool("vrcforge_ask_user", "When to use: review. When NOT to use: routine checks.",
+                          "plan/preview", ask, effect="session")
+    _run(gateway, tmp_path)
+    [question] = gateway.questions.list(session_id=session, include_answered=True)["questions"]
+    if not during_tool:
+        answer(question)
+    assert done.wait(5)
+    assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
+    assert len(model.requests) == 1
+    [final] = finals
+    assert final["plan"]["nextStep"] == "paused"
+    assert final["plan"]["completionGate"] == {"status": "pending", "reason": "user_deferred", "questionId": question["questionId"]}
+    [run] = gateway.runtime_runs.list_runs(session_id=session, client_turn_id=final["clientTurnId"])["runs"]
+    assert run["stepCount"] == 0
+    assert gateway.questions.reconcile_runtime_continuations()["queued"] == 0
+
+
+def test_sibling_answer_enters_active_turn_after_independent_read(tmp_path):
+    entered, release, completed = threading.Event(), threading.Event(), threading.Event()
+    writes = []
+
+    reads = []
+
+    def independent_read(_request):
+        entered.set()
+        assert release.wait(5)
+        return call("independent", "vrcforge_fixture_read", {})
+
+    gateway, model = _write_gateway(tmp_path, [
+        call("first-ask", "vrcforge_ask_user", {"question": "Which fit?", "blocking": False}),
+        call("next-ask", "vrcforge_ask_user", {"question": "Which color?"}),
+        independent_read,
+        {"role": "assistant", "content": "Both choices recorded."},
+    ], writes)
+    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.",
+                          "plan/preview", gateway.continuations.create_runtime_question, effect="session")
+    gateway.register_tool("vrcforge_fixture_read", "When to use: inspect. When NOT to use: change.",
+                          "read/debug", lambda _: reads.append(True) or {"ok": True}, write=False)
+    _run(gateway, tmp_path)
+    session = "native-continuation-session"
+    questions = {q["question"]: q["questionId"] for q in gateway.questions.list(session_id=session)["questions"]}
+    finals = []
+    gateway.turns._runtime_turn_completed = lambda r: (finals.append(r), completed.set())
+    gateway.questions.answer(questions["Which fit?"], {"sessionId": session, "answer": "Large"})
+    try:
+        assert entered.wait(5)
+        color = {"sessionId": session, "answer": "Green"}
+        gateway.questions.answer(questions["Which color?"], color)
+        assert gateway.questions.answer(questions["Which color?"], color)["idempotent"]
+    finally:
+        release.set()
+    assert completed.wait(5)
+    assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
+    assert len(finals) == 1 and len(model.requests) == 4
+    assert sum(m.get("role") == "user" and m.get("content") == "Green" for m in model.requests[-1]["messages"]) == 1
+    assert reads == [True] and not writes
+    restored = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    assert restored.questions.get_public(questions["Which color?"])["runtimeContinuationStatus"] == "delivered"
+    assert restored.questions.reconcile_runtime_continuations() == {"queued": 0, "interrupted": 0}
+
+
+def test_deferring_one_review_finishes_independent_work_before_pausing(tmp_path):
+    session = "native-continuation-session"
+    gateway, model = _write_gateway(tmp_path, [
+        call("review", "vrcforge_ask_user", {"kind": "visual_checkpoint", "question": "Review the sleeve?", "blocking": False}),
+        call("inspect", "vrcforge_fixture_read", {}),
+        call("report", "vrcforge_runtime_action", {"action": "reply", "reply": "Inspection finished; the sleeve review can wait.",
+                                                   "completion_claim": {"satisfied": False}}),
+    ], [])
+    reviews = []
+    gateway.register_tool("vrcforge_ask_user", "When to use: review. When NOT to use: inspect.", "plan/preview",
+                          gateway.continuations.create_runtime_question, effect="session")
+
+    def inspect(_):
+        [q] = gateway.questions.list(session_id=session)["questions"]
+        reviews.append(q["questionId"])
+        gateway.questions.answer(q["questionId"], {"sessionId": session, "answer": "Later", "resolution": "later"})
+        return {"ok": True, "summary": "Independent inspection complete"}
+
+    gateway.register_tool("vrcforge_fixture_read", "When to use: inspect. When NOT to use: change.",
+                          "read/debug", inspect, write=False)
+    result = _run(gateway, tmp_path)
+    assert len(reviews) == 1 and len(model.requests) == 3
+    assert result["plan"]["nextStep"] == "paused"
+    assert result["plan"]["completionGate"] == {"status": "pending", "reason": "user_deferred", "questionId": reviews[0]}

@@ -749,7 +749,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
             interrupt=self.continuations.interrupt_question,
             settle_skip=partial(NativeRuntimeTurn.cancel_question, self._runtime_session_state, skipped=True),
             accept_visual=partial(self.progress_writes.accept_visual, goal=self.goal, questions=self.questions),
-            reject_visual=partial(self.progress_writes.reopen_visual, questions=self.questions),
+            pending_visual=partial(self.progress_writes.reopen_visual, questions=self.questions),
             separate_user_message=True,
         ))
 

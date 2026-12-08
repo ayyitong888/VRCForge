@@ -2566,7 +2566,12 @@ class AgentRuntimeSessionState:
 
     def dispatch_stopped(self, *, session_id: str, turn_id: str, client_turn_id: str) -> bool:
         with self._ports.shared_state_lock:
-            return (session_id, turn_id, client_turn_id) in self._stopped_core_dispatches
+            if turn_id and session_id and client_turn_id:
+                return (session_id, turn_id, client_turn_id) in self._stopped_core_dispatches
+            return bool(turn_id or client_turn_id) and any(
+                (not session_id or target[0] == session_id) and (not turn_id or target[1] == turn_id)
+                and (not client_turn_id or target[2] == client_turn_id) for target in self._stopped_core_dispatches
+            )
 
     def queue_turn(
         self, *, session_id: str, turn_id: str, client_turn_id: str,
