@@ -17,7 +17,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Literal, Mapping, Sequence
 
-from fastapi import APIRouter, HTTPException
+from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
 from automatic_memory_pipeline import AutomaticMemoryPipeline
@@ -28,7 +28,6 @@ from memory_consolidation import (
     MemoryConsolidationError,
     MemoryConsolidationService,
     RevisionConflictError,
-    StoreCorruptionError,
 )
 from memory_consolidation_sources import (
     MemoryScope,
@@ -37,7 +36,6 @@ from memory_consolidation_sources import (
     project_scope_key,
     redact_memory_text,
 )
-from memory_review_provider import MemoryReviewProviderError
 from memory_review_runtime import (
     MemoryReviewCommitDeferred,
     MemoryReviewIdleGate,
@@ -1963,25 +1961,6 @@ class MemoryReviewHost:
         return await asyncio.to_thread(self.service.reconcile_startup, project_roots)
 
 
-def raise_memory_review_http_error(exc: Exception) -> None:
-    if isinstance(exc, HTTPException):
-        raise exc
-    if isinstance(exc, RevisionConflictError):
-        raise HTTPException(status_code=409, detail="Memory Review state changed; refresh and retry.") from exc
-    if isinstance(exc, MemoryReviewCommitDeferred):
-        raise HTTPException(status_code=409, detail="Memory Review project state is busy; retry shortly.") from exc
-    if isinstance(exc, CandidateStateError):
-        status = 404 if "not found" in str(exc).casefold() else 400
-        raise HTTPException(status_code=status, detail="Memory Review candidate is unavailable for that action.") from exc
-    if isinstance(exc, ScopeResolutionError):
-        raise HTTPException(status_code=400, detail="Memory Review scope is unavailable.") from exc
-    if isinstance(exc, StoreCorruptionError):
-        raise HTTPException(status_code=503, detail="Memory Review storage needs repair.") from exc
-    if isinstance(exc, (MemoryConsolidationError, MemoryReviewProviderError, ValueError)):
-        raise HTTPException(status_code=400, detail="Memory Review request failed validation.") from exc
-    raise HTTPException(status_code=500, detail="Memory Review could not complete the durable operation.") from exc
-
-
 def _redact_journal(journal: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Bound the public journal to safe metadata; no raw evidence or prose."""
 
@@ -2003,104 +1982,6 @@ def _redact_journal(journal: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return redacted
 
 
-def build_memory_review_router(host: MemoryReviewHost) -> APIRouter:
-    router = APIRouter()
-
-    @router.get("/api/app/agent/memory/review")
-    def read_review(scope: str = "", projectRoot: str = "") -> dict[str, Any]:
-        try:
-            _resolved, canonical_project = host._resolve_scope(scope, projectRoot)
-            return host.snapshot(requested_project_root=canonical_project)
-        except ScopeResolutionError as exc:
-            normalized_scope = str(scope or "").strip().casefold().replace("-", "_")
-            if normalized_scope == "project" or (
-                not normalized_scope and str(projectRoot or "").strip()
-            ):
-                # A removed or moved project cannot be re-authorized. Return
-                # only metadata-only erase handles; the service never exposes
-                # candidate prose without an exact live-root match.
-                requested = str(projectRoot or "").strip()
-                configured_scope_key = str(
-                    host.service.review_store.snapshot(include_internal=True)
-                    .get("config", {})
-                    .get("projectScopeKey", "")
-                )
-                supplied_matches = not requested
-                if requested:
-                    try:
-                        supplied_matches = (
-                            project_scope_key(requested, require_existing=False)
-                            == configured_scope_key
-                        )
-                    except (OSError, ValueError):
-                        supplied_matches = False
-                if supplied_matches:
-                    fallback = host.snapshot(requested_project_root="")
-                    erase_handles = [
-                        candidate
-                        for candidate in fallback.get("candidates", [])
-                        if isinstance(candidate, dict) and candidate.get("eraseOnly") is True
-                    ]
-                    if fallback.get("scope") == "project" and erase_handles:
-                        return fallback
-            raise_memory_review_http_error(exc)
-            raise AssertionError("unreachable")
-        except Exception as exc:  # noqa: BLE001
-            raise_memory_review_http_error(exc)
-            raise AssertionError("unreachable")
-
-    @router.post("/api/app/agent/memory/review/config")
-    async def update_review(request: MemoryReviewConfigRequest) -> dict[str, Any]:
-        try:
-            return await host.update_config(request)
-        except Exception as exc:  # noqa: BLE001
-            raise_memory_review_http_error(exc)
-            raise AssertionError("unreachable")
-
-    @router.post("/api/app/agent/memory/review/run")
-    async def run_review(request: MemoryReviewRunRequest) -> dict[str, Any]:
-        try:
-            return await host.execute(
-                scope_name=request.scope,
-                project_root=request.project_root or "",
-                expected_revision=request.expected_revision,
-                lane="interactive",
-                rebuild_source_ids=request.rebuild_source_ids,
-            )
-        except Exception as exc:  # noqa: BLE001
-            raise_memory_review_http_error(exc)
-            raise AssertionError("unreachable")
-
-    @router.post("/api/app/agent/memory/review/cancel")
-    async def cancel_review(request: MemoryReviewCancelRequest) -> dict[str, Any]:
-        try:
-            return await host.cancel(request)
-        except Exception as exc:  # noqa: BLE001
-            raise_memory_review_http_error(exc)
-            raise AssertionError("unreachable")
-
-    @router.post("/api/app/agent/memory/review/candidates/{candidate_id}/{action}")
-    async def mutate_candidate(
-        candidate_id: str,
-        action: str,
-        request: MemoryReviewCandidateRequest,
-    ) -> dict[str, Any]:
-        try:
-            if candidate_id.startswith("dreaming:"):
-                return await host.decide_dreaming(
-                    candidate_id.removeprefix("dreaming:"),
-                    action,
-                    expected_revision=request.expected_revision,
-                    requested_project_root=request.project_root or "",
-                )
-            return await host.mutate(candidate_id, action, request)
-        except Exception as exc:  # noqa: BLE001
-            raise_memory_review_http_error(exc)
-            raise AssertionError("unreachable")
-
-    return router
-
-
 __all__ = [
     "MemoryReviewCandidateRequest",
     "MemoryReviewCancelRequest",
@@ -2109,6 +1990,4 @@ __all__ = [
     "MemoryReviewProviderContext",
     "MemoryReviewSourceInventory",
     "MemoryReviewRunRequest",
-    "build_memory_review_router",
-    "raise_memory_review_http_error",
 ]

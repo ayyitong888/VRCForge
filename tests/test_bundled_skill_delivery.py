@@ -60,7 +60,7 @@ def test_fresh_normal_profile_loads_complete_guide_internally_and_external_promp
     assert result["execution"] == "agentic"
     context = runtime_skill_package_audit_context(
         skill, user_skills_dir=gateway.skills.user_skills_dir,
-        package_store=gateway.user_constraints_path.parent / "skill-packages",
+        package_store=gateway.instructions.path.parent / "skill-packages",
     )
     assert context["distribution"] == "bundled"
     assert context["signatureStatus"] == "not_signed"
@@ -239,7 +239,7 @@ def test_reviewed_guide_version_import_updates_prior_immutable_version(app_profi
     current_version = old_manifest["version"]
     old_manifest["version"] = "1.0.5"
     old_manifest_path.write_text(json.dumps(old_manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    service = SkillPackageService(gateway.user_constraints_path.parent / "skill-packages", vrcforge_version="1.8.5")
+    service = SkillPackageService(gateway.instructions.path.parent / "skill-packages", vrcforge_version="1.8.5")
     old_archive = service.export_dev(old_source, tmp_path / "old-guide.vsk").package_path
     old_result = app.SKILL_PACKAGES.controller.import_package({"packagePath": str(old_archive), "devMode": True, "projectToUserSkills": False})
     assert old_result["ok"]

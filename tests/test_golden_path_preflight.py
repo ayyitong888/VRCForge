@@ -13,6 +13,7 @@ from backend.workspace import projects as workspace_projects
 import backend.unity.import_jobs as import_jobs
 from backend.tools import contracts as tool_contracts
 from sub_agent_roles import SubAgentRole
+from backend.transport.http import subagents as subagent_routes
 import dashboard_server
 from sub_agent_collaboration_service import SubAgentCollaborationService
 from sub_agent_tasks import SubAgentTaskRegistry
@@ -313,6 +314,7 @@ def test_sub_agent_endpoint_runs_project_index_worker(tmp_path: Path, monkeypatc
         "SUB_AGENT_COLLABORATION",
         SubAgentCollaborationService.from_registry_for_testing(registry),
     )
+    monkeypatch.setattr(subagent_routes, "queries", dashboard_server.SUB_AGENT_COLLABORATION)
 
     with TestClient(dashboard_server.app) as client:
         created = client.post(
@@ -357,6 +359,7 @@ def test_sub_agent_endpoint_runs_selected_context_worker(tmp_path: Path, monkeyp
         "SUB_AGENT_COLLABORATION",
         SubAgentCollaborationService.from_registry_for_testing(registry),
     )
+    monkeypatch.setattr(subagent_routes, "queries", dashboard_server.SUB_AGENT_COLLABORATION)
 
     with TestClient(dashboard_server.app) as client:
         created = client.post(

@@ -16,11 +16,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from backend.common.atomic_io import assert_regular_or_absent, open_regular_file, same_file_identity
 from agent_memory_store import (
     AgentMemoryStore,
-    _assert_regular_or_absent,
-    _open_regular_file,
-    _same_file_identity,
     managed_atomic_temp_paths,
     managed_backup_paths,
 )
@@ -876,7 +874,7 @@ class MemoryReviewStore:
     @property
     def store_path(self) -> Path:
         path = _resolve_path(self._store_path_source)
-        _assert_regular_or_absent(path, label="Memory Review store")
+        assert_regular_or_absent(path, label="Memory Review store")
         return path
 
     @property
@@ -892,7 +890,7 @@ class MemoryReviewStore:
     def _regular_path_present(path: Path, *, label: str) -> bool:
         """Check existence without treating a broken link as an absent store."""
 
-        _assert_regular_or_absent(path, label=label)
+        assert_regular_or_absent(path, label=label)
         try:
             os.lstat(path)
         except FileNotFoundError:
@@ -904,7 +902,7 @@ class MemoryReviewStore:
         """Remove one exact regular file after handle/path identity verification."""
 
         try:
-            descriptor = _open_regular_file(path, os.O_RDONLY, label=label)
+            descriptor = open_regular_file(path, os.O_RDONLY, label=label)
         except FileNotFoundError:
             return
         try:
@@ -913,16 +911,16 @@ class MemoryReviewStore:
                 path_metadata = os.lstat(path)
             except FileNotFoundError as exc:
                 raise OSError(f"{label} changed before cleanup.") from exc
-            if not _same_file_identity(handle_metadata, path_metadata):
+            if not same_file_identity(handle_metadata, path_metadata):
                 raise OSError(f"{label} changed before cleanup.")
         finally:
             os.close(descriptor)
-        _assert_regular_or_absent(path, label=label)
+        assert_regular_or_absent(path, label=label)
         try:
             path_metadata = os.lstat(path)
         except FileNotFoundError as exc:
             raise OSError(f"{label} changed before cleanup.") from exc
-        if not _same_file_identity(handle_metadata, path_metadata):
+        if not same_file_identity(handle_metadata, path_metadata):
             raise OSError(f"{label} changed before cleanup.")
         path.unlink()
         try:
@@ -969,7 +967,7 @@ class MemoryReviewStore:
 
     def _load_path(self, path: Path, *, absent_ok: bool = True) -> dict[str, Any]:
         try:
-            descriptor = _open_regular_file(path, os.O_RDONLY, label="Memory Review store")
+            descriptor = open_regular_file(path, os.O_RDONLY, label="Memory Review store")
         except FileNotFoundError:
             if absent_ok:
                 return self._default_state()
@@ -1831,12 +1829,12 @@ class MemoryReviewStore:
 
     @staticmethod
     def _atomic_write(path: Path, payload: Mapping[str, Any]) -> None:
-        _assert_regular_or_absent(path, label="Memory Review store target")
+        assert_regular_or_absent(path, label="Memory Review store target")
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
         descriptor: int | None = None
         try:
-            descriptor = _open_regular_file(
+            descriptor = open_regular_file(
                 temporary,
                 os.O_WRONLY | os.O_CREAT | os.O_EXCL,
                 label="Managed Memory Review atomic temporary",
@@ -1847,15 +1845,15 @@ class MemoryReviewStore:
                 handle.write("\n")
                 handle.flush()
                 os.fsync(handle.fileno())
-            verification_descriptor = _open_regular_file(
+            verification_descriptor = open_regular_file(
                 temporary,
                 os.O_RDONLY,
                 label="Managed Memory Review atomic temporary",
             )
             os.close(verification_descriptor)
-            _assert_regular_or_absent(path, label="Memory Review store target")
+            assert_regular_or_absent(path, label="Memory Review store target")
             replace_with_retry(temporary, path)
-            verification_descriptor = _open_regular_file(
+            verification_descriptor = open_regular_file(
                 path,
                 os.O_RDONLY,
                 label="Memory Review store target",

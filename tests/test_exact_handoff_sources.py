@@ -25,8 +25,8 @@ def test_manual_native_endpoint_keeps_exact_instruction_and_todo_sources(tmp_pat
     project.mkdir()
     global_text = "\ufeff\r\n  Global scope 中文  \r\n"
     project_text = "\ufeff\r\n\tProject scope 🐾\r\n\r\n"
-    assert gateway.user_constraints_path.parent == tmp_path
-    gateway.user_constraints_path.write_bytes(global_text.encode())
+    assert gateway.instructions.path.parent == tmp_path
+    gateway.instructions.path.write_bytes(global_text.encode())
     (project / "AGENTS.md").write_bytes(project_text.encode())
     prompts = []
     requests = []
@@ -64,13 +64,13 @@ def test_manual_native_endpoint_keeps_exact_instruction_and_todo_sources(tmp_pat
     planner = Planner(catalog=_Catalog(), desktop=_Desktop(), model=_NativeModel(), compactor=Compactor(),
                       turn=_Turn(PlannerTurnMetadata(verified_context_limit=12000, native_binding="fixture",
                                                      provider="openai", model="requested")),
-                      global_instructions=lambda: gateway.read_user_constraints().content)
+                      global_instructions=lambda: gateway.instructions.read().content)
     gateway.bind_runtime_planner(planner)
     monkeypatch.setattr(dashboard, "RUNTIME_PLANNER", planner)
     monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
     todo = [{"title": "  TODO one 中文\r\n  ", "summary": "Exact source", "status": "in_progress", "order": 1},
             {"title": "TODO two 🐾", "summary": "second", "status": "pending", "order": 2}]
-    monkeypatch.setattr(gateway, "list_agent_progress", lambda **scope: {"items": todo} if scope["session_id"] == "owner" else {"items": []})
+    monkeypatch.setattr(gateway.progress, "list", lambda **scope: {"items": todo} if scope["session_id"] == "owner" else {"items": []})
     state = gateway.runtime_sessions
     with planner.bind_turn({}):
         binding = planner.native_conversation_binding(str(project))

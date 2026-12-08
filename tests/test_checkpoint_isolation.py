@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from backend.tools.contracts import AgentGatewayError
+from backend.memory.evidence import validated_memory_evidence_for_applied_write
 from agent_gateway import AgentGateway
 
 
@@ -214,7 +215,7 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
             self.assertRegex(evidence["objectRef"], r"^[0-9a-f]{16}$")
             self.assertIn(evidence["objectRef"], evidence["summary"])
 
-            same_object = gateway._validated_memory_evidence_for_applied_write(
+            same_object = validated_memory_evidence_for_applied_write(
                 {
                     "id": "appr_same",
                     "targetTool": "vrcforge_set_gameobject_active",
@@ -232,7 +233,7 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
                     "newActive": True,
                 },
             )
-            other_object = gateway._validated_memory_evidence_for_applied_write(
+            other_object = validated_memory_evidence_for_applied_write(
                 {
                     "id": "appr_other",
                     "targetTool": "vrcforge_set_gameobject_active",
@@ -256,7 +257,7 @@ class ConcurrentApplyWriteGuardTests(unittest.TestCase):
             self.assertNotEqual(same_object["summary"], evidence["summary"])
             self.assertNotEqual(other_object["objectRef"], evidence["objectRef"])
             self.assertIsNone(
-                gateway._validated_memory_evidence_for_applied_write(
+                validated_memory_evidence_for_applied_write(
                     {
                         "id": "appr_missing",
                         "targetTool": "vrcforge_set_gameobject_active",

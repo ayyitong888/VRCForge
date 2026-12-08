@@ -44,13 +44,13 @@ def test_native_scope_checks_current_linked_todo_before_certifying(tmp_path):
         call("verify", "vrcforge_read_text_file", {"path": "verification.txt"}), finish,
     ])
     gateway.register_tool(tool, "When to use: add a TODO. When NOT to use: edit Unity.",
-                          "plan/preview", gateway.create_agent_progress, write=False)
+                          "plan/preview", gateway.progress_writes.create, write=False)
     seed_graph(gateway, "native-session", str(tmp_path), ("fit", "goal", QUOTE))
 
     result = run(gateway, tmp_path)
 
     assert len(model.requests) == 3
-    progress, = gateway.list_agent_progress(session_id="native-session", project_root=str(tmp_path))["items"]
+    progress, = gateway.progress.list(session_id="native-session", project_root=str(tmp_path))["items"]
     assert progress["requirementIds"] == ["fit"]
     assert result["plan"]["nextStep"] == "done"
 

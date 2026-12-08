@@ -88,7 +88,7 @@ def test_visual_answer_route_sends_each_non_skip_choice_after_origin_returns(tmp
         pass
 
     monkeypatch.setattr(server.EVENT_BUS, "broadcast", ignore_broadcast)
-    gateway.replace_agent_progress({
+    gateway.progress_writes.replace({
         "sessionId": "runtime-session", "projectRoot": str(tmp_path),
         "items": [{"id": "review", "title": "Confirm appearance", "completionChecks": [{
             "tool": "vrcforge_ask_user", "result": {"question": question["question"], "resolution": "pass"},
@@ -116,7 +116,7 @@ def test_visual_answer_route_sends_each_non_skip_choice_after_origin_returns(tmp
             assert results[0]["turnId"] != first["turnId"]
             assert text in prompts[1]
         assert gateway.questions.list(session_id="runtime-session")["questions"] == []
-        [todo] = gateway.list_agent_progress(session_id="runtime-session")["items"]
+        [todo] = gateway.progress.list(session_id="runtime-session")["items"]
         assert todo["status"] == ("completed" if choice == "pass" else "pending")
         repeated = asyncio.run(server.app_answer_agent_question(question["questionId"], request))
         assert repeated["idempotent"] is True

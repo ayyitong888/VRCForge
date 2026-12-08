@@ -224,7 +224,7 @@ def assert_ten_package_activation(app, gateway, service, rows):
             skill["name"], gateway.external_config.ensure_config(),
             partial(
                 runtime_skill_package_audit_context, user_skills_dir=gateway.skills.user_skills_dir,
-                package_store=gateway.user_constraints_path.parent / "skill-packages",
+                package_store=gateway.instructions.path.parent / "skill-packages",
             ),
         )
         assert runtime is not None and runtime.loaded, runtime

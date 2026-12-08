@@ -69,10 +69,10 @@ def test_compaction_admits_exact_receipts_after_snapshot_commit_without_second_p
     state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": "Verified the source."})
     compact()
     assert len(calls) == 1
-    first = gateway.agent_memory_store.list(project_root=project_root)
+    first = gateway.memory.store.list(project_root=project_root)
     assert {row["kind"] for row in first} == {"project_fact", "pitfall_lesson"}
     assert all(old_path in row["text"] and row["receiptId"] == "verified-call" for row in first)
-    assert not gateway.agent_memory_store.list(project_root=str(tmp_path / "other"))
+    assert not gateway.memory.store.list(project_root=str(tmp_path / "other"))
     fact_id = next(row["memoryId"] for row in first if row["kind"] == "project_fact")
 
     state.append_native_user("s", binding="b", message="Recheck the source at its new location.")
@@ -81,7 +81,7 @@ def test_compaction_admits_exact_receipts_after_snapshot_commit_without_second_p
     state.append_native_assistant("s", binding="b", message={"role": "assistant", "content": "Verified the new source."})
     compact()
     assert len(calls) == 2
-    facts = [row for row in gateway.agent_memory_store.list(project_root=project_root) if row["kind"] == "project_fact"]
+    facts = [row for row in gateway.memory.store.list(project_root=project_root) if row["kind"] == "project_fact"]
     assert len(facts) == 2
     assert any(row["memoryId"] == fact_id and old_path in row["text"] for row in facts)
     assert any(row["memoryId"] != fact_id and new_path in row["text"] for row in facts)
@@ -91,7 +91,7 @@ def test_compaction_admits_exact_receipts_after_snapshot_commit_without_second_p
 
 
 def test_store_rejects_pending_guesses_untrusted_handles_and_does_not_append_duplicates(tmp_path):
-    store = AgentGateway(tmp_path / "config.json", tmp_path / "audit").agent_memory_store
+    store = AgentGateway(tmp_path / "config.json", tmp_path / "audit").memory.store
     assert not project_memory_evidence([{"tool": "vrcforge_get_asset_info", "receiptId": "pending-read",
         "outcome": {"status": "ok"}, "result": {"status": "pending", "completionKnown": False,
                                                 "assetPath": "Assets/Unconfirmed.prefab"}}])
@@ -132,7 +132,7 @@ def test_terminal_runtime_saves_verified_prefab_without_an_extra_model_request(t
                           lambda _: {"ok": True, "assetPath": path, "isPrefab": True}, write=False)
     response = run(gateway, tmp_path, message="Read the primary prefab.")
     assert len(model.requests) == 2, response
-    [row] = gateway.agent_memory_store.list(project_root=str(tmp_path))
+    [row] = gateway.memory.store.list(project_root=str(tmp_path))
     assert row["kind"] == "project_fact" and row["receiptId"] == "asset-read" and path in row["text"]
     [run_receipt] = gateway.runtime_runs.list_runs(limit=1, session_id="native-session", project_root=str(tmp_path))["runs"]
     assert run_receipt["memoryCandidates"][0]["receiptId"] == "asset-read"
@@ -154,7 +154,7 @@ def test_avatar_descriptor_asset_bindings_recall_only_exact_read_structure(tmp_p
                           "read/debug", lambda _: readback, write=False)
     run(gateway, tmp_path, message="Which assets are bound to the avatar descriptor?")
     project = str(tmp_path)
-    bindings = gateway.agent_memory_store.list(project_root=project, default_context_only=True)
+    bindings = gateway.memory.store.list(project_root=project, default_context_only=True)
     assert {row["receiptId"] for row in bindings} == {"descriptor-read"}
     assert {row["evidenceType"] for row in bindings} == {PROJECT_AVATAR_ASSET_BINDING}
     quoted = "\n".join(_runtime_memory_context_lines(gateway.runtime_observe("another-session", project)))
@@ -172,7 +172,7 @@ def test_typed_receipt_uses_its_source_even_when_the_display_sentence_changes(tm
     }])
     fact["text"] = "The avatar prefab is located at `Assets/Avatar.prefab`."
     root = str(tmp_path)
-    store = gateway.agent_memory_store
+    store = gateway.memory.store
     assert store.admit_project_memories(root, _handles([fact]), [fact])
     assert store.list(project_root=root, default_context_only=True)[0]["text"] == fact["text"]
     assert fact["text"] in "\n".join(_runtime_memory_context_lines(gateway.runtime_observe("next", root)))
@@ -199,7 +199,7 @@ def test_verified_dependency_lesson_and_secret_redaction_preserve_exact_paths(tm
                    "targetPath": "Assets/Dress.prefab", "requiredPath": path}}}])
     assert len(evidence) == 1 and evidence[0]["kind"] == "pitfall_lesson"
     assert evidence[0]["evidenceType"] == PROJECT_VERIFIED_PREREQUISITE
-    store = AgentGateway(tmp_path / "config.json", tmp_path / "audit").agent_memory_store
+    store = AgentGateway(tmp_path / "config.json", tmp_path / "audit").memory.store
     extra_text = [{**evidence[0], "text": evidence[0]["text"] + " Bearer fixture-secret-value-12345678"}]
     assert store.admit_project_memories(str(tmp_path), _handles(extra_text), extra_text) == []
     assert store.admit_project_memories(str(tmp_path), _handles(evidence), evidence)
@@ -208,7 +208,7 @@ def test_verified_dependency_lesson_and_secret_redaction_preserve_exact_paths(tm
 
 
 def test_existing_receipt_recipes_and_project_preferences_stay_out_of_default_context(tmp_path):
-    store = AgentGateway(tmp_path / "config.json", tmp_path / "audit").agent_memory_store
+    store = AgentGateway(tmp_path / "config.json", tmp_path / "audit").memory.store
     root = str(tmp_path)
 
     def legacy(slot, text, *, kind="project_fact", **overrides):

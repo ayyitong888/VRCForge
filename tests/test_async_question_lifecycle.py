@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import dashboard_server
+from backend.transport.http import questions as question_routes
 from agent_gateway import AgentGateway
 from runtime_planner_service import PlannerTurnMetadata
 from tests.test_dashboard_server import bind_test_runtime_planner
@@ -38,6 +39,7 @@ def _question_app(gateway, monkeypatch):
     with monkeypatch.context() as fixture:
         fixture.setattr(gateway, "_runtime_question_posted", getattr(dashboard_server.AGENT_GATEWAY, "_runtime_question_posted", None), raising=False)
         fixture.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+        fixture.setattr(question_routes, "questions", gateway.questions)
         fixture.setattr(event_bus, "_clients", set())
         fixture.setattr(event_bus, "_loop", None)
         fixture.setattr(dashboard_server, "DASHBOARD_RUNTIME_STARTUP_TASK", None)

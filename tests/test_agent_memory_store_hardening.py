@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-import agent_memory_store as memory_store_module
+from backend.common import atomic_io
 from agent_memory_store import AgentMemoryStore, MAX_MEMORY_JSONL_LINE_BYTES
 
 
@@ -107,7 +107,7 @@ def test_primary_store_windows_reparse_attribute_fails_closed(
             self._wrapped = wrapped
             self.st_file_attributes = (
                 int(getattr(wrapped, "st_file_attributes", 0) or 0)
-                | memory_store_module._FILE_ATTRIBUTE_REPARSE_POINT
+                | atomic_io._FILE_ATTRIBUTE_REPARSE_POINT
             )
 
         def __getattr__(self, name: str) -> object:
@@ -119,7 +119,7 @@ def test_primary_store_windows_reparse_attribute_fails_closed(
             return ReparseMetadata(metadata)  # type: ignore[return-value]
         return metadata
 
-    monkeypatch.setattr(memory_store_module.os, "lstat", injected_lstat)
+    monkeypatch.setattr(atomic_io.os, "lstat", injected_lstat)
 
     with pytest.raises(OSError, match="link or reparse point"):
         _store(tmp_path, log_path).project()

@@ -105,7 +105,7 @@ def _runtime_snapshot(gateway: AgentGateway, skill_name: str):
             gateway.external_config.ensure_config(),
             partial(
                 runtime_skill_package_audit_context, user_skills_dir=gateway.skills.user_skills_dir,
-                package_store=gateway.user_constraints_path.parent / "skill-packages",
+                package_store=gateway.instructions.path.parent / "skill-packages",
             ),
         )
     assert snapshot is not None

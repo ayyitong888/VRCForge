@@ -1,4 +1,5 @@
-from memory_consolidation_sources import admit_memory_source, resolve_memory_scope, redact_memory_text
+from memory_consolidation_sources import admit_memory_source, resolve_memory_scope
+from memory_safety import redact_memory_text
 
 
 def source(text):

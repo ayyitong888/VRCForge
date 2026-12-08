@@ -30,6 +30,11 @@ EVENT_SOURCE_PATHS = (
     Path(__file__).parents[1] / "backend" / "transport" / "http" / "projects.py",
     Path(__file__).parents[1] / "backend" / "transport" / "http" / "runs.py",
     Path(__file__).parents[1] / "backend" / "application" / "chats.py",
+    Path(__file__).parents[1] / "backend" / "transport" / "http" / "memory.py",
+    Path(__file__).parents[1] / "backend" / "application" / "goals.py",
+    Path(__file__).parents[1] / "backend" / "transport" / "http" / "goals.py",
+    Path(__file__).parents[1] / "backend" / "transport" / "http" / "progress.py",
+    Path(__file__).parents[1] / "backend" / "transport" / "http" / "questions.py",
     Path(__file__).parents[1] / "memory_review_composition.py",
 )
 

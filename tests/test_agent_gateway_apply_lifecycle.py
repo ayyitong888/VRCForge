@@ -1218,7 +1218,7 @@ def test_final_handler_arguments_are_bound_after_constraint_refresh(
         include_arguments_digest=True,
     )
     expected_digest = str(request["approval"]["argumentsDigest"])
-    gateway.user_constraints_path.write_text(
+    gateway.instructions.path.write_text(
         "Keep generated assets inside the project.\n",
         encoding="utf-8",
     )

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from atomic_file_replace import replace_with_retry
+from backend.common.atomic_io import assert_regular_or_absent, open_regular_file, same_file_identity
 import secrets
 import threading
 from datetime import datetime, timezone
@@ -15,25 +16,6 @@ PathSource = str | Path | Callable[[], str | Path]
 MAX_AUDIT_LINE_BYTES = 256 * 1024
 MAX_AUDIT_FILE_BYTES = 16 * 1024 * 1024
 MAX_AUDIT_ROWS = 50_000
-
-
-def _assert_regular_or_absent(path: Path, *, label: str) -> None:
-    # Imported lazily because the accepted Memory store uses this audit class.
-    from agent_memory_store import _assert_regular_or_absent as assert_regular
-
-    assert_regular(path, label=label)
-
-
-def _open_regular_file(path: Path, flags: int, *, label: str, mode: int = 0o600) -> int:
-    from agent_memory_store import _open_regular_file as open_regular
-
-    return open_regular(path, flags, label=label, mode=mode)
-
-
-def _same_file_identity(left: os.stat_result, right: os.stat_result) -> bool:
-    from agent_memory_store import _same_file_identity as same_identity
-
-    return same_identity(left, right)
 
 
 def _resolve_path(source: PathSource) -> Path:
@@ -62,14 +44,14 @@ class DurableMetadataAudit:
     @property
     def audit_path(self) -> Path:
         path = _resolve_path(self._audit_path)
-        _assert_regular_or_absent(path, label="Durable audit ledger")
+        assert_regular_or_absent(path, label="Durable audit ledger")
         return path
 
     @property
     def outbox_path(self) -> Path:
         path = self.audit_path
         outbox = path.with_name(f"{path.stem}.outbox{path.suffix or '.jsonl'}")
-        _assert_regular_or_absent(outbox, label="Durable audit outbox")
+        assert_regular_or_absent(outbox, label="Durable audit outbox")
         return outbox
 
     def prepare(self, payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -124,12 +106,12 @@ class DurableMetadataAudit:
     @staticmethod
     def _assert_open_identity(path: Path, descriptor: int, *, label: str) -> None:
         handle_metadata = os.fstat(descriptor)
-        _assert_regular_or_absent(path, label=label)
+        assert_regular_or_absent(path, label=label)
         try:
             path_metadata = os.lstat(path)
         except FileNotFoundError as exc:
             raise OSError(f"{label} changed while it was open.") from exc
-        if not _same_file_identity(handle_metadata, path_metadata):
+        if not same_file_identity(handle_metadata, path_metadata):
             raise OSError(f"{label} changed while it was open.")
 
     @staticmethod
@@ -191,7 +173,7 @@ class DurableMetadataAudit:
     @staticmethod
     def _read(path: Path, *, label: str) -> list[dict[str, Any]]:
         try:
-            descriptor = _open_regular_file(path, os.O_RDONLY, label=label)
+            descriptor = open_regular_file(path, os.O_RDONLY, label=label)
         except FileNotFoundError:
             return []
         try:
@@ -204,9 +186,9 @@ class DurableMetadataAudit:
     def _append(self, path: Path, row: Mapping[str, Any], *, label: str) -> None:
         validated = self.validate_prepared(row)
         encoded = self._serialize_row(validated)
-        _assert_regular_or_absent(path, label=label)
+        assert_regular_or_absent(path, label=label)
         path.parent.mkdir(parents=True, exist_ok=True)
-        descriptor = _open_regular_file(
+        descriptor = open_regular_file(
             path,
             os.O_RDWR | os.O_CREAT | os.O_APPEND,
             label=label,
@@ -250,7 +232,7 @@ class DurableMetadataAudit:
     @staticmethod
     def _unlink_regular_path(path: Path, *, label: str) -> None:
         try:
-            descriptor = _open_regular_file(path, os.O_RDONLY, label=label)
+            descriptor = open_regular_file(path, os.O_RDONLY, label=label)
         except FileNotFoundError:
             return
         try:
@@ -258,12 +240,12 @@ class DurableMetadataAudit:
             DurableMetadataAudit._assert_open_identity(path, descriptor, label=label)
         finally:
             os.close(descriptor)
-        _assert_regular_or_absent(path, label=label)
+        assert_regular_or_absent(path, label=label)
         try:
             path_metadata = os.lstat(path)
         except FileNotFoundError as exc:
             raise OSError(f"{label} changed before cleanup.") from exc
-        if not _same_file_identity(handle_metadata, path_metadata):
+        if not same_file_identity(handle_metadata, path_metadata):
             raise OSError(f"{label} changed before cleanup.")
         path.unlink()
         try:
@@ -287,7 +269,7 @@ class DurableMetadataAudit:
             temporary = path.with_name(
                 f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.rewrite.tmp"
             )
-            descriptor = _open_regular_file(
+            descriptor = open_regular_file(
                 temporary,
                 os.O_WRONLY | os.O_CREAT | os.O_EXCL,
                 label="Durable audit rewrite temporary",
@@ -314,7 +296,7 @@ class DurableMetadataAudit:
             )
             if [self.validate_prepared(row) for row in verified] != materialized:
                 raise OSError("Durable audit rewrite verification failed.")
-            _assert_regular_or_absent(path, label="Durable audit outbox")
+            assert_regular_or_absent(path, label="Durable audit outbox")
             replace_with_retry(temporary, path)
             verified = self._read(path, label="Durable audit outbox")
             if [self.validate_prepared(row) for row in verified] != materialized:

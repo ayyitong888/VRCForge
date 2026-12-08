@@ -40,6 +40,7 @@ from backend.sessions import repair as chat_repair
 from backend.sessions import timeline as chat_timeline
 from backend.sessions import transcripts
 from backend.transport.http import chats as chat_routes
+from backend.transport.http import subagents as subagent_routes
 import dashboard_server
 from backend.unity import (
     animation,
@@ -100,7 +101,7 @@ from agent_question_service import (
     AgentQuestionService,
     GoalQuestionResolutionPort,
 )
-from agent_goal_service import AgentGoalServiceError
+from backend.tasks.goals import AgentGoalServiceError
 from backend.sessions.runs import AgentRuntimeRunLedger
 from optimization_workflow_service import (
     OptimizationWorkflowService,
@@ -891,7 +892,7 @@ class DashboardServerTests(unittest.TestCase):
         with (
             patch.object(transcripts, "write_chat_transcripts_storage", return_value=({"ok": True}, [], [])),
             patch.object(chat_attachments, "chat_attachment_vault_store", return_value=vault),
-            patch.object(dashboard_server, "capture_automatic_memory_after_chat_storage", return_value={}),
+            patch.object(dashboard_server.chat_actions, "capture_memory", return_value={}),
             patch.object(dashboard_server.EVENT_BUS, "broadcast", new_callable=AsyncMock) as broadcast,
             TestClient(dashboard_server.app) as client,
         ):
@@ -1025,7 +1026,7 @@ class DashboardServerTests(unittest.TestCase):
             tasks = dashboard_server.BackgroundTasks()
             with (
                 patch.object(chat_attachments, "chat_attachment_vault_store") as vault,
-                patch.object(dashboard_server, "capture_automatic_memory_after_chat_storage", return_value={}) as capture,
+                patch.object(dashboard_server.chat_actions, "capture_memory", return_value={}) as capture,
                 patch.object(dashboard_server.EVENT_BUS, "broadcast", new_callable=AsyncMock) as broadcast,
             ):
                 receipt = await chat_routes.write_chat_transcripts(request, tasks)
@@ -1506,13 +1507,13 @@ class DashboardServerTests(unittest.TestCase):
                 )
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.json()["customPaths"], [str(valid).replace("\\", "/")])
-                saved = workspace_projects.project_prefs_path(dashboard_server.AGENT_GATEWAY.user_constraints_path).read_bytes()
+                saved = workspace_projects.project_prefs_path(dashboard_server.AGENT_GATEWAY.instructions.path).read_bytes()
                 rejected = client.post(
                     "/api/app/projects/prefs",
                     json={"customPaths": [str(valid), str(plain_dir)], "hiddenPaths": []},
                 )
                 self.assertEqual(rejected.status_code, 422)
-                self.assertEqual(workspace_projects.project_prefs_path(dashboard_server.AGENT_GATEWAY.user_constraints_path).read_bytes(), saved)
+                self.assertEqual(workspace_projects.project_prefs_path(dashboard_server.AGENT_GATEWAY.instructions.path).read_bytes(), saved)
 
     def test_project_prefs_rejects_parent_directory_without_project_version(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1526,7 +1527,7 @@ class DashboardServerTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            prefs_path = workspace_projects.project_prefs_path(dashboard_server.AGENT_GATEWAY.user_constraints_path)
+            prefs_path = workspace_projects.project_prefs_path(dashboard_server.AGENT_GATEWAY.instructions.path)
             saved = prefs_path.read_bytes() if prefs_path.exists() else None
             with TestClient(dashboard_server.app) as client:
                 response = client.post(
@@ -2265,7 +2266,7 @@ class DashboardServerTests(unittest.TestCase):
             )
             gateway.desktop.request_desktop_action({"action": "browser", "sessionId": "session-a", "message": "open"})
             gateway.goal.create_agent_goal({"title": "Scoped goal", "sessionId": "session-a"})
-            gateway.create_agent_memory({"scope": "user", "text": "user memory", "kind": "preference"})
+            gateway.memory_access.create({"scope": "user", "text": "user memory", "kind": "preference"})
             original_gateway = dashboard_server.AGENT_GATEWAY
             try:
                 dashboard_server.AGENT_GATEWAY = gateway
@@ -3594,7 +3595,7 @@ class DashboardServerTests(unittest.TestCase):
         )
 
         broadcast = AsyncMock()
-        with patch("dashboard_server.broadcast_background_goal_state", new=broadcast):
+        with patch.object(dashboard_server.BACKGROUND_GOALS, "broadcast_background_goal_state", new=broadcast):
             payload = asyncio.run(
                 dashboard_server.app_agent_request_approval_revision(
                     approval["id"],
@@ -3716,7 +3717,7 @@ class DashboardServerTests(unittest.TestCase):
             start = threading.Barrier(4)
             results: list[str | int] = []
             results_lock = threading.Lock()
-            original_append = gateway._append_jsonl
+            original_append = gateway.journal.append
 
             def slow_append(*args, **kwargs):
                 time.sleep(0.05)
@@ -3738,7 +3739,7 @@ class DashboardServerTests(unittest.TestCase):
                 with results_lock:
                     results.append("updated")
 
-            with patch.object(gateway, "_append_jsonl", side_effect=slow_append):
+            with patch.object(gateway.goal._store, "_append_event_callback", side_effect=slow_append):
                 threads = [threading.Thread(target=wake) for _ in range(2)] + [threading.Thread(target=update)]
                 for thread in threads:
                     thread.start()
@@ -3751,7 +3752,7 @@ class DashboardServerTests(unittest.TestCase):
             projected = gateway.goal.list_agent_goals(limit=1)["goals"][0]
             self.assertEqual(projected["wakeCount"], 0)
             self.assertEqual(projected["summary"], "concurrent update")
-            events = gateway._read_jsonl(gateway.goal.log_path, limit=0)
+            events = gateway.journal.read(gateway.goal.log_path, limit=0)
             self.assertEqual(sum(event.get("event") == "goal_delivery_pending" for event in events), 1)
             self.assertEqual(sum(event.get("event") == "goal_delivery_claimed" for event in events), 1)
             self.assertEqual(sum(event.get("event") == "goal_updated" for event in events), 1)
@@ -3988,6 +3989,7 @@ class DashboardServerTests(unittest.TestCase):
                 handlers={"test_role": lambda _payload, _cancel: {"ok": True, "summaryText": "ready"}},
             )
             dashboard_server.SUB_AGENT_COLLABORATION = SubAgentCollaborationService.from_registry_for_testing(registry)
+            subagent_routes.queries = dashboard_server.SUB_AGENT_COLLABORATION
             try:
                 with TestClient(dashboard_server.app) as client:
                     ownerless = client.post(
@@ -4027,6 +4029,7 @@ class DashboardServerTests(unittest.TestCase):
                     )
             finally:
                 dashboard_server.SUB_AGENT_COLLABORATION = original_service
+                subagent_routes.queries = original_service
 
         self.assertEqual(ownerless.status_code, 400)
         self.assertEqual(task["parentChatId"], "chat-a")
@@ -4074,7 +4077,7 @@ class DashboardServerTests(unittest.TestCase):
                 "/api/app/agent/progress/replace",
                 json={"sessionId": "scope-b", "projectRoot": "ProjectB", "items": [{"id": "step-1", "title": "B"}]},
             )
-            dashboard_server.AGENT_GATEWAY.create_agent_progress({"title": "legacy unscoped"})
+            dashboard_server.AGENT_GATEWAY.progress_writes.create({"title": "legacy unscoped"})
             dashboard_server.AGENT_GATEWAY.questions.create(
                 {"question": "Unscoped?", "options": ["A", "B"]}
             )
@@ -4453,13 +4456,13 @@ class DashboardServerTests(unittest.TestCase):
             gateway = AgentGateway(root / "config.json", root / "audit")
             project_a = str(root / "ProjectA")
             project_b = str(root / "ProjectB")
-            gateway.create_agent_memory({"scope": "project", "text": "Project A memory.", "projectRoot": project_a})
-            gateway.create_agent_memory({"scope": "project", "text": "Project B memory.", "projectRoot": project_b})
-            gateway.create_agent_memory({"scope": "user", "text": "User memory."})
+            gateway.memory_access.create({"scope": "project", "text": "Project A memory.", "projectRoot": project_a})
+            gateway.memory_access.create({"scope": "project", "text": "Project B memory.", "projectRoot": project_b})
+            gateway.memory_access.create({"scope": "user", "text": "User memory."})
 
-            cleared = gateway.clear_agent_memory({"scope": "project", "projectRoot": project_a})
-            project_a_after = gateway.list_agent_memory(project_root=project_a, limit=10)
-            project_b_after = gateway.list_agent_memory(project_root=project_b, limit=10)
+            cleared = gateway.memory.clear({"scope": "project", "projectRoot": project_a})
+            project_a_after = gateway.memory.list(project_root=project_a, limit=10)
+            project_b_after = gateway.memory.list(project_root=project_b, limit=10)
 
         self.assertEqual(cleared["cleared"], 1)
         self.assertEqual({item["text"] for item in project_a_after["memories"]}, {"User memory."})
@@ -4472,16 +4475,16 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config.json", root / "audit")
-            gateway.create_agent_memory(
+            gateway.memory_access.create(
                 {"scope": "project", "kind": "note", "text": "Project A private memory.", "projectRoot": str(root / "ProjectA")}
             )
-            gateway.create_agent_memory(
+            gateway.memory_access.create(
                 {"scope": "project", "kind": "note", "text": "Project B private memory.", "projectRoot": str(root / "ProjectB")}
             )
-            gateway.create_agent_memory({"scope": "user", "kind": "preference", "text": "User-wide memory."})
+            gateway.memory_access.create({"scope": "user", "kind": "preference", "text": "User-wide memory."})
 
-            no_project = gateway.list_agent_memory(limit=10)
-            project_a = gateway.list_agent_memory(limit=10, project_root=str(root / "ProjectA"))
+            no_project = gateway.memory.list(limit=10)
+            project_a = gateway.memory.list(limit=10, project_root=str(root / "ProjectA"))
 
         self.assertEqual([item["text"] for item in no_project["memories"]], ["User-wide memory."])
         self.assertEqual(
@@ -4493,19 +4496,19 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config.json", root / "audit")
-            gateway.create_agent_memory({
+            gateway.memory_access.create({
                 "scope": "user",
                 "kind": "preference",
                 "text": "Keep status updates compact.",
             })
-            gateway.set_memory_preferences_provider(lambda: {
+            gateway.memory_access.bind_preferences(lambda: {
                 "memoryEnabled": True,
                 "crossSessionEnabled": False,
             })
 
             observation = gateway.runtime_observe(session_id="memory-pref-test")
             with self.assertRaises(AgentGatewayError) as blocked:
-                gateway.create_agent_memory({
+                gateway.memory_access.create({
                     "scope": "user",
                     "kind": "preference",
                     "text": "Do not persist this Memory.",
@@ -4514,11 +4517,11 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(observation["memory"]["count"], 0)
             self.assertEqual(blocked.exception.status_code, 409)
             self.assertIn("Cross-conversation", str(blocked.exception))
-            gateway.set_memory_preferences_provider(lambda: {
+            gateway.memory_access.bind_preferences(lambda: {
                 "memoryEnabled": False,
                 "crossSessionEnabled": True,
             })
-            self.assertEqual(gateway.memory_preferences(), {
+            self.assertEqual(gateway.memory_access.preferences(), {
                 "memoryEnabled": False,
                 "crossSessionEnabled": False,
             })
@@ -4536,12 +4539,12 @@ class DashboardServerTests(unittest.TestCase):
             )
             gateway.desktop.request_desktop_action({"action": "computer_use", "prompt": "inspect", "projectRoot": stored_project})
             gateway.goal.create_agent_goal({"title": "Path scoped goal", "projectRoot": stored_project})
-            gateway.create_agent_memory({"scope": "project", "text": "Path scoped memory", "projectRoot": stored_project})
+            gateway.memory_access.create({"scope": "project", "text": "Path scoped memory", "projectRoot": stored_project})
 
             runs = gateway.runtime_runs.list_runs(project_root=query_project, limit=10)
             actions = gateway.desktop.list_desktop_actions(project_root=query_project, limit=10)
             goals = gateway.goal.list_agent_goals(project_root=query_project, limit=10)
-            memories = gateway.list_agent_memory(project_root=query_project, limit=10)
+            memories = gateway.memory.list(project_root=query_project, limit=10)
 
         self.assertEqual(runs["count"], 1)
         self.assertEqual(actions["count"], 1)
@@ -4552,11 +4555,11 @@ class DashboardServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             gateway = AgentGateway(root / "config.json", root / "audit")
-            first_id = gateway.create_agent_memory({"scope": "user", "text": "Oldest active memory."})["memory"]["memoryId"]
+            first_id = gateway.memory_access.create({"scope": "user", "text": "Oldest active memory."})["memory"]["memoryId"]
             for index in range(4001):
-                gateway.create_agent_memory({"scope": "user", "text": f"Active memory {index}"})
+                gateway.memory_access.create({"scope": "user", "text": f"Active memory {index}"})
 
-            active_memory_ids = set(gateway._project_agent_memory())  # noqa: SLF001
+            active_memory_ids = set(gateway.memory.store.project())  # noqa: SLF001
 
         self.assertIn(first_id, active_memory_ids)
 
@@ -6020,7 +6023,7 @@ class DashboardServerTests(unittest.TestCase):
             normal.parent.mkdir()
             normal_bytes = b"normal broken manifest"
             normal.write_bytes(normal_bytes)
-            quarantine_parent = gateway.user_constraints_path.parent / "quarantine"
+            quarantine_parent = gateway.instructions.path.parent / "quarantine"
             quarantine_parent.mkdir(parents=True, exist_ok=True)
             external = root / "external-quarantine"
             external.mkdir()
@@ -8889,13 +8892,13 @@ class DashboardServerTests(unittest.TestCase):
 
         captured: list[str] = []
         try:
-            dashboard_server.AGENT_GATEWAY.create_agent_memory(
+            dashboard_server.AGENT_GATEWAY.memory_access.create(
                 {"scope": "project", "kind": "style", "text": "ProjectA private memory", "projectRoot": "ProjectA"}
             )
-            dashboard_server.AGENT_GATEWAY.create_agent_memory(
+            dashboard_server.AGENT_GATEWAY.memory_access.create(
                 {"scope": "project", "kind": "style", "text": "ProjectB private memory", "projectRoot": "ProjectB"}
             )
-            dashboard_server.AGENT_GATEWAY.create_agent_memory(
+            dashboard_server.AGENT_GATEWAY.memory_access.create(
                 {"scope": "user", "kind": "preference", "text": "Global user memory"}
             )
             for project in ("ProjectA", "ProjectB"):
@@ -8904,7 +8907,7 @@ class DashboardServerTests(unittest.TestCase):
                     "outcome": {"status": "ok"},
                     "result": {"ok": True, "assetPath": f"Assets/{project}.prefab", "isPrefab": True},
                 }])
-                dashboard_server.AGENT_GATEWAY.agent_memory_store.admit_project_memories(
+                dashboard_server.AGENT_GATEWAY.memory.store.admit_project_memories(
                     project, [{key: row[key] for key in ("kind", "key", "receiptId")} for row in evidence], evidence,
                 )
 
@@ -12916,7 +12919,7 @@ class DashboardServerTests(unittest.TestCase):
                 skill_package_write_lock=package_lock,
             )
             service = SkillPackageService(
-                gateway.user_constraints_path.parent / "skill-packages",
+                gateway.instructions.path.parent / "skill-packages",
                 vrcforge_version=dashboard_server.app.version,
             )
             projection = SkillPackageProjectionService(
@@ -12980,7 +12983,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertEqual(checkpoint["strategy"], "local_state_archive")
             self.assertEqual(checkpoint["pathspecs"], ["skill-packages", "skills"])
             self.assertTrue((gateway.skills.user_skills_dir / "avatar-review" / "SKILL.md").is_file())
-            self.assertTrue((gateway.user_constraints_path.parent / "skill-packages" / "community.avatar-review").is_dir())
+            self.assertTrue((gateway.instructions.path.parent / "skill-packages" / "community.avatar-review").is_dir())
             preview = gateway.checkpoint_recovery.preview_restore_checkpoint({"checkpointId": checkpoint["id"]})
             self.assertTrue(preview["ok"])
             self.assertTrue(any("avatar-review" in item for item in preview["workingTreeStatus"] + preview["changedFiles"]))
@@ -12995,7 +12998,7 @@ class DashboardServerTests(unittest.TestCase):
             self.assertTrue(restored["ok"])
             self.assertEqual(restored["status"], "restored")
             self.assertFalse((gateway.skills.user_skills_dir / "avatar-review").exists())
-            self.assertFalse((gateway.user_constraints_path.parent / "skill-packages").exists())
+            self.assertFalse((gateway.instructions.path.parent / "skill-packages").exists())
             audit = restored["rollbackCoverageAudit"]
             checks = {item["id"]: item for item in audit["checks"]}
             self.assertEqual(checks["local_skill_package_store"]["status"], "covered")

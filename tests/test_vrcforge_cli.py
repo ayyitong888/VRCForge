@@ -925,7 +925,7 @@ def test_skill_init_write_exports_installs_projects_and_loads_as_request_only(
         tmp_path / "audit",
     )
     service = SkillPackageService(
-        gateway.user_constraints_path.parent / "skill-packages",
+        gateway.instructions.path.parent / "skill-packages",
         vrcforge_version="1.3.0",
     )
     key_pair = service.generate_signing_keypair()

@@ -221,7 +221,7 @@ def test_native_project_selection_failure_is_not_a_pending_question(tmp_path, mo
     result = _channel_message(gateway, {"message": "Inspect my avatar project", "sessionId": "runtime-session",
                                       "chatId": "chat-session", "clientTurnId": "failed-selection",
                                       "projectRoot": "", "maxAgenticTurns": 2})
-    from agent_gateway import find_current_pending_question
+    from backend.tasks.questions import find_current_pending_question
     assert not find_current_pending_question(result["steps"])
     step = next(step for step in result["steps"] if step.get("tool") == TOOL_NAME)
     assert step["outcome"]["status"] == "failed"
@@ -277,7 +277,7 @@ def test_native_project_selection_invalid_callback_does_not_park(tmp_path, monke
     result = _channel_message(gateway, {"message": "Inspect project", "sessionId": "runtime-session",
                                        "chatId": "real-chat", "clientTurnId": "invalid-callback",
                                        "projectRoot": "", "maxAgenticTurns": 2})
-    from agent_gateway import find_current_pending_question
+    from backend.tasks.questions import find_current_pending_question
     assert not find_current_pending_question(result["steps"])
     step = next(step for step in result["steps"] if step.get("tool") == TOOL_NAME)
     assert step["outcome"]["status"] == "failed"

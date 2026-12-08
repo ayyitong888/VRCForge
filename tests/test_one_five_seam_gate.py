@@ -314,15 +314,16 @@ def test_question_owner_is_constructed_once_inside_gateway_without_dashboard_ali
 
     assert len(constructions) == 1
     assert any(
-        isinstance(node, ast.FunctionDef)
-        and node.name == "questions"
+        isinstance(node, ast.Assign)
+        and node.value is constructions[0]
         and any(
-            isinstance(child, ast.Return)
-            and isinstance(child.value, ast.Attribute)
-            and child.value.attr == "_questions"
-            for child in ast.walk(node)
+            isinstance(target, ast.Attribute)
+            and isinstance(target.value, ast.Name)
+            and target.value.id == "self"
+            and target.attr == "questions"
+            for target in node.targets
         )
-        for node in gateway_class.body
+        for node in ast.walk(gateway_class)
     )
     assert "AGENT_QUESTIONS" not in {
         node.id for node in ast.walk(dashboard_tree) if isinstance(node, ast.Name)

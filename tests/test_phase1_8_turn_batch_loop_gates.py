@@ -237,9 +237,9 @@ def test_five_call_batch_with_invalid_second_call_executes_other_four(tmp_path: 
 
 def test_todo_marked_completed_without_digest_or_completion_checks(tmp_path: Path) -> None:
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    created = gateway.create_agent_progress({"title": "Check shader", "status": "in_progress", "sessionId": "sess-todo"})
+    created = gateway.progress_writes.create({"title": "Check shader", "status": "in_progress", "sessionId": "sess-todo"})
     assert created["progress"]["status"] == "in_progress"
-    updated = gateway.update_agent_progress(created["progress"]["progressId"], {"status": "completed", "sessionId": "sess-todo"})
+    updated = gateway.progress_writes.update(created["progress"]["progressId"], {"status": "completed", "sessionId": "sess-todo"})
     assert updated["progress"]["status"] == "completed"
 
 

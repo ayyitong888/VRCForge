@@ -3032,11 +3032,11 @@ def test_checkpoint_storage_repair_rejects_quarantine_collision_before_rewrite(t
 
 def test_jsonl_append_survives_crash_truncated_tail(tmp_path: Path) -> None:
     gateway = _gateway(tmp_path)
-    path = gateway.agent_progress_log_path
+    path = gateway.progress.log_path
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b'{"schema":"broken"')
 
-    gateway._append_jsonl(path, "vrcforge.agent_progress.v1", {"event": "progress_created"})
+    gateway.journal.append(path, "vrcforge.agent_progress.v1", {"event": "progress_created"})
 
     lines = path.read_text(encoding="utf-8").splitlines()
     assert lines[0] == '{"schema":"broken"'
@@ -3081,11 +3081,11 @@ def test_checkpoint_append_and_repair_preserve_event_after_truncated_tail(tmp_pa
 
 def test_jsonl_reader_skips_only_invalid_utf8_line(tmp_path: Path) -> None:
     gateway = _gateway(tmp_path)
-    path = gateway.agent_progress_log_path
+    path = gateway.progress.log_path
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b'{"id":"first"}\n\xff\xfe\n{"id":"last"}\n')
 
-    events = gateway._read_jsonl(path, limit=0)
+    events = gateway.journal.read(path, limit=0)
 
     assert [event["id"] for event in events] == ["first", "last"]
 

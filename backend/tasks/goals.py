@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from agent_goal_store import AgentGoalStore, AgentGoalStoreError
+from backend.tasks.progress import ProgressTurn
 
 
 class AgentGoalServiceError(RuntimeError):
@@ -59,8 +60,8 @@ class GoalEventPorts:
 def scoped_goal_requirement_gaps(
     goal: Mapping[str, Any],
     *,
-    current_graph: Callable[[str, str], dict[str, Any] | None],
-    saved_graph: Callable[[str], dict[str, Any] | None],
+    turn: ProgressTurn | None,
+    read_graph: Callable[..., dict[str, Any] | None],
     scoped_todos: Callable[[str, str], Sequence[dict[str, Any]]],
 ) -> Sequence[str]:
     """Inspect only the associated owner's graph and current TODO records."""
@@ -77,9 +78,12 @@ def scoped_goal_requirement_gaps(
         return (node.get("kind") == "goal" and node.get("goalSourceId") == source_id
                 and {"type": "message", "id": source_id} in node.get("evidence", ()))
 
-    graph = saved_graph(session_id)
+    graph = read_graph(session_id, binding=None)
     if graph is None or not owns_goal(graph):
-        graph = current_graph(session_id, project_root)
+        if turn is None:
+            return ()
+        binding = turn.binding_for(session_id, project_root)
+        graph = (read_graph(session_id, binding=binding) if binding else None) or turn.legacy_graph
         if graph is None or not owns_goal(graph):
             return ()
     todos = scoped_todos(session_id, project_root)

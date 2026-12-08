@@ -4,6 +4,7 @@ from threading import Event
 
 from fastapi.testclient import TestClient
 
+from backend.transport.http import subagents as subagent_routes
 import dashboard_server as server
 from background_goal_runtime import RuntimeLaneBudget
 from sub_agent_collaboration_service import SubAgentCollaborationPorts, SubAgentCollaborationService
@@ -28,6 +29,7 @@ def test_subagent_publishes_durable_running_state_before_work_finishes(tmp_path,
         task_status_changed=lambda payload: publish_sub_agent_task_status(server.EVENT_BUS.broadcast_from_sync, payload),
     ))
     monkeypatch.setattr(server, "SUB_AGENT_COLLABORATION", service)
+    monkeypatch.setattr(subagent_routes, "queries", server.SUB_AGENT_COLLABORATION)
     client = TestClient(server.app)
     try:
         initial = client.post("/api/app/sub-agents", json={

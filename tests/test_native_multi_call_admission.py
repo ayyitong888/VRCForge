@@ -406,7 +406,7 @@ def test_failed_read_does_not_drop_owned_progress_update_with_prior_evidence(tmp
     gateway, model, _ = setup_gateway(tmp_path, [prior, receipt, {"role": "assistant", "content": "Checked."}])
     updates = []
     scope = {"sessionId": "native-session", "projectRoot": str(tmp_path)}
-    gateway.replace_agent_progress({**scope, "items": [{"id": "item", "title": "Read original.txt"}]})
+    gateway.progress_writes.replace({**scope, "items": [{"id": "item", "title": "Read original.txt"}]})
     gateway._tools["vrcforge_read_text_file"].handler = lambda arguments: (
         {"ok": False, "error": "Image reader unavailable",
          "recoveryToolCall": {"tool": "load_internal_tool_block", "arguments": {"query": "image reader unavailable", "tools": []}}}
@@ -415,7 +415,7 @@ def test_failed_read_does_not_drop_owned_progress_update_with_prior_evidence(tmp
     )
     gateway.register_tool(
         "vrcforge_progress_update", "Update the owned progress record.", "plan/preview",
-        lambda arguments: updates.append(arguments) or gateway.update_agent_progress(arguments["id"], arguments),
+        lambda arguments: updates.append(arguments) or gateway.progress_writes.update(arguments["id"], arguments),
         effect="session",
     )
 
@@ -435,7 +435,7 @@ def test_failed_read_does_not_drop_owned_progress_update_with_prior_evidence(tmp
     assert replies["progress"]["observations"][0]["outcome"]["status"] == "ok"
     prior_receipt, = replies["prior-evidence"]["observations"]
     assert prior_receipt["outcome"]["status"] == "ok" and "prior evidence" in str(prior_receipt)
-    assert gateway.list_agent_progress(session_id="native-session", project_root=str(tmp_path), exact_scope=True)["items"][0]["status"] == "completed"
+    assert gateway.progress.list(session_id="native-session", project_root=str(tmp_path), exact_scope=True)["items"][0]["status"] == "completed"
 
 
 def test_malformed_dispatch_envelope_keeps_an_individual_rejection_receipt(tmp_path):

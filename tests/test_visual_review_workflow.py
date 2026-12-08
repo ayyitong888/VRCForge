@@ -65,7 +65,7 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
     gateway, model, original_writes = _write_gateway_for_mode(tmp_path, replies)
     _set_mode(gateway, "roslyn_full_auto")
     gateway.register_tool("vrcforge_progress_replace", "Update the task TODO.", "plan/preview",
-                          gateway.replace_agent_progress, effect="session")
+                          gateway.progress_writes.replace, effect="session")
     gateway.register_tool(ASK, "Ask the user to review the images.", "plan/preview",
                           gateway.create_runtime_question, effect="session")
 
@@ -128,7 +128,7 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
         return question
 
     def current_todo():
-        [item] = gateway.list_agent_progress(session_id=scope["sessionId"], project_root=scope["projectRoot"])["items"]
+        [item] = gateway.progress.list(session_id=scope["sessionId"], project_root=scope["projectRoot"])["items"]
         return item
 
     first = run(gateway, tmp_path, **scope, clientTurnId="initial", message=original)

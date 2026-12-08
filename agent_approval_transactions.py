@@ -65,6 +65,7 @@ from backend.workspace.projects import extract_project_root
 from backend.external.catalog import external_mcp_typed_wrapper_allowed
 from tool_usage_contract import tool_usage_description
 from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION, WRAPPER_ONLY_WRITE_TARGETS, normalize_exposure_layer
+from backend.memory.instructions import UserConstraintsSnapshot
 from agent_gateway import (
     APPLY_RECOVERY_ACTIVE_STATUSES,
     APPLY_RECOVERY_EXEMPT_WRITE_TARGETS,
@@ -78,7 +79,6 @@ from agent_gateway import (
     ROLLBACK_COVERAGE_AUDIT_SCHEMA,
     ROLLBACK_POLICY_SCHEMA,
     UNITY_PROJECT_CHECKPOINT_SCOPE,
-    UserConstraintsSnapshot,
     WRITE_PATH_KEY_MARKERS,
     bind_approved_unity_execution,
     build_approved_unity_execution_plan,

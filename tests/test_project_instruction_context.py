@@ -26,7 +26,7 @@ def test_agents_source_and_prompt_preserve_bom_crlf_and_surrounding_whitespace(t
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     for content, tag, render in (
         (load_project_instructions(tmp_path).content, "project_instructions", project_instruction_prompt_block),
-        (gateway.read_user_constraints().content, "global_user_instructions", global_instruction_prompt_block),
+        (gateway.instructions.read().content, "global_user_instructions", global_instruction_prompt_block),
     ):
         assert content.encode("utf-8") == original
         body = render(content).split(f"<{tag}>\n", 1)[1].rsplit(f"\n</{tag}>", 1)[0]

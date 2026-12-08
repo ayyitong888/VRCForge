@@ -55,7 +55,7 @@ def chat_store(tmp_path, monkeypatch):
     monkeypatch.setattr(chat_project_index, "chat_project_index_path", lambda: index_path)
     monkeypatch.setattr(chat_project_index, "CHAT_REQUESTED_PROJECT_PATHS", {})
     monkeypatch.setattr(transcripts, "CHAT_SAVE_RECEIPTS", {})
-    monkeypatch.setattr(server, "capture_automatic_memory_after_chat_storage", lambda *_: {})
+    monkeypatch.setattr(server.chat_actions, "capture_memory", lambda *_: {})
 
     class FakeVault:
         def retain_chat(self, *_):
@@ -504,7 +504,7 @@ def test_single_save_replays_committed_receipt_without_repeating_side_effects(ch
     vault = Mock()
     vault.retain_chat.return_value = {}
     monkeypatch.setattr(server.EVENT_BUS, "broadcast", broadcast)
-    monkeypatch.setattr(server, "capture_automatic_memory_after_chat_storage", capture)
+    monkeypatch.setattr(server.chat_actions, "capture_memory", capture)
     monkeypatch.setattr(chat_attachments, "chat_attachment_vault_store", lambda: vault)
 
     committed = client.post("/api/app/chats/single", json=body)
@@ -531,7 +531,7 @@ def test_single_save_returns_receipt_before_notifications(chat_store, monkeypatc
         broadcast = AsyncMock()
         capture = Mock(return_value={})
         monkeypatch.setattr(server.EVENT_BUS, "broadcast", broadcast)
-        monkeypatch.setattr(server, "capture_automatic_memory_after_chat_storage", capture)
+        monkeypatch.setattr(server.chat_actions, "capture_memory", capture)
         tasks = BackgroundTasks()
         receipt = await chat_routes.write_single_chat(request, tasks)
         assert receipt["ok"] and receipt["chatDigests"]["selected"]

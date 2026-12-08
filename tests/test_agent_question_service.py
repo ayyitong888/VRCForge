@@ -251,7 +251,7 @@ def test_question_service_preserves_scope_and_answer_exactly_once(tmp_path: Path
     from agent_gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    store = gateway._goal._store
+    store = gateway.goal._store
     goal = store.create({"title": "Choose a proof", "chatId": "session-a",
                          "wakeAt": (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()})
     _, delivery = store.wake(goal["goalId"])

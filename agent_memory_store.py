@@ -7,10 +7,10 @@ import hashlib
 import json
 import os
 from atomic_file_replace import replace_with_retry
+from backend.common.atomic_io import assert_regular_or_absent, open_regular_file
 from credential_redaction import redact_credential_text
 import re
 import secrets
-import stat
 import threading
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
@@ -22,8 +22,8 @@ from context_compaction import (
 )
 from diagnostic_dreaming import diagnostic_record_version
 from durable_audit_outbox import DurableMetadataAudit
-from memory_consolidation_sources import project_scope_key, redact_memory_text
-from memory_safety import memory_text_is_instruction_sensitive
+from memory_consolidation_sources import project_scope_key
+from memory_safety import memory_text_is_instruction_sensitive, redact_memory_text
 
 AGENT_MEMORY_SCHEMA = "vrcforge.agent_memory.v1"
 MEMORY_REVIEW_AUDIT_SCHEMA = "vrcforge.memory_review_audit.v1"
@@ -110,54 +110,10 @@ PathSource = str | Path | Callable[[], str | Path]
 
 _BACKUP_TOKEN_RE = re.compile(r"^[0-9a-fA-F]{8,64}$")
 _ATOMIC_TEMP_TOKEN_RE = re.compile(r"^\d+\.[0-9a-f]{8}$")
-_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
-
-
-def _assert_regular_or_absent(path: Path, *, label: str) -> None:
-    """Reject link-like and non-file store targets without following them."""
-
-    try:
-        metadata = os.lstat(path)
-    except FileNotFoundError:
-        return
-    attributes = int(getattr(metadata, "st_file_attributes", 0) or 0)
-    if stat.S_ISLNK(metadata.st_mode) or attributes & _FILE_ATTRIBUTE_REPARSE_POINT:
-        raise OSError(f"{label} cannot be a link or reparse point.")
-    if not stat.S_ISREG(metadata.st_mode):
-        raise OSError(f"{label} must be a regular file.")
-
-
-def _same_file_identity(left: os.stat_result, right: os.stat_result) -> bool:
-    left_identity = (int(getattr(left, "st_dev", 0) or 0), int(getattr(left, "st_ino", 0) or 0))
-    right_identity = (int(getattr(right, "st_dev", 0) or 0), int(getattr(right, "st_ino", 0) or 0))
-    if left_identity[1] and right_identity[1]:
-        return left_identity == right_identity
-    return True
-
-
-def _open_regular_file(path: Path, flags: int, *, label: str, mode: int = 0o600) -> int:
-    """Open one exact regular file and verify the handle before any content I/O."""
-
-    _assert_regular_or_absent(path, label=label)
-    safe_flags = flags | int(getattr(os, "O_BINARY", 0) or 0)
-    safe_flags |= int(getattr(os, "O_NOFOLLOW", 0) or 0)
-    descriptor = os.open(path, safe_flags, mode)
-    try:
-        handle_metadata = os.fstat(descriptor)
-        if not stat.S_ISREG(handle_metadata.st_mode):
-            raise OSError(f"{label} must be a regular file.")
-        _assert_regular_or_absent(path, label=label)
-        path_metadata = os.lstat(path)
-        if not _same_file_identity(handle_metadata, path_metadata):
-            raise OSError(f"{label} changed while it was being opened.")
-        return descriptor
-    except BaseException:
-        os.close(descriptor)
-        raise
 
 
 def _read_regular_bytes(path: Path, *, label: str) -> bytes:
-    descriptor = _open_regular_file(path, os.O_RDONLY, label=label)
+    descriptor = open_regular_file(path, os.O_RDONLY, label=label)
     with os.fdopen(descriptor, "rb", closefd=True) as handle:
         return handle.read()
 
@@ -194,14 +150,14 @@ def _is_managed_backup_name(primary: Path, candidate: Path) -> bool:
 def managed_backup_paths(primary: Path, explicit_paths: Iterable[Path] = ()) -> tuple[Path, ...]:
     """Return same-directory explicit and strictly named managed backups."""
 
-    _assert_regular_or_absent(Path(primary), label="Accepted Memory store")
+    assert_regular_or_absent(Path(primary), label="Accepted Memory store")
     primary = primary.resolve(strict=False)
     managed_parent = primary.parent
     primary_identity = _path_identity(primary)
     paths: dict[str, Path] = {}
     for raw_path in explicit_paths:
         explicit = Path(raw_path)
-        _assert_regular_or_absent(explicit, label="Memory backup")
+        assert_regular_or_absent(explicit, label="Memory backup")
         resolved = explicit.resolve(strict=False)
         if _path_identity(resolved.parent) != _path_identity(managed_parent):
             raise ValueError("Memory backup path must stay in the managed store directory.")
@@ -213,7 +169,7 @@ def managed_backup_paths(primary: Path, explicit_paths: Iterable[Path] = ()) -> 
         for candidate in managed_parent.iterdir():
             if not _is_managed_backup_name(primary, candidate):
                 continue
-            _assert_regular_or_absent(candidate, label="Managed Memory backup")
+            assert_regular_or_absent(candidate, label="Managed Memory backup")
             if not candidate.is_file():
                 continue
             resolved = candidate.resolve(strict=False)
@@ -229,7 +185,7 @@ def managed_atomic_temp_paths(targets: Iterable[Path]) -> tuple[Path, ...]:
     normalized_targets: dict[str, Path] = {}
     for raw_target in targets:
         raw_path = Path(raw_target)
-        _assert_regular_or_absent(raw_path, label="Accepted Memory store target")
+        assert_regular_or_absent(raw_path, label="Accepted Memory store target")
         target = raw_path.resolve(strict=False)
         normalized_targets[_path_identity(target)] = target
 
@@ -252,7 +208,7 @@ def managed_atomic_temp_paths(targets: Iterable[Path]) -> tuple[Path, ...]:
                         break
             if not matched:
                 continue
-            _assert_regular_or_absent(candidate, label="Managed Memory atomic temporary")
+            assert_regular_or_absent(candidate, label="Managed Memory atomic temporary")
             if not candidate.is_file():
                 continue
             resolved = candidate.resolve(strict=False)
@@ -331,7 +287,7 @@ class AgentMemoryStore:
     @property
     def log_path(self) -> Path:
         path = _resolve_path(self._log_path_source)
-        _assert_regular_or_absent(path, label="Accepted Memory store")
+        assert_regular_or_absent(path, label="Accepted Memory store")
         return path
 
     @property
@@ -345,7 +301,7 @@ class AgentMemoryStore:
 
     def _read_rows_from(self, path: Path) -> Iterator[dict[str, Any]]:
         try:
-            descriptor = _open_regular_file(path, os.O_RDONLY, label="Accepted Memory store")
+            descriptor = open_regular_file(path, os.O_RDONLY, label="Accepted Memory store")
         except FileNotFoundError:
             return
         with os.fdopen(descriptor, "rb", closefd=True) as handle:
@@ -420,7 +376,7 @@ class AgentMemoryStore:
     def _cleanup_atomic_temporaries(targets: Iterable[Path]) -> None:
         normalized_targets = tuple(Path(path) for path in targets)
         for target in normalized_targets:
-            _assert_regular_or_absent(target, label="Accepted Memory store target")
+            assert_regular_or_absent(target, label="Accepted Memory store target")
         for temporary in managed_atomic_temp_paths(normalized_targets):
             temporary.unlink()
         if managed_atomic_temp_paths(normalized_targets):
@@ -977,7 +933,7 @@ class AgentMemoryStore:
 
     def _append_jsonl(self, path: Path, payload: Mapping[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        descriptor = _open_regular_file(
+        descriptor = open_regular_file(
             path,
             os.O_RDWR | os.O_CREAT,
             label="Accepted Memory store",
@@ -1003,10 +959,10 @@ class AgentMemoryStore:
     @staticmethod
     def _atomic_rewrite(path: Path, content: bytes) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        _assert_regular_or_absent(path, label="Accepted Memory store target")
+        assert_regular_or_absent(path, label="Accepted Memory store target")
         temporary = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
         try:
-            descriptor = _open_regular_file(
+            descriptor = open_regular_file(
                 temporary,
                 os.O_WRONLY | os.O_CREAT | os.O_EXCL,
                 label="Accepted Memory atomic temporary",
@@ -1015,9 +971,9 @@ class AgentMemoryStore:
                 handle.write(content)
                 handle.flush()
                 os.fsync(handle.fileno())
-            _assert_regular_or_absent(path, label="Accepted Memory store target")
+            assert_regular_or_absent(path, label="Accepted Memory store target")
             replace_with_retry(temporary, path)
-            _assert_regular_or_absent(path, label="Accepted Memory store target")
+            assert_regular_or_absent(path, label="Accepted Memory store target")
         finally:
             try:
                 temporary.unlink(missing_ok=True)
@@ -1142,7 +1098,7 @@ class AgentMemoryStore:
                 self._rewrite_without_memories(path, present_ids)
             self._cleanup_atomic_temporaries(targets)
             for path in targets:
-                _assert_regular_or_absent(path, label="Accepted Memory store target")
+                assert_regular_or_absent(path, label="Accepted Memory store target")
                 try:
                     os.lstat(path)
                 except FileNotFoundError:

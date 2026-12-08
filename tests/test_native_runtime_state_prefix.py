@@ -177,7 +177,7 @@ def test_tool_load_and_todo_update_preserve_every_provider_prefix_item(tmp_path)
         finish,
     ])
     gateway.runtime_planner._catalog = ProgressCatalog()
-    gateway.replace_agent_progress({"sessionId": "native-session", "projectRoot": str(tmp_path),
+    gateway.progress_writes.replace({"sessionId": "native-session", "projectRoot": str(tmp_path),
                                     "items": [{"id": "inspect-fixture", "title": "Inspect fixture"}]})
 
     def load_reader(arguments):
@@ -191,7 +191,7 @@ def test_tool_load_and_todo_update_preserve_every_provider_prefix_item(tmp_path)
     gateway.register_tool("read_one", "Read fixture.", "read/debug",
                           lambda args: paths.append(args["path"]) or {"text": "fixture"}, write=False)
     gateway.register_tool("vrcforge_progress_update", "Update owned progress.", "plan/preview",
-                          lambda args: gateway.update_agent_progress(args["id"], args), effect="session")
+                          lambda args: gateway.progress_writes.update(args["id"], args), effect="session")
 
     assert run(gateway, tmp_path)["plan"]["nextStep"] == "done"
     assert paths == ["first.txt", "second.txt"] and len(model.requests) == 5

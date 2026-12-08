@@ -1112,9 +1112,9 @@ def test_native_pure_text_with_active_todo_gets_bounded_continuation(tmp_path, u
     ])
     gateway.register_tool(
         "vrcforge_progress_replace", "When to use: update TODO. When NOT to use: perform writes.",
-        "plan/preview", gateway.replace_agent_progress, effect="session",
+        "plan/preview", gateway.progress_writes.replace, effect="session",
     )
-    gateway.replace_agent_progress({
+    gateway.progress_writes.replace({
         "sessionId": "native-session", "projectRoot": str(tmp_path),
         "items": [{"id": "todo", "title": "Finish the read", "status": "in_progress"}],
     })
@@ -1135,7 +1135,7 @@ def test_native_incomplete_reply_cap_stays_explicitly_incomplete(tmp_path):
         for index in range(3)
     ]
     gateway, model, _ = setup_gateway(tmp_path, candidates)
-    gateway.replace_agent_progress({
+    gateway.progress_writes.replace({
         "sessionId": "native-session", "projectRoot": str(tmp_path),
         "items": [{"id": "todo", "title": "Finish the read", "status": "in_progress"}],
     })

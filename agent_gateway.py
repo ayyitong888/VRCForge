@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
-from atomic_file_replace import iter_jsonl_generations, rotate_jsonl_if_large
+from atomic_file_replace import rotate_jsonl_if_large
 from runtime_error_schema import PROVIDER_HARD_ERROR_CODES, runtime_failure_channel, runtime_turn_status
 import re
 import secrets
@@ -46,9 +46,13 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from agent_memory_store import AgentMemoryStore
+from backend.memory.evidence import validated_memory_evidence_for_applied_write
+from backend.application.memory import MemoryAccess
+from backend.memory.instructions import UserInstructions, inject_user_constraints, serialize_user_constraints, with_user_constraints
+from backend.memory.store import AcceptedMemory
 from automatic_memory_pipeline import AutomaticMemoryPipeline
 from memory_consolidation_sources import MemoryScope, project_scope_key
-from agent_memory_tools import MEMORY_TOOL_NAMES, MEMORY_WRITE_TOOLS, bind_memory_tool_context, safe_memory_record, requested_memory_tool
+from agent_memory_tools import MEMORY_TOOL_NAMES, MEMORY_WRITE_TOOLS, bind_memory_tool_context, requested_memory_tool
 from agent_tool_result_reader import DeferredModelText, TOOL_NAME as RESULT_READER_TOOL, bind_tool_result_context, is_scan_tool, read_tool_result, result_continuation, retain_model_information
 from agent_scan_result_store import ScanResultStore
 from chat_attachment_vault import bind_attachment_inspection_chat
@@ -85,6 +89,7 @@ from backend.external.config import (
     roslyn_available,
 )
 from backend.providers.vision import run_vision_analysis
+from backend.reflection import scheduler as review_scheduler
 from backend.skills import catalog as skill_catalog
 from backend.skills.catalog import _path_is_link_like
 from backend.tools import catalog as tool_catalog
@@ -119,13 +124,14 @@ from backend.desktop.agent_shell_process_supervisor import ShellSessionPorts
 if TYPE_CHECKING:
     from agent_approval_transactions import AgentApprovalTransactionService
     from agent_checkpoint_recovery import AgentCheckpointRecoveryService
-from agent_goal_service import (
+from backend.tasks.goals import (
     AgentGoalService,
     GoalApprovalStatePorts,
     GoalEventPorts,
     GoalStorePorts,
     scoped_goal_requirement_gaps,
 )
+from backend.tasks import questions as question_tasks
 from agent_question_service import (
     AgentQuestionPersistence,
     AgentQuestionPersistencePorts,
@@ -134,6 +140,11 @@ from agent_question_service import (
     AgentQuestionServiceError,
     GoalQuestionResolutionPort,
     RuntimeQuestionResolutionPort,
+)
+from backend.application.progress import ProgressWrites
+from backend.common.records import EventJournal
+from backend.tasks.progress import (
+    AgentProgressDomain, ProgressTurn, cited_progress_refs, progress_investigation_uses, require_agent_item_scope,
 )
 from desktop_computer_use_service import DesktopComputerUsePorts, DesktopComputerUseService
 from desktop_worker import DesktopActionBrokerError
@@ -144,7 +155,7 @@ from optimization_service import (
 )
 from path_to_skill_controller import PATH_TO_SKILL_PREVIEW_INPUT_SCHEMA, PATH_TO_SKILL_WRITE_INPUT_SCHEMA
 from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts, latest_handoff_graph, model_handoff_payload
-from agent_investigation_context import compact_investigation, feedback_source, investigation_context, investigation_focus, todo_investigation
+from agent_investigation_context import compact_investigation, feedback_source, investigation_context, investigation_focus
 from agent_runtime_input import RuntimeInputSource, canonical_history_role, classify_steer, resolve_turn_source
 from agent_runtime_turn_identity import (
     MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, MAX_RUNTIME_SESSION_ID_LENGTH, continuation_client_turn_id, continuation_identity,
@@ -152,7 +163,7 @@ from agent_runtime_turn_identity import (
 )
 from agent_native_history_store import NativeHistoryStore, project_native_binding, recovery_identity
 from agent_runtime_native_turn import NativeRuntimeTurn
-from agent_progress_evidence import accepted_receipt, completion_checks, matched_checks, project_legacy_visual_feedback
+from agent_progress_evidence import accepted_receipt
 from channel_project_selection import TOOL_NAME as PROJECT_SELECTION_TOOL, register_channel_project_selection
 from backend.sessions.queue import (
     AGENT_RELAY_INPUT_PREFIX, AgentRuntimeFollowupQueue, FollowupQueuePorts, cross_session_wake_chain,
@@ -361,15 +372,6 @@ def _checkpoint_record_state(payload: Any) -> str:
     )
 
 
-@dataclass
-class UserConstraintsSnapshot:
-    path: Path
-    content: str = ""
-    status: str = "ok"
-    message: str = "No user constraints configured."
-    error: str = ""
-
-
 # Runtime observation status is a bounded, read-only tool in its own category;
 # its start operation remains a supervised write handler.
 RUNTIME_DIRECT_SKILL_CATEGORIES = {"read/debug", "plan/preview", "runtime/observation"}
@@ -385,8 +387,6 @@ RUNTIME_BLOCKED_SKILLS = {
     "vrcforge_apply_approved",
     "vrcforge_restore_last_backup",
 }
-USER_CONSTRAINTS_INLINE_CHARACTER_LIMIT = 4000
-USER_CONSTRAINTS_PREVIEW_CHARACTER_LIMIT = 240
 # The external MCP view is a block-scoped projection of the same registered
 # Tool definitions and handlers used by the internal Agent. Chat, memory,
 # generic file/Web access, planner controls, and runtime-management tools stay
@@ -487,6 +487,7 @@ class AgentGateway(ExternalMcpApproval):
         runtime_status_changed: Callable[[dict[str, Any]], None] | None = None,
         runtime_timeline_changed: Callable[[dict[str, Any]], None] | None = None,
         runtime_progress_changed: Callable[[dict[str, Any]], None] | None = None,
+        progress_config: Callable | None = None,
         runtime_question_posted: Callable[[Mapping[str, Any]], None] | None = None,
         vision_profile_enabled: Callable[[], bool] | None = None,
         runtime_subagent_active_parent_task_ids: Callable[..., list[str]] | None = None,
@@ -497,7 +498,6 @@ class AgentGateway(ExternalMcpApproval):
         self.audit_dir = audit_dir
         self.public_base_url = public_base_url.rstrip("/")
         self._project_selection_request = project_selection_request
-        self._runtime_progress_changed = runtime_progress_changed or (lambda _payload: None)
         self._runtime_question_posted = runtime_question_posted or (lambda _question: None)
         self._tools: dict[str, AgentTool] = {}
         self._write_handlers: dict[str, AgentWriteHandler] = {}
@@ -587,6 +587,10 @@ class AgentGateway(ExternalMcpApproval):
         self._runtime_followup_queue = AgentRuntimeFollowupQueue(
             FollowupQueuePorts(path=self.audit_dir / "runtime-followups.json", lock=self._lock)
         )
+        self.journal = EventJournal(self._lock)
+        self.progress = AgentProgressDomain(
+            self._lock, self.journal, self.audit_dir / "agent-progress.jsonl", runtime_progress_changed or (lambda _payload: None),
+        )
         self._runtime_run_ledger = AgentRuntimeRunLedger(
             AgentRuntimeRunLedgerPorts(
                 log_path=lambda: self.audit_dir / "runtime-runs.jsonl",
@@ -596,36 +600,32 @@ class AgentGateway(ExternalMcpApproval):
                 normalize_visual_accent=DesktopComputerUseService.normalize_visual_accent,
                 summarize_text=summarize_text,
                 redact=redact_sensitive,
-                ensure_append_boundary=self._ensure_jsonl_append_boundary_locked,
+                ensure_append_boundary=self.journal.ensure_append_boundary,
                 flush_and_fsync=flush_and_fsync,
                 error_factory=lambda detail, status: AgentGatewayError(detail, status_code=status),
             )
         )
-        self._agent_memory_store = AgentMemoryStore(
-            lambda: self.agent_memory_log_path,
+        self.memory = AcceptedMemory(AgentMemoryStore(
+            lambda: self.audit_dir / "agent-memory.jsonl",
             lambda: self.audit_dir / "memory-review" / "accepted-audit.jsonl",
             lock=self._lock,
-        )
-        self._memory_preferences_provider: Callable[[], Mapping[str, Any]] = lambda: {
-            "memoryEnabled": True,
-            "crossSessionEnabled": True,
-        }
-        self._goal = AgentGoalService(
+        ))
+        self.memory_access = MemoryAccess(self.memory)
+        self.instructions = UserInstructions(lambda: backend_paths.user_constraints_path(self.external_config.path))
+        self.goal = AgentGoalService(
             GoalStorePorts(
                 log_path=lambda: self.audit_dir / "agent-goals.jsonl",
                 result_dir=lambda: self.audit_dir / "agent-goal-results",
                 run_dir=lambda: self.audit_dir / "agent-goal-runs",
-                append_event=self._append_jsonl,
-                read_events=lambda path: self._read_jsonl(path, limit=0),
+                append_event=self.journal.append,
+                read_events=lambda path: self.journal.read(path, limit=0),
                 shared_state_lock=self._lock,
                 normalize_path=command_safety.normalize_filesystem_path,
                 uncovered_requirements=lambda goal: scoped_goal_requirement_gaps(
                     goal,
-                    current_graph=lambda session_id, project_root: self._current_requirement_graph(
-                        session_id, project_root,
-                    ) if self._runtime_skill_scope.get() is not None else None,
-                    saved_graph=lambda session_id: self.runtime_sessions.native_handoff_graph(session_id, binding=None),
-                    scoped_todos=self._scoped_runtime_todos,
+                    turn=self.progress.turn.get(),
+                    read_graph=self.runtime_sessions.native_handoff_graph,
+                    scoped_todos=self.progress.scoped_todos,
                 ),
             ),
             GoalApprovalStatePorts(
@@ -639,7 +639,7 @@ class AgentGateway(ExternalMcpApproval):
                 summarize=summarize_text,
             ),
         )
-        self._questions = AgentQuestionService(
+        self.questions = AgentQuestionService(
             AgentQuestionPersistence(
                 AgentQuestionPersistencePorts(
                     log_path=lambda: self.audit_dir / "agent-questions.jsonl",
@@ -655,11 +655,11 @@ class AgentGateway(ExternalMcpApproval):
                 ),
             ),
             GoalQuestionResolutionPort(
-                resolve=lambda question_id, continuation_prompt: self._goal.resolve_agent_goal_question(
+                resolve=lambda question_id, continuation_prompt: self.goal.resolve_agent_goal_question(
                     question_id,
                     continuation_prompt=continuation_prompt,
                 ),
-                skip=lambda question_id: self._goal.resolve_agent_goal_question(question_id, skipped=True),
+                skip=lambda question_id: self.goal.resolve_agent_goal_question(question_id, skipped=True),
             ),
             RuntimeQuestionResolutionPort(
                 resolve=lambda question_id, task_seed, continuation_prompt: self._resume_runtime_task_after_question(
@@ -672,10 +672,15 @@ class AgentGateway(ExternalMcpApproval):
                     continues_parent=seed.get("_continuedParent") is True,
                 ),
                 settle_skip=lambda seed: NativeRuntimeTurn.cancel_question(self._runtime_session_state, seed, skipped=True),
-                accept_visual=self._accept_todo_visual_receipt,
-                reject_visual=self._reopen_todos_after_visual_feedback,
+                accept_visual=lambda question: self.progress_writes.accept_visual(question, self.goal, self.questions),
+                reject_visual=lambda question: self.progress_writes.reopen_visual(question, self.questions),
                 separate_user_message=True,
             ),
+        )
+        self.progress_writes = ProgressWrites(
+            self.progress, self._lock, self._runtime_run_ledger._exact_run_events,
+            self.memory.store.list_diagnostic_records, self.questions.get_scoped,
+            self.runtime_sessions.prepare_project_history, self.runtime_sessions.native_handoff_graph, progress_config,
         )
         # In-progress approved writes, keyed by approval id. This is a global,
         # deliberately conservative lane: even writes for different projects
@@ -685,7 +690,7 @@ class AgentGateway(ExternalMcpApproval):
         self._background_project_read_leases: set[str] = set()
         if background_activity_started is not None and not callable(background_activity_started):
             raise TypeError("background_activity_started must be callable")
-        self._background_activity_started = background_activity_started
+        self.signal_background_activity = partial(review_scheduler._signal_background_activity, background_activity_started)
         if runtime_turn_completed is not None and not callable(runtime_turn_completed):
             raise TypeError("runtime_turn_completed must be callable")
         # App-lifetime, in-process notification only. It carries the already
@@ -771,7 +776,7 @@ class AgentGateway(ExternalMcpApproval):
                 checkpoint_store_dir=lambda: self.checkpoint_store_dir,
                 default_checkpoint_store_dir=lambda: self.audit_dir / "checkpoint-archives",
                 audit_dir=lambda: self.audit_dir,
-                user_constraints_path=lambda: self.user_constraints_path,
+                user_constraints_path=lambda: self.instructions.path,
                 skills=CheckpointSkillsPort(
                     write_lock=user_skill_lock,
                     user_skills_dir=lambda: self.skills.user_skills_dir,
@@ -781,7 +786,7 @@ class AgentGateway(ExternalMcpApproval):
                 append_audit=self.append_audit,
                 recent_audit_logs=lambda limit=100: self.approval_transactions.recent_audit_logs(limit),
                 run_git=self._run_git,
-                ensure_jsonl_append_boundary_locked=self._ensure_jsonl_append_boundary_locked,
+                ensure_jsonl_append_boundary_locked=self.journal.ensure_append_boundary,
                 invalidate_scan_results=self.tool_results.invalidate_scan_results,
             )
         )
@@ -835,17 +840,17 @@ class AgentGateway(ExternalMcpApproval):
                 runtime_scene_save_deferred=self._runtime_scene_save_deferred,
                 normalize_project_category_allow_rules=normalize_project_category_allow_rules,
                 run_git=self._run_git,
-                signal_background_activity=self._signal_background_activity,
+                signal_background_activity=self.signal_background_activity,
                 tool_params_audit=self._tool_params_audit,
-                validated_memory_evidence_for_applied_write=self._validated_memory_evidence_for_applied_write,
-                with_user_constraints=self._with_user_constraints,
+                validated_memory_evidence_for_applied_write=validated_memory_evidence_for_applied_write,
+                with_user_constraints=with_user_constraints,
                 write_handler_allows_future_category=self._write_handler_allows_future_category,
                 write_handler_visible=self.write_handler_available,
                 append_audit=self.append_audit,
                 authenticate=partial(authenticate, self.external_config),
                 call_tool=self._call_registered_tool,
                 ensure_config=self.external_config.ensure_config,
-                read_user_constraints=self.read_user_constraints,
+                read_user_constraints=self.instructions.read,
                 roslyn_available=roslyn_available,
                 save_config=self.external_config.save_config,
                 resource_context_for_approval=self.resources.approved_resource_context,
@@ -858,10 +863,10 @@ class AgentGateway(ExternalMcpApproval):
                 session_checkpoint_choice=self._runtime_session_state.checkpoint_choice,
             ),
             ApprovalGoalPorts(
-                deny_approval=self._goal.deny_agent_goal_approval,
-                attach_terminal_resolution=self._goal.attach_linked_goal_resolution,
-                delivery_for_approval=self._goal.raw_delivery_for_approval,
-                reconcile_missing_approvals=self._goal.reconcile_missing_approvals,
+                deny_approval=self.goal.deny_agent_goal_approval,
+                attach_terminal_resolution=self.goal.attach_linked_goal_resolution,
+                delivery_for_approval=self.goal.raw_delivery_for_approval,
+                reconcile_missing_approvals=self.goal.reconcile_missing_approvals,
             ),
             runtime_run_append=self._runtime_run_ledger.append,
         )
@@ -1020,7 +1025,7 @@ class AgentGateway(ExternalMcpApproval):
                     auto_enabled=self.approval_transactions.auto_approval_enabled,
                     auto_execute=self.approval_transactions._auto_execute_approval,
                     execution_mode=lambda: self.external_config.ensure_config().execution_mode,
-                    read_user_constraints=self.read_user_constraints,
+                    read_user_constraints=self.instructions.read,
                     redact=redact_sensitive,
                     apply_saved_scope=self.approval_transactions.apply_saved_scope,
                 ),
@@ -1121,7 +1126,7 @@ class AgentGateway(ExternalMcpApproval):
                 shared_state_lock=self._lock,
                 ensure_config=self.external_config.ensure_config,
                 runtime_cancel_requested=self._runtime_session_state.cancel_requested,
-                signal_background_activity=self._signal_background_activity,
+                signal_background_activity=self.signal_background_activity,
                 has_tool=lambda name: name in self._tools,
                 call_tool=self._call_registered_tool,
                 run_vision_analysis=lambda message, images: run_vision_analysis(self.vision_analyze_fn, message, images),
@@ -1129,8 +1134,8 @@ class AgentGateway(ExternalMcpApproval):
                     path,
                     allowed_root=root,
                 ),
-                append_jsonl=self._append_jsonl,
-                read_jsonl=lambda path, limit: self._read_jsonl(path, limit=limit),
+                append_jsonl=self.journal.append,
+                read_jsonl=lambda path, limit: self.journal.read(path, limit=limit),
                 summarize_text=summarize_text,
                 summarize_params=summarize_params,
                 redact_sensitive=redact_sensitive,
@@ -1202,13 +1207,13 @@ class AgentGateway(ExternalMcpApproval):
                 prepare_runtime_skill=self.skills.prepare_runtime_skill,
                 package_audit_context=lambda skill: skill_catalog.runtime_skill_package_audit_context(
                     skill, user_skills_dir=self.skills.user_skills_dir,
-                    package_store=self.user_constraints_path.parent / "skill-packages",
+                    package_store=self.instructions.path.parent / "skill-packages",
                 ),
                 computer_use_model_invocable=self._desktop.computer_use_model_invocable,
                 tool_visible=partial(self.tool_available, external=False),
                 tool_params_audit=self._tool_params_audit,
-                read_user_constraints=self.read_user_constraints,
-                inject_user_constraints=self._inject_user_constraints,
+                read_user_constraints=self.instructions.read,
+                inject_user_constraints=inject_user_constraints,
                 append_audit=self.append_audit,
                 redact=redact_sensitive,
                 redact_runtime_result=redact_runtime_tool_result,
@@ -1254,13 +1259,18 @@ class AgentGateway(ExternalMcpApproval):
     def _bind_runtime_skill_scope(
         self, loop: AgentTaskLoop, *, subagent_read_roots: tuple[str, ...] = (),
         legacy_progress_graph: dict[str, Any] | None = None,
+        progress_binding: str = "", progress_steps: tuple[dict[str, Any], ...] = (),
     ) -> Iterator[None]:
         token = self._runtime_skill_scope.set(loop)
         scope_token = self._runtime_subagent_read_scope.set(subagent_read_roots)
         graph_token = self._runtime_legacy_progress_graph.set(legacy_progress_graph)
+        progress_token = self.progress.turn.set(ProgressTurn(
+            loop.session_id, loop.project_root, progress_binding, legacy_progress_graph, progress_steps,
+        ))
         try:
             yield
         finally:
+            self.progress.turn.reset(progress_token)
             self._runtime_legacy_progress_graph.reset(graph_token)
             self._runtime_subagent_read_scope.reset(scope_token)
             self._runtime_skill_scope.reset(token)
@@ -1366,14 +1376,10 @@ class AgentGateway(ExternalMcpApproval):
 
         installed = ExternalInstalledSkillRegistryService(self.skills)
         def historical_records():
-            if project_root and self.memory_preferences()["crossSessionEnabled"]:
-                return self.agent_memory_store.list_diagnostic_records(project_root)
+            if project_root and self.memory_access.preferences()["crossSessionEnabled"]:
+                return self.memory.store.list_diagnostic_records(project_root)
             return []
         return KnowledgeContext(installed.knowledge_sources, historical_records=historical_records)
-
-    @property
-    def goal(self) -> AgentGoalService:
-        return self._goal
 
     @property
     def runtime_planner(self) -> RuntimePlannerService:
@@ -1382,14 +1388,10 @@ class AgentGateway(ExternalMcpApproval):
             raise RuntimeError("runtime planner is not bound")
         return planner
 
-    @property
-    def questions(self) -> AgentQuestionService:
-        return self._questions
-
     def _runtime_scene_save_deferred(self, session_id: str, project_root: str) -> bool:
         return bool(session_id and project_root and any(
             item.get("deferSceneSave") is True and item.get("status") in {"pending", "running", "in_progress", "blocked"}
-            for item in self._scoped_runtime_todos(session_id, project_root)
+            for item in self.progress.scoped_todos(session_id, project_root)
         ))
 
     def create_runtime_question(self, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -1944,7 +1946,7 @@ class AgentGateway(ExternalMcpApproval):
             # task's tool proposals, approvals, or snapshot over newer history.
             continuation = {key: continuation[key] for key in ("source", "questionId", "plannerObservation")}
             continuation["previousObjective"] = str(seed.get("objective") or "")
-        self._signal_background_activity("question_task_continuation")
+        self.signal_background_activity("question_task_continuation")
         agent_name = str(prepared.get("agentName") or "desktop-agent")
         try:
             with self._bind_runtime_model(params) as metadata:
@@ -1985,7 +1987,7 @@ class AgentGateway(ExternalMcpApproval):
             return None
         if state.session_busy(session_id):
             raise AgentGatewayError("Wait for the active model or tool to finish before compacting this session.", status_code=409)
-        todo = self.list_agent_progress(limit=None, session_id=session_id,
+        todo = self.progress.list(limit=None, session_id=session_id,
                                         project_root=project_root, exact_scope=True)["items"]
         observe = {"activeTodo": todo, "internalToolSelections": state.internal_tool_selections(session_id)}
         turn = NativeRuntimeTurn(
@@ -2233,62 +2235,11 @@ class AgentGateway(ExternalMcpApproval):
         with self._lock:
             self.external_config.path = config_path
             self.audit_dir = audit_dir
+            self.progress.log_path = audit_dir / "agent-progress.jsonl"
             self.tool_results.scan_store = ScanResultStore(audit_dir / "scan-results", self._lock)
             self._approvals.clear()
             self._runtime_session_state.configure_native_store(NativeHistoryStore(audit_dir / "native-history"))
             self._desktop.configure_paths(audit_dir)
-
-    def _signal_background_activity(self, reason: str) -> None:
-        callback = self._background_activity_started
-        if callback is None:
-            return
-        try:
-            callback(str(reason or "activity"))
-        except Exception:
-            # Optional background cancellation must never reject the
-            # interactive operation that owns this boundary.
-            pass
-
-    @property
-    def agent_memory_log_path(self) -> Path:
-        return self.audit_dir / "agent-memory.jsonl"
-
-    @property
-    def agent_memory_store(self) -> AgentMemoryStore:
-        return self._agent_memory_store
-
-    def set_memory_preferences_provider(
-        self,
-        provider: Callable[[], Mapping[str, Any]],
-    ) -> None:
-        if not callable(provider):
-            raise TypeError("memory preferences provider must be callable")
-        self._memory_preferences_provider = provider
-
-    def memory_preferences(self) -> dict[str, bool]:
-        try:
-            raw = self._memory_preferences_provider()
-        except Exception:
-            raw = {}
-        memory_enabled = bool(raw.get("memoryEnabled", False))
-        cross_session_enabled = bool(raw.get("crossSessionEnabled", False))
-        return {
-            "memoryEnabled": memory_enabled,
-            "crossSessionEnabled": memory_enabled and cross_session_enabled,
-        }
-
-    def admit_verified_project_memory(self, project_root: str, candidates, evidence) -> None:
-        if not project_root or not candidates or not self.memory_preferences()["crossSessionEnabled"]:
-            return
-        try:
-            self.agent_memory_store.admit_project_memories(project_root, candidates, evidence)
-        except (OSError, ValueError):
-            # The task or compaction is already durable. Memory is optional.
-            pass
-
-    @property
-    def agent_progress_log_path(self) -> Path:
-        return self.audit_dir / "agent-progress.jsonl"
 
     def register_tool(
         self,
@@ -2337,7 +2288,7 @@ class AgentGateway(ExternalMcpApproval):
         exposure_layer = normalize_exposure_layer(exposure_layer)
         config = self.external_config.ensure_config()
         permission_context = self.approval_transactions.permission_audit_context(config)
-        user_constraints = self.read_user_constraints()
+        user_constraints = self.instructions.read()
         tools = [
             self._serialize_tool(tool, config)
             for tool in self._tools.values()
@@ -2365,7 +2316,7 @@ class AgentGateway(ExternalMcpApproval):
             "toolCount": len(tools),
             "writeTargets": self.approval_transactions.visible_write_targets(config, exposure_layer),
             "skills": self.skills.build_skill_registry(config, exposure_layer)["skills"],
-            "userConstraints": self._serialize_user_constraints(user_constraints),
+            "userConstraints": serialize_user_constraints(user_constraints),
         }
 
     def list_mcp_resources(self, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -2502,7 +2453,7 @@ class AgentGateway(ExternalMcpApproval):
 
     def build_health(self) -> dict[str, Any]:
         config = self.external_config.ensure_config()
-        user_constraints = self.read_user_constraints()
+        user_constraints = self.instructions.read()
         pending = [item for item in self.approval_transactions.list_approvals(include_expired=False) if item.get("status") == "pending"]
         skills = self.skills.build_skill_registry()
         return {
@@ -2517,7 +2468,7 @@ class AgentGateway(ExternalMcpApproval):
             "pendingApprovalCount": len(pending),
             "allowRoslynAdvanced": roslyn_available(config),
             "permission": self.approval_transactions.permission_state(config),
-            "userConstraints": self._serialize_user_constraints(user_constraints, include_error=True),
+            "userConstraints": serialize_user_constraints(user_constraints, include_error=True),
             "shellExecutor": {
                 "status": "ok",
                 "defaultRunner": SHELL_OWNER_RUNNER_NATIVE,
@@ -2567,8 +2518,8 @@ class AgentGateway(ExternalMcpApproval):
         )
         started_at = time.perf_counter()
         params_summary = self._tool_params_audit(tool.name, params)
-        user_constraints = self.read_user_constraints()
-        tool_params = self._inject_user_constraints(params, tool, user_constraints)
+        user_constraints = self.instructions.read()
+        tool_params = inject_user_constraints(params, tool, user_constraints)
         if tool.name == "vrcforge_call_user":
             question_project_bound = bool(tool_params.pop("_externalQuestionProjectBound", False))
             verified_question_target = None
@@ -3186,8 +3137,8 @@ class AgentGateway(ExternalMcpApproval):
         started_at = time.perf_counter()
         invocation_started_at = utc_now_iso()
         params_summary = self._tool_params_audit(name, params)
-        user_constraints = self.read_user_constraints()
-        tool_params = self._inject_user_constraints(params, tool, user_constraints)
+        user_constraints = self.instructions.read()
+        tool_params = inject_user_constraints(params, tool, user_constraints)
         core_call_audits: list[dict[str, Any]] = []
         project_scope = self.resources.registry.project_context(extract_project_root(params)) if self.resources.registry else nullcontext()
         try:
@@ -3385,7 +3336,7 @@ class AgentGateway(ExternalMcpApproval):
             client_turn_id = str(params.get("client_turn_id") or params.get("clientTurnId") or "").strip()
             if len(session_id) > MAX_RUNTIME_SESSION_ID_LENGTH or len(client_turn_id) > MAX_RUNTIME_CLIENT_TURN_ID_LENGTH:
                 raise AgentGatewayError("Runtime sessionId or clientTurnId exceeds its length limit.", status_code=400)
-            self._signal_background_activity("runtime_message")
+            self.signal_background_activity("runtime_message")
             with self._bind_runtime_model(params) as metadata:
                 if params.pop("_requireNativeHistory", False):
                     session_id = str(params.get("session_id") or params.get("sessionId") or "")
@@ -3474,7 +3425,7 @@ class AgentGateway(ExternalMcpApproval):
                 self.goal.record_acceptance(str(context.get("acceptanceGoalId") or ""), {
                     **context, "chatId": context.get("parentChatId"),
                 }, {**receipt, "id": goal_receipt_id})
-                self._advance_runtime_todos(
+                self.progress.advance(
                     str(context.get("sessionId") or ""), str(context.get("projectRoot") or ""), [receipt],
                 )
         if prepared is None:
@@ -3490,7 +3441,7 @@ class AgentGateway(ExternalMcpApproval):
         ) is not None:
             # This exact approval already delivered its callback.
             return None
-        self._signal_background_activity("approval_task_continuation")
+        self.signal_background_activity("approval_task_continuation")
         agent_name = str(prepared.get("agentName") or "desktop-agent")
         resume_unity_desktop = (
             approval.get("targetTool") == "vrcforge_apply_unity_desktop_input"
@@ -3559,7 +3510,7 @@ class AgentGateway(ExternalMcpApproval):
                 "result": terminal_result_summary,
                 "outcome": ensure_dict(ensure_dict(continuation.get("completion")).get("outcome")),
             }
-        self._signal_background_activity("shell_task_continuation")
+        self.signal_background_activity("shell_task_continuation")
         agent_name = str(prepared.get("agentName") or "desktop-agent")
         try:
             with self._bind_runtime_model(params) as metadata:
@@ -3847,7 +3798,7 @@ class AgentGateway(ExternalMcpApproval):
                 expired = self._runtime_shell_completion_order.pop(0)
                 self._runtime_shell_completion_ids.discard(expired)
         params = ensure_dict(prepared.get("params"))
-        self._signal_background_activity("sub_agent_task_continuation")
+        self.signal_background_activity("sub_agent_task_continuation")
         agent_name = str(prepared.get("agentName") or "desktop-agent")
         try:
             with self._bind_runtime_model(params) as metadata:
@@ -4070,7 +4021,7 @@ class AgentGateway(ExternalMcpApproval):
                 client_turn_id=resolved_client_turn_id,
             )
             if owns_turn and self._desktop.browser_model_invocable() and (
-                turn_raised or not find_current_pending_question(ensure_dict(response_payload).get("steps"))
+                turn_raised or not question_tasks.find_current_pending_question(ensure_dict(response_payload).get("steps"))
             ):
                 self._desktop.release_browser_turn()
             resolved_turn_id = str(owned_params.get("_resolvedRuntimeTurnId") or "")
@@ -5657,7 +5608,7 @@ class AgentGateway(ExternalMcpApproval):
                     completed_step["error"] = str(continued_execution["error"])
         first_plan: dict[str, Any] | None = None
         todo_receipts: list[dict[str, Any]] = []
-        todo_tools = self._runtime_todo_tools(session_id, project_root)
+        todo_tools = self.progress.completion_tools(session_id, project_root)
         last_plan: dict[str, Any] = {}
         iterations = 0
         substantive_progress = False
@@ -6375,7 +6326,7 @@ class AgentGateway(ExternalMcpApproval):
                     compaction_result, compaction_blocked = compact_legacy_history({
                         **observe, "runtimeInputSource": input_source, "sessionHandoff": session_handoff,
                         **({"relatedContext": related_knowledge} if related_knowledge else {}),
-                        "activeTodo": self.list_agent_progress(limit=None, session_id=session_id,
+                        "activeTodo": self.progress.list(limit=None, session_id=session_id,
                             project_root=project_root, exact_scope=True)["items"],
                     })
                 if take_runtime_cancellation():
@@ -6454,7 +6405,7 @@ class AgentGateway(ExternalMcpApproval):
                     session_id=session_id, project_root=project_root, binding=native_binding,
                 )
             if session_id and not queued_native_action:
-                planner_observe["activeTodo"] = self.list_agent_progress(
+                planner_observe["activeTodo"] = self.progress.list(
                     limit=None, session_id=session_id, project_root=project_root, exact_scope=True,
                 )["items"]
                 planner_observe["investigationContext"] = investigation_context(
@@ -7672,7 +7623,9 @@ class AgentGateway(ExternalMcpApproval):
                 try:
                     with self._bind_runtime_skill_scope(
                         task_loop, subagent_read_roots=general_allowed_roots if step_tool in SUB_AGENT_TASK_TOOLS else (),
-                        legacy_progress_graph=legacy_progress_graph,
+                        legacy_progress_graph=legacy_progress_graph, progress_binding=native_binding,
+                        progress_steps=(tuple(task_loop.historical_steps()) if step_tool.startswith("vrcforge_progress_")
+                                        and cited_progress_refs(progress_investigation_uses(step_params)) else ()),
                     ), (bind_memory_tool_context(project_root, memory_request_text, tuple(memory_user_texts)) if step_tool in MEMORY_TOOL_NAMES else nullcontext()), (
                         bind_tool_result_context(session_id, turn_id, project_root, [*model_context_steps, *steps],
                                                  snapshot_lookup=self.tool_results.scan_store.lookup if project_root else None,
@@ -7972,12 +7925,12 @@ class AgentGateway(ExternalMcpApproval):
                     self.goal.record_acceptance(acceptance_goal_id, acceptance_scope, {**receipt, "id": goal_receipt_id})
                 todo_receipts.append(receipt)
                 if step_tool in todo_tools:
-                    self._advance_runtime_todos(session_id, project_root, [receipt])
+                    self.progress.advance(session_id, project_root, [receipt])
             if (step_tool in {"vrcforge_progress_replace", "vrcforge_progress_create",
                               "vrcforge_progress_update", "vrcforge_progress_delete"}
                     and step_timeline_outcome.get("status") == "ok"):
-                self._advance_runtime_todos(session_id, project_root, todo_receipts, publish=True)
-                todo_tools = self._runtime_todo_tools(session_id, project_root)
+                self.progress.advance(session_id, project_root, todo_receipts, publish=True)
+                todo_tools = self.progress.completion_tools(session_id, project_root)
 
             # Retain the owner's complete model projection in the existing turn,
             # independently of raw-result eligibility. Both planner paths receive
@@ -8345,7 +8298,7 @@ class AgentGateway(ExternalMcpApproval):
                 # a seed that predates later tool calls.
                 break
             if step_payload.get("pendingInteraction"):
-                pending = find_current_pending_question(steps, self.questions, session_id=session_id, project_root=project_root)
+                pending = question_tasks.find_current_pending_question(steps, self.questions, session_id=session_id, project_root=project_root)
                 if pending is not None:
                     question = ensure_dict(ensure_dict(pending.get("result")).get("question"))
                     if question.get("blocking", True) is not False:
@@ -8479,7 +8432,7 @@ class AgentGateway(ExternalMcpApproval):
                 pauseStatus={"reason": budget_pause["reason"], "limit": task_loop.budget_policy.max_model_turns,
                              "canResume": not child_read_only},
             )
-        pending_question = find_current_pending_question(steps, self.questions, session_id=session_id, project_root=project_root)
+        pending_question = question_tasks.find_current_pending_question(steps, self.questions, session_id=session_id, project_root=project_root)
         # An asynchronous decision must not hide a later provider failure.
         pending_question_boundary = bool(pending_question) and not (
             top_plan.get("plannerFailed") is True
@@ -8786,7 +8739,7 @@ class AgentGateway(ExternalMcpApproval):
         )
         memory_evidence = []
         if (project_root and not child_read_only and run_status == "completed" and steps
-                and self.memory_preferences()["crossSessionEnabled"]):
+                and self.memory_access.preferences()["crossSessionEnabled"]):
             memory_evidence = project_memory_evidence(steps)
         memory_candidates = [{key: row[key] for key in ("kind", "key", "receiptId")} for row in memory_evidence[-5:]]
         payload = {
@@ -8873,7 +8826,7 @@ class AgentGateway(ExternalMcpApproval):
              **({"memoryCandidates": memory_candidates} if memory_candidates else {})}
         )
         if memory_candidates:
-            self.admit_verified_project_memory(project_root, memory_candidates, memory_evidence)
+            self.memory_access.admit_verified_project_memory(project_root, memory_candidates, memory_evidence)
 
         if ensure_dict(terminal_record).get("completedAt"):
             payload["completedAt"] = terminal_record["completedAt"]
@@ -9095,7 +9048,7 @@ class AgentGateway(ExternalMcpApproval):
 
     def runtime_observe(self, session_id: str | None = None, project_root: str = "") -> dict[str, Any]:
         config = self.external_config.ensure_config()
-        user_constraints = self.read_user_constraints()
+        user_constraints = self.instructions.read()
         session_summary = self._runtime_session_state.session_summary(session_id or "")
         project_root = str(project_root or "").strip()
         pending = [
@@ -9115,14 +9068,14 @@ class AgentGateway(ExternalMcpApproval):
         ][:8]
         goals = [
             goal
-            for goal in self._goal.list_agent_goals(
+            for goal in self.goal.list_agent_goals(
                 limit=8,
                 session_id=session_id or "",
                 project_root=project_root,
             ).get("goals", [])
             if str(goal.get("status") or "") in {"active", "paused"}
         ]
-        memory_preferences = self.memory_preferences()
+        memory_preferences = self.memory_access.preferences()
         automatic_memory = {"summary": "", "sources": [], "items": []}
         if memory_preferences["memoryEnabled"] and memory_preferences["crossSessionEnabled"]:
             pipeline = AutomaticMemoryPipeline(
@@ -9148,7 +9101,7 @@ class AgentGateway(ExternalMcpApproval):
                 "sources": [{"chatId": chat_id} for chat_id in chat_ids],
             }
         memories = (
-            self.list_agent_memory(
+            self.memory.list(
                 limit=12,
                 project_root=project_root,
                 scope="" if project_root else "user",
@@ -9174,7 +9127,7 @@ class AgentGateway(ExternalMcpApproval):
                 "gatewayEnabled": config.enabled,
             },
             "workspaceRoot": str(self.shell.default_workspace_root),
-            "userConstraints": self._serialize_user_constraints(user_constraints, include_error=True),
+            "userConstraints": serialize_user_constraints(user_constraints, include_error=True),
             "approvalQueue": {
                 "pendingCount": len(pending),
                 **({"ownedPending": owned_pending} if owned_pending else {}),
@@ -9588,211 +9541,6 @@ class AgentGateway(ExternalMcpApproval):
         )
         return {"ok": True, "schema": "vrcforge.advanced_settings.v1", "settings": updated}
 
-    def replace_agent_progress(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        from investigation_sources import cited_todo_steps
-        steps = cited_todo_steps(self, params)
-        with self._lock:
-            return self._replace_agent_progress_locked(params, steps)
-
-    def _replace_agent_progress_locked(self, params: dict[str, Any] | None, steps) -> dict[str, Any]:
-        params = params or {}
-        raw_items = params.get("items") or params.get("plan")
-        if raw_items is None and params.get("items") == []:
-            raw_items = []
-        if not isinstance(raw_items, list):
-            raise AgentGatewayError("Progress replacement requires an items or plan array; use [] to clear explicitly.", status_code=400)
-        project_root = str(params.get("projectRoot") or params.get("project_root") or params.get("projectPath") or "").strip()
-        session_id = str(params.get("sessionId") or params.get("session_id") or "").strip()
-        existing = {
-            item["progressId"]: item for item in self._scoped_runtime_todos(session_id, project_root)
-        }
-        supplied = {str(row.get("progressId") or row.get("id")) for row in raw_items
-                    if isinstance(row, dict) and (row.get("progressId") or row.get("id"))}
-        if any(not existing.get(ref, {}).get("instanceId") for ref in supplied) and self._has_progress_history():
-            retained = list(self._project_agent_progress(include_retained=True).values())
-            existing = {item["progressId"]: item for item in self._scoped_runtime_todos(session_id, project_root, projected=retained)}
-        normalized_items: list[dict[str, Any]] = []
-        progress_ids: set[str] = set()
-        completion_pending: list[dict[str, str]] = []
-        requested_requirements: dict[str, set[str]] = {}
-        for index, item in enumerate(raw_items):
-            if not isinstance(item, dict):
-                continue
-            title = summarize_text(str(item.get("title") or item.get("step") or item.get("content") or "").strip(), 240)
-            if not title:
-                continue
-            supplied_id = item.get("progressId") or item.get("id")
-            progress_id = summarize_text(str(supplied_id), 120) if supplied_id else self._new_progress_id()
-            previous = existing.get(progress_id, {})
-            status = str(item.get("status") or previous.get("status") or "pending").strip().lower()
-            if status not in {"pending", "in_progress", "running", "completed", "cancelled", "blocked", "deleted"}:
-                status = "pending"
-            entry = {
-                "progressId": progress_id,
-                "instanceId": previous.get("instanceId") if previous else "todo:" + (self._new_progress_id() if supplied_id else progress_id),
-                "title": title,
-                "summary": summarize_text(str(item.get("summary") or item.get("description") or ""), 1000),
-                "status": status,
-                "order": int(item.get("order") if isinstance(item.get("order"), int) else index),
-                "owner": summarize_text(str(item.get("owner") or "agent"), 80),
-            }
-            if progress_id in progress_ids:
-                raise AgentGatewayError(f"Progress replacement contains duplicate progressId: {progress_id}.", status_code=400)
-            progress_ids.add(progress_id)
-            self._bind_todo_investigation(entry, item, steps, previous, session_id=session_id, project_root=project_root)
-            if pending := self._bind_todo_completion(entry, item, previous):
-                completion_pending.append(pending)
-            if links := self._bind_todo_requirements(entry, item, previous):
-                requested_requirements[entry["progressId"]] = links
-            normalized_items.append(entry)
-        if raw_items and not normalized_items:
-            raise AgentGatewayError("Nonempty progress replacement must contain at least one titled item; use [] to clear explicitly.", status_code=400)
-        self._validate_todo_requirements(requested_requirements, session_id, project_root)
-        event = {
-            "event": "progress_replaced",
-            "projectRoot": project_root,
-            "sessionId": session_id,
-            "items": normalized_items,
-        }
-        self._append_jsonl(self.agent_progress_log_path, "vrcforge.agent_progress.v1", event)
-        projected = list(self._project_agent_progress(include_replacement_tombstones=True).values())
-        scoped = self._scoped_runtime_todos(session_id, project_root, projected=projected)
-        active = [row for row in scoped if row.get("status") != "deleted"]
-        snapshot = self._agent_progress_page(active, limit=50, project_root=project_root, session_id=session_id)
-        expected = {row["progressId"]: redact_sensitive(row) for row in normalized_items}
-        observed = {
-            row["progressId"]: redact_sensitive(row)
-            for row in scoped
-        }
-        if (len(expected) == len(normalized_items)
-                and observed.keys() == expected.keys()
-                and all(all(observed[item_id].get(key) == value for key, value in row.items())
-                        for item_id, row in expected.items())):
-            snapshot["readbackVerified"] = True
-        if completion_pending:
-            snapshot["completionPending"] = completion_pending
-        return snapshot
-
-    @staticmethod
-    def _new_progress_id() -> str:
-        return f"progress_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(3)}"
-
-    def create_agent_progress(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        from investigation_sources import cited_todo_steps
-        steps = cited_todo_steps(self, params)
-        with self._lock:
-            return self._create_agent_progress_locked(params, steps)
-
-    def _create_agent_progress_locked(self, params: dict[str, Any] | None, steps) -> dict[str, Any]:
-        params = params or {}
-        title = summarize_text(str(params.get("title") or params.get("step") or params.get("content") or "").strip(), 240)
-        if not title:
-            raise AgentGatewayError("Progress title is required.", status_code=400)
-        progress_id = self._new_progress_id()
-        event = {
-            "event": "progress_created",
-            "status": str(params.get("status") or "pending").strip().lower() or "pending",
-            "progressId": progress_id,
-            "instanceId": "todo:" + progress_id,
-            "title": title,
-            "summary": summarize_text(str(params.get("summary") or params.get("description") or ""), 1000),
-            "projectRoot": str(params.get("projectRoot") or params.get("project_root") or params.get("projectPath") or "").strip(),
-            "sessionId": str(params.get("sessionId") or params.get("session_id") or "").strip(),
-            "owner": summarize_text(str(params.get("owner") or "agent"), 80),
-            "order": int(params.get("order")) if isinstance(params.get("order"), int) else 0,
-        }
-        self._bind_todo_investigation(event, params, steps, {})
-        pending = self._bind_todo_completion(event, params, {})
-        requested_requirements = self._bind_todo_requirements(event, params, {})
-        if requested_requirements:
-            self._validate_todo_requirements({progress_id: requested_requirements}, event["sessionId"], event["projectRoot"])
-        self._append_jsonl(self.agent_progress_log_path, "vrcforge.agent_progress.v1", event)
-        progress = self._find_agent_progress(progress_id, event)
-        return {"ok": True, "progress": progress,
-                "readbackVerified": all(progress.get(key) == value for key, value in event.items()),
-                **({"completionPending": [pending]} if pending else {})}
-
-    @staticmethod
-    def _require_agent_item_scope(existing: dict[str, Any], params: dict[str, Any], *, label: str) -> None:
-        requested_session = str(params.get("sessionId") or params.get("session_id") or "").strip()
-        existing_session = str(existing.get("sessionId") or "").strip()
-        if requested_session and requested_session != existing_session:
-            raise AgentGatewayError(f"{label} does not belong to this session.", status_code=404)
-        requested_project = str(params.get("projectRoot") or params.get("project_root") or params.get("projectPath") or "").strip()
-        existing_project = str(existing.get("projectRoot") or "").strip()
-        if requested_project and command_safety.normalize_filesystem_path(
-            requested_project
-        ) != command_safety.normalize_filesystem_path(existing_project):
-            raise AgentGatewayError(f"{label} does not belong to this project.", status_code=404)
-
-    def update_agent_progress(self, progress_id: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        from investigation_sources import cited_todo_steps
-        steps = cited_todo_steps(self, params, progress_id)
-        with self._lock:
-            return self._update_agent_progress_locked(progress_id, params, steps)
-
-    def _update_agent_progress_locked(self, progress_id: str, params: dict[str, Any] | None, steps) -> dict[str, Any]:
-        params = params or {}
-        progress_id = str(progress_id or "").strip()
-        if not progress_id:
-            raise AgentGatewayError("progressId is required.", status_code=400)
-        existing = self._find_agent_progress(progress_id, params)
-        self._require_agent_item_scope(existing, params, label="Progress item")
-        status = str(params.get("status") or existing.get("status") or "pending").strip().lower()
-        if status not in {"pending", "in_progress", "running", "completed", "cancelled", "blocked", "deleted"}:
-            raise AgentGatewayError("Progress status must be pending, in_progress, running, completed, cancelled, blocked, or deleted.", status_code=400)
-        event = {
-            "event": "progress_updated",
-            "status": status,
-            "progressId": progress_id,
-            "instanceId": existing.get("instanceId"),
-            "title": summarize_text(str(params.get("title") or existing.get("title") or ""), 240),
-            "summary": summarize_text(str(params.get("summary") or params.get("description") or existing.get("summary") or ""), 1000),
-            "projectRoot": str(params.get("projectRoot") or existing.get("projectRoot") or ""),
-            "sessionId": str(params.get("sessionId") or existing.get("sessionId") or ""),
-            "owner": summarize_text(str(params.get("owner") or existing.get("owner") or "agent"), 80),
-            "order": int(params.get("order")) if isinstance(params.get("order"), int) else int(existing.get("order") or 0),
-        }
-        self._bind_todo_investigation(event, params, steps, existing)
-        pending = self._bind_todo_completion(event, params, existing)
-        requested_requirements = self._bind_todo_requirements(event, params, existing)
-        if requested_requirements:
-            self._validate_todo_requirements({progress_id: requested_requirements}, event["sessionId"], event["projectRoot"])
-        self._append_jsonl(self.agent_progress_log_path, "vrcforge.agent_progress.v1", event)
-        progress = self._find_agent_progress(progress_id, event)
-        return {"ok": True, "progress": progress,
-                "readbackVerified": all(progress.get(key) == value for key, value in event.items()),
-                **({"completionPending": [pending]} if pending else {})}
-
-    def _bind_todo_investigation(self, entry: dict[str, Any], values: dict[str, Any], steps, previous, *, session_id="", project_root="") -> None:
-        if "investigation" in values and values["investigation"] is None:
-            entry["investigation"] = None
-        elif isinstance(summary := values.get("investigation"), dict):
-            investigation = todo_investigation(summary)
-            if investigation and investigation.get("useOutcomes"):
-                from investigation_sources import attribute_todo_uses
-                attribute_todo_uses(self, investigation, project_root or entry.get("projectRoot", ""),
-                                    session_id or entry.get("sessionId", ""), entry["progressId"], steps, previous)
-            entry["investigation"] = investigation
-
-    @staticmethod
-    def _bind_todo_requirements(entry: dict[str, Any], values: dict[str, Any], previous: dict[str, Any]) -> set[str]:
-        if "requirementIds" not in values:
-            if (previous and "requirementIds" not in previous and not previous.get("investigation") and "investigation" not in values
-                    and entry["title"] != previous["title"]):
-                # Unstructured legacy plans used the displayed title to project graph links.
-                entry["requirementIds"] = []
-            elif isinstance(previous.get("requirementIds"), list):
-                entry["requirementIds"] = list(previous["requirementIds"])
-            return set()
-        links = values["requirementIds"]
-        if (not isinstance(links, list) or any(not isinstance(node_id, str)
-                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", node_id) for node_id in links)
-                or len(links) != len(set(links))):
-            raise AgentGatewayError("requirementIds must be an array of unique handoff graph node IDs.", status_code=400)
-        entry["requirementIds"] = list(links)
-        return set(links)
-
     def _scoped_history_binding(self, session_id: str, project_root: str, context: dict[str, Any] | None = None) -> str:
         binding = self.runtime_planner.native_conversation_binding(project_root)
         if binding and session_id:
@@ -9823,7 +9571,7 @@ class AgentGateway(ExternalMcpApproval):
         if scope is not None:
             if bool(project_root) != bool(scope.project_root):
                 raise AgentGatewayError("Requirement graph does not belong to this project.", status_code=404)
-            self._require_agent_item_scope(
+            require_agent_item_scope(
                 {"sessionId": scope.session_id, "projectRoot": scope.project_root},
                 {"sessionId": session_id, "projectRoot": project_root},
                 label="Requirement graph",
@@ -9831,334 +9579,6 @@ class AgentGateway(ExternalMcpApproval):
             return native_graph() or self._runtime_legacy_progress_graph.get()
         with self.runtime_planner.bind_turn({"sessionId": session_id, "projectRoot": project_root}):
             return native_graph()
-
-    def _validate_todo_requirements(self, requested: dict[str, set[str]], session_id: str, project_root: str) -> None:
-        if not requested:
-            return
-        if not session_id:
-            raise AgentGatewayError("requirementIds requires a conversation sessionId.", status_code=400)
-        graph = self._current_requirement_graph(session_id, project_root) or {}
-        nodes = graph.get("nodes", {})
-        allowed = {node_id for node_id, node in nodes.items()
-                   if node.get("userRequirement") is True and node.get("kind") in {"goal", "decision"}}
-        if set().union(*requested.values()) - allowed:
-            raise AgentGatewayError("requirementIds must name explicit user requirements in this session and project's current handoff graph.",
-                                    status_code=400)
-        parents = {edge[2] for edge in graph.get("edges", ()) if edge[1] == "belongs_to"}
-        if any(node.get("todoId") in requested and (node_id in parents or node.get("group"))
-               for node_id, node in nodes.items()):
-            raise AgentGatewayError("Link requirements to a concrete TODO item, not a group of tasks.", status_code=400)
-
-    @staticmethod
-    def _bind_todo_completion(
-        entry: dict[str, Any], values: dict[str, Any], previous: dict[str, Any],
-    ) -> dict[str, str] | None:
-        defer_save = values.get("deferSceneSave")
-        if defer_save is not None and not isinstance(defer_save, bool):
-            raise AgentGatewayError("deferSceneSave must be a boolean.", status_code=400)
-        if defer_save is None:
-            defer_save = (previous.get("deferSceneSave") is True
-                          and previous.get("status") not in {"completed", "cancelled", "deleted"})
-        if "deferSceneSave" in values or previous.get("deferSceneSave"):
-            entry["deferSceneSave"] = defer_save
-        pending_reviews = ensure_list(previous.get("pendingVisualReviewIds"))
-        checks = previous.get("completionChecks")
-        if "completionChecks" in values:
-            try:
-                checks = completion_checks(values["completionChecks"])
-            except ValueError as exc:
-                raise AgentGatewayError(str(exc), status_code=400) from exc
-        if checks:
-            unchanged = checks == previous.get("completionChecks")
-            evidence = dict(previous.get("completionEvidence") or {}) if unchanged else {}
-            entry.update(completionChecks=checks, completionEvidence=evidence)
-            if previous.get("completionPages"):
-                entry["completionPages"] = previous["completionPages"] if unchanged else {}
-            if (not pending_reviews and entry["status"] != "deleted"
-                    and all(evidence.get(str(index)) for index in range(len(checks)))):
-                entry["status"] = "completed"
-                return None
-        if pending_reviews and entry["status"] == "completed":
-            entry["status"] = "in_progress"
-            return {"progressId": entry["progressId"], "questionId": pending_reviews[-1],
-                    "reason": "The user's visual feedback is still open. Obtain a fresh, linked visual acceptance."}
-        return None
-
-    def _scoped_runtime_todos(
-        self, session_id: str, project_root: str, *, projected: list[dict[str, Any]] | None = None,
-    ) -> list[dict[str, Any]]:
-        def project_key(path: str) -> str:
-            return command_safety.normalize_filesystem_path(path) if path else ""
-
-        normalized_root = project_key(project_root)
-        return [
-            item for item in (self._project_agent_progress().values() if projected is None else projected)
-            if item.get("sessionId") == session_id
-            and project_key(str(item.get("projectRoot") or "")) == normalized_root
-        ]
-
-    def _runtime_todo_tools(self, session_id: str, project_root: str) -> set[str]:
-        return {
-            check["tool"] for item in self._scoped_runtime_todos(session_id, project_root)
-            if item.get("status") in {"pending", "in_progress", "running", "blocked"}
-            for check in item.get("completionChecks", [])
-        }
-
-    def _advance_runtime_todos(
-        self, session_id: str, project_root: str, receipts: list[dict[str, Any]], *, publish: bool = False,
-        settles_visual_question_id: str = "", rechecked_questions: tuple[dict[str, str], ...] = (),
-    ) -> None:
-        if not session_id:
-            return
-        with self._lock:
-            for item in self._scoped_runtime_todos(session_id, project_root):
-                scoped_receipts = [receipt for receipt in receipts
-                                   if not receipt.get("reviewedTodoIds") or item["progressId"] in receipt["reviewedTodoIds"]]
-                if not scoped_receipts:
-                    continue
-                checks = item.get("completionChecks") or []
-                pending_reviews = ensure_list(item.get("pendingVisualReviewIds"))
-                remaining_reviews = [review for review in pending_reviews if review != settles_visual_question_id]
-                review_settled = remaining_reviews != pending_reviews
-                if ((not checks and not review_settled)
-                        or item.get("status") not in {"pending", "in_progress", "running", "blocked"}):
-                    continue
-                previous = ensure_dict(item.get("completionEvidence"))
-                previous_pages = ensure_dict(item.get("completionPages"))
-                pages = dict(previous_pages)
-                stale_ids = set(ensure_list(item.get("rejectedVisualActionIds")))
-                fresh_receipts = [receipt for receipt in scoped_receipts if receipt["id"] not in stale_ids and (
-                    not pending_reviews or review_settled or not receipt.get("visualAcceptance")
-                )]
-                evidence = matched_checks(checks, previous, fresh_receipts, page_coverage=pages,
-                                          rechecked_questions=rechecked_questions if review_settled else ())
-                if evidence == previous and pages == previous_pages and not review_settled:
-                    continue
-                complete = checks and len(evidence) == len(checks) and not remaining_reviews
-                self._append_jsonl(self.agent_progress_log_path, "vrcforge.agent_progress.v1", {
-                    "event": "progress_updated",
-                    "progressId": item["progressId"],
-                    "instanceId": item.get("instanceId"),
-                    "sessionId": session_id,
-                    "projectRoot": item["projectRoot"],
-                    "status": "completed" if complete else item["status"],
-                    "completionEvidence": evidence,
-                    "completionPages": pages,
-                    **({"pendingVisualReviewIds": remaining_reviews} if review_settled else {}),
-                    **({"rejectedVisualActionIds": []} if stale_ids and (complete or not checks and not remaining_reviews) else {}),
-                })
-                publish = True
-        if publish:
-            self._publish_runtime_todos(session_id, project_root)
-
-    def _publish_runtime_todos(self, session_id: str, project_root: str) -> None:
-        try:
-            self._runtime_progress_changed(self.list_agent_progress(session_id=session_id, project_root=project_root,
-                                                                    exact_scope=True))
-        except Exception:
-            # The existing progress endpoint can recover the durable update.
-            pass
-
-    def _reopen_todos_after_visual_feedback(self, question: Mapping[str, Any]) -> None:
-        session_id = str(question.get("sessionId") or "")
-        project_root = str(question.get("projectRoot") or "")
-        question_id = str(question.get("questionId") or "")
-        if not session_id or not question_id:
-            return
-        seed = ensure_dict(question.get("runtimeTaskSeed"))
-        reviewed_action_ids = ensure_list(question.get("reviewedActionIds"))
-        visual_actions = set((question.get("reviewedVisualActionIds") if reviewed_action_ids
-                              else seed.get("managedVisualCaptureActionIds")) or ())
-        review_todos = set(ensure_list(question.get("reviewedTodoIds")))
-        rechecks = question.get("rechecksQuestionId")
-        question_ref = {"question": question.get("question"), "questionId": question_id}
-        # Select the checks that this question actually requested. The hypothetical
-        # pass is used solely for selector matching and cannot complete a TODO.
-        asked = {"id": question_id, "tool": seed.get("requestedTool"),
-                 "arguments": {**ensure_dict(seed.get("requestedArguments")), **question_ref},
-                 "result": {**question_ref, "resolution": "pass"}}
-        publish = False
-        with self._lock:
-            if question_id not in {issue["questionId"] for issue in self.questions.unresolved_visual_feedback(
-                    session_id=session_id, project_root=project_root)}:
-                return
-            for item in self._scoped_runtime_todos(session_id, project_root):
-                if item.get("status") in {"cancelled", "deleted"} or (review_todos and item["progressId"] not in review_todos):
-                    continue
-                checks = item.get("completionChecks") or []
-                evidence = ensure_dict(item.get("completionEvidence"))
-                pending_reviews = ensure_list(item.get("pendingVisualReviewIds"))
-                if question_id in pending_reviews:
-                    continue
-                question_checks = {
-                    str(index) for index, check in enumerate(checks)
-                    if (set(question_ref) & (check["arguments"].keys() | check["result"].keys()))
-                    and matched_checks([check], {}, [asked])
-                }
-                if not (
-                    item["progressId"] in review_todos
-                    or rechecks in pending_reviews
-                    or (question_checks and item.get("status") == "completed")
-                    or question_checks.intersection(evidence)
-                    or (set(reviewed_action_ids) | visual_actions).intersection(evidence.values())
-                ):
-                    continue
-                revoked = question_checks | {slot for slot, action in evidence.items() if action in visual_actions}
-                if item.get("status") == "completed" and checks and not revoked:
-                    # This answer raises a new discrepancy. The receipts that
-                    # completed the original operation still stand.
-                    continue
-                stale = set(ensure_list(item.get("rejectedVisualActionIds"))) | visual_actions
-                stale.update(action for slot, action in evidence.items() if slot in revoked)
-                self._append_jsonl(self.agent_progress_log_path, "vrcforge.agent_progress.v1", {
-                    "event": "progress_updated", "progressId": item["progressId"],
-                    "instanceId": item.get("instanceId"),
-                    "sessionId": session_id, "projectRoot": item["projectRoot"],
-                    "status": "in_progress", "completionEvidence": {k: v for k, v in evidence.items() if k not in revoked},
-                    "completionPages": {k: v for k, v in ensure_dict(item.get("completionPages")).items() if k not in revoked},
-                    "pendingVisualReviewIds": [review for review in (*pending_reviews, question_id) if review != rechecks],
-                    "rejectedVisualActionIds": sorted(stale),
-                })
-                publish = True
-        if publish:
-            self._publish_runtime_todos(session_id, project_root)
-
-    def _accept_todo_visual_receipt(self, question: Mapping[str, Any]) -> None:
-        seed = ensure_dict(question.get("runtimeTaskSeed"))
-        question_id = str(question.get("questionId") or "")
-        tool = str(seed.get("requestedTool") or "")
-        settles = str(question.get("rechecksQuestionId") or "")
-        if not question_id or not (tool or settles):
-            return
-        receipt = {"id": question_id, "tool": tool, "source": "authenticated_question_answer",
-                   "arguments": ensure_dict(seed.get("requestedArguments")),
-                   "result": {"questionId": question_id, "question": question.get("question"),
-                              "resolution": "pass", "answer": question.get("answer")}}
-        if tool:
-            self.goal.record_acceptance(str(seed.get("acceptanceGoalId") or ""), {
-                "chatId": seed.get("parentChatId"), "sessionId": question.get("sessionId"),
-                "projectRoot": question.get("projectRoot"),
-            }, receipt)
-        self._advance_runtime_todos(
-            str(question.get("sessionId") or ""), str(question.get("projectRoot") or ""),
-            [{**receipt, "visualAcceptance": True, "reviewedTodoIds": question.get("reviewedTodoIds", [])}],
-            settles_visual_question_id=settles, rechecked_questions=self.questions.rechecked_questions(settles),
-        )
-
-    def _has_progress_history(self) -> bool:
-        return any(path.exists() for path in iter_jsonl_generations(self.agent_progress_log_path)[1:])
-
-    def _find_agent_progress(self, progress_id: str, params: dict[str, Any], *, include_retained=False) -> dict[str, Any]:
-        matches = [
-            item
-            for item in self._project_agent_progress(include_deleted=True, include_retained=include_retained).values()
-            if str(item.get("progressId") or "") == progress_id
-        ]
-        requested_session = str(params.get("sessionId") or params.get("session_id") or "").strip()
-        requested_project = str(params.get("projectRoot") or params.get("project_root") or params.get("projectPath") or "").strip()
-        if requested_session:
-            matches = [item for item in matches if str(item.get("sessionId") or "") == requested_session]
-        explicit_project = self._runtime_skill_scope.get() is not None and "projectRoot" in params
-        if requested_project or explicit_project:
-            normalized_project = command_safety.normalize_filesystem_path(requested_project) if requested_project else ""
-            matches = [
-                item
-                for item in matches
-                if (command_safety.normalize_filesystem_path(str(item["projectRoot"])) if item.get("projectRoot") else "")
-                == normalized_project
-            ]
-        if (not include_retained and (not matches or any(not item.get("instanceId") for item in matches))
-                and self._has_progress_history()):
-            return self._find_agent_progress(progress_id, params, include_retained=True)
-        if not matches:
-            raise AgentGatewayError(f"Progress item was not found: {progress_id}", status_code=404)
-        if len(matches) > 1:
-            raise AgentGatewayError("Progress item id is ambiguous; include sessionId and projectRoot.", status_code=409)
-        return matches[0]
-
-    def delete_agent_progress(self, progress_id: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        params = params or {}
-        return self.update_agent_progress(progress_id, {**params, "status": "deleted"})
-
-    def list_agent_progress(self, *, limit: int | None = 50, project_root: str = "", session_id: str = "",
-                            exact_scope: bool = False) -> dict[str, Any]:
-        if exact_scope or self._runtime_skill_scope.get() is not None:
-            progress = self._scoped_runtime_todos(session_id, project_root)
-        else:
-            progress = list(self._project_agent_progress().values())
-        return self._agent_progress_page(progress, limit=limit, project_root=project_root, session_id=session_id)
-
-    @staticmethod
-    def _agent_progress_page(
-        progress: list[dict[str, Any]], *, limit: int | None, project_root: str, session_id: str,
-    ) -> dict[str, Any]:
-        if project_root:
-            normalized_project_root = command_safety.normalize_filesystem_path(project_root)
-            progress = [
-                item
-                for item in progress
-                if command_safety.normalize_filesystem_path(str(item.get("projectRoot") or ""))
-                == normalized_project_root
-            ]
-        if session_id:
-            progress = [item for item in progress if str(item.get("sessionId") or "") == session_id]
-        page = sorted(progress, key=lambda item: (int(item.get("order") or 0), str(item.get("createdAt") or "")))
-        if limit is not None:
-            page = page[:max(1, limit)]
-        return {"ok": True, "schema": "vrcforge.agent_progress.v1", "items": [redact_sensitive(item) for item in page], "count": len(page)}
-
-    def create_agent_memory(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        preferences = self.memory_preferences()
-        if not preferences["memoryEnabled"]:
-            raise AgentGatewayError("Memory is disabled in Settings.", status_code=409)
-        if not preferences["crossSessionEnabled"]:
-            raise AgentGatewayError("Cross-conversation Memory is disabled in Settings.", status_code=409)
-        try:
-            payload = self._agent_memory_store.create_agent_memory(params)
-        except ValueError as exc:
-            raise AgentGatewayError(str(exc), status_code=400) from exc
-        except OSError as exc:
-            raise AgentGatewayError("Memory storage is unavailable.", status_code=503) from exc
-        return {**payload, "memory": redact_sensitive(safe_memory_record(payload["memory"]))}
-
-    def delete_agent_memory(self, memory_id: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        try:
-            payload = self._agent_memory_store.delete_agent_memory(memory_id, params)
-        except ValueError as exc:
-            raise AgentGatewayError(str(exc), status_code=400) from exc
-        except KeyError as exc:
-            raise AgentGatewayError(f"Memory was not found: {memory_id}", status_code=404) from exc
-        except OSError as exc:
-            raise AgentGatewayError("Memory storage is unavailable.", status_code=503) from exc
-        return {**payload, "memory": redact_sensitive(safe_memory_record(payload["memory"]))}
-
-    def clear_agent_memory(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        try:
-            return self._agent_memory_store.clear_agent_memory(params)
-        except ValueError as exc:
-            raise AgentGatewayError(str(exc), status_code=400) from exc
-        except OSError as exc:
-            raise AgentGatewayError("Memory storage is unavailable.", status_code=503) from exc
-
-    def list_agent_memory(self, *, limit: int = 50, project_root: str = "", scope: str = "",
-                          text_matches: Callable[[str], bool] | None = None,
-                          default_context_only: bool = False) -> dict[str, Any]:
-        def matches_visible_text(text: str) -> bool:
-            return text_matches(redact_sensitive(safe_memory_record({"text": text})["text"]))
-
-        try:
-            payload = self._agent_memory_store.list_agent_memory(
-                limit=limit,
-                project_root=project_root,
-                scope=scope,
-                text_matches=matches_visible_text if text_matches is not None else None,
-                default_context_only=default_context_only,
-            )
-        except (ValueError, OSError) as exc:
-            raise AgentGatewayError("Memory storage is unavailable.", status_code=503) from exc
-        memories = [redact_sensitive(safe_memory_record(memory)) for memory in payload["memories"]]
-        return {**payload, "memories": memories, "count": len(memories)}
-
 
     @staticmethod
     def _write_handler_allows_future_category(
@@ -10176,67 +9596,6 @@ class AgentGateway(ExternalMcpApproval):
         if normalize_risk_level(str(approval.get("riskLevel") or write_handler.risk_level)) in {"high", "critical"}:
             return False
         return True
-
-    @staticmethod
-    def _validated_memory_evidence_for_applied_write(
-        approval: dict[str, Any],
-        arguments: dict[str, Any],
-        result: Any,
-    ) -> dict[str, Any] | None:
-        """Project one allowlisted write readback into a prose-safe evidence row."""
-
-        if str(approval.get("targetTool") or "") != "vrcforge_set_gameobject_active":
-            return None
-        if not isinstance(result, dict):
-            return None
-        requested_active = arguments.get("active", arguments.get("isActive"))
-        if not isinstance(requested_active, bool):
-            return None
-        object_path = str(
-            arguments.get("gameObjectPath")
-            or arguments.get("game_object_path")
-            or ""
-        ).strip()
-        normalized_object_path = "/".join(
-            segment.strip()
-            for segment in object_path.replace("\\", "/").split("/")
-            if segment.strip()
-        )
-        if not normalized_object_path:
-            return None
-        if (
-            result.get("ok") is False
-            or result.get("action") != "set_gameobject_active"
-            or result.get("preview") is not False
-            or not isinstance(result.get("newActive"), bool)
-            or result.get("newActive") is not requested_active
-        ):
-            return None
-        project_root = str(arguments.get("projectRoot") or "").strip()
-        approval_id = str(approval.get("id") or "").strip()
-        completed_at = str(approval.get("appliedAt") or "").strip()
-        if not project_root or not approval_id or not completed_at:
-            return None
-        object_ref = hashlib.sha256(
-            normalized_object_path.encode("utf-8")
-        ).hexdigest()[:16]
-        summary = (
-            f"Set scene object ref {object_ref} active state to enabled."
-            if requested_active
-            else f"Set scene object ref {object_ref} active state to disabled."
-        )
-        return {
-            "schema": "vrcforge.memory_evidence.v1",
-            "applied": True,
-            "validated": True,
-            "projectRoot": project_root,
-            "summary": summary,
-            "summaryDigest": hashlib.sha256(summary.encode("utf-8")).hexdigest(),
-            "objectRef": object_ref,
-            "sourceId": approval_id,
-            "revision": completed_at,
-            "completedAt": completed_at,
-        }
 
     def _checkpoint_pathspecs(self, git_root: Path, project_root: Path) -> list[str]:
         try:
@@ -10276,32 +9635,6 @@ class AgentGateway(ExternalMcpApproval):
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "returncode": -1, "stdout": "", "stderr": "", "error": str(exc)}
 
-    def read_user_constraints(self) -> UserConstraintsSnapshot:
-        path = self.user_constraints_path
-        try:
-            if not path.exists():
-                return UserConstraintsSnapshot(
-                    path=path,
-                    content="",
-                    status="ok",
-                    message="User AGENTS.md is not configured.",
-                )
-            content = path.read_bytes().decode("utf-8")
-        except (OSError, UnicodeError) as exc:
-            return UserConstraintsSnapshot(
-                path=path,
-                content="",
-                status="warning",
-                message="User AGENTS.md could not be read.",
-                error=str(exc),
-            )
-        return UserConstraintsSnapshot(
-            path=path,
-            content=content,
-            status="ok",
-            message="User constraints are active." if content.lstrip("\ufeff").strip() else "User AGENTS.md is empty.",
-        )
-
     @property
     def audit_log_path(self) -> Path:
         return self.audit_dir / "approvals.jsonl"
@@ -10328,10 +9661,6 @@ class AgentGateway(ExternalMcpApproval):
     @property
     def default_checkpoint_store_dir(self) -> Path:
         return self.audit_dir / "checkpoint-archives"
-
-    @property
-    def user_constraints_path(self) -> Path:
-        return backend_paths.user_constraints_path(self.external_config.path)
 
     _TURN_TERMINAL_STEP_MAP = {
         "done": "completed", "completed": "completed", "final": "completed",
@@ -10377,262 +9706,6 @@ class AgentGateway(ExternalMcpApproval):
                 log_file.write(json.dumps(safe_entry, ensure_ascii=False, sort_keys=True) + "\n")
                 if "nativeResult" in safe_entry or (shell_approval and entry.get("event") in {"approval_shell_session_bound", "approval_applied"}):
                     flush_and_fsync(log_file)
-
-    def _append_jsonl(self, path: Path, schema: str, entry: dict[str, Any]) -> dict[str, Any]:
-        safe_entry = (
-            {
-                "schema": schema,
-                "id": f"evt_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(3)}",
-                "createdAt": utc_now_iso(),
-                "updatedAt": utc_now_iso(),
-                **entry,
-            }
-        )
-        with self._lock:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            rotate_jsonl_if_large(path)
-            self._ensure_jsonl_append_boundary_locked(path)
-            with path.open("a", encoding="utf-8") as log_file:
-                log_file.write(json.dumps(safe_entry, ensure_ascii=False, sort_keys=True) + "\n")
-                flush_and_fsync(log_file)
-        return safe_entry
-
-    @staticmethod
-    def _ensure_jsonl_append_boundary_locked(path: Path) -> None:
-        """Keep a crash-truncated tail from consuming the next valid event."""
-
-        try:
-            if not path.exists() or path.stat().st_size == 0:
-                return
-            with path.open("r+b") as handle:
-                handle.seek(-1, os.SEEK_END)
-                if handle.read(1) not in {b"\n", b"\r"}:
-                    handle.seek(0, os.SEEK_END)
-                    handle.write(b"\n")
-                    flush_and_fsync(handle)
-        except OSError:
-            # The following append remains authoritative and will surface its
-            # own I/O failure.  This helper must not hide it.
-            return
-
-    def _read_jsonl(self, path: Path, *, limit: int = 500) -> list[dict[str, Any]]:
-        with self._lock:
-            if not path.exists():
-                return []
-            try:
-                lines = path.read_bytes().splitlines()
-            except OSError:
-                return []
-        if limit <= 0:
-            selected_lines = lines
-        else:
-            selected_lines = lines[-max(1, min(limit, 5000)) :]
-        events: list[dict[str, Any]] = []
-        for raw_line in selected_lines:
-            try:
-                line = raw_line.decode("utf-8")
-                payload = json.loads(line)
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                continue
-            if isinstance(payload, dict):
-                events.append(payload)
-        return events
-
-    def _project_agent_progress(
-        self, *, include_deleted: bool = False, include_replacement_tombstones: bool = False,
-        include_retained: bool = False,
-    ) -> dict[str, dict[str, Any]]:
-        progress: dict[str, dict[str, Any]] = {}
-        deleted: set[str] = set()
-
-        def projection_key(progress_id: str, session_id: str, project_root: str) -> str:
-            normalized_root = (
-                command_safety.normalize_filesystem_path(project_root) if project_root else ""
-            )
-            return f"{session_id}\0{normalized_root}\0{progress_id}"
-
-        paths = reversed(iter_jsonl_generations(self.agent_progress_log_path)) if include_retained else (self.agent_progress_log_path,)
-        progress_events = (event for path in paths for event in self._read_jsonl(path, limit=0))
-        for event in progress_events:
-            event_name = str(event.get("event") or "")
-            if event_name == "progress_replaced":
-                session_id = str(event.get("sessionId") or "")
-                project_root = str(event.get("projectRoot") or "")
-                normalized_project_root = (
-                    command_safety.normalize_filesystem_path(project_root) if project_root else ""
-                )
-                active_before = {}
-                for existing_key, existing in progress.items():
-                    existing_project = str(existing.get("projectRoot") or "")
-                    same_session = str(existing.get("sessionId") or "") == session_id
-                    same_project = (
-                        command_safety.normalize_filesystem_path(existing_project)
-                        == normalized_project_root
-                        if normalized_project_root and existing_project
-                        else existing_project == project_root
-                    )
-                    if same_session and same_project:
-                        if existing_key not in deleted and existing.get("status") != "deleted":
-                            active_before[existing_key] = existing
-                        deleted.add(existing_key)
-                for item in ensure_list(event.get("items")):
-                    if not isinstance(item, dict):
-                        continue
-                    progress_id = str(item.get("progressId") or item.get("id") or "").strip()
-                    if not progress_id:
-                        continue
-                    item_key = projection_key(progress_id, session_id, project_root)
-                    deleted.discard(item_key)
-                    previous = active_before.get(item_key, {})
-                    progress[item_key] = {
-                        **previous,
-                        **item,
-                        "id": progress_id,
-                        "progressId": progress_id,
-                        "projectRoot": project_root,
-                        "sessionId": session_id,
-                        "createdAt": previous.get("createdAt") or event.get("createdAt"),
-                        "updatedAt": event.get("updatedAt") or event.get("createdAt") or previous.get("updatedAt"),
-                    }
-                continue
-            progress_id = str(event.get("progressId") or "").strip()
-            if not progress_id:
-                continue
-            event_session = str(event.get("sessionId") or "")
-            event_project = str(event.get("projectRoot") or "")
-            item_key = projection_key(progress_id, event_session, event_project)
-            if str(event.get("status") or "") == "deleted" or event_name == "progress_deleted":
-                deleted.add(item_key)
-            previous = progress.get(item_key, {})
-            progress[item_key] = {
-                **previous,
-                **event,
-                # Preserve the already-published identity of a provable legacy creation.
-                "instanceId": event.get("instanceId") or previous.get("instanceId") or (
-                    "todo:" + event["id"] + ":0" if event_name == "progress_created" and event.get("id") else None),
-                "id": progress_id,
-                "progressId": progress_id,
-                "createdAt": previous.get("createdAt") or event.get("createdAt"),
-                "updatedAt": event.get("updatedAt") or event.get("createdAt") or previous.get("updatedAt"),
-            }
-        for item in progress.values():
-            if item.get("investigation") is None:
-                item.pop("investigation", None)
-            if "visualFeedbackHistory" in item:
-                project_legacy_visual_feedback(item)
-        if include_deleted:
-            return progress
-        return {
-            item_key: item for item_key, item in progress.items()
-            if item_key not in deleted and (include_replacement_tombstones or item.get("status") != "deleted")
-        }
-
-    def _project_agent_memory(self, *, include_deleted: bool = False) -> dict[str, dict[str, Any]]:
-        return self._agent_memory_store.project(include_deleted=include_deleted)
-
-    def _serialize_user_constraints(
-        self,
-        snapshot: UserConstraintsSnapshot,
-        include_error: bool = False,
-    ) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "status": snapshot.status,
-            "path": str(snapshot.path),
-            "enabled": bool(snapshot.content),
-            "message": snapshot.message,
-            "characterCount": len(snapshot.content),
-        }
-        if include_error and snapshot.error:
-            payload["error"] = snapshot.error
-        return payload
-
-    def _inject_user_constraints(
-        self,
-        params: dict[str, Any],
-        tool: AgentTool,
-        snapshot: UserConstraintsSnapshot,
-    ) -> dict[str, Any]:
-        if not snapshot.content:
-            return dict(params)
-        if tool.category not in {"read/debug", "plan/preview", "supervised-write", "advanced"}:
-            return dict(params)
-        return self._with_user_constraints(params, snapshot)
-
-    def _with_user_constraints(
-        self,
-        params: dict[str, Any],
-        snapshot: UserConstraintsSnapshot,
-        *,
-        include_content: bool | None = None,
-        append_instruction: bool = True,
-    ) -> dict[str, Any]:
-        enriched = dict(params)
-        if include_content is None:
-            include_content = len(snapshot.content) <= USER_CONSTRAINTS_INLINE_CHARACTER_LIMIT
-        enriched["_vrcforge_user_constraints"] = self._user_constraints_payload(
-            snapshot,
-            include_content=include_content,
-        )
-        if include_content:
-            enriched.setdefault("user_constraints", snapshot.content)
-            enriched.setdefault("userConstraints", snapshot.content)
-        instruction = enriched.get("instruction")
-        if not append_instruction:
-            return enriched
-        constraints_block = self._user_constraints_instruction_block(
-            snapshot,
-            include_content=include_content,
-            content_hash=str(enriched["_vrcforge_user_constraints"].get("contentHash") or ""),
-        )
-        if isinstance(instruction, str) and instruction.strip():
-            if constraints_block.strip() not in instruction:
-                enriched["instruction"] = instruction.rstrip() + constraints_block
-        elif "instruction" in enriched or any(
-            key in enriched for key in ("avatar", "avatar_path", "avatarPath", "inventory", "changes", "adjustments")
-        ):
-            enriched["instruction"] = "Follow the user constraints below." + constraints_block
-        return enriched
-
-    def _user_constraints_payload(
-        self,
-        snapshot: UserConstraintsSnapshot,
-        *,
-        include_content: bool,
-    ) -> dict[str, Any]:
-        content_hash = hashlib.sha256(snapshot.content.encode("utf-8")).hexdigest() if snapshot.content else ""
-        preview = snapshot.content[:USER_CONSTRAINTS_PREVIEW_CHARACTER_LIMIT]
-        payload: dict[str, Any] = {
-            "source": "user_agents_md",
-            "path": str(snapshot.path),
-            "contentHash": content_hash,
-            "contentLength": len(snapshot.content),
-            "contentPreview": preview,
-            "contentInline": bool(include_content),
-        }
-        if include_content:
-            payload["content"] = snapshot.content
-        else:
-            payload["contentRedacted"] = True
-        return payload
-
-    def _user_constraints_instruction_block(
-        self,
-        snapshot: UserConstraintsSnapshot,
-        *,
-        include_content: bool,
-        content_hash: str,
-    ) -> str:
-        if include_content:
-            return (
-                "\n\nUser constraints from %LOCALAPPDATA%\\VRCForge\\agentic-app\\AGENTS.md:\n"
-                f"{snapshot.content}"
-            )
-        return (
-            "\n\nUser constraints are active in %LOCALAPPDATA%\\VRCForge\\agentic-app\\AGENTS.md "
-            f"(sha256={content_hash}, characters={len(snapshot.content)}). "
-            "The full text is kept out of tool parameters to avoid oversized Unity/MCP command lines."
-        )
-
 
     def _serialize_tool(self, tool: AgentTool, config: AgentGatewayConfig) -> dict[str, Any]:
         model_invocable = not tool.requires_user_activation or self._desktop.computer_use_model_invocable(config)
@@ -10897,38 +9970,6 @@ def extract_approval_id(obj: Any) -> str:
 
     _visit(obj)
     return found
-
-
-def find_current_pending_question(steps: Any, questions: AgentQuestionService | None = None, *,
-                                  session_id: str = "", project_root: str = "") -> dict[str, Any] | None:
-    """Find a question created by this turn, excluding resumed history."""
-
-    if not isinstance(steps, list):
-        return None
-    for step in reversed(steps):
-        if not isinstance(step, dict) or bool(step.get("historical")):
-            continue
-        if session_id and not step.get("recordedInteraction"):
-            continue
-        if questions is None and str(ensure_dict(step.get("outcome")).get("status") or "") not in {"needs_user_action", "awaiting_approval"}:
-            continue
-        question_id = str(
-            ensure_dict(ensure_dict(step.get("result")).get("question")).get("questionId")
-            or ""
-        ).strip()
-        if question_id and questions is not None:
-            if session_id:
-                try:
-                    current = questions.get_scoped(question_id, session_id=session_id, project_root=project_root)
-                except AgentQuestionServiceError:
-                    continue
-            else:
-                current = questions._project(include_answered=True).get(question_id, {})
-            if current.get("status") != "pending":
-                continue
-        if question_id or step.get("recordedInteraction") is True:
-            return step
-    return None
 
 
 def runtime_step_failure_class(payload: Any) -> str:

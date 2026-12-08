@@ -32,7 +32,7 @@ from backend.common import redaction, values as backend_values
 from backend.tools import contracts as tool_contracts
 from backend.workspace import guard as workspace_guard
 import dashboard_server
-from agent_gateway import find_current_pending_question
+from backend.tasks.questions import find_current_pending_question
 from approved_unity_execution import current_approved_unity_execution
 from agent_harness_journey import RuntimeJourneyReceiptAuthority
 from agent_task_loop import (
@@ -2746,7 +2746,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         with patch.object(gateway.runtime_planner, "native_conversation_binding", return_value="test-native-binding"), patch.object(
             gateway.runtime_planner, "plan_agent_turn", return_value={"planner": "llm", "reply": "I cannot finish yet.",
                 "nextStep": "done", "completionClaim": {"satisfied": False}}
-        ), patch("agent_gateway.find_current_pending_question", return_value=pending):
+        ), patch("backend.tasks.questions.find_current_pending_question", return_value=pending):
             result = gateway.runtime_message({"message": "Inspect this project.", "projectRoot": str(project),
                                               "session_id": "native-human-final-session", "_projectContextActive": True})
         assert result["plan"]["reply"] == "I cannot finish yet."

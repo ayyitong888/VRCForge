@@ -74,12 +74,14 @@ from skinned_mesh_recovery import probe_remap_recovery_readback
 
 from backend.application import chats as chat_application
 from backend.application import projects as projects_application
+from backend.application import memory as memory_application, reflection as reflection_application
 from backend.sessions import handoff as session_handoff_storage, repair as session_repair
 from backend.sessions import attachments
 from backend.sessions import history as session_history
 from backend.sessions import project_index
 from backend.sessions import transcripts
 from backend.transport.http import attachments as attachment_routes, chats as chat_routes
+from backend.transport.http.memory import build_memory_routers, build_notes_router
 from backend.transport.http.resources import build_resources_router
 from backend.transport import auth as http_auth
 from backend.transport.auth import (
@@ -128,6 +130,11 @@ from backend.transport.http.shaders import build_shader_http_routes
 from backend.transport.http.vision import build_vision_http_routes
 from backend.transport.http.handoff import build_handoff_fork_router, build_handoff_read_router
 from backend.transport.http.home import build_router as build_home_router
+from backend.application.goals import BackgroundGoalActions
+from backend.transport.http import goals as goal_routes
+from backend.transport.http.progress import build_progress_router
+from backend.transport.http import questions as question_routes
+from backend.transport.http import subagents as subagent_routes
 from backend.transport.http.runs import build_runs_http_routes
 from backend.sessions import timeline as run_timeline
 from dashboard_foundation import read_vrcforge_version
@@ -211,9 +218,9 @@ from cross_session_conversation_service import (
 )
 from agent_runtime_event_projection import is_sub_agent_wait, project_runtime_turn_event
 import runtime_queue_port as runtime_queue_ports
-from agent_goal_service import AgentGoalServiceError
-from approval_auto_review import review_auto_approval, review_auto_shell
+from backend.tasks.goals import AgentGoalServiceError
 from agent_goal_store import GOAL_DELIVERY_RESULT_SCHEMA
+from approval_auto_review import review_auto_approval, review_auto_shell
 from authoritative_unity_writes import (
     AuthoritativeUnityWriteError,
     authoritative_unity_write_has_strict_result,
@@ -418,9 +425,9 @@ from memory_review_dashboard_adapter import (
     MEMORY_REVIEW_AUDIT_SCAN_MAX_ROWS,
     MemoryReviewDashboardAdapter,
 )
-from memory_consolidation_sources import MemoryScope
 from memory_review_composition import MemoryReviewComposition, MemoryReviewCompositionPorts, build_memory_review_composition
-from memory_review_host import build_memory_review_router
+from backend.reflection import scheduler as review_scheduler, service as reflection_service
+from backend.transport.http.reflection import build_reflection_router
 from backend.transport.http.oauth import build_chatgpt_oauth_router
 from backend.transport.http.providers import build_configuration_router, build_provider_tools_router
 from telegram_bot_routes import build_telegram_router
@@ -894,26 +901,12 @@ from dashboard_api_models import (
     AgentRuntimeMessageRequest,
     AgentHarnessJourneyReceiptRequest,
     AgentRuntimeCancelRequest,
-    AgentGoalCreateRequest,
-    AgentGoalUpdateRequest,
     AgentGoalWakeRequest,
-    AgentGoalOwnerBindRequest,
-    AgentGoalDeliveryMaterializeRequest,
-    AgentGoalDeliveryDeferRequest,
-    AgentGoalBackgroundAcknowledgeItem,
-    AgentGoalBackgroundAcknowledgeRequest,
-    AgentProgressItemRequest,
-    AgentProgressReplaceRequest,
-    AgentQuestionCreateRequest,
     AgentQuestionAnswerRequest,
-    AgentMemoryCreateRequest,
-    AgentMemoryDeleteRequest,
-    AgentMemoryClearRequest,
     AgentApprovalRevisionRequest,
     AgentApprovalScopeRequest,
     AgentPermissionRequest,
     AdvancedSettingsRequest,
-    AgentNotesRequest,
     ChatTranscriptsRequest,
     SessionHandoffSendRequest,
     ExternalAgentConnectorRequest,
@@ -1387,6 +1380,7 @@ AGENT_GATEWAY = AgentGateway(
         {"changed": True},
     ),
     background_activity_started=memory_review_idle_gate.signal_activity,
+    progress_config=PROVIDER_CONFIGURATION.current_api_config,
     runtime_turn_completed=broadcast_runtime_turn_completed,
     runtime_status_changed=broadcast_runtime_status,
     runtime_timeline_changed=broadcast_runtime_status,
@@ -1558,13 +1552,9 @@ def session_handoff_runtime() -> SessionHandoffService:
 
 RUNTIME_LANE_BUDGET = RuntimeLaneBudget()
 BACKGROUND_GOAL_PREFLIGHT = ProviderPreflightCache(provider_probe.probe_background_goal_provider)
-
-
-async def broadcast_background_goal_state(_state: dict[str, Any]) -> None:
-    await EVENT_BUS.broadcast("agentGoals", AGENT_GATEWAY.goal.list_agent_goals())
-    await EVENT_BUS.broadcast("agentGoalBackground", AGENT_GATEWAY.goal.agent_goal_background_state())
-
-
+BACKGROUND_GOALS = BackgroundGoalActions(
+    AGENT_GATEWAY.goal, EVENT_BUS.broadcast, DASHBOARD_LOGS.emit_log, BACKGROUND_GOAL_WAKE_DRAIN_TASKS,
+)
 BACKGROUND_GOAL_COORDINATOR = BackgroundGoalDeliveryCoordinator(
     goal=AGENT_GATEWAY.goal,
     approval=AGENT_GATEWAY.goal,
@@ -1572,37 +1562,13 @@ BACKGROUND_GOAL_COORDINATOR = BackgroundGoalDeliveryCoordinator(
         execute=AGENT_GATEWAY.runtime_message,
         request_cancel=AGENT_GATEWAY.request_runtime_cancel,
     ),
-    events=GoalEventPort(state_changed=broadcast_background_goal_state),
+    events=GoalEventPort(state_changed=BACKGROUND_GOALS.broadcast_background_goal_state),
     lifecycle=GoalLifecyclePort(
         lane_budget=RUNTIME_LANE_BUDGET,
         preflight=BACKGROUND_GOAL_PREFLIGHT,
     ),
 )
 
-
-async def drain_timed_out_goal_wake(worker: asyncio.Task[dict[str, Any]]) -> None:
-    try:
-        payload = await worker
-    except BaseException:
-        return
-    delivery = ensure_dict(payload.get("delivery")) if isinstance(payload, dict) else {}
-    delivery_id = str(delivery.get("deliveryId") or "")
-    if not delivery_id:
-        return
-    try:
-        state = await asyncio.to_thread(
-            AGENT_GATEWAY.goal.defer_agent_goal_delivery_wake_timeout,
-            delivery_id,
-        )
-        await broadcast_background_goal_state(state)
-    except Exception as exc:  # noqa: BLE001 - startup recovery remains the final fallback.
-        DASHBOARD_LOGS.emit_log("warn", "agent", "Timed-out goal wake drain had a warning.", {"error": str(exc)})
-
-
-def track_timed_out_goal_wake(worker: asyncio.Task[dict[str, Any]]) -> None:
-    drain_task = asyncio.create_task(drain_timed_out_goal_wake(worker))
-    BACKGROUND_GOAL_WAKE_DRAIN_TASKS.add(drain_task)
-    drain_task.add_done_callback(BACKGROUND_GOAL_WAKE_DRAIN_TASKS.discard)
 BACKEND_OWNER_LEASE = BackendOwnerLease(lambda: AGENT_GATEWAY.audit_dir / "backend-owner.lock")
 # 子代理角色与执行全部由 sub_agent_delegate 域模块提供：
 # 统一经 AGENT_GATEWAY.runtime_skills 的 allowlist 路径分发，
@@ -2007,7 +1973,9 @@ async def on_startup() -> None:
     if STATUS_MONITOR_TASK is None or STATUS_MONITOR_TASK.done():
         STATUS_MONITOR_TASK = asyncio.create_task(status_monitor_loop())
     if BACKGROUND_GOAL_MONITOR_TASK is None or BACKGROUND_GOAL_MONITOR_TASK.done():
-        BACKGROUND_GOAL_MONITOR_TASK = asyncio.create_task(background_goal_monitor_loop())
+        BACKGROUND_GOAL_MONITOR_TASK = asyncio.create_task(BACKGROUND_GOALS.background_goal_monitor_loop(
+            MEMORY_REVIEW.host.schedule_due_background, MEMORY_REVIEW_BACKGROUND_BLOCKER,
+        ))
     if STARTUP_DEFERRED_MAINTENANCE_TASK is None or STARTUP_DEFERRED_MAINTENANCE_TASK.done():
         STARTUP_DEFERRED_MAINTENANCE_TASK = asyncio.create_task(_run_deferred_startup_maintenance())
 
@@ -2510,11 +2478,11 @@ def read_app_runtime_snapshot(
         runs = AGENT_GATEWAY.runtime_runs.list_runs(limit=40, session_id=sessionId, project_root=projectRoot, include_details=False)
         desktop_actions = AGENT_GATEWAY.desktop.list_desktop_actions(limit=8, session_id=sessionId, project_root=projectRoot)
         goals = AGENT_GATEWAY.goal.list_agent_goals(limit=8, session_id=sessionId, project_root=projectRoot)
-        progress = AGENT_GATEWAY.list_agent_progress(limit=12, session_id=sessionId, project_root=projectRoot)
+        progress = AGENT_GATEWAY.progress.list(limit=12, session_id=sessionId, project_root=projectRoot)
         questions = AGENT_GATEWAY.questions.list(
             limit=6, session_id=sessionId, project_root=projectRoot, include_answered=True, keep_active=True,
         )
-        memory = AGENT_GATEWAY.list_agent_memory(limit=8, project_root=projectRoot)
+        memory = AGENT_GATEWAY.memory.list(limit=8, project_root=projectRoot)
     else:
         runs = {"ok": True, "schema": "vrcforge.runtime_runs.v1", "runs": [], "events": [], "count": 0}
         desktop_actions = {"ok": True, "schema": "vrcforge.desktop_actions.v1", "actions": [], "count": 0}
@@ -3051,7 +3019,7 @@ async def _execute_app_agent_runtime_message(
     )
     await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
     if runtime_request.goal_delivery_id:
-        await broadcast_background_goal_state({})
+        await BACKGROUND_GOALS.broadcast_background_goal_state({})
     return payload
 
 
@@ -3187,7 +3155,7 @@ def app_agent_compact(request: AgentCompactRequest) -> dict[str, Any]:
                     record_compact_provider_receipt(provider_receipts, getattr(response, "usage", None))
                     return str(getattr(response, "text", "") or "")
                 summarizer = summarize
-            todo_items = AGENT_GATEWAY.list_agent_progress(
+            todo_items = AGENT_GATEWAY.progress.list(
                 project_root=request.project_root, session_id=request.session_id,
             )["items"] if request.session_id else []
             from agent_native_handoff_blocks import project_legacy_handoff_blocks
@@ -3338,42 +3306,10 @@ app.include_router(build_desktop_actions_router(
 ))
 
 
-@app.get("/api/app/agent/goals")
-def app_agent_goals(limit: int = 50, sessionId: str = "", projectRoot: str = "") -> dict[str, Any]:
-    return AGENT_GATEWAY.goal.list_agent_goals(limit=limit, session_id=sessionId, project_root=projectRoot)
-
-
-@app.get("/api/app/agent/goals/due")
-def app_due_agent_goals(limit: int = 20, sessionId: str = "", projectRoot: str = "") -> dict[str, Any]:
-    return AGENT_GATEWAY.goal.list_due_agent_goals(limit=limit, session_id=sessionId, project_root=projectRoot)
-
-
-@app.post("/api/app/agent/goals")
-async def app_create_agent_goal(request: AgentGoalCreateRequest) -> dict[str, Any]:
-    params: dict[str, Any] = {
-        "title": request.title,
-        "goal": request.goal,
-        "summary": request.summary,
-        "sessionId": request.session_id,
-        "chatId": request.chat_id,
-        "projectPath": request.project_path,
-        "projectRoot": request.project_root,
-    }
-    # 只有显式提供时才透传唤醒字段：Goal owner 用“键是否存在”区分“清除”与“保持不变”。
-    if "wake_at" in request.model_fields_set:
-        params["wakeAt"] = request.wake_at
-    if "wake_every_minutes" in request.model_fields_set:
-        params["wakeEveryMinutes"] = request.wake_every_minutes
-    if request.source_message_id:
-        params["sourceMessageId"] = request.source_message_id
-    if request.acceptance_checks is not None:
-        params["acceptanceChecks"] = request.acceptance_checks
-    try:
-        payload = AGENT_GATEWAY.goal.create_agent_goal(params)
-    except AgentGoalServiceError as exc:
-        raise runtime_http_error("agent_goal_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentGoals", AGENT_GATEWAY.goal.list_agent_goals(limit=30, session_id=request.session_id or ""))
-    return payload
+goal_routes.goals = AGENT_GATEWAY.goal
+goal_routes.events = EVENT_BUS
+goal_routes.background = BACKGROUND_GOALS
+app.include_router(goal_routes.collection)
 
 
 @app.post("/api/app/agent/goals/{goal_id}/wake")
@@ -3395,10 +3331,10 @@ async def app_wake_agent_goal(goal_id: str, request: AgentGoalWakeRequest) -> di
             timeout=PHASE_TIMEOUT_SECONDS["wake"],
         )
     except TimeoutError as exc:
-        track_timed_out_goal_wake(worker)
+        BACKGROUND_GOALS.track_timed_out_goal_wake(worker)
         raise HTTPException(status_code=504, detail="Background goal wake timed out.") from exc
     except asyncio.CancelledError:
-        track_timed_out_goal_wake(worker)
+        BACKGROUND_GOALS.track_timed_out_goal_wake(worker)
         raise
     except AgentGoalServiceError as exc:
         raise runtime_http_error("agent_goal_request_failed", exc.status_code, exc) from exc
@@ -3406,204 +3342,11 @@ async def app_wake_agent_goal(goal_id: str, request: AgentGoalWakeRequest) -> di
     return payload
 
 
-@app.post("/api/app/agent/goals/{goal_id}/bind-owner")
-async def app_bind_agent_goal_owner(goal_id: str, request: AgentGoalOwnerBindRequest) -> dict[str, Any]:
-    try:
-        payload = AGENT_GATEWAY.goal.bind_agent_goal_owner(
-            goal_id,
-            {
-                "sessionId": request.session_id,
-                "chatId": request.chat_id,
-                "projectRoot": request.project_root,
-            },
-        )
-    except AgentGoalServiceError as exc:
-        raise runtime_http_error("agent_goal_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentGoals", AGENT_GATEWAY.goal.list_agent_goals(limit=30, session_id=request.session_id or ""))
-    return payload
-
-
-@app.get("/api/app/agent/goals/deliveries/recoverable")
-def app_recoverable_agent_goal_deliveries(limit: int = 20, chatId: str = "") -> dict[str, Any]:
-    return AGENT_GATEWAY.goal.list_recoverable_agent_goal_deliveries(limit=limit, chat_id=chatId)
-
-
-@app.get("/api/app/agent/goals/background")
-def app_agent_goal_background_state(chatId: str = "") -> dict[str, Any]:
-    return AGENT_GATEWAY.goal.agent_goal_background_state(chat_id=chatId)
-
-
-@app.post("/api/app/agent/goals/background/ack")
-async def app_acknowledge_agent_goal_background_state(
-    request: AgentGoalBackgroundAcknowledgeRequest,
-) -> dict[str, Any]:
-    try:
-        payload = AGENT_GATEWAY.goal.acknowledge_agent_goal_background_state(
-            chat_id=request.chat_id,
-            delivery_ids=[
-                {
-                    "deliveryId": item.delivery_id,
-                    "expectedRevision": item.expected_revision,
-                }
-                for item in request.deliveries
-            ]
-            or request.delivery_ids,
-            kind=request.kind,
-        )
-    except AgentGoalServiceError as exc:
-        raise runtime_http_error("agent_goal_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentGoalBackground", payload)
-    return payload
-
-
-@app.post("/api/app/agent/goals/deliveries/{delivery_id}/materialized")
-async def app_materialize_agent_goal_delivery(
-    delivery_id: str,
-    request: AgentGoalDeliveryMaterializeRequest,
-) -> dict[str, Any]:
-    try:
-        payload = AGENT_GATEWAY.goal.materialize_agent_goal_delivery(
-            delivery_id,
-            {"chatId": request.chat_id, "expectedRevision": request.expected_revision},
-        )
-    except AgentGoalServiceError as exc:
-        raise runtime_http_error("agent_goal_request_failed", exc.status_code, exc) from exc
-    return payload
-
-
-@app.post("/api/app/agent/goals/deliveries/{delivery_id}/defer")
-async def app_defer_agent_goal_delivery(
-    delivery_id: str,
-    request: AgentGoalDeliveryDeferRequest,
-) -> dict[str, Any]:
-    try:
-        payload = AGENT_GATEWAY.goal.defer_agent_goal_delivery_handoff(
-            delivery_id,
-            expected_revision=request.expected_revision,
-        )
-    except AgentGoalServiceError as exc:
-        raise runtime_http_error("agent_goal_request_failed", exc.status_code, exc) from exc
-    await broadcast_background_goal_state({})
-    return payload
-
-
-@app.post("/api/app/agent/goals/{goal_id}")
-async def app_update_agent_goal(goal_id: str, request: AgentGoalUpdateRequest) -> dict[str, Any]:
-    params: dict[str, Any] = {
-        "status": request.status,
-        "summary": request.summary,
-        "note": request.note,
-        "sessionId": request.session_id,
-        "chatId": request.chat_id,
-        "projectRoot": request.project_root,
-    }
-    if "wake_at" in request.model_fields_set:
-        params["wakeAt"] = request.wake_at
-    if "wake_every_minutes" in request.model_fields_set:
-        params["wakeEveryMinutes"] = request.wake_every_minutes
-    try:
-        payload = AGENT_GATEWAY.goal.update_agent_goal(goal_id, params)
-    except AgentGoalServiceError as exc:
-        raise runtime_http_error("agent_goal_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentGoals", AGENT_GATEWAY.goal.list_agent_goals(limit=30, session_id=request.session_id or ""))
-    return payload
-
-
-@app.get("/api/app/agent/progress")
-def app_agent_progress(limit: int = 50, sessionId: str = "", projectRoot: str = "") -> dict[str, Any]:
-    return AGENT_GATEWAY.list_agent_progress(limit=limit, session_id=sessionId, project_root=projectRoot)
-
-
-@app.post("/api/app/agent/progress/replace")
-async def app_replace_agent_progress(request: AgentProgressReplaceRequest) -> dict[str, Any]:
-    try:
-        payload = AGENT_GATEWAY.replace_agent_progress(
-            {
-                "items": request.items,
-                "plan": request.plan,
-                "sessionId": request.session_id,
-                "projectPath": request.project_path,
-                "projectRoot": request.project_root,
-                "goalDeliveryId": request.goal_delivery_id,
-            }
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("agent_goal_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentProgress", AGENT_GATEWAY.list_agent_progress(limit=30, session_id=request.session_id or "", project_root=request.project_root or ""))
-    return payload
-
-
-@app.post("/api/app/agent/progress")
-async def app_create_agent_progress(request: AgentProgressItemRequest) -> dict[str, Any]:
-    try:
-        payload = AGENT_GATEWAY.create_agent_progress(
-            request.model_dump(by_alias=True, exclude_unset=True),
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("agent_goal_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentProgress", AGENT_GATEWAY.list_agent_progress(limit=30, session_id=request.session_id or "", project_root=request.project_root or ""))
-    return payload
-
-
-@app.post("/api/app/agent/progress/{progress_id}")
-async def app_update_agent_progress(progress_id: str, request: AgentProgressItemRequest) -> dict[str, Any]:
-    try:
-        payload = AGENT_GATEWAY.update_agent_progress(
-            progress_id,
-            request.model_dump(by_alias=True, exclude_unset=True),
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("agent_goal_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentProgress", AGENT_GATEWAY.list_agent_progress(limit=30, session_id=request.session_id or "", project_root=request.project_root or ""))
-    return payload
-
-
-@app.delete("/api/app/agent/progress/{progress_id}")
-async def app_delete_agent_progress(progress_id: str, sessionId: str = "", projectRoot: str = "") -> dict[str, Any]:
-    try:
-        payload = AGENT_GATEWAY.delete_agent_progress(progress_id, {"sessionId": sessionId, "projectRoot": projectRoot})
-    except AgentGatewayError as exc:
-        raise runtime_http_error("agent_goal_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentProgress", AGENT_GATEWAY.list_agent_progress(limit=30, session_id=sessionId or "", project_root=projectRoot or ""))
-    return payload
-
-
-@app.get("/api/app/agent/questions")
-def app_agent_questions(limit: int = 50, sessionId: str = "", projectRoot: str = "", includeAnswered: bool = False,
-                        activeOnly: bool = False, questionId: str = "") -> dict[str, Any]:
-    if questionId:
-        try:
-            question = AGENT_GATEWAY.questions.get_scoped(questionId, session_id=sessionId, project_root=projectRoot)
-        except AgentQuestionServiceError as exc:
-            raise runtime_http_error("agent_goal_request_failed", exc.status_code, exc) from exc
-        return {"ok": True, "schema": "vrcforge.agent_questions.v1", "questions": [question], "count": 1}
-    return AGENT_GATEWAY.questions.list(limit=0 if activeOnly else limit, session_id=sessionId,
-        project_root=projectRoot, include_answered=includeAnswered or activeOnly, keep_active=activeOnly)
-
-
-@app.post("/api/app/agent/questions")
-async def app_create_agent_question(request: AgentQuestionCreateRequest) -> dict[str, Any]:
-    try:
-        payload = AGENT_GATEWAY.questions.create(
-            {
-                "blocking": request.blocking,
-                "kind": request.kind,
-                "header": request.header,
-                "question": request.question,
-                "prompt": request.prompt,
-                "options": request.options,
-                "choices": request.choices,
-                "owner": request.owner,
-                "sessionId": request.session_id,
-                "projectPath": request.project_path,
-                "projectRoot": request.project_root,
-                "goalDeliveryId": request.goal_delivery_id,
-            }
-        )
-    except AgentQuestionServiceError as exc:
-        raise runtime_http_error("agent_goal_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentQuestions", AGENT_GATEWAY.questions.list(limit=30, session_id=request.session_id or "", project_root=request.project_root or "", include_answered=True))
-    return payload
+app.include_router(goal_routes.deliveries)
+app.include_router(build_progress_router(AGENT_GATEWAY.progress, AGENT_GATEWAY.progress_writes, EVENT_BUS))
+question_routes.questions = AGENT_GATEWAY.questions
+question_routes.events = EVENT_BUS
+app.include_router(question_routes.router)
 
 
 @app.post("/api/app/agent/questions/{question_id}/answer")
@@ -3634,11 +3377,11 @@ async def _answer_agent_question(
         raise runtime_http_error("agent_goal_request_failed", exc.status_code, exc) from exc
     await EVENT_BUS.broadcast("agentQuestions", {"questions": [payload["question"]]})
     if payload.get("goalDelivery") is not None:
-        await broadcast_background_goal_state({})
+        await BACKGROUND_GOALS.broadcast_background_goal_state({})
     return payload
 
 
-project_index.bind_state_root(lambda: AGENT_GATEWAY.user_constraints_path.parent)
+project_index.bind_state_root(lambda: AGENT_GATEWAY.instructions.path.parent)
 session_history.bind_runtime_history(session_history.RuntimeHistoryReads(
     read_chat_turn=lambda *args, **kwargs: AGENT_GATEWAY.runtime_runs.read_chat_turn(*args, **kwargs),
     read_terminal_continuation=lambda **kwargs: AGENT_GATEWAY.runtime_runs.read_terminal_continuation(**kwargs),
@@ -3652,37 +3395,13 @@ transcripts.bind_storage_logs(
 )
 
 
-def _resolve_memory_review_settings(settings: Settings) -> Settings:
-    """Use the active provider's advertised lightweight text model for review."""
-    config = ProviderApiConfig(
-        provider=normalize_provider_name(settings.llm_provider),
-        api_key=str(settings.llm_api_key or ""),
-        base_url=str(settings.llm_base_url or ""),
-        model=str(settings.llm_model or ""),
-        api_type=getattr(settings, "llm_api_type", None),
-        thinking_level=str(settings.gemini_thinking_level or ""),
-    )
-    resolved = PROVIDER_MODEL_CATALOG.resolve_review_config(config, discover=False)
-    if resolved.model == config.model and resolved.api_type == config.api_type:
-        return settings
-    return replace(
-        settings,
-        llm_model=resolved.model,
-        llm_api_type=resolved.api_type,
-        gemini_thinking_level=resolved.thinking_level,
-    )
-
-
 MEMORY_REVIEW: MemoryReviewComposition = build_memory_review_composition(
     MemoryReviewCompositionPorts(
-        accepted_memory_store=AGENT_GATEWAY.agent_memory_store,
+        accepted_memory_store=AGENT_GATEWAY.memory.store,
         review_root=lambda: AGENT_GATEWAY.audit_dir / "memory-review",
         shared_state_lock=AGENT_GATEWAY._lock,
         audit_append_lock=AGENT_GATEWAY._audit_append_lock,
-        list_memory=lambda limit, project_root: AGENT_GATEWAY.list_agent_memory(
-            limit=limit,
-            project_root=project_root,
-        ),
+        list_memory=lambda limit, project_root: AGENT_GATEWAY.memory.list(limit=limit, project_root=project_root),
         acquire_background_project_read=AGENT_GATEWAY.approval_transactions.try_acquire_background_project_read,
         release_background_project_read=AGENT_GATEWAY.approval_transactions.release_background_project_read,
         idle_gate=memory_review_idle_gate,
@@ -3713,12 +3432,19 @@ MEMORY_REVIEW: MemoryReviewComposition = build_memory_review_composition(
                 limit=500,
             ),
             audit_log_path=lambda: AGENT_GATEWAY.audit_log_path,
-            collect_investigation_records=lambda project, chats: collect_investigation_records(AGENT_GATEWAY, project, chats),
+            collect_investigation_records=partial(
+                collect_investigation_records, list_diagnostics=AGENT_GATEWAY.memory.store.list_diagnostic_records,
+                progress=AGENT_GATEWAY.progress, questions_store=AGENT_GATEWAY.questions,
+                runtime_runs=AGENT_GATEWAY.runtime_runs, lookup_tool=AGENT_GATEWAY._tools.get,
+                is_write_tool=AGENT_GATEWAY._write_handlers.__contains__, resources=AGENT_GATEWAY.resources,
+            ),
             load_provider_settings=lambda: load_dashboard_settings(ConnectionRequest()),
             normalize_provider=normalize_provider_name,
             provider_display_name=provider_display_name,
             provider_requires_api_key=provider_requires_api_key,
-            resolve_review_settings=_resolve_memory_review_settings,
+            resolve_review_settings=partial(
+                reflection_service._resolve_memory_review_settings, provider_model_catalog=PROVIDER_MODEL_CATALOG,
+            ),
         ),
         broadcast=EVENT_BUS.broadcast,
         emit_warning=lambda failure_class: DASHBOARD_LOGS.emit_log(
@@ -3735,46 +3461,26 @@ MEMORY_REVIEW: MemoryReviewComposition = build_memory_review_composition(
         sub_agent_source_commit_lock=SUB_AGENT_COLLABORATION.source_commit_lock,
     )
 )
-AGENT_GATEWAY.set_memory_preferences_provider(MEMORY_REVIEW.service.memory_preferences)
+AGENT_GATEWAY.memory_access.bind_preferences(MEMORY_REVIEW.service.memory_preferences)
 del memory_review_idle_gate
-app.include_router(build_memory_review_router(MEMORY_REVIEW.host))
+app.include_router(build_reflection_router(MEMORY_REVIEW))
+MEMORY_REVIEW_BACKGROUND_BLOCKER = partial(
+    review_scheduler.memory_review_background_blocker,
+    backend_owner_lease=BACKEND_OWNER_LEASE,
+    approval_transactions=AGENT_GATEWAY.approval_transactions,
+    checkpoint_recovery=AGENT_GATEWAY.checkpoint_recovery,
+    desktop=AGENT_GATEWAY.desktop,
+    runtime_lane_budget=RUNTIME_LANE_BUDGET,
+    runtime_sessions=AGENT_GATEWAY.runtime_sessions,
+)
 
 
-@app.get("/api/app/agent/memory")
-def app_agent_memory(limit: int = 50, projectRoot: str = "", scope: str = "") -> dict[str, Any]:
-    return AGENT_GATEWAY.list_agent_memory(limit=limit, project_root=projectRoot, scope=scope)
-
-
-@app.post("/api/app/agent/memory")
-async def app_create_agent_memory(request: AgentMemoryCreateRequest) -> dict[str, Any]:
-    try:
-        payload = AGENT_GATEWAY.create_agent_memory(
-            {
-                "text": request.text,
-                "content": request.content,
-                "scope": request.scope,
-                "kind": request.kind,
-                "source": request.source,
-                "projectPath": request.project_path,
-                "projectRoot": request.project_root,
-            }
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("internal_error", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentMemory", AGENT_GATEWAY.list_agent_memory(limit=30, project_root=request.project_root or ""))
-    return payload
-
-
-@app.delete("/api/app/agent/memory/{memory_id}")
-async def app_delete_agent_memory(memory_id: str, request: AgentMemoryDeleteRequest | None = None) -> dict[str, Any]:
-    try:
-        payload = AGENT_GATEWAY.delete_agent_memory(memory_id, {"reason": request.reason if request else ""})
-    except AgentGatewayError as exc:
-        raise runtime_http_error("internal_error", exc.status_code, exc) from exc
-    await asyncio.to_thread(MEMORY_REVIEW.service.reconcile_external_memory_deletions, [memory_id])
-    await EVENT_BUS.broadcast("agentMemory", AGENT_GATEWAY.list_agent_memory(limit=30))
-    await MEMORY_REVIEW.notify_review_changed()
-    return payload
+MEMORY_RECORDS_ROUTER, MEMORY_CLEAR_ROUTER = build_memory_routers(
+    AGENT_GATEWAY.memory_access, EVENT_BUS,
+    delete_and_reconcile=partial(reflection_application.delete_memory_and_reconcile, AGENT_GATEWAY.memory, MEMORY_REVIEW),
+    clear_and_reconcile=partial(reflection_application.clear_memory_and_reconcile, AGENT_GATEWAY.memory, MEMORY_REVIEW),
+)
+app.include_router(MEMORY_RECORDS_ROUTER)
 
 
 chat_actions = chat_application.ChatActions(
@@ -3782,23 +3488,13 @@ chat_actions = chat_application.ChatActions(
     cancel=lambda params: AGENT_GATEWAY.request_runtime_cancel(params),
     idle_guard=lambda session, **kwargs: AGENT_GATEWAY.runtime_session_idle_guard(session, **kwargs),
     broadcast=lambda name, payload: EVENT_BUS.broadcast(name, payload), logs=DASHBOARD_LOGS,
-    capture_memory=lambda groups: capture_automatic_memory_after_chat_storage(groups),
+    capture_memory=partial(memory_application.capture_automatic_memory_after_chat_storage,
+                           capture=MEMORY_REVIEW.service.capture_automatic_chat_sources),
     notify_review_changed=MEMORY_REVIEW.notify_review_changed,
 )
 chat_routes.actions = chat_actions
 app.include_router(chat_routes.deletion)
-
-
-@app.post("/api/app/agent/memory/clear")
-async def app_clear_agent_memory(request: AgentMemoryClearRequest) -> dict[str, Any]:
-    try:
-        payload = AGENT_GATEWAY.clear_agent_memory({"scope": request.scope, "reason": request.reason, "projectRoot": request.project_root})
-    except AgentGatewayError as exc:
-        raise runtime_http_error("internal_error", exc.status_code, exc) from exc
-    await asyncio.to_thread(MEMORY_REVIEW.service.reconcile_external_memory_deletions)
-    await EVENT_BUS.broadcast("agentMemory", AGENT_GATEWAY.list_agent_memory(limit=30, project_root=request.project_root or ""))
-    await MEMORY_REVIEW.notify_review_changed()
-    return payload
+app.include_router(MEMORY_CLEAR_ROUTER)
 
 
 @app.get("/api/app/agent/approvals")
@@ -3933,7 +3629,7 @@ async def app_request_restore_interrupted_apply_recovery(recovery_id: str) -> di
     denied_goal = payload.get("goalDelivery")
     await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
     if denied_goal is not None:
-        await broadcast_background_goal_state({})
+        await BACKGROUND_GOALS.broadcast_background_goal_state({})
     return payload
 
 
@@ -4314,7 +4010,7 @@ async def app_agent_approve_and_execute(
             raise runtime_http_error("approval_request_failed", exc.status_code, exc) from exc
     await _publish_app_approval_result(payload)
     if linked_delivery_id:
-        await broadcast_background_goal_state({})
+        await BACKGROUND_GOALS.broadcast_background_goal_state({})
     return public_approval_http_payload(payload)
 
 
@@ -4363,7 +4059,7 @@ async def app_agent_reject(
     denied_goal = payload.get("goalDelivery")
     await _publish_app_approval_result(payload)
     if denied_goal is not None:
-        await broadcast_background_goal_state({})
+        await BACKGROUND_GOALS.broadcast_background_goal_state({})
     return public_approval_http_payload(payload)
 
 
@@ -4414,50 +4110,17 @@ async def app_agent_request_approval_revision(approval_id: str, request: AgentAp
     denied_goal = payload.get("goalDelivery")
     await _publish_app_approval_result(payload)
     if denied_goal is not None:
-        await broadcast_background_goal_state({})
+        await BACKGROUND_GOALS.broadcast_background_goal_state({})
     return public_approval_http_payload(payload)
 
 
-@app.get("/api/app/agent-notes")
-def read_agent_notes() -> dict[str, Any]:
-    path = AGENT_GATEWAY.user_constraints_path
-    content = ""
-    if path.exists():
-        try:
-            content = path.read_text(encoding="utf-8")
-        except OSError as exc:
-            raise HTTPException(status_code=500, detail=f"无法读取 AGENTS.md: {exc}") from exc
-    return {"ok": True, "path": str(path), "exists": path.exists(), "content": content}
-
-
-@app.post("/api/app/agent-notes")
-async def write_agent_notes(request: AgentNotesRequest) -> dict[str, Any]:
-    path = AGENT_GATEWAY.user_constraints_path
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(request.content, encoding="utf-8")
-    except OSError as exc:
-        raise HTTPException(status_code=500, detail=f"无法写入 AGENTS.md: {exc}") from exc
-    await EVENT_BUS.broadcast("agentNotesUpdated", {"path": str(path), "bytes": len(request.content.encode("utf-8"))})
-    return {"ok": True, "path": str(path), "bytes": len(request.content.encode("utf-8"))}
+app.include_router(build_notes_router(AGENT_GATEWAY.instructions, EVENT_BUS))
 
 
 AGENT_GATEWAY.checkpoint_recovery.bind_project_chat_checkpoint_lock(transcripts.CHAT_TRANSCRIPTS_LOCK)
 
 
 app.include_router(chat_routes.documents)
-
-
-def capture_automatic_memory_after_chat_storage(
-    groups: list[tuple[MemoryScope, str, list[dict[str, Any]]]],
-) -> dict[str, int]:
-    """The chat write has committed; failure here is deliberately non-blocking."""
-    totals = {"eligibleCount": 0, "acceptedCount": 0, "conflictCount": 0}
-    for scope, project_root, grouped_chats in groups:
-        result = MEMORY_REVIEW.service.capture_automatic_chat_sources(grouped_chats, scope=scope, project_root=project_root)
-        for key in totals:
-            totals[key] += int(result.get(key) or 0)
-    return totals
 
 
 def _app_conversation_context(source: Mapping[str, Any]) -> dict[str, Any]:
@@ -4476,7 +4139,7 @@ def _app_handoff_destination(source: Mapping[str, Any], project_path: str) -> tu
     source_path = str(source.get("projectPath") or "")
     if key and source_path and key == project_index.normalize_chat_project_key(source_path):
         return source_path, str(source.get("projectType") or "unity")
-    for entry in workspace_projects.load_project_prefs(workspace_projects.project_prefs_path(AGENT_GATEWAY.user_constraints_path)).get("customProjects", []):
+    for entry in workspace_projects.load_project_prefs(workspace_projects.project_prefs_path(AGENT_GATEWAY.instructions.path)).get("customProjects", []):
         if key and key == project_index.normalize_chat_project_key(entry["path"]):
             return entry["path"], entry["projectType"]
     for path in projects_application.registered_project_paths():
@@ -4593,7 +4256,7 @@ for _handoff_action_name in ("deliver", "accept", "dismiss", "cancel", "pause", 
 app.include_router(attachment_routes.router)
 
 workspace_projects.PROJECT_LIFECYCLES = ProjectLifecycleService(
-    prefs_path=workspace_projects.project_prefs_path(AGENT_GATEWAY.user_constraints_path),
+    prefs_path=workspace_projects.project_prefs_path(AGENT_GATEWAY.instructions.path),
     receipts_dir=unity_results.DASHBOARD_ARTIFACTS_DIR / "project-lifecycle-receipts",
     template_roots=workspace_projects.project_lifecycle_template_roots(),
 )
@@ -4608,7 +4271,7 @@ workspace_projects.PROJECT_CATALOG_REGISTRATIONS = ProjectCatalogRegistrationSer
 
 
 app.include_router(project_routes.build_project_prefs_router(
-    lambda: workspace_projects.project_prefs_path(AGENT_GATEWAY.user_constraints_path), EVENT_BUS,
+    lambda: workspace_projects.project_prefs_path(AGENT_GATEWAY.instructions.path), EVENT_BUS,
 ))
 
 
@@ -5089,13 +4752,8 @@ async def app_package_install_request(request: PackageInstallPlanRequest) -> dic
     return payload
 
 
-@app.get("/api/app/sub-agents")
-def app_list_sub_agents(
-    includeEvents: bool = False, limit: int = 50, parentChatId: str | None = None
-) -> dict[str, Any]:
-    return SUB_AGENT_COLLABORATION.list_tasks(
-        include_events=includeEvents, limit=limit, parent_chat_id=parentChatId,
-    )
+subagent_routes.queries = SUB_AGENT_COLLABORATION
+app.include_router(subagent_routes.collection)
 
 
 @app.post("/api/app/sub-agents")
@@ -5127,12 +4785,7 @@ async def app_create_sub_agent(request: SubAgentCreateRequest) -> dict[str, Any]
     return payload
 
 
-@app.get("/api/app/sub-agents/{task_id}")
-def app_get_sub_agent(task_id: str) -> dict[str, Any]:
-    payload = SUB_AGENT_COLLABORATION.get_task(task_id, include_events=True)
-    if not payload.get("ok"):
-        raise HTTPException(status_code=404, detail=payload.get("error") or "Sub-agent task was not found.")
-    return payload
+app.include_router(subagent_routes.detail)
 
 
 @app.post("/api/app/sub-agents/{task_id}/cancel")
@@ -6231,7 +5884,7 @@ def _quarantine_broken_user_skill(candidate: dict[str, Any]) -> bool:
     raw = resolved_source.read_bytes()
     if hashlib.sha256(raw).hexdigest() != expected_digest:
         return False
-    app_state_root = AGENT_GATEWAY.user_constraints_path.parent
+    app_state_root = AGENT_GATEWAY.instructions.path.parent
     quarantine_root = app_state_root / "quarantine" / "skills"
     quarantine_chain = (
         app_state_root,
@@ -6346,13 +5999,13 @@ def _session_store_targets(context: dict[str, Any]) -> list[SessionStoreTarget]:
         ),
         SessionStoreTarget(
             "session.agent-progress",
-            AGENT_GATEWAY.agent_progress_log_path,
+            AGENT_GATEWAY.progress.log_path,
             "app_owned",
             "jsonl",
             ("vrcforge.agent_progress.v1",),
             schema_required=True,
             required_string_fields=("id", "createdAt", "event"),
-            guard_root=AGENT_GATEWAY.agent_progress_log_path.parent,
+            guard_root=AGENT_GATEWAY.progress.log_path.parent,
         ),
         SessionStoreTarget(
             "session.agent-questions",
@@ -7177,7 +6830,7 @@ async def call_agent_tool(tool_name: str, request: Request, tool_request: AgentT
     session_id = str(params.get("sessionId") or params.get("session_id") or "")
     project_root = str(params.get("projectRoot") or params.get("project_root") or params.get("projectPath") or "")
     if tool_name.startswith("vrcforge_progress_"):
-        await EVENT_BUS.broadcast("agentProgress", AGENT_GATEWAY.list_agent_progress(limit=30, session_id=session_id, project_root=project_root))
+        await EVENT_BUS.broadcast("agentProgress", AGENT_GATEWAY.progress.list(limit=30, session_id=session_id, project_root=project_root))
     elif tool_name in {"vrcforge_ask_user", "vrcforge_call_user"}:
         await EVENT_BUS.broadcast("agentQuestions", AGENT_GATEWAY.questions.list(limit=30, session_id=session_id, project_root=project_root, include_answered=True))
     elif tool_name == "vrcforge_agent_desktop_action":
@@ -7185,7 +6838,7 @@ async def call_agent_tool(tool_name: str, request: Request, tool_request: AgentT
     elif tool_name == "vrcforge_apply_approved":
         await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
         if isinstance(payload, dict) and payload.get("goalDelivery") is not None:
-            await broadcast_background_goal_state({})
+            await BACKGROUND_GOALS.broadcast_background_goal_state({})
     return payload
 
 
@@ -7216,7 +6869,7 @@ async def reject_agent_approval(approval_id: str, request: Request) -> dict[str,
         raise runtime_http_error("approval_request_failed", exc.status_code, exc) from exc
     await EVENT_BUS.broadcast("agentApprovals", {"approvals": [display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
     if payload.get("goalDelivery") is not None:
-        await broadcast_background_goal_state({})
+        await BACKGROUND_GOALS.broadcast_background_goal_state({})
     return payload
 
 
@@ -8854,7 +8507,7 @@ class _RuntimePlannerCompactor:
         self._input_estimates: dict[tuple[str, str, str, str], tuple[int, int]] = {}
 
     def admit_project_memory(self, project_root: str, result: Mapping[str, Any]) -> None:
-        AGENT_GATEWAY.admit_verified_project_memory(
+        AGENT_GATEWAY.memory_access.admit_verified_project_memory(
             project_root, result.get("memoryCandidates", ()), result.get("_memoryEvidence", ()),
         )
 
@@ -8934,7 +8587,7 @@ class _RuntimePlannerCompactor:
             prior_handoff=metadata.get("_priorHandoff"),
             native_narrative=native_narrative,
             capture_project_memory=bool(session_id and project_root and metadata.get("_projectMemoryAllowed")
-                                        and AGENT_GATEWAY.memory_preferences()["crossSessionEnabled"]),
+                                        and AGENT_GATEWAY.memory_access.preferences()["crossSessionEnabled"]),
             prior_narrative=str(metadata.get("_priorNarrative") or ""),
             project_root=project_root if native_narrative and session_id else "",
             pending_write_sources=pending_writes,
@@ -9687,46 +9340,6 @@ async def status_monitor_loop() -> None:
         await asyncio.sleep(workspace_selection.DASHBOARD_STATE.status_push_interval_seconds)
 
 
-def memory_review_background_blocker() -> str:
-    if not BACKEND_OWNER_LEASE.owned:
-        return "not_backend_owner"
-    if any(
-        str(item.get("status") or "") == "pending"
-        for item in AGENT_GATEWAY.approval_transactions.list_approvals(include_expired=False)
-        if isinstance(item, dict)
-    ):
-        return "pending_approval"
-    if AGENT_GATEWAY.approval_transactions.has_in_flight_project_write():
-        return "active_project_write"
-    if any(
-        recovery.get("needsUserAttention") is not False
-        or ensure_dict(recovery.get("lastRecheck")).get("status") != "verified"
-        for recovery in AGENT_GATEWAY.checkpoint_recovery._active_apply_recoveries()
-    ):
-        return "active_project_recovery"
-    active_desktop = AGENT_GATEWAY.desktop.list_active_desktop_actions(limit=1)
-    if int(active_desktop.get("count") or len(active_desktop.get("actions") or [])) > 0:
-        return "active_desktop_action"
-    if int(RUNTIME_LANE_BUDGET.snapshot().get("interactive") or 0) > 0:
-        return "interactive_lane_active"
-    if AGENT_GATEWAY.runtime_sessions.session_busy():
-        return "interactive_run_active"
-    return ""
-
-
-async def background_goal_monitor_loop() -> None:
-    while True:
-        try:
-            payload = await asyncio.to_thread(AGENT_GATEWAY.goal.reconcile_agent_goal_watchdogs)
-            if payload.get("deliveries") or payload.get("reminders"):
-                await broadcast_background_goal_state({})
-        except Exception as exc:  # noqa: BLE001 - monitoring must not interrupt the core runtime.
-            DASHBOARD_LOGS.emit_log("warn", "agent", "Background goal monitor check had a warning.", {"error": str(exc)})
-        try:
-            await MEMORY_REVIEW.host.schedule_due_background(memory_review_background_blocker)
-        except Exception:  # noqa: BLE001 - Memory Review cannot interrupt Goal monitoring.
-            DASHBOARD_LOGS.emit_log("warn", "agent", "Memory Review monitor check had a bounded warning.", {"failureClass": "monitor"})
-        await asyncio.sleep(30)
 
 
 def _repair_phase(phase_id: str, status: str, message: str, detail: Any = None) -> dict[str, Any]:
@@ -13480,7 +13093,7 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_progress_list",
         "List the current user-visible TODO items shown in the upper-right workspace rail for this session or project.",
         "read/debug",
-        lambda params: AGENT_GATEWAY.list_agent_progress(
+        lambda params: AGENT_GATEWAY.progress.list(
             limit=int(ensure_dict(params or {}).get("limit") or 50),
             session_id=str(
                 ensure_dict(params or {}).get("sessionId")
@@ -13500,21 +13113,21 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_progress_replace",
         "When to use: start a short user-visible TODO list before working on a new task with several meaningful stages, or when the user asks for a list. Pass items (or plan) as an array. Explicit [] clears the scoped list. When NOT to use: simple requests or single-item updates. Negative example: read a requested setting directly without creating a plan for that lookup.",
         "plan/preview",
-        lambda params: AGENT_GATEWAY.replace_agent_progress(params or {}),
+        lambda params: AGENT_GATEWAY.progress_writes.replace(params or {}),
         effect="session",
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_progress_create",
         "When to use: create one user-visible TODO item in the upper-right workspace rail without replacing the existing list; supply title (or step/content). When NOT to use: replacing the entire plan or duplicating an existing TODO item.",
         "plan/preview",
-        lambda params: AGENT_GATEWAY.create_agent_progress(params or {}),
+        lambda params: AGENT_GATEWAY.progress_writes.create(params or {}),
         effect="session",
     )
     AGENT_GATEWAY.register_tool(
         "vrcforge_progress_update",
         "When to use: update one user-visible TODO item's title, summary, order, or status in the upper-right workspace rail as the task changes; identify it with progressId (or id). When NOT to use: creating a new item or guessing an unknown item ID.",
         "plan/preview",
-        lambda params: AGENT_GATEWAY.update_agent_progress(
+        lambda params: AGENT_GATEWAY.progress_writes.update(
             str(ensure_dict(params or {}).get("progressId") or ensure_dict(params or {}).get("id") or ""),
             params or {},
         ),
@@ -13524,7 +13137,7 @@ def register_agent_gateway_tools() -> None:
         "vrcforge_progress_delete",
         "When to use: delete one obsolete user-visible TODO item from the upper-right workspace rail using its exact progressId (or id). When NOT to use: marking a completed item or replacing the whole plan.",
         "plan/preview",
-        lambda params: AGENT_GATEWAY.delete_agent_progress(
+        lambda params: AGENT_GATEWAY.progress_writes.delete(
             str(ensure_dict(params or {}).get("progressId") or ensure_dict(params or {}).get("id") or ""),
             params or {},
         ),
@@ -16196,7 +15809,7 @@ RUNTIME_PLANNER = RuntimePlannerService(
     model=_RUNTIME_PLANNER_MODEL,
     compactor=_RuntimePlannerCompactor(_RUNTIME_PLANNER_TURN, _RUNTIME_PLANNER_MODEL),
     turn=_RUNTIME_PLANNER_TURN,
-    global_instructions=lambda: AGENT_GATEWAY.read_user_constraints().content,
+    global_instructions=lambda: AGENT_GATEWAY.instructions.read().content,
     tool_image_reader=_read_native_tool_image_resource,
 )
 AGENT_GATEWAY.bind_runtime_planner(RUNTIME_PLANNER)
