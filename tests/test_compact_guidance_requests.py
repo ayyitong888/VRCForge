@@ -266,7 +266,11 @@ def test_native_provider_history_suppresses_legacy_reread_only_in_generated_bloc
     ]
     projected = context_instructions.project_provider_history(planner.turn_scope.metadata, history)
     assert projected[0]["content"] == MODEL_HANDOFF_PREFIX + fact + after
-    assert json.loads(projected[1]["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):]) == {"archivedGuidanceReads": [locator]}
+    context = json.loads(projected[1]["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
+    assert context["archivedGuidanceReads"] == [locator]
+    assert context["historicalGuidanceNotes"]["quotes"] == [
+        f"`bodyVisible=false`，archive `{archive_id}`。", old_line,
+    ]
     assert projected[2]["content"] == old_line
     assert old_line in history[0]["content"] and "guidanceReadStatus" in history[1]["content"]
 
@@ -293,16 +297,18 @@ def test_legacy_skill_delivery_note_does_not_schedule_a_read_or_discard_its_task
     _, planner, _, _ = fixture(prior=False)
     archive_id = "b" * 64 + ":13"
     source = {"name": "wardrobe", "file": "SKILL.md", "archiveId": archive_id, "bodyVisible": False}
-    delivery = (f"继续前读取当前安装的 `wardrobe`，文件 `SKILL.md`，archive `{archive_id}`。"
-                "当前记录 `bodyVisible=false`。保留作者原装，尚未保存场景。")
+    receipt = (f"继续前读取当前安装的 `wardrobe`，文件 `SKILL.md`，archive `{archive_id}`。"
+               "当前记录 `bodyVisible=false`。")
+    before, after = "先核对当前实例。", "保留作者原装，尚未保存场景。"
+    delivery = before + receipt + after
     action = "核对当前实例的参数预算。"
     history = [{"role": "assistant", "content": MODEL_HANDOFF_PREFIX + action + "\n" + delivery},
                native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({
                    "archivedGuidanceReads": [source], "guidanceReadStatus": "Earlier coverage hint."})),
                {"role": "user", "content": delivery}]
     projected = context_instructions.project_provider_history(planner.turn_scope.metadata, history)
-    assert projected[0]["content"] == MODEL_HANDOFF_PREFIX + action
+    assert projected[0]["content"] == MODEL_HANDOFF_PREFIX + action + "\n" + before + after
     ctx = json.loads(projected[1]["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
-    assert ctx["historicalGuidanceNotes"]["quotes"] == [delivery]
+    assert ctx["historicalGuidanceNotes"]["quotes"] == [receipt]
     assert "guidanceRecovery" not in ctx
     assert projected[2] == history[2]

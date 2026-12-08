@@ -1135,7 +1135,8 @@ def test_successful_prerequisite_cannot_close_partial_write(tmp_path, report_blo
     assert all(event.get("payload", {}).get("summary") != "Connection verified."
                for event in result.get("timeline", ()) if event.get("kind") == "assistant")
     if report_blocker:
-        assert result["plan"]["nextStep"] == "tool_failed"
+        assert result["plan"]["nextStep"] == "paused"
+        assert result["plan"]["completionGate"]["status"] == "partial"
         assert result["plan"]["reply"] == "The import started and its asset readback is still missing."
     else:
         assert result["plan"]["nextStep"] == "paused"

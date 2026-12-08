@@ -657,9 +657,12 @@ class TurnEngine:
             sources = [s for s in sources if s["name"] != source["name"] or
                        (s["version"] == source["version"] and s["file"] != source["file"])]
             sources.append(source)
-        result["sources"] = []
         try:
             result["sources"] = service.current_sources(sources)
+        except (OSError, ValueError, RuntimeError) as exc:
+            result["sources"] = sources
+            result["diagnostics"] = [{"stage": "current_sources", "status": "unknown", "message": type(exc).__name__}]
+        try:
             clues = service.clue_snapshot()
             if clues and (investigation or blocker):
                 query = "\n".join(filter(None, (intent, (blocker or {}).get("reason"),
@@ -668,7 +671,7 @@ class TurnEngine:
                                          selection={"query": query}, clues=clues, expand=True,
                                          method_details_only=True)
         except (OSError, ValueError, RuntimeError) as exc:
-            result["diagnostics"] = [{"stage": "lookup", "status": "failed", "message": type(exc).__name__}]
+            result.setdefault("diagnostics", []).append({"stage": "lookup", "status": "failed", "message": type(exc).__name__})
         return result, blocker or previous_blocker
 
     def runtime_observe(self, session_id: str | None = None, project_root: str = "") -> dict[str, Any]:

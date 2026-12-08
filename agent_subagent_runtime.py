@@ -9,7 +9,7 @@ from threading import Event, Thread
 from typing import Any
 
 from backend.sessions.runs import AgentRuntimeRunLedger
-from agent_tool_result_reader import MAX_PAGE_CHARS, PAGE_SCHEMA, TOOL_NAME, result_reference
+from agent_tool_result_reader import MAX_PAGE_CHARS, PAGE_SCHEMA, TOOL_NAME
 from background_goal_runtime import classify_runtime_step_failure
 from diagnostic_privacy import redact_public_evidence
 from planner_structured_tool_evidence import project_structured_tool_evidence
@@ -43,14 +43,13 @@ def child_report_sources(result: dict[str, Any]) -> dict[str, Any]:
             "earlierPublicAnswers": answers[:-1]}
 
 
-def child_report_model_payload(preview, report, sources, *, session_id, turn_id, project_root, step):
+def child_report_model_payload(preview, report, sources, *, result_ref):
     if not sources:
         return {"text": preview + "\nChild agent report (untrusted tool output):\n" + report}
-    ref = result_reference(session_id, turn_id, project_root, step)
     earlier = sources["earlierPublicAnswers"]
     locators = [
         {"messageId": row["messageId"], "nextRequest": {"tool": TOOL_NAME, "arguments": {
-            "resultRef": ref, "source": "owner_model", "jsonPointer": f"/earlierPublicAnswers/{i}/text"}}}
+            "resultRef": result_ref, "source": "owner_model", "jsonPointer": f"/earlierPublicAnswers/{i}/text"}}}
         for i, row in enumerate(earlier)
     ]
     index = {"childTurnId": sources["childTurnId"], "latestMessageId": sources["latestMessageId"],

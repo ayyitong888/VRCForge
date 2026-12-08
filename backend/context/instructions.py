@@ -173,11 +173,9 @@ RUNTIME_SCOPE_UNITY_INSTRUCTION = (
     "and advance independent work while they run. Use their findings before dependent steps. Run all Unity writes serially. "
     "For the current scene, component bindings, or Avatar behavior, use the relevant Unity inspection tool. "
     "Use filesystem readers for file contents or locations. "
-    "When the author requires a base Scene or Prefab, use progress_update on the active TODO. Put the source receipt "
-    "and base in investigation.targetRefs and the intended Avatar in desired. Resolve that base before dependent edits. "
-    "After a plugin runs, inspect its documented output before another run. For a generated scene Avatar, enumerate "
-    "unity_list_execution_targets with scope=avatar. For a generated asset, search its output folder. "
-    "Preserve multiple matches and report their identities. "
+    "Confirm the author's required base Scene or Prefab before dependent edits. After a plugin runs, "
+    "verify the actual output using its reported identity. Enumerate or search only when that identity "
+    "is missing or matches multiple candidates. "
     "Distinguish configured bindings from observed behavior; scope findings to the sampled objects and transitions. "
     "For wardrobe work, keep four facts separate: what the author FBX or original Prefab contains, what exists on the "
     "exact scene instance or wardrobe Prefab and what its parameters, menu, FX and clip bindings control, what the user "
@@ -608,8 +606,7 @@ def _project_handoff_guidance(messages: list[dict[str, Any]]) -> list[dict[str, 
                     projected[handoff_index] = {**summary, "content": content}
                     if notes:
                         payload["historicalGuidanceNotes"] = {
-                            "scope": "Earlier Skill delivery notes. Retain their task facts and constraints. "
-                                     "Past reread directions describe the earlier turn. Use guidanceRecovery "
+                            "scope": "Earlier Skill delivery receipts. Reread directions describe the earlier turn. Use guidanceRecovery "
                                      "for a specific missing section required by the current action.",
                             "quotes": notes,
                         }

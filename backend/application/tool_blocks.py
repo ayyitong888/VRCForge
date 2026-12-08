@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
 from backend.common.values import ensure_dict
-from backend.context import selection as context_selection
 from backend.tools import scoped_catalog
 from backend.tools.contracts import (
     EXPOSURE_LAYER_EXECUTION as RUNTIME_PLANNER_EXECUTION_LAYER,
@@ -32,6 +31,16 @@ class InternalToolBlocks:
     desktop: Any
     build_registry: Callable
     skill_scope: ContextVar
+
+    def _available_names(self, catalog):
+        loop = self.skill_scope.get()
+        if loop is None:
+            return None
+        names = self.sessions.native_available_tool_names(loop.session_id, loop.turn_id)
+        if names is None:
+            return None
+        return {tool.name for tool in catalog.visible_tools
+                if tool.name in names and not loop.skill_policy_block_reason(tool.runtime_name)}
 
     def inventory(self, params: dict[str, Any]) -> dict[str, Any]:
         session_id = str(params.get("sessionId") or params.get("session_id") or "").strip()
@@ -62,19 +71,14 @@ class InternalToolBlocks:
             from tool_discovery_search import search_tool_leaves
             catalog = self.scope.view(self.catalog).read(normalize_exposure_layer(params.get("exposureLayer")), project_context_active=params.get("projectContextActive") is True)
             visible = [t for t in catalog.visible_tools if not t.requires_user_activation or catalog.computer_use_model_invocable]
-            runtime_sessions = self.sessions
-            selections = runtime_sessions.internal_tool_selections(session_id)
-            _, available_tools = context_selection.select_plan_tools(
-                catalog,
-                runtime_sessions.internal_tool_blocks(session_id),
-                {"internalToolSelections": selections},
-                project_context_active=params.get("projectContextActive") is True,
-            )
+            loop = self.skill_scope.get()
+            if loop is not None:
+                visible = [tool for tool in visible if not loop.skill_policy_block_reason(tool.runtime_name)]
             return search_tool_leaves(
                 query.strip(),
                 visible,
-                selections,
-                available_tool_names={tool.name for tool in available_tools},
+                {},
+                available_tool_names=self._available_names(catalog) or set(),
             )
         if not branch or branch in CANONICAL_TOOL_BLOCKS:
             if requested_tools or all_tools:
@@ -117,9 +121,10 @@ class InternalToolBlocks:
             if any(not isinstance(name, str) or not name.strip() for name in requested_tools) or len(set(requested_tools)) != len(requested_tools):
                 return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "tools must contain unique non-empty exact names", "mutationStarted": False}
             exposure_layer = normalize_exposure_layer(params.get("exposureLayer"))
-            leaves = scoped_catalog.internal_tool_block_leaves(self.scope.view(self.catalog).read(
+            routable_catalog = self.scope.view(self.catalog).read(
                 exposure_layer, project_context_active=params.get("projectContextActive") is True,
-            ))
+            )
+            leaves = scoped_catalog.internal_tool_block_leaves(routable_catalog)
             by_name = {str(item["name"]): str(item.get("block") or "") for item in leaves}
             invalid = [name for name in requested_tools if by_name.get(name) != block]
             if invalid:
@@ -137,10 +142,6 @@ class InternalToolBlocks:
                     "expectedBlock": expected_block,
                     "commitState": "not_started",
                 }
-                routable_catalog = self.scope.view(self.catalog).read(
-                    exposure_layer,
-                    project_context_active=params.get("projectContextActive") is True,
-                )
                 activation_required = {
                     tool.name: tool.block for tool in routable_catalog.routable_tools
                     if tool.name in invalid and tool.requires_user_activation
@@ -173,12 +174,19 @@ class InternalToolBlocks:
                             "mutationStarted": False,
                             "commitState": "not_started",
                         }
-                resident = [name for name in requested_tools if by_name.get(name) == "core"]
-                groups, unavailable = group_tool_selection((name for name in requested_tools if name not in resident), by_name)
-                if resident:
-                    response["alreadyAvailableTools"] = resident
-                    response["error"] = "Core tools are already available. Use call_tool with their exact names."
-                    response["nextActions"] = [response["error"]]
+                available = self._available_names(routable_catalog)
+                callable_names = [name for name in requested_tools if available and name in available]
+                resident = [name for name in requested_tools if by_name.get(name) == "core" and name not in callable_names]
+                groups, unavailable = group_tool_selection(
+                    (name for name in requested_tools if name not in callable_names and name not in resident), by_name,
+                )
+                if callable_names:
+                    response["alreadyAvailableTools"] = callable_names
+                    response["nextActions"] = ["Use call_tool for the names in alreadyAvailableTools."]
+                if resident and available is None:
+                    response["data"] = {"expectedBlock": "core", "requestedTools": resident}
+                else:
+                    unavailable.extend(resident)
                 if unavailable:
                     response["unavailableTools"] = unavailable
                 if groups:
@@ -186,7 +194,7 @@ class InternalToolBlocks:
                         {"name": "load_internal_tool_block", "arguments": {"block": owner, "tools": names}}
                         for owner, names in groups.items()
                     ]
-                if expected_block and len(groups) == 1 and not unavailable and not resident:
+                if expected_block and len(groups) == 1 and not unavailable and not resident and not callable_names:
                     response["data"] = {
                         "expectedBlock": expected_block,
                         "tool": invalid_name,

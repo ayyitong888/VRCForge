@@ -7,13 +7,14 @@ from collections.abc import Mapping
 from urllib.parse import urlsplit
 
 from atomic_file_replace import iter_jsonl_generations
-from backend.tasks.progress import _step_refs, _unsuccessful, _use_attribution
+from backend.tasks.progress import _unsuccessful, _use_attribution
 from agent_runtime_input import chat_input_source, legacy_goal_input_ids
 from execution_target import project_root_key
 from memory_consolidation_sources import project_observation, project_scope_key
 from memory_review_host import yield_project_scan_if_requested
 from backend.external.resource_contract import McpResourceError
-from agent_investigation_context import compact_investigation
+from agent_investigation_context import compact_investigation, investigation_receipt
+from agent_progress_evidence import investigation_refs
 
 
 def _rows(path):
@@ -50,28 +51,16 @@ def attribute_uses(gateway, investigation, project, work_item, actions, observat
         _use_attribution(use, experiences, {work_item}, actions, observations)
 
 
-def _receipt(step, action, ref, *, lookup_tool, is_write_tool):
+def _receipt(step, action, ref, *, lookup_tool, is_write_tool, projection=None):
     tool = step.get("tool", "")
     registered = lookup_tool(tool)
     writes = is_write_tool(tool)
     effect = "write" if writes else registered.effective_effect.value if registered else "unknown"
-    result = step.get("result")
-    deliveries = []
-    while isinstance(result, dict):
-        if isinstance(result.get("deliveryRefs"), list):
-            for item in result["deliveryRefs"]:
-                if isinstance(item, str):
-                    _append(deliveries, item)
-        if isinstance(result.get("artifactPath"), str):
-            _append(deliveries, result["artifactPath"])
-        nested = next((result[key] for key in ("result", "payload", "structuredContent", "data")
-                       if isinstance(result.get(key), dict)), None)
-        if nested is None:
-            break
-        result = nested
+    fields, aliases, result = projection or investigation_receipt(step)
     observation = project_observation(result)
     return {"actionId": action, "resultRef": ref, "tool": tool if registered or writes else "", "effect": effect, "status": step.get("status", ""),
-            **({"deliveryRefs": deliveries} if deliveries else {}),
+            "aliases": sorted(alias for alias in aliases if isinstance(alias, str)),
+            **({"deliveryRefs": fields["deliveryRefs"]} if "deliveryRefs" in fields else {}),
             "observation": observation, **({"failure": True} if _unsuccessful(step) else {})}
 
 
@@ -87,16 +76,11 @@ def _update(work, investigation):
         work["issue"] = investigation.get("observed") or investigation.get("currentQuestion")
     if attempt := investigation.get("lastAttempt"):
         _append(work["attempts"], attempt)
-        if attempt.get("actionRef"):
-            work["links"].add(attempt["actionRef"])
-    for field in ("deliveryRefs", "feedbackRefs"):
-        for ref in investigation.get(field, ()):
-            work["links"].add(ref)
+    work["links"].update(investigation_refs(investigation))
+    work["links"].update(investigation.get("feedbackRefs", ()))
     work["feedbackRefs"].update(investigation.get("feedbackRefs", ()))
     for use in investigation.get("useOutcomes", ()):
         _append(work["useOutcomes"], use)
-        if use.get("attribution") != "unresolved":
-            work["links"].update(use[key] for key in ("actionRef", "observationRef") if use.get(key))
 
 
 def _record(work, project, producer, experiences):
@@ -233,13 +217,13 @@ def _internal(project, chats, experiences, *, progress, questions_store, runtime
         for step in event.get("steps", ()):
             if step.get("historical") or not (action := step.get("actionId")):
                 continue
-            reader = step.get("resultRead") or step.get("modelInformationRead") or {}
-            result_ref = reader.get("resultRef") or step.get("operationResource") or action
+            projection = investigation_receipt(step)
+            fields, aliases, _ = projection
+            result_ref = fields.get("resultRef") or fields.get("operationResource") or action
             for work in by_session[event["sessionId"]]:
-                if work["links"].isdisjoint((action, result_ref, step.get("receiptId"))):
+                if work["links"].isdisjoint(aliases):
                     continue
-                receipt = _receipt(step, action, result_ref, lookup_tool=lookup_tool, is_write_tool=is_write_tool)
-                receipt["aliases"] = sorted(ref for ref in _step_refs(step) if isinstance(ref, str))
+                receipt = _receipt(step, action, result_ref, lookup_tool=lookup_tool, is_write_tool=is_write_tool, projection=projection)
                 _append(work["receipts"], receipt)
                 _append(work["sources"], result_ref)
                 _append(work["sources"], step.get("skillActivationReceiptId"))

@@ -1294,6 +1294,20 @@ class SkillPackageService:
                 if isinstance(row, dict)
                 and (mode := row.get("execution", row.get("executionMode", "agentic"))) in ("agentic", "deterministic")}
 
+    def enabled_package_versions(self, package_ids) -> dict[str, str]:
+        """Read version labels for previously read Skills without re-verifying package contents."""
+        entries = self._read_registry_document()["skills"]
+        versions = {}
+        for key in package_ids & entries.keys():
+            row = entries[key]
+            if not isinstance(row, dict) or not isinstance(row.get("enabled", True), bool):
+                raise PackageIntegrityError(f"Installed Skill enable state is unavailable for {key}.")
+            if row.get("enabled", True):
+                if not isinstance(row.get("version"), str):
+                    raise PackageIntegrityError(f"Installed Skill version is unavailable for {key}.")
+                versions[key] = row["version"]
+        return versions
+
     def list_installed(self) -> list[dict[str, Any]]:
         registry = self.load_registry()
         return [

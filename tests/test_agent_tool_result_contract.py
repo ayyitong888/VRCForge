@@ -112,6 +112,39 @@ def test_argument_rejection_preserves_no_change_and_specific_diagnosis():
     assert outcome["why"] == outcome["summary"] == message
 
 
+def test_failure_preserves_browser_correction_and_prefers_reported_error():
+    from types import SimpleNamespace
+    from backend.desktop.browser import execute_browser_turn
+    from backend.desktop.browser_service import BrowserService
+
+    context = SimpleNamespace(session_id="session", turn_id="turn", client_turn_id="client", browser_parent_turn_id="")
+    raw = execute_browser_turn(BrowserService(), context, {"operation": "open", "url": ""},
+                               full_permission=False, cancel_requested=lambda **_: False)
+    assert raw["status"] == "failed"
+    assert normalize_agent_tool_result(raw, write=False)["summary"] == raw["summary"]
+    partial = {"status": "partial", "summary": "Only one step completed.", "error": {"message": "Readback failed."}}
+    assert normalize_agent_tool_result(partial, write=True)["summary"] == "Readback failed."
+    failed = {"status": "failed", "summary": "Operation stopped.", "error": {"reason": "Unsupported input."}}
+    assert normalize_agent_tool_result(failed, write=False)["summary"] == "Unsupported input."
+    unknown = {"status": "unknown", "completionKnown": False, "summary": "Inspect the original write.",
+               "error": {"code": "observation_error"}, "result": {"status": "failed", "errorCode": "readback_failed"}}
+    assert normalize_agent_tool_result(unknown, write=True)["summary"] == unknown["summary"]
+
+
+@pytest.mark.parametrize("total_field", ["textTotalChars", "totalChars"])
+def test_text_page_summary_and_outcome_share_returned_progress(total_field):
+    from operation_context import public_tool_receipt
+
+    page = {"hasMore": True, "textOffset": 0, total_field: 239060, "previewTruncated": True,
+            "nextRequest": {"tool": "read_tool_result", "arguments": {"textOffset": 10360}}}
+    outcome = public_tool_receipt(page, write=False, tool="read_tool_result")["outcome"]
+    assert outcome[total_field] == 239060
+    assert outcome["nextTextOffset"] == 10360
+    assert outcome["previewTruncated"] is True
+    assert all(fact in outcome["summary"] for fact in
+               (f"{total_field}=239060", "nextTextOffset=10360", "previewTruncated=true"))
+
+
 def test_interrupted_envelope_preserves_completed_write_or_partial_step_facts():
     for facts, status in [
         ({"committed": True, "readback": {"value": 17}}, "done"),

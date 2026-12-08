@@ -32,6 +32,50 @@ def test_terminal_claim_preserves_unfinished_write_receipt(receipt_status):
     assert plan["task"]["status"] == ("paused" if receipt_status == "pending" else "failed")
 
 
+@pytest.mark.parametrize("continue_after", [True, False])
+def test_successful_approval_distinguishes_action_from_parent_continuation(continue_after):
+    from backend.application.approvals import public_approval_http_payload
+
+    context = {"schema": TASK_APPROVAL_CONTEXT_SCHEMA, "kind": "write", "tool": "fixture_write",
+               "actionId": "write", "taskId": "parent", "continueAfterApproval": continue_after}
+    receipt = {"ok": True, "committed": True}
+    task = approval_completion(context, raw_result=receipt, outcome={"status": "ok"})
+    execution = {"status": "applied", "outcome": task["outcome"], "taskCompletion": task}
+    payload = {"approval": {"id": "approved", "taskContext": context}, "execution": execution}
+    public = public_approval_http_payload(payload)["execution"]
+    assert public["taskCompletion"]["status"] == ("running" if continue_after else "completed")
+    assert public["outcome"]["status"] == "ok"
+    continued = prepare_approval_task_continuation(payload["approval"], execution)["taskContinuation"]
+    assert (continued["terminalPlan"] is None) == continue_after
+    restored = AgentTaskLoop.from_approval_context(context, continued["completion"])
+    assert restored.completed_action_ids() == ["write"]
+    payload["continuation"] = {"task": {"taskId": "parent", "status": "completed"}}
+    assert public_approval_http_payload(payload)["execution"]["taskCompletion"]["status"] == "completed"
+
+
+@pytest.mark.parametrize("remaining", ["in_progress", "running", "failed"])
+def test_reported_incomplete_write_leaves_parent_work_in_control(remaining):
+    from backend.agent.action_policy import native_incomplete_reply_reason
+
+    loop = AgentTaskLoop("Import the outfit and inspect its materials")
+    loop.record_action(kind="write", tool="import", arguments={}, raw_result={"status": "unknown"},
+                       outcome={"status": "unknown", "summary": "Import persistence unconfirmed"})
+    if remaining != "in_progress":
+        loop.record_action(kind="skill", tool="inspect", arguments={}, raw_result={"status": remaining},
+                           outcome={"status": "ok" if remaining == "running" else "failed"})
+    plan = {"nextStep": "done", "completionClaim": {"satisfied": False}}
+    assessed = loop.gate_terminal(plan)
+    assert assessed["task"]["actions"][0]["outcome"]["status"] == "unknown"
+    if remaining == "in_progress":
+        reason = native_incomplete_reply_reason(plan, assessed, active_todo=[{"status": remaining}],
+            zero_progress=False, native_binding=True, child_read_only=False, task_loop=loop,
+            native_incomplete_reply_continuations=0, native_incomplete_reply_limit=2)
+        assert reason == "completion_claim_false"
+    else:
+        assert assessed["nextStep"] == ("waiting_for_tool" if remaining == "running" else "tool_failed")
+        assert assessed["completionGate"]["status"] == remaining
+
+
 
 def test_tool_call_telemetry_is_preserved_past_legacy_256_boundary() -> None:
     loop = AgentTaskLoop("long read-only task", tool_calls_used=257)
@@ -1243,7 +1287,8 @@ def test_approval_context_binds_identity_and_verifies_terminal_result() -> None:
     )
 
     assert incomplete is not None and incomplete["status"] == "needs_user_action"
-    assert complete is not None and complete["status"] == "completed"
+    assert complete is not None and complete["status"] == "running"
+    assert AgentTaskLoop.from_approval_context(context, complete).completed_action_ids() == [context["actionId"]]
 
 
 def test_approval_continuation_restores_prior_actions_budget_and_identity() -> None:
@@ -1895,8 +1940,9 @@ def test_approval_resume_preserves_older_unresolved_completion_evidence(
     completion = approval_completion(
         context, raw_result={"ok": True}, outcome=ok_outcome("approved change complete"),
     )
-    assert completion is not None and completion["status"] == "completed"
+    assert completion is not None and completion["status"] == "running"
     resumed = AgentTaskLoop.from_approval_context(context, completion)
+    assert context["actionId"] in resumed.completed_action_ids()
     after = resumed.gate_terminal(terminal_claim(resumed))
 
     assert after["nextStep"] == expected_step, (

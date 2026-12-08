@@ -51,7 +51,11 @@ def public_approval_http_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
         if outcome := execution.get("outcome"):
             brief["outcome"] = pick(outcome, "status summary persistenceState")
         if isinstance(execution.get("taskCompletion"), dict):
-            brief["taskCompletion"] = pick(execution["taskCompletion"], "taskId status")
+            task = execution["taskCompletion"]
+            resumed_task = ensure_dict(ensure_dict(payload.get("continuation")).get("task"))
+            if resumed_task.get("status") and resumed_task.get("taskId") == task.get("taskId"):
+                task = resumed_task
+            brief["taskCompletion"] = pick(task, "taskId status")
         if isinstance(result, dict):
             brief["result"] = shell_summary(result) if "exitCode" in result and "command" in result else public_result(result)
             if "resolvedApplyRecoveries" in result:

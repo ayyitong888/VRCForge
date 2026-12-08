@@ -4,6 +4,22 @@ from collections.abc import Mapping
 from typing import Any
 
 
+def investigation_refs(investigation):
+    attempt = investigation.get("lastAttempt") or {}
+    refs = set(investigation.get("deliveryRefs", ())) | set(attempt.get("deliveryRefs", ()))
+    if action := attempt.get("actionRef"):
+        refs.add(action)
+    for use in investigation.get("useOutcomes", ()):
+        if use.get("attribution") != "unresolved":
+            refs.update(use[key] for key in ("actionRef", "observationRef") if use.get(key))
+    return refs
+
+
+def step_refs(step):
+    return {step.get("actionId"), step.get("receiptId"), step.get("operationResource"),
+            (step.get("resultRead") or {}).get("resultRef"), (step.get("modelInformationRead") or {}).get("resultRef")} - {None}
+
+
 def completion_checks(value: Any) -> list[dict[str, Any]]:
     if not isinstance(value, list) or not 1 <= len(value) <= 16:
         raise ValueError("completionChecks must contain 1 to 16 receipt checks.")

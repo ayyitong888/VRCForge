@@ -630,6 +630,54 @@ class AgentSkillRegistryService:
             raise AgentGatewayError("Projected skill state has an invalid schema.", status_code=400)
         return state
 
+    def enabled_skill_versions(self, names: set[str]) -> dict[str, str | None]:
+        """Look up labels for previous reads. Package execution retains its own verification."""
+        from bundled_skill_delivery import application_skill_manifests
+        from skill_packages import SkillPackageService
+        from skill_frontmatter import parse_frontmatter_block
+
+        with self.write_lock:
+            versions = {row["skill_name"]: row["version"] for _, row in application_skill_manifests(names=names)}
+            package_ids = {}
+            root = self._validated_user_skills_root(create=False)
+            if root is None:
+                return versions
+            for name in names - versions.keys():
+                if not SKILL_ID_RE.fullmatch(name):
+                    continue
+                path = root / name / "SKILL.md"
+                try:
+                    size = path.stat().st_size
+                except FileNotFoundError:
+                    continue
+                path = self._validated_user_skill_source({"name": name, "storagePath": str(path)})
+                state = self._load_projected_skill_state(path)
+                if state is not None:
+                    if state["enabled"] and state.get("packageId"):
+                        package_ids[name] = state["packageId"]
+                    elif state["enabled"]:
+                        versions[name] = None
+                    continue
+                # A standalone Skill stores its enable switch in SKILL.md frontmatter.
+                # Stop before the instruction body, which is already in the receipt.
+                if size > USER_SKILL_MANIFEST_MAX_BYTES:
+                    continue
+                with path.open(encoding="utf-8-sig") as stream:
+                    header = []
+                    if stream.readline().rstrip() == "---":
+                        for line in stream:
+                            if line.rstrip() == "---":
+                                break
+                            header.append(line)
+                metadata = parse_frontmatter_block("".join(header))
+                if metadata.get("name", name) == name and normalize_bool(metadata.get("enabled"), True):
+                    versions[name] = None
+            if package_ids:
+                store = SkillPackageService(root.parent / "skill-packages", vrcforge_version="0.0.0")
+                labels = store.enabled_package_versions(set(package_ids.values()))
+                versions.update({name: labels[key] for name, key in package_ids.items() if key in labels})
+            return versions
+
     def find_user_skill(self, skill_id: str) -> dict[str, Any] | None:
         with self.write_lock:
             return self._find_user_skill(skill_id)

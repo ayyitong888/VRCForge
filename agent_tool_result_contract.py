@@ -17,7 +17,7 @@ from tool_failure_guidance import failure_guidance, instruction, search_error, w
 
 from external_tool_result_contract import (
     INCOMPLETE_OPERATION_STATES,
-    PAGE_PROGRESS_FIELDS,
+    page_progress,
     READ_STATUS_SET,
     WRITE_STATUS_SET,
     canonical_result_facts,
@@ -262,7 +262,7 @@ def _structured_error(views: list[Mapping[str, Any]]) -> dict[str, Any]:
         "likelyCauses": _bounded_text_list(source.get("likelyCauses")),
         "nextActions": _bounded_text_list(next_actions),
         "retryable": retryable_value,
-        "summary": str(source.get("summary") or source.get("message") or "").strip()[:600],
+        "summary": _first_text([source], ("summary", "message", "reason")),
     }
     for key, limit in (
         ("provider", 80),
@@ -821,9 +821,8 @@ def normalize_agent_tool_result(
             if failed_checks:
                 failure_views = failed_checks
         projected_error = _structured_error(failure_views)
-        summary = (
-            _first_text(failure_views, ("summary",)) if status == "partial" else ""
-        ) or _first_text(failure_views, ("error", "message")) or projected_error["summary"] or _first_text(failure_views, ("reason",))
+        summary = (_first_text(failure_views, ("error", "message")) or projected_error["summary"]
+                   or _first_text(failure_views, ("reason",)))
         if failed_view is not None and failed_view.get("isError") is True and not summary:
             content = failed_view.get("content")
             if isinstance(content, (list, tuple)):
@@ -831,8 +830,7 @@ def normalize_agent_tool_result(
                     if isinstance(item, Mapping) and isinstance(item.get("text"), str) and item["text"].strip():
                         summary = item["text"].strip()[:600]
                         break
-        summary = summary or projected_error["summary"]
-        summary = summary or str(fallback_summary or f"Tool operation: {status}.").strip()
+        summary = summary or _first_text(views, ("summary",)) or str(fallback_summary or f"Tool operation: {status}.").strip()
         code = projected_error["code"] or _first_text(failure_views, ("code", "errorCode", "reason"))
         if not code and verification["state"] == "failed":
             code = "verification_failed"
@@ -989,9 +987,9 @@ def normalize_agent_tool_result(
     if page is None:
         page = next((view for view in pages if any(isinstance(view.get(flag), bool) for flag in ("hasMore", "truncated", "downscaled"))), None)
     if page is not None:
-        for key in PAGE_PROGRESS_FIELDS:
-            if key != "nextRequest" and key in page:
-                result[key] = _bounded_value(page[key])
+        for key, value_at_key in page_progress(page).items():
+            if key != "nextRequest":
+                result[key] = _bounded_value(value_at_key)
     else:
         for key in ("nextCursor", "remainingCount"):
             if key in owner:

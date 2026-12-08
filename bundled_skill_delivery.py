@@ -129,14 +129,19 @@ def deliver_bundled_docs(
     return {"status": "application-owned", "name": DOCS_SKILL_NAME}
 
 
-def application_skills(version: str | None = None) -> list[dict[str, Any]]:
-    """Return the two fixed bundled agentic sources after manifest validation."""
-    result = []
+def application_skill_manifests(version: str | None = None, *, names=None):
     for source, name, package_id in (
         (bundled_source_dir(), SKILL_NAME, PACKAGE_ID),
         (bundled_docs_source_dir(), DOCS_SKILL_NAME, DOCS_PACKAGE_ID),
     ):
-        manifest = _manifest(source, version or _runtime_version(), name=name, package_id=package_id)
+        if names is None or name in names:
+            yield source, _manifest(source, version or _runtime_version(), name=name, package_id=package_id)
+
+
+def application_skills(version: str | None = None) -> list[dict[str, Any]]:
+    """Return the two fixed bundled agentic sources after manifest validation."""
+    result = []
+    for source, manifest in application_skill_manifests(version):
         file_hashes = {
             relative: hashlib.sha256((source / relative).read_bytes()).hexdigest()
             for relative in manifest["entrypoints"].values()
@@ -146,7 +151,7 @@ def application_skills(version: str | None = None) -> list[dict[str, Any]]:
             separators=(",", ":"), ensure_ascii=False,
         ).encode("utf-8")).hexdigest()
         result.append({
-            "packageId": package_id, "packageVersion": manifest["version"],
+            "packageId": manifest["id"], "packageVersion": manifest["version"],
             "bundleRoot": str(source.resolve()), "storagePath": str((source / "SKILL.md").resolve()),
             "supportFiles": [value for key, value in manifest["entrypoints"].items() if key != "skill"],
             "contentDigest": content_digest,

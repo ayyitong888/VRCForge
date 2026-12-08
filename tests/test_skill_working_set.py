@@ -9,6 +9,43 @@ from responses_native_protocol import build_responses_input
 from tests.test_native_context_compaction import fixture
 
 
+def test_current_read_sources_skip_unrelated_package_verification(tmp_path, monkeypatch):
+    from backend.host import composition
+    from backend.skills.catalog import PROJECTED_SKILL_STATE_NAME, PROJECTED_SKILL_STATE_SCHEMA
+    from skill_packages import REGISTRY_SCHEMA, SkillPackageService
+    from tests.test_external_installed_skill_registry import isolated_installed_skill_gateway, write_installed_skill
+
+    with isolated_installed_skill_gateway(tmp_path):
+        gateway = composition.AGENT_GATEWAY
+        skill = write_installed_skill(tmp_path, "current-guide")
+        write_installed_skill(tmp_path, "disabled-guide", enabled=False)
+        package_id = "com.example.guide"
+        (skill / PROJECTED_SKILL_STATE_NAME).write_text(json.dumps({
+            "schema": PROJECTED_SKILL_STATE_SCHEMA, "packageId": package_id, "enabled": True,
+        }), encoding="utf-8")
+        store = tmp_path / "skill-packages"
+        store.mkdir()
+        (store / "registry.json").write_text(json.dumps({"schema": REGISTRY_SCHEMA, "skills": {
+            package_id: {"enabled": True, "version": "2"},
+            "com.example.other": {"enabled": True, "version": "1"},
+        }}), encoding="utf-8")
+        def unexpected_verification(*args, **kwargs):
+            raise AssertionError("Working-set lookup entered full package verification")
+        monkeypatch.setattr(SkillPackageService, "_validate_registry_entry", unexpected_verification)
+        current = {"name": "current-guide", "file": "SKILL.md", "version": "2"}
+        sources = [current, {**current, "version": "1"}, {**current, "name": "disabled-guide", "version": None}]
+        assert gateway.project_knowledge("").current_sources(sources) == [current]
+
+
+def test_current_source_lookup_failure_preserves_read_receipt_and_marks_unknown():
+    service = KnowledgeContext(lambda: (), installed_catalog=Mock(side_effect=OSError("directory unavailable")))
+    read = {"name": "guide", "file": "SKILL.md", "version": "1"}
+    step = {"tool": "vrcforge_read_installed_skill", "result": {"ok": True, **read, "instructions": "known body"}}
+    work, _ = TurnEngine._runtime_related_knowledge(Mock(), service, "", [], [step], {}, None)
+    assert work["sources"] == [read]
+    assert any(item["status"] == "unknown" for item in work["diagnostics"])
+
+
 def test_known_blocker_does_not_select_an_installed_body_or_call_another_model():
     def entries():
         return [{"name": "fitting", "file": "SKILL.md", "title": "fitting", "scope": "fitting",
@@ -76,8 +113,8 @@ def test_only_requested_file_ranges_remain_in_sdk_and_old_history_stays_recovera
 
 def test_explicit_reads_follow_current_installation_and_keep_recoverable_paired_receipts():
     owner = Mock()
-    versions = [{"name": "guide", "version": "1"}]
-    service = KnowledgeContext(lambda: (), installed_catalog=lambda: {"skills": versions})
+    versions = {"guide": "1"}
+    service = KnowledgeContext(lambda: (), installed_catalog=lambda names: versions)
     read = {"ok": True, "name": "guide", "file": "references/work.md", "version": "1", "content": "first body"}
     step = {"tool": "vrcforge_read_installed_skill", "result": read, "actionId": "a"}
     work, _ = TurnEngine._runtime_related_knowledge(owner, service, "check", [], [step], {}, None)
@@ -91,7 +128,7 @@ def test_explicit_reads_follow_current_installation_and_keep_recoverable_paired_
     scope_skill_receipts(sent, work["sources"])
     assert "first body" not in sent[0]["content"] and "call_first" in sent[0]["content"]
     assert "first body" in sent[1]["content"]
-    versions[0]["version"] = "2"
+    versions["guide"] = "2"
     work, _ = TurnEngine._runtime_related_knowledge(owner, service, "check", [], [], work, None)
     sent = list(original)
     scope_skill_receipts(sent, work["sources"])

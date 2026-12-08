@@ -53,3 +53,44 @@ def test_disputed_capture_keeps_its_origin_and_recorded_version(tmp_path):
     issues = questions.unresolved_visual_feedback(session_id="session", project_root=str(tmp_path))
     issue, = questions.model_visual_feedback(issues)
     assert {key: issue.get(key) for key in evidence} == evidence
+
+
+def test_cited_old_receipts_and_three_uncited_observations_reach_the_focus():
+    refs = ["result-old", "Assets/output.asset", "receipt-old", "operation-old", "action-latest"]
+    work = {"progressId": "item", "status": "in_progress", "investigation": {"deliveryRefs": refs}}
+    steps = [
+        {"actionId": "read", "resultRead": {"resultRef": refs[0]}},
+        {"actionId": "write", "result": {"payload": {"artifactPath": refs[1]}}},
+        {"actionId": "approved", "receiptId": refs[2]},
+        {"actionId": "record", "operationResource": refs[3]},
+        *({"actionId": f"scan-{i}", "resultRead": {"resultRef": f"result-{i}"}} for i in range(4)),
+        {"actionId": refs[4], "resultRead": {"resultRef": "latest"}},
+    ]
+    context, *_ = todo_knowledge_focus({}, [work], steps, False)
+    receipts = context["recentResults"]
+    assert [r["actionId"] for r in receipts] == [
+        "read", "write", "approved", "record", "scan-1", "scan-2", "scan-3", "action-latest",
+    ]
+    assert receipts[1]["deliveryRefs"] == [refs[1]]
+
+
+def test_investigation_history_resolves_artifact_from_attempt_delivery(tmp_path):
+    import json
+    from types import SimpleNamespace
+    from investigation_sources import _internal
+
+    progress, runs, questions = (SimpleNamespace(log_path=tmp_path / name)
+                                 for name in ("progress.jsonl", "runs.jsonl", "questions.jsonl"))
+    project = str(tmp_path)
+    scope = {"sessionId": "session", "projectRoot": project, "createdAt": "2026-12-08"}
+    artifact = "Assets/output.asset"
+    work = {**scope, "id": 1, "event": "progress_created", "progressId": "item",
+            "investigation": {"lastAttempt": {"deliveryRefs": [artifact]}}}
+    step = {"actionId": "apply", "resultRead": {"resultRef": "returned"},
+            "result": {"payload": {"artifactPath": artifact}}}
+    progress.log_path.write_text(json.dumps(work), encoding="utf8")
+    runs.log_path.write_text(json.dumps({**scope, "id": 2, "steps": [step]}), encoding="utf8")
+    records, _ = _internal(project, [], set(), progress=progress, questions_store=questions, runtime_runs=runs,
+                           lookup_tool=lambda _: None, is_write_tool=lambda _: False)
+    receipt, = records[0]["evidence"]["attempts"]
+    assert receipt["evidenceRef"] == "returned" and receipt["deliveryRefs"] == [artifact]

@@ -13,7 +13,7 @@ from typing import Any
 
 import agent_command_safety as command_safety
 from agent_investigation_context import todo_investigation
-from agent_progress_evidence import completion_checks, matched_checks, project_legacy_visual_feedback
+from agent_progress_evidence import completion_checks, matched_checks, project_legacy_visual_feedback, step_refs as _step_refs
 from atomic_file_replace import iter_jsonl_generations
 from backend.common.records import EventJournal
 from backend.common.redaction import redact_sensitive
@@ -74,11 +74,6 @@ def progress_investigation_uses(params: Mapping[str, Any]) -> list[Mapping[str, 
 
 def cited_progress_refs(uses: list[Mapping[str, Any]]) -> set[str]:
     return {use[key] for use in uses for key in ("actionRef", "observationRef") if isinstance(use.get(key), str)}
-
-
-def _step_refs(step):
-    return {step.get("actionId"), step.get("receiptId"), step.get("operationResource"),
-            (step.get("resultRead") or {}).get("resultRef"), (step.get("modelInformationRead") or {}).get("resultRef")} - {None}
 
 
 def _unsuccessful(receipt):

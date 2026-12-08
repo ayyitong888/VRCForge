@@ -526,7 +526,7 @@ def result_continuation(session_id: str, turn_id: str, project_root: str, step: 
 def model_payload_continuation(session_id: str, turn_id: str, project_root: str,
                                step: Mapping[str, Any], payload: object,
                                sanitize: Callable[[object, int], str], *,
-                               authority: str = "untrusted_tool_output") -> dict[str, Any]:
+                               authority: str = "untrusted_tool_output", result_ref: str | None = None) -> dict[str, Any]:
     """Describe an owner-validated model payload without creating another store.
 
     The gateway must attach this descriptor to the same step that owns ``resultRead``
@@ -538,7 +538,7 @@ def model_payload_continuation(session_id: str, turn_id: str, project_root: str,
     # publish a separately projected dict/list for model reading.
     if not isinstance(payload, (dict, list, str, DeferredModelText)):
         return {}
-    ref = result_reference(session_id, turn_id, project_root, step)
+    ref = result_ref or result_reference(session_id, turn_id, project_root, step)
     return {"resultRef": ref, "source": "owner_model", "scope": "current_turn",
             "sourceStep": step["index"], "authority": authority,
             "collections": collection_manifest(payload, sanitize),
@@ -550,7 +550,7 @@ def model_payload_continuation(session_id: str, turn_id: str, project_root: str,
 def retain_model_information(session_id: str, turn_id: str, project_root: str,
                              step: Mapping[str, Any], payload: object,
                              sanitize: Callable[[object, int], str], *,
-                             authority: str = "untrusted_tool_output") -> dict[str, Any]:
+                             authority: str = "untrusted_tool_output", result_ref: str | None = None) -> dict[str, Any]:
     """Return the step attachments for an owner-approved model payload.
 
     The caller owns the authorization decision. This function only packages the
@@ -560,23 +560,23 @@ def retain_model_information(session_id: str, turn_id: str, project_root: str,
     if not authority or not isinstance(payload, (dict, list, str, DeferredModelText)):
         return {}
     descriptor = model_payload_continuation(session_id, turn_id, project_root, step, payload, sanitize,
-                                             authority=authority)
+                                             authority=authority, result_ref=result_ref)
     if not descriptor:
         return {}
     model_information = {"authority": authority, "retainedBy": "agent_tool_result_reader", "payload": payload}
     if isinstance(payload, DeferredModelText):
         return {"modelInformation": model_information, "modelInformationRead": descriptor}
-    # Generate only the first bounded page through the existing reader engine.
-    # The temporary context contains this step alone and is discarded before
-    # returning; no second store or alternate pagination implementation exists.
+    # The owner already holds this step. Only a later reader request needs to
+    # look up the step by its turn-scoped reference.
+    if not session_id or not turn_id:
+        raise PermissionError("Result reads require the owning active runtime turn")
     probe_step = {**dict(step), "modelInformation": model_information,
                   "modelInformationRead": descriptor}
     pointer = "/text" if isinstance(payload, dict) and isinstance(payload.get("text"), str) else ""
-    with bind_tool_result_context(session_id, turn_id, project_root, [probe_step]):
-        first_page = read_tool_result({
-            "resultRef": descriptor["resultRef"], "source": "owner_model",
-            "jsonPointer": pointer, "offset": 0, "limit": 6,
-        }, sanitize=sanitize)
+    request = {"resultRef": descriptor["resultRef"], "source": "owner_model",
+               "jsonPointer": pointer, "offset": 0, "limit": 6}
+    first_page = _retained_page(probe_step, request, RetainedResultPosition.from_request(request),
+                                sanitize, stale={}, host_verification=None)
     return {"modelInformation": model_information,
             "modelInformationRead": {**descriptor, "page": first_page}}
 
@@ -984,6 +984,11 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
     if step is None or (source == "result" and not eligible_result(str(step.get("tool") or ""), step.get("result"))):
         raise PermissionError("Result reference is unavailable in this runtime turn. For an earlier observation, "
                               "open its archiveId or receiptId, or use historyQuery to locate the retained record.")
+    return _retained_page(step, params, position, sanitize, stale=stale, host_verification=host_verification)
+
+
+def _retained_page(step, params, position, sanitize, *, stale, host_verification):
+    ref, source = position.result_ref, position.source
     if source == "owner_model":
         model = step.get("modelInformation")
         if (not isinstance(model, Mapping)

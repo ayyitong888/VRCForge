@@ -895,27 +895,52 @@ def test_sibling_answer_enters_active_turn_after_independent_read(tmp_path):
     assert restored.questions.reconcile_runtime_continuations() == {"queued": 0, "interrupted": 0}
 
 
-def test_deferring_one_review_finishes_independent_work_before_pausing(tmp_path):
+@pytest.mark.parametrize("remaining", ["review", "independent_todo", "partial_write", "other_review"])
+def test_deferring_one_review_finishes_independent_work_before_pausing(tmp_path, remaining):
     session = "native-continuation-session"
     gateway, model = _write_gateway(tmp_path, [
+        *([call("buttons", "vrcforge_ask_user", {"kind": "visual_checkpoint", "question": "Review buttons?", "blocking": False})]
+          if remaining == "other_review" else []),
         call("review", "vrcforge_ask_user", {"kind": "visual_checkpoint", "question": "Review the sleeve?", "blocking": False}),
         call("inspect", "vrcforge_fixture_read", {}),
         call("report", "vrcforge_runtime_action", {"action": "reply", "reply": "Inspection finished; the sleeve review can wait.",
-                                                   "completion_claim": {"satisfied": False}}),
+                                                   "completion_claim": {"satisfied": remaining == "partial_write"}}),
+        *([{"role": "assistant", "content": "The separate work is still open."}] if remaining != "review" else []),
     ], [])
     reviews = []
     gateway.register_tool("vrcforge_ask_user", "When to use: review. When NOT to use: inspect.", "plan/preview",
                           gateway.continuations.create_runtime_question, effect="session")
 
     def inspect(_):
-        [q] = gateway.questions.list(session_id=session)["questions"]
+        questions = {q["question"]: q for q in gateway.questions.list(session_id=session)["questions"]}
+        if remaining == "other_review":
+            gateway.questions.answer(questions["Review buttons?"]["questionId"],
+                                     {"sessionId": session, "answer": "Missing buttons", "resolution": "fail"})
+        q = questions["Review the sleeve?"]
         reviews.append(q["questionId"])
         gateway.questions.answer(q["questionId"], {"sessionId": session, "answer": "Later", "resolution": "later"})
         return {"ok": True, "summary": "Independent inspection complete"}
 
     gateway.register_tool("vrcforge_fixture_read", "When to use: inspect. When NOT to use: change.",
                           "read/debug", inspect, write=False)
-    result = _run(gateway, tmp_path)
-    assert len(reviews) == 1 and len(model.requests) == 3
-    assert result["plan"]["nextStep"] == "paused"
-    assert result["plan"]["completionGate"] == {"status": "pending", "reason": "user_deferred", "questionId": reviews[0]}
+    if remaining == "independent_todo":
+        gateway.progress_writes.replace({"sessionId": session, "projectRoot": str(tmp_path),
+                                        "items": [{"id": "buttons", "title": "Inspect buttons", "status": "in_progress"}]})
+    if remaining == "partial_write":
+        params = {"message": "Finish the outfit", "sessionId": session, "clientTurnId": "defer-write", "projectRoot": str(tmp_path)}
+        context = {**params, "objective": params["message"], "exposureLayer": "execution"}
+        receipt = {"kind": "write", "actionId": "import", "tool": "import_package", "status": "partial",
+                   "outcome": {"status": "partial", "summary": "Asset readback missing", "executionId": "exec-import"}}
+        with gateway.turns.runtime_planner.turn_scope.bind(params):
+            result = gateway.turns.execute(params, task_continuation={"context": {**context, "kind": "write"}, "completion": receipt})
+    else:
+        result = _run(gateway, tmp_path)
+    assert len(reviews) == 1
+    if remaining == "review":
+        assert len(model.requests) == 3
+        assert result["plan"]["nextStep"] == "paused"
+        assert result["plan"]["completionGate"] == {"status": "pending", "reason": "user_deferred", "questionId": reviews[0]}
+    else:
+        assert len(model.requests) == (5 if remaining == "other_review" else 4)
+        correction, = [m for m in model.requests[-1]["messages"] if m.get("tool_call_id") == "report"]
+        assert ("exec-import" if remaining == "partial_write" else "completion_claim_false") in correction["content"]

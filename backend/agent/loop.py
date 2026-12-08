@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from backend.agent import settlement, tool_actions
 from backend.agent.action_policy import (
-    TurnCheckpointPolicy, conflicting_write_receipts, deferred_review_plan, native_incomplete_reply_reason,
+    TurnCheckpointPolicy, conflicting_write_receipts, deferred_review_plan, native_incomplete_reply_reason, waiting_for_deferred_review,
 )
 from backend.agent.read_batch import prepare_read_batch
 from backend.agent.turn_input import workspace_roots
@@ -32,6 +32,7 @@ from agent_tool_result_reader import (
     bind_tool_result_context,
     is_scan_tool,
     result_continuation,
+    result_reference,
     retain_model_information,
 )
 from chat_attachment_vault import bind_attachment_inspection_chat
@@ -513,14 +514,16 @@ def run_turn_body(
         preview = context_assembly.complete_model_information(self.runtime_planner.projection,
             observation, native_contract=bool(native_binding),
         )
+        report_ref = result_reference(session_id, turn_id, project_root, report_step)
         report_payload = child_report_model_payload(
             preview, final_report, member.get("_subAgentReportSources"),
-            session_id=session_id, turn_id=turn_id, project_root=project_root, step=report_step,
+            result_ref=report_ref,
         )
         retained = retain_model_information(
             session_id, turn_id, project_root, report_step,
             report_payload,
             planner_observations.sanitize_planner_observation_text,
+            result_ref=report_ref,
         )
         model_context_steps.append({**report_step, **retained})
         observation.update(retained)
@@ -1670,14 +1673,10 @@ def run_turn_body(
             zero_progress=final_candidate and not substantive_progress,
             conflicting_writes=conflicting_writes,
         )
-        if incomplete_reply_reason:
+        if incomplete_reply_reason and not conflicting_writes:
             if question_tasks.find_current_pending_question(steps, self.questions, session_id=session_id, project_root=project_root):
                 # The model finished the independent work. Settlement returns the pending card.
                 incomplete_reply_reason = ""
-            elif any(issue["questionId"] == latest_feedback.get("questionId") and issue.get("resolution") == "later"
-                     for issue in visual_feedback):
-                last_plan = {**plan, **deferred_review_plan(latest_feedback["questionId"])}
-                break
         completion_gate = ensure_dict(terminal_assessment.get("completionGate"))
         poll_target = completion_gate.get("pollTarget") if completion_gate.get("reason") == "tool_poll_required" else None
         # A model-marked successful reply is already an authored result;
@@ -1939,6 +1938,10 @@ def run_turn_body(
             reminded_pagination_ids.add(pagination_key)
             continue
         elif incomplete_reply_reason:
+            if waiting_for_deferred_review(latest_feedback.get("questionId"), visual_feedback,
+                                           planner_observe.get("activeTodo", []), task_loop, terminal_assessment):
+                last_plan = {**plan, **deferred_review_plan(latest_feedback["questionId"])}
+                break
             native_incomplete_reply_continuations += 1
             feedback_summary = (
                 "The previous native reply was not terminal; required work remains. "

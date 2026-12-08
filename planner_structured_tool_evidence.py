@@ -12,6 +12,8 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from external_tool_result_contract import page_progress
+
 
 _SECRET_KEYS = frozenset({
     "apikey", "key", "token", "accesstoken", "refreshtoken", "authtoken", "apptoken",
@@ -69,19 +71,10 @@ def result_fact_summary(receipt: Mapping, status: str) -> str:
     """Summarize returned facts without copying record bodies or tool definitions."""
     facts = []
     if isinstance(receipt.get("hasMore"), bool):
-        fields = ("textOffset", "textTotalChars", "nextTextOffset", "offset", "returnedItems", "totalItems",
-                  "nextOffset", "totalCount", "remainingCount", "currentPage", "pageCount", "remainingPages")
-        facts = [f"{key}={json.dumps(receipt[key])}" for key in fields if type(receipt.get(key)) in (int, bool)]
-        request = receipt.get("nextRequest")
-        arguments = request.get("arguments") if isinstance(request, Mapping) else None
-        if isinstance(arguments, Mapping):
-            for cursor, following in (("textOffset", "nextTextOffset"), ("offset", "nextOffset")):
-                if type(arguments.get(cursor)) is int and following not in receipt:
-                    facts.append(f"{following}={arguments[cursor]}")
-        if facts:
-            facts.append(f"hasMore={json.dumps(receipt['hasMore'])}")
-            if isinstance(receipt.get("previewTruncated"), bool):
-                facts.append(f"previewTruncated={json.dumps(receipt['previewTruncated'])}")
+        progress = page_progress(receipt)
+        if any(type(value) is int for value in progress.values()):
+            facts = [f"{key}={json.dumps(value)}" for key, value in progress.items()
+                     if type(value) in (int, bool)]
     if not facts:
         for key, value in receipt.items():
             if not isinstance(key, str) or key.startswith("_") or _private_or_opaque(key, value):
@@ -94,7 +87,7 @@ def result_fact_summary(receipt: Mapping, status: str) -> str:
                 facts.append(f"{key}={json.dumps(value, ensure_ascii=False)}")
             if len(facts) >= 8:
                 break
-    return (status + (": " + ", ".join(facts) if facts else ""))[:240]
+    return status + (": " + ", ".join(facts) if facts else "")
 
 
 def project_tool_references(

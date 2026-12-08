@@ -259,7 +259,7 @@ def test_successful_restore_with_historical_recovery_flags_does_not_stop():
 
 
 def test_settled_restore_completes_the_action_and_continues_its_owning_task():
-    from agent_task_loop import TASK_APPROVAL_CONTEXT_SCHEMA, approval_completion
+    from agent_task_loop import AgentTaskLoop, TASK_APPROVAL_CONTEXT_SCHEMA, approval_completion
     from agent_tool_result_contract import normalize_agent_tool_result
     from external_tool_result_contract import receipt_operation_status
 
@@ -273,13 +273,15 @@ def test_settled_restore_completes_the_action_and_continues_its_owning_task():
     assert outcome["status"] == receipt_operation_status(receipt, write=True) == "done"
     assert receipt_operation_status({**receipt, "checkpointId": "other"}, write=True) == "pending"
     assert receipt_operation_status({**receipt, "readbackVerified": False}, write=True) == "partial"
-    context = {"schema": TASK_APPROVAL_CONTEXT_SCHEMA, "tool": tool, "continueAfterApproval": True}
+    context = {"schema": TASK_APPROVAL_CONTEXT_SCHEMA, "tool": tool, "kind": "write", "actionId": "restore",
+               "continueAfterApproval": True}
     task = approval_completion(context, raw_result=receipt, outcome=outcome)
     assert task["status"] == "running"
     continuation = prepare_approval_task_continuation(
         {"id": "approved", "taskContext": context}, {"status": "done", "taskCompletion": task},
     )
     assert continuation["taskContinuation"]["terminalPlan"] is None
+    assert AgentTaskLoop.from_approval_context(context, task).completed_action_ids() == ["restore"]
 
 
 def test_restored_incident_after_restart_preserves_later_file_change(tmp_path):

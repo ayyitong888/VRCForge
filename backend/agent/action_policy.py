@@ -222,6 +222,23 @@ def deferred_review_plan(question_id: str) -> dict[str, Any]:
     }
 
 
+def waiting_for_deferred_review(question_id, visual_feedback, active_todo, task_loop, assessment) -> bool:
+    review = next((issue for issue in visual_feedback
+                   if issue["questionId"] == question_id and issue.get("resolution") == "later"), None)
+    if not review:
+        return False
+    if any(issue["questionId"] != question_id and issue.get("originTurnId") == review.get("originTurnId")
+           for issue in visual_feedback):
+        return False
+    actions = ensure_dict(assessment.get("task")).get("actions", [])
+    if task_loop.pending_obligations() or any(task_loop.action_blocks_completion(action["actionId"]) for action in actions):
+        return False
+    return all(
+        question_id in item.get("pendingVisualReviewIds", []) or item.get("progressId") in review.get("reviewedTodoIds", [])
+        for item in active_todo if item.get("status") in {"pending", "in_progress", "running", "blocked"}
+    )
+
+
 def conflicting_write_receipts(plan: Mapping[str, Any], assessment: Mapping[str, Any]) -> list[dict[str, Any]]:
     claim = ensure_dict(plan.get("completionClaim") or plan.get("completion_claim"))
     if claim.get("satisfied") is not True or ensure_dict(assessment.get("completionGate")).get("reason") != "tool_failed":
@@ -270,7 +287,10 @@ def native_incomplete_reply_reason(
     if conflicting_writes:
         return ("native_incomplete_reply_limit" if native_incomplete_reply_continuations >= native_incomplete_reply_limit
                 else "unresolved_write")
-    if reason in blocker_reasons or status in {"needs_user_action", "awaiting_user", "pending", "unknown", "running"}:
+    if reason == "unresolved_write":
+        if not todo_pending:
+            return ""
+    elif reason in blocker_reasons or status in {"needs_user_action", "awaiting_user", "pending", "unknown", "running"}:
         return ""
     if (child_read_only and status != "failed" and assessment.get("nextStep") == "done"
             and not (plan.get("hardError") or plan.get("businessStatus"))

@@ -8,31 +8,38 @@ from agent_tool_result_reader import PAGE_SCHEMA
 
 
 def project_legacy_guidance_prose(text, locators):
-    """Separate source-labeled Skill notes from the model's active handoff."""
-    notes = []
+    """Move only contiguous, source-bound delivery metadata out of the handoff."""
     narrative, separator, graph = text.partition("\n\nCurrent handoff graph (data): ")
-    kept = []
-    for line in narrative.splitlines(keepends=True):
-        if "bodyVisible=" in line and any(
-            isinstance(source, dict) and source.get("name") and isinstance(source.get("archiveId"), str) and source["archiveId"]
-            and source["archiveId"] in line and f"`{source['name']}`" in line
-            and f"`{source.get('file') or 'SKILL.md'}`" in line for source in locators
-        ):
-            notes.append(line.rstrip("\r\n"))
-        else:
-            kept.append(line)
-    text = "".join(kept)
+    fragments = []
+    field_sep = r"[ \t]*[,，;；][ \t]*"
+    visibility = r"(?:当前记录[ \t]*)?`?bodyVisible=(?:false|true)\b`?"
+    read = r"(?:已|(?:继续前|续作开始时)(?:须先|须)?)读取[ \t]*(?:当前安装的[ \t]*)?"
     for source in locators:
-        if not isinstance(source, dict) or not isinstance(source.get("archiveId"), str):
+        archive_id = source.get("archiveId") if isinstance(source, dict) else None
+        if not isinstance(archive_id, str) or not archive_id or archive_id not in narrative:
             continue
-        archive = rf"archive[ \t]+`?{re.escape(source['archiveId'])}`?"
-        visibility = r"`?bodyVisible=(?:false|true)`?"
-        punctuation = r"[ \t]*[,，;；][ \t]*"
-        file = source.get("file") or "SKILL.md"
-        old_request = rf"继续前须先读取 `{re.escape(file)}`{punctuation}"
-        fragment = rf"(?:(?:{old_request})?{archive}{punctuation}{visibility}|{visibility}{punctuation}{archive})"
-        text = re.sub(fragment + r"[。.]?", "", text)
-    return text.rstrip() + separator + graph, notes
+        archive = rf"(?:历史[ \t]*)?archive[ \t]+`?{re.escape(archive_id)}(?![\w:-])`?"
+        file = re.escape(source.get("file") or "SKILL.md")
+        prefix = rf"{read}`{file}`{field_sep}"
+        if isinstance(name := source.get("name"), str) and name:
+            label = rf"(?:(?:Skill[ \t]*|续作)参考[：:][ \t]*)?(?:{read})?"
+            named_file = rf"{label}`{re.escape(name)}`(?:[ \t]*的[ \t]*|{field_sep}(?:文件[ \t]*)?)`{file}`{field_sep}"
+            if isinstance(version := source.get("version"), str) and version:
+                named_file += rf"(?:版本[ \t]*{re.escape(version)}{field_sep})?"
+            prefix = rf"(?:{named_file}|{prefix})"
+        fields = rf"(?:(?:{prefix})?{archive}(?:{field_sep}|。[ \t]*){visibility}|{visibility}{field_sep}{archive})"
+        page_note = r"(?:[、，,][ \t]*(?:无|没有)可(?:用|引用)页码(?:或[ \t]*`visiblePages`)?)?"
+        fragments.append(fields + page_note + rf"[。.]?(?:{read}该文件[；;。])?")
+
+    notes = []
+
+    def move(match):
+        notes.append(match.group())
+        return ""
+
+    if fragments:
+        narrative = re.sub("|".join(fragments), move, narrative)
+    return (narrative.rstrip("\r\n") if notes else narrative) + separator + graph, notes
 
 
 def _skill_identity(value):

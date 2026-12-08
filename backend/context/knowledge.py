@@ -104,8 +104,8 @@ class KnowledgeContext:
     def current_sources(self, sources):
         if not sources or self._installed_catalog is None:
             return sources
-        installed = {(row["name"], row.get("version")) for row in self._installed_catalog()["skills"]}
-        return [source for source in sources if (source["name"], source["version"]) in installed]
+        versions = self._installed_catalog({source["name"] for source in sources})
+        return [source for source in sources if (source["name"], source["version"]) in versions.items()]
 
     def clue_snapshot(self):
         return {row["memoryId"]: row for row in self._historical_records()} if self._historical_records else {}
@@ -485,7 +485,7 @@ def todo_knowledge_focus(latest_feedback, active_todo, steps, human_input):
             )
     intent = str(latest_feedback.get("text") or "")
     if (any(row.get("investigation") and row["progressId"] in live_todos for row in active_todo)
-            and (receipts := investigation_results(current_questions, steps))):
+            and (receipts := investigation_results((row["investigation"] for row in reference_items), steps))):
         context["recentResults"] = receipts
     focus = (intent, [row["progressId"] for row in reference_items], current_questions)
     return context, live_todos, knowledge_owner, current_questions, focus

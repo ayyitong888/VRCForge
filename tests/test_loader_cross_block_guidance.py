@@ -1,7 +1,11 @@
 """Cross-block loader rejections must report the authoritative owner block."""
+from agent_task_loop import AgentTaskLoop
+from backend.context.native import build_native_plan_request
 from backend.tools import scoped_catalog
 from backend.host import composition
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import json
 
 
 HIERARCHY = "avatar_structure/hierarchy_components"
@@ -24,6 +28,24 @@ def _load(session_id, block, tools):
         "exposureLayer": "execution",
         "projectContextActive": True,
     })
+
+
+@contextmanager
+def _model_turn(loop, blocks=("core",)):
+    sessions = composition.AGENT_GATEWAY.runtime_sessions
+    request, _ = build_native_plan_request(
+        composition.RUNTIME_PLANNER.projection, [], observe=loop.planner_projection(), exposure_layer="execution",
+        project_context_active=True, project_path="", internal_tool_blocks=blocks,
+        global_instructions="", project_instructions="",
+    )
+    message = request["messages"][-1]
+    sessions.begin_native_turn(loop.session_id, binding="fixture", turn_id=loop.turn_id, message=loop.objective)
+    try:
+        sessions.append_native_runtime_state(loop.session_id, binding="fixture", message=message)
+        with composition.AGENT_GATEWAY.turns.scope._bind_runtime_skill_scope(loop):
+            yield json.loads(message["content"].split(": ", 1)[1])["availableToolNames"]
+    finally:
+        sessions.discard_session(loop.session_id)
 
 
 def test_cross_block_request_reports_authoritative_owner_block_and_retry_hint():
@@ -69,13 +91,34 @@ def test_core_members_in_wrong_leaf_remain_callable_without_loading():
     scope = composition.INTERNAL_TOOL_BLOCKS.scope
     token = scope.allowed.set(frozenset({"vrcforge_find_files"}))
     try:
-        result = _load("", "project_environment/files", names)
+        loop = AgentTaskLoop("Find files", session_id="role-core", turn_id="turn")
+        with _model_turn(loop):
+            result = _load(loop.session_id, "project_environment/files", names)
         assert result["ok"] is False
         assert result["alreadyAvailableTools"] == ["find_files"]
         assert result["unavailableTools"] == ["list_directory"]
         assert not result.get("loadCalls")
     finally:
         scope.allowed.reset(token)
+
+
+def test_core_owner_guidance_respects_current_skill_and_unknown_turn():
+    block = "project_environment/files"
+    names = ["find_files", "list_directory", "read_text_file", ITEMS]
+    loop = AgentTaskLoop("Find files", session_id="skill-core", turn_id="turn")
+    loop.activate_skill_policy(name="search", allowed_tools=["vrcforge_load_internal_tool_block",
+                                                             "vrcforge_find_files", "vrcforge_list_directory",
+                                                             "vrcforge_scan_avatar_items"],
+                               disallowed_tools=["vrcforge_list_directory"])
+    with _model_turn(loop, ("core", HIERARCHY)) as available:
+        result = _load(loop.session_id, block, names)
+    assert result["alreadyAvailableTools"] == [name for name in names if name in available] == ["find_files", ITEMS]
+    assert result["unavailableTools"] == ["list_directory", "read_text_file"]
+
+    outside = _load("", block, ["find_files"])
+    assert outside["expectedBlock"] == "core"
+    assert not outside.get("alreadyAvailableTools")
+    assert "call_tool" not in str(outside)
 
 
 def test_mixed_avatar_load_returns_independently_executable_leaf_calls():

@@ -435,6 +435,8 @@ def build_native_plan_request(
         }
         has_new_payload = bool(
             view.get("deliveries") or view.get("historicalClues") or view.get("catalog")
+            or any(isinstance(item, Mapping) and item.get("stage") == "current_sources"
+                   for item in values.ensure_list(view.get("diagnostics")))
             or any(isinstance(h, Mapping) and h.get("loadCall") is not None for h in values.ensure_list(view.get("toolHints")))
         )
         if knowledge_message not in prior_contents and (

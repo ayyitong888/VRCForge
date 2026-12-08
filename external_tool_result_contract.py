@@ -151,9 +151,9 @@ INCOMPLETE_OPERATION_STATES = frozenset(
     {"partial", "interrupted", "cancelled", "canceled", "rolled_back", "rollback_failed", "unknown", "not_executed", "denied"}
 )
 PAGE_PROGRESS_FIELDS = (
-    "hasMore", "truncated", "downscaled", "nextCursor", "remainingCount", "remainingPages", "nextRequest",
-    "offset", "nextOffset", "totalCount", "pageSize", "pageCount", "currentPage",
-    "textOffset", "nextTextOffset", "totalChars",
+    "textOffset", "textTotalChars", "totalChars", "nextTextOffset", "offset", "returnedItems", "totalItems",
+    "nextOffset", "totalCount", "remainingCount", "pageSize", "currentPage", "pageCount", "remainingPages",
+    "hasMore", "previewTruncated", "truncated", "downscaled", "nextCursor", "nextRequest",
 )
 OPERATION_PROGRESS_FIELDS = (
     "completionKnown",
@@ -229,6 +229,18 @@ def read_page_views(receipt: Mapping[str, Any]):
         if (kind == "receipt" or kind in envelopes) and isinstance(item.get("pages"), (list, tuple)):
             children.extend((page, "page") for page in item["pages"] if isinstance(page, Mapping))
         pending.extend(reversed(children))
+
+
+def page_progress(page: Mapping[str, Any]) -> dict[str, Any]:
+    progress = {key: page[key] for key in PAGE_PROGRESS_FIELDS if key in page}
+    request = progress.get("nextRequest")
+    if isinstance(request, Mapping):
+        arguments = request.get("arguments", request)
+        if isinstance(arguments, Mapping):
+            for cursor, following in (("textOffset", "nextTextOffset"), ("offset", "nextOffset")):
+                if type(arguments.get(cursor)) is int:
+                    progress.setdefault(following, arguments[cursor])
+    return progress
 
 
 def _has_restored_incident(receipt: Mapping[str, Any]) -> bool:

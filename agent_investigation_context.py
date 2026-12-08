@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 from typing import Any
 
+from agent_progress_evidence import investigation_refs, step_refs
 from chat_resource_image import public_capture_previews
 from credential_redaction import redact_credential_text
 
@@ -158,31 +159,49 @@ def investigation_context(feedback: dict, todos: list) -> dict:
     return view
 
 
+def investigation_receipt(step):
+    """Project the receipt addresses, their matching aliases and the underlying result."""
+    reader = step.get("resultRead") or step.get("modelInformationRead") or {}
+    fields = {key: reader[key] for key in ("resultRef", "source") if reader.get(key)}
+    fields.update({key: step[key] for key in ("receiptId", "operationResource") if step.get(key)})
+    aliases = step_refs(step)
+    deliveries = []
+    result = step.get("result")
+    while isinstance(result, Mapping):
+        if isinstance(result.get("deliveryRefs"), list):
+            deliveries.extend(ref for ref in result["deliveryRefs"] if isinstance(ref, str) and ref)
+        if isinstance(path := result.get("artifactPath"), str) and path:
+            deliveries.append(path)
+        if isinstance(capture := result.get("captureEvidenceId"), str) and capture:
+            fields["captureEvidenceId"] = capture
+            aliases.add(capture)
+        if frames := public_capture_previews(result):
+            fields.setdefault("captures", []).extend(frames)
+            for frame in frames:
+                aliases.update((frame["preview"]["captureId"], frame["preview"]["resourceUri"]))
+        nested = next((result[key] for key in ("result", "payload", "structuredContent", "data")
+                       if isinstance(result.get(key), Mapping)), None)
+        if nested is None:
+            break
+        result = nested
+    if deliveries:
+        fields["deliveryRefs"] = list(dict.fromkeys(deliveries))
+        aliases.update(deliveries)
+    return fields, aliases, result
+
+
 def investigation_results(questions, steps):
-    """Keep current-turn receipt addresses for the focus and the latest observations."""
-    cited_actions = set()
-    for question in questions:
-        attempt = question.get("lastAttempt") or {}
-        cited_actions.update(question.get("deliveryRefs", ()))
-        cited_actions.update(attempt.get("deliveryRefs", ()))
-        if attempt.get("actionRef"):
-            cited_actions.add(attempt["actionRef"])
+    """Keep cited receipts plus the latest three uncited observations."""
+    cited = {ref for question in questions for ref in investigation_refs(question)}
     receipts = []
+    uncited_count = 0
     for step in reversed(steps):
         if step.get("historical") or not step.get("actionId"):
             continue
-        if len(receipts) >= 3 and step["actionId"] not in cited_actions:
-            continue
-        reader = step.get("resultRead") or step.get("modelInformationRead") or {}
-        refs = {key: reader[key] for key in ("resultRef", "source") if reader.get(key)}
-        if step.get("receiptId"):
-            refs["receiptId"] = step["receiptId"]
-        result = step.get("result")
-        if isinstance(result, dict):
-            if result.get("captureEvidenceId"):
-                refs["captureEvidenceId"] = result["captureEvidenceId"]
-            if frames := public_capture_previews(result):
-                refs["captures"] = frames
-        if refs:
-            receipts.append({**{key: step[key] for key in ("actionId", "tool", "status", "index") if key in step}, **refs})
+        fields, aliases, _ = investigation_receipt(step)
+        if cited.isdisjoint(aliases):
+            if uncited_count >= 3 or not fields:
+                continue
+            uncited_count += 1
+        receipts.append({**{key: step[key] for key in ("actionId", "tool", "status", "index") if key in step}, **fields})
     return receipts[::-1]

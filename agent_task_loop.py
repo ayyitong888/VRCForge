@@ -1200,10 +1200,7 @@ def approval_completion(
             verified["coreActionBinding"] = binding
     observation = runtime_observation_receipt(raw_result) if status == "pending" else None
     if status in {"done", "ok"}:
-        task_status = (
-            "running" if tool == "vrcforge_restore_checkpoint" and context.get("continueAfterApproval") is True
-            else "completed"
-        )
+        task_status = "running" if context.get("continueAfterApproval") is True else "completed"
     elif status == "pending" and (
         observation or pending_execution_receipt(raw_result)
         or tool == "vrcforge_import_outfit_package" and verified.get("checkpointRecoveryRequired") is True and verified.get("nextAction")
@@ -1228,6 +1225,14 @@ def approval_completion(
         **({"_runtimeObservation": {key: observation[key] for key in ("jobId", "avatarPath", "coreIdentity")}}
            if observation else {}),
     }
+
+
+def _approval_action_status(completion: Mapping[str, Any]) -> str:
+    status = _status(completion.get("status"))
+    outcome = completion.get("outcome")
+    if status == "running" and isinstance(outcome, Mapping) and outcome.get("status") in {"done", "ok"}:
+        return "completed"
+    return status
 
 
 def rejected_approval_completion(
@@ -1333,7 +1338,7 @@ def prepare_approval_task_continuation(
     parent_chat_id = _bounded_text(context.get("parentChatId"), 180)
     if parent_chat_id:
         params["chatId"] = parent_chat_id
-    task_status = _status(completion.get("status"))
+    action_status = _approval_action_status(completion)
     terminal_plan: dict[str, Any] | None = None
     outcome = completion.get("outcome")
     outcome = outcome if isinstance(outcome, Mapping) else {}
@@ -1342,7 +1347,7 @@ def prepare_approval_task_continuation(
                       and shell_result.get("commitState") != "unknown")
     if revision_requested:
         terminal_plan = None
-    elif task_status == "completed" and context.get("continueAfterApproval") is False:
+    elif action_status == "completed" and context.get("continueAfterApproval") is False:
         summary = _bounded_text(outcome.get("summary"), 600) or "The approved task completed."
         terminal_plan = {
             "businessStatus": {"code": "approved_write_completed", "message": summary},
@@ -1352,7 +1357,7 @@ def prepare_approval_task_continuation(
             "nextStep": "done",
         }
     elif (
-        (task_status == "failed" or (task_status == "partial" and shell_finished))
+        (action_status == "failed" or (action_status == "partial" and shell_finished))
         and not rejected
         and context.get("continueAfterApproval") is not False
         and (
@@ -1364,7 +1369,7 @@ def prepare_approval_task_continuation(
         # Preserve the failed write facts and let the owner planner decide
         # whether to diagnose or choose another action. This does not retry it.
         terminal_plan = None
-    elif task_status != "completed" and not (task_status == "running" and outcome.get("status") == "done"):
+    elif action_status != "completed":
         summary = _bounded_text(outcome.get("summary"), 600) or "The approved task needs user action."
         reason = "approval_rejected" if rejected else "approved_write_not_verified"
         terminal_plan = {
@@ -1372,9 +1377,9 @@ def prepare_approval_task_continuation(
             "planner": "runtime",
             "shellNeeded": False,
             "continueLoop": False,
-            "nextStep": "tool_failed" if task_status == "failed" else "needs_user_action",
+            "nextStep": "tool_failed" if action_status == "failed" else "needs_user_action",
             "completionGate": {
-                "status": "failed" if task_status == "failed" else "needs_user_action",
+                "status": "failed" if action_status == "failed" else "needs_user_action",
                 "reason": reason,
             },
         }
@@ -1386,7 +1391,7 @@ def prepare_approval_task_continuation(
     task_continuation: dict[str, Any] = {
         "source": "approval_revision_requested" if revision_requested else "approval_finished",
         "context": continuation_context,
-        "completion": dict(completion),
+        "completion": {**completion, "status": action_status},
         "approvalId": approval_id,
         "arguments": dict(
             requested_arguments
@@ -1398,7 +1403,7 @@ def prepare_approval_task_continuation(
         "execution": dict(execution),
         "terminalPlan": terminal_plan,
     }
-    if task_status == "failed" and not revision_requested:
+    if action_status == "failed" and not revision_requested:
         execution_result = _failure_envelope(execution)
         write_failure = execution.get("writeFailure")
         write_failure = write_failure if isinstance(write_failure, Mapping) else {}
@@ -1459,7 +1464,7 @@ def prepare_approval_task_continuation(
                 "reason": "restore_failure_turn_stop",
                 "checkpointRecoveryRequired": True,
             }
-    if shell_finished and task_status in {"failed", "partial"} and not revision_requested:
+    if shell_finished and action_status in {"failed", "partial"} and not revision_requested:
         from agent_shell_service import summarize_shell_result
 
         task_continuation["plannerObservation"] = {
@@ -1857,14 +1862,14 @@ class AgentTaskLoop:
             "actionId": completion.get("actionId") or context.get("actionId"),
             "kind": _bounded_text(context.get("kind"), 32) or "write",
             "tool": completion.get("tool") or context.get("tool"),
-            "status": completion.get("status"),
+            "status": _approval_action_status(completion),
             "attempts": 1,
             "outcome": (
                 completion_outcome if isinstance(completion_outcome, Mapping) else {}
             ),
             **({"target": current_target} if current_target else {}),
         }
-        if (completion.get("status") == "running" and isinstance(completion_outcome, Mapping)
+        if (current_seed["status"] == "running" and isinstance(completion_outcome, Mapping)
                 and completion_outcome.get("jobId")):
             current_seed["runtimeStatus"] = "polling"
             if isinstance(completion.get("_runtimeObservation"), Mapping):
@@ -2926,6 +2931,7 @@ class AgentTaskLoop:
                     ),
                     "task": self.snapshot(),
                 }
+        reported_write = None
         for action in actions:
             status = _status(action.get("status"))
             if status == "superseded":
@@ -2965,11 +2971,13 @@ class AgentTaskLoop:
                             "task": self.snapshot("paused")}
                 # A conversational final carries no verification claim. When
                 # judging a claim, outstanding writes count even if uncited.
-                if not isinstance(claim, Mapping) or not isinstance(claim.get("satisfied"), bool):
+                if (isinstance(claim, Mapping) and claim.get("satisfied") is False and action.get("kind") == "write"):
+                    reported_write = reported_write or action
+                if not isinstance(claim, Mapping) or claim.get("satisfied") is not True:
                     continue
                 if action.get("kind") != "write":
                     cited = claim.get("evidenceActionIds") or claim.get("evidence_action_ids") or []
-                    if not claim["satisfied"] or not isinstance(cited, list) or action.get("actionId") not in cited:
+                    if not isinstance(cited, list) or action.get("actionId") not in cited:
                         continue
             if status in {"failed", "needs_user_action", "awaiting_approval", "rolled_back", "partial", "unknown", "rollback_failed"} and isinstance(outcome, Mapping):
                 replacement = completion_gate_plan(gated, outcome)
@@ -3011,6 +3019,11 @@ class AgentTaskLoop:
                 "completionGate": {"status": "running", "reason": reason},
                 "task": self.snapshot(),
             }
+
+        if reported_write:
+            return {**gated, "nextStep": "paused", "continueLoop": False,
+                    "completionGate": {"status": reported_write["status"], "reason": "unresolved_write"},
+                    "task": self.snapshot("paused")}
 
         gated["nextStep"] = "done"
         claim = gated.get("completionClaim") or gated.get("completion_claim")

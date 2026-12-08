@@ -1580,6 +1580,21 @@ class AgentRuntimeSessionState:
                 return None
             return copy.deepcopy(snapshot)
 
+    def native_available_tool_names(self, session_id: str, turn_id: str) -> set[str] | None:
+        """Read the tool names shown in this turn's latest native request."""
+        with self._ports.shared_state_lock:
+            current = self._native_conversations.get(session_id)
+            if current and current["turnId"] == turn_id:
+                for index in range(len(current["messages"]) - 1, current["activeTurnStart"] - 1, -1):
+                    if content := native_runtime_state_content(current["messages"][index]):
+                        try:
+                            state = json.loads(content[len(NATIVE_RUNTIME_STATE_PREFIX):])
+                        except ValueError:
+                            return None
+                        names = state.get("availableToolNames") if isinstance(state, dict) else None
+                        return set(names) if isinstance(names, list) and all(isinstance(n, str) for n in names) else None
+        return None
+
     def native_recovery_index(self, session_id: str, *, binding: str) -> list[dict[str, Any]]:
         session_id = self._native_required(session_id, "session id")
         binding = self._native_required(binding, "binding")
