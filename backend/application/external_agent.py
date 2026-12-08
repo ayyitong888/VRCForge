@@ -1,22 +1,32 @@
-"""External tool invocation and approval notifications."""
+"""External tool invocation, approval notifications and connector management."""
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import secrets
 import sqlite3
 from typing import Any, TYPE_CHECKING
 
 from backend.approval.checkpoints import PROJECT_CHAT_CHECKPOINT_TARGET
+from backend.common import redaction
 from backend.common.values import ensure_dict
-from backend.external.config import AgentGatewayConfig, ExternalConfigStore
+from backend.external.config import AgentGatewayConfig, ExternalConfigStore, normalize_checkpoint_archive_max_size_mb
+from backend.external.connectors import ExternalConnectors, list_or_empty
 from backend.external.resources import ExternalResources
 from backend.tools.contracts import AgentGatewayError, AgentTool, AgentWriteHandler, _gateway_tool_admission_error
 from backend.tools.dispatch import ToolApprovalRequest, ToolDispatch
 from backend.tools.results import capture_tool_receipt_resources
+from backend.workspace import selection as workspace_selection
 from backend.workspace.guard import WorkspaceGuard
 from backend.workspace.projects import extract_project_root
+import vrcforge_runtime_paths as runtime_paths
+from connector_action_status import ConnectorActionStatusStore
+from external_agent_connector_installer import (
+    ConnectorInstallError, connector_client_statuses, install_connector, uninstall_connector,
+)
 from credential_redaction import redact_credential_text
 from execution_target import project_root_key, reported_prompt_provenance
 from external_mcp_knowledge import TOOL as KNOWLEDGE_TOOL
@@ -26,7 +36,10 @@ from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
 
 if TYPE_CHECKING:
     from agent_runtime_session_state import AgentRuntimeSessionState
+    from backend.application.workspace import WorkspaceSnapshots
     from backend.approval.audit import AuditService
+    from backend.approval.recovery import AgentCheckpointRecoveryService
+    from backend.diagnostics.logs import DashboardLogs
     from backend.approval.transactions import AgentApprovalTransactionService
     from backend.external.gateway_catalog import ExternalMcpGatewayCatalog
     from external_mcp_knowledge import ExternalKnowledge
@@ -348,3 +361,201 @@ class ExternalAgentRequests:
         if payload.get("goalDelivery") is not None:
             await self.broadcast_goal_state({})
         return payload
+
+
+@dataclass
+class ExternalAgentConnections:
+    connectors: ExternalConnectors
+    workspace: WorkspaceSnapshots
+    checkpoint_recovery: AgentCheckpointRecoveryService
+    audit: AuditService
+    logs: DashboardLogs
+    action_status: ConnectorActionStatusStore = field(default_factory=ConnectorActionStatusStore)
+
+    def summarize_external_agent_audit(self, limit: int = 25) -> list[dict[str, Any]]:
+        calls: list[dict[str, Any]] = []
+        for entry in self.audit.recent_audit_logs(limit=limit * 3):
+            event = str(entry.get("event") or "")
+            if not any(marker in event for marker in ("approval", "checkpoint", "agent")):
+                continue
+            approval = entry.get("approval") if isinstance(entry.get("approval"), dict) else {}
+            calls.append(
+                {
+                    "event": event,
+                    "createdAt": entry.get("createdAt") or approval.get("createdAt") or entry.get("timestamp") or "",
+                    "agentName": approval.get("agentName") or entry.get("agentName") or "",
+                    "targetTool": approval.get("targetTool") or entry.get("targetTool") or "",
+                    "status": approval.get("status") or entry.get("status") or "",
+                    "riskLevel": approval.get("riskLevel") or entry.get("riskLevel") or "",
+                }
+            )
+            if len(calls) >= limit:
+                break
+        return calls
+
+    def external_agent_status_sync(self, project_path: str | None = None, generic_config_path: str | None = None) -> dict[str, Any]:
+        config = self.connectors.config.ensure_config()
+        health = self.workspace.safe_agent_health()
+        manifest = self.workspace.safe_agent_manifest()
+        selected_project_path = workspace_selection.selected_project_path_or(project_path)
+        clients = connector_client_statuses(
+            root_dir=runtime_paths.ROOT_DIR,
+            project_path=selected_project_path,
+            generic_config_path_value=generic_config_path,
+            gateway_config_path=self.connectors.config.path,
+        )
+        return {
+            **self.connectors.connector_bundle_sync({}),
+            "contextProjectPath": selected_project_path,
+            "clients": clients,
+            "gateway": {
+                "enabled": bool(config.enabled),
+                "requiresToken": bool(config.require_token),
+                "tokenConfigured": bool(config.token),
+                "approvalTokenConfigured": bool(config.approval_token),
+                "configPath": str(self.connectors.config.path),
+                "mcpUrl": health.get("mcpUrl"),
+                "restUrl": health.get("restUrl"),
+                "pendingApprovalCount": health.get("pendingApprovalCount"),
+                "checkpointArchiveMaxSizeMb": int(config.checkpoint_archive_max_size_mb),
+                "checkpointArchiveUsage": self.checkpoint_recovery.checkpoint_archive_usage(config),
+            },
+            "advertisedTools": [
+                {"name": tool.get("name"), "category": tool.get("category"), "write": bool(tool.get("write"))}
+                for tool in list_or_empty(manifest.get("tools"))
+                if isinstance(tool, dict)
+            ],
+            "writeTargets": [
+                {"name": target.get("name"), "riskLevel": target.get("riskLevel"), "advanced": bool(target.get("advanced"))}
+                for target in list_or_empty(manifest.get("writeTargets"))
+                if isinstance(target, dict)
+            ],
+            "lastCalls": self.summarize_external_agent_audit(),
+            "connectorActions": self.action_status.current(
+                str(self.connectors.config.path), selected_project_path, clients,
+            ),
+        }
+
+    def update_external_agent_gateway_sync(self, params: dict[str, Any]) -> dict[str, Any]:
+        config = self.connectors.config.ensure_config()
+        if params.get("enabled") is not None:
+            config.enabled = bool(params.get("enabled"))
+        checkpoint_limit = params.get("checkpointArchiveMaxSizeMb", params.get("checkpoint_archive_max_size_mb"))
+        prune_summary: dict[str, Any] | None = None
+        if checkpoint_limit is not None:
+            config.checkpoint_archive_max_size_mb = normalize_checkpoint_archive_max_size_mb(checkpoint_limit)
+        if params.get("revokeToken") is True or params.get("revoke_token") is True:
+            config.token = secrets.token_urlsafe(32)
+            config.approval_token = secrets.token_urlsafe(32)
+            rotated_at = datetime.now(timezone.utc).isoformat()
+            config.token_created_at = config.token_created_at or rotated_at
+            config.token_rotated_at = rotated_at
+        self.connectors.config.save_config(config)
+        if checkpoint_limit is not None:
+            prune_summary = self.checkpoint_recovery.prune_checkpoint_archives(config.checkpoint_archive_max_size_mb)
+
+        delete_ids = params.get("deleteCheckpointArchiveIds")
+        if delete_ids is None:
+            delete_ids = params.get("delete_checkpoint_archive_ids")
+        delete_summary: dict[str, Any] | None = None
+        if delete_ids:
+            try:
+                delete_summary = self.checkpoint_recovery.delete_checkpoint_archives(delete_ids)
+            except Exception as exc:  # noqa: BLE001
+                delete_summary = {"ok": False, "error": str(exc)}
+
+        relocate_dir = params.get("checkpointArchiveDirectory")
+        if relocate_dir is None:
+            relocate_dir = params.get("checkpoint_archive_directory")
+        relocate_summary: dict[str, Any] | None = None
+        if isinstance(relocate_dir, str) and relocate_dir.strip():
+            try:
+                relocate_summary = self.checkpoint_recovery.relocate_checkpoint_archives(relocate_dir)
+            except Exception as exc:  # noqa: BLE001
+                relocate_summary = {"ok": False, "error": str(exc)}
+
+        status = self.external_agent_status_sync()
+        if prune_summary:
+            status["gateway"]["checkpointArchivePrune"] = prune_summary
+        if delete_summary is not None:
+            status["gateway"]["checkpointArchiveDelete"] = delete_summary
+        if relocate_summary is not None:
+            status["gateway"]["checkpointArchiveRelocate"] = relocate_summary
+        return status
+
+    def install_external_agent_connector_sync(self, params: dict[str, Any]) -> dict[str, Any]:
+        client = str(params.get("client") or "").strip()
+        project_path = workspace_selection.selected_project_path_or(params.get("projectPath") or params.get("project_path"))
+        config_path = str(params.get("configPath") or params.get("config_path") or "").strip() or None
+        try:
+            action = install_connector(client, root_dir=runtime_paths.ROOT_DIR, project_path=project_path, config_path=config_path,
+                                       gateway_config_path=self.connectors.config.path)
+        except ConnectorInstallError as exc:
+            action = exc.as_result(client=client or "unknown", action="install")
+        except Exception as exc:  # noqa: BLE001 - connector UX should return diagnostics instead of crashing Settings.
+            action = {
+                "ok": False,
+                "client": client or "unknown",
+                "action": "install",
+                "stage": "unexpected",
+                "error": str(exc),
+                "suggestion": "Export a support bundle and retry after restarting VRCForge.",
+            }
+        if config_path:
+            action.setdefault("configPath", config_path)
+        action_diagnostics = redaction.redact_sensitive({key: action[key] for key in ("error", "suggestion") if key in action})
+        action = {**self.action_status.record(str(self.connectors.config.path), project_path, action), **action_diagnostics}
+        self.logs.emit_log(
+            "success" if action.get("ok") else "warn",
+            "connectors",
+            f"External agent connector install {'succeeded' if action.get('ok') else 'failed'}.",
+            {
+                "client": action.get("client"),
+                "stage": action.get("stage", ""),
+                "configPath": action.get("configPath", ""),
+                "error": action.get("error", ""),
+                "suggestion": action.get("suggestion", ""),
+                "handshake": action.get("handshake", {}),
+            },
+        )
+        return {**self.external_agent_status_sync(project_path, config_path), "lastConnectorAction": action}
+
+    def uninstall_external_agent_connector_sync(self, params: dict[str, Any]) -> dict[str, Any]:
+        client = str(params.get("client") or "").strip()
+        project_path = workspace_selection.selected_project_path_or(params.get("projectPath") or params.get("project_path"))
+        config_path = str(params.get("configPath") or params.get("config_path") or "").strip() or None
+        try:
+            action = uninstall_connector(client, root_dir=runtime_paths.ROOT_DIR, project_path=project_path, config_path=config_path,
+                                         gateway_config_path=self.connectors.config.path)
+        except ConnectorInstallError as exc:
+            action = exc.as_result(client=client or "unknown", action="uninstall")
+        except Exception as exc:  # noqa: BLE001
+            action = {
+                "ok": False,
+                "client": client or "unknown",
+                "action": "uninstall",
+                "stage": "unexpected",
+                "error": str(exc),
+                "suggestion": "Export a support bundle and retry after restarting VRCForge.",
+            }
+        if config_path:
+            action.setdefault("configPath", config_path)
+        action_diagnostics = redaction.redact_sensitive({key: action[key] for key in ("error", "suggestion") if key in action})
+        action = {**self.action_status.record(str(self.connectors.config.path), project_path, action), **action_diagnostics}
+        self.logs.emit_log(
+            "success" if action.get("ok") else "warn",
+            "connectors",
+            f"External agent connector uninstall {'succeeded' if action.get('ok') else 'failed'}.",
+            {
+                "client": action.get("client"),
+                "stage": action.get("stage", ""),
+                "configPath": action.get("configPath", ""),
+                "error": action.get("error", ""),
+                "suggestion": action.get("suggestion", ""),
+            },
+        )
+        return {**self.external_agent_status_sync(project_path, config_path), "lastConnectorAction": action}
+
+    def custom_connector_status(self, params: dict[str, Any]) -> dict[str, Any]:
+        payload = self.connectors.connector_bundle_sync(params)
+        return {**self.external_agent_status_sync(), **payload}

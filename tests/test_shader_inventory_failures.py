@@ -7,6 +7,7 @@ from fastapi import HTTPException
 
 from backend.unity import shaders as unity_shaders
 import dashboard_server as dashboard
+from dashboard_api_models import ShaderMaterialScanRequest
 import backend.unity.results as unity_results
 from external_tool_result_contract import build_external_tool_error
 
@@ -61,7 +62,7 @@ def test_scan_failure_survives_http_and_external_tool_projection(monkeypatch, tm
     monkeypatch.setattr(unity_shaders, "invoke_unity_mcp", lambda *_: SimpleNamespace(payload=FAILURE))
     with pytest.raises(HTTPException) as failure:
         dashboard.SHADER_VISION_PROTECTION.scan_shader_materials(
-            dashboard.ShaderMaterialScanRequest(avatar_path="Avatar")
+            ShaderMaterialScanRequest(avatar_path="Avatar")
         )
     error = build_external_tool_error(exception=failure.value, operation_kind="read")
     assert error["errorCode"] == "managed_write_required"

@@ -135,7 +135,7 @@ def test_scoped_readiness_uses_connected_core_without_source_or_dependency_probe
     monkeypatch.setattr(unity_status_service, "UnityMcpCoreClient", FakeCoreClient)
     monkeypatch.setattr(workspace_projects, "vrcforge_mcp_core_installed", unexpected_probe)
     monkeypatch.setattr(dashboard_server, "build_unity_dependency_preflight", unexpected_probe)
-    components = dashboard_server.build_scoped_unity_readiness(tmp_path)["components"]
+    components = dashboard_server.WORKSPACE.build_scoped_unity_readiness(tmp_path)["components"]
 
     assert calls == ["core_info"]
     assert components["vrcForgeUnityTools"]["status"] == "ok"
@@ -711,7 +711,7 @@ def test_validation_environment_uses_the_requested_project_for_every_component(
     observed: dict[str, object] = {}
 
     monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", str(selected))
-    monkeypatch.setattr(dashboard_server, "load_dashboard_settings", lambda _request: settings)
+    monkeypatch.setattr(dashboard_server.VALIDATION_DIAGNOSTICS, "load_settings", lambda _request: settings)
 
     def fake_snapshot(_self, observed_settings=None, project_root=None):
         observed["statusSettings"] = observed_settings
@@ -741,7 +741,7 @@ def test_validation_environment_uses_the_requested_project_for_every_component(
     monkeypatch.setattr(UnityStatusService, "build_unity_status_snapshot", fake_snapshot)
     monkeypatch.setattr(dashboard_server.WORKSPACE, "build_health_components", fake_components)
 
-    result = dashboard_server.validation_environment_status_sync({"projectPath": str(requested)})
+    result = dashboard_server.VALIDATION_DIAGNOSTICS.validation_environment_status_sync({"projectPath": str(requested)})
 
     assert observed == {
         "statusSettings": settings,

@@ -3,11 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import dashboard_server
 from mcp_trigger_selection import SelectionReceiptAuthority, plan_mcp_tool_selection, tools_for_exposure_layer
 from backend.providers.configuration_service import ProviderApiConfig
+from backend.transport.http.external_agent import build_external_catalog_router
 from provider_test_integration_service import ProviderTestIntegrationService, ProviderTestServicePorts
 from scripts.smoke_mcp_tool_trigger_matrix import production_tool_snapshot_valid
 from unity_mcp_tool_contract import EXPECTED_TOOL_COUNT, EXPECTED_TOOL_NAMES
@@ -129,17 +131,22 @@ def test_third_party_read_hint_cannot_make_an_undeclared_tool_read_only() -> Non
     assert result["actionKind"] == "write"
 
 
-def test_app_tool_registry_preserves_default_and_honors_exposure_query(monkeypatch) -> None:
+def test_app_tool_registry_preserves_default_and_honors_exposure_query() -> None:
     observed: list[str] = []
 
     def build_registry(*, exposure_layer: str = "execution") -> dict[str, str]:
         observed.append(exposure_layer)
         return {"exposureLayer": exposure_layer}
 
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "build_tool_registry", build_registry)
-
-    assert dashboard_server.read_app_tool_registry() == {"exposureLayer": "execution"}
-    assert dashboard_server.read_app_tool_registry("planning") == {"exposureLayer": "planning"}
+    app = FastAPI()
+    gateway = dashboard_server.AGENT_GATEWAY
+    app.include_router(build_external_catalog_router(
+        gateway.external_config, gateway.skills, manifest=gateway.build_manifest,
+        tool_registry=build_registry, health=gateway.build_health,
+    ))
+    with TestClient(app) as client:
+        assert client.get("/api/app/tools/registry").json() == {"exposureLayer": "execution"}
+        assert client.get("/api/app/tools/registry", params={"exposure_layer": "planning"}).json() == {"exposureLayer": "planning"}
     assert observed == ["execution", "planning"]
 
 

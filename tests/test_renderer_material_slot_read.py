@@ -1,7 +1,8 @@
 from unittest.mock import Mock
 
 from backend.unity import editor as unity_editor, scene as unity_scene, shaders as unity_shaders
-import dashboard_server as server
+import dashboard_server  # Bind the Unity services used by the scan.
+from dashboard_api_models import ShaderMaterialScanRequest
 
 
 def test_exact_renderer_material_slots_include_nulls_and_reuse_shader_read(monkeypatch):
@@ -19,7 +20,7 @@ def test_exact_renderer_material_slots_include_nulls_and_reuse_shader_read(monke
     monkeypatch.setattr(unity_editor, "read_component_property_sync", read)
     monkeypatch.setattr(unity_editor, "inspect_material_properties_sync", shader)
 
-    result = unity_shaders.scan_shader_materials_sync(server.ShaderMaterialScanRequest(
+    result = unity_shaders.scan_shader_materials_sync(ShaderMaterialScanRequest(
         projectPath="project", avatarPath="Avatar", rendererPaths=["Avatar/Face", "Avatar/Body"]))
     assert result["ok"]
     assert result["nullSlotCount"] == 2

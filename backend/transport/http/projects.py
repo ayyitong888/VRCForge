@@ -10,6 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
+from backend.application.workspace import WorkspaceSnapshots
 from backend.common.redaction import _redact_dashboard_text
 from backend.diagnostics.logs import DashboardLogs
 from backend.tools.contracts import AgentGatewayError
@@ -26,6 +27,22 @@ from project_catalog_registration_service import ProjectCatalogRegistrationError
 from project_lifecycle_service import ProjectPathExistsError
 from unity_status_service import UnityStatusService
 from vrchat_blendshape_agent import Settings
+
+
+def build_readiness_router(workspace: WorkspaceSnapshots, events: DashboardEventBus) -> APIRouter:
+    router = APIRouter()
+
+    @router.post("/api/app/unity/readiness/refresh")
+    async def refresh_app_unity_readiness(request: ProjectActionRequest | None = None) -> dict[str, Any]:
+        project_root = None
+        if request is not None and request.project_path is not None:
+            project_path = request.project_path.strip()
+            if not project_path or not Path(project_path).is_absolute():
+                raise runtime_http_error("invalid_project_path", 422, message="An absolute Unity project path is required.")
+            project_root = Path(project_path)
+        return await workspace.refresh_unity_readiness(project_root, events.broadcast)
+
+    return router
 
 
 def build_project_prefs_router(prefs_path: Callable[[], Path], events: DashboardEventBus) -> APIRouter:

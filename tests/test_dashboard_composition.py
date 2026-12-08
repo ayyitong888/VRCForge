@@ -16,11 +16,13 @@ import pytest
 
 from backend.sessions import transcripts
 import dashboard_server
+from dashboard_api_models import ShaderMaterialScanRequest
 
 
 CONTRACT_PATH = Path(__file__).parent / "fixtures" / "dashboard_composition_contract_v1.json"
 ROOT_SOURCE_PATH = Path(__file__).parents[1] / "dashboard_server.py"
 EVENT_SOURCE_PATHS = (
+    Path(__file__).parents[1] / "backend" / "application" / "workspace.py",
     Path(__file__).parents[1] / "backend" / "workspace" / "readiness.py",
     Path(__file__).parents[1] / "backend" / "transport" / "http" / "settings.py",
     Path(__file__).parents[1] / "backend" / "application" / "settings.py",
@@ -282,7 +284,7 @@ def test_shader_material_scan_paging_is_optional_and_preserves_prior_openapi() -
         "type": "boolean", "title": "Indexonly", "default": False,
         "description": "Discover exact material IDs, names, renderer paths and shaders in bounded index pages, then read selected details using materialIds. Follow paging.nextOffset until null.",
     }
-    request = dashboard_server.ShaderMaterialScanRequest()
+    request = ShaderMaterialScanRequest()
     assert (request.offset, request.limit, request.index_only) == (0, None, False)
     assert properties["materialIds"]["description"] == "Exact IDs discovered through indexOnly pages; omit to scan all materials."
     # Reversing only the reviewed additive paging fields restores the prior

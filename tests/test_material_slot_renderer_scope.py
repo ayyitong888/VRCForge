@@ -65,7 +65,7 @@ def test_registered_atlas_keeps_renderer_identity_through_validation_projection(
     assert group["sceneGuid"] is None
     assert group["rendererComponentId"] == "component-id"
     assert "bind" in group["identityNote"]
-    report = dashboard.build_validation_report_sync({"includeSources": True, "includeReadiness": False, "includeQuest": False})
+    report = dashboard.VALIDATION_DIAGNOSTICS.build_validation_report_sync({"includeSources": True, "includeReadiness": False, "includeQuest": False})
     projected = report["sources"]["materials"]["payload"]
     assert projected == payload
     assert "private" not in str(dashboard.DIAGNOSTICS.archive.redact_support_payload(projected))

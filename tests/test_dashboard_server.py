@@ -53,7 +53,7 @@ from backend.transport.http import chats as chat_routes
 from backend.transport.http import subagents as subagent_routes
 from doctor_service import DoctorServiceError, DoctorService, PhaseLog
 from session_store_integrity import SessionStoreTarget
-from dashboard_api_models import UnityMcpRepairRequest
+from dashboard_api_models import ExternalAgentConnectorActionRequest, UnityMcpRepairRequest
 import dashboard_server
 from backend.unity import (
     animation,
@@ -85,6 +85,7 @@ from agent_gateway import (
     EXTERNAL_MCP_READ_TOOL_BLOCKS,
 )
 from backend.external.config import CHECKPOINT_ARCHIVE_DEFAULT_MAX_SIZE_MB
+from backend.external.connectors import ExternalConnectors
 from backend.skills.catalog import (
     PROJECTED_SKILL_STATE_MAX_BYTES,
     PROJECTED_SKILL_STATE_NAME,
@@ -1654,7 +1655,7 @@ class DashboardServerTests(unittest.TestCase):
                 patch.object(dashboard_server.EVENT_BUS, "broadcast", new_callable=AsyncMock),
                 patch.object(dashboard_server.WORKSPACE, "build_bootstrap_app_health", side_effect=build_health),
             ):
-                payload = await dashboard_server.refresh_app_unity_readiness()
+                payload = await dashboard_server.WORKSPACE.refresh_unity_readiness(None, dashboard_server.EVENT_BUS.broadcast)
             self.assertTrue(payload["health"]["state"]["executionReady"])
 
         asyncio.run(exercise())
@@ -6254,7 +6255,7 @@ class DashboardServerTests(unittest.TestCase):
                 {"ok": True, "rank": "Excellent"},
             ]),
             patch(
-                "dashboard_server.validation_dependency_status_sync",
+                "dashboard_server.VALIDATION_DIAGNOSTICS.validation_dependency_status_sync",
                 return_value={
                     "ok": True,
                     "projectConfigured": True,
@@ -6267,7 +6268,7 @@ class DashboardServerTests(unittest.TestCase):
                 },
             ),
             patch(
-                "dashboard_server.validation_environment_status_sync",
+                "dashboard_server.VALIDATION_DIAGNOSTICS.validation_environment_status_sync",
                 return_value={
                     "ok": True,
                     "components": {
@@ -6422,7 +6423,7 @@ class DashboardServerTests(unittest.TestCase):
             ],
             "rules": {"noUnattendedVrchatSdkPublish": True},
         }
-        with patch("dashboard_server.build_test_readiness_sync", return_value=readiness):
+        with patch("dashboard_server.VALIDATION_DIAGNOSTICS.build_test_readiness_sync", return_value=readiness):
             with TestClient(dashboard_server.app) as client:
                 response = client.post("/api/app/build-test/readiness", json={"avatarPath": "Scene/Avatar", "projectPath": r"C:\Private\UnityProject"})
 
@@ -6448,13 +6449,13 @@ class DashboardServerTests(unittest.TestCase):
             "findings": [],
         }
         with (
-            patch("dashboard_server.build_validation_report_sync", return_value=validation),
+            patch("dashboard_server.VALIDATION_DIAGNOSTICS.build_validation_report_sync", return_value=validation),
             patch(
                 "dashboard_server.PACKAGE_INSTALL_WORKFLOWS.diagnose_install",
                 return_value={"ok": True, "symptoms": [], "suggestedFixPlans": []},
             ),
         ):
-            payload = dashboard_server.build_test_readiness_sync({})
+            payload = dashboard_server.VALIDATION_DIAGNOSTICS.build_test_readiness_sync({})
 
         self.assertFalse(payload["ok"])
         self.assertEqual(payload["status"], "blocked")
@@ -6479,13 +6480,13 @@ class DashboardServerTests(unittest.TestCase):
             "authoritativeForSdkPanelAlerts": False,
         }
         with (
-            patch("dashboard_server.build_validation_report_sync", return_value=validation),
+            patch("dashboard_server.VALIDATION_DIAGNOSTICS.build_validation_report_sync", return_value=validation),
             patch(
                 "dashboard_server.PACKAGE_INSTALL_WORKFLOWS.diagnose_install",
                 return_value={"ok": True, "symptoms": [], "suggestedFixPlans": []},
             ),
         ):
-            payload = dashboard_server.build_test_readiness_sync({})
+            payload = dashboard_server.VALIDATION_DIAGNOSTICS.build_test_readiness_sync({})
 
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["status"], "review")
@@ -10052,13 +10053,15 @@ class DashboardServerTests(unittest.TestCase):
                 "id": "rec_active", "checkpointId": paths[2].stem, "status": "applying",
             })
 
-            original_gateway = dashboard_server.AGENT_GATEWAY
-            try:
-                dashboard_server.AGENT_GATEWAY = gateway
-                with TestClient(dashboard_server.app) as client:
-                    response = client.post("/api/app/external-agent/gateway", json={"checkpointArchiveMaxSizeMb": 1})
-            finally:
-                dashboard_server.AGENT_GATEWAY = original_gateway
+            with (
+                patch.multiple(
+                    dashboard_server.CONNECTOR_MANAGEMENT,
+                    connectors=ExternalConnectors(gateway.external_config, gateway.skills),
+                    checkpoint_recovery=gateway.checkpoint_recovery, audit=gateway.audit,
+                ),
+                TestClient(dashboard_server.app) as client,
+            ):
+                response = client.post("/api/app/external-agent/gateway", json={"checkpointArchiveMaxSizeMb": 1})
 
             payload = response.json()
             self.assertEqual(response.status_code, 200)
@@ -10118,13 +10121,15 @@ class DashboardServerTests(unittest.TestCase):
             archive_path = archive_dir / "ckpt_keep.zip"
             archive_path.write_bytes(b"x" * 700_000)
 
-            original_gateway = dashboard_server.AGENT_GATEWAY
-            try:
-                dashboard_server.AGENT_GATEWAY = gateway
-                with TestClient(dashboard_server.app) as client:
-                    response = client.post("/api/app/external-agent/gateway", json={"checkpointArchiveMaxSizeMb": 0})
-            finally:
-                dashboard_server.AGENT_GATEWAY = original_gateway
+            with (
+                patch.multiple(
+                    dashboard_server.CONNECTOR_MANAGEMENT,
+                    connectors=ExternalConnectors(gateway.external_config, gateway.skills),
+                    checkpoint_recovery=gateway.checkpoint_recovery, audit=gateway.audit,
+                ),
+                TestClient(dashboard_server.app) as client,
+            ):
+                response = client.post("/api/app/external-agent/gateway", json={"checkpointArchiveMaxSizeMb": 0})
 
             payload = response.json()
             self.assertEqual(response.status_code, 200)
@@ -10152,16 +10157,18 @@ class DashboardServerTests(unittest.TestCase):
             )
             new_root = root / "moved-archives"
 
-            original_gateway = dashboard_server.AGENT_GATEWAY
-            try:
-                dashboard_server.AGENT_GATEWAY = gateway
-                with TestClient(dashboard_server.app) as client:
-                    response = client.post(
-                        "/api/app/external-agent/gateway",
-                        json={"checkpointArchiveDirectory": str(new_root)},
-                    )
-            finally:
-                dashboard_server.AGENT_GATEWAY = original_gateway
+            with (
+                patch.multiple(
+                    dashboard_server.CONNECTOR_MANAGEMENT,
+                    connectors=ExternalConnectors(gateway.external_config, gateway.skills),
+                    checkpoint_recovery=gateway.checkpoint_recovery, audit=gateway.audit,
+                ),
+                TestClient(dashboard_server.app) as client,
+            ):
+                response = client.post(
+                    "/api/app/external-agent/gateway",
+                    json={"checkpointArchiveDirectory": str(new_root)},
+                )
 
             payload = response.json()
             self.assertEqual(response.status_code, 200)
@@ -10219,16 +10226,18 @@ class DashboardServerTests(unittest.TestCase):
                 {"id": "rec_2", "checkpointId": "ckpt_protected", "status": "applying"}
             )
 
-            original_gateway = dashboard_server.AGENT_GATEWAY
-            try:
-                dashboard_server.AGENT_GATEWAY = gateway
-                with TestClient(dashboard_server.app) as client:
-                    response = client.post(
-                        "/api/app/external-agent/gateway",
-                        json={"deleteCheckpointArchiveIds": ["ckpt_protected", "ckpt_free"]},
-                    )
-            finally:
-                dashboard_server.AGENT_GATEWAY = original_gateway
+            with (
+                patch.multiple(
+                    dashboard_server.CONNECTOR_MANAGEMENT,
+                    connectors=ExternalConnectors(gateway.external_config, gateway.skills),
+                    checkpoint_recovery=gateway.checkpoint_recovery, audit=gateway.audit,
+                ),
+                TestClient(dashboard_server.app) as client,
+            ):
+                response = client.post(
+                    "/api/app/external-agent/gateway",
+                    json={"deleteCheckpointArchiveIds": ["ckpt_protected", "ckpt_free"]},
+                )
 
             payload = response.json()
             self.assertEqual(response.status_code, 200)
@@ -18083,7 +18092,7 @@ namespace VRCForge.Editor
         self.assertEqual(standard.exposure_layer, "planning")
 
     def test_deepseek_harness_connector_action_is_accepted_by_api_model(self) -> None:
-        request = dashboard_server.ExternalAgentConnectorActionRequest.model_validate(
+        request = ExternalAgentConnectorActionRequest.model_validate(
             {"client": "deepseekHarness"}
         )
 

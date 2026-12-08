@@ -4,7 +4,7 @@ import ast
 from pathlib import Path
 
 from backend.common import redaction
-import dashboard_server
+from backend.application import diagnostics
 from backend.unity import validation, validation_report_summary as summary
 from sdk_panel_alerts import apply_sdk_panel_coverage, sdk_panel_alert_report
 
@@ -13,7 +13,7 @@ def test_summary_has_no_runtime_owner_dependency() -> None:
     tree = ast.parse(Path(summary.__file__).read_text(encoding="utf-8"))
     assert {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)} == {"__future__", "typing"}
     assert {item.name for node in ast.walk(tree) if isinstance(node, ast.Import) for item in node.names} == {"re"}
-    assert dashboard_server.validation_report_summary is summary
+    assert diagnostics.validation_report_summary is summary
 
 
 def test_findings_redaction_keeps_root_callback_late_bound(monkeypatch) -> None:

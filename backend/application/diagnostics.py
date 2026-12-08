@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Callable, Literal
 
 import vrcforge_runtime_paths as runtime_paths
 from agent_goal_store import GOAL_DELIVERY_RESULT_SCHEMA
+from backend.common import redaction
 from backend.common.paths import path_is_reparse_or_link
 from backend.common.values import ensure_dict, utc_now_iso
 from backend.diagnostics import doctor as doctor_checks
@@ -24,14 +25,25 @@ from backend.diagnostics.logs import DashboardLogs
 from backend.diagnostics.support import SupportArchive
 from backend.sessions import project_index, transcripts
 from backend.tools.contracts import AgentGatewayError
+from backend.unity import (
+    animation as unity_animation, backup as unity_backup, build as unity_build,
+    inspection as unity_inspection, job_status as unity_job_status,
+    validation as unity_validation, validation_report_summary,
+)
+from backend.workspace.connection import build_agent_connection_request
 from backend.workspace import processes as workspace_processes, selection as workspace_selection
-from dashboard_api_models import ConnectionRequest, DiagnosticsConfigRequest, SupportBundleRequest, UnityMcpRepairRequest
+from dashboard_api_models import ConnectionRequest, DiagnosticsConfigRequest, ShaderMaterialScanRequest, SupportBundleRequest, UnityMcpRepairRequest
 from diagnostic_safety import TRACE_REQUIRES_DEVELOPER_OPTIONS, available_log_levels, build_safety_posture
 from doctor_service import DoctorService, DoctorServiceError, PhaseLog
 from runtime_error_schema import runtime_error, runtime_error_from_exception
+from sdk_panel_alerts import apply_sdk_panel_coverage, sdk_panel_alert_report
 from session_store_integrity import SESSION_STORE_INTEGRITY_SCHEMA, SessionStoreTarget, repair_session_store, scan_session_store, scan_session_stores
 
 if TYPE_CHECKING:
+    from backend.application.workspace import WorkspaceSnapshots
+    from package_install_workflow_service import PackageDetectionService, PackageInstallWorkflowService
+    from shader_vision_protection_service import ShaderVisionProtectionService
+    from wardrobe_outfit_workflow_service import WardrobeArtifactReadService
     from agent_skill_registry import AgentSkillRegistryService
     from backend.approval.recovery import AgentCheckpointRecoveryService
     from backend.approval.transactions import AgentApprovalTransactionService
@@ -1293,4 +1305,337 @@ class Diagnostics:
             "bytes": bundle_path.stat().st_size,
             "debugLogging": self.settings.debug_logging_enabled(),
             "redacted": True,
+        }
+
+
+@dataclass
+class ValidationDiagnostics:
+    """Collect Unity scans, workspace health and package diagnostics for Build & Test."""
+
+    load_settings: Callable[[ConnectionRequest], Settings]
+    dependency_preflight: Callable[[Path], dict[str, Any]]
+    package_detection: PackageDetectionService
+    package_install: PackageInstallWorkflowService
+    unity_status: UnityStatusService
+    workspace: WorkspaceSnapshots
+    wardrobe: WardrobeArtifactReadService
+    shaders: ShaderVisionProtectionService
+
+    def validation_dependency_status_sync(self, params: dict[str, Any]) -> dict[str, Any]:
+        params = params or {}
+        project_value = str(params.get("projectPath") or params.get("project_path") or workspace_selection.DASHBOARD_STATE.selected_project_path or "").strip()
+        project_path = unity_validation._validation_resolve_project_path(project_value)
+        return {
+            "ok": True,
+            "projectConfigured": bool(project_value),
+            "projectReadable": project_path is not None,
+            "packages": {
+                "vrchat_sdk": self.dependency_preflight(project_path)["checks"]["vrchatSdk"] if project_path else {},
+                "modular_avatar": self.package_detection.detect(project_path, list(unity_inspection.ADDON_FRAMEWORKS["modular_avatar"]["packageIds"])),
+                "vrcfury": self.package_detection.detect(project_path, list(unity_inspection.ADDON_FRAMEWORKS["vrcfury"]["packageIds"])),
+            },
+        }
+
+
+    def validation_environment_status_sync(self, params: dict[str, Any]) -> dict[str, Any]:
+        params = params or {}
+        project_value = str(
+            params.get("projectPath")
+            or params.get("project_path")
+            or workspace_selection.DASHBOARD_STATE.selected_project_path
+            or ""
+        ).strip()
+        settings = self.load_settings(build_agent_connection_request({**params, "projectPath": project_value}))
+        project_root = Path(project_value) if project_value else None
+        unity_status = self.unity_status.build_unity_status_snapshot(settings, project_root)
+        components = self.workspace.build_health_components(
+            settings,
+            selected_project_path=project_value,
+            unity_status_override=unity_status,
+        )
+        selected = {
+            key: components.get(key)
+            for key in (
+                "unityPluginInstalled",
+                "mcpPackageConfigured",
+                "unityMcpBridgeReachable",
+                "unityMcpInstance",
+                "vrcForgeUnityTools",
+            )
+        }
+        return {
+            "ok": not any(
+                isinstance(component, dict) and component.get("status") == "error"
+                for component in selected.values()
+            ),
+            "version": self.workspace.version,
+            "components": selected,
+            "unityStatus": unity_status,
+        }
+
+
+    def build_validation_report_sync(self, params: dict[str, Any]) -> dict[str, Any]:
+        params = params or {}
+        avatar_path = str(params.get("avatar_path") or params.get("avatarPath") or "").strip()
+        project_path = str(params.get("project_path") or params.get("projectPath") or workspace_selection.DASHBOARD_STATE.selected_project_path or "").strip()
+        include_quest = bool(params.get("include_quest", params.get("includeQuest", True)))
+        include_sources = bool(params.get("include_sources", params.get("includeSources", False)))
+        include_readiness = bool(params.get("include_readiness", params.get("includeReadiness", True)))
+        gate_build = bool(params.get("gate_build", params.get("gateBuild", True)))
+        max_errors = int(params.get("max_errors") or params.get("maxErrors") or 50)
+        base_params = {
+            "avatarPath": avatar_path,
+            "projectPath": project_path,
+            "maxErrors": max(1, min(max_errors, 200)),
+            "includeConsoleFallback": True,
+        }
+
+        sources: dict[str, dict[str, Any]] = {
+            "compile": unity_validation._run_validation_source("compile", lambda: unity_job_status.read_agent_compile_errors(base_params)),
+            "sdk_panel_alerts": unity_validation._run_validation_source(
+                "sdk_panel_alerts",
+                lambda: unity_build.read_vrchat_sdk_builder_alerts_sync(base_params) if avatar_path else {
+                    "ok": True, "available": False, "reasonCode": "avatar_path_required", "alerts": [],
+                },
+            ),
+            "parameters": unity_validation._run_validation_source("parameters", lambda: unity_animation.scan_avatar_parameters_gateway_sync(base_params)),
+            "menu": unity_validation._run_validation_source(
+                "menu",
+                lambda: self.wardrobe.scan_avatar_controls(base_params),
+            ),
+            "fx": unity_validation._run_validation_source("fx", lambda: unity_inspection.scan_fx_animator_sync(base_params)),
+            "animation_bindings": unity_validation._run_validation_source("animation_bindings", lambda: unity_inspection.scan_animation_bindings_sync(base_params)),
+            "materials": unity_validation._run_validation_source(
+                "materials",
+                lambda: self.shaders.scan_shader_materials(
+                    ShaderMaterialScanRequest(**base_params)
+                ),
+            ),
+            "wardrobe": unity_validation._run_validation_source(
+                "wardrobe",
+                lambda: self.wardrobe.scan_wardrobe(base_params),
+            ),
+            "performance_pc": unity_validation._run_validation_source("performance_pc", lambda: unity_backup.scan_avatar_performance_sync({**base_params, "isMobile": False})),
+        }
+        if include_readiness:
+            sources.update(
+                {
+                    "dependencies": unity_validation._run_validation_source("dependencies", lambda: self.validation_dependency_status_sync(base_params)),
+                    "environment": unity_validation._run_validation_source("environment", lambda: self.validation_environment_status_sync(base_params)),
+                    "package_manager": unity_validation._run_validation_source("package_manager", lambda: self.package_install.package_manager_status(base_params)),
+                    "avatar_items": unity_validation._run_validation_source(
+                        "avatar_items",
+                        lambda: self.wardrobe.scan_avatar_items(base_params),
+                    ),
+                    "generated_residue": unity_validation._run_validation_source("generated_residue", lambda: unity_validation.scan_generated_asset_residue_sync(base_params)),
+                }
+            )
+        if include_quest:
+            sources["performance_quest"] = unity_validation._run_validation_source(
+                "performance_quest",
+                lambda: unity_backup.scan_avatar_performance_sync({**base_params, "isMobile": True}),
+            )
+
+        findings: list[dict[str, Any]] = []
+        unity_validation._compile_validation(findings, sources["compile"])
+        if avatar_path:
+            unity_validation._validation_add_finding(findings, "Selected avatar", "Info", "Avatar path selected", "Validation ran against the selected avatar path.", "selected_avatar", {"avatarPath": avatar_path})
+        else:
+            unity_validation._validation_add_finding(findings, "Selected avatar", "Warning", "No avatar path selected", "Validation could not confirm a selected avatar path. Some scanners may fall back to the current Unity selection or all avatars.", "selected_avatar")
+        if include_readiness:
+            unity_validation._dependency_validation(findings, sources["dependencies"])
+            unity_validation._environment_validation(findings, sources["environment"])
+            unity_validation._package_manager_validation(findings, sources["package_manager"])
+            unity_validation._hierarchy_validation(findings, sources["avatar_items"])
+            unity_validation._generated_residue_validation(findings, sources["generated_residue"])
+            unity_validation._coverage_gap_validation(findings)
+        unity_validation._parameters_validation(findings, sources["parameters"])
+        unity_validation._menu_validation(findings, sources["menu"])
+        unity_validation._fx_validation(findings, sources["fx"])
+        unity_validation._binding_validation(findings, sources["animation_bindings"])
+        unity_validation._material_validation(findings, sources["materials"])
+        unity_validation._wardrobe_validation(findings, sources["wardrobe"])
+        unity_validation._performance_validation(findings, sources["performance_pc"], "Performance PC", "performance_pc")
+        if include_quest:
+            unity_validation._performance_validation(findings, sources["performance_quest"], "Performance Quest", "performance_quest")
+
+        source_summaries = {
+            name: (
+                {"ok": bool(result.get("ok")), "error": result.get("error")}
+                if not result.get("ok")
+                else {"ok": True, "summary": unity_validation._validation_source_summary(result.get("payload"))}
+            )
+            for name, result in sources.items()
+        }
+        if include_sources:
+            for name, result in sources.items():
+                if result.get("ok") and isinstance(result.get("payload"), dict):
+                    source_summaries[name]["payload"] = (
+                        validation_report_summary.material_source_payload(result["payload"], redact_detail=redaction.redact_sensitive)
+                        if name == "materials" else redaction.redact_sensitive(result["payload"])
+                    )
+
+        dependency_payload = (
+            sources.get("dependencies", {}).get("payload", {})
+            if isinstance(sources.get("dependencies"), dict)
+            else {}
+        )
+        dependency_packages = (
+            dependency_payload.get("packages", {})
+            if isinstance(dependency_payload, dict)
+            else {}
+        )
+        vrchat_sdk = (
+            dependency_packages.get("vrchat_sdk", {})
+            if isinstance(dependency_packages, dict)
+            else {}
+        )
+        sdk_alert_coverage, sdk_findings = sdk_panel_alert_report(
+            sources["sdk_panel_alerts"].get("payload"),
+            sdk_version=str(vrchat_sdk.get("version") or "") if isinstance(vrchat_sdk, dict) else "",
+        )
+        for finding in sdk_findings:
+            unity_validation._validation_add_finding(
+                findings, "VRChat SDK", finding["severity"], finding["title"],
+                finding["message"], "sdk_panel_alerts", finding["detail"],
+            )
+        counts = validation_report_summary._validation_severity_counts(findings)
+        gate = apply_sdk_panel_coverage(validation_report_summary._validation_gate(findings, enabled=gate_build), sdk_alert_coverage)
+        gate["authoritativeForSdkPanelAlerts"] = sdk_alert_coverage["authoritativeForSdkPanelAlerts"]
+
+        return {
+            "ok": counts["Error"] == 0,
+            "toolExecutionStatus": "completed",
+            "schema": "vrcforge.validation.v1",
+            "readOnly": True,
+            "autoFix": False,
+            "generatedAt": unity_validation._validation_now(),
+            "avatarPath": avatar_path,
+            "projectPathConfigured": bool(project_path),
+            "sdkControlPanelAlertCoverage": sdk_alert_coverage,
+            "authoritativeForSdkPanelAlerts": sdk_alert_coverage["authoritativeForSdkPanelAlerts"],
+            "summary": {
+                "findingCount": len(findings),
+                "severityCounts": counts,
+                "gateStatus": gate["status"],
+                "checksStatus": gate["checksStatus"],
+                "sourceCount": len(sources),
+                "failedSourceCount": sum(1 for result in sources.values() if not result.get("ok")),
+            },
+            "sections": validation_report_summary._validation_section_summaries(findings),
+            "findings": findings,
+            "sources": source_summaries,
+            "gate": gate,
+            "severitySystem": {
+                "Error": "Blocks Build & Test when the validation gate is enabled.",
+                "Warning": "Likely issue that should be reviewed before Build & Test.",
+                "Suggestion": "Optional optimization or cleanup.",
+                "Info": "Context only.",
+                "Ignored": "User-dismissed item.",
+            },
+            "rules": {
+                "validationIsReadOnly": True,
+                "validationNeverFixes": True,
+                "fixesRequirePlanPreviewApprovalCheckpointApplyValidateRestore": True,
+            },
+        }
+
+
+    def build_test_readiness_sync(self, params: dict[str, Any]) -> dict[str, Any]:
+        params = params or {}
+        avatar_path = str(params.get("avatar_path") or params.get("avatarPath") or "").strip()
+        project_path = str(params.get("project_path") or params.get("projectPath") or workspace_selection.DASHBOARD_STATE.selected_project_path or "").strip()
+        include_quest = bool(params.get("include_quest", params.get("includeQuest", True)))
+        max_errors = int(params.get("max_errors") or params.get("maxErrors") or 50)
+        validation = self.build_validation_report_sync(
+            {
+                "avatarPath": avatar_path,
+                "projectPath": project_path,
+                "includeQuest": include_quest,
+                "includeSources": False,
+                "includeReadiness": True,
+                "gateBuild": True,
+                "maxErrors": max_errors,
+            }
+        )
+        try:
+            package_diagnostics = self.package_install.diagnose_install(
+                {
+                    "projectPath": project_path,
+                    "maxCompileErrors": max_errors,
+                }
+            )
+        except Exception as exc:  # noqa: BLE001 - readiness must stay diagnostic-only.
+            package_diagnostics = {
+                "ok": False,
+                "schema": "vrcforge.package_install_diagnostics.v1",
+                "error": str(exc),
+                "symptoms": [],
+                "suggestedFixPlans": [],
+            }
+
+        counts = validation.get("summary", {}).get("severityCounts", {}) if isinstance(validation.get("summary"), dict) else {}
+        gate = validation.get("gate") if isinstance(validation.get("gate"), dict) else {}
+        sdk_alert_coverage = validation.get("sdkControlPanelAlertCoverage")
+        sdk_alerts_authoritative = bool(validation.get("authoritativeForSdkPanelAlerts"))
+        if gate.get("status") == "blocked":
+            status = "blocked"
+        elif not sdk_alerts_authoritative or counts.get("Warning", 0) or counts.get("Suggestion", 0):
+            status = "review"
+        else:
+            status = "ready"
+
+        checks = [
+            {
+                "id": "unity_compile",
+                "label": "Unity compile",
+                "section": unity_validation._readiness_section_status(validation, "Unity compile"),
+            },
+            {
+                "id": "vrchat_sdk",
+                "label": "VRChat SDK",
+                "section": unity_validation._readiness_section_status(validation, "VRChat SDK"),
+            },
+            {
+                "id": "selected_avatar",
+                "label": "Selected avatar",
+                "section": unity_validation._readiness_section_status(validation, "Selected avatar"),
+            },
+            {
+                "id": "mcp_bridge",
+                "label": "MCP bridge",
+                "section": unity_validation._readiness_section_status(validation, "MCP bridge"),
+            },
+            {
+                "id": "package_manager",
+                "label": "Package manager",
+                "section": unity_validation._readiness_section_status(validation, "Package manager"),
+            },
+        ]
+        return {
+            "ok": status != "blocked",
+            "toolExecutionStatus": "completed",
+            "schema": "vrcforge.build_test_readiness.v1",
+            "readOnly": True,
+            "autoBuild": False,
+            "autoPublish": False,
+            "generatedAt": unity_validation._validation_now(),
+            "status": status,
+            "avatarPath": avatar_path,
+            "projectPathConfigured": bool(project_path),
+            "sdkControlPanelAlertCoverage": sdk_alert_coverage,
+            "authoritativeForSdkPanelAlerts": sdk_alerts_authoritative,
+            "gate": gate,
+            "checks": checks,
+            "validationSummary": validation.get("summary"),
+            "validationSections": validation.get("sections"),
+            "packageDiagnostics": redaction.redact_sensitive(package_diagnostics),
+            "suggestedFixPlans": unity_validation._build_test_fix_suggestions(validation, package_diagnostics),
+            "rules": {
+                "readOnly": True,
+                "noAutomaticPublish": True,
+                "noHiddenAccountUploadAutomation": True,
+                "noUnattendedVrchatSdkPublish": True,
+                "fixesRequirePreviewApprovalCheckpointApplyValidateRestore": True,
+            },
         }

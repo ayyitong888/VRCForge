@@ -3,6 +3,7 @@ from pathlib import Path
 
 from backend.unity import shaders as unity_shaders
 import dashboard_server
+from dashboard_api_models import ShaderMaterialScanRequest
 
 
 def test_selected_material_scan_summary_is_scoped_and_keeps_global_source_summary(monkeypatch):
@@ -19,7 +20,7 @@ def test_selected_material_scan_summary_is_scoped_and_keeps_global_source_summar
         "scan_shader_materials_direct",
         lambda *_args, **_kwargs: fixture,
     )
-    request = dashboard_server.ShaderMaterialScanRequest(
+    request = ShaderMaterialScanRequest(
         avatarPath="CyberCritter", materialIds=["mat-shirt", "mat-skirt"]
     )
 
@@ -61,7 +62,7 @@ def test_selected_material_scan_counts_core_shader_family_names(monkeypatch):
     monkeypatch.setattr(unity_shaders, "emit_log", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(unity_shaders, "scan_shader_materials_direct", lambda *_args, **_kwargs: fixture)
     result = unity_shaders.scan_shader_materials_sync(
-        dashboard_server.ShaderMaterialScanRequest(avatarPath="CyberCritter", materialIds=["selected"])
+        ShaderMaterialScanRequest(avatarPath="CyberCritter", materialIds=["selected"])
     )
     assert result["summary"]["rendererCount"] == 2
     assert result["summary"]["materialCount"] == 6

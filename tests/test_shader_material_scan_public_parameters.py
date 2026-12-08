@@ -1,11 +1,12 @@
 from types import SimpleNamespace
 
 from backend.unity import shaders as unity_shaders
-import dashboard_server
+import dashboard_server  # Bind the Unity services used by the scan.
+from dashboard_api_models import ShaderMaterialScanRequest
 
 
 def test_shader_material_scan_request_preserves_public_scan_parameters(monkeypatch):
-    request = dashboard_server.ShaderMaterialScanRequest(
+    request = ShaderMaterialScanRequest(
         avatarPath="Avatar",
         materialIds=["mat-a"],
         includeTextures=False,
@@ -29,7 +30,7 @@ def test_shader_material_scan_request_preserves_public_scan_parameters(monkeypat
 
 
 def test_shader_material_scan_request_accepts_snake_case_aliases():
-    request = dashboard_server.ShaderMaterialScanRequest(
+    request = ShaderMaterialScanRequest(
         avatar_path="Avatar",
         material_ids=["mat-a"],
         include_textures=False,

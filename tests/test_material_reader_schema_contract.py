@@ -6,6 +6,7 @@ from jsonschema import Draft202012Validator
 
 from backend.common import values as backend_values
 import dashboard_server as server
+from dashboard_api_models import ShaderMaterialScanRequest
 
 
 def _public_schema(name):
@@ -34,7 +35,7 @@ def test_material_reader_does_not_advertise_ignored_write_options(field, value):
     assert list(Draft202012Validator(schema).iter_errors({"projectPath": "D:/Fixture", field: value}))
     # Neither option exists on the actual reader request model. Do not forward
     # them to Core just to match the old inaccurate public declaration.
-    assert field not in {item.alias or name for name, item in server.ShaderMaterialScanRequest.model_fields.items()}
+    assert field not in {item.alias or name for name, item in ShaderMaterialScanRequest.model_fields.items()}
 
 
 @pytest.mark.parametrize("override,effective", [(-1, 2450), (2470, 2470)])

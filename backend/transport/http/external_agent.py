@@ -1,18 +1,63 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 
 from agent_skill_registry import AgentSkillRegistryService
 from backend.application.external_agent import ExternalAgentRequests
+from backend.approval.audit import AuditService
 from backend.external.config import ExternalConfigStore
 from backend.skills.packages import SkillPackages
 from backend.tools.contracts import AgentGatewayError
 from backend.transport.auth import authenticate_agent_request
 from backend.transport.errors import runtime_http_error
 from backend.transport.http.skills import skill_package_error_response
-from dashboard_api_models import AgentToolRequest
+from dashboard_api_models import AgentSessionRequest, AgentToolRequest
+
+
+def build_external_catalog_router(
+    config: ExternalConfigStore, skills: AgentSkillRegistryService, *, manifest: Callable[[str], dict[str, Any]],
+    tool_registry: Callable[..., dict[str, Any]], health: Callable[[], dict[str, Any]],
+) -> APIRouter:
+    router = APIRouter()
+
+    @router.get("/api/app/tools/registry")
+    def read_app_tool_registry(exposure_layer: Literal["planning", "execution"] = "execution") -> dict[str, Any]:
+        return tool_registry(exposure_layer=exposure_layer)
+
+    @router.get("/api/agent/manifest")
+    def read_agent_manifest(request: Request, exposure_layer: Literal["planning", "execution"] = "planning") -> dict[str, Any]:
+        authenticate_agent_request(request, config, allow_disabled=True)
+        return manifest(exposure_layer)
+
+    @router.get("/api/agent/tools/registry")
+    def read_agent_tool_registry(request: Request, exposure_layer: Literal["planning", "execution"] = "planning") -> dict[str, Any]:
+        authenticate_agent_request(request, config, allow_disabled=True)
+        return tool_registry(exposure_layer=exposure_layer)
+
+    @router.get("/api/agent/health")
+    def read_agent_health(request: Request) -> dict[str, Any]:
+        authenticate_agent_request(request, config, allow_disabled=True)
+        return health()
+
+    @router.get("/api/agent/skills")
+    def read_agent_skills(request: Request, exposure_layer: Literal["planning", "execution"] = "planning") -> dict[str, Any]:
+        authenticate_agent_request(request, config, allow_disabled=True)
+        return skills.build_skill_registry(exposure_layer=exposure_layer)
+
+    @router.get("/api/agent/skills/check")
+    def read_agent_skills_check(request: Request) -> dict[str, Any]:
+        authenticate_agent_request(request, config, allow_disabled=True)
+        return skills.check_skill_registry()
+
+    @router.post("/api/agent/session")
+    def create_agent_session(request: Request, session_request: AgentSessionRequest) -> dict[str, Any]:
+        authenticate_agent_request(request, config, allow_disabled=True)
+        return {"ok": True, "agentName": session_request.agent_name, "manifest": manifest("planning")}
+
+    return router
 
 
 def build_external_packages_router(config: ExternalConfigStore, packages: SkillPackages) -> APIRouter:
@@ -29,18 +74,14 @@ def build_external_packages_router(config: ExternalConfigStore, packages: SkillP
     return router
 
 
-def build_external_skills_router(config: ExternalConfigStore, registry: AgentSkillRegistryService) -> APIRouter:
+def build_external_logs_router(config: ExternalConfigStore, audit: AuditService) -> APIRouter:
     router = APIRouter()
 
-    @router.get("/api/agent/skills")
-    def read_agent_skills(request: Request, exposure_layer: Literal["planning", "execution"] = "planning") -> dict[str, Any]:
-        authenticate_agent_request(request, config, allow_disabled=True)
-        return registry.build_skill_registry(exposure_layer=exposure_layer)
-
-    @router.get("/api/agent/skills/check")
-    def read_agent_skills_check(request: Request) -> dict[str, Any]:
-        authenticate_agent_request(request, config, allow_disabled=True)
-        return registry.check_skill_registry()
+    @router.get("/api/agent/logs")
+    def read_agent_logs(request: Request, limit: int = 100) -> dict[str, Any]:
+        authenticate_agent_request(request, config, allow_disabled=False)
+        logs = audit.recent_audit_logs(limit=limit)
+        return {"ok": True, "logs": logs, "count": len(logs)}
 
     return router
 

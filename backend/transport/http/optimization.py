@@ -1,4 +1,4 @@
-"""HTTP endpoints for supervised optimization requests, validation deltas and proofs."""
+"""HTTP endpoints for avatar validation, Build & Test readiness and optimization workflows."""
 
 import mimetypes
 from collections.abc import Awaitable, Callable
@@ -7,16 +7,44 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
+from backend.application.diagnostics import ValidationDiagnostics
 from backend.tools.contracts import AgentGatewayError
 from backend.transport.errors import runtime_http_error
-from dashboard_api_models import OptimizationApplyRequest, OptimizationValidationDeltaRequest
+from dashboard_api_models import (
+    BuildTestReadinessRequest, OptimizationApplyRequest, OptimizationPlanRequest,
+    OptimizationToolRequest, OptimizationValidationDeltaRequest, ValidationReportRequest,
+)
 from optimization_workflow_service import OptimizationWorkflowService
+
+
+def build_validation_router(diagnostics: Callable[[], ValidationDiagnostics]) -> APIRouter:
+    router = APIRouter()
+
+    @router.post("/api/app/validation/report")
+    def app_validation_report(request: ValidationReportRequest) -> dict[str, Any]:
+        return diagnostics().build_validation_report_sync(request.model_dump(by_alias=True))
+
+    @router.post("/api/app/build-test/readiness")
+    def app_build_test_readiness(request: BuildTestReadinessRequest) -> dict[str, Any]:
+        return diagnostics().build_test_readiness_sync(request.model_dump(by_alias=True))
+
+    return router
 
 
 def build_optimization_router(
     workflow: Callable[[], OptimizationWorkflowService], *, broadcast_approvals: Callable[[], Awaitable[None]],
 ) -> APIRouter:
     router = APIRouter()
+
+    @router.post("/api/app/optimization/plan")
+    def app_optimization_plan(request: OptimizationPlanRequest) -> dict[str, Any]:
+        return workflow().build_plan(request.model_dump(by_alias=True))
+
+    @router.post("/api/app/optimization/tool")
+    def app_optimization_tool(request: OptimizationToolRequest) -> dict[str, Any]:
+        params = request.model_dump(by_alias=True)
+        tool_name = str(params.pop("tool", "") or "")
+        return workflow().build_tool(tool_name, params)
 
     @router.post("/api/app/optimization/apply-request")
     async def app_optimization_apply_request(request: OptimizationApplyRequest) -> dict[str, Any]:

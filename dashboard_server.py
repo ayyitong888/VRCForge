@@ -8,8 +8,6 @@ from backend.host import (
     register_writes,
 )
 from backend.tools.general import general_web_fetch_tool, general_web_search_tool, register_general_tools
-from backend.unity import validation_report_summary
-from sdk_panel_alerts import apply_sdk_panel_coverage, sdk_panel_alert_report
 import asyncio
 import copy
 from concurrent.futures import CancelledError
@@ -32,7 +30,7 @@ from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
 from threading import Event, Lock, RLock, Thread
-from typing import Any, Callable, Literal, Mapping
+from typing import Any, Callable, Mapping
 
 AGENT_MCP_STDIO_MODE = "--agent-mcp-stdio" in sys.argv
 
@@ -64,7 +62,7 @@ from backend.common.values import (
     summarize_text,
     utc_now_iso,
 )
-from backend.external.config import normalize_checkpoint_archive_max_size_mb, roslyn_available
+from backend.external.config import roslyn_available
 from backend.tools.contracts import AgentGatewayError, WRAPPER_ONLY_WRITE_TARGETS, normalize_exposure_layer
 
 from backend.application import workspace as workspace_application
@@ -99,12 +97,12 @@ from backend.transport.auth import (
 )
 from backend.transport.errors import http_error_detail, runtime_http_error, to_http_exception, with_supervised_write_http_errors, with_unity_http_errors
 from backend.transport.http.access import build_router as build_access_router
-from backend.transport.http.connectors import build_connectors_router
+from backend.transport.http.connectors import build_app_connectors_router, build_connectors_router
 from backend.transport.http.desktop import build_computer_use_grants_router, build_desktop_actions_router
-from backend.application.external_agent import ExternalAgentRequests
+from backend.application.external_agent import ExternalAgentConnections, ExternalAgentRequests
 from backend.transport import mcp as mcp_transport
 from backend.transport.http.external_agent import (
-    build_external_packages_router, build_external_skills_router, build_external_tools_router,
+    build_external_catalog_router, build_external_logs_router, build_external_packages_router, build_external_tools_router,
 )
 from backend.unity import (
     animation as unity_animation,
@@ -125,7 +123,6 @@ from backend.unity import (
     skinning as unity_skinning,
     shaders as unity_shaders,
     tuning as avatar_tuning,
-    validation as unity_validation,
     vision_audit,
     approved_writes as unity_approved_writes,
     backup as unity_backup,
@@ -134,7 +131,7 @@ from backend.unity import (
 )
 from backend.transport.http import projects as project_routes, tuning as tuning_routes
 from backend.unity.capture_angles import normalize_capture_angles
-from backend.transport.http.optimization import build_optimization_router
+from backend.transport.http.optimization import build_optimization_router, build_validation_router
 from backend.transport.http.outfits import build_outfits_router
 from backend.transport.http.packages import build_packages_router
 from backend.transport.http.wardrobe import build_wardrobe_http_router
@@ -365,13 +362,7 @@ from unity_execution_plans_scene import (
     build_save_asset_core_arguments,
     scene_object_selector_matches,
 )
-from external_agent_connector_installer import (
-    ConnectorInstallError,
-    connector_client_statuses,
-    install_connector,
-    uninstall_connector,
-)
-from backend.external.connectors import ExternalConnectors, list_or_empty
+from backend.external.connectors import ExternalConnectors
 from investigation_sources import collect_investigation_records
 from memory_review_dashboard_adapter import (
     MEMORY_REVIEW_AUDIT_SCAN_MAX_BYTES,
@@ -785,11 +776,9 @@ LOG_DIR.mkdir(parents=True, exist_ok=True)
 from dashboard_api_models import (
     DashboardRequest,
     ConnectionRequest,
-    ProjectActionRequest,
     ManualBlendshapeItem,
     ManualBlendshapeApplyRequest,
     UndoBlendshapeRequest,
-    ShaderMaterialScanRequest,
     ShaderMaterialPlanRequest,
     ShaderMaterialApplyRequest,
     ShaderMaterialRestoreRequest,
@@ -803,7 +792,6 @@ from dashboard_api_models import (
     ClothingApplyFxRequest,
     VisionCaptureMultiRequest,
     ManagedVisionAuditMultiRequest,
-    AgentSessionRequest,
     AgentRuntimeMessageRequest,
     AgentHarnessJourneyReceiptRequest,
     AgentRuntimeCancelRequest,
@@ -813,13 +801,6 @@ from dashboard_api_models import (
     AgentApprovalScopeRequest,
     ChatTranscriptsRequest,
     SessionHandoffSendRequest,
-    ExternalAgentConnectorRequest,
-    ExternalAgentGatewayUpdateRequest,
-    ExternalAgentConnectorActionRequest,
-    ValidationReportRequest,
-    BuildTestReadinessRequest,
-    OptimizationPlanRequest,
-    OptimizationToolRequest,
     SubAgentCreateRequest,
     SubAgentResumeRequest,
     SubAgentMergeRequest,
@@ -1761,52 +1742,7 @@ def read_app_runtime_continuations() -> list[dict[str, Any]]:
 app.include_router(build_workspace_router(WORKSPACE, lambda: updates.get_app_update_service(app.version)))
 
 
-@app.post("/api/app/unity/readiness/refresh")
-async def refresh_app_unity_readiness(request: ProjectActionRequest | None = None) -> dict[str, Any]:
-    if request is not None and request.project_path is not None:
-        project_path = request.project_path.strip()
-        if not project_path or not Path(project_path).is_absolute():
-            raise runtime_http_error("invalid_project_path", 422, message="An absolute Unity project path is required.")
-        return await asyncio.to_thread(build_scoped_unity_readiness, Path(project_path))
-
-    snapshot = await asyncio.to_thread(UNITY_STATUS.build_unity_status_snapshot)
-    fingerprint = json.dumps(snapshot, ensure_ascii=False, sort_keys=True)
-    workspace_readiness.CURRENT_UNITY_STATUS = snapshot
-    workspace_readiness.LAST_STATUS_FINGERPRINT = fingerprint
-    workspace_readiness.LAST_STATUS_CONNECTED = bool(snapshot.get("connected"))
-    await EVENT_BUS.broadcast("unity_status", snapshot)
-    health = await asyncio.to_thread(WORKSPACE.build_bootstrap_app_health, refresh_projects=False)
-    return {
-        "ok": True,
-        "schema": "vrcforge.unity_readiness_refresh.v1",
-        "unityStatus": snapshot,
-        "health": health,
-    }
-
-
-def build_scoped_unity_readiness(project_root: Path) -> dict[str, Any]:
-    snapshot = UNITY_STATUS.build_unity_status_snapshot(project_root=project_root)
-    valid_project = workspace_projects.is_unity_project_path(project_root)
-    core_installed = snapshot["connected"] or bool(snapshot.get("unityMcpPackageVersion"))
-    return {
-        "ok": True,
-        "schema": "vrcforge.unity_readiness_refresh.v1",
-        "projectPath": str(project_root),
-        "components": {
-            "selectedUnityProject": workspace_application.health_component(
-                "ok" if valid_project else "error",
-                "Selected Unity project root is valid." if valid_project else "Selected Unity project is missing required files.",
-                {"path": str(project_root)},
-            ),
-            "mcpPackageConfigured": workspace_application.health_component(
-                "ok" if core_installed else "error" if valid_project else "unknown",
-                "VRCForge MCP Core is bundled with the plugin." if core_installed
-                else "VRCForge MCP Core is missing from the plugin install." if valid_project
-                else "VRCForge MCP Core status is unknown until a project is selected.",
-            ),
-            **WORKSPACE.build_bootstrap_unity_connection_components(snapshot),
-        },
-    }
+app.include_router(project_routes.build_readiness_router(WORKSPACE, EVENT_BUS))
 
 
 APP_SETTINGS = settings_workflow.AppSettings(
@@ -3075,234 +3011,11 @@ SKILL_PACKAGES = SkillPackages(
 )
 
 
-def summarize_external_agent_audit(limit: int = 25) -> list[dict[str, Any]]:
-    calls: list[dict[str, Any]] = []
-    for entry in AGENT_GATEWAY.audit.recent_audit_logs(limit=limit * 3):
-        event = str(entry.get("event") or "")
-        if not any(marker in event for marker in ("approval", "checkpoint", "agent")):
-            continue
-        approval = entry.get("approval") if isinstance(entry.get("approval"), dict) else {}
-        calls.append(
-            {
-                "event": event,
-                "createdAt": entry.get("createdAt") or approval.get("createdAt") or entry.get("timestamp") or "",
-                "agentName": approval.get("agentName") or entry.get("agentName") or "",
-                "targetTool": approval.get("targetTool") or entry.get("targetTool") or "",
-                "status": approval.get("status") or entry.get("status") or "",
-                "riskLevel": approval.get("riskLevel") or entry.get("riskLevel") or "",
-            }
-        )
-        if len(calls) >= limit:
-            break
-    return calls
-
-
-from connector_action_status import ConnectorActionStatusStore
-
-CONNECTOR_ACTION_STATUS = ConnectorActionStatusStore()
-
-
-def external_agent_status_sync(project_path: str | None = None, generic_config_path: str | None = None) -> dict[str, Any]:
-    config = AGENT_GATEWAY.external_config.ensure_config()
-    health = WORKSPACE.safe_agent_health()
-    manifest = WORKSPACE.safe_agent_manifest()
-    selected_project_path = workspace_selection.selected_project_path_or(project_path)
-    clients = connector_client_statuses(
-        root_dir=runtime_paths.ROOT_DIR,
-        project_path=selected_project_path,
-        generic_config_path_value=generic_config_path,
-        gateway_config_path=AGENT_GATEWAY.external_config.path,
-    )
-    return {
-        **EXTERNAL_CONNECTORS.connector_bundle_sync({}),
-        "contextProjectPath": selected_project_path,
-        "clients": clients,
-        "gateway": {
-            "enabled": bool(config.enabled),
-            "requiresToken": bool(config.require_token),
-            "tokenConfigured": bool(config.token),
-            "approvalTokenConfigured": bool(config.approval_token),
-            "configPath": str(AGENT_GATEWAY.external_config.path),
-            "mcpUrl": health.get("mcpUrl"),
-            "restUrl": health.get("restUrl"),
-            "pendingApprovalCount": health.get("pendingApprovalCount"),
-            "checkpointArchiveMaxSizeMb": int(config.checkpoint_archive_max_size_mb),
-            "checkpointArchiveUsage": AGENT_GATEWAY.checkpoint_recovery.checkpoint_archive_usage(config),
-        },
-        "advertisedTools": [
-            {"name": tool.get("name"), "category": tool.get("category"), "write": bool(tool.get("write"))}
-            for tool in list_or_empty(manifest.get("tools"))
-            if isinstance(tool, dict)
-        ],
-        "writeTargets": [
-            {"name": target.get("name"), "riskLevel": target.get("riskLevel"), "advanced": bool(target.get("advanced"))}
-            for target in list_or_empty(manifest.get("writeTargets"))
-            if isinstance(target, dict)
-        ],
-        "lastCalls": summarize_external_agent_audit(),
-        "connectorActions": CONNECTOR_ACTION_STATUS.current(
-            str(AGENT_GATEWAY.external_config.path), selected_project_path, clients,
-        ),
-    }
-
-
-def update_external_agent_gateway_sync(params: dict[str, Any]) -> dict[str, Any]:
-    config = AGENT_GATEWAY.external_config.ensure_config()
-    if params.get("enabled") is not None:
-        config.enabled = bool(params.get("enabled"))
-    checkpoint_limit = params.get("checkpointArchiveMaxSizeMb", params.get("checkpoint_archive_max_size_mb"))
-    prune_summary: dict[str, Any] | None = None
-    if checkpoint_limit is not None:
-        config.checkpoint_archive_max_size_mb = normalize_checkpoint_archive_max_size_mb(checkpoint_limit)
-    if params.get("revokeToken") is True or params.get("revoke_token") is True:
-        config.token = secrets.token_urlsafe(32)
-        config.approval_token = secrets.token_urlsafe(32)
-        rotated_at = datetime.now(timezone.utc).isoformat()
-        config.token_created_at = config.token_created_at or rotated_at
-        config.token_rotated_at = rotated_at
-    AGENT_GATEWAY.external_config.save_config(config)
-    if checkpoint_limit is not None:
-        prune_summary = AGENT_GATEWAY.checkpoint_recovery.prune_checkpoint_archives(config.checkpoint_archive_max_size_mb)
-
-    delete_ids = params.get("deleteCheckpointArchiveIds")
-    if delete_ids is None:
-        delete_ids = params.get("delete_checkpoint_archive_ids")
-    delete_summary: dict[str, Any] | None = None
-    if delete_ids:
-        try:
-            delete_summary = AGENT_GATEWAY.checkpoint_recovery.delete_checkpoint_archives(delete_ids)
-        except Exception as exc:  # noqa: BLE001
-            delete_summary = {"ok": False, "error": str(exc)}
-
-    relocate_dir = params.get("checkpointArchiveDirectory")
-    if relocate_dir is None:
-        relocate_dir = params.get("checkpoint_archive_directory")
-    relocate_summary: dict[str, Any] | None = None
-    if isinstance(relocate_dir, str) and relocate_dir.strip():
-        try:
-            relocate_summary = AGENT_GATEWAY.checkpoint_recovery.relocate_checkpoint_archives(relocate_dir)
-        except Exception as exc:  # noqa: BLE001
-            relocate_summary = {"ok": False, "error": str(exc)}
-
-    status = external_agent_status_sync()
-    if prune_summary:
-        status["gateway"]["checkpointArchivePrune"] = prune_summary
-    if delete_summary is not None:
-        status["gateway"]["checkpointArchiveDelete"] = delete_summary
-    if relocate_summary is not None:
-        status["gateway"]["checkpointArchiveRelocate"] = relocate_summary
-    return status
-
-
-def install_external_agent_connector_sync(params: dict[str, Any]) -> dict[str, Any]:
-    client = str(params.get("client") or "").strip()
-    project_path = workspace_selection.selected_project_path_or(params.get("projectPath") or params.get("project_path"))
-    config_path = str(params.get("configPath") or params.get("config_path") or "").strip() or None
-    try:
-        action = install_connector(client, root_dir=runtime_paths.ROOT_DIR, project_path=project_path, config_path=config_path,
-                                   gateway_config_path=AGENT_GATEWAY.external_config.path)
-    except ConnectorInstallError as exc:
-        action = exc.as_result(client=client or "unknown", action="install")
-    except Exception as exc:  # noqa: BLE001 - connector UX should return diagnostics instead of crashing Settings.
-        action = {
-            "ok": False,
-            "client": client or "unknown",
-            "action": "install",
-            "stage": "unexpected",
-            "error": str(exc),
-            "suggestion": "Export a support bundle and retry after restarting VRCForge.",
-        }
-    if config_path:
-        action.setdefault("configPath", config_path)
-    action_diagnostics = redaction.redact_sensitive({key: action[key] for key in ("error", "suggestion") if key in action})
-    action = {**CONNECTOR_ACTION_STATUS.record(str(AGENT_GATEWAY.external_config.path), project_path, action), **action_diagnostics}
-    DASHBOARD_LOGS.emit_log(
-        "success" if action.get("ok") else "warn",
-        "connectors",
-        f"External agent connector install {'succeeded' if action.get('ok') else 'failed'}.",
-        {
-            "client": action.get("client"),
-            "stage": action.get("stage", ""),
-            "configPath": action.get("configPath", ""),
-            "error": action.get("error", ""),
-            "suggestion": action.get("suggestion", ""),
-            "handshake": action.get("handshake", {}),
-        },
-    )
-    return {**external_agent_status_sync(project_path, config_path), "lastConnectorAction": action}
-
-
-def uninstall_external_agent_connector_sync(params: dict[str, Any]) -> dict[str, Any]:
-    client = str(params.get("client") or "").strip()
-    project_path = workspace_selection.selected_project_path_or(params.get("projectPath") or params.get("project_path"))
-    config_path = str(params.get("configPath") or params.get("config_path") or "").strip() or None
-    try:
-        action = uninstall_connector(client, root_dir=runtime_paths.ROOT_DIR, project_path=project_path, config_path=config_path,
-                                     gateway_config_path=AGENT_GATEWAY.external_config.path)
-    except ConnectorInstallError as exc:
-        action = exc.as_result(client=client or "unknown", action="uninstall")
-    except Exception as exc:  # noqa: BLE001
-        action = {
-            "ok": False,
-            "client": client or "unknown",
-            "action": "uninstall",
-            "stage": "unexpected",
-            "error": str(exc),
-            "suggestion": "Export a support bundle and retry after restarting VRCForge.",
-        }
-    if config_path:
-        action.setdefault("configPath", config_path)
-    action_diagnostics = redaction.redact_sensitive({key: action[key] for key in ("error", "suggestion") if key in action})
-    action = {**CONNECTOR_ACTION_STATUS.record(str(AGENT_GATEWAY.external_config.path), project_path, action), **action_diagnostics}
-    DASHBOARD_LOGS.emit_log(
-        "success" if action.get("ok") else "warn",
-        "connectors",
-        f"External agent connector uninstall {'succeeded' if action.get('ok') else 'failed'}.",
-        {
-            "client": action.get("client"),
-            "stage": action.get("stage", ""),
-            "configPath": action.get("configPath", ""),
-            "error": action.get("error", ""),
-            "suggestion": action.get("suggestion", ""),
-        },
-    )
-    return {**external_agent_status_sync(project_path, config_path), "lastConnectorAction": action}
-
-
-@app.get("/api/app/external-agent/connectors")
-def app_external_agent_connectors(
-    projectPath: str | None = None,
-    project_path: str | None = None,
-    configPath: str | None = None,
-    config_path: str | None = None,
-) -> dict[str, Any]:
-    return external_agent_status_sync(projectPath or project_path, configPath or config_path)
-
-
-@app.post("/api/app/external-agent/connectors")
-def app_external_agent_connectors_custom(request: ExternalAgentConnectorRequest) -> dict[str, Any]:
-    try:
-        payload = EXTERNAL_CONNECTORS.connector_bundle_sync(request.model_dump(by_alias=True))
-        return {**external_agent_status_sync(), **payload}
-    except ConnectorInstallError as exc:
-        raise runtime_http_error("internal_error", 400, exc) from exc
-    except ValueError as exc:
-        raise runtime_http_error("internal_error", 400, exc) from exc
-
-
-@app.post("/api/app/external-agent/gateway")
-def app_update_external_agent_gateway(request: ExternalAgentGatewayUpdateRequest) -> dict[str, Any]:
-    return update_external_agent_gateway_sync(request.model_dump(by_alias=True))
-
-
-@app.post("/api/app/external-agent/connectors/install")
-def app_install_external_agent_connector(request: ExternalAgentConnectorActionRequest) -> dict[str, Any]:
-    return install_external_agent_connector_sync(request.model_dump(by_alias=True))
-
-
-@app.post("/api/app/external-agent/connectors/uninstall")
-def app_uninstall_external_agent_connector(request: ExternalAgentConnectorActionRequest) -> dict[str, Any]:
-    return uninstall_external_agent_connector_sync(request.model_dump(by_alias=True))
+CONNECTOR_MANAGEMENT = ExternalAgentConnections(
+    connectors=EXTERNAL_CONNECTORS, workspace=WORKSPACE, checkpoint_recovery=AGENT_GATEWAY.checkpoint_recovery,
+    audit=AGENT_GATEWAY.audit, logs=DASHBOARD_LOGS,
+)
+app.include_router(build_app_connectors_router(CONNECTOR_MANAGEMENT))
 
 
 app.include_router(build_package_list_router(SKILL_PACKAGES))
@@ -3311,29 +3024,10 @@ app.include_router(build_package_list_router(SKILL_PACKAGES))
 app.include_router(build_package_router(SKILL_PACKAGES, request_write=REQUEST_SUPERVISED_WRITE))
 
 
-@app.post("/api/app/validation/report")
-def app_validation_report(request: ValidationReportRequest) -> dict[str, Any]:
-    return build_validation_report_sync(request.model_dump(by_alias=True))
-
-
-@app.post("/api/app/build-test/readiness")
-def app_build_test_readiness(request: BuildTestReadinessRequest) -> dict[str, Any]:
-    return build_test_readiness_sync(request.model_dump(by_alias=True))
+app.include_router(build_validation_router(lambda: VALIDATION_DIAGNOSTICS))
 
 
 app.include_router(tuning_routes.app_avatars)
-
-
-@app.post("/api/app/optimization/plan")
-def app_optimization_plan(request: OptimizationPlanRequest) -> dict[str, Any]:
-    return OPTIMIZATION.build_plan(request.model_dump(by_alias=True))
-
-
-@app.post("/api/app/optimization/tool")
-def app_optimization_tool(request: OptimizationToolRequest) -> dict[str, Any]:
-    params = request.model_dump(by_alias=True)
-    tool_name = str(params.pop("tool", "") or "")
-    return OPTIMIZATION.build_tool(tool_name, params)
 
 
 app.include_router(build_optimization_router(
@@ -3505,42 +3199,10 @@ DIAGNOSTICS.doctor_service = partial(host_diagnostics.app_doctor_service, DIAGNO
 app.include_router(diagnostic_routes.build_router(DIAGNOSTICS))
 
 
-@app.get("/api/app/tools/registry")
-def read_app_tool_registry(
-    exposure_layer: Literal["planning", "execution"] = "execution",
-) -> dict[str, Any]:
-    return AGENT_GATEWAY.build_tool_registry(exposure_layer=exposure_layer)
-
-
-@app.get("/api/agent/manifest")
-def read_agent_manifest(request: Request, exposure_layer: Literal["planning", "execution"] = "planning") -> dict[str, Any]:
-    authenticate_agent_request(request, allow_disabled=True)
-    return AGENT_GATEWAY.build_manifest(exposure_layer)
-
-
-@app.get("/api/agent/tools/registry")
-def read_agent_tool_registry(request: Request, exposure_layer: Literal["planning", "execution"] = "planning") -> dict[str, Any]:
-    authenticate_agent_request(request, allow_disabled=True)
-    return AGENT_GATEWAY.build_tool_registry(exposure_layer=exposure_layer)
-
-
-@app.get("/api/agent/health")
-def read_agent_health(request: Request) -> dict[str, Any]:
-    authenticate_agent_request(request, allow_disabled=True)
-    return AGENT_GATEWAY.build_health()
-
-
-app.include_router(build_external_skills_router(AGENT_GATEWAY.external_config, AGENT_GATEWAY.skills))
-
-
-@app.post("/api/agent/session")
-def create_agent_session(request: Request, session_request: AgentSessionRequest) -> dict[str, Any]:
-    authenticate_agent_request(request, allow_disabled=True)
-    return {
-        "ok": True,
-        "agentName": session_request.agent_name,
-        "manifest": AGENT_GATEWAY.build_manifest("planning"),
-    }
+app.include_router(build_external_catalog_router(
+    AGENT_GATEWAY.external_config, AGENT_GATEWAY.skills, manifest=AGENT_GATEWAY.build_manifest,
+    tool_registry=AGENT_GATEWAY.build_tool_registry, health=AGENT_GATEWAY.build_health,
+))
 
 
 @app.post("/api/agent/runtime/message")
@@ -3567,11 +3229,7 @@ def agent_runtime_session(session_id: str, request: Request) -> dict[str, Any]:
 app.include_router(build_external_tools_router(AGENT_GATEWAY.external_config, EXTERNAL_AGENT_REQUESTS))
 
 
-@app.get("/api/agent/logs")
-def read_agent_logs(request: Request, limit: int = 100) -> dict[str, Any]:
-    authenticate_agent_request(request, allow_disabled=False)
-    logs = AGENT_GATEWAY.audit.recent_audit_logs(limit=limit)
-    return {"ok": True, "logs": logs, "count": len(logs)}
+app.include_router(build_external_logs_router(AGENT_GATEWAY.external_config, AGENT_GATEWAY.audit))
 
 
 attach_ws(
@@ -5959,326 +5617,6 @@ def prepare_atomic_reference_rename_request(
     )
 
 
-def validation_dependency_status_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    project_value = str(params.get("projectPath") or params.get("project_path") or workspace_selection.DASHBOARD_STATE.selected_project_path or "").strip()
-    project_path = unity_validation._validation_resolve_project_path(project_value)
-    return {
-        "ok": True,
-        "projectConfigured": bool(project_value),
-        "projectReadable": project_path is not None,
-        "packages": {
-            "vrchat_sdk": build_unity_dependency_preflight(project_path)["checks"]["vrchatSdk"] if project_path else {},
-            "modular_avatar": PACKAGE_DETECTION.detect(project_path, list(unity_inspection.ADDON_FRAMEWORKS["modular_avatar"]["packageIds"])),
-            "vrcfury": PACKAGE_DETECTION.detect(project_path, list(unity_inspection.ADDON_FRAMEWORKS["vrcfury"]["packageIds"])),
-        },
-    }
-
-
-def validation_environment_status_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    project_value = str(
-        params.get("projectPath")
-        or params.get("project_path")
-        or workspace_selection.DASHBOARD_STATE.selected_project_path
-        or ""
-    ).strip()
-    settings = load_dashboard_settings(build_agent_connection_request({**params, "projectPath": project_value}))
-    project_root = Path(project_value) if project_value else None
-    unity_status = UNITY_STATUS.build_unity_status_snapshot(settings, project_root)
-    components = WORKSPACE.build_health_components(
-        settings,
-        selected_project_path=project_value,
-        unity_status_override=unity_status,
-    )
-    selected = {
-        key: components.get(key)
-        for key in (
-            "unityPluginInstalled",
-            "mcpPackageConfigured",
-            "unityMcpBridgeReachable",
-            "unityMcpInstance",
-            "vrcForgeUnityTools",
-        )
-    }
-    return {
-        "ok": not any(
-            isinstance(component, dict) and component.get("status") == "error"
-            for component in selected.values()
-        ),
-        "version": app.version,
-        "components": selected,
-        "unityStatus": unity_status,
-    }
-
-
-def build_validation_report_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    avatar_path = str(params.get("avatar_path") or params.get("avatarPath") or "").strip()
-    project_path = str(params.get("project_path") or params.get("projectPath") or workspace_selection.DASHBOARD_STATE.selected_project_path or "").strip()
-    include_quest = bool(params.get("include_quest", params.get("includeQuest", True)))
-    include_sources = bool(params.get("include_sources", params.get("includeSources", False)))
-    include_readiness = bool(params.get("include_readiness", params.get("includeReadiness", True)))
-    gate_build = bool(params.get("gate_build", params.get("gateBuild", True)))
-    max_errors = int(params.get("max_errors") or params.get("maxErrors") or 50)
-    base_params = {
-        "avatarPath": avatar_path,
-        "projectPath": project_path,
-        "maxErrors": max(1, min(max_errors, 200)),
-        "includeConsoleFallback": True,
-    }
-
-    sources: dict[str, dict[str, Any]] = {
-        "compile": unity_validation._run_validation_source("compile", lambda: unity_job_status.read_agent_compile_errors(base_params)),
-        "sdk_panel_alerts": unity_validation._run_validation_source(
-            "sdk_panel_alerts",
-            lambda: unity_build.read_vrchat_sdk_builder_alerts_sync(base_params) if avatar_path else {
-                "ok": True, "available": False, "reasonCode": "avatar_path_required", "alerts": [],
-            },
-        ),
-        "parameters": unity_validation._run_validation_source("parameters", lambda: unity_animation.scan_avatar_parameters_gateway_sync(base_params)),
-        "menu": unity_validation._run_validation_source(
-            "menu",
-            lambda: WARDROBE_ARTIFACT_READ.scan_avatar_controls(base_params),
-        ),
-        "fx": unity_validation._run_validation_source("fx", lambda: unity_inspection.scan_fx_animator_sync(base_params)),
-        "animation_bindings": unity_validation._run_validation_source("animation_bindings", lambda: unity_inspection.scan_animation_bindings_sync(base_params)),
-        "materials": unity_validation._run_validation_source(
-            "materials",
-            lambda: SHADER_VISION_PROTECTION.scan_shader_materials(
-                ShaderMaterialScanRequest(**base_params)
-            ),
-        ),
-        "wardrobe": unity_validation._run_validation_source(
-            "wardrobe",
-            lambda: WARDROBE_ARTIFACT_READ.scan_wardrobe(base_params),
-        ),
-        "performance_pc": unity_validation._run_validation_source("performance_pc", lambda: unity_backup.scan_avatar_performance_sync({**base_params, "isMobile": False})),
-    }
-    if include_readiness:
-        sources.update(
-            {
-                "dependencies": unity_validation._run_validation_source("dependencies", lambda: validation_dependency_status_sync(base_params)),
-                "environment": unity_validation._run_validation_source("environment", lambda: validation_environment_status_sync(base_params)),
-                "package_manager": unity_validation._run_validation_source("package_manager", lambda: PACKAGE_INSTALL_WORKFLOWS.package_manager_status(base_params)),
-                "avatar_items": unity_validation._run_validation_source(
-                    "avatar_items",
-                    lambda: WARDROBE_ARTIFACT_READ.scan_avatar_items(base_params),
-                ),
-                "generated_residue": unity_validation._run_validation_source("generated_residue", lambda: unity_validation.scan_generated_asset_residue_sync(base_params)),
-            }
-        )
-    if include_quest:
-        sources["performance_quest"] = unity_validation._run_validation_source(
-            "performance_quest",
-            lambda: unity_backup.scan_avatar_performance_sync({**base_params, "isMobile": True}),
-        )
-
-    findings: list[dict[str, Any]] = []
-    unity_validation._compile_validation(findings, sources["compile"])
-    if avatar_path:
-        unity_validation._validation_add_finding(findings, "Selected avatar", "Info", "Avatar path selected", "Validation ran against the selected avatar path.", "selected_avatar", {"avatarPath": avatar_path})
-    else:
-        unity_validation._validation_add_finding(findings, "Selected avatar", "Warning", "No avatar path selected", "Validation could not confirm a selected avatar path. Some scanners may fall back to the current Unity selection or all avatars.", "selected_avatar")
-    if include_readiness:
-        unity_validation._dependency_validation(findings, sources["dependencies"])
-        unity_validation._environment_validation(findings, sources["environment"])
-        unity_validation._package_manager_validation(findings, sources["package_manager"])
-        unity_validation._hierarchy_validation(findings, sources["avatar_items"])
-        unity_validation._generated_residue_validation(findings, sources["generated_residue"])
-        unity_validation._coverage_gap_validation(findings)
-    unity_validation._parameters_validation(findings, sources["parameters"])
-    unity_validation._menu_validation(findings, sources["menu"])
-    unity_validation._fx_validation(findings, sources["fx"])
-    unity_validation._binding_validation(findings, sources["animation_bindings"])
-    unity_validation._material_validation(findings, sources["materials"])
-    unity_validation._wardrobe_validation(findings, sources["wardrobe"])
-    unity_validation._performance_validation(findings, sources["performance_pc"], "Performance PC", "performance_pc")
-    if include_quest:
-        unity_validation._performance_validation(findings, sources["performance_quest"], "Performance Quest", "performance_quest")
-
-    source_summaries = {
-        name: (
-            {"ok": bool(result.get("ok")), "error": result.get("error")}
-            if not result.get("ok")
-            else {"ok": True, "summary": unity_validation._validation_source_summary(result.get("payload"))}
-        )
-        for name, result in sources.items()
-    }
-    if include_sources:
-        for name, result in sources.items():
-            if result.get("ok") and isinstance(result.get("payload"), dict):
-                source_summaries[name]["payload"] = (
-                    validation_report_summary.material_source_payload(result["payload"], redact_detail=redaction.redact_sensitive)
-                    if name == "materials" else redaction.redact_sensitive(result["payload"])
-                )
-
-    dependency_payload = (
-        sources.get("dependencies", {}).get("payload", {})
-        if isinstance(sources.get("dependencies"), dict)
-        else {}
-    )
-    dependency_packages = (
-        dependency_payload.get("packages", {})
-        if isinstance(dependency_payload, dict)
-        else {}
-    )
-    vrchat_sdk = (
-        dependency_packages.get("vrchat_sdk", {})
-        if isinstance(dependency_packages, dict)
-        else {}
-    )
-    sdk_alert_coverage, sdk_findings = sdk_panel_alert_report(
-        sources["sdk_panel_alerts"].get("payload"),
-        sdk_version=str(vrchat_sdk.get("version") or "") if isinstance(vrchat_sdk, dict) else "",
-    )
-    for finding in sdk_findings:
-        unity_validation._validation_add_finding(
-            findings, "VRChat SDK", finding["severity"], finding["title"],
-            finding["message"], "sdk_panel_alerts", finding["detail"],
-        )
-    counts = validation_report_summary._validation_severity_counts(findings)
-    gate = apply_sdk_panel_coverage(validation_report_summary._validation_gate(findings, enabled=gate_build), sdk_alert_coverage)
-    gate["authoritativeForSdkPanelAlerts"] = sdk_alert_coverage["authoritativeForSdkPanelAlerts"]
-
-    return {
-        "ok": counts["Error"] == 0,
-        "toolExecutionStatus": "completed",
-        "schema": "vrcforge.validation.v1",
-        "readOnly": True,
-        "autoFix": False,
-        "generatedAt": unity_validation._validation_now(),
-        "avatarPath": avatar_path,
-        "projectPathConfigured": bool(project_path),
-        "sdkControlPanelAlertCoverage": sdk_alert_coverage,
-        "authoritativeForSdkPanelAlerts": sdk_alert_coverage["authoritativeForSdkPanelAlerts"],
-        "summary": {
-            "findingCount": len(findings),
-            "severityCounts": counts,
-            "gateStatus": gate["status"],
-            "checksStatus": gate["checksStatus"],
-            "sourceCount": len(sources),
-            "failedSourceCount": sum(1 for result in sources.values() if not result.get("ok")),
-        },
-        "sections": validation_report_summary._validation_section_summaries(findings),
-        "findings": findings,
-        "sources": source_summaries,
-        "gate": gate,
-        "severitySystem": {
-            "Error": "Blocks Build & Test when the validation gate is enabled.",
-            "Warning": "Likely issue that should be reviewed before Build & Test.",
-            "Suggestion": "Optional optimization or cleanup.",
-            "Info": "Context only.",
-            "Ignored": "User-dismissed item.",
-        },
-        "rules": {
-            "validationIsReadOnly": True,
-            "validationNeverFixes": True,
-            "fixesRequirePlanPreviewApprovalCheckpointApplyValidateRestore": True,
-        },
-    }
-
-
-def build_test_readiness_sync(params: dict[str, Any]) -> dict[str, Any]:
-    params = params or {}
-    avatar_path = str(params.get("avatar_path") or params.get("avatarPath") or "").strip()
-    project_path = str(params.get("project_path") or params.get("projectPath") or workspace_selection.DASHBOARD_STATE.selected_project_path or "").strip()
-    include_quest = bool(params.get("include_quest", params.get("includeQuest", True)))
-    max_errors = int(params.get("max_errors") or params.get("maxErrors") or 50)
-    validation = build_validation_report_sync(
-        {
-            "avatarPath": avatar_path,
-            "projectPath": project_path,
-            "includeQuest": include_quest,
-            "includeSources": False,
-            "includeReadiness": True,
-            "gateBuild": True,
-            "maxErrors": max_errors,
-        }
-    )
-    try:
-        package_diagnostics = PACKAGE_INSTALL_WORKFLOWS.diagnose_install(
-            {
-                "projectPath": project_path,
-                "maxCompileErrors": max_errors,
-            }
-        )
-    except Exception as exc:  # noqa: BLE001 - readiness must stay diagnostic-only.
-        package_diagnostics = {
-            "ok": False,
-            "schema": "vrcforge.package_install_diagnostics.v1",
-            "error": str(exc),
-            "symptoms": [],
-            "suggestedFixPlans": [],
-        }
-
-    counts = validation.get("summary", {}).get("severityCounts", {}) if isinstance(validation.get("summary"), dict) else {}
-    gate = validation.get("gate") if isinstance(validation.get("gate"), dict) else {}
-    sdk_alert_coverage = validation.get("sdkControlPanelAlertCoverage")
-    sdk_alerts_authoritative = bool(validation.get("authoritativeForSdkPanelAlerts"))
-    if gate.get("status") == "blocked":
-        status = "blocked"
-    elif not sdk_alerts_authoritative or counts.get("Warning", 0) or counts.get("Suggestion", 0):
-        status = "review"
-    else:
-        status = "ready"
-
-    checks = [
-        {
-            "id": "unity_compile",
-            "label": "Unity compile",
-            "section": unity_validation._readiness_section_status(validation, "Unity compile"),
-        },
-        {
-            "id": "vrchat_sdk",
-            "label": "VRChat SDK",
-            "section": unity_validation._readiness_section_status(validation, "VRChat SDK"),
-        },
-        {
-            "id": "selected_avatar",
-            "label": "Selected avatar",
-            "section": unity_validation._readiness_section_status(validation, "Selected avatar"),
-        },
-        {
-            "id": "mcp_bridge",
-            "label": "MCP bridge",
-            "section": unity_validation._readiness_section_status(validation, "MCP bridge"),
-        },
-        {
-            "id": "package_manager",
-            "label": "Package manager",
-            "section": unity_validation._readiness_section_status(validation, "Package manager"),
-        },
-    ]
-    return {
-        "ok": status != "blocked",
-        "toolExecutionStatus": "completed",
-        "schema": "vrcforge.build_test_readiness.v1",
-        "readOnly": True,
-        "autoBuild": False,
-        "autoPublish": False,
-        "generatedAt": unity_validation._validation_now(),
-        "status": status,
-        "avatarPath": avatar_path,
-        "projectPathConfigured": bool(project_path),
-        "sdkControlPanelAlertCoverage": sdk_alert_coverage,
-        "authoritativeForSdkPanelAlerts": sdk_alerts_authoritative,
-        "gate": gate,
-        "checks": checks,
-        "validationSummary": validation.get("summary"),
-        "validationSections": validation.get("sections"),
-        "packageDiagnostics": redaction.redact_sensitive(package_diagnostics),
-        "suggestedFixPlans": unity_validation._build_test_fix_suggestions(validation, package_diagnostics),
-        "rules": {
-            "readOnly": True,
-            "noAutomaticPublish": True,
-            "noHiddenAccountUploadAutomation": True,
-            "noUnattendedVrchatSdkPublish": True,
-            "fixesRequirePreviewApprovalCheckpointApplyValidateRestore": True,
-        },
-    }
-
-
 
 
 VALIDATION_DELTA_SEVERITIES = ("Error", "Warning", "Suggestion", "Info", "Ignored")
@@ -6862,8 +6200,8 @@ def register_agent_gateway_tools() -> None:
     register_workflows.register_avatar_workflows(
         registry=AGENT_GATEWAY,
         addon_inspection=ADDON_INSPECTION,
-        build_test_readiness_sync=build_test_readiness_sync,
-        build_validation_report_sync=build_validation_report_sync,
+        build_test_readiness_sync=VALIDATION_DIAGNOSTICS.build_test_readiness_sync,
+        build_validation_report_sync=VALIDATION_DIAGNOSTICS.build_validation_report_sync,
         checkpoint_recovery=AGENT_GATEWAY.checkpoint_recovery,
         external_catalog=AGENT_GATEWAY.external_catalog,
         gesture_manager_status_sync=gesture_manager_status_sync,
@@ -7584,51 +6922,6 @@ AVATAR_TUNING_APPROVED_WRITES = AvatarTuningApprovedWriteHandlers(
 )
 
 
-OPTIMIZATION = OptimizationWorkflowService(
-    OptimizationWorkflowPorts(
-        selected_project_path=lambda: (
-            workspace_selection.DASHBOARD_STATE.selected_project_path if workspace_selection.DASHBOARD_STATE else ""
-        ),
-        build_validation_report=build_validation_report_sync,
-        build_report=build_optimization_report,
-        normalize_tool_name=normalize_tool_name,
-        build_tool_result=build_optimization_tool_result,
-        build_apply_preview=OptimizationApplyPreviewService(
-            OptimizationApplyPreviewPorts(
-                resolve_project_path=lambda params: resolve_project_path(
-                    params,
-                    workspace_selection.DASHBOARD_STATE.selected_project_path
-                    if workspace_selection.DASHBOARD_STATE
-                    else "",
-                ),
-                package_install_plan=PACKAGE_INSTALL_WORKFLOWS.plan_install,
-                build_parameter_bit_packing_arguments=(
-                    build_parameter_bit_packing_wrapper_arguments
-                ),
-                preview_parameter_bit_packing=lambda params: (
-                    invoke_authoritative_optimization_preview(
-                        preview_parameter_bit_packing_sync,
-                        params,
-                        handled_errors=(
-                            AgentGatewayError,
-                            AuthoritativeUnityWriteError,
-                        ),
-                    )
-                ),
-            )
-        ).build,
-        build_validation_delta=build_optimization_validation_delta,
-        create_apply_request=AGENT_GATEWAY.approval_transactions.create_apply_request,
-        proofs=OptimizerProofStore(
-            OptimizerProofStorePorts(
-                artifact_root=ARTIFACTS_DIR,
-                to_artifact_url=lambda path: APP_AUTH.to_artifact_url(path, unity_results.DASHBOARD_ARTIFACTS_DIR),
-                to_runtime_artifact_url=lambda path: APP_AUTH.to_runtime_artifact_url(path, ARTIFACTS_DIR),
-            )
-        ),
-        parameter_bit_packing_tool=PARAMETER_BIT_PACKING_TOOL,
-    )
-)
 unity_shaders.capture_material_scan_result = AGENT_GATEWAY.tool_results.capture_material_scan_result
 protection_preview = with_unity_http_errors(unity_protection.preview_avatar_encryption_sync)
 SHADER_VISION_PROTECTION = ShaderVisionProtectionService(
@@ -7670,6 +6963,63 @@ SHADER_VISION_PROTECTION = ShaderVisionProtectionService(
             protection_application.request_avatar_encryption_remove_sync, approvals=AGENT_GATEWAY.approval_transactions,
         ),
     ),
+)
+
+
+VALIDATION_DIAGNOSTICS = diagnostic_workflow.ValidationDiagnostics(
+    load_settings=load_dashboard_settings,
+    dependency_preflight=build_unity_dependency_preflight,
+    package_detection=PACKAGE_DETECTION,
+    package_install=PACKAGE_INSTALL_WORKFLOWS,
+    unity_status=UNITY_STATUS,
+    workspace=WORKSPACE,
+    wardrobe=WARDROBE_ARTIFACT_READ,
+    shaders=SHADER_VISION_PROTECTION,
+)
+OPTIMIZATION = OptimizationWorkflowService(
+    OptimizationWorkflowPorts(
+        selected_project_path=lambda: (
+            workspace_selection.DASHBOARD_STATE.selected_project_path if workspace_selection.DASHBOARD_STATE else ""
+        ),
+        build_validation_report=VALIDATION_DIAGNOSTICS.build_validation_report_sync,
+        build_report=build_optimization_report,
+        normalize_tool_name=normalize_tool_name,
+        build_tool_result=build_optimization_tool_result,
+        build_apply_preview=OptimizationApplyPreviewService(
+            OptimizationApplyPreviewPorts(
+                resolve_project_path=lambda params: resolve_project_path(
+                    params,
+                    workspace_selection.DASHBOARD_STATE.selected_project_path
+                    if workspace_selection.DASHBOARD_STATE
+                    else "",
+                ),
+                package_install_plan=PACKAGE_INSTALL_WORKFLOWS.plan_install,
+                build_parameter_bit_packing_arguments=(
+                    build_parameter_bit_packing_wrapper_arguments
+                ),
+                preview_parameter_bit_packing=lambda params: (
+                    invoke_authoritative_optimization_preview(
+                        preview_parameter_bit_packing_sync,
+                        params,
+                        handled_errors=(
+                            AgentGatewayError,
+                            AuthoritativeUnityWriteError,
+                        ),
+                    )
+                ),
+            )
+        ).build,
+        build_validation_delta=build_optimization_validation_delta,
+        create_apply_request=AGENT_GATEWAY.approval_transactions.create_apply_request,
+        proofs=OptimizerProofStore(
+            OptimizerProofStorePorts(
+                artifact_root=ARTIFACTS_DIR,
+                to_artifact_url=lambda path: APP_AUTH.to_artifact_url(path, unity_results.DASHBOARD_ARTIFACTS_DIR),
+                to_runtime_artifact_url=lambda path: APP_AUTH.to_runtime_artifact_url(path, ARTIFACTS_DIR),
+            )
+        ),
+        parameter_bit_packing_tool=PARAMETER_BIT_PACKING_TOOL,
+    )
 )
 
 

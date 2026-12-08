@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -19,7 +20,7 @@ from backend.common.values import normalize_path_string
 from backend.external.config import roslyn_available
 from backend.sessions import timeline as run_timeline
 from backend.unity import tuning as avatar_tuning
-from backend.workspace import readiness, selection as workspace_selection
+from backend.workspace import projects, readiness, selection as workspace_selection
 from chat_display_projection import display_approval
 from runtime_error_schema import runtime_error_from_exception
 from runtime_settings_safety import load_runtime_settings_safely
@@ -128,6 +129,50 @@ class WorkspaceSnapshots:
     questions: AgentQuestionService
     memory: AcceptedMemory
     memory_review_summary: Callable[[str], dict[str, Any]]
+
+    async def refresh_unity_readiness(
+        self, project_root: Path | None, broadcast: Callable[[str, dict[str, Any]], Awaitable[None]],
+    ) -> dict[str, Any]:
+        if project_root is not None:
+            return await asyncio.to_thread(self.build_scoped_unity_readiness, project_root)
+
+        snapshot = await asyncio.to_thread(self.unity.build_unity_status_snapshot)
+        fingerprint = json.dumps(snapshot, ensure_ascii=False, sort_keys=True)
+        readiness.CURRENT_UNITY_STATUS = snapshot
+        readiness.LAST_STATUS_FINGERPRINT = fingerprint
+        readiness.LAST_STATUS_CONNECTED = bool(snapshot.get("connected"))
+        await broadcast("unity_status", snapshot)
+        health = await asyncio.to_thread(self.build_bootstrap_app_health, refresh_projects=False)
+        return {
+            "ok": True,
+            "schema": "vrcforge.unity_readiness_refresh.v1",
+            "unityStatus": snapshot,
+            "health": health,
+        }
+
+    def build_scoped_unity_readiness(self, project_root: Path) -> dict[str, Any]:
+        snapshot = self.unity.build_unity_status_snapshot(project_root=project_root)
+        valid_project = projects.is_unity_project_path(project_root)
+        core_installed = snapshot["connected"] or bool(snapshot.get("unityMcpPackageVersion"))
+        return {
+            "ok": True,
+            "schema": "vrcforge.unity_readiness_refresh.v1",
+            "projectPath": str(project_root),
+            "components": {
+                "selectedUnityProject": health_component(
+                    "ok" if valid_project else "error",
+                    "Selected Unity project root is valid." if valid_project else "Selected Unity project is missing required files.",
+                    {"path": str(project_root)},
+                ),
+                "mcpPackageConfigured": health_component(
+                    "ok" if core_installed else "error" if valid_project else "unknown",
+                    "VRCForge MCP Core is bundled with the plugin." if core_installed
+                    else "VRCForge MCP Core is missing from the plugin install." if valid_project
+                    else "VRCForge MCP Core status is unknown until a project is selected.",
+                ),
+                **self.build_bootstrap_unity_connection_components(snapshot),
+            },
+        }
 
     def build_public_health_payload(self) -> dict[str, Any]:
         return {

@@ -24,7 +24,7 @@ def test_report_reads_sdk_once_and_keeps_panel_coverage_distinct(monkeypatch, av
         return {"ok": True, "payload": payload}
 
     monkeypatch.setattr(validation, "_run_validation_source", source)
-    result = dashboard.build_validation_report_sync({
+    result = dashboard.VALIDATION_DIAGNOSTICS.build_validation_report_sync({
         "avatarPath": "Avatar", "projectPath": "D:/Project",
         "includeReadiness": False, "includeQuest": False,
     })
