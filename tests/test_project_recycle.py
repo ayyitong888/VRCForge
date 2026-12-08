@@ -3,6 +3,7 @@ import hmac
 import io
 import json
 import os
+import threading
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,6 +36,58 @@ def test_recycle_target_requires_real_unity_folder_and_rejects_protected_ancesto
         validate_project(str(project), (project / "program",))
     with pytest.raises(ValueError, match="complete Unity project"):
         validate_project(str(tmp_path), ())
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows project action")
+def test_recycle_reads_real_running_ledger_after_memory_review_source_commit(
+    tmp_path, monkeypatch,
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    gateway = server.AGENT_GATEWAY
+    monkeypatch.setattr(gateway, "audit_dir", tmp_path / "audit")
+    gateway.runtime_runs.append({
+        "event": "runtime_turn_started", "status": "running", "sessionId": "recycle-session",
+        "turnId": "recycle-turn", "clientTurnId": "recycle-client-turn", "projectRoot": str(project),
+    })
+    monkeypatch.setattr(workspace_selection, "PROJECT_SNAPSHOT_SELECTION", SimpleNamespace(
+        project_snapshot_payload=lambda **_: {"projects": [{"path": str(project), "projectType": "unity"}]},
+    ))
+    attempted = threading.Event()
+    observed = []
+    chat = server.CHAT_TRANSCRIPTS_LOCK
+    list_runs = gateway.runtime_runs.list_runs
+
+    class RecycleChatLock:
+        def __enter__(self):
+            if not chat.acquire(blocking=False):
+                attempted.set()
+                assert chat.acquire(timeout=3)
+
+        def __exit__(self, *_exc):
+            chat.release()
+
+    def read_runs(_ledger, **kwargs):
+        assert chat._is_owned()
+        result = list_runs(**kwargs)
+        observed.extend(row["status"] for row in result["runs"])
+        return result
+
+    def recycle():
+        with pytest.raises(ValueError, match="Stop the active Agent run"):
+            server.recycle_unity_project_sync(str(project), unregister_only=True)
+        observed.append("rejected")
+
+    monkeypatch.setattr(server, "CHAT_TRANSCRIPTS_LOCK", RecycleChatLock())
+    monkeypatch.setattr(type(gateway.runtime_runs), "list_runs", read_runs)
+    with server.MEMORY_REVIEW.source_commit():
+        worker = threading.Thread(target=recycle, daemon=True)
+        worker.start()
+        assert attempted.wait(3)
+        assert not observed
+    worker.join(5)
+    assert not worker.is_alive()
+    assert observed == ["running", "rejected"] and project.is_dir()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows project action")

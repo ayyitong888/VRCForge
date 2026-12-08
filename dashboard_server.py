@@ -4362,7 +4362,6 @@ MEMORY_REVIEW: MemoryReviewComposition = build_memory_review_composition(
             "Memory Review background run had a bounded failure.",
             {"failureClass": str(failure_class or "runtime")},
         ),
-        chat_lock=CHAT_TRANSCRIPTS_LOCK,
         provider_call=lambda settings, payload, token_cap: invoke_memory_provider(
             settings,
             payload,

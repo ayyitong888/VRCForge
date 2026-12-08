@@ -3946,10 +3946,9 @@ class DashboardServerTests(unittest.TestCase):
         owner = dashboard_server.SUB_AGENT_COLLABORATION
 
         self.assertFalse(hasattr(dashboard_server, "_SUB_AGENT_COLLABORATION"))
-        self.assertIs(
-            dashboard_server.MEMORY_REVIEW.source_commit_lock._locks[3],
-            owner.source_commit_lock(),
-        )
+        with dashboard_server.MEMORY_REVIEW.source_commit():
+            self.assertTrue(owner.source_commit_lock()._is_owned())
+        self.assertFalse(owner.source_commit_lock()._is_owned())
         self.assertIn(
             "SUB_AGENT_COLLABORATION",
             dashboard_server.MEMORY_REVIEW.adapter.list_tasks.__code__.co_names,

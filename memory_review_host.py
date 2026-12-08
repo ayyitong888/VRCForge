@@ -12,6 +12,7 @@ import inspect
 import json
 import math
 import threading
+from contextlib import AbstractContextManager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Literal, Mapping, Sequence
@@ -158,7 +159,7 @@ class MemoryReviewHost:
         acquire_background_lease: BackgroundLeaseAcquire,
         release_background_lease: BackgroundLeaseRelease,
         on_bounded_warning: BoundedWarning | None = None,
-        source_commit_lock: Any | None = None,
+        source_commit: Callable[[], AbstractContextManager[None]],
         idle_gate: MemoryReviewIdleGate | None = None,
     ) -> None:
         self.service = service
@@ -177,7 +178,7 @@ class MemoryReviewHost:
         self._acquire_background_lease = acquire_background_lease
         self._release_background_lease = release_background_lease
         self._on_bounded_warning = on_bounded_warning
-        self._source_commit_lock = source_commit_lock or threading.RLock()
+        self._source_commit = source_commit
         self._idle_gate = idle_gate or MemoryReviewIdleGate()
         self._background_task: asyncio.Task[dict[str, Any]] | None = None
         self._active_run_tasks: dict[str, asyncio.Task[Any]] = {}
@@ -1206,7 +1207,7 @@ class MemoryReviewHost:
                             "Project state is changing; retry the review commit."
                         )
                 try:
-                    with self._source_commit_lock:
+                    with self._source_commit():
                         fresh_inventory = self._source_inventory(
                             self._collect_sources(scope, canonical_project)
                         )
@@ -1463,7 +1464,7 @@ class MemoryReviewHost:
                         "Project state is changing; retry the automatic memory commit."
                     )
             try:
-                with self._source_commit_lock:
+                with self._source_commit():
                     self.service.assert_provider_run_current(run_id)
                     fresh_inventory = self._source_inventory(
                         self._collect_sources(scope, canonical_project)
@@ -1638,7 +1639,7 @@ class MemoryReviewHost:
                 )
 
                 def accept_with_fresh_sources() -> None:
-                    with self._source_commit_lock:
+                    with self._source_commit():
                         inventory = self._source_inventory(
                             self._collect_sources(scope, canonical_project)
                         )

@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import dashboard_server
+from dashboard_api_models import ChatTranscriptsRequest
 from background_goal_runtime import ProviderPreflightCache, RuntimeLaneBudget
 from memory_consolidation_sources import MemoryScope, admit_memory_source, project_scope_key
 from memory_review_composition import MemoryReviewComposition, MemoryReviewCompositionPorts, build_memory_review_composition
@@ -349,6 +350,10 @@ def memory_review_dashboard(tmp_path: Path):
     lane_budget = RuntimeLaneBudget()
     idle_gate = MemoryReviewIdleGate()
     class TestAdapter:
+        # Chat ownership lives with the dashboard adapter; the composition
+        # ports only provide the shared state lock and suffix writers.
+        chat_lock = dashboard_server.CHAT_TRANSCRIPTS_LOCK
+
         def authorized_project_roots(self) -> list[str]:
             return [str(project), str(other_project)]
 
@@ -407,7 +412,6 @@ def memory_review_dashboard(tmp_path: Path):
             ),
             adapter=TestAdapter(), broadcast=capture_event, emit_warning=lambda _failure: None,
             provider_call=call_provider,
-            chat_lock=dashboard_server.CHAT_TRANSCRIPTS_LOCK,
             sub_agent_source_commit_lock=dashboard_server.SUB_AGENT_COLLABORATION.source_commit_lock,
     )
     composition = build_memory_review_composition(ports)
@@ -1600,6 +1604,91 @@ def test_source_commit_critical_section_blocks_every_source_writer_until_commit(
         assert acquired == {"gateway", "chat", "task", "audit"}
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("lane", ["provider", "local", "accept"])
+def test_chat_delete_contends_with_each_real_review_commit(memory_review_dashboard, monkeypatch, lane):
+    env = memory_review_dashboard
+    gateway = dashboard_server.AGENT_GATEWAY
+    monkeypatch.setenv("VRCFORGE_USER_DATA_DIR", str(env.root))
+    scope, _ = env.composition.resolve_scope("user", "")
+    chat_lock = dashboard_server.CHAT_TRANSCRIPTS_LOCK
+    store = gateway.runtime_sessions._ports.native_history_store
+    store.save("discarded", {"binding": "fixture", "messages": []}, {})
+    chat = {"id": "review-source", "items": [
+        {"id": "u", "type": "user", "text": "Please remember that I prefer concise answers."},
+        {"id": "a", "type": "agent", "response": {"plan": {"summary": "Understood.", "planner": "runtime", "shellNeeded": False}}},
+    ]}
+    receipt, _, _ = dashboard_server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
+    collect = dashboard_server.MEMORY_REVIEW.adapter.collect_sources
+    monkeypatch.setattr(env.host, "_collect_sources", collect)
+    assert len(collect(scope, "").sources) == 1
+
+    def provider(_settings, payload, **_kwargs):
+        assert not chat_lock._is_owned() and not gateway._lock._is_owned()
+        if lane != "local":
+            return _candidate_result(payload)
+        if payload["phase"] == "extract":
+            return {"summary": "User prefers concise answers."}
+        return {"summary": "Concise answers.", "sourceIds": [row["sourceId"] for row in payload["input"]["sources"]]}
+
+    env.provider["call"] = provider
+    state = env.configure("auto_safe" if lane == "local" else "suggest_only")
+    if lane != "provider":
+        seed = env.run(revision=state["revision"])
+        assert seed.status_code == 200, seed.text
+        state = seed.json()
+    if lane == "local":
+        assert env.host._automatic_pipeline.read(scope)["sources"]
+        dashboard_server.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[], sourceRevisions=receipt["sourceRevisions"]))
+
+    fresh = threading.Event()
+    contended = threading.Event()
+    deleted = []
+    # Only the deletion path looks up this lock dynamically. The composition
+    # and source adapter already own the same underlying chat mutex.
+    class DeleteLock:
+        def __enter__(self):
+            if not chat_lock.acquire(blocking=False):
+                contended.set()
+                assert chat_lock.acquire(timeout=3)
+
+        def __exit__(self, *_exc):
+            chat_lock.release()
+
+    def inventory(current_scope, root):
+        result = collect(current_scope, root)
+        if gateway._lock._is_owned():
+            assert chat_lock._is_owned()
+            assert len(result.sources) == (0 if lane == "local" else 1)
+            fresh.set()
+            assert contended.wait(3)
+        return result
+
+    def discard():
+        if fresh.wait(3):
+            deleted.append(asyncio.run(dashboard_server.app_delete_agent_chat("discarded")))
+
+    monkeypatch.setattr(env.host, "_collect_sources", inventory)
+    monkeypatch.setattr(dashboard_server, "CHAT_TRANSCRIPTS_LOCK", DeleteLock())
+    remover = threading.Thread(target=discard, daemon=True)
+    remover.start()
+    if lane == "accept":
+        candidate = state["candidates"][0]
+        response = env.client.post(f"/api/app/agent/memory/review/candidates/{candidate['candidateId']}/accept",
+                                   json={"expectedRevision": state["revision"]})
+    else:
+        response = env.run(revision=state["revision"])
+    remover.join(5)
+    assert not remover.is_alive()
+    assert response.status_code == 200, response.text
+    assert deleted == [{"ok": True, "removed": True}] and store.load("discarded") is None
+    if lane == "provider":
+        assert len(env.host.service.review_store.snapshot()["candidates"]) == 1
+    elif lane == "local":
+        assert len(env.provider_calls) == 2 and env.host._automatic_pipeline.read(scope)["sources"] == []
+    else:
+        assert env.host.service.accepted_store.list_active()[0]["text"] == candidate["proposedText"]
 
 
 def test_cancelled_provider_run_is_immediately_terminal(
