@@ -663,12 +663,18 @@ try {
     Copy-Item -LiteralPath .\backend\__init__.py -Destination (Join-Path $payloadRoot "backend\__init__.py") -Force
     Copy-Item -LiteralPath .\backend\external\__init__.py -Destination (Join-Path $payloadRoot "backend\external\__init__.py") -Force
     Copy-Item -LiteralPath .\backend\external\resource_contract.py -Destination (Join-Path $payloadRoot "backend\external\resource_contract.py") -Force
+    New-Item -ItemType Directory -Force -Path (Join-Path $payloadRoot "backend\tools") | Out-Null
+    Copy-Item -LiteralPath .\backend\tools\__init__.py -Destination (Join-Path $payloadRoot "backend\tools\__init__.py") -Force
+    Copy-Item -LiteralPath .\backend\tools\argument_validation.py -Destination (Join-Path $payloadRoot "backend\tools\argument_validation.py") -Force
     Copy-Item -LiteralPath .\agent_mcp_2026.py -Destination (Join-Path $payloadRoot "agent_mcp_2026.py") -Force
     Copy-Item -LiteralPath .\agent_mcp_standard.py -Destination (Join-Path $payloadRoot "agent_mcp_standard.py") -Force
     Copy-Item -LiteralPath .\external_mcp_http.py -Destination (Join-Path $payloadRoot "external_mcp_http.py") -Force
     Copy-Item -LiteralPath .\external_mcp_stdio_catalog.py -Destination (Join-Path $payloadRoot "external_mcp_stdio_catalog.py") -Force
     Copy-Item -LiteralPath .\unity_mcp_tool_contract.py -Destination (Join-Path $payloadRoot "unity_mcp_tool_contract.py") -Force
     Copy-Item -LiteralPath .\agent_tool_result_contract.py -Destination (Join-Path $payloadRoot "agent_tool_result_contract.py") -Force
+    Copy-Item -LiteralPath .\planner_structured_tool_evidence.py -Destination (Join-Path $payloadRoot "planner_structured_tool_evidence.py") -Force
+    Copy-Item -LiteralPath .\credential_redaction.py -Destination (Join-Path $payloadRoot "credential_redaction.py") -Force
+    Copy-Item -LiteralPath .\diagnostic_privacy.py -Destination (Join-Path $payloadRoot "diagnostic_privacy.py") -Force
     Copy-Item -LiteralPath .\external_tool_result_contract.py -Destination (Join-Path $payloadRoot "external_tool_result_contract.py") -Force
     Copy-Item -LiteralPath .\external_mcp_result_projection.py -Destination (Join-Path $payloadRoot "external_mcp_result_projection.py") -Force
     Copy-Item -LiteralPath .\operation_context.py -Destination (Join-Path $payloadRoot "operation_context.py") -Force

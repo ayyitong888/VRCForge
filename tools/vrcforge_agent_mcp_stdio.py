@@ -26,6 +26,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from dashboard_foundation import read_vrcforge_version
 from backend.external.resource_contract import McpWriteReceiptUnavailable, WRITE_RECEIPT_READBACK_GUIDANCE, is_write_receipt_alias
+from backend.tools.argument_validation import tool_argument_issues, tool_argument_validator
 from agent_mcp_2026 import (
     PROTOCOL_VERSION, TOOL_EXECUTION_GUIDANCE,
     Mcp2026Router, run_stdio_loop,
@@ -961,11 +962,9 @@ def run_stdio_server(
     def call_tool(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if tool_name in {"vrcforge_list_tool_blocks", "vrcforge_load_tool_block", "vrcforge_unload_tool_block",
                          "vrcforge_list_prompts", "vrcforge_get_prompt"}:
-            from backend.tools.schemas import validate_planner_tool_arguments
-
             controls = catalogue.prompt_controls() if tool_name.endswith("prompt") or tool_name.endswith("prompts") else catalogue.block_controls()
             descriptor = next(item for item in controls if item["name"] == tool_name)
-            issues = validate_planner_tool_arguments(descriptor["inputSchema"], arguments)["issues"]
+            issues = tool_argument_issues(tool_argument_validator(descriptor["inputSchema"]), arguments)
             if issues:
                 recovery = tool_argument_recovery(issues)
                 if tool_name == "vrcforge_list_tool_blocks" and any(issue["path"] == "query" for issue in issues):

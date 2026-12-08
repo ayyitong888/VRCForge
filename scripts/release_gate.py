@@ -765,9 +765,21 @@ def backend_smoke_step() -> StepResult:
     return StepResult(ok=ok, output=output)
 
 
+def targeted_steps(base_ref: str) -> tuple[Step, ...]:
+    return (
+        ("backend growth ratchet", lambda: command_step([
+            sys.executable, "packaging/check_backend_growth.py", "--check", "--base-ref", base_ref,
+        ])),
+        ("backend architecture guardrails", lambda: command_step([
+            sys.executable, "-m", "pytest", "-q", "tests/test_backend_architecture_guardrails.py",
+        ])),
+        ("added-file release registration and targeted packaging tests", lambda: targeted_packaging_step(base_ref)),
+    )
+
+
 def tier_one_steps(base_ref: str = "HEAD^") -> tuple[Step, ...]:
     return (
-        ("added-file release registration and targeted packaging tests", lambda: targeted_packaging_step(base_ref)),
+        *targeted_steps(base_ref),
         ("complete pytest and known-failure ratchet", full_pytest_step),
         ("six characterization gates", characterization_step),
         ("TypeScript tsc --noEmit", tsc_step),
@@ -809,7 +821,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run VRCForge release readiness gates.")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--tier", type=int, choices=(1, 2))
-    mode.add_argument("--targeted", action="store_true", help="Check added files and run the mandatory packaging regression.")
+    mode.add_argument("--targeted", action="store_true", help="Check backend growth, architecture, and added-file packaging.")
     mode.add_argument("--ratchet", nargs=2, type=Path, metavar=("BASELINE_JSON", "CANDIDATE_JSON"),
                       help="Reject any new failure or lost execution coverage against the last accepted full inventory.")
     parser.add_argument("--base-ref", default="HEAD^", help="Commit immediately preceding the batch, including multi-commit batches.")
@@ -827,7 +839,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     configure_console_encoding()
     args = parse_args(argv)
     if args.targeted:
-        return execute_steps((("added-file release registration and targeted packaging tests", lambda: targeted_packaging_step(args.base_ref)),))
+        return execute_steps(targeted_steps(args.base_ref))
     if args.ratchet:
         return execute_steps((("full-suite failure ratchet", lambda: full_ratchet_step(*args.ratchet)),))
     return execute_steps(tier_one_steps(args.base_ref) if args.tier == 1 else tier_two_steps(args.base_ref))

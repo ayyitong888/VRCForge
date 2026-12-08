@@ -5,12 +5,12 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from typing import Any, Iterator
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 
 from agent_skill_registry import AgentSkillRegistryService
 from backend.skills.packages import SkillPackages
 from backend.tools.contracts import AgentGatewayError
-from backend.transport.errors import runtime_http_error
+from backend.transport.errors import runtime_http_error, skill_package_error_response
 from dashboard_api_models import (
     OfficialSkillSigningKeyExportRequest,
     OfficialSkillSigningKeyImportRequest,
@@ -25,15 +25,6 @@ from dashboard_api_models import (
 )
 from path_to_skill import PathToSkillError
 from path_to_skill_controller import PathToSkillControllerError
-from skill_packages import SkillPackageError
-
-
-def skill_package_error_response(exc: Exception) -> HTTPException:
-    if isinstance(exc, AgentGatewayError):
-        status = exc.status_code
-    else:
-        status = 400 if isinstance(exc, SkillPackageError) else 500
-    return runtime_http_error("skill_request_failed", status, exc)
 
 
 @contextmanager

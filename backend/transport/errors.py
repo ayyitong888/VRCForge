@@ -40,6 +40,17 @@ def runtime_http_error(
     return HTTPException(status_code=status_code, detail=error)
 
 
+def skill_package_error_response(exc: Exception) -> HTTPException:
+    from backend.tools.contracts import AgentGatewayError
+    from skill_packages import SkillPackageError
+
+    if isinstance(exc, AgentGatewayError):
+        status = exc.status_code
+    else:
+        status = 400 if isinstance(exc, SkillPackageError) else 500
+    return runtime_http_error("skill_request_failed", status, exc)
+
+
 def to_http_exception(exc: Exception) -> HTTPException:
     detail = str(exc)
     lowered = detail.lower()

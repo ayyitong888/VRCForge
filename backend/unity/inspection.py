@@ -10,7 +10,7 @@ from typing import Any
 
 from backend.common import values as backend_values
 from backend.common.values import ensure_dict_payload
-from backend.tools.schemas import tool_argument_issues, tool_argument_validator
+from backend.tools.argument_validation import tool_argument_issues, tool_argument_validator
 from backend.unity import results as unity_results
 from backend.workspace.connection import build_agent_connection_request
 from external_tool_result_contract import build_external_tool_error

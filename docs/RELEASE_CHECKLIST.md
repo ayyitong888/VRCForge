@@ -45,14 +45,8 @@ Before publishing a release package:
       path references; `unity_shell` is current-root-only, and external paths
       remain open. Reject any Shadow Workspace, OS sandbox/ACL, separate-user,
       filesystem-interception or adversarial-bypass scope expansion.
-* [ ] Review `git diff --numstat <release-base> -- agent_gateway.py` as a
-      diagnostic, not a zero-growth gate. Every net increase must have a
-      written per-hunk reason showing that the code is Gateway-owned
-      coordination or a trust-boundary seam, that moving it to an existing
-      focused module would weaken ownership or duplicate behavior, and that a
-      regression test binds the behavior. Reject unexplained growth and domain,
-      presentation, registration-catalog or helper logic that belongs outside
-      the Gateway; do not reject justified growth by line count alone.
+* [ ] Run `python scripts/release_gate.py --targeted --base-ref <release-base>`
+      to check backend growth limits, import boundaries and packaging registration.
 * [ ] Confirm the user slash list contains only the approved Agent-generic
       commands (`/compact`, `/goal`, `/memory`, `/delegate`, `/handoff`, plus
       Developer-only `/desktop` when enabled); domain skills remain Agent-owned.

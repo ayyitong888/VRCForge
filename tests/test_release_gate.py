@@ -207,6 +207,26 @@ def test_tier_two_is_tier_one_followed_by_three_release_checks() -> None:
     ]
 
 
+@pytest.mark.parametrize("mode", [("--targeted",), ("--tier", "1")])
+def test_backend_guardrails_run_even_without_added_files(mode, monkeypatch) -> None:
+    commands = []
+
+    def record(command):
+        commands.append(command)
+        return release_gate.StepResult(True, "")
+
+    monkeypatch.setattr(release_gate, "command_step", record)
+    monkeypatch.setattr(release_gate, "added_batch_paths", lambda base: set())
+    # Stop Tier 1 at the full-suite boundary after its always-on checks.
+    monkeypatch.setattr(release_gate, "full_pytest_step", lambda: release_gate.StepResult(False, ""))
+    result = release_gate.main([*mode, "--base-ref", "batch-base"])
+    assert result == (0 if mode == ("--targeted",) else 1)
+    assert [command[1:] for command in commands] == [
+        ["packaging/check_backend_growth.py", "--check", "--base-ref", "batch-base"],
+        ["-m", "pytest", "-q", "tests/test_backend_architecture_guardrails.py"],
+    ]
+
+
 def test_cleanup_directory_retries_windows_readonly_files(tmp_path: Path) -> None:
     root = tmp_path / "cleanup"
     root.mkdir()

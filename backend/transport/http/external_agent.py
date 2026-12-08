@@ -12,8 +12,7 @@ from backend.external.config import ExternalConfigStore
 from backend.skills.packages import SkillPackages
 from backend.tools.contracts import AgentGatewayError
 from backend.transport.auth import authenticate_agent_request
-from backend.transport.errors import runtime_http_error
-from backend.transport.http.skills import skill_package_error_response
+from backend.transport.errors import runtime_http_error, skill_package_error_response
 from dashboard_api_models import AgentSessionRequest, AgentToolRequest
 
 
