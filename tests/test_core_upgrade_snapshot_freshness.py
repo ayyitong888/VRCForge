@@ -303,7 +303,7 @@ def test_native_core_read_waits_without_replaying_installer(tmp_path, monkeypatc
     def wait(delay, **_):
         clock[0] += delay
         if ending == "cancel":
-            gateway.request_runtime_cancel({"sessionId": "native-session", "clientTurnId": "native-turn"})
+            gateway.turns.cancellation.request_runtime_cancel({"sessionId": "native-session", "clientTurnId": "native-turn"})
             return False
         return True
 

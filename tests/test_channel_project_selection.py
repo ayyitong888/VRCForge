@@ -24,7 +24,8 @@ def test_register_and_scope():
 
 
 def test_real_gateway_registration_trusted_scope_and_external_rejection(tmp_path):
-    from agent_gateway import AgentGateway, _RUNTIME_TASK_LINK_AUTHORITY
+    from agent_gateway import AgentGateway
+    from backend.agent.turn_scope import _RUNTIME_TASK_LINK_AUTHORITY
 
     seen = []
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit",
@@ -58,7 +59,7 @@ def _native_gateway(tmp_path, monkeypatch, callback, model_arguments=None):
     import dashboard_server as host
     from agent_gateway import AgentGateway
     from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
-    from runtime_planner_service import RuntimePlannerService
+    from backend.agent.planner import RuntimePlannerService
     from tests.test_runtime_planner_service import FakeDesktop, FakeTurn, native_tool_call
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit",
@@ -110,7 +111,7 @@ def _channel_message(gateway, params):
     async def dispatch():
         # Mirror the App async wrapper -> to_thread context propagation boundary.
         with bind_channel_project_selection():
-            return await asyncio.to_thread(gateway.runtime_message, {
+            return await asyncio.to_thread(gateway.turns.run_turn, {
                 **params, "_projectContextActive": bool(params.get("projectRoot")),
             })
 
@@ -175,12 +176,12 @@ def test_native_general_runtime_requests_selection_and_releases_turn_for_continu
 
         async def message(params):
             with bind_channel_project_selection():
-                return await asyncio.to_thread(gateway.runtime_message, {
+                return await asyncio.to_thread(gateway.turns.run_turn, {
                     **params, "_projectContextActive": bool(params.get("projectRoot")),
                 })
 
-        runtime = DashboardChannelRuntime(message=message, steer=gateway.submit_runtime_steer,
-                                          cancel=gateway.request_runtime_cancel,
+        runtime = DashboardChannelRuntime(message=message, steer=gateway.turns.steering.submit_runtime_steer,
+                                          cancel=gateway.turns.cancellation.request_runtime_cancel,
                                           current_config=lambda: {}, agent_name="test-channel", stop_reason="test stop")
         store = CASStore()
         original_items = copy.deepcopy(store.chats[0]["items"])

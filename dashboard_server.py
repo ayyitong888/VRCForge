@@ -534,7 +534,7 @@ from provider_vision_service import (
 )
 from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION as RUNTIME_PLANNER_EXECUTION_LAYER
 from backend.context.budget import RUNTIME_CONTEXT_COMPACTION_TRIGGER_RATIO
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from backend.compaction import handoff as compaction_handoff
 from backend.agent import compaction as turn_compaction
 from backend.agent import model as runtime_model
@@ -1225,20 +1225,20 @@ authenticate_agent_request = partial(http_auth.authenticate_agent_request, confi
 PROVIDER_CONFIGURATION.runtime_waiting = AGENT_GATEWAY.runtime_sessions.runtime_waiting_for_configuration
 RUNTIME_QUEUE_PORT = runtime_queue_ports.CallbackRuntimeQueueAdapter(
     runtime_queue_ports.RuntimeQueueCallbacks(
-        submit_runtime_steer=lambda params=None: AGENT_GATEWAY.submit_runtime_steer(
+        submit_runtime_steer=lambda params=None: AGENT_GATEWAY.turns.steering.submit_runtime_steer(
             dict(params or {})
         ),
         list_runtime_followups=lambda *, session_id="", include_terminal=True: (
-            AGENT_GATEWAY.list_runtime_followups(
+            AGENT_GATEWAY.turns.steering.list_runtime_followups(
                 session_id=session_id,
                 include_terminal=include_terminal,
             )
         ),
-        enqueue_runtime_followup=lambda params: AGENT_GATEWAY.enqueue_runtime_followup(
+        enqueue_runtime_followup=lambda params: AGENT_GATEWAY.turns.steering.enqueue_runtime_followup(
             dict(params)
         ),
         claim_runtime_followups=lambda *, session_id="", owner_id="", limit=8, queue_id="": (
-            AGENT_GATEWAY.claim_runtime_followups(
+            AGENT_GATEWAY.turns.steering.claim_runtime_followups(
                 session_id=session_id,
                 owner_id=owner_id,
                 limit=limit,
@@ -1246,17 +1246,17 @@ RUNTIME_QUEUE_PORT = runtime_queue_ports.CallbackRuntimeQueueAdapter(
             )
         ),
         release_runtime_followup=lambda queue_id, session_id="", claim_token="", **options: (
-            AGENT_GATEWAY.release_runtime_followup(queue_id, session_id, claim_token, **options)
+            AGENT_GATEWAY.turns.steering.release_runtime_followup(queue_id, session_id, claim_token, **options)
         ),
         ack_runtime_followup=lambda queue_id, session_id="", claim_token="": (
-            AGENT_GATEWAY.ack_runtime_followup(
+            AGENT_GATEWAY.turns.steering.ack_runtime_followup(
                 queue_id,
                 session_id,
                 claim_token,
             )
         ),
         cancel_runtime_followup=lambda queue_id, session_id="", claim_token="": (
-            AGENT_GATEWAY.cancel_runtime_followup(
+            AGENT_GATEWAY.turns.steering.cancel_runtime_followup(
                 queue_id,
                 session_id,
                 claim_token,
@@ -1390,8 +1390,8 @@ BACKGROUND_GOAL_COORDINATOR = BackgroundGoalDeliveryCoordinator(
     goal=AGENT_GATEWAY.goal,
     approval=AGENT_GATEWAY.goal,
     runtime=RuntimeExecutionPort(
-        execute=AGENT_GATEWAY.runtime_message,
-        request_cancel=AGENT_GATEWAY.request_runtime_cancel,
+        execute=AGENT_GATEWAY.turns.run_turn,
+        request_cancel=AGENT_GATEWAY.turns.cancellation.request_runtime_cancel,
     ),
     events=GoalEventPort(state_changed=BACKGROUND_GOALS.broadcast_background_goal_state),
     lifecycle=GoalLifecyclePort(
@@ -1435,7 +1435,7 @@ SUB_AGENT_COLLABORATION = SubAgentCollaborationService(
         task_finished=_sub_agent_task_finished,
         task_status_changed=lambda payload: publish_sub_agent_task_status(EVENT_BUS.broadcast_from_sync, payload),
         parent_delivery_settled=_notify_cross_session_runtime_available,
-        cancel_child_runtime=AGENT_GATEWAY.request_runtime_cancel,
+        cancel_child_runtime=AGENT_GATEWAY.turns.cancellation.request_runtime_cancel,
         defer_cancelled_parent_delivery=_defer_cancelled_parent_delivery,
         defer_projection_load=True,
         resolve_model_route=_resolve_sub_agent_model_route,
@@ -1908,7 +1908,7 @@ async def _execute_app_agent_runtime_message(
             elif browser_available:
                 browser_options = {"browser_available": True}
             payload = await asyncio.to_thread(
-                AGENT_GATEWAY.runtime_message,
+                AGENT_GATEWAY.turns.run_turn,
                 runtime_params,
                 agent_name=runtime_request.agent_name,
                 **({"desktop_foreground": True} if desktop_foreground and not agent_relay and not browser_requested else {}),
@@ -2100,10 +2100,10 @@ def app_agent_compact(request: AgentCompactRequest) -> dict[str, Any]:
                     message="The requested provider and model could not be selected for compaction.",
                 ) from exc
             if route is not None and request.session_id:
-                planner = AGENT_GATEWAY.runtime_planner
+                planner = AGENT_GATEWAY.turns.runtime_planner
                 result = planner.native_compaction.compact_session(
                     request.session_id, request.project_root, trigger=request.trigger, phase=request.phase,
-                    binding=AGENT_GATEWAY._scoped_history_binding(request.session_id, request.project_root),
+                    binding=AGENT_GATEWAY.turns._scoped_history_binding(request.session_id, request.project_root),
                     state=AGENT_GATEWAY.runtime_sessions, progress=AGENT_GATEWAY.progress, projection=planner.projection,
                     global_instructions=planner._global_instructions,
                     record_provider_usage=lambda usage: record_compact_provider_receipt(provider_receipts, usage),
@@ -2239,7 +2239,7 @@ async def app_agent_runtime_cancel(
 ) -> dict[str, Any]:
     try:
         payload = await asyncio.to_thread(
-            AGENT_GATEWAY.request_runtime_cancel,
+            AGENT_GATEWAY.turns.cancellation.request_runtime_cancel,
             {
                 "session_id": cancel_request.session_id,
                 "turnId": cancel_request.turn_id,
@@ -2467,7 +2467,7 @@ app.include_router(MEMORY_RECORDS_ROUTER)
 
 chat_actions = chat_application.ChatActions(
     sessions=lambda: getattr(AGENT_GATEWAY, "runtime_sessions", None),
-    cancel=lambda params: AGENT_GATEWAY.request_runtime_cancel(params),
+    cancel=lambda params: AGENT_GATEWAY.turns.cancellation.request_runtime_cancel(params),
     idle_guard=lambda session, **kwargs: AGENT_GATEWAY.runtime_session_idle_guard(session, **kwargs),
     broadcast=lambda name, payload: EVENT_BUS.broadcast(name, payload), logs=DASHBOARD_LOGS,
     capture_memory=partial(memory_application.capture_automatic_memory_after_chat_storage,
@@ -3186,7 +3186,7 @@ app.include_router(build_external_catalog_router(
 def agent_runtime_message(request: Request, runtime_request: AgentRuntimeMessageRequest) -> dict[str, Any]:
     authenticate_agent_request(request, allow_disabled=False)
     try:
-        return AGENT_GATEWAY.runtime_message(
+        return AGENT_GATEWAY.turns.run_turn(
             {**agent_runtime_request_payload(runtime_request), "_runtimeExternalAgent": True},
             agent_name=runtime_request.agent_name,
         )
@@ -3238,7 +3238,7 @@ app.include_router(project_routes.build_project_state_router(
 
 app.include_router(build_configuration_router(
     PROVIDER_CONFIGURATION, PROVIDER_MODEL_CATALOG, APP_AUTH, EVENT_BUS, DASHBOARD_LOGS,
-    lambda: AGENT_GATEWAY.runtime_planner.work_context_budget,
+    lambda: AGENT_GATEWAY.turns.runtime_planner.work_context_budget,
 ))
 
 
@@ -3336,7 +3336,7 @@ TELEGRAM_SERVICE = TelegramBotService(
         save_chats=_telegram_save_chats,
         message=_telegram_runtime_message,
         steer=lambda params: RUNTIME_QUEUE_PORT.submit_runtime_steer(params),
-        cancel=lambda params: AGENT_GATEWAY.request_runtime_cancel(params),
+        cancel=lambda params: AGENT_GATEWAY.turns.cancellation.request_runtime_cancel(params),
         current_config=PROVIDER_CONFIGURATION.current_api_config,
         model_catalog=_telegram_model_catalog,
         compactor=_telegram_compact_chat,
@@ -3845,7 +3845,7 @@ def audit_managed_avatar_multi_screenshot_for_agent(
     """Consume a receipt only from the in-process task that owns it."""
 
     arguments = dict(params or {})
-    task_seed, runtime_session_id = AGENT_GATEWAY.consume_runtime_task_link(arguments)
+    task_seed, runtime_session_id = AGENT_GATEWAY.turns.scope.consume_runtime_task_link(arguments)
     if not task_seed or not runtime_session_id:
         raise RuntimeError("Managed visual evidence requires its owning Runtime task.")
     task_id = str(task_seed.get("taskId") or "").strip()
@@ -3937,7 +3937,7 @@ def build_internal_tool_block_inventory(params: dict[str, Any]) -> dict[str, Any
     result = build_internal_tool_block_tree(
         selector=params.get("block") or params.get("index"),
         loaded_blocks=AGENT_GATEWAY.runtime_sessions.internal_tool_blocks(session_id),
-        leaves=scoped_catalog.internal_tool_block_leaves(AGENT_GATEWAY.runtime_planner.catalog_view.read(
+        leaves=scoped_catalog.internal_tool_block_leaves(AGENT_GATEWAY.turns.runtime_planner.catalog_view.read(
             exposure_layer, project_context_active=project_context_active,
         )),
     )
@@ -3958,7 +3958,7 @@ def load_internal_tool_block(params: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(query, str) or not query.strip() or branch or requested_tools or all_tools:
             return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "Use a non-empty query with tools:[] and omit block/allTools. Search uses the first whole keywords within 160 characters and reports truncation.", "mutationStarted": False}
         from tool_discovery_search import search_tool_leaves
-        catalog = AGENT_GATEWAY.runtime_planner.catalog_view.read(normalize_exposure_layer(params.get("exposureLayer")), project_context_active=params.get("projectContextActive") is True)
+        catalog = AGENT_GATEWAY.turns.runtime_planner.catalog_view.read(normalize_exposure_layer(params.get("exposureLayer")), project_context_active=params.get("projectContextActive") is True)
         visible = [t for t in catalog.visible_tools if not t.requires_user_activation or catalog.computer_use_model_invocable]
         runtime_sessions = AGENT_GATEWAY.runtime_sessions
         selections = runtime_sessions.internal_tool_selections(session_id)
@@ -4001,7 +4001,7 @@ def load_internal_tool_block(params: dict[str, Any]) -> dict[str, Any]:
         return response
     if all_tools:
         requested_tools = [
-            str(item["name"]) for item in scoped_catalog.internal_tool_block_leaves(AGENT_GATEWAY.runtime_planner.catalog_view.read(
+            str(item["name"]) for item in scoped_catalog.internal_tool_block_leaves(AGENT_GATEWAY.turns.runtime_planner.catalog_view.read(
                 normalize_exposure_layer(params.get("exposureLayer")),
                 project_context_active=params.get("projectContextActive") is True,
             )) if item.get("block") == block
@@ -4015,7 +4015,7 @@ def load_internal_tool_block(params: dict[str, Any]) -> dict[str, Any]:
         if any(not isinstance(name, str) or not name.strip() for name in requested_tools) or len(set(requested_tools)) != len(requested_tools):
             return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "tools must contain unique non-empty exact names", "mutationStarted": False}
         exposure_layer = normalize_exposure_layer(params.get("exposureLayer"))
-        leaves = scoped_catalog.internal_tool_block_leaves(AGENT_GATEWAY.runtime_planner.catalog_view.read(
+        leaves = scoped_catalog.internal_tool_block_leaves(AGENT_GATEWAY.turns.runtime_planner.catalog_view.read(
             exposure_layer, project_context_active=params.get("projectContextActive") is True,
         ))
         by_name = {str(item["name"]): str(item.get("block") or "") for item in leaves}
@@ -4035,7 +4035,7 @@ def load_internal_tool_block(params: dict[str, Any]) -> dict[str, Any]:
                 "expectedBlock": expected_block,
                 "commitState": "not_started",
             }
-            routable_catalog = AGENT_GATEWAY.runtime_planner.catalog_view.read(
+            routable_catalog = AGENT_GATEWAY.turns.runtime_planner.catalog_view.read(
                 exposure_layer,
                 project_context_active=params.get("projectContextActive") is True,
             )
@@ -4165,14 +4165,14 @@ def _build_app_planner_tool_registry(params: Mapping[str, Any] | None = None) ->
     registry = AGENT_GATEWAY.build_tool_registry(exposure_layer=exposure_layer)
     if AGENT_GATEWAY._runtime_skill_scope.get() is None:
         return registry
-    catalog = AGENT_GATEWAY.runtime_planner.catalog_view.read(
+    catalog = AGENT_GATEWAY.turns.runtime_planner.catalog_view.read(
         exposure_layer,
         project_context_active=arguments.get("projectContextActive") is True,
     )
     return scoped_catalog.app_planner_tool_registry(registry, catalog)
 
 
-AGENT_GATEWAY.vision_analyze_fn = vision_audit.PROVIDER_VISION.analyze
+AGENT_GATEWAY.turns.vision_analyze_fn = vision_audit.PROVIDER_VISION.analyze
 
 
 def _workspace_project_snapshot() -> dict[str, Any]:
@@ -4749,10 +4749,10 @@ def preview_move_asset_sync(params: dict[str, Any]) -> dict[str, Any]:
 
 def resume_sub_agent_runtime(params: dict[str, Any] | None = None) -> dict[str, Any]:
     arguments = dict(params or {})
-    task_seed, runtime_session_id = AGENT_GATEWAY.consume_runtime_task_link(arguments)
+    task_seed, runtime_session_id = AGENT_GATEWAY.turns.scope.consume_runtime_task_link(arguments)
     if not task_seed or not runtime_session_id:
         return {"ok": False, "status": "failed", "error": "Resuming a sub-agent requires its owning Agent turn."}
-    read_roots = AGENT_GATEWAY.runtime_subagent_read_roots()
+    read_roots = AGENT_GATEWAY.turns.scope.runtime_subagent_read_roots()
     result = SUB_AGENT_COLLABORATION.resume_task(
         str(arguments.get("taskId") or ""), task=str(arguments.get("task") or ""),
         display_name=arguments.get("displayName"), task_seed=task_seed,
@@ -4768,10 +4768,10 @@ def delegate_sub_agent_runtime(params: dict[str, Any] | None = None) -> dict[str
     """Create one task-linked worker without exposing its task seed."""
 
     arguments = dict(params or {})
-    task_seed, runtime_session_id = AGENT_GATEWAY.consume_runtime_task_link(arguments)
+    task_seed, runtime_session_id = AGENT_GATEWAY.turns.scope.consume_runtime_task_link(arguments)
     if not task_seed or not runtime_session_id:
         return {"ok": False, "status": "failed", "error": "Delegating a sub-agent requires an active Agent turn."}
-    read_roots = AGENT_GATEWAY.runtime_subagent_read_roots()
+    read_roots = AGENT_GATEWAY.turns.scope.runtime_subagent_read_roots()
     worker_params = {key: value for key, value in ensure_dict(arguments.get("params")).items()
                      if not key.startswith("_")}
     for key in ("provider", "model", "thinkingLevel",

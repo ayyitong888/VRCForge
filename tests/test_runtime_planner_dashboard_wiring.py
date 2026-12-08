@@ -29,6 +29,7 @@ from test_runtime_planner_service import service
 
 from backend.common.values import McpResult
 import dashboard_server
+from backend.agent.planner import RuntimePlannerService
 from agent_task_loop import AgentTaskLoop
 from backend.providers.configuration_service import ProviderApiConfig
 from provider_request_ledger import ProviderRequestLedger
@@ -87,7 +88,7 @@ def test_direct_asset_query_validation_does_not_wait_for_installed_skill_files(m
 
     monkeypatch.setattr(type(dashboard_server.AGENT_GATEWAY.skills), "build_skill_registry", unexpected_read)
     args = {"projectPath": "Example", "query": "City_Noir", "typeName": "Prefab", "folder": "Assets", "limit": 50}
-    planner = dashboard_server.AGENT_GATEWAY.runtime_planner
+    planner = dashboard_server.AGENT_GATEWAY.turns.runtime_planner
     assert planner.validate_tool_arguments("unity_find_assets", args, exposure_layer="execution")["ok"]
     assert not planner.validate_tool_arguments("unity_find_assets", {"unknown": True}, exposure_layer="execution")["ok"]
 
@@ -95,7 +96,6 @@ def test_direct_asset_query_validation_does_not_wait_for_installed_skill_files(m
 def test_queued_asset_queries_route_without_reading_installed_skills(monkeypatch):
     import json
     from tests.native_planner_fixture import make_native_planner_turn
-    from runtime_planner_service import RuntimePlannerService
 
     def unexpected_read(*args, **kwargs):
         pytest.fail("Queued direct calls must not rebuild the installed Skill catalogue")
@@ -120,7 +120,6 @@ def test_queued_asset_queries_route_without_reading_installed_skills(monkeypatch
 def test_queued_mixed_batch_rechecks_installed_skill_and_original_admission(monkeypatch):
     import json
     from tests.native_planner_fixture import make_native_planner_turn
-    from runtime_planner_service import RuntimePlannerService
 
     guide = "my-outfit-guide"
     row = {"name": guide, "source": "user", "skillType": "package", "enabled": True}
@@ -1113,7 +1112,7 @@ def test_no_project_catalog_exposes_only_general_agent_capabilities() -> None:
 
 
 def test_app_planner_tool_registry_uses_profiled_model_names() -> None:
-    with dashboard_server.AGENT_GATEWAY._bind_runtime_skill_scope(AgentTaskLoop("Inspect tool registry")):
+    with dashboard_server.AGENT_GATEWAY.turns.scope._bind_runtime_skill_scope(AgentTaskLoop("Inspect tool registry")):
         handler = dashboard_server.AGENT_GATEWAY._tools["vrcforge_tool_registry"].handler
         registries = [handler({
             "exposureLayer": exposure,
@@ -1189,7 +1188,7 @@ def test_internal_indexed_catalog_loads_per_session_without_leaking_to_external_
 
 
 def test_internal_catalog_labels_core_tools_as_core_for_exact_load() -> None:
-    leaves = scoped_catalog.internal_tool_block_leaves(dashboard_server.AGENT_GATEWAY.runtime_planner.catalog_view.read(
+    leaves = scoped_catalog.internal_tool_block_leaves(dashboard_server.AGENT_GATEWAY.turns.runtime_planner.catalog_view.read(
         "execution", project_context_active=True,
     ))
     health = next(item for item in leaves if item["name"] == "find_files")
@@ -1216,7 +1215,7 @@ def test_internal_catalog_labels_core_tools_as_core_for_exact_load() -> None:
 
 
 def test_no_project_planner_prompt_is_general_and_omits_unity_tools() -> None:
-    planner = dashboard_server.RuntimePlannerService(
+    planner = RuntimePlannerService(
         catalog=dashboard_server.create_runtime_planner_catalog(),
         desktop=RuntimePlannerDesktopObservation(dashboard_server.AGENT_GATEWAY.desktop.desktop_action_observation),
     )
@@ -1250,7 +1249,7 @@ def test_no_project_planner_can_select_know_yourself_readiness() -> None:
                 )
             )
 
-    planner = dashboard_server.RuntimePlannerService(
+    planner = RuntimePlannerService(
         catalog=dashboard_server.create_runtime_planner_catalog(),
         desktop=RuntimePlannerDesktopObservation(dashboard_server.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=Model(),
@@ -1268,7 +1267,7 @@ def test_no_project_planner_can_select_know_yourself_readiness() -> None:
 
 
 def test_connection_help_prompt_uses_docs_without_a_fixed_readiness_entrypoint() -> None:
-    planner = dashboard_server.RuntimePlannerService(
+    planner = RuntimePlannerService(
         catalog=dashboard_server.create_runtime_planner_catalog(),
         desktop=RuntimePlannerDesktopObservation(dashboard_server.AGENT_GATEWAY.desktop.desktop_action_observation),
     )
@@ -1295,7 +1294,7 @@ def test_no_project_planner_rejects_unity_tool_while_project_turn_keeps_it() -> 
                 )
             )
 
-    planner = dashboard_server.RuntimePlannerService(
+    planner = RuntimePlannerService(
         catalog=dashboard_server.create_runtime_planner_catalog(),
         desktop=RuntimePlannerDesktopObservation(dashboard_server.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=Model(),

@@ -7,7 +7,7 @@ from backend.context.native import retained_tool_definitions
 from agent_runtime_native_turn import NativeRuntimeTurn
 from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts
 from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from tests.test_runtime_planner_service import FakeCatalog
 
 

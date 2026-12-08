@@ -20,7 +20,7 @@ USAGE = {"exact": True, "inputTokens": 100, "outputTokens": 10, "cacheReadTokens
 def test_inflight_steer_closes_request_and_replans_without_old_actions(tmp_path, monkeypatch, receipt):
     gateway, _, invoked = setup_gateway(tmp_path, [])
     model = make_runtime_model(SimpleNamespace(current_config=fixture_config), gateway=gateway)
-    gateway.runtime_planner._model = model
+    gateway.turns.runtime_planner._model = model
     monkeypatch.setattr(dashboard.PROVIDER_TEXT_PROBE, "probe_settings", lambda _: SimpleNamespace())
     requests, observed = [], {}
 

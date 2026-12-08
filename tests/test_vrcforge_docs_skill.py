@@ -13,7 +13,7 @@ import bundled_skill_delivery as delivery
 from backend.external.config import AgentGatewayConfig
 from agent_task_loop import AgentTaskLoop
 from backend.agent.contracts import PlannerModelResult
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from skill_packages import SkillPackageService
 
 

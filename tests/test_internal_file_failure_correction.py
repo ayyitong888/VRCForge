@@ -34,7 +34,7 @@ def test_file_failure_reaches_next_internal_request(tmp_path, projected, failure
     assert receipt["outcome"]["cause"]["category"] == category
 
     gateway, model, _ = setup_gateway(tmp_path, [{"role": "assistant", "content": "Recorded."}])
-    planner = gateway.runtime_planner
+    planner = gateway.turns.runtime_planner
     loop = []
     owner = NativeRuntimeTurn(gateway.runtime_sessions, planner.projection.observe_result, "file-failure", "turn", "offline",
                               "Read text", loop, None, None, None)

@@ -403,7 +403,6 @@ def test_verbatim_assistant_reply_is_never_cut_to_force_fit():
 def test_successful_native_compaction_at_or_above_trigger_pauses_without_locking(tmp_path, monkeypatch, exact_trigger):
     import threading
 
-    import runtime_planner_service
     from agent_native_history_store import NativeHistoryStore
     from agent_runtime_native_turn import NativeRuntimeTurn
     from agent_runtime_session_state import AgentRuntimeSessionState, AgentRuntimeSessionStatePorts

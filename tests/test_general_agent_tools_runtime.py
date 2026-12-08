@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import dashboard_server
+from backend.agent.planner import RuntimePlannerService
 import pytest
 from backend.tools.contracts import EXPOSURE_LAYER_PLANNING
 
@@ -140,7 +141,7 @@ def test_directory_listing_directs_the_loop_to_materially_new_evidence(tmp_path:
     assert "Do not repeat" in result["notice"]
     assert "find_files" in result["notice"]
     assert "vrcforge_" not in result["notice"]
-    planner = dashboard_server.RuntimePlannerService(
+    planner = RuntimePlannerService(
         catalog=dashboard_server.create_runtime_planner_catalog(),
         desktop=RuntimePlannerDesktopObservation(dashboard_server.AGENT_GATEWAY.desktop.desktop_action_observation),
     )

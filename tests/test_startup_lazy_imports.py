@@ -6,8 +6,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import runtime_planner_service as planner
-
 
 ROOT = Path(__file__).resolve().parents[1]
 

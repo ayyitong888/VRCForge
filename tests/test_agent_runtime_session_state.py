@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.agent import loop as turn_loop
 from backend.host.settings import configure_paths
 import json
 import threading
@@ -216,14 +217,14 @@ def test_gateway_final_response_cache_preserves_normal_response_shape(
     if original_status is not None:
         expected["status"] = original_status
 
-    def body(params: dict[str, object], **_kwargs: object) -> dict[str, object]:
+    def body(_engine, params: dict[str, object], **_kwargs: object) -> dict[str, object]:
         params["_resolvedRuntimeSessionId"] = "sess-normal"
         params["_resolvedRuntimeTurnId"] = "server-normal"
         params["_resolvedRuntimeClientTurnId"] = "client-normal"
         return expected
 
-    monkeypatch.setattr(gateway, "_runtime_message_impl_body", body)
-    result = gateway._runtime_message_impl({})
+    monkeypatch.setattr(turn_loop, "run_turn_body", body)
+    result = gateway.turns.execute({})
     # The turn-status envelope is additive terminal metadata on the funnel.
     assert result["turnStatus"]["schema"] == "vrcforge.runtime_error.v1"
     assert result["turnStatus"]["status"] in {"waiting_user", "failed"}
@@ -241,7 +242,7 @@ def test_gateway_early_exception_converges_and_duplicate_owner_cannot_overwrite(
 ) -> None:
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
 
-    def early_failure(params: dict[str, object], **_kwargs: object) -> dict[str, object]:
+    def early_failure(_engine, params: dict[str, object], **_kwargs: object) -> dict[str, object]:
         params["_resolvedRuntimeSessionId"] = "sess-early"
         params["_resolvedRuntimeTurnId"] = "server-early"
         params["_resolvedRuntimeClientTurnId"] = "client-early"
@@ -250,9 +251,9 @@ def test_gateway_early_exception_converges_and_duplicate_owner_cannot_overwrite(
         )
         raise RuntimeError("early failure")
 
-    monkeypatch.setattr(gateway, "_runtime_message_impl_body", early_failure)
+    monkeypatch.setattr(turn_loop, "run_turn_body", early_failure)
     with pytest.raises(RuntimeError, match="early failure"):
-        gateway._runtime_message_impl({})
+        gateway.turns.execute({})
     early = gateway.get_runtime_session("sess-early", client_turn_id="client-early")
     assert early["status"] == "failed"
     assert early["response"]["plan"]["nextStep"] == "failed"
@@ -265,7 +266,7 @@ def test_gateway_early_exception_converges_and_duplicate_owner_cannot_overwrite(
         session_id="sess-duplicate", turn_id="server-existing", client_turn_id="client-duplicate"
     )
 
-    def duplicate_failure(params: dict[str, object], **_kwargs: object) -> dict[str, object]:
+    def duplicate_failure(_engine, params: dict[str, object], **_kwargs: object) -> dict[str, object]:
         params["_resolvedRuntimeSessionId"] = "sess-duplicate"
         params["_resolvedRuntimeTurnId"] = "server-new"
         params["_resolvedRuntimeClientTurnId"] = "client-duplicate"
@@ -274,9 +275,9 @@ def test_gateway_early_exception_converges_and_duplicate_owner_cannot_overwrite(
         )
         raise RuntimeError("duplicate owner")
 
-    monkeypatch.setattr(gateway, "_runtime_message_impl_body", duplicate_failure)
+    monkeypatch.setattr(turn_loop, "run_turn_body", duplicate_failure)
     with pytest.raises(RuntimeError, match="duplicate owner"):
-        gateway._runtime_message_impl({})
+        gateway.turns.execute({})
     gateway.runtime_sessions.finish_turn(
         session_id="sess-duplicate", turn_id="server-existing", client_turn_id="client-duplicate"
     )

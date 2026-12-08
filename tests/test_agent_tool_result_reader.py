@@ -132,7 +132,7 @@ def test_real_gateway_issues_current_turn_ref_and_reader_recovers_tail_parameter
             return {"planner": "llm", "skillNeeded": True, "skillTool": name, "skillParams": {}, "continueLoop": True, "nextStep": "call_skill"}
         seen.append(state[-1])
         if len(state) == 1:
-            observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, gateway.runtime_planner.projection, state[-1])
+            observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, gateway.turns.runtime_planner.projection, state[-1])
             assert "resultContinuation=" in observation
             continuation = state[-1]["resultRead"]
             assert any(row["jsonPointer"] == "/parameters" and row["count"] == 28 for row in continuation["collections"])
@@ -147,14 +147,14 @@ def test_real_gateway_issues_current_turn_ref_and_reader_recovers_tail_parameter
             return {"planner": "llm", "skillNeeded": True, "skillTool": request["tool"],
                     "skillParams": request["arguments"], "continueLoop": True, "nextStep": "call_skill"}
         assert state[-1]["result"]["items"][0]["value"] == scan_result()["parameters"][27]
-        observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, gateway.runtime_planner.projection, state[-1])
+        observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, gateway.turns.runtime_planner.projection, state[-1])
         assert "衣柜" in observation and '"type":"Int"' in observation
         return {"planner": "llm", "reply": "衣柜 Int", "nextStep": "done",
                 "completionClaim": {"satisfied": True, "evidenceActionIds": [step["actionId"] for step in state]}}
 
     try:
-        with patch.object(gateway.runtime_planner, "plan_agent_turn", side_effect=planner):
-            response = gateway.runtime_message({"message": "Inspect the supplied parameter result", "session_id": "reader-test"})
+        with patch.object(gateway.turns.runtime_planner, "plan_agent_turn", side_effect=planner):
+            response = gateway.turns.run_turn({"message": "Inspect the supplied parameter result", "session_id": "reader-test"})
         assert response["plan"]["nextStep"] == "done"
         expected_readers = 1 if lookup else 2
         assert [step["tool"] for step in response["steps"]] == [name] + [TOOL_NAME] * expected_readers
@@ -175,7 +175,7 @@ def test_reader_is_fresh_core_read_in_both_contexts_and_layers():
                 "resultRef", "messageId", "executionId", "source", "jsonPointer", "offset", "limit",
                 "textOffset", "matchNameOrPath", "historyQuery", "archiveId", "receiptId",
             }
-            prompt = legacy_prompt.build_llm_plan_prompt(dashboard_server.AGENT_GATEWAY.runtime_planner.projection,
+            prompt = legacy_prompt.build_llm_plan_prompt(dashboard_server.AGENT_GATEWAY.turns.runtime_planner.projection,
                 "Read omitted data", [], exposure_layer=layer, project_context_active=project, internal_tool_blocks=["core"])
             assert "- read_tool_result" in prompt
 

@@ -15,7 +15,7 @@ import pytest
 from general_agent_tools import web_fetch, web_search
 from pdf_document_reader import pdf_options, set_pdf_next_request
 from backend.tools.contracts import PlannerCatalogSnapshot
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from backend.context.observations import planner_read_output_evidence
 
 

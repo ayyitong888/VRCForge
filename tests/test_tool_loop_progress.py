@@ -104,7 +104,7 @@ def test_marked_poll_reports_expired_wait_before_model_selects_another_read(tmp_
     import json
     import time
     from types import SimpleNamespace
-    import agent_gateway
+    from backend.agent import loop as turn_loop
     from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
 
     def choose_alternate(request):
@@ -119,7 +119,7 @@ def test_marked_poll_reports_expired_wait_before_model_selects_another_read(tmp_
         finish,
     ])
     clock = [0.0]
-    monkeypatch.setattr(agent_gateway, "time", SimpleNamespace(
+    monkeypatch.setattr(turn_loop, "time", SimpleNamespace(
         monotonic=lambda: clock[0], perf_counter=time.perf_counter, sleep=time.sleep,
     ))
     tool = gateway._tools["vrcforge_read_text_file"]
@@ -235,8 +235,8 @@ def test_gateway_connectivity_compares_business_facts_without_discarding_elapsed
                 "skillTool": diagnostics.NETWORK_TOOL, "skillParams": {},
                 "continueLoop": True, "nextStep": "call_skill",
             }] * 7 + [{"planner": "llm", "summary": "Connectivity checked.", "reply": "The API responded.", "nextStep": "done"}])
-            monkeypatch.setattr(gateway.runtime_planner.turn_scope, "native_conversation_binding", lambda _root: "")
-            monkeypatch.setattr(gateway.runtime_planner, "plan_agent_turn", lambda *_args, **_kwargs: next(plans).copy())
+            monkeypatch.setattr(gateway.turns.runtime_planner.turn_scope, "native_conversation_binding", lambda _root: "")
+            monkeypatch.setattr(gateway.turns.runtime_planner, "plan_agent_turn", lambda *_args, **_kwargs: next(plans).copy())
         diagnostics.register_host_diagnostic_tools(gateway)
         result = run(gateway, project, maxAgenticTurns=9, message="Check VRChat API connectivity.")
         receipts = [step["result"] for step in result["steps"] if step.get("tool") == diagnostics.NETWORK_TOOL]

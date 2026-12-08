@@ -9,7 +9,7 @@ import pytest
 
 from agent_tool_result_reader import bind_tool_result_context, read_tool_result, retain_model_information
 from backend.tools.contracts import PlannerCatalogSnapshot, PlannerSkill
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from backend.context.observations import sanitize_planner_observation_text
 
 

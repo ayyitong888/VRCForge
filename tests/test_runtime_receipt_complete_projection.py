@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend.tools.contracts import PlannerCatalogSnapshot
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from backend.context.observations import planner_read_output_evidence, sanitize_planner_observation_text
 from agent_tool_result_reader import bind_tool_result_context, read_tool_result, retain_model_information
 

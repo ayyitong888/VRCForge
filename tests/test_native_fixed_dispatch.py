@@ -7,7 +7,7 @@ import json
 import pytest
 
 from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 def call(call_id, name, arguments):
     return {"role": "assistant", "tool_calls": [{"id": call_id, "type": "function",
             "function": {"name": name, "arguments": json.dumps(arguments)}}]}
@@ -168,7 +168,7 @@ def test_new_load_in_same_receipt_does_not_authorize_queued_dispatch(tmp_path):
     receipt = call("load", "load_internal_tool_block", {"block": "fixture/read", "tools": ["read_one"]})
     receipt["tool_calls"] += dispatch("read_one", {"path": "x"})["tool_calls"]
     gateway, model, _ = setup_gateway(tmp_path, [receipt, {"role": "assistant", "content": "Stopped"}])
-    gateway.runtime_planner._catalog = Catalog()
+    gateway.turns.runtime_planner._catalog = Catalog()
     invoked = []
     def load(args):
         gateway.runtime_sessions.load_internal_tool_block_selected(args["sessionId"], args["block"], args["tools"])

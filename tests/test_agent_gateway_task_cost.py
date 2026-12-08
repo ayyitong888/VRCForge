@@ -47,7 +47,7 @@ def test_three_provider_responses_across_two_questions_are_counted_once(tmp_path
 
     bind_test_runtime_planner(gateway, scripted)
     try:
-        first = gateway.runtime_message({"message": "Ask two distinct required questions, then finish.", "sessionId": "cost-session", "clientTurnId": "cost-turn", "projectRoot": str(tmp_path)})
+        first = gateway.turns.run_turn({"message": "Ask two distinct required questions, then finish.", "sessionId": "cost-session", "clientTurnId": "cost-turn", "projectRoot": str(tmp_path)})
         assert first["plan"]["nextStep"] == "needs_user_action"
         for turn in range(2):
             questions = gateway.questions.list(session_id="cost-session", project_root=str(tmp_path))["questions"]

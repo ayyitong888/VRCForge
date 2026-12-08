@@ -11,7 +11,7 @@ from agent_general_no_progress import LOOP_REMINDER
 from agent_runtime_session_state import NATIVE_RUNTIME_STATE_PREFIX
 from responses_native_protocol import build_responses_input
 from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop
 
 
@@ -128,7 +128,7 @@ def _gateway_case(tmp_path, *, native: bool, paths: tuple[str, ...], changing_re
 
 
 def _run(gateway, tmp_path):
-    return gateway.runtime_message({
+    return gateway.turns.run_turn({
         "message": "Inspect the two supplied files.",
         "sessionId": "observation-cycle-session",
         "clientTurnId": "observation-cycle-turn",

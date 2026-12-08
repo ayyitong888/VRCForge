@@ -112,7 +112,7 @@ def test_exact_turn_steer_preserves_general_project_type(tmp_path: Path, monkeyp
         captured.update(payload)
         return {"accepted": True, "mode": "steer", "status": "accepted"}
 
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "submit_runtime_steer", submit)
+    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.turns.steering, "submit_runtime_steer", submit)
     with TestClient(dashboard_server.app) as client:
         response = client.post(
             "/api/app/agent/runs/queue",
@@ -133,7 +133,7 @@ def test_exact_turn_steer_preserves_general_project_type(tmp_path: Path, monkeyp
 
 def test_general_project_shell_uses_workspace_without_claiming_unity_root(tmp_path: Path, monkeypatch) -> None:
     gateway = AgentGateway(tmp_path / "gateway.json", tmp_path / "audit")
-    gateway.bind_runtime_planner(copy(dashboard_server.AGENT_GATEWAY.runtime_planner))
+    gateway.bind_runtime_planner(copy(dashboard_server.AGENT_GATEWAY.turns.runtime_planner))
     planner_calls = 0
     shell_payload: dict[str, object] = {}
 
@@ -176,9 +176,9 @@ def test_general_project_shell_uses_workspace_without_claiming_unity_root(tmp_pa
             },
         }
 
-    monkeypatch.setattr(gateway.runtime_planner, "plan_agent_turn", plan)
+    monkeypatch.setattr(gateway.turns.runtime_planner, "plan_agent_turn", plan)
     monkeypatch.setattr(gateway.shell, "execute", execute)
-    result = gateway.runtime_message(
+    result = gateway.turns.run_turn(
         {
             "message": "Inspect this General project.",
             "projectPath": str(tmp_path),

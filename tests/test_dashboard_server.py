@@ -1,3 +1,4 @@
+from backend.agent import loop as turn_loop
 from backend.context import budget as context_budget
 from backend.providers.errors import RuntimePlannerProviderCancelledError
 from backend.providers.stream import extract_streaming_dialogue_text
@@ -153,7 +154,7 @@ from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION
 from backend.tools.contracts import PlannerCatalogSnapshot, PlannerSkill, PlannerTool
 from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
 from backend.context.observations import RUNTIME_PLANNER_TOOL_OBSERVATION_MAX_CHARS
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from scripts.evaluate_agent_harness import _find_runtime_receipt
 from skill_packages import SkillPackageError, SkillPackageService
 from skill_package_controller import SkillPackageController
@@ -336,7 +337,7 @@ def use_test_runtime_planner(
         model=_TestRuntimePlannerModel(respond),
         turn=_TestRuntimePlannerTurn(),
     )
-    with patch.object(gateway, "_runtime_planner", planner):
+    with patch.object(gateway.turns, "_runtime_planner", planner):
         yield planner
 
 
@@ -598,11 +599,11 @@ class DashboardServerTests(unittest.TestCase):
         # explicitly instead of weakening production shutdown fail-closed.
         dashboard_server._RUNTIME_PLANNER_MODEL.workers.start()
         gateway = dashboard_server.AGENT_GATEWAY
-        continuations_running = gateway._runtime_continuation_accepting
+        continuations_running = gateway.turns._runtime_continuation_accepting
         def restore_continuations():
-            if continuations_running and not gateway._runtime_continuation_accepting:
+            if continuations_running and not gateway.turns._runtime_continuation_accepting:
                 gateway.start_runtime_continuations()
-            elif not continuations_running and gateway._runtime_continuation_accepting:
+            elif not continuations_running and gateway.turns._runtime_continuation_accepting:
                 gateway.shutdown_runtime_continuations()
         self.addCleanup(restore_continuations)
         if not continuations_running:
@@ -2297,7 +2298,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertTrue(payload["attachments"][0]["payloadHash"])
 
     def test_agent_runtime_message_keeps_vision_fallback_out_of_reply(self) -> None:
-        previous_hook = dashboard_server.AGENT_GATEWAY.vision_analyze_fn
+        previous_hook = dashboard_server.AGENT_GATEWAY.turns.vision_analyze_fn
 
         def fake_vision(_message, images):
             return {
@@ -2309,7 +2310,7 @@ class DashboardServerTests(unittest.TestCase):
             }
 
         try:
-            dashboard_server.AGENT_GATEWAY.vision_analyze_fn = fake_vision
+            dashboard_server.AGENT_GATEWAY.turns.vision_analyze_fn = fake_vision
             with (
                 patch.object(
                     dashboard_server.PROVIDER_CONFIGURATION,
@@ -2338,7 +2339,7 @@ class DashboardServerTests(unittest.TestCase):
                     },
                 )
         finally:
-            dashboard_server.AGENT_GATEWAY.vision_analyze_fn = previous_hook
+            dashboard_server.AGENT_GATEWAY.turns.vision_analyze_fn = previous_hook
 
         self.assertEqual(response.status_code, 200)
         payload = response.json()
@@ -2350,7 +2351,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(payload["plan"].get("visionStatus"), "unconfigured")
 
     def test_agent_runtime_message_discards_image_bytes_after_permanent_provider_rejection(self) -> None:
-        previous_hook = dashboard_server.AGENT_GATEWAY.vision_analyze_fn
+        previous_hook = dashboard_server.AGENT_GATEWAY.turns.vision_analyze_fn
 
         def fake_vision(_message, _images):
             return {
@@ -2366,7 +2367,7 @@ class DashboardServerTests(unittest.TestCase):
             }
 
         try:
-            dashboard_server.AGENT_GATEWAY.vision_analyze_fn = fake_vision
+            dashboard_server.AGENT_GATEWAY.turns.vision_analyze_fn = fake_vision
             with (
                 patch.object(
                     dashboard_server.PROVIDER_CONFIGURATION,
@@ -2395,7 +2396,7 @@ class DashboardServerTests(unittest.TestCase):
                     },
                 )
         finally:
-            dashboard_server.AGENT_GATEWAY.vision_analyze_fn = previous_hook
+            dashboard_server.AGENT_GATEWAY.turns.vision_analyze_fn = previous_hook
 
         self.assertEqual(response.status_code, 200)
         payload = response.json()
@@ -2413,7 +2414,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(payload["plan"].get("visionStatus"), "error")
 
     def test_agent_runtime_message_retains_image_bytes_for_transient_provider_failure(self) -> None:
-        previous_hook = dashboard_server.AGENT_GATEWAY.vision_analyze_fn
+        previous_hook = dashboard_server.AGENT_GATEWAY.turns.vision_analyze_fn
 
         def fake_vision(_message, _images):
             return {
@@ -2429,7 +2430,7 @@ class DashboardServerTests(unittest.TestCase):
             }
 
         try:
-            dashboard_server.AGENT_GATEWAY.vision_analyze_fn = fake_vision
+            dashboard_server.AGENT_GATEWAY.turns.vision_analyze_fn = fake_vision
             with (
                 patch.object(
                     dashboard_server.PROVIDER_CONFIGURATION,
@@ -2458,7 +2459,7 @@ class DashboardServerTests(unittest.TestCase):
                     },
                 )
         finally:
-            dashboard_server.AGENT_GATEWAY.vision_analyze_fn = previous_hook
+            dashboard_server.AGENT_GATEWAY.turns.vision_analyze_fn = previous_hook
 
         self.assertEqual(response.status_code, 200)
         payload = response.json()
@@ -2481,7 +2482,7 @@ class DashboardServerTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertTrue(
-            any(call.args and call.args[0] == dashboard_server.AGENT_GATEWAY.runtime_message for call in to_thread.call_args_list)
+            any(call.args and call.args[0] == dashboard_server.AGENT_GATEWAY.turns.run_turn for call in to_thread.call_args_list)
         )
 
     def test_advanced_settings_remember_only_ever_enabled_flags(self) -> None:
@@ -3813,7 +3814,7 @@ class DashboardServerTests(unittest.TestCase):
             runtime = Mock(return_value=runtime_payload)
             runtime_port = dashboard_server.RuntimeExecutionPort(
                 execute=runtime,
-                request_cancel=dashboard_server.AGENT_GATEWAY.request_runtime_cancel,
+                request_cancel=dashboard_server.AGENT_GATEWAY.turns.cancellation.request_runtime_cancel,
             )
             with patch.object(dashboard_server.BACKGROUND_GOAL_COORDINATOR, "_runtime", runtime_port):
                 first = client.post("/api/app/agent/message", json=request)
@@ -4478,7 +4479,7 @@ class DashboardServerTests(unittest.TestCase):
                 "crossSessionEnabled": False,
             })
 
-            observation = gateway.runtime_observe(session_id="memory-pref-test")
+            observation = gateway.turns.runtime_observe(session_id="memory-pref-test")
             with self.assertRaises(AgentGatewayError) as blocked:
                 gateway.memory_access.create({
                     "scope": "user",
@@ -4734,10 +4735,10 @@ class DashboardServerTests(unittest.TestCase):
             gateway.goal.update_agent_goal(paused["goalId"], {"status": "paused"})
             gateway.goal.create_agent_goal({"title": "Goal B private", "projectRoot": str(project_b)})
 
-            observe = gateway.runtime_observe(project_root=str(project_a))
+            observe = gateway.turns.runtime_observe(project_root=str(project_a))
             titles = {item["title"] for item in observe["goals"]["items"]}
             bind_test_runtime_planner(gateway, lambda _prompt: {})
-            prompt = context_assembly.message_with_runtime_context(gateway.runtime_planner.projection, "continue", observe)  # noqa: SLF001
+            prompt = context_assembly.message_with_runtime_context(gateway.turns.runtime_planner.projection, "continue", observe)  # noqa: SLF001
 
         self.assertEqual(titles, {"Goal A", "Goal A paused"})
         self.assertIn("Long-running goals:", prompt)
@@ -4774,7 +4775,7 @@ class DashboardServerTests(unittest.TestCase):
             results: dict[str, dict[str, object]] = {}
 
             def run_turn(name: str, message: str) -> None:
-                results[name] = gateway.runtime_message({"message": message, "sessionId": f"sess-{name}"})
+                results[name] = gateway.turns.run_turn({"message": message, "sessionId": f"sess-{name}"})
 
             threads = [
                 threading.Thread(target=run_turn, args=("alpha", "alpha request")),
@@ -4852,7 +4853,7 @@ class DashboardServerTests(unittest.TestCase):
                 {"role": "user" if index % 2 == 0 else "agent", "text": f"OLD_HISTORY_{index}_" + ("x" * 1200)}
                 for index in range(24)
             ]
-            response = gateway.runtime_message(
+            response = gateway.turns.run_turn(
                 {
                     "message": "continue safely",
                     "sessionId": "sess-mid-turn-compaction",
@@ -4921,7 +4922,7 @@ class DashboardServerTests(unittest.TestCase):
             history = [{"role": role, "text": text} for _ in range(9) for role, text in (
                 ("user", "Earlier request"), ("agent", "Original agent diagnostic. " * 100),
             )]
-            result = gateway.runtime_message({
+            result = gateway.turns.run_turn({
                 "message": "Continue safely", "sessionId": "legacy-provider-overflow",
                 "history": history, "_contextCompactionLimit": 50_000,
             })
@@ -4974,7 +4975,7 @@ class DashboardServerTests(unittest.TestCase):
                     TimeoutError("compactor unavailable")
                 ),
             )
-            response = gateway.runtime_message(
+            response = gateway.turns.run_turn(
                 {
                     "message": "continue safely",
                     "sessionId": "sess-mid-turn-hard-stop",
@@ -5038,7 +5039,7 @@ class DashboardServerTests(unittest.TestCase):
                 raise TimeoutError("compactor unavailable")
 
             bind_test_runtime_planner(gateway, fake_llm, compact=failing_compactor)
-            response = gateway.runtime_message(
+            response = gateway.turns.run_turn(
                 {
                     "message": "continue safely",
                     "sessionId": "sess-mid-turn-recheck",
@@ -5090,7 +5091,7 @@ class DashboardServerTests(unittest.TestCase):
                 }
 
             def cancelling_compactor(history: list[dict[str, object]], _metadata: dict[str, object]) -> dict[str, object]:
-                gateway.request_runtime_cancel(
+                gateway.turns.cancellation.request_runtime_cancel(
                     {
                         "sessionId": "sess-mid-turn-cancel",
                         "clientTurnId": "client-mid-turn-cancel",
@@ -5106,7 +5107,7 @@ class DashboardServerTests(unittest.TestCase):
                 }
 
             bind_test_runtime_planner(gateway, fake_llm, compact=cancelling_compactor)
-            response = gateway.runtime_message(
+            response = gateway.turns.run_turn(
                 {
                     "message": "continue safely",
                     "sessionId": "sess-mid-turn-cancel",
@@ -5140,7 +5141,7 @@ class DashboardServerTests(unittest.TestCase):
             model="model-id",
         )
         with (
-            patch.object(dashboard_server.AGENT_GATEWAY, "runtime_message", return_value=runtime_payload) as runtime_message,
+            patch.object(dashboard_server.AGENT_GATEWAY.turns, "run_turn", return_value=runtime_payload) as runtime_message,
             patch.object(
                 dashboard_server.PROVIDER_CONFIGURATION,
                 "current_api_config",
@@ -7194,14 +7195,14 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_agent_runtime_cancel_by_session_is_observed_by_turn(self) -> None:
         session_id = "sess-cancel-observed"
-        dashboard_server.AGENT_GATEWAY.request_runtime_cancel({"session_id": session_id, "reason": "user_stop"})
+        dashboard_server.AGENT_GATEWAY.turns.cancellation.request_runtime_cancel({"session_id": session_id, "reason": "user_stop"})
         with self.assertRaisesRegex(AgentGatewayError, "stopped before execution") as stopped:
-            dashboard_server.AGENT_GATEWAY.runtime_message(
+            dashboard_server.AGENT_GATEWAY.turns.run_turn(
                 {"message": "hello after cancel", "session_id": session_id},
             )
         self.assertEqual(stopped.exception.status_code, 409)
 
-        followup = dashboard_server.AGENT_GATEWAY.runtime_message(
+        followup = dashboard_server.AGENT_GATEWAY.turns.run_turn(
             {"message": "hello after consumed cancel", "session_id": session_id},
         )
 
@@ -7211,7 +7212,7 @@ class DashboardServerTests(unittest.TestCase):
         client_turn_id = "client-cancel-after-plan"
 
         def fake_request(_settings, _prompt, *, stream_callback=None, **_kwargs) -> LlmPlanResponse:
-            dashboard_server.AGENT_GATEWAY.request_runtime_cancel(
+            dashboard_server.AGENT_GATEWAY.turns.cancellation.request_runtime_cancel(
                 {"clientTurnId": client_turn_id, "reason": "user_stop"}
             )
             return LlmPlanResponse(
@@ -7234,7 +7235,7 @@ class DashboardServerTests(unittest.TestCase):
             ),
             patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=fake_request),
         ):
-            payload = dashboard_server.AGENT_GATEWAY.runtime_message(
+            payload = dashboard_server.AGENT_GATEWAY.turns.run_turn(
                 {
                     "message": "cancel after provider call",
                     "session_id": "sess-cancel-after-plan",
@@ -7267,7 +7268,7 @@ class DashboardServerTests(unittest.TestCase):
         def run_turn() -> None:
             try:
                 result.update(
-                    dashboard_server.AGENT_GATEWAY.runtime_message(
+                    dashboard_server.AGENT_GATEWAY.turns.run_turn(
                         {
                             "message": "wait inside provider planning",
                             "session_id": "sess-cancel-blocked-provider",
@@ -7296,7 +7297,7 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertTrue(startup_observed.wait(max(0.0, deadline - time.monotonic())), "Provider did not start")
                 self.assertTrue(provider_started.is_set(), errors or result)
             finally:
-                dashboard_server.AGENT_GATEWAY.request_runtime_cancel(
+                dashboard_server.AGENT_GATEWAY.turns.cancellation.request_runtime_cancel(
                     {"clientTurnId": client_turn_id, "reason": "user_stop"}
                 )
                 caller.join(max(0.0, deadline - time.monotonic()))
@@ -7354,7 +7355,7 @@ class DashboardServerTests(unittest.TestCase):
             patch.object(dashboard_server._RUNTIME_PLANNER_MODEL.workers, "_OVERALL_TIMEOUT_SECONDS", None),
             patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=fake_request),
         ):
-            payload = dashboard_server.AGENT_GATEWAY.runtime_message(
+            payload = dashboard_server.AGENT_GATEWAY.turns.run_turn(
                 {
                     "message": "keep working while activity remains live",
                     "session_id": "sess-provider-idle-activity",
@@ -7406,7 +7407,7 @@ class DashboardServerTests(unittest.TestCase):
             patch.object(dashboard_server._RUNTIME_PLANNER_MODEL.workers, "_OVERALL_TIMEOUT_SECONDS", None),
             patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=fake_request),
         ):
-            payload = dashboard_server.AGENT_GATEWAY.runtime_message(
+            payload = dashboard_server.AGENT_GATEWAY.turns.run_turn(
                 {
                     "message": "remain silent until the idle watchdog closes the transport",
                     "session_id": "sess-provider-idle-timeout",
@@ -7454,7 +7455,7 @@ class DashboardServerTests(unittest.TestCase):
 
             def finish_write(_params: dict) -> dict:
                 calls.append(write_tool)
-                gateway.request_runtime_cancel(
+                gateway.turns.cancellation.request_runtime_cancel(
                     {"clientTurnId": client_turn_id, "reason": "user_stop"}
                 )
                 return {"ok": True, "status": "applied", "readbackVerified": True}
@@ -7507,7 +7508,7 @@ class DashboardServerTests(unittest.TestCase):
                 )
 
             bind_test_runtime_planner(gateway, respond)
-            payload = gateway.runtime_message(
+            payload = gateway.turns.run_turn(
                 {
                     "message": "finish the write and then inspect",
                     "clientTurnId": client_turn_id,
@@ -7532,7 +7533,7 @@ class DashboardServerTests(unittest.TestCase):
                 Mock(side_effect=ConnectionError("provider unavailable")),
             )
 
-            interactive = gateway.runtime_message({"message": "hello"})
+            interactive = gateway.turns.run_turn({"message": "hello"})
             self.assertEqual(interactive["plan"]["planner"], "llm")
             self.assertEqual(interactive["plan"]["nextStep"], "planner_failed")
             self.assertEqual(
@@ -7541,7 +7542,7 @@ class DashboardServerTests(unittest.TestCase):
             )
 
             with self.assertRaises(ConnectionError):
-                gateway.runtime_message(
+                gateway.turns.run_turn(
                     {
                         "message": "resume the background goal",
                         "goalDeliveryId": "goal-delivery-provider-failure",
@@ -7659,7 +7660,7 @@ class DashboardServerTests(unittest.TestCase):
             )
             bind_test_runtime_planner(gateway, lambda _prompt: next(plans))
 
-            payload = gateway.runtime_message({"message": "read, observe, then verify the same read"})
+            payload = gateway.turns.run_turn({"message": "read, observe, then verify the same read"})
 
         self.assertEqual(calls, [first_tool, second_tool, first_tool])
         self.assertEqual(len(payload["steps"]), 3)
@@ -7696,7 +7697,7 @@ class DashboardServerTests(unittest.TestCase):
             )
             bind_test_runtime_planner(gateway, repeat_plan)
 
-            payload = gateway.runtime_message({"message": "repeat the exact same read"})
+            payload = gateway.turns.run_turn({"message": "repeat the exact same read"})
 
         self.assertEqual(calls, [tool] * 6)
         self.assertEqual(planner_calls, 6)
@@ -7774,7 +7775,7 @@ class DashboardServerTests(unittest.TestCase):
             )
             bind_test_runtime_planner(gateway, lambda _prompt: next(responses))
 
-            payload = gateway.runtime_message({"message": "run two distinct writes with the same parameters"})
+            payload = gateway.turns.run_turn({"message": "run two distinct writes with the same parameters"})
 
         self.assertEqual(calls, [first_tool, second_tool])
         self.assertEqual(
@@ -7804,7 +7805,7 @@ class DashboardServerTests(unittest.TestCase):
             }
 
             bind_test_runtime_planner(gateway, lambda _prompt: repeated_plan)
-            payload = gateway.runtime_message({"message": "exercise bounded failure"})
+            payload = gateway.turns.run_turn({"message": "exercise bounded failure"})
 
         self.assertEqual(len(payload["steps"]), 6)
         self.assertEqual(payload["plan"]["nextStep"], "loop_suppressed")
@@ -7843,7 +7844,7 @@ class DashboardServerTests(unittest.TestCase):
             )
             plan_iterator = iter(plans)
             bind_test_runtime_planner(gateway, lambda _prompt: next(plan_iterator))
-            payload = gateway.runtime_message({"message": "exercise distinct failures"})
+            payload = gateway.turns.run_turn({"message": "exercise distinct failures"})
 
         self.assertEqual(len(payload["steps"]), 3)
         self.assertEqual(payload["plan"]["nextStep"], "tool_failed")
@@ -7902,7 +7903,7 @@ class DashboardServerTests(unittest.TestCase):
             plans.append(dict(plans[-1]))
             plan_iterator = iter(plans)
             bind_test_runtime_planner(gateway, lambda _prompt: next(plan_iterator))
-            payload = gateway.runtime_message(
+            payload = gateway.turns.run_turn(
                 {
                     "message": "exercise tool-call budget",
                     "sessionId": "tool-budget-session",
@@ -7959,7 +7960,7 @@ class DashboardServerTests(unittest.TestCase):
                 return result
 
             bind_test_runtime_planner(gateway, planner)
-            payload = gateway.runtime_message({
+            payload = gateway.turns.run_turn({
                 "message": "exercise explicit agentic-turn budget",
                 "sessionId": "explicit-budget-session",
                 "clientTurnId": "explicit-budget-client-turn",
@@ -8000,7 +8001,7 @@ class DashboardServerTests(unittest.TestCase):
                     "continueLoop": True,
                 },
             )
-            payload = gateway.runtime_message({
+            payload = gateway.turns.run_turn({
                 "message": "exercise budget pause after a failed action",
                 "sessionId": "budget-failure-session",
                 "clientTurnId": "budget-failure-client-turn",
@@ -8028,7 +8029,7 @@ class DashboardServerTests(unittest.TestCase):
                     write=False,
                 )
                 planner = bind_test_runtime_planner(gateway, lambda _prompt: {})
-                gateway.runtime_observe = lambda **_kwargs: {
+                gateway.turns.runtime_observe = lambda **_kwargs: {
                     "modelTurnBudget": {"remainingModelTurns": 99},
                     "callerField": "preserved",
                 }
@@ -8066,7 +8067,7 @@ class DashboardServerTests(unittest.TestCase):
                 }
                 if max_turns is not None:
                     request["maxAgenticTurns"] = max_turns
-                gateway.runtime_message(request)
+                gateway.turns.run_turn(request)
                 return observed
 
         bounded = run(2)
@@ -8129,7 +8130,7 @@ class DashboardServerTests(unittest.TestCase):
                 ]
             )
             planner.plan_agent_turn = lambda *args, **kwargs: next(plans)
-            payload = gateway.runtime_message({
+            payload = gateway.turns.run_turn({
                 "message": "diagnose startup",
                 "sessionId": "failure-reply-gateway-session",
                 "clientTurnId": "failure-reply-gateway-client-turn",
@@ -8199,7 +8200,7 @@ class DashboardServerTests(unittest.TestCase):
             result: dict[str, dict] = {}
 
             def run_turn() -> None:
-                result["payload"] = gateway.runtime_message(
+                result["payload"] = gateway.turns.run_turn(
                     {
                         "session_id": "steer-session",
                         "clientTurnId": "steer-owner",
@@ -8210,7 +8211,7 @@ class DashboardServerTests(unittest.TestCase):
             worker = threading.Thread(target=run_turn)
             worker.start()
             self.assertTrue(first_plan_ready.wait(2))
-            steer = gateway.submit_runtime_steer(
+            steer = gateway.turns.steering.submit_runtime_steer(
                 {
                     "sessionId": "steer-session",
                     "targetClientTurnId": "steer-owner",
@@ -8251,10 +8252,10 @@ class DashboardServerTests(unittest.TestCase):
             bind_test_runtime_planner(gateway, lambda prompt: prompts.append(prompt) or next(plans))
             result: dict[str, dict] = {}
 
-            worker = threading.Thread(target=lambda: result.setdefault("payload", gateway.runtime_message({"session_id": "steer-tool-session", "clientTurnId": "steer-tool-owner", "message": "inspect"})))
+            worker = threading.Thread(target=lambda: result.setdefault("payload", gateway.turns.run_turn({"session_id": "steer-tool-session", "clientTurnId": "steer-tool-owner", "message": "inspect"})))
             worker.start()
             self.assertTrue(tool_started.wait(2))
-            steer = gateway.submit_runtime_steer({"sessionId": "steer-tool-session", "targetClientTurnId": "steer-tool-owner", "clientTurnId": "steer-tool-input", "message": "change direction"})
+            steer = gateway.turns.steering.submit_runtime_steer({"sessionId": "steer-tool-session", "targetClientTurnId": "steer-tool-owner", "clientTurnId": "steer-tool-input", "message": "change direction"})
             self.assertTrue(steer["accepted"])
             release_tool.set()
             worker.join(timeout=5)
@@ -8268,7 +8269,7 @@ class DashboardServerTests(unittest.TestCase):
             root = Path(tmp)
             gateway = AgentGateway(root / "config.json", root / "audit")
 
-            def body(params: dict, **_kwargs) -> dict:
+            def body(_engine, params: dict, **_kwargs) -> dict:
                 params["_resolvedRuntimeSessionId"] = "runtime-session-late"
                 params["_resolvedRuntimeTurnId"] = "runtime-turn-late"
                 params["_resolvedRuntimeClientTurnId"] = "runtime-client-late"
@@ -8277,7 +8278,7 @@ class DashboardServerTests(unittest.TestCase):
                     turn_id="runtime-turn-late",
                     client_turn_id="runtime-client-late",
                 )
-                accepted = gateway.submit_runtime_steer({
+                accepted = gateway.turns.steering.submit_runtime_steer({
                     "sessionId": "runtime-session-late",
                     "targetClientTurnId": "runtime-client-late",
                     "clientTurnId": "late-user-input",
@@ -8287,12 +8288,12 @@ class DashboardServerTests(unittest.TestCase):
                 self.assertTrue(accepted["accepted"])
                 return {"ok": True, "plan": {"nextStep": "done"}}
 
-            with patch.object(gateway, "_runtime_message_impl_body", side_effect=body):
-                payload = gateway._runtime_message_impl({})
+            with patch.object(turn_loop, "run_turn_body", side_effect=body):
+                payload = gateway.turns.execute({})
 
         deferred = payload["deferredSteerFollowups"]
         self.assertEqual([item["inputId"] for item in deferred], ["late-user-input"])
-        queued = gateway.list_runtime_followups(session_id="chat-lane-late", include_terminal=False)
+        queued = gateway.turns.steering.list_runtime_followups(session_id="chat-lane-late", include_terminal=False)
         self.assertEqual([item["clientTurnId"] for item in queued], ["late-user-input"])
 
     def test_steer_persistence_backpressure_refuses_volatile_acceptance(self) -> None:
@@ -8300,7 +8301,7 @@ class DashboardServerTests(unittest.TestCase):
             root = Path(tmp)
             gateway = AgentGateway(root / "config.json", root / "audit")
 
-            def body(params: dict, **_kwargs) -> dict:
+            def body(_engine, params: dict, **_kwargs) -> dict:
                 params["_resolvedRuntimeSessionId"] = "runtime-session-backpressure"
                 params["_resolvedRuntimeTurnId"] = "runtime-turn-backpressure"
                 params["_resolvedRuntimeClientTurnId"] = "runtime-client-backpressure"
@@ -8309,7 +8310,7 @@ class DashboardServerTests(unittest.TestCase):
                     turn_id="runtime-turn-backpressure",
                     client_turn_id="runtime-client-backpressure",
                 )
-                accepted = gateway.submit_runtime_steer({
+                accepted = gateway.turns.steering.submit_runtime_steer({
                     "sessionId": "runtime-session-backpressure",
                     "targetClientTurnId": "runtime-client-backpressure",
                     "clientTurnId": "late-backpressure-input",
@@ -8327,8 +8328,8 @@ class DashboardServerTests(unittest.TestCase):
                 "enqueue",
                 return_value={"accepted": False, "status": "backpressure", "reason": "durable_store_capacity"},
             ):
-                with patch.object(gateway, "_runtime_message_impl_body", side_effect=body):
-                    payload = gateway._runtime_message_impl({})
+                with patch.object(turn_loop, "run_turn_body", side_effect=body):
+                    payload = gateway.turns.execute({})
 
         self.assertNotIn("deferredSteerFollowups", payload)
         self.assertNotIn("deferredSteerFollowupOutcomes", payload)
@@ -8388,7 +8389,7 @@ class DashboardServerTests(unittest.TestCase):
             plan_iterator = iter(plans)
             bind_test_runtime_planner(gateway, lambda _prompt: next(plan_iterator))
             grant = gateway.desktop.issue_computer_use_turn_grant({"clientTurnId": "desktop-budget"})
-            payload = gateway.runtime_message({
+            payload = gateway.turns.run_turn({
                 "message": "exercise bootstrap tool-call budget", "clientTurnId": "desktop-budget",
                 "_computerUseRequested": True, "_computerUseGrantId": grant["grantId"],
             })
@@ -8425,7 +8426,7 @@ class DashboardServerTests(unittest.TestCase):
             def run_rescue(session, message):
                 identity = {"sessionId": session, "clientTurnId": message}
                 grant = gateway.desktop.issue_computer_use_turn_grant(identity)
-                return gateway.runtime_message({
+                return gateway.turns.run_turn({
                     **identity, "message": message, "_computerUseRequested": True,
                     "_computerUseGrantId": grant["grantId"],
                 })
@@ -8557,7 +8558,7 @@ class DashboardServerTests(unittest.TestCase):
                     ),
                     [],
                 )
-                queued = gateway.list_runtime_followups(
+                queued = gateway.turns.steering.list_runtime_followups(
                     session_id="chat-lane-attachment",
                     include_terminal=False,
                 )
@@ -8569,12 +8570,12 @@ class DashboardServerTests(unittest.TestCase):
     def test_followup_claim_is_acked_by_the_runtime_request_boundary(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             gateway = AgentGateway(Path(tmp) / "config.json", Path(tmp) / "audit")
-            queued = gateway.enqueue_runtime_followup({
+            queued = gateway.turns.steering.enqueue_runtime_followup({
                 "sessionId": "chat-lane-runtime-ack",
                 "clientTurnId": "client-runtime-ack",
                 "message": "run me once",
             })
-            gateway.runtime_message = Mock(return_value={
+            gateway.turns.run_turn = Mock(return_value={
                 "ok": True,
                 "sessionId": "sess-runtime-ack",
                 "clientTurnId": "client-runtime-ack",
@@ -8599,7 +8600,7 @@ class DashboardServerTests(unittest.TestCase):
                     )
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(
-                    gateway.list_runtime_followups(session_id="chat-lane-runtime-ack", include_terminal=False),
+                    gateway.turns.steering.list_runtime_followups(session_id="chat-lane-runtime-ack", include_terminal=False),
                     [],
                 )
             finally:
@@ -8846,7 +8847,7 @@ class DashboardServerTests(unittest.TestCase):
                 ),
                 patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=plan_fn),
             ):
-                payload = dashboard_server.AGENT_GATEWAY.runtime_message(
+                payload = dashboard_server.AGENT_GATEWAY.turns.run_turn(
                     {
                     "message": "latest user message",
                     "session_id": "sess-full-visible-history",
@@ -8907,10 +8908,10 @@ class DashboardServerTests(unittest.TestCase):
                 ),
                 patch("vrchat_blendshape_agent.request_llm_plan_with_metadata", side_effect=plan_fn),
             ):
-                dashboard_server.AGENT_GATEWAY.runtime_message(
+                dashboard_server.AGENT_GATEWAY.turns.run_turn(
                     {"message": "use scoped memory", "session_id": "sess-memory-project-a", "projectRoot": "ProjectA"}
                 )
-                dashboard_server.AGENT_GATEWAY.runtime_message(
+                dashboard_server.AGENT_GATEWAY.turns.run_turn(
                     {"message": "use only user memory", "session_id": "sess-memory-no-project"}
                 )
         finally:
@@ -20018,7 +20019,7 @@ namespace VRCForge.Editor
             "managedVisualCaptureActionIds": ["action-capture-1"],
         }
         with patch.object(
-            dashboard_server.AGENT_GATEWAY,
+            dashboard_server.AGENT_GATEWAY.turns.scope,
             "consume_runtime_task_link",
             return_value=(seed, "session-1"),
         ), patch(

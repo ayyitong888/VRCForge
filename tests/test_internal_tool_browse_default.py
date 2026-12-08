@@ -138,7 +138,7 @@ def test_native_loop_rejects_omission_then_loads_only_corrected_names(tmp_path, 
         dispatched.append(args)
         return dashboard_server.load_internal_tool_block(args)
     gateway.register_tool('vrcforge_load_internal_tool_block', 'When to use: browse. When NOT to use: write.', 'read/debug', load, effect="session")
-    gateway._runtime_planner._catalog = FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=tools, routable_tools=tools))
+    gateway.turns._runtime_planner._catalog = FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=tools, routable_tools=tools))
     model.replies = iter([
         call('missing', 'load_internal_tool_block', {'block': leaf}),
         call('browse', 'load_internal_tool_block', {'block': leaf, 'tools': []}),

@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 import dashboard_server as server
-import agent_gateway
+from backend.agent import loop as turn_loop
 from agent_task_loop import canonical_action_id
 from background_goal_runtime import RuntimeLaneBudget
 from sub_agent_collaboration_service import (
@@ -159,9 +159,9 @@ def test_native_parent_waits_for_both_delegated_reads(tmp_path, monkeypatch, del
         if delivery == "stop_launch":
             launch_return.clear()
             with ThreadPoolExecutor(max_workers=1) as pool:
-                original_future = pool.submit(gateway.runtime_message, request)
+                original_future = pool.submit(gateway.turns.run_turn, request)
                 assert launching.wait(5)
-                assert gateway.request_runtime_cancel(stop_identity[0])["dispatchStopped"]
+                assert gateway.turns.cancellation.request_runtime_cancel(stop_identity[0])["dispatchStopped"]
                 launch_return.set()
                 original = original_future.result(5)
             assert original["plan"]["nextStep"] == "cancelled"
@@ -171,8 +171,8 @@ def test_native_parent_waits_for_both_delegated_reads(tmp_path, monkeypatch, del
                     legacy_id = canonical_action_id(
                         "skill", "vrcforge_delegate_subagent", {"role": "llm_readonly", "task": "first"},
                     )
-                    initial_patch.setattr(agent_gateway, "native_call_action_id", lambda *_: legacy_id)
-                original = gateway.runtime_message(request)
+                    initial_patch.setattr(turn_loop, "native_call_action_id", lambda *_: legacy_id)
+                original = gateway.turns.run_turn(request)
             assert original["plan"]["reason"] == "sub_agent_pending", original["plan"]
         assert started["first"].wait(2)
         if not single_child:
@@ -187,7 +187,7 @@ def test_native_parent_waits_for_both_delegated_reads(tmp_path, monkeypatch, del
             threads["second"].join(3)
             assert len(model.requests) == 1 and not delivered
         if delivery == "stop":
-            assert gateway.request_runtime_cancel({**identity, "turnId": original["turnId"]})["ok"]
+            assert gateway.turns.cancellation.request_runtime_cancel({**identity, "turnId": original["turnId"]})["ok"]
         release["first"].set()
         release["second"].set()
         for thread in threads.values():
@@ -201,7 +201,7 @@ def test_native_parent_waits_for_both_delegated_reads(tmp_path, monkeypatch, del
             chained = [task for task in registry.list_tasks()["tasks"] if task["task"].startswith("chain-")]
             assert len(chained) == 2 and all(task["parentTurnId"] == current["turnId"] for task in chained)
             chain_threads = [registry._threads[task["id"]] for task in chained]
-            stop = gateway.request_runtime_cancel({
+            stop = gateway.turns.cancellation.request_runtime_cancel({
                 key: current[key] for key in ("sessionId", "turnId", "clientTurnId")
             })
             assert set(stop["cancelledSubAgentTaskIds"]) == {task["id"] for task in chained}
@@ -337,7 +337,7 @@ def test_native_failed_binding_leaves_independent_child_queued(tmp_path, monkeyp
         effect="session",
     )
     try:
-        original = gateway.runtime_message({
+        original = gateway.turns.run_turn({
             "message": "Inspect local assets and try to bind the Avatar.", "projectRoot": project,
             "sessionId": "failed-bind-parent", "clientTurnId": "failed-bind-input",
         })

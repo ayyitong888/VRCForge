@@ -97,3 +97,17 @@ def unpublished_model_events(messages, published_model_ids, *, final_status):
             phase=phase, message_id=item["id"], author_role="model",
         )
         published_model_ids.add(item["id"])
+
+class QuestionUpdates:
+    def __init__(self, read_public, notify):
+        self.read_public = read_public
+        self.notify = notify
+
+    def publish(self, question_id: str) -> None:
+        """Broadcast one redacted question state transition without holding gateway locks."""
+        try:
+            question = self.read_public(question_id)
+            if question is not None:
+                self.notify(question)
+        except Exception:  # noqa: BLE001 - durable question storage already committed.
+            pass

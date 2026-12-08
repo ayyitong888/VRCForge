@@ -44,13 +44,13 @@ def test_orchestrator_reads_delegates_and_worker_settles_after_checkpoint(tmp_pa
     capabilities = host.AGENT_GATEWAY._tools["vrcforge_delegate_subagent"].capabilities
     monkeypatch.setattr(host, "AGENT_GATEWAY", parent)
     monkeypatch.setattr(host, "SUB_AGENT_COLLABORATION", service)
-    parent.runtime_planner._catalog = host.create_runtime_planner_catalog()
+    parent.turns.runtime_planner._catalog = host.create_runtime_planner_catalog()
     production_tool = host.delegate_sub_agent_runtime
     parent.register_tool("vrcforge_delegate_subagent", "Delegate a task.", "plan/preview",
                          production_tool, effect="session", capabilities=capabilities)
     try:
         route = {"provider": "fixture", "model": "worker-model", "thinkingLevel": "high"}
-        result = parent.runtime_message({
+        result = parent.turns.run_turn({
             "message": "Inspect the fixture and delegate its requested update.", "sessionId": "parent-session",
             "clientTurnId": "parent-client", "projectRoot": str(project), "agentMode": "orchestrator",
             "subAgentRoute": route,
@@ -110,7 +110,7 @@ def test_waiting_worker_question_and_stop(tmp_path, monkeypatch, waiting, action
         artifact_dir=tmp_path / "children", lane_budget=RuntimeLaneBudget(),
         gateway=SubAgentExecutionPorts(child.runtime_skills.execute, child.run_sub_agent_llm,
                                        child.wait_runtime_session_idle),
-        cancel_child_runtime=child.request_runtime_cancel,
+        cancel_child_runtime=child.turns.cancellation.request_runtime_cancel,
         build_roles=build_sub_agent_roles, build_handlers=build_sub_agent_role_handlers, task_finished=handoff,
     ))
     for gateway in (child, parent):
@@ -119,11 +119,11 @@ def test_waiting_worker_question_and_stop(tmp_path, monkeypatch, waiting, action
     capabilities = host.AGENT_GATEWAY._tools["vrcforge_delegate_subagent"].capabilities
     monkeypatch.setattr(host, "AGENT_GATEWAY", parent)
     monkeypatch.setattr(host, "SUB_AGENT_COLLABORATION", service)
-    parent.runtime_planner._catalog = host.create_runtime_planner_catalog()
+    parent.turns.runtime_planner._catalog = host.create_runtime_planner_catalog()
     parent.register_tool("vrcforge_delegate_subagent", "Delegate a task.", "plan/preview",
                          host.delegate_sub_agent_runtime, effect="session", capabilities=capabilities)
     try:
-        result = parent.runtime_message({
+        result = parent.turns.run_turn({
             "message": "Delegate the finish.", "sessionId": "parent", "clientTurnId": "parent-input",
             "projectRoot": str(project), "agentMode": "orchestrator",
         })
@@ -156,7 +156,7 @@ def test_waiting_worker_question_and_stop(tmp_path, monkeypatch, waiting, action
                 "projectRoot": sibling_root, "_runtimeTaskSeed": {"sessionId": sibling_session,
                 "projectRoot": sibling_root, "clientTurnId": "sibling-client", "turnId": "sibling-turn"}})["question"]
             if action == "stop_parent":
-                stopped = parent.request_runtime_cancel({"sessionId": "parent", "turnId": result["turnId"],
+                stopped = parent.turns.cancellation.request_runtime_cancel({"sessionId": "parent", "turnId": result["turnId"],
                                                          "clientTurnId": "parent-input"})
                 assert stopped["cancelledSubAgentTaskIds"] == [task_id] and not stopped["subAgentCancelPartialFailure"]
             else:
@@ -192,7 +192,7 @@ def test_chat_mode_contract_and_legacy_default():
 
 
 def test_orchestrator_provider_directory_and_control_schema():
-    planner = host.AGENT_GATEWAY.runtime_planner
+    planner = host.AGENT_GATEWAY.turns.runtime_planner
     with planner.bind_tool_profile("orchestrator"):
         catalog = planner.catalog_view.read("execution", project_context_active=True)
         for entries in (catalog.visible_tools, catalog.routable_tools):

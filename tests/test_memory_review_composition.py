@@ -54,7 +54,7 @@ def test_gateway_runtime_and_desktop_activity_use_constructor_bound_signal(tmp_p
     )
 
     with pytest.raises(RuntimeError, match="runtime planner is not bound"):
-        gateway.runtime_message({"message": "Trigger the interactive lane."})
+        gateway.turns.run_turn({"message": "Trigger the interactive lane."})
     assert reasons == ["runtime_message"]
 
     gateway.desktop.request_desktop_action(

@@ -16,11 +16,11 @@ class DashboardRuntimeLoopTests(unittest.TestCase):
         for session_id, client_turn_id in [("wrong-session", "right-client"), ("right-session", "wrong-client")]:
             with self.subTest(session_id=session_id, client_turn_id=client_turn_id), TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                queue = AgentGateway(root / "config.json", root / "audit")
+                queue = AgentGateway(root / "config.json", root / "audit").turns.steering
                 inserted = queue.enqueue_runtime_followup({"sessionId": "lane", "runtimeSessionId": "right-session",
                                                            "clientTurnId": "right-client", "message": "fixture"})
                 with (patch.object(dashboard_server, "RUNTIME_QUEUE_PORT", queue),
-                      patch.object(dashboard_server.AGENT_GATEWAY, "runtime_message") as run):
+                      patch.object(dashboard_server.AGENT_GATEWAY.turns, "run_turn") as run):
                     with self.assertRaises(dashboard_server.HTTPException) as failure:
                         asyncio.run(dashboard_server._execute_app_agent_runtime_message(
                             dashboard_server.AgentRuntimeMessageRequest(message="fixture", session_id=session_id,
@@ -60,8 +60,8 @@ class DashboardRuntimeLoopTests(unittest.TestCase):
                 before_projection = heartbeat_count
                 with (
                     patch.object(
-                        dashboard_server.AGENT_GATEWAY,
-                        "runtime_message",
+                        dashboard_server.AGENT_GATEWAY.turns,
+                        "run_turn",
                         return_value={"sessionId": "test-session", "turnId": "test-turn"},
                     ),
                     patch.object(
@@ -131,7 +131,7 @@ class DashboardRuntimeLoopTests(unittest.TestCase):
                 await asyncio.sleep(0.03)
                 before_recovery = heartbeat_count
                 with (
-                    patch.object(dashboard_server.AGENT_GATEWAY, "runtime_message", side_effect=fail_runtime),
+                    patch.object(dashboard_server.AGENT_GATEWAY.turns, "run_turn", side_effect=fail_runtime),
                     patch.object(
                         dashboard_server.AGENT_GATEWAY,
                         "get_runtime_session",

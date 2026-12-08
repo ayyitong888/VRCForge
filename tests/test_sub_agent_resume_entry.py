@@ -71,7 +71,7 @@ def test_dashboard_resume_post_keeps_production_child_runtime_and_drops_old_seed
         {"role": "assistant", "content": "Initial child report."},
         {"role": "assistant", "content": "Resumed child report."},
     ])
-    gateway.runtime_planner.turn_scope.binding = RoutedTurn()
+    gateway.turns.runtime_planner.turn_scope.binding = RoutedTurn()
     events = []
     service = _build_service(gateway, tmp_path / "sub-agents", events.append)
     original_service = server.SUB_AGENT_COLLABORATION
@@ -155,7 +155,7 @@ def test_native_resume_tool_uses_trusted_parent_seed_and_delivers_continuation(t
     gateway, _initial_model, _invoked = setup_gateway(tmp_path, [
         {"role": "assistant", "content": "Initial child report."},
     ])
-    gateway.runtime_planner.turn_scope.binding = RoutedTurn()
+    gateway.turns.runtime_planner.turn_scope.binding = RoutedTurn()
     events = []
     continuation_results = []
 
@@ -180,7 +180,7 @@ def test_native_resume_tool_uses_trusted_parent_seed_and_delivers_continuation(t
     assert "different parent project" in foreign_project_resume["error"]
 
     model = NativeResumeToolModel(source["id"])
-    gateway.runtime_planner._model = model
+    gateway.turns.runtime_planner._model = model
     gateway.register_tool(
         "vrcforge_resume_subagent",
         "When to use: resume an idle child with a new task. When NOT to use: retry a new child.",
@@ -192,7 +192,7 @@ def test_native_resume_tool_uses_trusted_parent_seed_and_delivers_continuation(t
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(server, "SUB_AGENT_COLLABORATION", service)
     try:
-        parent_result = gateway.runtime_message({
+        parent_result = gateway.turns.run_turn({
             "message": "PARENT_RESUME_TOOL_SENTINEL resume the child with its new question.",
             "sessionId": "parent-session",
             "clientTurnId": "parent-resume-turn",

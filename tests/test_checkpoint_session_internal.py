@@ -103,7 +103,7 @@ def test_internal_session_switch_persists_then_reenables_default(monkeypatch) ->
              }, "continueLoop": False, "nextStep": "call_tool"},
         ])
         observed_policies = []
-        monkeypatch.setattr(gateway.runtime_planner, "plan_agent_turn", lambda *_a, **_k: next(plans))
+        monkeypatch.setattr(gateway.turns.runtime_planner, "plan_agent_turn", lambda *_a, **_k: next(plans))
 
         def capture(_self, _tool, _args, _agent, **kwargs):
             observed_policies.append(kwargs["task_context"].get("checkpointUserPolicy"))
@@ -119,7 +119,7 @@ def test_internal_session_switch_persists_then_reenables_default(monkeypatch) ->
                     "source": "app_user_message", "message": message, "sessionId": session_id,
                     "clientTurnId": client_turn_id, "projectRoot": str(project),
                 }
-            return gateway.runtime_message(params)
+            return gateway.turns.run_turn(params)
 
         turn("switch-1", skip_quote, source=True)
         assert gateway.runtime_sessions.checkpoint_choice(session_id)["mode"] == "skip"

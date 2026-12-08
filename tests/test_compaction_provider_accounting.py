@@ -173,11 +173,11 @@ def test_gateway_cancel_restores_window_but_keeps_compaction_cost(tmp_path):
                 "usage": {"exact": True, "inputTokens": 18000, "outputTokens": 10, "cacheReadTokens": 0}}
     def compact(history, metadata):
         metadata["_recordUsage"]("page", USAGE)
-        gateway.request_runtime_cancel({"sessionId": "billing-cancel", "clientTurnId": "billing-ui", "reason": "test"})
+        gateway.turns.cancellation.request_runtime_cancel({"sessionId": "billing-cancel", "clientTurnId": "billing-ui", "reason": "test"})
         return {"summary": "Safe compact summary", "providerAttempts": 1,
                 "completeness": {"summarizerInputComplete": True}, "summaryDigest": "test-digest"}
     bind_test_runtime_planner(gateway, plan, compact=compact)
-    response = gateway.runtime_message({"message": "continue", "sessionId": "billing-cancel", "clientTurnId": "billing-ui",
+    response = gateway.turns.run_turn({"message": "continue", "sessionId": "billing-cancel", "clientTurnId": "billing-ui",
         "history": [{"role": "user", "text": "original"}, {"role": "agent", "text": "older reply"},
                     {"role": "user", "text": "Recent first input"}, {"role": "agent", "text": "Recent first reply"},
                     {"role": "user", "text": "Recent second input"}, {"role": "agent", "text": "Recent second reply"}],

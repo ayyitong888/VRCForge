@@ -112,7 +112,7 @@ def test_gateway_and_subagents_share_one_least_authority_runtime_skill_owner(tmp
     ports, = (cell.cell_contents for cell in handler.__closure__ if isinstance(cell.cell_contents, SubAgentExecutionPorts))
     assert ports.execute == dashboard_server.AGENT_GATEWAY.runtime_skills.execute
     assert not hasattr(ports, "request_runtime_cancel")
-    assert dashboard_server.SUB_AGENT_COLLABORATION._registry._cancel_child_runtime == dashboard_server.AGENT_GATEWAY.request_runtime_cancel
+    assert dashboard_server.SUB_AGENT_COLLABORATION._registry._cancel_child_runtime == dashboard_server.AGENT_GATEWAY.turns.cancellation.request_runtime_cancel
     assert {field.name for field in fields(AgentRuntimeSkillExecutorPorts)} == {
         "ensure_config",
         "tool_for_name",

@@ -223,7 +223,7 @@ def test_stop_after_first_read_settles_remaining_call_without_dispatch(tmp_path)
     gateway, model, reads = setup_gateway(tmp_path, [receipt])
     def read(args):
         reads.append(args["path"])
-        gateway.request_runtime_cancel({"sessionId": "native-session"})
+        gateway.turns.cancellation.request_runtime_cancel({"sessionId": "native-session"})
         return {"text": "first finished"}
     gateway._tools["vrcforge_read_text_file"].handler = read
     result = run(gateway, tmp_path)
@@ -261,7 +261,7 @@ def test_real_question_pauses_queue_until_answer(tmp_path):
     gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.",
                           "plan/preview", gateway.create_runtime_question, effect="session")
     completed = threading.Event()
-    gateway._runtime_turn_completed = lambda payload: completed.set()
+    gateway.turns._runtime_turn_completed = lambda payload: completed.set()
     first = run(gateway, tmp_path, maxAgenticTurns=2)
     assert first["plan"]["nextStep"] == "needs_user_action"
     assert not reads and len(model.requests) == 1
@@ -372,7 +372,7 @@ def test_write_queue_is_serial_and_stop_prevents_later_writes(tmp_path, cancel):
         try:
             invoked.append(args["value"])
             if cancel:
-                gateway.request_runtime_cancel({"sessionId": "native-session"})
+                gateway.turns.cancellation.request_runtime_cancel({"sessionId": "native-session"})
             time.sleep(0.01)
             return write(args)
         finally:
@@ -506,7 +506,7 @@ def test_unity_reads_remain_serial_and_break_a_local_read_group(tmp_path):
 
     for name in ("fixture_unity", "fixture_local"):
         gateway.register_tool(name, "Read a fixture.", "read/debug", read, effect="read")
-    catalog_read = gateway.runtime_planner._catalog.read
+    catalog_read = gateway.turns.runtime_planner._catalog.read
 
     def unity_profile(*args, **kwargs):
         catalog = catalog_read(*args, **kwargs)
@@ -515,7 +515,7 @@ def test_unity_reads_remain_serial_and_break_a_local_read_group(tmp_path):
         return replace(catalog, visible_tools=tuple(map(project, catalog.visible_tools)),
                        routable_tools=tuple(map(project, catalog.routable_tools)))
 
-    gateway.runtime_planner._catalog.read = unity_profile
+    gateway.turns.runtime_planner._catalog.read = unity_profile
     run(gateway, tmp_path, maxAgenticTurns=2)
     assert trace == list(ids)
     messages = [row for row in model.requests[-1]["messages"] if row["role"] == "tool"]
@@ -538,7 +538,7 @@ def test_cancelled_parallel_group_preserves_started_reads_and_does_not_dispatch_
     def read(args):
         started.wait(timeout=3)
         if args["path"] == "first":
-            gateway.request_runtime_cancel({"sessionId": "native-session"})
+            gateway.turns.cancellation.request_runtime_cancel({"sessionId": "native-session"})
         return {"text": args["path"] + " is retained"}
 
     gateway.register_tool("fixture_read", "Read a fixture.", "read/debug", read, effect="read")

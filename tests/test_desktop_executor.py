@@ -27,7 +27,7 @@ from desktop_executor import DesktopActionCancelled, DesktopExecutorError, Windo
 from desktop_operations import canonical_desktop_params
 from desktop_uia import DesktopUiaCancelled, DesktopUiaError, WindowsUiaAdapter
 from desktop_worker import EmbeddedDesktopWorker
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 
 
 class FakeDesktopController:
@@ -723,7 +723,7 @@ class DesktopExecutorTests(unittest.TestCase):
                 seen.extend(images)
                 return {"status": "analyzed", "text": "A settings window is visible."}
 
-            gateway.vision_analyze_fn = analyze
+            gateway.turns.vision_analyze_fn = analyze
             for screenshot_path in (path, png_path):
                 result = {"status": "completed", "result": {"operation": "screenshot", "artifactPath": str(screenshot_path), "width": 2, "height": 2}}
                 vision = gateway.desktop.desktop_action_vision_analysis("inspect settings", result)

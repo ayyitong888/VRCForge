@@ -38,7 +38,7 @@ def _question_app(gateway, monkeypatch):
         yield
 
     with monkeypatch.context() as fixture:
-        fixture.setattr(gateway, "_runtime_question_posted", getattr(dashboard_server.AGENT_GATEWAY, "_runtime_question_posted", None), raising=False)
+        fixture.setattr(gateway.question_updates, "notify", dashboard_server.AGENT_GATEWAY.question_updates.notify)
         fixture.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
         fixture.setattr(question_routes, "questions", gateway.questions)
         fixture.setattr(event_bus, "_clients", set())
@@ -63,7 +63,7 @@ def test_async_question_does_not_end_independent_runtime_work(tmp_path):
         {"action": "reply", "reply": "Independent inspection is complete; awaiting the outfit choice.", "completion_claim": {"satisfied": False}},
     ])
     bind_test_runtime_planner(gateway, lambda _p: {"text": json.dumps(next(replies))})
-    result = gateway.runtime_message({"message": "Ask about the next outfit and inspect independently while waiting.", "sessionId": "async-session", "clientTurnId": "origin-cid", "projectRoot": str(tmp_path)})
+    result = gateway.turns.run_turn({"message": "Ask about the next outfit and inspect independently while waiting.", "sessionId": "async-session", "clientTurnId": "origin-cid", "projectRoot": str(tmp_path)})
     assert reads == [True]
     assert result["plan"]["nextStep"] == "needs_user_action"
     question = gateway.questions.list(session_id="async-session")["questions"][0]
@@ -110,7 +110,7 @@ def test_returned_blocked_question_reply_is_recovered_from_durable_ledger(tmp_pa
         })},
     ])
     bind_test_runtime_planner(gateway, lambda _prompt: next(replies))
-    original = gateway.runtime_message({
+    original = gateway.turns.run_turn({
         "message": "Ask which outfit should be selected next.",
         "sessionId": "durable-question-session",
         "clientTurnId": "durable-question-cid",
@@ -187,7 +187,7 @@ def test_active_answer_steers_exact_turn_without_a_second_provider(tmp_path, mon
     assert question["questionId"] in queued[0]["message"]
     saved = gateway.questions.list(session_id="async-session", include_answered=True)["questions"][0]
     assert saved["runtimeContinuationStatus"] == "queued", "accepted hot mailbox is not durable consumption"
-    gateway._settle_async_question_steers([queued[0]["inputId"]], session_id="async-session", client_turn_id="origin-cid", turn_id="origin-turn")
+    gateway.turns._settle_async_question_steers([queued[0]["inputId"]], session_id="async-session", client_turn_id="origin-cid", turn_id="origin-turn")
     saved = gateway.questions.list(session_id="async-session", include_answered=True)["questions"][0]
     assert saved["runtimeContinuationStatus"] == "delivered"
 
@@ -259,13 +259,13 @@ def test_answer_after_async_round_finishes_starts_one_new_turn(tmp_path):
     independent_actions = [a for a in latest_seed["actions"] if a["tool"] == "vrcforge_fixture_read"]
     assert len(independent_actions) == 1 and independent_actions[0]["status"] == "completed"
     completed = threading.Event()
-    gateway._runtime_turn_completed = lambda _result: completed.set()
+    gateway.turns._runtime_turn_completed = lambda _result: completed.set()
     answer = gateway.questions.answer(question["questionId"], {"sessionId": "native-continuation-session", "answer": "Example Outfit"})
     assert answer["runtimeContinuation"]["status"] == "queued"
     assert answer["question"]["answer"] == "Example Outfit"
     assert completed.wait(5)
     assert gateway.shutdown_runtime_continuations(5)["ok"]
-    assert gateway.list_runtime_followups(session_id="native-continuation-session") == []
+    assert gateway.turns.steering.list_runtime_followups(session_id="native-continuation-session") == []
     assert len(model.requests) == 4
     assert {"role": "user", "content": "Example Outfit"} in model.requests[-1]["messages"]
     [new_run] = gateway.runtime_runs.list_runs(session_id="native-continuation-session",
@@ -302,7 +302,7 @@ def test_saved_unclaimed_answer_is_sent_as_user_text_after_restart(tmp_path):
 
     restarted, restarted_model = _write_gateway(tmp_path, [{"role": "assistant", "content": "I'll use Example Outfit."}], [])
     completed = threading.Event()
-    restarted._runtime_turn_completed = lambda _result: completed.set()
+    restarted.turns._runtime_turn_completed = lambda _result: completed.set()
     assert restarted.questions.reconcile_runtime_continuations() == {"queued": 1, "interrupted": 0}
     assert completed.wait(5)
     assert restarted.shutdown_runtime_continuations(5)["ok"]
@@ -406,7 +406,7 @@ def test_answer_after_last_native_model_boundary_starts_a_new_turn(tmp_path, mon
     assert entered.wait(5)
     question = gateway.questions.list(session_id="native-continuation-session")["questions"][0]
     completed = threading.Event()
-    gateway._runtime_turn_completed = lambda _result: completed.set()
+    gateway.turns._runtime_turn_completed = lambda _result: completed.set()
     try:
         answer = gateway.questions.answer(question["questionId"], {"sessionId": "native-continuation-session", "answer": "Example Outfit"})
         continuation = answer["runtimeContinuation"]
@@ -417,7 +417,7 @@ def test_answer_after_last_native_model_boundary_starts_a_new_turn(tmp_path, mon
     assert not runner.is_alive() and results
     assert completed.wait(5)
     assert gateway.shutdown_runtime_continuations(5)["ok"]
-    followups = gateway.list_runtime_followups(session_id="native-continuation-session", include_terminal=False)
+    followups = gateway.turns.steering.list_runtime_followups(session_id="native-continuation-session", include_terminal=False)
     assert followups == []
     restarted = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     saved = restarted.questions.list(session_id="native-continuation-session", include_answered=True)["questions"][0]
@@ -454,7 +454,7 @@ def test_all_pending_async_questions_receive_latest_independent_obligations(tmp_
         {"action": "reply", "reply": "Independent inspection done."},
     ])
     bind_test_runtime_planner(gateway, lambda _p: {"text": json.dumps(next(replies))})
-    gateway.runtime_message({"message": "Ask the two choices while inspecting independently", "sessionId": "async-session", "clientTurnId": "origin-cid", "projectRoot": str(tmp_path)})
+    gateway.turns.run_turn({"message": "Ask the two choices while inspecting independently", "sessionId": "async-session", "clientTurnId": "origin-cid", "projectRoot": str(tmp_path)})
     questions = gateway.questions._project(include_answered=True)
     assert len(questions) == 2
     for question in questions.values():
@@ -473,7 +473,7 @@ def test_existing_durable_answer_spill_is_saved_without_dispatch(tmp_path, monke
     monkeypatch.setattr(gateway, "_dispatch_runtime_task_after_question", lambda *_a: (_ for _ in ()).throw(AssertionError("must not duplicate durable dispatch")))
     result = gateway.questions.answer(question["questionId"], {"sessionId": "async-session", "answer": "Example Outfit"})
     assert result["runtimeContinuation"]["status"] == "settled_without_dispatch"
-    assert gateway.list_runtime_followups(session_id="async-session", include_terminal=False) == []
+    assert gateway.turns.steering.list_runtime_followups(session_id="async-session", include_terminal=False) == []
 
 
 def test_legacy_question_followup_cannot_start_a_new_turn_or_block_an_ordinary_message(tmp_path):
@@ -482,13 +482,13 @@ def test_legacy_question_followup_cannot_start_a_new_turn_or_block_an_ordinary_m
     stale = gateway._runtime_followup_queue.enqueue(
         session_id=lane, client_turn_id="question-answer:old-question", message="Saved answer",
     )
-    normal = gateway.enqueue_runtime_followup({
+    normal = gateway.turns.steering.enqueue_runtime_followup({
         "sessionId": lane, "clientTurnId": "normal", "message": "A separate user message",
     })
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    assert [item["queueId"] for item in gateway.list_runtime_followups(session_id=lane, include_terminal=False)] == [normal["queueId"]]
-    assert not gateway.claim_runtime_followups(session_id=lane, owner_id="app", queue_id=stale["queueId"])
-    assert gateway.claim_runtime_followups(session_id=lane, owner_id="app", queue_id=normal["queueId"])[0]["clientTurnId"] == "normal"
+    assert [item["queueId"] for item in gateway.turns.steering.list_runtime_followups(session_id=lane, include_terminal=False)] == [normal["queueId"]]
+    assert not gateway.turns.steering.claim_runtime_followups(session_id=lane, owner_id="app", queue_id=stale["queueId"])
+    assert gateway.turns.steering.claim_runtime_followups(session_id=lane, owner_id="app", queue_id=normal["queueId"])[0]["clientTurnId"] == "normal"
 
 
 def test_blocking_question_continuation_retains_chat_followup_lane(tmp_path):
@@ -501,7 +501,7 @@ def test_blocking_question_continuation_retains_chat_followup_lane(tmp_path):
     _run(gateway, tmp_path, chatId="chat-owner")
     first = gateway.questions.list(session_id="native-continuation-session")["questions"][0]
     done = threading.Event()
-    gateway._runtime_turn_completed = lambda _p: done.set()
+    gateway.turns._runtime_turn_completed = lambda _p: done.set()
     gateway.questions.answer(first["questionId"], {"sessionId": "native-continuation-session", "answer": "Example Outfit"})
     assert done.wait(5)
     assert gateway.shutdown_runtime_continuations(5)["ok"]
@@ -537,7 +537,7 @@ def test_blocking_question_continuation_preserves_chat_owner_for_later_delegate(
     assert saved["runtimeTaskSeed"]["parentChatId"] == "chat-owner"
 
     done = threading.Event()
-    gateway._runtime_turn_completed = lambda _payload: done.set()
+    gateway.turns._runtime_turn_completed = lambda _payload: done.set()
     with _question_app(gateway, monkeypatch) as (client, _event_bus):
         response = client.post(
             f"/api/app/agent/questions/{question['questionId']}/answer",
@@ -560,9 +560,9 @@ def test_answer_to_an_old_question_does_not_join_another_active_turn(tmp_path, m
     assert response["runtimeContinuation"]["status"] == "queued"
     saved = gateway.questions._project(include_answered=True)[question["questionId"]]
     assert saved["runtimeContinuationStatus"] == "queued"
-    assert gateway.list_runtime_followups(session_id="async-session") == []
+    assert gateway.turns.steering.list_runtime_followups(session_id="async-session") == []
     assert gateway.runtime_sessions.drain_steer(session_id="async-session", client_turn_id="different-active") == []
-    stopped = gateway.request_runtime_cancel({
+    stopped = gateway.turns.cancellation.request_runtime_cancel({
         "sessionId": "async-session", "clientTurnId": response["runtimeContinuation"]["clientTurnId"],
     })
     assert stopped["status"] == "cancelled"
@@ -599,7 +599,7 @@ def test_answer_to_already_settled_blocking_native_call_starts_new_turn(tmp_path
     )
 
     completed = threading.Event()
-    gateway._runtime_turn_completed = lambda _result: completed.set()
+    gateway.turns._runtime_turn_completed = lambda _result: completed.set()
     answer = gateway.questions.answer(question["questionId"], {"sessionId": "native-continuation-session", "answer": "Example Outfit"})
     assert answer["runtimeContinuation"]["status"] == "queued"
     assert answer["question"]["answer"] == "Example Outfit"
@@ -631,7 +631,7 @@ def test_skip_blocking_question_saves_without_resuming_and_allows_next_message(t
     assert not gateway.questions.list(session_id=session_id)["questions"]
     assert gateway.questions.reconcile_runtime_continuations()["queued"] == 0
     assert len(model.requests) == 1
-    assert not gateway.list_runtime_followups(session_id=session_id)
+    assert not gateway.turns.steering.list_runtime_followups(session_id=session_id)
 
     _run(gateway, tmp_path, message="Start a different request", clientTurnId="manual-next-turn")
     assert len(model.requests) == 2
@@ -661,7 +661,7 @@ def test_skip_older_question_during_newer_native_request(tmp_path, monkeypatch, 
     assert _run(gateway, tmp_path)["plan"]["nextStep"] == "needs_user_action"
     [question] = gateway.questions.list(session_id=session_id)["questions"]
     if native_history == "changed-provider":
-        monkeypatch.setattr(gateway.runtime_planner.turn_scope.binding, "bind", lambda _request: nullcontext(
+        monkeypatch.setattr(gateway.turns.runtime_planner.turn_scope.binding, "bind", lambda _request: nullcontext(
             PlannerTurnMetadata(native_binding="fixture-independent-provider-route")))
     elif native_history == "compacted":
         binding = _binding(tmp_path)
@@ -744,7 +744,7 @@ def test_visual_answer_to_returned_turn_starts_with_user_answer(tmp_path, resolu
     assert gateway.get_runtime_session(session_id, client_turn_id=origin)["status"] == "completed"
 
     completed = threading.Event()
-    gateway._runtime_turn_completed = lambda _result: completed.set()
+    gateway.turns._runtime_turn_completed = lambda _result: completed.set()
     answer = gateway.questions.answer(question["questionId"], {
         "sessionId": session_id, "selectedOptionId": resolution,
     })
@@ -753,7 +753,7 @@ def test_visual_answer_to_returned_turn_starts_with_user_answer(tmp_path, resolu
     assert answer["question"]["resolution"] == resolution
     assert completed.wait(5)
     assert gateway.shutdown_runtime_continuations(5)["ok"]
-    assert not gateway.list_runtime_followups(session_id=session_id)
+    assert not gateway.turns.steering.list_runtime_followups(session_id=session_id)
     assert len(model.requests) == 2
     assert {"role": "user", "content": resolution.title()} in model.requests[-1]["messages"]
     results = [message for message in model.requests[-1]["messages"] if message.get("tool_call_id") == "question-1"]
@@ -787,7 +787,7 @@ def test_visual_answer_during_blocking_tool_never_starts_another_turn(tmp_path, 
     assert during_tool[0]["runtimeContinuation"]["status"] == "steered"
     assert gateway.shutdown_runtime_continuations(1)["ok"]
     assert len(model.requests) == 2
-    assert gateway.list_runtime_followups(session_id=session_id) == []
+    assert gateway.turns.steering.list_runtime_followups(session_id=session_id) == []
     saved = gateway.questions.list(session_id=session_id, include_answered=True)["questions"][0]
     assert saved["runtimeContinuationStatus"] == "delivered"
     assert not gateway.runtime_runs.list_runs(
@@ -808,6 +808,6 @@ def test_async_delivery_receipt_cannot_settle_other_session_question(tmp_path):
     gateway.runtime_sessions.begin_turn(session_id="async-session", client_turn_id="origin-cid", turn_id="origin-turn")
     question = _question(gateway, tmp_path)["question"]
     gateway.questions.answer(question["questionId"], {"sessionId": "async-session", "answer": "Example Outfit"})
-    gateway._settle_async_question_steers(["question-answer:" + question["questionId"]], session_id="unrelated", client_turn_id="origin-cid")
+    gateway.turns._settle_async_question_steers(["question-answer:" + question["questionId"]], session_id="unrelated", client_turn_id="origin-cid")
     saved = gateway.questions._project(include_answered=True)[question["questionId"]]
     assert saved["runtimeContinuationStatus"] == "queued"

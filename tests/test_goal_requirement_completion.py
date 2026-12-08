@@ -86,8 +86,8 @@ def test_bound_goal_completion_checks_owned_graph_for_both_entry_points(tmp_path
         goal_id: {"kind": "goal", "goalSourceId": "original", "text": "Change the label", "evidence": evidence},
         "label": {"kind": "decision", "userRequirement": True, "text": "Change the label", "evidence": evidence},
     }}, fold=False)
-    with gateway.runtime_planner.turn_scope.bind({}):
-        binding = gateway.runtime_planner.turn_scope.native_conversation_binding(scope["projectRoot"])
+    with gateway.turns.runtime_planner.turn_scope.bind({}):
+        binding = gateway.turns.runtime_planner.turn_scope.native_conversation_binding(scope["projectRoot"])
     state = gateway.runtime_sessions
     state.begin_native_turn(scope["sessionId"], binding=binding, turn_id="initial", message="Change the label")
     state.append_native_assistant(scope["sessionId"], binding=binding, message={

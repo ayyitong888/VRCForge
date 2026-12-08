@@ -10,7 +10,7 @@ from agent_output_truncation import OutputTruncation
 
 def planner_source_paths(root):
     return (
-        root / "runtime_planner_service.py",
+        root / "backend/agent/planner.py",
         *sorted((root / "backend/context").glob("*.py")),
         *(root / path for path in (
             "backend/agent/compaction.py", "backend/agent/contracts.py", "backend/agent/failures.py",

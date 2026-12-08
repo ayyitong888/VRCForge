@@ -11,7 +11,7 @@ import pytest
 import dashboard_server as host
 from agent_runtime_native_turn import NativeRuntimeTurn
 from backend.agent.contracts import PlannerModelResult
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from backend.context.observations import planner_tool_usage_description
 
 

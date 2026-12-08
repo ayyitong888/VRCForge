@@ -3,7 +3,7 @@ import json
 from copy import deepcopy
 
 from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 
 
 class Catalog:
@@ -66,7 +66,7 @@ def test_actual_gateway_persists_context_once(tmp_path):
     assert model.requests[1]['messages'][:len(before)] == before
     assert sum('UNIQUE_RUNTIME_CONTEXT' in m.get('content', '') for m in before) == 1
     assert 'UNIQUE_RUNTIME_CONTEXT' not in model.requests[1]['messages'][-1]['content']
-    with gateway.runtime_planner.turn_scope.bind({}):
-        binding = gateway.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
+    with gateway.turns.runtime_planner.turn_scope.bind({}):
+        binding = gateway.turns.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
     saved = gateway.runtime_sessions.native_conversation('native-session', binding=binding)
     assert sum('UNIQUE_RUNTIME_CONTEXT' in (m.get('content') or '') for m in saved['messages']) == 1

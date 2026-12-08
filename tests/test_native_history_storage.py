@@ -457,8 +457,8 @@ def test_real_gateway_restart_request_keeps_original_native_prefix(tmp_path):
     run(first, tmp_path)
     assert len(invoked) == 1
     # Bind exactly as the gateway does; provider metadata is scoped to the turn.
-    with first.runtime_planner.turn_scope.bind({}):
-        binding = first.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
+    with first.turns.runtime_planner.turn_scope.bind({}):
+        binding = first.turns.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
     saved = first.runtime_sessions.native_conversation("native-session", binding=binding)
     restarted, resumed_model, resumed_invoked = setup_gateway(tmp_path, [
         {"role": "assistant", "content": "continued"}])

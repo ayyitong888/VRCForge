@@ -45,7 +45,7 @@ class AgentRuntimeQueueRecoveryApiTests(unittest.TestCase):
                 self.assertEqual(steer["attachments"][2]["payloadHash"], attachments[2]["payloadHash"])
                 self.assertEqual([attachment["id"] for attachment in steer["attachments"]],
                                  [attachment["id"] for attachment in attachments])
-                self.assertEqual(gateway.list_runtime_followups(session_id="chat"), [])
+                self.assertEqual(gateway.turns.steering.list_runtime_followups(session_id="chat"), [])
                 with TestClient(dashboard_server.app) as client:
                     queued = client.post("/api/app/agent/runs/queue", json={
                         "sessionId": "session", "laneId": "chat", "clientTurnId": "queued-input",
@@ -53,7 +53,7 @@ class AgentRuntimeQueueRecoveryApiTests(unittest.TestCase):
                     })
                 self.assertEqual(queued.status_code, 200, queued.text)
                 self.assertTrue(queued.json()["accepted"])
-                [pending] = gateway.list_runtime_followups(session_id="chat")
+                [pending] = gateway.turns.steering.list_runtime_followups(session_id="chat")
                 self.assertEqual([attachment["id"] for attachment in pending["attachments"]],
                                  [attachment["id"] for attachment in attachments])
             finally:

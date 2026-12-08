@@ -13,7 +13,7 @@ from typing import Iterator
 import pytest
 
 import dashboard_server
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from vrchat_blendshape_agent import (
     Settings,
     build_openai_compatible_request_payload,

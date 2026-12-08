@@ -90,7 +90,7 @@ def test_parent_stop_while_report_is_pending_delivers_cancel_instead_of_report(t
     try:
         assert wait_entered.wait(3)
         assert service.get_task(task["id"])["task"]["parentContinuationStatus"] == "pending"
-        stopped = gateway.request_runtime_cancel({"sessionId": "parent", "turnId": "turn", "clientTurnId": "client"})
+        stopped = gateway.turns.cancellation.request_runtime_cancel({"sessionId": "parent", "turnId": "turn", "clientTurnId": "client"})
         assert stopped["cancelledSubAgentTaskIds"] == [task["id"]]
         assert deliveries == []
     finally:

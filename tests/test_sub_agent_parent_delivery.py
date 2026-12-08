@@ -112,7 +112,7 @@ def test_parent_runtime_receives_child_summary_while_full_scan_stays_in_sidecar(
     if early_child:
         parent_returned.set()
     model = ParentChildFixtureModel(parent_returned)
-    gateway.runtime_planner._model = model
+    gateway.turns.runtime_planner._model = model
     continuation_results = []
 
     def resume_parent(event):
@@ -135,14 +135,14 @@ def test_parent_runtime_receives_child_summary_while_full_scan_stays_in_sidecar(
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(server, "SUB_AGENT_COLLABORATION", service)
     continuation_runtime_params = []
-    original_runtime_message_impl = gateway._runtime_message_impl
+    original_runtime_message_impl = gateway.turns.execute
 
     def capture_continuation_runtime_params(params, *args, **kwargs):
         if kwargs.get("task_continuation"):
             continuation_runtime_params.append(deepcopy(params))
         return original_runtime_message_impl(params, *args, **kwargs)
 
-    monkeypatch.setattr(gateway, "_runtime_message_impl", capture_continuation_runtime_params)
+    monkeypatch.setattr(gateway.turns, "execute", capture_continuation_runtime_params)
     def delegate(params):
         result = server.delegate_sub_agent_runtime(params)
         if early_child:
@@ -165,7 +165,7 @@ def test_parent_runtime_receives_child_summary_while_full_scan_stays_in_sidecar(
     )
 
     try:
-        parent_result = gateway.runtime_message({
+        parent_result = gateway.turns.run_turn({
             "message": "Please use the read-only specialist and return its finding.",
             "sessionId": "fixture-parent-session",
             "clientTurnId": "fixture-parent-turn",
@@ -255,7 +255,7 @@ def test_fastapi_stop_during_dispatching_suppresses_parent_resume(tmp_path, monk
 
         monkeypatch.setattr(type(state), "queue_turn", observed_queue_turn)
     elif stop_position == "after_admission":
-        admit_turn = gateway._admit_runtime_turn
+        admit_turn = gateway.turns._admit_runtime_turn
 
         def hold_admitted_turn(**kwargs):
             admit_turn(**kwargs)
@@ -263,7 +263,7 @@ def test_fastapi_stop_during_dispatching_suppresses_parent_resume(tmp_path, monk
                 admission_reached.set()
                 assert admission_release.wait(5)
 
-        monkeypatch.setattr(gateway, "_admit_runtime_turn", hold_admitted_turn)
+        monkeypatch.setattr(gateway.turns, "_admit_runtime_turn", hold_admitted_turn)
 
     def worker(_params, _cancel):
         assert worker_release.wait(5)
@@ -302,7 +302,7 @@ def test_fastapi_stop_during_dispatching_suppresses_parent_resume(tmp_path, monk
         effect="session",
     )
     try:
-        parent = gateway.runtime_message({
+        parent = gateway.turns.run_turn({
             "sessionId": "parent", "clientTurnId": "original", "message": "Delegate a read.",
         })
         assert parent["plan"]["reason"] == "sub_agent_pending"
@@ -337,7 +337,7 @@ def test_fastapi_stop_during_dispatching_suppresses_parent_resume(tmp_path, monk
         assert results[0]["parentClientTurnId"] == parent["clientTurnId"]
         assert results[0]["parentTurnId"] == parent["turnId"]
         assert "Durable child finding." in json.dumps(registry.get_task(task_id))
-        other = gateway.runtime_message({
+        other = gateway.turns.run_turn({
             "sessionId": "parent", "clientTurnId": "other", "message": "New turn.",
         })
         assert other["plan"]["reply"] == "A distinct parent turn finished."

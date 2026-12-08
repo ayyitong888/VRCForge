@@ -78,7 +78,7 @@ def test_stale_native_continuation_cannot_settle_a_later_turn_call(tmp_path):
 
     with pytest.raises(ValueError, match="earlier user turn"):
         NativeRuntimeTurn(
-            state, gateway.runtime_planner.projection.observe_result, "session", "resume-A", "route", "First task", [],
+            state, gateway.turns.runtime_planner.projection.observe_result, "session", "resume-A", "route", "First task", [],
             {"_nativeConversation": old_snapshot, "requestedActionId": "action-A"},
             {"status": "completed"}, {},
         )
@@ -97,7 +97,7 @@ def test_provider_change_records_terminal_action_without_replaying_private_histo
     saved = state.native_conversation("session", binding="old-provider")
     with pytest.raises(ValueError, match="settings changed"):
         NativeRuntimeTurn(
-            state, gateway.runtime_planner.projection.observe_result, "session", "resume-A", new_binding, "First task", [],
+            state, gateway.turns.runtime_planner.projection.observe_result, "session", "resume-A", new_binding, "First task", [],
             {"_nativeConversation": saved, "requestedActionId": "action-A"}, {"status": "completed"}, {},
         )
     settled = state.native_conversation("session", binding="old-provider")
@@ -117,7 +117,7 @@ def test_duplicate_native_continuation_does_not_sample_or_replace_settled_call(t
     before = state.native_conversation("session", binding="route")
     with pytest.raises(ValueError, match="already been settled"):
         NativeRuntimeTurn(
-            state, gateway.runtime_planner.projection.observe_result, "session", "resume-A", "route", "First task", [],
+            state, gateway.turns.runtime_planner.projection.observe_result, "session", "resume-A", "route", "First task", [],
             {"_nativeConversation": saved, "requestedActionId": "action-A"}, {"status": "completed"}, {},
         )
     assert state.native_conversation("session", binding="route") == before

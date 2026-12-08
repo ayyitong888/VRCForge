@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend.tools.contracts import PlannerCatalogSnapshot
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from backend.context.observations import planner_read_output_evidence
 
 

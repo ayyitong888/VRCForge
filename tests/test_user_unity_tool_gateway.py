@@ -96,7 +96,7 @@ def test_unknown_package_filter_does_not_claim_the_project_catalog_is_empty():
     assert result["totalPackageCount"] == 1
     assert result["packageIdFilter"] == "project-scoped"
     assert "Omit packageId" in result["summary"]
-    observation = dashboard.AGENT_GATEWAY.runtime_planner.projection.observe_result({
+    observation = dashboard.AGENT_GATEWAY.turns.runtime_planner.projection.observe_result({
         "tool": "vrcforge_list_user_unity_tools", "status": "executed",
         "result": result, "outcome": {"status": "ok"},
     })["observation"]
@@ -125,7 +125,7 @@ def test_package_enablement_owner_survives_model_observation_projection():
     result = list_user_tools({"projectPath": "project"}, UserUnityToolService(packages), core)
     step = {"tool": "vrcforge_list_user_unity_tools", "status": "executed",
             "result": result, "outcome": {"status": "ok"}}
-    planner = dashboard.AGENT_GATEWAY.runtime_planner
+    planner = dashboard.AGENT_GATEWAY.turns.runtime_planner
     for observation in (
         planner.projection.observe_result(step)["observation"],
         observations.llm_loop_step_observation(context_assembly.complete_model_information, planner.projection, step),

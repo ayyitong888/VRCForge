@@ -144,7 +144,7 @@ def test_sixth_model_response_drains_all_tool_calls_before_budget_pause(tmp_path
     replies = [call(f"read-{i}", "vrcforge_read_text_file", {"path": f"{i}.txt"}) for i in range(6)]
     replies[-1]["tool_calls"].extend(call("read-last-queued", "vrcforge_read_text_file", {"path": "last.txt"})["tool_calls"])
     gateway, model, invoked = setup_gateway(tmp_path, replies)
-    result = gateway.runtime_message({"message": "Inspect the files", "sessionId": "six-request-window",
+    result = gateway.turns.run_turn({"message": "Inspect the files", "sessionId": "six-request-window",
         "clientTurnId": "six-request-turn", "projectRoot": str(tmp_path), "maxAgenticTurns": 6})
     assert result["plan"]["nextStep"] == "paused"
     assert result["plan"]["reason"] == "model_turn_budget_exhausted"
@@ -176,7 +176,7 @@ def test_tool_load_and_todo_update_preserve_every_provider_prefix_item(tmp_path)
         call("read-second", "read_one", {"path": "second.txt"}),
         finish,
     ])
-    gateway.runtime_planner._catalog = ProgressCatalog()
+    gateway.turns.runtime_planner._catalog = ProgressCatalog()
     gateway.progress_writes.replace({"sessionId": "native-session", "projectRoot": str(tmp_path),
                                     "items": [{"id": "inspect-fixture", "title": "Inspect fixture"}]})
 

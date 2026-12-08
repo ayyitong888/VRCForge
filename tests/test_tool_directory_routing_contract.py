@@ -155,7 +155,7 @@ def test_full_catalog_reaches_the_same_non_core_leaf(
         for tool in catalog.visible_tools
         if tool.block == "core"
     }
-    leaves = scoped_catalog.internal_tool_block_leaves(dashboard_server.AGENT_GATEWAY.runtime_planner.catalog_view.read(
+    leaves = scoped_catalog.internal_tool_block_leaves(dashboard_server.AGENT_GATEWAY.turns.runtime_planner.catalog_view.read(
         exposure_layer, project_context_active=project_context_active
     ))
     directory = build_internal_tool_block_tree(
@@ -186,7 +186,7 @@ def test_desktop_directory_reports_settings_and_turn_grant_separately(tmp_path, 
     monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "_desktop", isolated.desktop)
     monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.external_config, "ensure_config", isolated.external_config.ensure_config)
     monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.external_catalog, "desktop", isolated.desktop)
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.runtime_planner, "_catalog", dashboard_server.create_runtime_planner_catalog())
+    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.turns.runtime_planner, "_catalog", dashboard_server.create_runtime_planner_catalog())
     name = "agent_desktop_action"
     owner = "core"
     params = {"block": owner, "tools": [name], "exposureLayer": "execution"}

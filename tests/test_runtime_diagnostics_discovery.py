@@ -4,7 +4,7 @@ These tests do not model or claim successful model tool selection.
 """
 from backend.context import prompt as legacy_prompt
 from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 
 
 CORE_NAMES = (

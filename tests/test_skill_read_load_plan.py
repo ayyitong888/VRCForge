@@ -3,7 +3,7 @@ from copy import deepcopy
 import pytest
 
 from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 
 
 class Catalog:
@@ -109,7 +109,7 @@ def test_real_gateway_emits_advice_once_without_loading_or_rewriting_history(tmp
     ])
     gateway.register_tool("vrcforge_read_installed_skill", "When to use: read Skill. When NOT to use: write.",
                           "read/debug", lambda args: skill_step()["result"], write=False)
-    gateway.runtime_planner._catalog = RuntimeCatalog()
+    gateway.turns.runtime_planner._catalog = RuntimeCatalog()
     run(gateway, tmp_path, _projectContextActive=active, maxAgenticTurns=2)
     assert len(model.requests) == 2
     receipt = next(m for m in model.requests[1]["messages"] if m.get("tool_call_id") == "guide")

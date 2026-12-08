@@ -115,7 +115,7 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
             ), task_binding=binding)
         gateway.register_tool(AUDIT, "Audit a managed capture.", "read/debug", audit, write=False)
         # The test catalog normally projects external visibility, which excludes internal vision.
-        catalog = gateway.runtime_planner._catalog
+        catalog = gateway.turns.runtime_planner._catalog
         read = catalog.read
         def internal_catalog(*args, **kwargs):
             snapshot = read(*args, **kwargs)

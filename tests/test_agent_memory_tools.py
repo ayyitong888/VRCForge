@@ -15,7 +15,7 @@ from agent_task_loop import canonical_action_id
 from memory_consolidation import MemoryConsolidationService
 from memory_consolidation_sources import MemoryScope, project_scope_key
 from backend.agent.contracts import PlannerModelResult
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 
 
 def test_internal_memory_catalog_has_read_and_execution_only_writes():
@@ -207,7 +207,7 @@ def test_real_runtime_memory_write_returns_receipt_and_exact_completion(project,
 
     try:
         with patch.object(dashboard_server, "AGENT_GATEWAY", gateway), patch.object(gateway.memory_access, "preferences", return_value={"memoryEnabled": True, "crossSessionEnabled": True}), patch.object(
-            gateway.runtime_planner, "plan_agent_turn", side_effect=planner,
+            gateway.turns.runtime_planner, "plan_agent_turn", side_effect=planner,
         ):
             result = asyncio.run(dashboard_server.app_agent_runtime_message(dashboard_server.AgentRuntimeMessageRequest(
                 message=user_message, session_id="explicit-memory-receipt", projectPath=project_root or None,
@@ -218,7 +218,7 @@ def test_real_runtime_memory_write_returns_receipt_and_exact_completion(project,
         stored = gateway.memory.store.get(receipt["memoryId"])
         assert stored["text"] == "状态更新简洁一些"
         assert stored["scope"] == ("project" if project else "user")
-        observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, gateway.runtime_planner.projection, last)
+        observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, gateway.turns.runtime_planner.projection, last)
         assert receipt["memoryId"] in observation
         assert "memoryReceipt=" in observation
         assert result["plan"]["completionClaim"]["evidenceActionIds"] == [action_id]
@@ -246,10 +246,10 @@ def test_runtime_cannot_claim_remembered_without_calling_memory_tool():
     fixture = loop_tests.AgentLoopP0Tests("test_loaded_skill_policy_blocks_disallowed_tool_then_allows_real_evidence")
     fixture.setUp()
     try:
-        with patch.object(fixture.gateway.runtime_planner, "plan_agent_turn", return_value={
+        with patch.object(fixture.gateway.turns.runtime_planner, "plan_agent_turn", return_value={
             "planner": "llm", "reply": "已记住，以后会用中文回复", "nextStep": "done",
         }):
-            result = fixture.gateway.runtime_message({"message": "记住：请用中文回复", "session_id": "no-verbal-memory"})
+            result = fixture.gateway.turns.run_turn({"message": "记住：请用中文回复", "session_id": "no-verbal-memory"})
         assert result["plan"]["nextStep"] == "done"
         assert fixture.gateway.memory.list()["count"] == 0
     finally:

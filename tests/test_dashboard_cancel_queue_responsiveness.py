@@ -31,7 +31,7 @@ def test_runtime_mutation_does_not_block_event_loop(operation, monkeypatch):
                 ticks += 1
                 await asyncio.sleep(0.005)
 
-        gateway = SimpleNamespace(request_runtime_cancel=slow_result, runtime_runs=SimpleNamespace(list_runs=lambda **kwargs: {}))
+        gateway = SimpleNamespace(turns=SimpleNamespace(cancellation=SimpleNamespace(request_runtime_cancel=slow_result)), runtime_runs=SimpleNamespace(list_runs=lambda **kwargs: {}))
         queue = SimpleNamespace(submit_runtime_steer=slow_result, enqueue_runtime_followup=slow_result)
         monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
         monkeypatch.setattr(dashboard_server, "RUNTIME_QUEUE_PORT", queue)
@@ -71,7 +71,7 @@ def test_runtime_cancel_acknowledges_stop_before_owned_work_cleanup(monkeypatch)
         return {"ok": True, "status": "cancel_requested", "dispatchStopped": True}
 
     async def exercise():
-        gateway = SimpleNamespace(request_runtime_cancel=request_stop)
+        gateway = SimpleNamespace(turns=SimpleNamespace(cancellation=SimpleNamespace(request_runtime_cancel=request_stop)))
         background = BackgroundTasks()
         notifications = []
         monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)

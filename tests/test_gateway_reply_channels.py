@@ -8,7 +8,7 @@ from backend.tools.contracts import AgentGatewayError
 import dashboard_server
 from agent_runtime_event_projection import project_runtime_turn_event
 from parameter_bit_packing import APPROVAL_SCHEMA, RESULT_SCHEMA
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from tests.test_native_approval_success import _project
 from tests.test_native_permission_modes import _set_mode
 from tests.test_native_runtime_gateway import call, run, setup_gateway
@@ -130,7 +130,7 @@ def test_gesture_manager_observation_and_model_reply_keep_separate_states(tmp_pa
 def test_plan_mode_rejection_retains_model_commentary_and_never_fabricates_a_final(tmp_path):
     commentary = "我想保存这次预览。"
     gateway, _, _ = setup_gateway(tmp_path, [])
-    with patch.object(gateway.runtime_planner, "plan_agent_turn", return_value={
+    with patch.object(gateway.turns.runtime_planner, "plan_agent_turn", return_value={
         "planner": "llm", "summary": "A save proposal", "reply": commentary,
         "skillNeeded": True, "skillTool": "no_tool_needed_for_this_fixture",
     }):
@@ -154,7 +154,7 @@ def test_plan_mode_rejection_retains_model_commentary_and_never_fabricates_a_fin
 def test_dashboard_http_status_does_not_turn_business_failures_into_hard_errors(error, status, channel, code):
     request = dashboard_server.AgentRuntimeMessageRequest(message="Continue", session_id="fixture")
     with (
-        patch.object(dashboard_server.AGENT_GATEWAY, "runtime_message", side_effect=error),
+        patch.object(dashboard_server.AGENT_GATEWAY.turns, "run_turn", side_effect=error),
         pytest.raises(dashboard_server.HTTPException) as caught,
     ):
         asyncio.run(dashboard_server.app_agent_runtime_message(request))

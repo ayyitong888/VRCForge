@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-import agent_gateway as gateway_module
+from backend.agent import turn_input
 import dashboard_server as host
 from tests.test_native_runtime_gateway import call, setup_gateway
 
@@ -24,17 +24,17 @@ def test_reference_text_does_not_expand_relay_filesystem_scope(tmp_path, monkeyp
         {"role": "assistant", "content": "Glossary checked."},
     ])
     monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(host, "RUNTIME_QUEUE_PORT", gateway)
+    monkeypatch.setattr(host, "RUNTIME_QUEUE_PORT", gateway.turns.steering)
     monkeypatch.setattr(host, "TELEGRAM_SERVICE", Mock())
     monkeypatch.setattr(host, "EVENT_BUS", DashboardEventBus(host.DASHBOARD_LOGS.write_socket_warning))
     monkeypatch.setattr(host, "_CROSS_SESSION_CONVERSATION_SERVICE", None)
-    parse_scope = Mock(wraps=gateway_module.extract_explicit_local_roots)
-    monkeypatch.setattr(gateway_module, "extract_explicit_local_roots", parse_scope)
+    parse_scope = Mock(wraps=turn_input.extract_explicit_local_roots)
+    monkeypatch.setattr(turn_input, "extract_explicit_local_roots", parse_scope)
     message = f"Review the glossary in this workspace. Reference folder: {reference}"
     turn_id = "agent-forward-scope-reference" if agent_relay else "human-scope-reference"
     queue = {}
     if agent_relay:
-        entry = gateway.enqueue_runtime_followup({
+        entry = gateway.turns.steering.enqueue_runtime_followup({
             "sessionId": "target-chat", "runtimeSessionId": "target-session",
             "clientTurnId": turn_id, "message": message,
         })

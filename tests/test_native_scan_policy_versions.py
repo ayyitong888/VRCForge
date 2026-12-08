@@ -28,10 +28,10 @@ def test_legacy_policy_upgrades_once_in_place_and_survives_disk_restart(tmp_path
     state = gateway.runtime_sessions
     state.begin_native_turn(session, binding=binding, turn_id=uuid.uuid4().hex, message="inspect")
     state.append_native_scan_result_policy_once(session, binding=binding, message=message(1))
-    turn = NativeRuntimeTurn(state, gateway.runtime_planner.projection.observe_result, session, uuid.uuid4().hex,
+    turn = NativeRuntimeTurn(state, gateway.turns.runtime_planner.projection.observe_result, session, uuid.uuid4().hex,
                              binding, "continue after Play", [], None, None, None)
     before = turn.snapshot()
-    request = native_request(gateway.runtime_planner, turn, tmp_path)
+    request = native_request(gateway.turns.runtime_planner, turn, tmp_path)
     turn.persist_scan_result_policy()
     after = turn.snapshot()
     assert encoded(after["messages"][:len(before["messages"])]) == encoded(before["messages"])
@@ -39,12 +39,12 @@ def test_legacy_policy_upgrades_once_in_place_and_survives_disk_restart(tmp_path
     assert after["messages"][-1] == message(2)
     turn.persist_scan_result_policy()
     assert turn.snapshot() == after
-    updated = native_request(gateway.runtime_planner, turn, tmp_path)
+    updated = native_request(gateway.turns.runtime_planner, turn, tmp_path)
     assert encoded(updated["instructions"]) == encoded(request["instructions"])
     assert encoded(updated["tools"]) == encoded(request["tools"])
     assert encoded(updated["messages"][:len(before["messages"])]) == encoded(before["messages"])
     restarted, _, _ = setup_gateway(tmp_path, [])
-    resumed = NativeRuntimeTurn(restarted.runtime_sessions, restarted.runtime_planner.projection.observe_result,
+    resumed = NativeRuntimeTurn(restarted.runtime_sessions, restarted.turns.runtime_planner.projection.observe_result,
                                 session, uuid.uuid4().hex, binding, "again", [], None, None, None)
     resumed.persist_scan_result_policy()
     assert encoded(resumed.snapshot()["messages"][:len(after["messages"])]) == encoded(after["messages"])

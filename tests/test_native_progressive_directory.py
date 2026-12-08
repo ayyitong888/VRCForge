@@ -15,7 +15,7 @@ from tests.test_runtime_planner_service import service
 def catalog_leaves():
     # Use the real registered catalog/handler inventory, not a hand-maintained list.
     import dashboard_server
-    return scoped_catalog.internal_tool_block_leaves(dashboard_server.AGENT_GATEWAY.runtime_planner.catalog_view.read('execution', project_context_active=True))
+    return scoped_catalog.internal_tool_block_leaves(dashboard_server.AGENT_GATEWAY.turns.runtime_planner.catalog_view.read('execution', project_context_active=True))
 
 
 def raw_directory(leaves, selector=None):
@@ -175,7 +175,7 @@ def test_actual_native_requests_browse_load_and_execute_without_global_directory
     gateway.register_tool("vrcforge_list_internal_tool_blocks", "When to use: browse. When NOT to use: write.", "read/debug",
                           lambda args: raw_directory(leaves, args.get("block")), write=False)
     gateway.register_tool("vrcforge_load_internal_tool_block", "When to use: browse or load. When NOT to use: write.", "read/debug", d.load_internal_tool_block, effect="session")
-    gateway._runtime_planner._catalog = FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=tools, routable_tools=tools))
+    gateway.turns._runtime_planner._catalog = FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=tools, routable_tools=tools))
     selectors = [leaf] if direct_leaf else [None, "project_environment", leaf]
     replies = [call(f"browse-{i}", "load_internal_tool_block",
                    {"block": selector, "tools": ["read_text_file"] if selector == leaf else []} if selector else {"tools": []})

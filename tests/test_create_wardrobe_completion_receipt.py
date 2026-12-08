@@ -6,7 +6,7 @@ import subprocess
 import pytest
 import wardrobe_outfit_workflow_service as wardrobe
 from agent_tool_result_contract import normalize_agent_tool_result
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 
 
 def service_class():

@@ -5,7 +5,7 @@ from backend.context import prompt as legacy_prompt
 import pytest
 
 from backend.tools.contracts import PlannerCatalogSnapshot
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 
 
 class Catalog:

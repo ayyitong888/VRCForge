@@ -25,7 +25,7 @@ from backend.tools.contracts import PlannerCatalogSnapshot, PlannerSkill, Planne
 from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
 from backend.providers.errors import PlannerProviderNotConfiguredError
 from agent_runtime_session_state import NATIVE_RUNTIME_STATE_PREFIX
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from backend.context.instructions import RUNTIME_PUBLIC_COMMUNICATION_INSTRUCTION, RUNTIME_TASK_WORKFLOW_INSTRUCTION
 from backend.context.observations import sanitize_planner_observation_text, latest_loop_step_needs_model_correction, planner_safe_tool_result_fields
 from backend.context.attachments import NATIVE_VISUAL_BLOCK_TOKEN_ESTIMATE
@@ -3867,7 +3867,7 @@ def test_gateway_runtime_planner_binding_is_single_assignment(tmp_path: Path) ->
     planner = service()
     gateway.bind_runtime_planner(planner)
 
-    assert gateway.runtime_planner is planner
+    assert gateway.turns.runtime_planner is planner
     with pytest.raises(RuntimeError, match="already bound"):
         gateway.bind_runtime_planner(planner)
 

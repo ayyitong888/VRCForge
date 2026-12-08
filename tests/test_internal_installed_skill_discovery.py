@@ -14,7 +14,7 @@ from agent_task_loop import AgentTaskLoop
 from bundled_skill_delivery import SKILL_NAME, deliver_bundled_guide
 from backend.tools.contracts import PlannerCatalogSnapshot, PlannerSkill, PlannerTool
 from backend.agent.contracts import PlannerModelResult
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 
 
 @pytest.fixture
@@ -102,7 +102,7 @@ def test_loaded_real_guide_explicit_exit_restores_task_scope_not_user_permission
     assert loop.skill_policy_block_reason("vrcforge_scan_wardrobe") == "skill_tool_not_allowed"
     assert loop.skill_policy_block_reason("vrcforge_exit_skill") == ""
     before = gateway.external_config.ensure_config()
-    with gateway._bind_runtime_skill_scope(loop):
+    with gateway.turns.scope._bind_runtime_skill_scope(loop):
         result = gateway.runtime_skills.execute("vrcforge_exit_skill", {"name": SKILL_NAME, "reason": "Return to the original wardrobe task."}, "test")
     assert result["status"] == "executed", result
     assert result["result"]["completionVerified"] is False

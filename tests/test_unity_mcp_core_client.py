@@ -144,7 +144,7 @@ def test_internal_stop_ack_keeps_live_receipt_and_blocks_next_core_dispatch(core
     worker.start()
     try:
         assert submitted.wait(2), errors
-        acknowledged = gateway.request_runtime_cancel(owner, defer_cleanup=lambda *args, **kwargs: cleanup.append((args, kwargs)))
+        acknowledged = gateway.turns.cancellation.request_runtime_cancel(owner, defer_cleanup=lambda *args, **kwargs: cleanup.append((args, kwargs)))
         assert acknowledged["dispatchStopped"] is True
         assert acknowledged["unityWriteMayHaveExecuted"] is True
         assert len(cleanup) == 1 and worker.is_alive()

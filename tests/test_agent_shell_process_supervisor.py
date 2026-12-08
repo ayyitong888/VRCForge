@@ -701,7 +701,7 @@ def test_gateway_injects_the_exact_session_process_owner(tmp_path: Path) -> None
     assert polled["session"]["sessionId"] == result["sessionId"]
     with pytest.raises(AgentGatewayError, match="not found"):
         gateway.shell.process({"action": "poll", "sessionId": result["sessionId"]})
-    cancelled = gateway.request_runtime_cancel({"sessionId": "chat-a", "reason": "fixture-stop"})
+    cancelled = gateway.turns.cancellation.request_runtime_cancel({"sessionId": "chat-a", "reason": "fixture-stop"})
     assert cancelled["cancelledShellSessionIds"] == [result["sessionId"]]
     gateway.shell.shutdown(grace_seconds=0.1)
 
@@ -735,7 +735,7 @@ def test_client_turn_only_stop_resolves_backend_turn_and_cancels_shell(tmp_path:
         }
     )
 
-    cancelled = gateway.request_runtime_cancel(
+    cancelled = gateway.turns.cancellation.request_runtime_cancel(
         {"clientTurnId": "client-turn-a", "reason": "fixture-stop"}
     )
 

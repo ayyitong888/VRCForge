@@ -7,7 +7,7 @@ import json
 import pytest
 
 from backend.context.budget import estimate_runtime_context_tokens
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from backend.tools.contracts import PlannerCatalogSnapshot, PlannerSkill, PlannerTool
 from tests.test_native_context_compaction import Compactor, fixture
 

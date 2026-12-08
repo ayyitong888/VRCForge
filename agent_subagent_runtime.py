@@ -94,10 +94,10 @@ def project_child_handoff_evidence(tool: str, result: Any, *, max_chars: int) ->
     return evidence
 
 
-def forward_child_cancellation(gateway: Any) -> None:
+def forward_child_cancellation(request_cancel) -> None:
     owner = _CURRENT_CHILD.get()
     if owner is not None and owner["event"].is_set():
-        gateway.request_runtime_cancel({"sessionId": owner["sessionId"], "clientTurnId": owner["clientTurnId"],
+        request_cancel({"sessionId": owner["sessionId"], "clientTurnId": owner["clientTurnId"],
                                         "reason": "sub_agent_cancelled"})
 
 
@@ -180,7 +180,7 @@ def project_child_budget_pause(raw: dict[str, Any], task: str) -> dict[str, Any]
     }
 
 
-def run_child_runtime(gateway: Any, *, task: str, child_session_id: str, model: str,
+def run_child_runtime(turns, *, task: str, child_session_id: str, model: str,
                       system_prompt: str, max_steps: int | None, project_path: str,
                       selected_materials: list[dict], cancel_event: Event,
                       client_turn_id: str = "", is_resume: bool = False,
@@ -221,7 +221,7 @@ def run_child_runtime(gateway: Any, *, task: str, child_session_id: str, model: 
     def watch_cancel() -> None:
         while not finished.wait(0.02):
             if cancel_event.is_set():
-                gateway.request_runtime_cancel({"sessionId": child_session_id, "clientTurnId": client_turn_id,
+                turns.cancellation.request_runtime_cancel({"sessionId": child_session_id, "clientTurnId": client_turn_id,
                                                 "reason": "sub_agent_cancelled"})
                 return
 
@@ -231,8 +231,8 @@ def run_child_runtime(gateway: Any, *, task: str, child_session_id: str, model: 
     token = _CURRENT_CHILD.set({"event": cancel_event, "sessionId": child_session_id, "clientTurnId": client_turn_id})
     watcher.start()
     try:
-        with gateway.runtime_planner.bind_role_instructions(system_prompt, allowed_tools=allowed_tools):
-            raw = gateway.runtime_message(params, agent_name=("sub-agent-worker" if execution_worker else "sub-agent"), child_read_roots=general_read_roots)
+        with turns.runtime_planner.bind_role_instructions(system_prompt, allowed_tools=allowed_tools):
+            raw = turns.run_turn(params, agent_name=("sub-agent-worker" if execution_worker else "sub-agent"), child_read_roots=general_read_roots)
     finally:
         finished.set()
         watcher.join()

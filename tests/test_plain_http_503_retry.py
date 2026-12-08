@@ -4,7 +4,7 @@ import httpx
 import pytest
 from openai import InternalServerError
 from test_runtime_planner_service import RetrySequenceModel, PlannerModelResult, service
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 
 
 def error(*, started=False):

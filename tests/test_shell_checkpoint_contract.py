@@ -44,7 +44,7 @@ def test_native_shell_keeps_current_user_checkpoint_choice(tmp_path, monkeypatch
     tool = PlannerTool('vrcforge_execute_shell', 'Run a command.', 'write', write=True,
                        input_schema={'type': 'object', 'properties': {'command': {'type': 'string'}},
                                      'required': ['command'], 'additionalProperties': False})
-    gateway.runtime_planner._catalog = FakeCatalog(
+    gateway.turns.runtime_planner._catalog = FakeCatalog(
         execution=PlannerCatalogSnapshot(visible_tools=(tool,), routable_tools=(tool,)))
     captured = []
 
@@ -54,7 +54,7 @@ def test_native_shell_keeps_current_user_checkpoint_choice(tmp_path, monkeypatch
                 'session': {'sessionId': 'controlled-shell', 'status': 'running'}}
 
     monkeypatch.setattr(gateway.shell, 'execute', execute)
-    gateway.runtime_message({
+    gateway.turns.run_turn({
         'message': message, 'sessionId': 'shell-skip-session',
         'clientTurnId': 'shell-skip-client', 'projectRoot': str(tmp_path),
         'maxAgenticTurns': 4,

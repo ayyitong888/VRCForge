@@ -13,7 +13,7 @@ from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, run
 from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop
 from agent_gateway import AgentGateway
 from backend.agent.contracts import PlannerModelResult
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from agent_runtime_native_turn import NativeRuntimeTurn
 from agent_runtime_session_state import (
     NATIVE_RUNTIME_CONTEXT_PREFIX, NATIVE_RUNTIME_STATE_PREFIX, project_native_runtime_state_history,
@@ -58,7 +58,7 @@ def _write_gateway(tmp_path, replies, invoked):
 
 
 def _run(gateway, tmp_path, **extra):
-    return gateway.runtime_message({
+    return gateway.turns.run_turn({
         "message": "perform the fixture write",
         "sessionId": "native-continuation-session",
         "clientTurnId": "native-continuation-turn",
@@ -251,7 +251,7 @@ def test_native_settles_approval_wrapper_when_inner_write_result_is_terminal_fai
         "native-recovery-session", binding=binding
     )
     assert restored == snapshot
-    with patch.object(restored_gateway, "runtime_message", side_effect=AssertionError("fresh turn forbidden")):
+    with patch.object(restored_gateway.turns, "run_turn", side_effect=AssertionError("fresh turn forbidden")):
         with pytest.raises(ValueError, match="already settled"):
             restored_gateway.runtime_sessions.settle_native_call(
                 "native-recovery-session",
@@ -338,7 +338,7 @@ def test_native_approval_after_new_owner_message_keeps_exact_receipt(tmp_path, r
     assert runtime_state(model.requests[-1])["pendingApprovals"] == [
         {"approvalId": approval_id, "tool": "fixture_write", "status": "awaiting_user_decision"},
     ]
-    assert "ownedPending" not in gateway.runtime_observe("different-session", str(project))["approvalQueue"]
+    assert "ownedPending" not in gateway.turns.runtime_observe("different-session", str(project))["approvalQueue"]
     old_results = {row["tool_call_id"]: json.loads(row["content"])
                    for row in model.requests[-1]["messages"] if row["role"] == "tool"}
     assert old_results["older-write"]["status"] == "approval_pending"
@@ -388,8 +388,8 @@ def test_native_approval_pending_survives_gateway_restart_and_reject_resume_pair
     ], invoked)
     if legacy_provider_switch:
         # Recreate the storage key and approval freeze used by the previous release.
-        monkeypatch.setattr(gateway, "_scoped_history_binding",
-                            lambda session, project, context=None: gateway.runtime_planner.turn_scope.legacy_native_route(project)[0])
+        monkeypatch.setattr(gateway.turns, "_scoped_history_binding",
+                            lambda session, project, context=None: gateway.turns.runtime_planner.turn_scope.legacy_native_route(project)[0])
     initial = _run(gateway, tmp_path)
     approval_id = initial["approval_id"]
     restarted, model = _write_gateway(tmp_path, [{"role": "assistant", "content": "rejected after restart"}], invoked)
@@ -397,7 +397,7 @@ def test_native_approval_pending_survives_gateway_restart_and_reject_resume_pair
         from contextlib import nullcontext
         from backend.agent.contracts import PlannerTurnMetadata
 
-        monkeypatch.setattr(restarted.runtime_planner.turn_scope.binding, "bind", lambda request: nullcontext(
+        monkeypatch.setattr(restarted.turns.runtime_planner.turn_scope.binding, "bind", lambda request: nullcontext(
             PlannerTurnMetadata(native_binding="new-provider-model-effort", provider_route="a" * 64)))
     approval = restarted.approval_transactions.list_approvals()
     stored = next(item for item in approval if item["id"] == approval_id)
@@ -435,7 +435,7 @@ def test_native_question_answer_continuation_keeps_pending_call_and_matches_answ
         gateway.create_runtime_question,
         effect="session",
     )
-    gateway._runtime_turn_completed = lambda payload: (results.append(payload), completed.set())
+    gateway.turns._runtime_turn_completed = lambda payload: (results.append(payload), completed.set())
     first = _run(gateway, tmp_path)
     assert first["plan"]["nextStep"] == "needs_user_action"
     pending = gateway.runtime_sessions.native_conversation(
@@ -482,13 +482,13 @@ def test_model_request_restores_old_host_reminder_without_relabeling_identical_h
 
     gateway, model, _ = setup_gateway(tmp_path, [{"role": "assistant", "content": "Done"}] * 2)
     params = {"sessionId": "native-session", "projectRoot": str(tmp_path), "message": LOOP_REMINDER}
-    gateway.runtime_message({**params, "clientTurnId": "first", "_humanUserMessageSource": {
+    gateway.turns.run_turn({**params, "clientTurnId": "first", "_humanUserMessageSource": {
         "source": "app_user_message", "sessionId": "native-session", "clientTurnId": "first",
         "projectRoot": str(tmp_path), "message": LOOP_REMINDER}})
     binding = gateway.runtime_sessions._native_conversations["native-session"]["binding"]
     gateway.runtime_sessions.append_native_user("native-session", binding=binding, message=LOOP_REMINDER, human=False, hidden=True)
     gateway.runtime_sessions.append_native_user("native-session", binding=binding, message="fixture feedback", human=False, hidden=True)
-    gateway.runtime_message({**params, "message": "another task", "clientTurnId": "next"})
+    gateway.turns.run_turn({**params, "message": "another task", "clientTurnId": "next"})
     messages = model.requests[-1]["messages"]
     assert [m["role"] for m in messages if m.get("content") == LOOP_REMINDER] == ["user", "system"]
     feedback = next(m for m in messages if "fixture feedback" in str(m.get("content")))
@@ -512,8 +512,8 @@ def test_question_handoff_recovers_earlier_scope_and_continues_after_prerequisit
     gateway.questions.answer(prior["questionId"], {**scope, "answer": "Configure the avatar and all three outfits."})
     unrelated = gateway.questions.create({**scope, "sessionId": "other", "question": "Other?"})["question"]
     gateway.questions.answer(unrelated["questionId"], {**scope, "sessionId": "other", "answer": "No."})
-    gateway._runtime_turn_completed = lambda payload: (results.append(payload), completed.set())
-    first = gateway.runtime_message({**scope, "message": "Continue configuring the project", "clientTurnId": "first",
+    gateway.turns._runtime_turn_completed = lambda payload: (results.append(payload), completed.set())
+    first = gateway.turns.run_turn({**scope, "message": "Continue configuring the project", "clientTurnId": "first",
                                      "maxAgenticTurns": 6})
     assert first["plan"]["nextStep"] == "needs_user_action"
     question = gateway.questions.list(**{"session_id": session, "project_root": str(tmp_path)})["questions"][0]
@@ -580,7 +580,7 @@ def test_native_stop_cancels_only_matching_question_and_allows_same_session_new_
         session_id="other-native-session", include_answered=True
     )["questions"][0]
 
-    cancelled = gateway.request_runtime_cancel(
+    cancelled = gateway.turns.cancellation.request_runtime_cancel(
         {"sessionId": "native-continuation-session", "clientTurnId": "turn-a"}
     )
     assert cancelled["status"] == "cancel_requested"

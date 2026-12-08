@@ -20,7 +20,7 @@ def test_public_audit_schema_matches_strict_handler(tool, valid):
 
 
 def _bind_owner(monkeypatch):
-    monkeypatch.setattr(dashboard.AGENT_GATEWAY, "consume_runtime_task_link", lambda args: (
+    monkeypatch.setattr(dashboard.AGENT_GATEWAY.turns.scope, "consume_runtime_task_link", lambda args: (
         {"taskId": "fixture-task", "sessionId": "fixture-session", "managedVisualCaptureActionIds": ["capture-action"]},
         "fixture-session",
     ))
@@ -111,7 +111,7 @@ def test_native_invalid_audit_can_correct_and_finish(tmp_path, multi):
     gateway, model, _ = setup_gateway(tmp_path, replies)
     # The generic native fixture omits input schemas; bind the production shared descriptor.
     from dataclasses import replace
-    catalog = gateway.runtime_planner._catalog
+    catalog = gateway.turns.runtime_planner._catalog
     fixture_tool = catalog._tool
     catalog._tool = lambda value: replace(fixture_tool(value), block="core", input_schema=
         gateway.external_catalog.shared_agent_tool_descriptor(value.name, write=False, exposure_layer="execution")["inputSchema"]) if value.name == audit_tool else fixture_tool(value)

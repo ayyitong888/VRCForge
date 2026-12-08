@@ -1,6 +1,6 @@
 from copy import deepcopy
 
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from tests.test_native_tool_ordering import Catalog, build
 
 
@@ -77,7 +77,7 @@ def test_independent_leaf_loads_share_one_model_response_and_survive_restart(tmp
         return {"ok": True, "status": "loaded"}
 
     gateway.register_tool("vrcforge_load_internal_tool_block", "When to use: load. When NOT to use: write.", "read/debug", load, effect="session")
-    gateway._runtime_planner._catalog = FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=tools, routable_tools=tools))
+    gateway.turns._runtime_planner._catalog = FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=tools, routable_tools=tools))
     run(gateway, tmp_path, maxAgenticTurns=2)
     assert loaded == ["a", "b"]
     assert len(model.requests) == 2

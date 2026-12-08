@@ -22,7 +22,7 @@ from backend.sessions.runs import AgentRuntimeRunLedger, AgentRuntimeRunLedgerPo
 from agent_task_loop import AgentTaskLoop, prepare_shell_task_continuation
 from backend.tools.contracts import PlannerCatalogSnapshot
 from backend.agent.contracts import PlannerTurnMetadata
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 
 
 class LedgerError(RuntimeError):
@@ -1306,7 +1306,7 @@ def test_gateway_startup_reconcile_dispatches_pending_shell_once_and_marks_deliv
         gateway,
         "resume_runtime_task_after_shell",
         return_value=continuation,
-    ) as resume, patch.object(gateway, "_runtime_turn_completed") as completed:
+    ) as resume, patch.object(gateway.turns, "_runtime_turn_completed") as completed:
         reconciled = gateway.reconcile_runtime_shell_continuations()
         duplicate = gateway.reconcile_runtime_shell_continuations()
 
@@ -1360,7 +1360,7 @@ def test_gateway_live_shell_terminal_claims_before_callback_and_deduplicates_sta
         "taskSeed": {"schema": "vrcforge.agent_task_loop.v2", "taskId": "task-live"},
     }
     with patch.object(gateway, "resume_runtime_task_after_shell", side_effect=resume) as resume_mock, patch.object(
-        gateway,
+        gateway.turns,
         "_runtime_turn_completed",
         side_effect=completed,
     ) as completed_mock:
@@ -1407,7 +1407,7 @@ def test_gateway_dispatch_failure_and_restart_owned_dispatching_never_replay_she
         gateway,
         "resume_runtime_task_after_shell",
         side_effect=RuntimeError("planner failed after the dispatch claim"),
-    ) as resume, patch.object(gateway, "_runtime_turn_completed") as completed:
+    ) as resume, patch.object(gateway.turns, "_runtime_turn_completed") as completed:
         first = gateway.reconcile_runtime_shell_continuations()
         second = gateway.reconcile_runtime_shell_continuations()
 
@@ -1472,7 +1472,7 @@ def test_gateway_shutdown_closes_continuation_admission_and_boundedly_drains_own
         gateway,
         "resume_runtime_task_after_shell",
         side_effect=blocked_resume,
-    ), patch.object(gateway, "_runtime_turn_completed"):
+    ), patch.object(gateway.turns, "_runtime_turn_completed"):
         worker = threading.Thread(target=gateway.reconcile_runtime_shell_continuations)
         worker.start()
         assert entered.wait(1)
@@ -1797,7 +1797,7 @@ def test_shell_terminal_event_after_append_recovers_once_after_gateway_rebuild(t
         restarted,
         "resume_runtime_task_after_shell",
         return_value=continuation,
-    ) as resume, patch.object(restarted, "_runtime_turn_completed") as completed, patch.object(
+    ) as resume, patch.object(restarted.turns, "_runtime_turn_completed") as completed, patch.object(
         type(restarted.shell), "execute", autospec=True
     ) as shell_execute:
         reconciled = restarted.reconcile_runtime_shell_continuations()

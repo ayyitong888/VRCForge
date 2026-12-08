@@ -5,7 +5,7 @@ import json
 import pytest
 import dashboard_server as d
 from agent_task_loop import AgentTaskLoop
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 
 def native(planner, loop, messages=None):
     o={"skillPolicy": loop.planner_projection()["skillPolicy"]}
@@ -72,7 +72,7 @@ def test_gateway_exit_noop_is_completed_action(tmp_path):
     gateway, model, _ = setup_gateway(tmp_path, [
         call("exit", "vrcforge_exit_skill", {"name": "ignored", "reason": "continue"}), finish,
     ])
-    result = gateway.runtime_message({"message": "Continue", "sessionId": "native-session",
+    result = gateway.turns.run_turn({"message": "Continue", "sessionId": "native-session",
         "clientTurnId": "native-turn", "projectRoot": str(tmp_path), "maxAgenticTurns": 4})
     exit_steps = [step for step in result["steps"] if step.get("tool") == "vrcforge_exit_skill"]
     assert len(exit_steps) == 1

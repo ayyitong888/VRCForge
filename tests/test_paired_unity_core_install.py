@@ -77,7 +77,7 @@ def _write_project(root: Path) -> Path:
 
 
 def test_native_avatar_task_can_bootstrap_core_without_a_unity_connection(monkeypatch, tmp_path):
-    from runtime_planner_service import RuntimePlannerService
+    from backend.agent.planner import RuntimePlannerService
     from tests.test_native_permission_modes import _set_mode
     from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, finish
 
@@ -121,7 +121,7 @@ def test_native_avatar_task_can_bootstrap_core_without_a_unity_connection(monkey
         return call("install", install_name, args)
 
     model.replies = iter([load, call("diagnose", status_name, args), install, finish])
-    result = gateway.runtime_message({
+    result = gateway.turns.run_turn({
         "message": "帮我看看头像", "sessionId": "fresh-project", "clientTurnId": "avatar-work",
         "projectRoot": project_path, "maxAgenticTurns": 8,
     })

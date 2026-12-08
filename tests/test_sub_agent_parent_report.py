@@ -14,7 +14,7 @@ from agent_gateway import AgentGateway
 from agent_subagent_runtime import project_child_budget_pause
 from agent_task_loop import TASK_LOOP_SCHEMA, canonical_action_id
 from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from sub_agent_delegate import run_readonly_llm_agent
 from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop
 from tests.test_native_runtime_gateway import call
@@ -49,7 +49,7 @@ def test_one_shot_inspection_reports_resume_capability_to_parent(tmp_path):
                                     handlers={role.id: lambda _p, _c: {"ok": True, "summaryText": "14 packages"}},
                                     task_finished=deliver)
     try:
-        gateway.runtime_message({"message": "Inspect the materials.", "sessionId": "inspection-session",
+        gateway.turns.run_turn({"message": "Inspect the materials.", "sessionId": "inspection-session",
                                  "clientTurnId": "inspection-turn", "projectRoot": str(tmp_path)})
         seed = gateway._parent_report_seed["seed"]
         registry.create_task(role=role.id, task="Inspect package structure", display_name="Inspection",
@@ -58,7 +58,7 @@ def test_one_shot_inspection_reports_resume_capability_to_parent(tmp_path):
         assert finished.wait(3)
         observation = gateway._prepare_subagent_parent_result(delivered[0])["taskContinuation"]["plannerObservation"]
         assert observation["result"]["canResume"] is False
-        assert "canResume" in context_assembly.complete_model_information(gateway.runtime_planner.projection, observation, native_contract=True)
+        assert "canResume" in context_assembly.complete_model_information(gateway.turns.runtime_planner.projection, observation, native_contract=True)
     finally:
         gateway.shutdown_runtime_continuations(0)
 
@@ -79,7 +79,7 @@ def test_parent_model_gets_the_sanitized_child_failure_separate_from_reports(tmp
     role = SubAgentRole(id="test_read", title="Read scope", description="Inspect authorized material")
     registry = SubAgentTaskRegistry(tmp_path / "tasks", roles=[role], handlers={role.id: run}, task_finished=deliver)
     try:
-        gateway.runtime_message({"message": "Inspect the materials.", "sessionId": "parent-session",
+        gateway.turns.run_turn({"message": "Inspect the materials.", "sessionId": "parent-session",
                                  "clientTurnId": "parent-turn", "projectRoot": str(tmp_path)})
         seed = gateway._parent_report_seed["seed"]
         registry.create_task(role=role.id, task="Inspect the authorized material", display_name=role.title,
@@ -244,7 +244,7 @@ def _gateway_case(tmp_path, *, native: bool):
 
     def delegate(params):
         copied = dict(params)
-        seed, _session = gateway.consume_runtime_task_link(copied)
+        seed, _session = gateway.turns.scope.consume_runtime_task_link(copied)
         assert seed is not None
         captured["seed"] = seed
         return {"ok": True, "status": "running", "taskId": "child-report-task"}
@@ -275,7 +275,7 @@ def test_parent_pages_child_final_report_through_owner_model_reader(tmp_path, na
         )
         child["rawScanDiagnostic"] = RAW_SCAN_MARKER
         assert child["finalReport"] == REPORT_TEXT
-        initial = gateway.runtime_message({
+        initial = gateway.turns.run_turn({
             "message": "Review the delegated specialist report.",
             "sessionId": "child-report-parent-session",
             "clientTurnId": "child-report-parent-turn",
@@ -323,7 +323,7 @@ def test_parent_reads_paused_child_coverage_and_owned_report(tmp_path):
          "maxSteps": 4, "tools": []}, threading.Event(),
     )
     try:
-        gateway.runtime_message({"message": "Review the delegated specialist report.",
+        gateway.turns.run_turn({"message": "Review the delegated specialist report.",
                                  "sessionId": "child-report-parent-session", "clientTurnId": "child-report-parent-turn",
                                  "projectRoot": str(tmp_path), "maxAgenticTurns": 8})
         gateway.resume_runtime_task_after_sub_agent({

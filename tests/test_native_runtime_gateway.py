@@ -7,9 +7,10 @@ from unittest.mock import patch
 
 import pytest
 
-from agent_gateway import AgentGateway, explicit_corrective_tool_failure
+from agent_gateway import AgentGateway
+from backend.agent.settlement import explicit_corrective_tool_failure
 from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop
 
 
@@ -104,7 +105,7 @@ def run(gateway, tmp_path, **params):
     request.setdefault("_humanUserMessageSource", {"source": "app_user_message", **{
         key: request[key] for key in ("message", "sessionId", "clientTurnId", "projectRoot")},
     })
-    return gateway.runtime_message(request)
+    return gateway.turns.run_turn(request)
 
 
 def run_planning_continuation(gateway, tmp_path):
@@ -115,8 +116,8 @@ def run_planning_continuation(gateway, tmp_path):
     context = {"objective": params["message"], "sessionId": "native-session",
                "clientTurnId": "native-turn", "projectRoot": str(tmp_path),
                "exposureLayer": "planning"}
-    with gateway.runtime_planner.turn_scope.bind(params):
-        return gateway._runtime_message_impl(
+    with gateway.turns.runtime_planner.turn_scope.bind(params):
+        return gateway.turns.execute(
             params, task_continuation={"context": context, "completion": {"status": "completed"}},
         )
 
@@ -143,7 +144,7 @@ def test_input_overflow_compacts_and_retries_without_replaying_the_read(tmp_path
         reject if reject_retry else {"role": "assistant", "content": "Checked."},
     ])
     compactor = Compactor()
-    gateway.runtime_planner._compactor = compactor
+    gateway.turns.runtime_planner._compactor = compactor
     assert run(gateway, tmp_path, clientTurnId="overflow-seed")["plan"]["nextStep"] == "done"
 
     result = run(gateway, tmp_path)
@@ -201,7 +202,7 @@ def test_automatic_compaction_stream_settles_before_any_continuation_request(tmp
         ordinary_request,
     ])
     compactor = Compactor(hook=compact)
-    gateway.runtime_planner._compactor = compactor
+    gateway.turns.runtime_planner._compactor = compactor
     assert run(gateway, tmp_path, clientTurnId="overflow-seed")["plan"]["nextStep"] == "done"
 
     def observe(delta):
@@ -210,9 +211,9 @@ def test_automatic_compaction_stream_settles_before_any_continuation_request(tmp
             observed.append((elapsed, event["payload"]["status"]))
             compaction_events.append(delta)
 
-    gateway._runtime_timeline_changed = observe
+    gateway.turns._runtime_timeline_changed = observe
     gateway_phases = []
-    gateway._runtime_status_changed = lambda event: gateway_phases.append(event.get("phase"))
+    gateway.turns._runtime_status_changed = lambda event: gateway_phases.append(event.get("phase"))
     result = run(gateway, tmp_path)
     assert observed == [(0, "started"), (113, outcome)] + ([(113, "ordinary_request")] if outcome == "completed" else [])
     for delta, phase in zip(compaction_events, ["compacting_context", "preparing"], strict=True):
@@ -230,8 +231,8 @@ def test_normal_turn_direct_image_reaches_native_provider_without_vision_runner(
     gateway, model, _ = setup_gateway(tmp_path, [
         call("read-1", "vrcforge_read_text_file", {"path": "a.txt"}), finish,
     ])
-    gateway._vision_profile_enabled = lambda: False
-    gateway.vision_analyze_fn = lambda *_args: (_ for _ in ()).throw(AssertionError("vision runner must not run"))
+    gateway.turns._vision_profile_enabled = lambda: False
+    gateway.turns.vision_analyze_fn = lambda *_args: (_ for _ in ()).throw(AssertionError("vision runner must not run"))
     result = run(gateway, tmp_path, attachments=[{
         "id": "image-1", "name": "probe.png", "type": "image/png", "size": 68,
         "dataUrl": "data:image/png;base64,iVBORw0KGgo=", "payloadKind": "data_url",
@@ -631,7 +632,7 @@ def test_native_provider_public_reply_precedes_tool_without_leaking_action_json(
 
     gateway, model, _ = setup_gateway(tmp_path, [progress_receipt(), finish])
     emitted = []
-    gateway._runtime_timeline_changed = emitted.append
+    gateway.turns._runtime_timeline_changed = emitted.append
 
     result = run(gateway, tmp_path)
 
@@ -1217,7 +1218,7 @@ def test_native_queued_calls_skip_request_projection(tmp_path, with_image):
     batch = call("read-1", "vrcforge_read_text_file", {"path": "a.txt"})
     batch["tool_calls"].extend(call("read-2", "vrcforge_read_text_file", {"path": "b.txt"})["tool_calls"])
     gateway, model, invoked = setup_gateway(tmp_path, [batch, finish])
-    planner = gateway.runtime_planner
+    planner = gateway.turns.runtime_planner
     with patch.object(native_context, "build_native_plan_request", wraps=native_context.build_native_plan_request) as builds:
         result = run(gateway, tmp_path, maxAgenticTurns=2, **({"attachments": [{
             "id": "image-1", "name": "probe.png", "type": "image/png", "size": 68,
@@ -1279,7 +1280,7 @@ def test_native_observation_passes_data_through_and_export_layer_scrubs(tmp_path
     gateway, _, _ = setup_gateway(tmp_path, [])
     step = {"tool": "fixture", "status": "executed", "actionId": "action-a",
             "outcome": {"status": "ok", "observed": {"apiKey": "SECRET_SENTINEL"}}}
-    observation = json.dumps(gateway.runtime_planner.projection.observe_result(step))
+    observation = json.dumps(gateway.turns.runtime_planner.projection.observe_result(step))
     assert "SECRET_SENTINEL" in observation, "model face passes execution data through"
     assert "SECRET_SENTINEL" not in _redact_dashboard_text(observation)
 

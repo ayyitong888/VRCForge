@@ -35,7 +35,7 @@ def test_rejected_native_call_gets_current_recipe_then_loads_and_runs(tmp_path, 
     gateway.register_tool("vrcforge_load_internal_tool_block", "When to use: load. When NOT to use: writes.", "read/debug", load, effect="session")
     gateway.register_tool("vrcforge_list_internal_tool_blocks", "When to use: discover. When NOT to use: writes.", "read/debug",
                           lambda _args: {"ok": True, "blocks": [{"name": "files", "toolNames": ["read_text_file"]}]}, write=False)
-    gateway._runtime_planner._catalog = FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=tools, routable_tools=tools))
+    gateway.turns._runtime_planner._catalog = FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=tools, routable_tools=tools))
 
     def recover(request):
         assert not invoked and not load_calls

@@ -114,7 +114,7 @@ def _run_auto(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outputs: list, *,
                 scoped.setattr(type(gateway.runtime_skills), "execute", execute_skill)
             else:
                 scoped.setattr(type(gateway.runtime_skills), "execute", execute)
-            result = gateway.runtime_message({
+            result = gateway.turns.run_turn({
                 "message": "Use the configured provider and complete the task.",
                 "provider": "custom", "model": "loop-model", "session_id": "auto-trunc-session",
                 "client_turn_id": "auto-trunc-turn", "maxAgenticTurns": 8,

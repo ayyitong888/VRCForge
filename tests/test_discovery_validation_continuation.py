@@ -17,7 +17,7 @@ from tests.test_runtime_planner_service import FakeCatalog
 def _discovery_gateway(tmp_path, replies):
     gateway, model, invoked = setup_gateway(tmp_path, replies)
     tools = catalog_tools()
-    gateway.runtime_planner._catalog = FakeCatalog(
+    gateway.turns.runtime_planner._catalog = FakeCatalog(
         planning=PlannerCatalogSnapshot(
             visible_tools=tools,
             routable_tools=tools,

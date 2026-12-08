@@ -26,7 +26,7 @@ def _start_background_shell(gateway, tmp_path: Path, monkeypatch: pytest.MonkeyP
         }
 
     monkeypatch.setattr(gateway.shell, "execute", fake_execute)
-    first = gateway.runtime_message(
+    first = gateway.turns.run_turn(
         {
             "message": "Run the background inspection.",
             "sessionId": "native-shell-session",
@@ -128,7 +128,7 @@ def test_subagent_waits_are_recoverable_activity_until_the_parent_finishes(tmp_p
             "result": {"ok": True, "summaryText": f"Finding {n}"},
         })
 
-    first = gateway.runtime_message({
+    first = gateway.turns.run_turn({
         "sessionId": "parent", "clientTurnId": "user-turn", "projectRoot": str(tmp_path),
         "message": "Read two fixtures using specialists.",
     })
@@ -172,7 +172,7 @@ def test_child_result_then_second_delegation_preserves_wait_without_fabricating_
     ])
     seeds = []
     phases = []
-    gateway._runtime_status_changed = phases.append
+    gateway.turns._runtime_status_changed = phases.append
 
     def delegate(params):
         seeds.append(params["_taskSeed"])
@@ -182,7 +182,7 @@ def test_child_result_then_second_delegation_preserves_wait_without_fabricating_
                           "When to use: read with a specialist. When NOT to use: write files.",
                           "plan/preview", delegate, effect="session")
     parent = {"sessionId": "parent", "clientTurnId": "long:" + "p" * 230, "projectRoot": str(tmp_path)}
-    first = gateway.runtime_message({**parent, "message": "Ask the specialists to read two fixtures."})
+    first = gateway.turns.run_turn({**parent, "message": "Ask the specialists to read two fixtures."})
     assert first["plan"]["nextStep"] == "waiting_for_tool", first
     assert first["plan"]["reason"] == "sub_agent_pending"
     assert not first["plan"].get("reply")
@@ -297,7 +297,7 @@ def test_native_shell_stop_path_settles_call_without_resampling_and_allows_next_
         lambda owner_id: (cancelled_owners.append(owner_id) or ["shell-async-1"]),
     )
 
-    cancelled = gateway.request_runtime_cancel(
+    cancelled = gateway.turns.cancellation.request_runtime_cancel(
         {"sessionId": "native-shell-session", "clientTurnId": "native-shell-turn", "reason": "user_stop"}
     )
     assert cancelled["status"] == "cancel_requested"
@@ -318,7 +318,7 @@ def test_native_shell_stop_path_settles_call_without_resampling_and_allows_next_
     assert len(shell_results) == 1
     assert "failed" in shell_results[0]["content"]
 
-    next_turn = gateway.runtime_message(
+    next_turn = gateway.turns.run_turn(
         {
             "message": "Continue after the stop.",
             "sessionId": "native-shell-session",

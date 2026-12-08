@@ -5,7 +5,7 @@ import copy
 import json
 
 from external_mcp_result_projection import project_result
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from backend.context.observations import sanitize_planner_observation_text
 from agent_tool_result_reader import bind_tool_result_context, read_tool_result, result_continuation
 from wardrobe_outfit_workflow_service import WardrobeArtifactReadPorts, WardrobeArtifactReadService

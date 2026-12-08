@@ -5,7 +5,7 @@ from agent_native_history_store import project_native_binding
 import json
 
 from agent_gateway import AgentGateway
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop
 from tests.test_native_runtime_gateway import NativeModel, NativeTurn, finish
 from tests.test_runtime_planner_service import FakeCatalog
@@ -85,7 +85,7 @@ def test_one_native_response_runs_two_independent_reads_once_each(tmp_path):
     )
     gateway.bind_runtime_planner(planner)
 
-    result = gateway.runtime_message({
+    result = gateway.turns.run_turn({
         "message": "Read two independent records and report their names.",
         "sessionId": "two-independent-reads",
         "clientTurnId": "two-independent-reads-turn",

@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import pytest
 
 from backend.tools.contracts import PlannerCatalogSnapshot, PlannerSkill, PlannerTool
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 
 
 @dataclass

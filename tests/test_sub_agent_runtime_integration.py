@@ -45,7 +45,7 @@ def _finish(request):
 
 def _child_gateway(tmp_path, replies):
     gateway, model, invoked = setup_gateway(tmp_path, replies)
-    gateway.runtime_planner.turn_scope.binding = RecordingTurn()
+    gateway.turns.runtime_planner.turn_scope.binding = RecordingTurn()
     return gateway, model, invoked
 
 
@@ -68,7 +68,7 @@ def test_child_uses_real_runtime_loop_for_two_readonly_tools_then_final(tmp_path
         _finish,
     ])
     result = _run(gateway, tmp_path)
-    assert gateway.runtime_planner.turn_scope.binding.requests[0]["model"] == "fixture-child-model"
+    assert gateway.turns.runtime_planner.turn_scope.binding.requests[0]["model"] == "fixture-child-model"
     assert [item.get("path") for item in invoked] == ["a.txt", "b.txt"]
     assert len(model.requests) == 3
     assert result["ok"] is True
@@ -91,7 +91,7 @@ def test_unity_child_can_inspect_a_renderer_on_its_first_model_turn(tmp_path, mo
     gateway.register_tool(name, original.description, original.category,
                           lambda args: reads.append(args) or {"ok": True}, write=False)
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
-    gateway.runtime_planner._catalog = server.create_runtime_planner_catalog()
+    gateway.turns.runtime_planner._catalog = server.create_runtime_planner_catalog()
     result = _run(gateway, tmp_path, project_path=str(project), max_steps=5)
     assert [args["gameObjectPath"] for args in reads] == ["Donor/Tail"]
     assert result["ok"] and len(model.requests) == 2
@@ -110,8 +110,8 @@ def test_child_input_credits_its_author_and_keeps_selected_materials_separate(tm
     messages = model.requests[0]["messages"]
     task_role = "user" if source == "user" else "system"
     task_message = next(item for item in messages if item["role"] == task_role and task in item["content"])
-    with gateway.runtime_planner.turn_scope.bind({"model": "fixture-child-model", "projectRoot": str(tmp_path)}):
-        binding = gateway.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
+    with gateway.turns.runtime_planner.turn_scope.bind({"model": "fixture-child-model", "projectRoot": str(tmp_path)}):
+        binding = gateway.turns.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
     snapshot = gateway._runtime_session_state.native_conversation("child-session-1", binding=binding)
     human = [snapshot["messages"][index]["content"] for index in snapshot["humanUserMessageIndices"]]
     assert human == ([task] if source == "user" else [])
@@ -227,7 +227,7 @@ def test_delegated_child_uses_parent_general_read_scope_not_model_text(tmp_path,
         assert not service._registry._threads[task_id].is_alive()
         task = service.get_task(task_id)["task"]
         assert task["projectPath"] == str(project)
-        assert child.runtime_planner.turn_scope.binding.requests[0]["projectRoot"] == str(project)
+        assert child.turns.runtime_planner.turn_scope.binding.requests[0]["projectRoot"] == str(project)
         assert "generalReadRoots" not in task
         if granted:
             assert task["status"] == "completed" and reads[0]["text"] == "source bytes"
@@ -270,7 +270,7 @@ def test_parent_omitting_role_runs_general_readonly_child_without_project(tmp_pa
         effect="session",
     )
     try:
-        parent_result = parent.runtime_message({
+        parent_result = parent.turns.run_turn({
             "message": request["task"], "sessionId": "general-parent", "planMode": plan_mode,
         })
         assert parent_result["planMode"] is plan_mode
@@ -368,7 +368,7 @@ def test_outfit_inspection_delegates_native_child_and_delivers_exact_scanner_rec
         effect="session",
     )
     try:
-        parent.runtime_message({
+        parent.turns.run_turn({
             "message": request["task"], "sessionId": "outfit-parent-session",
             "projectRoot": str(project), "model": "fixture-parent-model",
         })
@@ -381,7 +381,7 @@ def test_outfit_inspection_delegates_native_child_and_delivers_exact_scanner_rec
         detail = service.get_task(task_id)["task"]
         assert detail["handler"] == "llm_readonly"
         assert detail["childSessionId"] and detail["childSessionId"] != "outfit-parent-session"
-        assert child.runtime_planner.turn_scope.binding.requests[0]["model"] == "fixture-child-model"
+        assert child.turns.runtime_planner.turn_scope.binding.requests[0]["model"] == "fixture-child-model"
         first_child_request = child_model.requests[0]
         visible = _native_available_tool_names(first_child_request)
         assert inspect_tool in visible and "vrcforge_read_text_file" not in visible
@@ -502,7 +502,7 @@ def test_natural_child_repeated_read_failure_is_error_without_final_report(tmp_p
 def test_child_failure_does_not_copy_prose_or_private_notice_data_into_error(tmp_path, monkeypatch):
     gateway, _, _ = _child_gateway(tmp_path, [])
     report = "A model-written report is not a runtime diagnostic."
-    monkeypatch.setattr(gateway, "runtime_message", lambda *_args, **_kwargs: {"plan": {
+    monkeypatch.setattr(gateway.turns, "run_turn", lambda *_args, **_kwargs: {"plan": {
         "nextStep": "planner_failed", "reply": report,
         "hardError": {"code": "provider_connection_failed", "message": r"Unable to open C:\private\workspace, api_key=secret-fixture",
                       "detail": {"location": r"D:\private\artifact", "token": "secret-detail"}},
@@ -552,20 +552,20 @@ def test_package_child_continues_owner_scoped_source_and_delivers_latest_invento
 
 def test_child_history_system_prompt_and_model_are_bound_without_parent_history(tmp_path):
     gateway, model, _ = _child_gateway(tmp_path, [_finish])
-    with gateway.runtime_planner.turn_scope.bind({"model": "fixture-child-model", "projectRoot": str(tmp_path)}):
-        binding = gateway.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
+    with gateway.turns.runtime_planner.turn_scope.bind({"model": "fixture-child-model", "projectRoot": str(tmp_path)}):
+        binding = gateway.turns.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
     gateway._runtime_session_state.begin_native_turn(
         "parent-session", binding=binding, turn_id="parent-turn",
         message="PARENT PRIVATE HISTORY SENTINEL")
-    parent_instructions = context_instructions.read_global_instructions(gateway.runtime_planner._global_instructions)
+    parent_instructions = context_instructions.read_global_instructions(gateway.turns.runtime_planner._global_instructions)
     result = _run(gateway, tmp_path)
     request = model.requests[0]
     messages = request["messages"] if isinstance(request, dict) else request.messages
     assert "PARENT PRIVATE HISTORY SENTINEL" not in json.dumps(messages)
     instructions = request["instructions"] if isinstance(request, dict) else request.instructions
     assert "Use evidence from both reads." in instructions
-    assert context_instructions.read_global_instructions(gateway.runtime_planner._global_instructions) == parent_instructions
-    bound = gateway.runtime_planner.turn_scope.binding.requests[1]
+    assert context_instructions.read_global_instructions(gateway.turns.runtime_planner._global_instructions) == parent_instructions
+    bound = gateway.turns.runtime_planner.turn_scope.binding.requests[1]
     assert bound.get("sessionId") == "child-session-1" or bound.get("session_id") == "child-session-1"
     assert gateway._runtime_session_state.native_conversation(
         "child-session-1", binding=binding) is not None
@@ -680,10 +680,10 @@ def test_role_allowlist_filters_native_and_legacy_tool_catalogs_including_empty_
     assert "vrcforge_read_tool_result" in exposed
     assert "vrcforge_search_text" not in exposed
 
-    with gateway.runtime_planner.bind_role_instructions(
+    with gateway.turns.runtime_planner.bind_role_instructions(
         "Role instructions", allowed_tools=("vrcforge_read_text_file",),
     ):
-        legacy_allowed_prompt = prompt_projection.build_llm_plan_prompt(gateway.runtime_planner.projection,
+        legacy_allowed_prompt = prompt_projection.build_llm_plan_prompt(gateway.turns.runtime_planner.projection,
             "Read selected project files.", [], observe={"planMode": True},
             exposure_layer="planning", project_context_active=True,
             project_path=str(tmp_path), global_instructions="", project_instructions="",
@@ -691,8 +691,8 @@ def test_role_allowlist_filters_native_and_legacy_tool_catalogs_including_empty_
     assert "vrcforge_read_text_file" in legacy_allowed_prompt
     assert "vrcforge_search_text" not in legacy_allowed_prompt
 
-    with gateway.runtime_planner.bind_role_instructions("Role instructions", allowed_tools=()):
-        legacy_prompt = prompt_projection.build_llm_plan_prompt(gateway.runtime_planner.projection,
+    with gateway.turns.runtime_planner.bind_role_instructions("Role instructions", allowed_tools=()):
+        legacy_prompt = prompt_projection.build_llm_plan_prompt(gateway.turns.runtime_planner.projection,
             "Read selected project files.", [], observe={"planMode": True},
             exposure_layer="planning", project_context_active=True,
             project_path=str(tmp_path), global_instructions="", project_instructions="",
@@ -757,7 +757,7 @@ def test_registry_cancel_watcher_interrupts_provider_waiting_for_child_cancel(tm
                 time.sleep(.01)
             raise AssertionError("cancel watcher did not reach the blocked provider")
 
-    gateway.runtime_planner._model = WaitingProvider()
+    gateway.turns.runtime_planner._model = WaitingProvider()
     result_holder = []
     errors = []
 

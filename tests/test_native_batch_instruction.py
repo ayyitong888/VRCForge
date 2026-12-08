@@ -5,7 +5,7 @@ import pytest
 import json
 
 from backend.tools.contracts import PlannerCatalogSnapshot
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 
 
 class Catalog:

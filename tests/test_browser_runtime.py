@@ -13,7 +13,7 @@ import dashboard_server as dashboard
 from backend.desktop.browser_service import BrowserService, _SENSITIVE_NAVIGATION
 from agent_gateway import AgentGateway
 from dashboard_api_models import AgentQuestionAnswerRequest, AgentRuntimeMessageRequest
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, runtime_state
 
 
@@ -238,7 +238,7 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
             assert question["header"] == "Open a website"
             assert url.rstrip("/") in question["question"] and not visited.is_set()
             if decision == "stop_open":
-                gateway.request_runtime_cancel({"sessionId": "browser-session", "clientTurnId": "browser-turn"})
+                gateway.turns.cancellation.request_runtime_cancel({"sessionId": "browser-session", "clientTurnId": "browser-turn"})
                 assert not gateway.questions.list(session_id="browser-session")["questions"]
                 assert not visited.is_set()
                 return

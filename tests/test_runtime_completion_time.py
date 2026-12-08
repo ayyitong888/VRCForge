@@ -1,5 +1,6 @@
 """Terminal timestamps use durable run time across delivery and reconnect."""
 
+from backend.agent import loop as turn_loop
 import asyncio
 import json
 from dataclasses import replace
@@ -88,7 +89,7 @@ def test_gateway_http_terminal_and_replay_share_one_time(tmp_path, cancel):
         if payload.get("phase") == "preparing":
             preparing.append((payload, gateway.runtime_runs.read_events(limit=0)))
 
-    gateway._runtime_status_changed = observe_status
+    gateway.turns._runtime_status_changed = observe_status
     result = run(gateway, tmp_path)
     terminal = next(row for row in gateway.runtime_runs.read_events(limit=0)
                     if row.get("event") == "runtime_turn_completed")
@@ -137,14 +138,14 @@ def test_gateway_exception_broadcast_and_replay_share_terminal_time(tmp_path, mo
     published = []
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit", runtime_turn_completed=published.append)
 
-    def fail(params, **_kwargs):
+    def fail(_engine, params, **_kwargs):
         params.update(_runtimeTurnStarted=True, _resolvedRuntimeSessionId="session",
                       _resolvedRuntimeTurnId="turn", _resolvedRuntimeClientTurnId="client")
         raise AgentGatewayError("Offline fixture failure", status_code=409)
 
-    monkeypatch.setattr(gateway, "_runtime_message_impl_body", fail)
+    monkeypatch.setattr(turn_loop, "run_turn_body", fail)
     with pytest.raises(AgentGatewayError):
-        gateway._runtime_message_impl({"message": "Fixture"})
+        gateway.turns.execute({"message": "Fixture"})
     terminal = next(row for row in gateway.runtime_runs.read_events(limit=0)
                     if row.get("event") == "runtime_turn_completed")
     assert published[0]["completedAt"] == terminal["createdAt"]
@@ -161,10 +162,10 @@ def test_completion_model_uses_provider_receipt_not_configured_model(tmp_path, m
     params = {"message": "Finish", "sessionId": "native-session", "clientTurnId": "native-turn",
               "projectRoot": str(tmp_path), "model": "configured-alias", "maxAgenticTurns": 5}
     if source == "foreground_completed":
-        response = gateway.runtime_message(params)
+        response = gateway.turns.run_turn(params)
     else:
-        with gateway.runtime_planner.turn_scope.bind(params):
-            response = gateway._runtime_message_impl(params, task_continuation={
+        with gateway.turns.runtime_planner.turn_scope.bind(params):
+            response = gateway.turns.execute(params, task_continuation={
                 "source": source,
                 "context": {"objective": "Finish", "sessionId": "native-session", "projectRoot": str(tmp_path)},
                 "completion": {"status": "completed"},
@@ -180,15 +181,15 @@ def test_exception_model_uses_last_actual_response_without_config_fallback(tmp_p
     published = []
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit", runtime_turn_completed=published.append)
 
-    def fail(params, **_kwargs):
+    def fail(_engine, params, **_kwargs):
         params.update(_runtimeTurnStarted=True, _resolvedRuntimeSessionId="session",
                       _resolvedRuntimeTurnId="turn", _resolvedRuntimeClientTurnId="client",
                       _runtimeFailureProgress={"model": reported_model})
         raise AgentGatewayError("Offline fixture failure", status_code=409)
 
-    monkeypatch.setattr(gateway, "_runtime_message_impl_body", fail)
+    monkeypatch.setattr(turn_loop, "run_turn_body", fail)
     with pytest.raises(AgentGatewayError):
-        gateway._runtime_message_impl({"message": "Fixture", "model": "configured-alias"})
+        gateway.turns.execute({"message": "Fixture", "model": "configured-alias"})
     assert published[0].get("model", "") == reported_model
     assert gateway.runtime_runs.list_runtime_continuations()[0].get("model", "") == reported_model
 

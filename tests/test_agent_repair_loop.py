@@ -54,7 +54,7 @@ def test_configured_loop_reads_real_chat_diagnostic_before_approved_repair(tmp_p
         configured = _configured_service(tmp_path / "provider.json", base_url, "responses")
         with _isolated_gateway(tmp_path) as gateway:
             with patch.object(dashboard_server._RUNTIME_PLANNER_TURN, "configuration", configured):
-                result = gateway.runtime_message({"message": "Inspect the selected project chat store.", "provider": "custom", "model": "loop-model", "projectRoot": str(project), "session_id": "repair-loop", "client_turn_id": "repair-loop-turn", "maxAgenticTurns": 3})
+                result = gateway.turns.run_turn({"message": "Inspect the selected project chat store.", "provider": "custom", "model": "loop-model", "projectRoot": str(project), "session_id": "repair-loop", "client_turn_id": "repair-loop-turn", "maxAgenticTurns": 3})
     assert result["plan"]["nextStep"] == "done", result
     assert result["steps"][0]["tool"] == "vrcforge_load_internal_tool_block"
     assert result["steps"][1]["tool"] == "vrcforge_inspect_project_chat_store"
@@ -96,7 +96,7 @@ def test_configured_loop_pending_approval_then_independent_readback(tmp_path: Pa
         configured = _configured_service(tmp_path / "provider-first.json", base_url, "responses")
         with _isolated_gateway(tmp_path) as gateway:
             with patch.object(dashboard_server._RUNTIME_PLANNER_TURN, "configuration", configured), patch.object(dashboard_server.DASHBOARD_LOGS, "manager", diagnostic_logger):
-                pending = gateway.runtime_message({"message": "Inspect and repair the corrupt project chat store after my approval.", "provider": "custom", "model": "loop-model", "projectRoot": str(project), "session_id": "repair-pending", "client_turn_id": "repair-pending-turn", "maxAgenticTurns": 5})
+                pending = gateway.turns.run_turn({"message": "Inspect and repair the corrupt project chat store after my approval.", "provider": "custom", "model": "loop-model", "projectRoot": str(project), "session_id": "repair-pending", "client_turn_id": "repair-pending-turn", "maxAgenticTurns": 5})
                 assert pending["steps"][0]["tool"] == "vrcforge_read_recent_logs"
                 assert any(log["message"] == "chat-corruption-fixture-needs-inspection" for log in pending["steps"][0]["result"]["logs"])
                 step = pending["steps"][-1]
@@ -119,7 +119,7 @@ def test_configured_loop_pending_approval_then_independent_readback(tmp_path: Pa
         configured = _configured_service(tmp_path / "provider-second.json", base_url, "responses")
         with _isolated_gateway(tmp_path) as gateway:
             with patch.object(dashboard_server._RUNTIME_PLANNER_TURN, "configuration", configured):
-                readback = gateway.runtime_message({"message": "Read the repaired project chat store and report its health.", "provider": "custom", "model": "loop-model", "projectRoot": str(project), "session_id": "repair-readback", "client_turn_id": "repair-readback-turn", "maxAgenticTurns": 3})
+                readback = gateway.turns.run_turn({"message": "Read the repaired project chat store and report its health.", "provider": "custom", "model": "loop-model", "projectRoot": str(project), "session_id": "repair-readback", "client_turn_id": "repair-readback-turn", "maxAgenticTurns": 3})
     assert readback["plan"]["nextStep"] == "done", readback
     assert readback["steps"][0]["result"]["status"] == "missing"
     assert len(first_records) == 3
@@ -166,7 +166,7 @@ def test_configured_loop_recovers_interrupted_apply_after_human_confirmation(tmp
         with _provider_protocol_loopback("responses", responses, records) as base_url:
             configured = _configured_service(tmp_path / "recovery-provider.json", base_url, "responses")
             with patch.object(dashboard_server._RUNTIME_PLANNER_TURN, "configuration", configured), patch.object(dashboard_server.DASHBOARD_LOGS, "manager", diagnostic_logger):
-                pending = gateway.runtime_message({"message": "Inspect the interrupted write and request my confirmation before resolving it.", "provider": "custom", "model": "loop-model", "projectRoot": str(project), "session_id": "recover-pending", "client_turn_id": "recover-pending-turn", "maxAgenticTurns": 6})
+                pending = gateway.turns.run_turn({"message": "Inspect the interrupted write and request my confirmation before resolving it.", "provider": "custom", "model": "loop-model", "projectRoot": str(project), "session_id": "recover-pending", "client_turn_id": "recover-pending-turn", "maxAgenticTurns": 6})
                 assert pending["steps"][0]["tool"] == "vrcforge_read_recent_logs"
                 assert any(log["message"] == "interrupted-apply-fixture-needs-inspection" for log in pending["steps"][0]["result"]["logs"])
                 step = pending["steps"][-1]
@@ -176,7 +176,7 @@ def test_configured_loop_recovers_interrupted_apply_after_human_confirmation(tmp
                 gateway.approval_transactions.approve(request_id)
                 applied = gateway.approval_transactions.apply_approved({"approvalId": request_id})
                 assert applied["ok"], applied
-                verified = gateway.runtime_message({"message": "Independently read recovery status after the approved resolution.", "provider": "custom", "model": "loop-model", "projectRoot": str(project), "session_id": "recover-readback", "client_turn_id": "recover-readback-turn", "maxAgenticTurns": 3})
+                verified = gateway.turns.run_turn({"message": "Independently read recovery status after the approved resolution.", "provider": "custom", "model": "loop-model", "projectRoot": str(project), "session_id": "recover-readback", "client_turn_id": "recover-readback-turn", "maxAgenticTurns": 3})
         assert verified["plan"]["nextStep"] == "done", verified
         assert verified["steps"][0]["result"]["blockingWrites"] is False
         assert Path(checkpoint["archivePath"]).exists()

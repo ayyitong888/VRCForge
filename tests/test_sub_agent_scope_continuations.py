@@ -47,42 +47,42 @@ def test_explicit_read_root_survives_restart_for_exact_session(tmp_path, continu
     unmentioned.write_text("Sibling must stay outside scope.", encoding="utf-8")
     home = tmp_path / "gateway"
     gateway, _, reads = _scoped_read_fixture(home, source)
-    first = gateway.runtime_message(_app_params(project, f'Read "{source}"'))
+    first = gateway.turns.run_turn(_app_params(project, f'Read "{source}"'))
     assert reads == ["Authorized exact file."]
 
     restarted, roots, restarted_reads = _scoped_read_fixture(home, source, "read-after-restart")
     params = _app_params(project, "Try again.", client="next-turn")
     if continuation == "short-user":
-        restarted.runtime_message(params)
+        restarted.turns.run_turn(params)
     else:
         params.pop("_humanUserMessageSource")
         context = {
             "sessionId": first["sessionId"], "turnId": first["turnId"],
             "clientTurnId": first["clientTurnId"], "projectRoot": str(project),
         }
-        with restarted.runtime_planner.turn_scope.bind(params):
-            restarted._runtime_message_impl(params, task_continuation={"source": continuation, "context": context})
+        with restarted.turns.runtime_planner.turn_scope.bind(params):
+            restarted.turns.execute(params, task_continuation={"source": continuation, "context": context})
     assert restarted_reads == ["Authorized exact file."]
     assert Path(roots[0][-1]) == source
 
     sibling_gateway, _, sibling_reads = _scoped_read_fixture(home, unmentioned, "read-sibling")
-    sibling_gateway.runtime_message(_app_params(project, "Try the sibling.", client="sibling-turn"))
+    sibling_gateway.turns.run_turn(_app_params(project, "Try the sibling.", client="sibling-turn"))
     assert not sibling_reads
 
     for mode in ("another-session", "external-owner"):
         other_gateway, other_roots, other_reads = _scoped_read_fixture(home, source, mode)
         if mode == "another-session":
-            other_gateway.runtime_message(_app_params(project, "Try again.", session="new-session"))
+            other_gateway.turns.run_turn(_app_params(project, "Try again.", session="new-session"))
         else:
             untrusted = _app_params(project, "Try again.", client="external-turn")
             del untrusted["_humanUserMessageSource"]
-            other_gateway.runtime_message({**untrusted, "_runtimeExternalAgent": True}, agent_name="external-agent")
+            other_gateway.turns.run_turn({**untrusted, "_runtimeExternalAgent": True}, agent_name="external-agent")
         assert Path(source) not in {Path(root) for root in other_roots[0]}
         assert not other_reads
 
     restarted.runtime_sessions.discard_session(first["sessionId"])
     deleted_gateway, _, deleted_reads = _scoped_read_fixture(home, source)
-    deleted_gateway.runtime_message(_app_params(project, "Try again.", client="after-delete"))
+    deleted_gateway.turns.run_turn(_app_params(project, "Try again.", client="after-delete"))
     assert not deleted_reads
 
 
@@ -102,11 +102,11 @@ def test_authored_question_answer_can_grant_a_new_root_but_its_wrapper_cannot(tm
                "clientTurnId": "original-client", "projectRoot": str(project)}
     continuation = {"source": "question_answered", "context": context, "questionId": "fixture-question",
                     "authenticatedQuestionAnswer": {**context, "questionId": "fixture-question", "answer": f'Read "{source}"'}}
-    with gateway.runtime_planner.turn_scope.bind(params):
-        gateway._runtime_message_impl(params, task_continuation=continuation)
+    with gateway.turns.runtime_planner.turn_scope.bind(params):
+        gateway.turns.execute(params, task_continuation=continuation)
     assert reads == ["New authorized reference."]
     restarted, _, forbidden = _scoped_read_fixture(home, other, "read-wrapper")
-    restarted.runtime_message(_app_params(project, "Try again.", client="next-turn"))
+    restarted.turns.run_turn(_app_params(project, "Try again.", client="next-turn"))
     assert not forbidden
     assert restarted.runtime_sessions.general_read_roots("fixture-session") == (str(source.resolve()),)
 
@@ -133,7 +133,7 @@ def test_already_granted_read_root_does_not_authorize_a_write(tmp_path, monkeypa
         return {"status": "awaiting_approval", "outcome": {"status": "awaiting_approval"}}
 
     monkeypatch.setattr(AgentApprovalTransactionService, "_execute_write_request", observe_request)
-    gateway.runtime_message(_app_params(project, f'Only read "{outside}".'))
+    gateway.turns.run_turn(_app_params(project, f'Only read "{outside}".'))
     assert attempted[0]["_generalAllowedRoots"] == [str(project.resolve())]
     assert gateway.runtime_sessions.general_read_roots("fixture-session") == (str(outside.resolve()),)
     assert not target.exists()
@@ -147,7 +147,7 @@ def test_full_access_parent_hands_host_read_roots_to_read_only_child(tmp_path, m
     target = outside / "source.txt"
     target.write_text("Host-bound file.", encoding="utf-8")
     roots = (str(outside.resolve()),)
-    monkeypatch.setattr("agent_gateway.host_scope_roots", lambda: list(roots))
+    monkeypatch.setattr("backend.agent.turn_input.host_scope_roots", lambda: list(roots))
     child, child_roots, reads = _scoped_read_fixture(tmp_path / "child", target)
     parent, _, _ = setup_gateway(tmp_path / "parent", [
         call("delegate", "vrcforge_delegate_subagent", {"task": "Read the reference."}),
@@ -156,15 +156,15 @@ def test_full_access_parent_hands_host_read_roots_to_read_only_child(tmp_path, m
     _set_mode(parent, "roslyn_full_auto")
 
     def delegate(_params):
-        result = child.runtime_message(
+        result = child.turns.run_turn(
             {"message": "Read the assigned source.", "sessionId": "child-session", "clientTurnId": "child-turn",
              "projectRoot": str(project)},
-            agent_name="sub-agent", child_read_roots=parent.runtime_subagent_read_roots(),
+            agent_name="sub-agent", child_read_roots=parent.turns.scope.runtime_subagent_read_roots(),
         )
         return {"ok": True, "task": {"id": "fixture-task", "status": "completed"}, "result": result.get("ok")}
 
     parent.register_tool("vrcforge_delegate_subagent", "Run one read-only worker.", "plan/preview", delegate, effect="session")
-    parent.runtime_message(_app_params(project, "Delegate a read."))
+    parent.turns.run_turn(_app_params(project, "Delegate a read."))
     assert child_roots == [roots]
     assert reads == ["Host-bound file."]
     assert parent.runtime_sessions.general_read_roots("fixture-session") == ()

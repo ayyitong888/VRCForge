@@ -93,7 +93,7 @@ def test_answer_reaches_production_planner_model_port_without_credentials(tmp_pa
         return {"text": json.dumps({"action": "reply", "reply": "Answer received."})}
 
     bind_test_runtime_planner(gateway, model)
-    first = gateway.runtime_message({"message": "Ask where the material is.", "sessionId": "wire-fixture",
+    first = gateway.turns.run_turn({"message": "Ask where the material is.", "sessionId": "wire-fixture",
                                      "clientTurnId": "wire-client", "projectRoot": str(tmp_path)})
     assert first["plan"]["nextStep"] == "needs_user_action"
     question = gateway.questions.list(session_id="wire-fixture")["questions"][0]

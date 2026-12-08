@@ -14,7 +14,7 @@ def test_runtime_catalog_and_directory_exclude_non_callable_control_endpoints(la
     catalog = host.create_runtime_planner_catalog().read(layer, project_context_active=True)
     assert not blocked.intersection(tool.runtime_name for tool in catalog.visible_tools)
     assert not blocked.intersection(tool.runtime_name for tool in catalog.routable_tools)
-    leaves = scoped_catalog.internal_tool_block_leaves(host.AGENT_GATEWAY.runtime_planner.catalog_view.read(layer, project_context_active=True))
+    leaves = scoped_catalog.internal_tool_block_leaves(host.AGENT_GATEWAY.turns.runtime_planner.catalog_view.read(layer, project_context_active=True))
     assert "unity_agent_message" not in {row["name"] for row in leaves}
     payload, rejection = planner_responses.native_action_payload(
         native_call("unity_agent_message"), list(catalog.visible_tools), catalog=catalog,

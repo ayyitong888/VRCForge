@@ -1079,8 +1079,8 @@ def test_suggest_accept_is_the_only_path_into_memory_and_runtime_prompt(
     assert "scopeKey" not in candidate
 
     before = env.client.get("/api/app/agent/memory", params={"scope": "user"}).json()
-    before_observe = dashboard_server.AGENT_GATEWAY.runtime_observe()
-    before_prompt = context_assembly.message_with_runtime_context(dashboard_server.AGENT_GATEWAY.runtime_planner.projection,   # noqa: SLF001
+    before_observe = dashboard_server.AGENT_GATEWAY.turns.runtime_observe()
+    before_prompt = context_assembly.message_with_runtime_context(dashboard_server.AGENT_GATEWAY.turns.runtime_planner.projection,   # noqa: SLF001
         "continue",
         before_observe,
     )
@@ -1096,8 +1096,8 @@ def test_suggest_accept_is_the_only_path_into_memory_and_runtime_prompt(
     assert listed["count"] == 1
     assert listed["memories"][0]["source"] == "consolidation_review"
     assert listed["memories"][0]["text"] == candidate["proposedText"]
-    observe = dashboard_server.AGENT_GATEWAY.runtime_observe()
-    prompt = context_assembly.message_with_runtime_context(dashboard_server.AGENT_GATEWAY.runtime_planner.projection,   # noqa: SLF001
+    observe = dashboard_server.AGENT_GATEWAY.turns.runtime_observe()
+    prompt = context_assembly.message_with_runtime_context(dashboard_server.AGENT_GATEWAY.turns.runtime_planner.projection,   # noqa: SLF001
         "continue",
         observe,
     )
@@ -1187,9 +1187,9 @@ def test_reject_and_defer_never_enter_memory(
     )
     assert response.status_code == 200, response.text
     assert env.client.get("/api/app/agent/memory", params={"scope": "user"}).json()["count"] == 0
-    prompt = context_assembly.message_with_runtime_context(dashboard_server.AGENT_GATEWAY.runtime_planner.projection,   # noqa: SLF001
+    prompt = context_assembly.message_with_runtime_context(dashboard_server.AGENT_GATEWAY.turns.runtime_planner.projection,   # noqa: SLF001
         "continue",
-        dashboard_server.AGENT_GATEWAY.runtime_observe(),
+        dashboard_server.AGENT_GATEWAY.turns.runtime_observe(),
     )
     assert candidate["proposedText"] not in prompt
 

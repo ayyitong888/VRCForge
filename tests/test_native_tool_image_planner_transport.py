@@ -5,7 +5,7 @@ from copy import deepcopy
 
 from PIL import Image
 from responses_native_protocol import build_responses_input
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from backend.agent.contracts import PlannerTurnMetadata
 from tests.native_planner_fixture import NativePlannerFixture
 from test_native_context_compaction import Compactor, fixture as compaction_fixture

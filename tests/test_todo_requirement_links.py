@@ -16,8 +16,8 @@ def seed_graph(gateway, session_id, project_root, *requirements):
         **{node_id: {"kind": kind, "text": text, "userRequirement": True, "evidence": evidence}
            for node_id, kind, text in requirements},
     }}, fold=False)
-    with gateway.runtime_planner.turn_scope.bind({}):
-        binding = gateway.runtime_planner.turn_scope.native_conversation_binding(project_root)
+    with gateway.turns.runtime_planner.turn_scope.bind({}):
+        binding = gateway.turns.runtime_planner.turn_scope.native_conversation_binding(project_root)
     state = gateway.runtime_sessions
     state.begin_native_turn(session_id, binding=binding, turn_id="old", message="Finish the outfit")
     state.append_native_assistant(session_id, binding=binding,
@@ -118,7 +118,7 @@ def test_native_progress_tool_maps_live_todo_before_next_model_request(tmp_path)
                           "plan/preview", gateway.progress_writes.create, write=False)
     seed_graph(gateway, "session", project, ("fit", "goal", "Adjust the fit"))
     assert "requirementIds" in UNITY_READ_TOOL_INPUT_SCHEMAS[tool]["properties"]
-    gateway.runtime_message({"message": "Continue", "sessionId": "session", "clientTurnId": "turn",
+    gateway.turns.run_turn({"message": "Continue", "sessionId": "session", "clientTurnId": "turn",
                              "projectRoot": project, "maxAgenticTurns": 2})
     before = next(payload for row in model.requests[0]["messages"] if (payload := model_handoff_payload(row)))
     after = next(payload for row in model.requests[1]["messages"] if (payload := model_handoff_payload(row)))
@@ -159,9 +159,9 @@ def test_legacy_progress_tool_maps_decision_on_the_next_plan(tmp_path):
             return PlannerModelResult(json.dumps(actions[len(self.prompts) - 1]))
 
     model = Model()
-    gateway.runtime_planner._model = model
-    gateway.runtime_planner.turn_scope.binding = FakeTurn(PlannerTurnMetadata())
-    gateway.runtime_message({
+    gateway.turns.runtime_planner._model = model
+    gateway.turns.runtime_planner.turn_scope.binding = FakeTurn(PlannerTurnMetadata())
+    gateway.turns.run_turn({
         "message": "Continue", "sessionId": "general", "clientTurnId": "turn", "_projectContextActive": False,
         "history": [{"role": "agent", "text": MODEL_HANDOFF_PREFIX + json.dumps(graph)}], "maxAgenticTurns": 2,
     })

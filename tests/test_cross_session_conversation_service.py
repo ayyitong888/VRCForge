@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from backend.agent import loop as turn_loop
 import copy
 import threading
 import time
@@ -432,10 +433,10 @@ class CrossSessionConversationServiceTests(unittest.TestCase):
             gateway.bind_runtime_planner(planner_service())
             harness = Harness()
             service = harness.service()
-            service._submit_steer = gateway.submit_runtime_steer
+            service._submit_steer = gateway.turns.steering.submit_runtime_steer
             harness.busy.add("offscreen")
 
-            def body(params, **_kwargs):
+            def body(_engine, params, **_kwargs):
                 params.update(_resolvedRuntimeSessionId="offscreen-session",
                               _resolvedRuntimeTurnId="last-runtime-turn",
                               _resolvedRuntimeClientTurnId="active-turn")
@@ -448,11 +449,11 @@ class CrossSessionConversationServiceTests(unittest.TestCase):
                 self.assertEqual(note["status"], "delivered_to_active_turn")
                 return {"ok": True, "plan": {"nextStep": "done"}}
 
-            with patch.object(gateway, "_runtime_message_impl_body", side_effect=body):
-                outcome = gateway._runtime_message_impl({})
+            with patch.object(turn_loop, "run_turn_body", side_effect=body):
+                outcome = gateway.turns.execute({})
             self.assertNotIn("deferredSteerFollowups", outcome)
             self.assertNotIn("deferredSteerFollowupOutcomes", outcome)
-            self.assertEqual(gateway.list_runtime_followups(session_id="offscreen", include_terminal=False), [])
+            self.assertEqual(gateway.turns.steering.list_runtime_followups(session_id="offscreen", include_terminal=False), [])
             harness.busy.clear()
             self.assertEqual(service.process_pending(), 0)
             saved = harness.chats["offscreen"]["items"][-1]

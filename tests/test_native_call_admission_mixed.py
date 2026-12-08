@@ -173,7 +173,7 @@ def test_unload_revokes_queued_read_before_local_read_prefetch(tmp_path):
                   _read("safe-first", "a.txt"), call("revoked", name, {}), _read("safe-last", "b.txt")),
         {"role": "assistant", "content": "Read the available files."},
     ])
-    gateway.runtime_planner._catalog = Catalog()
+    gateway.turns.runtime_planner._catalog = Catalog()
     gateway.runtime_sessions.load_internal_tool_block_selected("native-session", block, [name])
 
     def unload_block(args):

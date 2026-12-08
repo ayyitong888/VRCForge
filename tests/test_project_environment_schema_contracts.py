@@ -75,7 +75,7 @@ def test_projectless_setup_block_exposes_only_host_lifecycle_tools():
     def leaf_names(layer):
         return {
             leaf["name"]
-            for leaf in scoped_catalog.internal_tool_block_leaves(dashboard.AGENT_GATEWAY.runtime_planner.catalog_view.read(layer, project_context_active=False))
+            for leaf in scoped_catalog.internal_tool_block_leaves(dashboard.AGENT_GATEWAY.turns.runtime_planner.catalog_view.read(layer, project_context_active=False))
             if leaf["block"] == block and leaf["name"].startswith("unity_")
         }
 

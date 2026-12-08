@@ -190,8 +190,8 @@ def test_gateway_clears_both_recovered_page_failures_and_preserves_final():
         return {"planner": "llm", "reply": "衣柜 is Int.", "nextStep": "done", "continueLoop": False,
             "completionClaim": {"satisfied": True, "evidenceActionIds": [s["actionId"] for s in states if s.get("status")=="executed"]}}
     try:
-        with patch.object(type(gateway._runtime_skill_executor), "execute", autospec=True, side_effect=execute), patch.object(gateway.runtime_planner, "plan_agent_turn", side_effect=planner):
-            result = gateway.runtime_message({"message": "Read wardrobe parameter", "session_id": "recovered-page"})
+        with patch.object(type(gateway._runtime_skill_executor), "execute", autospec=True, side_effect=execute), patch.object(gateway.turns.runtime_planner, "plan_agent_turn", side_effect=planner):
+            result = gateway.turns.run_turn({"message": "Read wardrobe parameter", "session_id": "recovered-page"})
         assert result["plan"]["nextStep"] == "done"
         assert result["plan"]["reply"] == "衣柜 is Int."
         assert all(s["status"] == "superseded" for s in final_states[1:3])

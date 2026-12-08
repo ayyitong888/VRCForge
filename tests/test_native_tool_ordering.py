@@ -7,7 +7,7 @@ import json
 import pytest
 
 from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from backend.context.observations import planner_tool_usage_description
 
 

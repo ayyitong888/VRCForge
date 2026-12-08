@@ -16,7 +16,7 @@ import dashboard_server
 from agent_gateway import AgentGateway
 from agent_question_service import AgentQuestionServiceError
 from package_install_workflow_service import PackageInstallWorkflowService
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from tests.test_native_runtime_continuations import _run, _write_gateway
 from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, finish, run
 from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop
@@ -167,7 +167,7 @@ def _write_gateway_for_mode(
 
 
 def _question_run(gateway: AgentGateway, tmp_path: Path, *, client_turn_id: str) -> dict:
-    return gateway.runtime_message({
+    return gateway.turns.run_turn({
         "message": "ask before continuing",
         "sessionId": "permission-mode-question",
         "clientTurnId": client_turn_id,
@@ -187,7 +187,7 @@ def test_native_question_answer_continuation_uses_same_owner_in_all_permission_m
         {"role": "assistant", "content": "continued"},
     ])
     _set_mode(gateway, mode)
-    gateway._runtime_turn_completed = lambda payload: (completed.append(payload), completed_event.set())
+    gateway.turns._runtime_turn_completed = lambda payload: (completed.append(payload), completed_event.set())
 
     first = _question_run(gateway, tmp_path, client_turn_id=f"question-{mode}")
     assert first["plan"]["nextStep"] == "needs_user_action"
@@ -426,7 +426,7 @@ def test_native_question_stop_is_exact_and_blocks_only_that_continuation(
         session_id="permission-mode-question", include_answered=True,
     )["questions"][0]
 
-    cancelled = gateway.request_runtime_cancel({
+    cancelled = gateway.turns.cancellation.request_runtime_cancel({
         "sessionId": "permission-mode-question",
         "clientTurnId": client_turn_id,
     })

@@ -45,7 +45,7 @@ def test_background_relay_dispatch_overlaps_independent_chats_and_serializes_eac
 
     gateway, model, _ = setup_gateway(tmp_path, [model_step] * 3)
     monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(host, "RUNTIME_QUEUE_PORT", gateway)
+    monkeypatch.setattr(host, "RUNTIME_QUEUE_PORT", gateway.turns.steering)
     monkeypatch.setattr(host, "EVENT_BUS", DashboardEventBus(host.DASHBOARD_LOGS.write_socket_warning))
     monkeypatch.setattr(host, "_CROSS_SESSION_CONVERSATION_SERVICE", None)
     monkeypatch.setattr(chat_project_index, "chat_transcripts_path", lambda: tmp_path / "app-chats.json")
@@ -104,5 +104,5 @@ def test_background_relay_dispatch_overlaps_independent_chats_and_serializes_eac
 
     asyncio.run(exercise())
     assert len(model.requests) == 3
-    assert [item["status"] for item in gateway.list_runtime_followups(session_id="glossary")] == ["acked", "acked"]
-    assert [item["status"] for item in gateway.list_runtime_followups(session_id="import-test")] == ["acked"]
+    assert [item["status"] for item in gateway.turns.steering.list_runtime_followups(session_id="glossary")] == ["acked", "acked"]
+    assert [item["status"] for item in gateway.turns.steering.list_runtime_followups(session_id="import-test")] == ["acked"]

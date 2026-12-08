@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import tests.test_agent_loop_p0 as loop_fixture
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 
 
 class NonblockingQuestionProviderFailureTests(unittest.TestCase):
@@ -82,10 +82,10 @@ class NonblockingQuestionProviderFailureTests(unittest.TestCase):
                 },
             }
 
-        with patch.object(self.gateway.runtime_planner, "plan_agent_turn", side_effect=plans), patch.object(
+        with patch.object(self.gateway.turns.runtime_planner, "plan_agent_turn", side_effect=plans), patch.object(
             type(self.gateway.runtime_skills), "execute", autospec=True, side_effect=fake_skill
         ):
-            return self.gateway.runtime_message({
+            return self.gateway.turns.run_turn({
                 "message": "Inspect independently, then continue the requested work.",
                 "provider": "deepseek", "providerLabel": "DeepSeek",
                 "model": "deepseek-chat", "session_id": session_id,

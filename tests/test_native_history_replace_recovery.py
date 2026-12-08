@@ -7,7 +7,7 @@ import pytest
 
 import agent_native_history_store as history
 from tests.test_native_runtime_gateway import call, finish, run, setup_gateway
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 
 
 def denied():

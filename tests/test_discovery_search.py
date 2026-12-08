@@ -4,7 +4,7 @@ import pytest
 
 import dashboard_server
 from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from tool_discovery_search import search_tool_leaves
 from tests.test_runtime_planner_service import FakeCatalog
 
@@ -286,7 +286,7 @@ def test_planning_query_filters_write_tools_before_search(monkeypatch):
         def read(self, exposure_layer, *, project_context_active=True):
             return catalog
 
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.runtime_planner, "_catalog", Catalog())
+    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.turns.runtime_planner, "_catalog", Catalog())
     result = dashboard_server.load_internal_tool_block({
         "sessionId": "discovery-planning-filter",
         "query": "FX animator",
@@ -344,7 +344,7 @@ def test_repeated_loader_call_reuses_session_without_second_state_mutation(monke
         def read(self, exposure_layer, *, project_context_active=True):
             return catalog
 
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.runtime_planner, "_catalog", Catalog())
+    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.turns.runtime_planner, "_catalog", Catalog())
     state = dashboard_server.AGENT_GATEWAY.runtime_sessions
     original = type(state).load_internal_tool_block_selected
     mutations = []

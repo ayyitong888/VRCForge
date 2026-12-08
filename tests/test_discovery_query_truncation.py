@@ -73,7 +73,7 @@ def test_host_overlong_search_remains_read_only_and_returns_original_result_meta
         def read(self, *args, **kwargs):
             return snapshot
 
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.runtime_planner, "_catalog", Catalog())
+    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.turns.runtime_planner, "_catalog", Catalog())
     session = "overlong-discovery-read-only"
     state = dashboard_server.AGENT_GATEWAY.runtime_sessions
     before = state.internal_tool_selections(session)

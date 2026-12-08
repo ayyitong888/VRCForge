@@ -60,7 +60,7 @@ def test_legacy_runtime_compaction_offsets_prompt_or_pauses_at_trigger(monkeypat
     fixture = AgentLoopP0Tests("test_loaded_skill_policy_blocks_disallowed_tool_then_allows_real_evidence")
     fixture.setUp()
     gateway = fixture.gateway
-    planner = gateway.runtime_planner
+    planner = gateway.turns.runtime_planner
     original = (planner._model, planner._compactor, planner.turn_scope.binding, planner._desktop)
     model = SequentialLegacyModel()
     compactor = DeterministicLegacyCompactor()
@@ -113,7 +113,7 @@ def test_legacy_runtime_compaction_offsets_prompt_or_pauses_at_trigger(monkeypat
              "result": result}
             for i, result in enumerate(shell_results, 1)
         ]) as shell_execute:
-            result = gateway.runtime_message({
+            result = gateway.turns.run_turn({
                 "message": "Run the five fixture actions and report their observations.",
                 "history": history,
                 "session_id": "legacy-compaction-replay-session",

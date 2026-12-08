@@ -99,7 +99,7 @@ def test_authenticated_composer_application_permission_uses_mode(tmp_path, monke
         assert delivered == ["VCC", "Explorer"]
         return {"ok": True}
 
-    monkeypatch.setattr(gateway, "_runtime_message_impl", capture)
+    monkeypatch.setattr(gateway.turns, "execute", capture)
     response = asyncio.run(dashboard.app_agent_runtime_message(AgentRuntimeMessageRequest.model_validate({
         **turn, "projectType": "unity", "message": message,
     })))

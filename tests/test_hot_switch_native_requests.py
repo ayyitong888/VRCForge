@@ -41,7 +41,7 @@ def test_project_recovery_flags_reach_the_native_provider_request(tmp_path, monk
         listed = records.list_interrupted_apply_recoveries({"projectRoot": str(project)})
         assert not listed["blockingWrites"]
         assert len(listed["recoveries"]) == 3
-        result = gateway.runtime_message({
+        result = gateway.turns.run_turn({
             "message": "Read the project recovery status.", "sessionId": "recovery-session",
             "clientTurnId": "recovery-turn", "projectRoot": str(project),
         })
@@ -111,7 +111,7 @@ def test_cross_model_history_keeps_calls_and_results_in_each_target_protocol():
 
 def test_deepseek_thinking_receives_unsigned_calls_as_quoted_history_but_replays_its_own_trace():
     from backend.agent.contracts import PlannerTurnMetadata
-    from runtime_planner_service import RuntimePlannerService
+    from backend.agent.planner import RuntimePlannerService
 
     planner = RuntimePlannerService(catalog=None, desktop=None, model=None)
     def transaction(origin, call_id, reasoning=None):
@@ -162,7 +162,7 @@ def test_three_physical_requests_switch_protocols_between_two_tool_receipts(tmp_
             monkeypatch.setattr(host._RUNTIME_PLANNER_TURN, "configuration", config)
             monkeypatch.setattr(host.PROVIDER_MODEL_CATALOG, "resolve_context_limit", lambda *_: 128_000)
             monkeypatch.setattr(type(gateway.runtime_skills), "execute", read)
-            result = gateway.runtime_message({"message":"Check the two files.", "session_id":"switch-protocol",
+            result = gateway.turns.run_turn({"message":"Check the two files.", "session_id":"switch-protocol",
                                              "client_turn_id":"one", "maxAgenticTurns":4})
     assert result["plan"]["nextStep"] == "done", (result["plan"].get("plannerFailure"), [r["path"] for r in a_records+b_records])
     assert observed == ["vrcforge_read_text_file"] * 2

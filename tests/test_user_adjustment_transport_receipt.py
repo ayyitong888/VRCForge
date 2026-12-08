@@ -52,7 +52,7 @@ def test_failed_exit_also_rejects_previously_supported_raw_result_wrapper(tmp_pa
 def test_real_app_prepare_parks_runtime_before_next_provider(tmp_path, monkeypatch):
     raw = app_execution_result(tmp_path)
     gateway, calls = scripted_gateway(tmp_path, monkeypatch, raw)
-    result = gateway.runtime_message({"message": "prepare test", "sessionId": "s",
+    result = gateway.turns.run_turn({"message": "prepare test", "sessionId": "s",
                                       "clientTurnId": "c", "projectRoot": str(tmp_path)})
     assert len(calls) == 1
     assert result["plan"]["nextStep"] == "await_user_instruction"

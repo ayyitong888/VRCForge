@@ -16,7 +16,7 @@ from native_tool_images import collect_tool_images
 from responses_native_protocol import build_responses_input
 from scene_capture_preview import publish_scene_capture_preview
 from backend.agent.contracts import PlannerTurnMetadata
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from tests.native_planner_fixture import NativePlannerFixture
 from test_native_context_guard import _Catalog, _Desktop, _NativeModel, _Turn
 from test_texture_asset_preview import ASSET, preview_env

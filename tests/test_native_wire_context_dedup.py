@@ -17,7 +17,7 @@ from agent_runtime_session_state import (
 from context_compaction import MODEL_HANDOFF_PREFIX
 from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
 from backend.agent.contracts import PlannerTurnMetadata
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from backend.context.instructions import _merged_slot_context
 from tests.test_native_context_compaction import Compactor, fixture, plan, runtime_contexts
 from tests.test_native_context_guard import _Desktop, _NativeModel, _Turn

@@ -71,7 +71,7 @@ def test_host_stop_does_not_restart_after_failed_process_event(tmp_path, monkeyp
     ])
     calls, seed = _start_background_shell(gateway, tmp_path, monkeypatch)
     monkeypatch.setattr(gateway.shell, 'cancel_owner', lambda owner_id: ['shell-async-1'])
-    gateway.request_runtime_cancel({'sessionId': 'native-shell-session', 'clientTurnId': 'native-shell-turn', 'reason': 'user_stop'})
+    gateway.turns.cancellation.request_runtime_cancel({'sessionId': 'native-shell-session', 'clientTurnId': 'native-shell-turn', 'reason': 'user_stop'})
     before = len(model.requests)
     _finish_shell(gateway, seed, cancelled=True, exit_code=1)
     assert len(model.requests) == before

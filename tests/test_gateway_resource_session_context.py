@@ -63,16 +63,16 @@ def test_runtime_sessions_and_exception_restore_resource_owner(tmp_path, monkeyp
         return {"text": json.dumps({"action": "reply", "reply": "done"})}
     bind_test_runtime_planner(gateway, respond)
     for session in ("a", "b"):
-        gateway.runtime_message({"message": "hello", "sessionId": session, "clientTurnId": session})
+        gateway.turns.run_turn({"message": "hello", "sessionId": session, "clientTurnId": session})
         assert gateway.resources.context.get() is None
     assert [gateway.resources.read_mcp_resource(r["operationResource"])["structuredContent"]["contextId"] for r in captures] == ["runtime:a", "runtime:b"]
     def fail(*args, **kwargs):
         assert gateway.resources.context.get() == "runtime:c"
         raise RuntimeError("fixture")
-    monkeypatch.setattr(gateway, "runtime_observe", fail)
+    monkeypatch.setattr(gateway.turns, "runtime_observe", fail)
     with gateway.resources.resource_context("outer"):
         with pytest.raises(RuntimeError):
-            gateway.runtime_message({"message": "hello", "sessionId": "c", "clientTurnId": "c"})
+            gateway.turns.run_turn({"message": "hello", "sessionId": "c", "clientTurnId": "c"})
         assert gateway.resources.context.get() == "outer"
 
 

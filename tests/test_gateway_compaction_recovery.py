@@ -167,7 +167,7 @@ def test_stored_compaction_source_is_rebound_and_readable_in_each_turn():
                 "skillParams": request["arguments"], "continueLoop": True, "nextStep": "call_skill"}
 
     try:
-        with patch.object(gateway.runtime_planner, "plan_agent_turn", side_effect=plan):
+        with patch.object(gateway.turns.runtime_planner, "plan_agent_turn", side_effect=plan):
             # The second provider reads the same session's native record by
             # identity after switching to a route with no native binding.
             ref = {field: recovery[field] for field in ("sourceDigest", "summaryDigest", "summarySource")}
@@ -175,8 +175,8 @@ def test_stored_compaction_source_is_rebound_and_readable_in_each_turn():
                 ({"compactionRecovery": [recovery]}, PlannerTurnMetadata(native_binding="fixture-native")),
                 ({"compactionRecoveryRefs": [ref]}, PlannerTurnMetadata()),
             ]:
-                with patch.object(gateway.runtime_planner.turn_scope.binding, "bind", return_value=nullcontext(metadata)):
-                    response = gateway.runtime_message({"message": "Recall the earlier facts",
+                with patch.object(gateway.turns.runtime_planner.turn_scope.binding, "bind", return_value=nullcontext(metadata)):
+                    response = gateway.turns.run_turn({"message": "Recall the earlier facts",
                         "session_id": "recovery-reader", **payload})
                 assert response["plan"]["nextStep"] == "done"
                 assert response["plan"]["completionClaim"]["evidenceActionIds"] == [response["plan"]["task"]["actions"][-1]["actionId"]]
@@ -223,8 +223,8 @@ def test_gateway_state_has_one_bounded_catalog_and_all_twenty_entries_are_pageab
                 "skillParams": request["arguments"], "continueLoop": True, "nextStep": "call_skill"}
 
     try:
-        with patch.object(gateway.runtime_planner, "plan_agent_turn", side_effect=plan):
-            response = gateway.runtime_message({"message": "Read the recovery catalog", "session_id": "catalog-reader",
+        with patch.object(gateway.turns.runtime_planner, "plan_agent_turn", side_effect=plan):
+            response = gateway.turns.run_turn({"message": "Read the recovery catalog", "session_id": "catalog-reader",
                                                 "compactionRecovery": recoveries})
             assert response["plan"]["nextStep"] == "done"
             assert response["plan"]["completionClaim"]["evidenceActionIds"] == [response["plan"]["task"]["actions"][-1]["actionId"]]
@@ -249,9 +249,9 @@ def test_invalid_archive_is_rejected_before_model_call(archive):
     fixture = _Fixture("test_loaded_skill_policy_blocks_disallowed_tool_then_allows_real_evidence")
     fixture.setUp()
     try:
-        with patch.object(fixture.gateway.runtime_planner, "plan_agent_turn") as planner:
+        with patch.object(fixture.gateway.turns.runtime_planner, "plan_agent_turn") as planner:
             with pytest.raises(AgentGatewayError):
-                fixture.gateway.runtime_message({"message": "recall", "compactionRecovery": archive})
+                fixture.gateway.turns.run_turn({"message": "recall", "compactionRecovery": archive})
             planner.assert_not_called()
     finally:
         fixture.tearDown()

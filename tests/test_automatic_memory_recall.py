@@ -31,7 +31,7 @@ def test_fresh_session_gets_project_source_locator_without_its_conversation_summ
         return {"summary": "Keep the fitted wardrobe; validation remains unfinished.",
                 "sourceIds": [evidence.source_id], "usage": {}}
     run(pipeline, [evidence], invoke)
-    observed = gateway.runtime_observe("fresh-independent-session", str(project))
+    observed = gateway.turns.runtime_observe("fresh-independent-session", str(project))
     assert observed["session"]["turnCount"] == 0
     assert observed["session"]["restoredFromTranscript"] is False
     assert observed["automaticMemory"]["sources"] == [{"chatId": evidence.source_id}]
@@ -39,9 +39,9 @@ def test_fresh_session_gets_project_source_locator_without_its_conversation_summ
     assert "validation remains unfinished" not in prompt
     assert "Source chatId: " + evidence.source_id in prompt
     assert "Source detail" not in prompt
-    assert gateway.runtime_observe("other", str(tmp_path / "other"))["automaticMemory"]["summary"] == ""
+    assert gateway.turns.runtime_observe("other", str(tmp_path / "other"))["automaticMemory"]["summary"] == ""
     enabled["crossSessionEnabled"] = False
-    assert gateway.runtime_observe("disabled", str(project))["automaticMemory"]["summary"] == ""
+    assert gateway.turns.runtime_observe("disabled", str(project))["automaticMemory"]["summary"] == ""
 
 
 def test_user_summary_recalled_with_real_chat_source_and_project_scope_isolated(tmp_path):
@@ -74,7 +74,7 @@ def test_user_summary_recalled_with_real_chat_source_and_project_scope_isolated(
         "summary": "Project wardrobe remains unfinished.",
         **({"sourceIds": [evidence.source_id]} if payload["phase"] == "consolidate" else {}),
     })
-    general = gateway.runtime_observe("new-general-session", "")
+    general = gateway.turns.runtime_observe("new-general-session", "")
     assert "Prefer concise answers" in general["automaticMemory"]["summary"]
     assert "Project wardrobe" not in general["automaticMemory"]["summary"]
     assert general["automaticMemory"]["sources"] == [{"chatId": "general-chat-real-id"}]
@@ -82,11 +82,11 @@ def test_user_summary_recalled_with_real_chat_source_and_project_scope_isolated(
     prompt = context_assembly.message_with_runtime_context(service().projection, "Help", general)
     assert "Source chatId: general-chat-real-id" in prompt
     assert sources[0].source_id not in prompt
-    scoped = gateway.runtime_observe("new-project-session", str(project))["automaticMemory"]
+    scoped = gateway.turns.runtime_observe("new-project-session", str(project))["automaticMemory"]
     assert "Prefer concise answers" in scoped["summary"]
     assert "Project wardrobe" not in scoped["summary"]
     assert scoped["sources"] == [{"chatId": evidence.source_id}]
-    other = gateway.runtime_observe("other-project-session", str(tmp_path / "other"))["automaticMemory"]
+    other = gateway.turns.runtime_observe("other-project-session", str(tmp_path / "other"))["automaticMemory"]
     assert "Project wardrobe" not in other["summary"]
     assert other["sources"] == []
 
@@ -142,7 +142,7 @@ def test_native_reply_attributes_only_current_cited_memories(tmp_path, scope):
         "text": "Prefer bullet lists.", "scope": "user",
     })["memory"]
     gateway.memory_access.create({"text": "Unused preference.", "scope": "user"})
-    raw = gateway.runtime_observe("preflight", project_root)["automaticMemory"]["items"]
+    raw = gateway.turns.runtime_observe("preflight", project_root)["automaticMemory"]["items"]
     selected["automatic"] = raw[-1]
     assert selected["automatic"]["scope"] == "user"
     assert selected["automatic"]["source"] == "automatic_summary"
@@ -192,11 +192,11 @@ def test_native_reply_cites_an_older_memory_from_a_successful_list_receipt(tmp_p
     ])
     register_memory_tools(gateway, lambda _ids: None)
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(gateway.runtime_planner, "_catalog", dashboard_server.create_runtime_planner_catalog())
+    monkeypatch.setattr(gateway.turns.runtime_planner, "_catalog", dashboard_server.create_runtime_planner_catalog())
     older.update(gateway.memory_access.create({"text": "My palette is cerulean.", "scope": "user"})["memory"])
     for index in range(12):
         gateway.memory_access.create({"text": f"Newer preference {index}.", "scope": "user"})
-    response = gateway.runtime_message({"message": "Recall my palette.", "sessionId": "listed-memory-session"})
+    response = gateway.turns.run_turn({"message": "Recall my palette.", "sessionId": "listed-memory-session"})
     assert len(model.requests) == 2
     assert older["memoryId"] not in json.dumps(model.requests[0]["messages"])
     assert response.get("memoryUsage") == [{"id": older["memoryId"], "text": older["text"]}], response["plan"]

@@ -17,7 +17,7 @@ from agent_runtime_input import RuntimeInputSource
 from agent_scan_result_policy import SCAN_RESULT_CONTINUATION_POLICY_V2 as SCAN_RESULT_CONTINUATION_POLICY, is_scan_result_policy_message
 from agent_output_truncation import CONTINUE_MESSAGE
 from backend.agent.contracts import PlannerTurnMetadata
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from backend.context.budget import estimate_runtime_context_tokens
 from tests.test_native_context_guard import _Catalog, _Desktop, _NativeModel, _Turn
 

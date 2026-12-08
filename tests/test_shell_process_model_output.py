@@ -19,7 +19,7 @@ from agent_tool_result_reader import (
     retain_model_information,
 )
 from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from backend.context.observations import sanitize_planner_observation_text
 
 
@@ -121,7 +121,7 @@ def test_running_process_reads_settle_without_reusing_a_write_receipt(tmp_path, 
             catalog=_TestRuntimePlannerCatalog(gateway), desktop=_TestRuntimePlannerDesktop(gateway),
             model=model, turn=NativeTurn(),
         ))
-        response = gateway.runtime_message({
+        response = gateway.turns.run_turn({
             "message": "Read the current shell process output.", "sessionId": session,
             "clientTurnId": "read-output", "projectRoot": str(tmp_path), "projectType": "general",
             "_projectContextActive": False, "maxAgenticTurns": 5,
@@ -155,7 +155,7 @@ def test_harness_finishes_yielded_foreground_shell_after_independent_work(
     gateway.register_tool(tool, "When to use: control an existing process. When NOT to use: start one.",
                           "supervised-write", gateway.control_shell_tool, write=True)
     try:
-        response = gateway.runtime_message({"message": "Run the check, read the file, and wait for completion.",
+        response = gateway.turns.run_turn({"message": "Run the check, read the file, and wait for completion.",
             "sessionId": "shell-inline", "clientTurnId": "single-turn", "projectRoot": str(tmp_path),
             "projectType": "general", "_projectContextActive": False, "maxAgenticTurns": 7})
         assert response["plan"]["nextStep"] == ("tool_failed" if exit_code else "done"), response["plan"]

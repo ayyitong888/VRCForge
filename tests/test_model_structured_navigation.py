@@ -1,7 +1,7 @@
 from backend.context import assembly as context_assembly
 from backend.context import observations
 from types import SimpleNamespace
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from backend.context.observations import sanitize_planner_observation_text
 from backend.tools.contracts import PlannerCatalogSnapshot
 from agent_tool_result_reader import result_continuation, retain_model_information

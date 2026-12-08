@@ -11,7 +11,7 @@ SHAPES = "unity_scan_blendshapes"
 
 
 def _execution_leaves():
-    return scoped_catalog.internal_tool_block_leaves(dashboard_server.AGENT_GATEWAY.runtime_planner.catalog_view.read(
+    return scoped_catalog.internal_tool_block_leaves(dashboard_server.AGENT_GATEWAY.turns.runtime_planner.catalog_view.read(
         "execution", project_context_active=True
     ))
 

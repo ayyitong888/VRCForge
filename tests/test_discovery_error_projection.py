@@ -48,7 +48,7 @@ def test_invalid_native_block_projects_frozen_legal_blocks_without_dispatch(tmp_
         block="files",
         write=False,
     )
-    gateway.runtime_planner._catalog = FakeCatalog(
+    gateway.turns.runtime_planner._catalog = FakeCatalog(
         planning=PlannerCatalogSnapshot(
             visible_tools=(loader, read), routable_tools=(loader, read)
         )

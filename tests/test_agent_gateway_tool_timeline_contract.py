@@ -6,7 +6,7 @@ import pytest
 
 @pytest.mark.parametrize("action_kind", ["write", "shell", "skill"])
 def test_gateway_emits_pairable_request_with_honest_stage(action_kind):
-    tree = ast.parse(Path("agent_gateway.py").read_text(encoding="utf-8"))
+    tree = ast.parse(Path("backend/agent/loop.py").read_text(encoding="utf-8"))
     for node in ast.walk(tree):
         body = getattr(node, "body", None)
         if not isinstance(body, list):

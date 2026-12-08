@@ -60,7 +60,7 @@ def test_pending_approval_restart_preserves_native_result_link_without_planner(t
     result = run(gateway, tmp_path, message="Restore the preview")
     approval_id = result["approval_id"]
     restarted, _, invoked = _write_gateway_for_mode(tmp_path, [])
-    restarted._runtime_planner = None
+    restarted.turns._runtime_planner = None
     restarted.approval_transactions.approve(approval_id)
     original = restarted.approval_transactions._runtime_run_append
 

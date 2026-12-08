@@ -30,10 +30,10 @@ def test_gateway_shell_policy_uses_registered_identity_before_approval(tmp_path,
     }, "outcome": {"status": "ok", "summary": "Guide loaded"}}
     # The normal shell owner retains approval authority. No process is launched;
     # this fixture models its pending result, never an approved execution.
-    with patch.object(gateway.runtime_planner, "plan_agent_turn", side_effect=lambda *_a, **_k: next(plans)) as planner, \
+    with patch.object(gateway.turns.runtime_planner, "plan_agent_turn", side_effect=lambda *_a, **_k: next(plans)) as planner, \
          patch.object(type(gateway.runtime_skills), "execute", return_value=loaded), \
          patch.object(gateway.shell, "execute", return_value={"ok": True, "status": "pending_approval", "approval_id": "fixture"}) as execute:
-        result = gateway.runtime_message({"message": "Use fixture guide", "cwd": str(tmp_path),
+        result = gateway.turns.run_turn({"message": "Use fixture guide", "cwd": str(tmp_path),
                                           "workspace_root": str(tmp_path), "_projectContextActive": False})
     if permitted:
         execute.assert_called_once()

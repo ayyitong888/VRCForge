@@ -340,7 +340,7 @@ def test_external_request_does_not_receive_app_user_source_authority(monkeypatch
     assert "_humanUserMessageSource" not in dashboard_server.agent_runtime_request_payload(request)
     captured = {}
     monkeypatch.setattr(dashboard_server, "authenticate_agent_request", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "runtime_message",
+    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.turns, "run_turn",
                         lambda params, **_kwargs: captured.update(params) or {"ok": True})
     dashboard_server.agent_runtime_message(object(), request)
     assert "_humanUserMessageSource" not in captured
@@ -374,7 +374,7 @@ def test_app_route_overwrites_client_supplied_source_marker(monkeypatch):
         projectRoot="D:/Project",
     )
     captured = {}
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "runtime_message",
+    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.turns, "run_turn",
                         lambda params, **_kwargs: captured.update(params) or {"ok": True})
     asyncio.run(dashboard_server.app_agent_runtime_message(request))
     source = captured["_humanUserMessageSource"]
@@ -444,12 +444,12 @@ def test_internal_write_argument_choice_uses_current_owner_message(monkeypatch):
                 "checkpointChoice": {"mode": "skip", "quote": quote},
             },
         }
-        monkeypatch.setattr(gateway.runtime_planner, "plan_agent_turn", lambda *_a, **_k: plan)
+        monkeypatch.setattr(gateway.turns.runtime_planner, "plan_agent_turn", lambda *_a, **_k: plan)
         def capture(_self, tool, args, agent, **kwargs):
             captured.append((args, kwargs["task_context"]))
             return {"ok": True, "status": "needs_approval", "outcome": {"status": "needs_approval"}}
         monkeypatch.setattr(AgentApprovalTransactionService, "_execute_write_request", capture)
-        gateway.runtime_message({
+        gateway.turns.run_turn({
             "message": quote, "projectPath": str(project), "projectRoot": str(project),
             "session_id": "owner-session", "client_turn_id": "owner-turn",
             "_humanUserMessageSource": {"source": "app_user_message", "message": quote,

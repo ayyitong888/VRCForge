@@ -206,7 +206,7 @@ def test_app_broadcast_reuses_persisted_terminal_without_mutating_response(tmp_p
     async def broadcast(name, payload):
         published.append((name, payload))
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", SimpleNamespace(
-        runtime_message=lambda *_args, **_kwargs: response, runtime_runs=ledger,
+        turns=SimpleNamespace(run_turn=lambda *_args, **_kwargs: response), runtime_runs=ledger,
         approval_transactions=SimpleNamespace(list_approvals=lambda: [])))
     monkeypatch.setattr(dashboard_server, "EVENT_BUS", SimpleNamespace(broadcast=broadcast))
     monkeypatch.setattr(dashboard_server, "TELEGRAM_SERVICE", SimpleNamespace(notify_foreground_result=lambda _: None))

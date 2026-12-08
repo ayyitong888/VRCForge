@@ -6,7 +6,7 @@ import pytest
 
 import dashboard_server
 from backend.providers.configuration_service import ProviderApiConfig
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 
 
 @pytest.mark.parametrize("requested, expected", [(None, 500_000), (800_000, 500_000), (250_000, 250_000)])

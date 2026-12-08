@@ -40,8 +40,8 @@ def test_http_child_conversation_readback_survives_resume_and_ledger_rebuild(tmp
         _finish,
         {"role": "assistant", "content": "The saved read supports the follow-up."},
     ])
-    with gateway.runtime_planner.turn_scope.bind({"model": "fixture-child-model"}):
-        binding = gateway.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
+    with gateway.turns.runtime_planner.turn_scope.bind({"model": "fixture-child-model"}):
+        binding = gateway.turns.runtime_planner.turn_scope.native_conversation_binding(str(tmp_path))
     gateway._runtime_session_state.begin_native_turn(
         "parent-session",
         binding=binding,

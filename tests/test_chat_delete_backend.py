@@ -181,7 +181,7 @@ def test_delete_unknown_chat_is_a_noop_success() -> None:
 
 def _patch_delete_ports(monkeypatch, sessions, request_cancel, idle_guard):
     monkeypatch.setattr(type(dashboard_server.AGENT_GATEWAY), "runtime_sessions", property(lambda _self: sessions))
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "request_runtime_cancel", request_cancel)
+    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.turns.cancellation, "request_runtime_cancel", request_cancel)
     monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "runtime_session_idle_guard", idle_guard)
 
 

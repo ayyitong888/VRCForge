@@ -7,7 +7,7 @@ import json
 import pytest
 
 from agent_tool_result_reader import PAGE_SCHEMA, TOOL_NAME, result_continuation
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 
 
 def test_result_read_continuation_uses_catalog_planner_name_without_changing_runtime_name():

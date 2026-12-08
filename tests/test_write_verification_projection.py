@@ -85,7 +85,7 @@ def test_native_approval_resume_exposes_bounded_verification_and_reader_pointer(
         "vrcforge_manage_fx_animator", "Apply one approved FX update.", "high", handler,
     )
 
-    first = gateway.runtime_message({
+    first = gateway.turns.run_turn({
         "message": "Update Left Hand Fist speed to 0.75",
         "sessionId": "fx-verification-session", "clientTurnId": "fx-verification-turn",
         "projectRoot": str(tmp_path), "maxAgenticTurns": 5,

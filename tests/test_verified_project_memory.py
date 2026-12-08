@@ -86,7 +86,7 @@ def test_compaction_admits_exact_receipts_after_snapshot_commit_without_second_p
     assert len(facts) == 2
     assert any(row["memoryId"] == fact_id and old_path in row["text"] for row in facts)
     assert any(row["memoryId"] != fact_id and new_path in row["text"] for row in facts)
-    observe = gateway.runtime_observe("another-session", project_root)
+    observe = gateway.turns.runtime_observe("another-session", project_root)
     quoted = "\n".join(_runtime_memory_context_lines(observe))
     assert new_path in quoted and "before any asset write" in quoted
 
@@ -158,7 +158,7 @@ def test_avatar_descriptor_asset_bindings_recall_only_exact_read_structure(tmp_p
     bindings = gateway.memory.store.list(project_root=project, default_context_only=True)
     assert {row["receiptId"] for row in bindings} == {"descriptor-read"}
     assert {row["evidenceType"] for row in bindings} == {PROJECT_AVATAR_ASSET_BINDING}
-    quoted = "\n".join(_runtime_memory_context_lines(gateway.runtime_observe("another-session", project)))
+    quoted = "\n".join(_runtime_memory_context_lines(gateway.turns.runtime_observe("another-session", project)))
     assert selection in quoted and menu_path in quoted and parameters_path in quoted
     assert "StyleSlider" not in quoted
     assert not project_memory_evidence([{"tool": "vrcforge_write_avatar_descriptor", "receiptId": "styled-written",
@@ -176,7 +176,7 @@ def test_typed_receipt_uses_its_source_even_when_the_display_sentence_changes(tm
     store = gateway.memory.store
     assert store.admit_project_memories(root, _handles([fact]), [fact])
     assert store.list(project_root=root, default_context_only=True)[0]["text"] == fact["text"]
-    assert fact["text"] in "\n".join(_runtime_memory_context_lines(gateway.runtime_observe("next", root)))
+    assert fact["text"] in "\n".join(_runtime_memory_context_lines(gateway.turns.runtime_observe("next", root)))
 
 
 def test_verified_source_chat_recipes_remain_in_its_handoff_but_not_in_shared_memory():

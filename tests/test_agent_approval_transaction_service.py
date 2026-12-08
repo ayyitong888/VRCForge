@@ -12,7 +12,8 @@ import pytest
 
 from backend.tools.contracts import AgentGatewayError
 from backend.approval.transactions import AgentApprovalTransactionService, ApprovalGoalPorts
-from agent_gateway import AgentGateway, explicit_corrective_tool_failure
+from agent_gateway import AgentGateway
+from backend.agent.settlement import explicit_corrective_tool_failure
 
 
 REPO_ROOT = Path(__file__).parents[1]

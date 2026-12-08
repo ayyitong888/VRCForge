@@ -24,7 +24,7 @@ def app_workflow(tmp_path, monkeypatch):
         monkeypatch.setattr(host.APP_AUTH, "session_token", "conversation-workflow-fixture")
         for key, value in {
             "AGENT_GATEWAY": gateway,
-            "RUNTIME_QUEUE_PORT": gateway,
+            "RUNTIME_QUEUE_PORT": gateway.turns.steering,
             "EVENT_BUS": DashboardEventBus(host.DASHBOARD_LOGS.write_socket_warning),
             "TELEGRAM_SERVICE": Mock(),
             "_CROSS_SESSION_CONVERSATION_SERVICE": None,
@@ -189,7 +189,7 @@ def test_model_tools_create_handoff_and_fork_without_starting_child(app_workflow
 
     host.register_agent_gateway_tools()
     monkeypatch.setattr(host, "_invoke_cross_session_conversation", capture_tool)
-    gateway.runtime_planner._catalog = host.create_runtime_planner_catalog()
+    gateway.turns.runtime_planner._catalog = host.create_runtime_planner_catalog()
     response = asyncio.run(host.app_agent_runtime_message(host.AgentRuntimeMessageRequest(
         message="Prepare a follow-up chat and keep a branch.", session_id=parent["sessionId"], chatId=parent["id"],
         clientTurnId="source-tools-turn", projectPath=parent["projectPath"], projectType="general", maxAgenticTurns=6,
@@ -200,7 +200,7 @@ def test_model_tools_create_handoff_and_fork_without_starting_child(app_workflow
     for result in (new, branch):
         assert result["chatLink"] == f"vrcforge://chat/{result['chatId']}"
         assert result["sessionId"] != parent["sessionId"]
-    assert not gateway.list_runtime_followups(session_id=new["chatId"])
+    assert not gateway.turns.steering.list_runtime_followups(session_id=new["chatId"])
     child = handoff_storage._load_handoff_chat(new["chatId"], parent["projectPath"])
     assert len(child["items"]) == 1 and child["items"][0]["handoffSource"] == "agent"
     assert child["items"][0]["summary"]["summary"] == handoff

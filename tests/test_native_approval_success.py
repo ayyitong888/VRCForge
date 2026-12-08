@@ -77,7 +77,7 @@ def test_native_pending_write_approval_apply_resume_readback_and_final_evidence(
         ],
     )
 
-    first = gateway.runtime_message(
+    first = gateway.turns.run_turn(
         {
             "message": "write fixture",
             "sessionId": "native-approval-session",
@@ -133,7 +133,7 @@ def test_inline_frozen_approval_is_admitted_once_through_resume(tmp_path, monkey
     project = _project(tmp_path)
     gateway, model, writes, _ = _setup_write(project, [*_write_replies(project), finish])
     session = "legacy-frozen"
-    first = gateway.runtime_message({
+    first = gateway.turns.run_turn({
         "message": "write fixture", "sessionId": session, "clientTurnId": "original",
         "projectRoot": str(project), "maxAgenticTurns": 5,
     })
@@ -209,7 +209,7 @@ def test_large_native_pending_approval_uses_durable_history_reference(tmp_path: 
         {"role": "assistant", "content": "history-" + ("x" * 50_000)}
         for _ in range(92)
     ]
-    first = gateway.runtime_message(
+    first = gateway.turns.run_turn(
         {
             "message": "write fixture",
             "sessionId": "native-large-approval-session",
@@ -256,7 +256,7 @@ def test_native_revision_preserves_same_call_rejection_without_reexecuting_handl
             {"role": "assistant", "content": "The proposed write was rejected."},
         ],
     )
-    gateway.runtime_message(
+    gateway.turns.run_turn(
         {
             "message": "write fixture",
             "sessionId": "native-revision-session",
@@ -292,7 +292,7 @@ def test_native_revision_preserves_same_call_rejection_without_reexecuting_handl
 def test_native_approval_freeze_isolated_from_later_same_session_history(tmp_path: Path) -> None:
     project = _project(tmp_path)
     original, _model, _calls, _ = _setup_write(project, _write_replies(project))
-    initial = original.runtime_message({
+    initial = original.turns.run_turn({
         "message": "write fixture", "sessionId": "native-freeze-session",
         "clientTurnId": "before-freeze", "projectRoot": str(project), "maxAgenticTurns": 5,
     })
@@ -317,7 +317,7 @@ def test_native_approval_freeze_isolated_from_later_same_session_history(tmp_pat
 def test_native_pending_restart_approve_executes_once_and_resumes_from_durable_snapshot(tmp_path: Path) -> None:
     project = _project(tmp_path)
     original, original_model, original_calls, _ = _setup_write(project, _write_replies(project))
-    initial = original.runtime_message({
+    initial = original.turns.run_turn({
         "message": "write fixture",
         "sessionId": "native-restart-success",
         "clientTurnId": "before-restart",
@@ -385,7 +385,7 @@ def test_native_auto_approved_write_returns_its_checkpoint_inline(tmp_path: Path
     project = _project(tmp_path)
     gateway, _model, writes, _ = _setup_write(project, [*_write_replies(project), finish])
     _set_mode(gateway, "roslyn_full_auto")
-    result = gateway.runtime_message({
+    result = gateway.turns.run_turn({
         "message": "write fixture",
         "sessionId": "native-auto-checkpoint",
         "clientTurnId": "auto-checkpoint-turn",

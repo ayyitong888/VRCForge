@@ -106,7 +106,7 @@ def test_replace_verifies_explicit_tombstone_alongside_active_items(tmp_path, co
 @pytest.mark.parametrize("project", [False, True])
 def test_native_catalog_contains_complete_progress_schemas(layer, project):
     from dashboard_server import create_runtime_planner_catalog
-    from runtime_planner_service import RuntimePlannerService
+    from backend.agent.planner import RuntimePlannerService
     catalog = create_runtime_planner_catalog()
     planner = RuntimePlannerService(catalog=catalog, desktop=None)
     request, tools = native_context.build_native_plan_request(planner.projection, [], observe={}, exposure_layer=layer,

@@ -10,7 +10,7 @@ import dashboard_server as app
 from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX
 from internal_tool_blocks import internal_tool_block_for_name
 from backend.tools.contracts import PlannerCatalogSnapshot
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 
 
 def prompt(*, observe=None, active=False, catalog=None, blocks=None):

@@ -62,10 +62,10 @@ def test_real_pending_approval_outlives_an_older_shell_failure(loop_harness) -> 
         },
     }
 
-    with patch.object(gateway.runtime_planner, "plan_agent_turn", side_effect=plans), patch.object(
+    with patch.object(gateway.turns.runtime_planner, "plan_agent_turn", side_effect=plans), patch.object(
         gateway.shell, "execute", return_value=denied
     ), patch("backend.unity.scene.invoke_unity_mcp") as invoke_unity:
-        result = gateway.runtime_message(
+        result = gateway.turns.run_turn(
             {
                 "message": "Inspect the project, then create PendingBoundaryProbe.",
                 "projectPath": str(project),
@@ -134,7 +134,7 @@ def test_real_pending_approval_outlives_an_older_shell_failure(loop_harness) -> 
     )
 
     with patch.object(
-        gateway.runtime_planner,
+        gateway.turns.runtime_planner,
         "plan_agent_turn",
         return_value={
             "planner": "llm",

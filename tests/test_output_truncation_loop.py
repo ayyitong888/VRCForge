@@ -61,7 +61,7 @@ def test_fourth_truncation_keeps_exact_fragments_and_emits_one_final(tmp_path, p
         for i, fragment in enumerate(fragments)
     ])
     live = []
-    gateway._runtime_timeline_changed = live.append
+    gateway.turns._runtime_timeline_changed = live.append
     result = run(gateway, tmp_path)
     assert len(model.requests) == 4
     plan = result['plan']
@@ -194,8 +194,8 @@ def test_three_truncations_then_final_completes(tmp_path):
 
 
 def test_output_limit_is_normal_waiting_terminal():
-    from agent_gateway import AgentGateway
-    status = AgentGateway._terminal_turn_status({'nextStep': 'output_length_limit'})
+    from backend.agent.settlement import terminal_turn_status
+    status = terminal_turn_status({'nextStep': 'output_length_limit'})
     assert status['status'] == 'waiting_user'
     assert not status.get('error')
 

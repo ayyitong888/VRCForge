@@ -49,7 +49,7 @@ def test_bounded_projection_keeps_real_empties_and_marks_omitted_values():
 
 
 def test_runtime_observation_keeps_namespace_identity_and_export_redacts_secrets(tmp_path):
-    from runtime_planner_service import RuntimePlannerService
+    from backend.agent.planner import RuntimePlannerService
 
     planner = RuntimePlannerService(catalog=None, desktop=None)
     namespace = "vrcforge:/C:/Projects/UnityProject"
@@ -178,7 +178,7 @@ def test_domain_evidence_filters_private_and_raw_fields_at_every_depth():
     ("vrcforge_scan_animation_bindings", {"ok": True, "clips": [{"asset_path": "Assets/FX.anim", "bindings": [{"propertyName": "blendShape.Smile"}]}], "readHints": "Follow paging.nextRequest."}, "blendShape.Smile"),
 ])
 def test_runtime_observation_appends_intact_domain_evidence(tool, result, expected):
-    from runtime_planner_service import RuntimePlannerService
+    from backend.agent.planner import RuntimePlannerService
     from agent_tool_result_contract import normalize_agent_tool_result
 
     planner = RuntimePlannerService(catalog=None, desktop=None)
@@ -200,7 +200,7 @@ def test_runtime_observation_appends_intact_domain_evidence(tool, result, expect
 
 
 def test_domain_append_does_not_shorten_existing_canonical_recovery_evidence():
-    from runtime_planner_service import RuntimePlannerService
+    from backend.agent.planner import RuntimePlannerService
 
     planner = RuntimePlannerService(catalog=None, desktop=None)
     observation = observations.llm_loop_step_observation(context_assembly.complete_model_information, planner.projection, {

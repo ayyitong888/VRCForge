@@ -10,7 +10,7 @@ import pytest
 
 from backend.tools.contracts import PlannerCatalogSnapshot
 from backend.agent.contracts import PlannerModelResult, PlannerTurnMetadata
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 
 
 @dataclass

@@ -683,7 +683,7 @@ def test_stop_wakes_queued_session_before_scan_releases(tmp_path):
         queued = pool.submit(service.apply_approved, {"approvalId": aid})
         try:
             assert yielded.wait(3)
-            gateway.request_runtime_cancel({"sessionId": "owner", "clientTurnId": "turn"})
+            gateway.turns.cancellation.request_runtime_cancel({"sessionId": "owner", "clientTurnId": "turn"})
             assert queued.result(timeout=2)["status"] == "not_executed"
             assert not calls
         finally:

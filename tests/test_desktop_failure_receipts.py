@@ -77,7 +77,7 @@ def test_preflight_rejection_does_not_block_later_success_or_become_success_evid
 
 def test_gateway_recovers_after_desktop_preflight_failure(tmp_path, monkeypatch):
     import dashboard_server
-    from runtime_planner_service import RuntimePlannerService
+    from backend.agent.planner import RuntimePlannerService
     from tests.test_desktop_turn_identity import foreground_unity_turn
     from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, finish
 
@@ -105,7 +105,7 @@ def test_gateway_recovers_after_desktop_preflight_failure(tmp_path, monkeypatch)
         catalog=dashboard_server.create_runtime_planner_catalog(), desktop=RuntimePlannerDesktopObservation(dashboard_server.AGENT_GATEWAY.desktop.desktop_action_observation),
         model=model, turn=NativeTurn(),
     ))
-    result = gateway.runtime_message({**turn, "message": "Identify the current Unity window."}, desktop_foreground=True)
+    result = gateway.turns.run_turn({**turn, "message": "Identify the current Unity window."}, desktop_foreground=True)
     assert len(model.requests) == 3, result["plan"]
     failure = result["steps"][0]["outcome"]
     assert failure["status"] == "failed"

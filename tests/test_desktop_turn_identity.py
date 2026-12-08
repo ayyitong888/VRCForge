@@ -109,8 +109,8 @@ def test_question_answer_matches_composer_tool_visibility(
         ready.set()
         return {"ok": True}
 
-    monkeypatch.setattr(gateway, "_runtime_message_impl", capture)
-    gateway.runtime_message(
+    monkeypatch.setattr(gateway.turns, "execute", capture)
+    gateway.turns.run_turn(
         {**turn, "_projectType": project_type, "_projectContextActive": project_type == "unity", "planMode": plan_mode},
         browser_available=app_answer, desktop_foreground=app_answer,
     )
@@ -211,7 +211,7 @@ def test_registered_unity_input_requests_manual_approval_in_full_permission(tmp_
 @pytest.mark.parametrize("operation", ["list_windows", "click"])
 def test_native_desktop_observation_completes_and_input_links_approval(tmp_path, monkeypatch, operation):
     import dashboard_server
-    from runtime_planner_service import RuntimePlannerService
+    from backend.agent.planner import RuntimePlannerService
     from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, finish
 
     gateway, turn = foreground_unity_turn(tmp_path, monkeypatch)
@@ -263,7 +263,7 @@ def test_native_desktop_observation_completes_and_input_links_approval(tmp_path,
     monkeypatch.setattr(gateway.desktop, "request_desktop_action", dispatch_input)
     monkeypatch.setattr(gateway.desktop, "_wait_for_desktop_action_payload", lambda payload, _request: payload)
     message = "Use the current Unity window"
-    result = gateway.runtime_message({**turn, "message": message, "_humanUserMessageSource": {
+    result = gateway.turns.run_turn({**turn, "message": message, "_humanUserMessageSource": {
         "source": "app_user_message", "sessionId": turn["sessionId"], "clientTurnId": turn["clientTurnId"],
         "projectRoot": turn["projectPath"], "message": message,
     }}, desktop_foreground=True)
@@ -291,7 +291,7 @@ def test_approved_unity_input_resumes_the_scoped_desktop_tool_for_readback(tmp_p
         "projectRoot": turn["projectPath"], "continueAfterApproval": True,
     }
     monkeypatch.setattr(type(gateway.approval_transactions), "get_trusted_task_context", lambda _self, _id: context)
-    monkeypatch.setattr(gateway, "_runtime_planner", SimpleNamespace(
+    monkeypatch.setattr(gateway.turns, "_runtime_planner", SimpleNamespace(
         turn_scope=SimpleNamespace(bind_runtime_model=lambda _params: nullcontext()),
     ))
 
@@ -301,7 +301,7 @@ def test_approved_unity_input_resumes_the_scoped_desktop_tool_for_readback(tmp_p
         assert params["projectRoot"] == turn["projectPath"]
         return {"ok": True}
 
-    monkeypatch.setattr(gateway, "_runtime_message_impl", readback)
+    monkeypatch.setattr(gateway.turns, "execute", readback)
     result = gateway.resume_runtime_task_after_approval({
         "id": "approval-1", "targetTool": "vrcforge_apply_unity_desktop_input",
         "arguments": {"userInstruction": original_instruction},

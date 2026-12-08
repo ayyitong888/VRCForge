@@ -160,7 +160,7 @@ def test_question_dispatch_keeps_only_host_seeded_checkpoint_capability(tmp_path
     bind_test_runtime_planner(gateway, lambda _prompt: {"text": "{}"})
     captured = {}
     monkeypatch.setattr(
-        gateway, "_runtime_message_impl",
+        gateway.turns, "execute",
         lambda params, **kwargs: captured.update({"params": params, **kwargs}) or {"ok": True},
     )
 
@@ -238,7 +238,7 @@ def test_question_answer_rebinds_checkpoint_authority_to_the_resumed_write(tmp_p
         }
 
     monkeypatch.setattr(AgentApprovalTransactionService, "_execute_write_request", capture_write)
-    first = gateway.runtime_message({
+    first = gateway.turns.run_turn({
         "message": quote,
         "sessionId": "runtime-session",
         "clientTurnId": "runtime-turn",
@@ -321,7 +321,7 @@ def test_authenticated_question_answer_binds_only_resumed_write_checkpoint_skip(
         }
 
     monkeypatch.setattr(AgentApprovalTransactionService, "_execute_write_request", capture_write)
-    first = gateway.runtime_message({
+    first = gateway.turns.run_turn({
         "message": "将 Example Outfit MA 版安装到当前衣柜，处理身体遮罩，整理层级并保存。",
         "sessionId": "question-skip-session",
         "clientTurnId": "question-skip-client-turn",
@@ -355,8 +355,8 @@ def test_agent_continuation_prose_cannot_authorize_checkpoint_skip(tmp_path: Pat
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     captured = {}
     monkeypatch.setattr(
-        gateway,
-        "_runtime_message_impl",
+        gateway.turns,
+        "execute",
         lambda params, **kwargs: captured.update({"params": params, **kwargs}) or {"ok": True},
     )
     bind_test_runtime_planner(gateway, lambda _prompt: {"text": "{}"})
@@ -442,7 +442,7 @@ def _scripted_question(tmp_path: Path, *, question_params=None, runtime_params=N
     bind_test_runtime_planner(gateway, scripted)
     if on_gateway is not None:
         on_gateway(gateway)
-    first = gateway.runtime_message({
+    first = gateway.turns.run_turn({
         "message": "run scripted question",
         "sessionId": "runtime-session",
         "clientTurnId": "runtime-turn",
@@ -519,7 +519,7 @@ def test_scripted_runtime_message_question_answer_resumes_same_task(tmp_path: Pa
 
 def test_stopped_question_cannot_resume_after_restart(tmp_path: Path) -> None:
     gateway, _, question, prompts, _, _ = _scripted_question(tmp_path)
-    gateway.request_runtime_cancel({"sessionId": "runtime-session", "clientTurnId": "runtime-turn"})
+    gateway.turns.cancellation.request_runtime_cancel({"sessionId": "runtime-session", "clientTurnId": "runtime-turn"})
     restarted = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     with pytest.raises(Exception, match="stopped"):
         _answer(restarted, question, tmp_path)

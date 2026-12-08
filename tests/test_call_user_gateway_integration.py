@@ -77,7 +77,7 @@ def test_blocking_call_user_persists_waiting_boundary_and_replays_exact_handoff(
             "action": "skill", "skill_tool": "vrcforge_call_user", "skill_params": arguments,
             "reply": "I opened the setup window.",
         })})
-    response = gateway.runtime_message({
+    response = gateway.turns.run_turn({
         "message": "Set up the fixture.", "sessionId": "setup",
         "clientTurnId": "setup-turn", "projectPath": str(tmp_path),
     })

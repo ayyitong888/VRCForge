@@ -621,9 +621,9 @@ def test_internal_schema_preserves_patterns_and_fx_delete_parameter_branch() -> 
 
 
 def test_registered_loaded_block_exposes_every_advertised_tool_schema():
-    planner = dashboard_server.AGENT_GATEWAY._runtime_planner
+    planner = dashboard_server.AGENT_GATEWAY.turns._runtime_planner
     catalog = planner._catalog.read("planning", project_context_active=True)
-    leaves = scoped_catalog.internal_tool_block_leaves(dashboard_server.AGENT_GATEWAY.runtime_planner.catalog_view.read("planning", project_context_active=True))
+    leaves = scoped_catalog.internal_tool_block_leaves(dashboard_server.AGENT_GATEWAY.turns.runtime_planner.catalog_view.read("planning", project_context_active=True))
     tree = build_internal_tool_block_tree(loaded_blocks=["core"], leaves=leaves)
     for branch in tree["blocks"]:
         for leaf in branch["children"]:
@@ -689,7 +689,7 @@ def test_planning_selection_of_hidden_write_requires_execution_mode() -> None:
 
 
 def test_diagnostic_description_does_not_route_to_hidden_discovery_entry():
-    planner = dashboard_server.AGENT_GATEWAY._runtime_planner
+    planner = dashboard_server.AGENT_GATEWAY.turns._runtime_planner
     catalog = planner._catalog.read("execution", project_context_active=True)
     tool = next(t for t in catalog.visible_tools if t.runtime_name == "vrcforge_unity_tools")
     assert "load_internal_tool_block" in tool.description
@@ -697,7 +697,7 @@ def test_diagnostic_description_does_not_route_to_hidden_discovery_entry():
 
 
 def test_legacy_navigation_uses_same_loader_for_browsing_and_loading():
-    planner = dashboard_server.AGENT_GATEWAY._runtime_planner
+    planner = dashboard_server.AGENT_GATEWAY.turns._runtime_planner
     prompt = legacy_prompt.build_llm_plan_prompt(planner.projection, "Inspect only", [], exposure_layer="execution", project_context_active=True, internal_tool_blocks=["core"])
     assert "再用独立的工具块加载工具" not in prompt
     loader = next(line for line in prompt.splitlines() if line.startswith("- load_internal_tool_block "))

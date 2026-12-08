@@ -9,7 +9,7 @@ import pytest
 
 from dashboard_server import DIAGNOSTICS
 from agent_runtime_native_turn import NativeRuntimeTurn
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from tests.test_native_runtime_gateway import setup_gateway
 from vrchat_blendshape_agent import build_openai_compatible_request_payload
 
@@ -27,7 +27,7 @@ TAIL = "RECOVERY_INSTRUCTION_END_SENTINEL"
 ])
 def test_complete_recovery_reaches_native_provider_payload(tmp_path, outcome):
     gateway, model, _ = setup_gateway(tmp_path, [{"role": "assistant", "content": "Recorded."}])
-    planner = gateway.runtime_planner
+    planner = gateway.turns.runtime_planner
     loop = []
     owner = NativeRuntimeTurn(gateway.runtime_sessions, planner.projection.observe_result, "integrity", "turn", "offline",
                               "Audit", loop, None, None, None)

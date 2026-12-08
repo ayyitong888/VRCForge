@@ -68,7 +68,7 @@ def test_missing_package_is_not_reported_as_disabled(tmp_path):
 
 @pytest.mark.parametrize("native", [True, False])
 def test_disabled_effective_fields_survive_model_observation(tmp_path, native):
-    from runtime_planner_service import RuntimePlannerService
+    from backend.agent.planner import RuntimePlannerService
     service, project, package = fixture(tmp_path)
     result = list_user_tools({"projectPath": str(project)}, service, Mock(return_value={"tools": [package]}))
     step = {"tool": "vrcforge_list_user_unity_tools", "result": result, "status": "executed", "outcome": {"status": "ok"}}

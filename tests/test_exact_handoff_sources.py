@@ -14,7 +14,7 @@ from agent_runtime_input import RuntimeInputSource
 from agent_runtime_session_state import model_handoff_payload
 from context_compaction import MODEL_HANDOFF_PREFIX, compact_context
 from backend.agent.contracts import PlannerTurnMetadata
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from tests.test_native_context_guard import _Catalog, _Desktop, _NativeModel, _Turn
 
 

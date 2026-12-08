@@ -164,10 +164,10 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
 
     request_count = 4 if idle_note else (5 if target_plan else 7) + int(long_reply or delayed)
     gateway, model, _ = setup_gateway(tmp_path, [model_step] * request_count)
-    runtime = Mock(wraps=gateway.runtime_message)
-    monkeypatch.setattr(gateway, "runtime_message", runtime)
+    runtime = Mock(wraps=gateway.turns.run_turn)
+    monkeypatch.setattr(gateway.turns, "run_turn", runtime)
     monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(host, "RUNTIME_QUEUE_PORT", gateway)
+    monkeypatch.setattr(host, "RUNTIME_QUEUE_PORT", gateway.turns.steering)
     monkeypatch.setattr(host, "EVENT_BUS", DashboardEventBus(host.DASHBOARD_LOGS.write_socket_warning))
     monkeypatch.setattr(host, "TELEGRAM_SERVICE", Mock())
     monkeypatch.setattr(host, "_CROSS_SESSION_CONVERSATION_SERVICE", None)
@@ -216,7 +216,7 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
         "read/debug", host.load_internal_tool_block,
         effect="session",
     )
-    gateway.runtime_planner._catalog = host.create_runtime_planner_catalog()
+    gateway.turns.runtime_planner._catalog = host.create_runtime_planner_catalog()
 
     async def exercise():
         host.EVENT_BUS.set_loop(asyncio.get_running_loop())
@@ -232,7 +232,7 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
                 return result
             assert result["plan"]["reply"] == "I left the note."
             assert len(model.requests) == 3
-            assert gateway.list_runtime_followups(session_id=target_id) == []
+            assert gateway.turns.steering.list_runtime_followups(session_id=target_id) == []
             saved = session_handoff_storage._load_handoff_chat(target_id, workspace)
             note = next(item for item in saved["items"] if item.get("forwardedByAgent") is True)
             assert note["forwardedFrom"]["sourceChatId"] == source_id
@@ -279,4 +279,4 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
         assert note["forwardedFrom"]["sourceChatId"] == target_id
         assert note["forwardedByAgent"] is True
         assert "I checked the glossary" in note["text"]
-    assert len(gateway.list_runtime_followups(session_id=target_id)) == 1
+    assert len(gateway.turns.steering.list_runtime_followups(session_id=target_id)) == 1

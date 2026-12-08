@@ -99,7 +99,7 @@ def test_nonvalidated_legacy_scan_does_not_add_policy(tmp_path):
         },
     }
     turn = NativeRuntimeTurn(
-        gateway.runtime_sessions, gateway.runtime_planner.projection.observe_result,
+        gateway.runtime_sessions, gateway.turns.runtime_planner.projection.observe_result,
         "legacy-session", "turn-1", "fixture-binding", "Inspect", [legacy_step], None, None, None,
     )
     before = turn.snapshot()
@@ -117,10 +117,10 @@ def test_policy_stays_at_history_boundary_across_native_request_restart(tmp_path
         },
     }
     turn = NativeRuntimeTurn(
-        gateway.runtime_sessions, gateway.runtime_planner.projection.observe_result,
+        gateway.runtime_sessions, gateway.turns.runtime_planner.projection.observe_result,
         "policy-session", "turn-1", "fixture-binding", "Inspect the scan", [validated_scan_step], None, None, None,
     )
-    before_request = native_request(gateway.runtime_planner, turn, tmp_path)
+    before_request = native_request(gateway.turns.runtime_planner, turn, tmp_path)
     turn.persist_request_context(before_request["messages"][:-1])
     old_history = turn.snapshot()["messages"]
     old_active_turn_start = turn.snapshot()["activeTurnStart"]
@@ -134,7 +134,7 @@ def test_policy_stays_at_history_boundary_across_native_request_restart(tmp_path
     assert after_policy["messages"][-1] == policy_message()
     assert after_policy["activeTurnStart"] == old_active_turn_start
 
-    request_after_policy = native_request(gateway.runtime_planner, turn, tmp_path)
+    request_after_policy = native_request(gateway.turns.runtime_planner, turn, tmp_path)
     assert sum(is_scan_result_policy_message(message) for message in request_after_policy["messages"][:-1]) == 1
     assert request_after_policy["instructions"] == before_request["instructions"]
     assert request_after_policy["tools"] == before_request["tools"]
@@ -144,12 +144,12 @@ def test_policy_stays_at_history_boundary_across_native_request_restart(tmp_path
 
     restarted, _, _ = setup_gateway(tmp_path, [])
     resumed = NativeRuntimeTurn(
-        restarted.runtime_sessions, restarted.runtime_planner.projection.observe_result,
+        restarted.runtime_sessions, restarted.turns.runtime_planner.projection.observe_result,
         "policy-session", "turn-2", "fixture-binding", "Continue", [], None, None, None,
     )
     assert resumed.snapshot()["messages"][:len(after_policy["messages"])] == after_policy["messages"]
     resumed.persist_scan_result_policy()
-    request_after_restart = native_request(restarted.runtime_planner, resumed, tmp_path)
+    request_after_restart = native_request(restarted.turns.runtime_planner, resumed, tmp_path)
     assert sum(is_scan_result_policy_message(message) for message in request_after_restart["messages"][:-1]) == 1
     assert request_after_restart["instructions"] == before_request["instructions"]
     assert request_after_restart["tools"] == before_request["tools"]
@@ -173,5 +173,5 @@ def test_budgeted_history_helper_keeps_the_exact_policy_message(tmp_path):
     history = [{"role": "user", "content": "inspect"}, policy]
     gateway, _, _ = setup_gateway(tmp_path, [])
     turn = NativePlannerFixture(history)
-    request = native_request(gateway.runtime_planner, turn, tmp_path)
+    request = native_request(gateway.turns.runtime_planner, turn, tmp_path)
     assert budgeted_request_history(request) == history

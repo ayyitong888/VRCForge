@@ -15,7 +15,7 @@ from agent_gateway import AgentGateway
 from agent_task_loop import TASK_LOOP_SCHEMA
 from context_compaction import compact_context
 from backend.agent.contracts import PlannerTurnMetadata
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from tests.test_native_context_guard import _Catalog, _Desktop, _NativeModel, _Turn
 
 
@@ -115,7 +115,7 @@ def test_compaction_at_85_keeps_pending_approval_and_manual_compaction_available
     with planner.turn_scope.bind({}):
         manual = planner.native_compaction.compact_session(
             session_id, str(project), trigger="manual", phase="standalone",
-            binding=gateway._scoped_history_binding(session_id, str(project)),
+            binding=gateway.turns._scoped_history_binding(session_id, str(project)),
             state=gateway.runtime_sessions, progress=gateway.progress, projection=planner.projection,
             global_instructions=planner._global_instructions, record_provider_usage=lambda _usage: None,
         )
@@ -185,8 +185,8 @@ def test_unread_pagination_reminds_once_and_stays_in_tool_state_on_direct_reply(
             "nextStep": "done",
         }
 
-    with patch.object(gateway.runtime_planner, "plan_agent_turn", side_effect=fake_plan):
-        out = gateway.runtime_message({"message": "List items", "session_id": "sess-paged", "clientTurnId": "turn-paged"})
+    with patch.object(gateway.turns.runtime_planner, "plan_agent_turn", side_effect=fake_plan):
+        out = gateway.turns.run_turn({"message": "List items", "session_id": "sess-paged", "clientTurnId": "turn-paged"})
 
     assert len(planner_calls) == 3
     reminders = [item for item in planner_calls[2] if item.get("tool") == "runtime_pagination_reminder"]
@@ -295,8 +295,8 @@ def test_polling_import_20_times_not_flagged_as_loop(tmp_path: Path, monkeypatch
             }
         return {"planner": "llm", "summary": "Done polling", "reply": "Finished", "continueLoop": False, "nextStep": "done"}
 
-    with patch.object(gateway.runtime_planner, "plan_agent_turn", side_effect=fake_plan):
-        out = gateway.runtime_message({"message": "Poll job", "session_id": "sess-poll20", "clientTurnId": "turn-poll20"})
+    with patch.object(gateway.turns.runtime_planner, "plan_agent_turn", side_effect=fake_plan):
+        out = gateway.turns.run_turn({"message": "Poll job", "session_id": "sess-poll20", "clientTurnId": "turn-poll20"})
 
     assert poll_count == 20
     assert not any(reminders_seen)
@@ -329,8 +329,8 @@ def test_same_read_6_times_reminds_at_3_and_stops_at_6(tmp_path: Path) -> None:
             "nextStep": "call_skill",
         }
 
-    with patch.object(gateway.runtime_planner, "plan_agent_turn", side_effect=fake_plan):
-        out = gateway.runtime_message({"message": "Keep reading", "session_id": "sess-loop6", "clientTurnId": "turn-loop6"})
+    with patch.object(gateway.turns.runtime_planner, "plan_agent_turn", side_effect=fake_plan):
+        out = gateway.turns.run_turn({"message": "Keep reading", "session_id": "sess-loop6", "clientTurnId": "turn-loop6"})
 
     assert loop_flags == [False, False, False, True, False, False]
     assert out["plan"]["nextStep"] == "loop_suppressed"

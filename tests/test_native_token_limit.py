@@ -6,7 +6,7 @@ import types
 import pytest
 
 from provider_runtime_adapters import ProviderTokenLimitError
-from runtime_planner_service import RuntimePlannerService
+from backend.agent.planner import RuntimePlannerService
 from tests.test_provider_protocol_clients import _native_chat_settings
 from tests.test_runtime_planner_service import FakeModel, PlannerModelResult, service
 from vrchat_blendshape_agent import request_openai_compatible_plan_with_metadata
