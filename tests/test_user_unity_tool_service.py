@@ -188,7 +188,6 @@ def test_prepare_and_apply_is_pending_compile(tmp_path):
         "authority": "verified_installed_user_tool_package",
         "sourceRelativePath": "Tool.cs",
         "sourceSha256": projection_sha,
-        "projectionSha256": projection_sha,
     }
     assert result["sourceProvenance"] == {
         **record["tools"][0]["sourceProvenance"],
@@ -197,6 +196,7 @@ def test_prepare_and_apply_is_pending_compile(tmp_path):
         "packageDigest": record["packageDigest"],
         "recordAssetPath": f"{plan['targetFolder']}/tool-package.json",
         "projectionPath": record["tools"][0]["source"],
+        "projectionSha256": projection_sha,
         "expectedProjectionSha256": projection_sha,
         "projectionReadbackSha256": projection_sha,
         "projectionReadbackVerified": True,
@@ -204,7 +204,7 @@ def test_prepare_and_apply_is_pending_compile(tmp_path):
     assert 'public const string PackageVersion = "1.0.0";' in stamp
     assert 'public const string SourceRelativePath = "Tool.cs";' in stamp
     assert f'public const string SourceSha256 = "{projection_sha}";' in stamp
-    assert f'public const string ProjectionSha256 = "{projection_sha}";' in stamp
+    assert "ProjectionSha256" not in stamp
     assert str(tmp_path) not in stamp
     assert "repairs" not in record
 
@@ -380,6 +380,32 @@ def test_explicit_update_reuses_managed_assets_and_preserves_metadata(tmp_path):
     assert not list(directory.glob(".vrcforge-user-tool-update-*"))
 
 
+def test_update_migrates_legacy_projection_marker_without_using_it_as_identity(tmp_path):
+    service, project = _installed(tmp_path)
+    service.apply(service.prepare_installed("com.example.tool", project))
+    directory = project / "Assets/VRCForgeUserTools/com.example.tool/Editor"
+    record_path = directory / "tool-package.json"
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    provenance = record["tools"][0]["sourceProvenance"]
+    stamp_path = directory / "UserUnityToolDigestStamp.cs"
+    marker = f'public const string ProjectionSha256 = "{provenance["sourceSha256"]}"; '
+    original = stamp_path.read_bytes()
+    ending = b"} } }\n"
+    assert original.endswith(ending)
+    stamp_path.write_bytes(original.removesuffix(ending) + marker.encode() + ending)
+    # An unrelated value in the old record must not veto the genuine source and stamp.
+    provenance["projectionSha256"] = "f" * 64
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+
+    plan = service.prepare_installed("com.example.tool", project, operation="update")
+    result = service.apply(plan)
+
+    assert result["status"] == "done"
+    migrated = json.loads(record_path.read_text(encoding="utf-8"))
+    assert "projectionSha256" not in migrated["tools"][0]["sourceProvenance"]
+    assert stamp_path.read_bytes() == original
+
+
 def test_update_attests_project_source_matching_the_new_package_and_rejects_other_edits(tmp_path):
     service, project, _, directory, _, updated_source = _updated_fixture(tmp_path)
     source = directory / "Tool.cs"
@@ -392,6 +418,26 @@ def test_update_attests_project_source_matching_the_new_package_and_rejects_othe
     result = service.apply(service.prepare_installed("com.example.tool", project, operation="update"))
     assert all(not path.endswith("/Tool.cs") for path in result["updatedFiles"])
     assert source.read_text(encoding="utf-8") == updated_source
+
+
+def test_update_does_not_attest_source_changed_during_publish(tmp_path, monkeypatch):
+    import user_unity_tool_service
+
+    service, project, _, directory, _, updated_source = _updated_fixture(tmp_path)
+    source = directory / "Tool.cs"
+    source.write_text(updated_source, encoding="utf-8")
+    plan = service.prepare_installed("com.example.tool", project, operation="update")
+    replace = user_unity_tool_service.replace_with_retry
+
+    def change_source_after_stamp(staged, target):
+        replace(staged, target)
+        if target.name == "UserUnityToolDigestStamp.cs" and staged.suffix == ".new":
+            source.write_text("// concurrent source change", encoding="utf-8")
+
+    monkeypatch.setattr(user_unity_tool_service, "replace_with_retry", change_source_after_stamp)
+    with pytest.raises(ValueError, match="readback hash mismatch.*Tool.cs"):
+        service.apply(plan)
+    assert source.read_text(encoding="utf-8") == "// concurrent source change"
 
 
 def test_update_aborts_if_metadata_changes_after_approval(tmp_path):

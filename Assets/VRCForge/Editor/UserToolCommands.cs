@@ -228,7 +228,6 @@ namespace VRCForge.Editor
                 || !string.Equals(Sha256(File.ReadAllBytes(sourcePath)), sourceDigest, StringComparison.OrdinalIgnoreCase)) return "source_hash_mismatch";
             if (tool["sourceProvenance"] is JObject provenance &&
                 (!string.Equals(ReadConst(stampType, "SourceSha256"), sourceDigest, StringComparison.Ordinal)
-                 || !string.Equals(ReadConst(stampType, "ProjectionSha256"), sourceDigest, StringComparison.Ordinal)
                  || !string.Equals(ReadConst(stampType, "SourceRelativePath"), (string)provenance["sourceRelativePath"], StringComparison.Ordinal)))
                 return "stale_generated_stamp";
             var repairs = record["repairs"] as JArray;

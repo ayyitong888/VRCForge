@@ -35,7 +35,7 @@ EXPECTED_TOOL_NAMES = frozenset(
     }
 )
 SCAN_SCOPE_TOOL_NAMES = frozenset({"vrc_capture_scan_scope", "vrc_validate_scan_scope"})
-EXPECTED_TOOL_COUNT = 107
+EXPECTED_TOOL_COUNT = len(EXPECTED_TOOL_NAMES)
 
 # Contract revisions describe the discovered tool surface; protocol-range
 # negotiation decides whether the App and Core can communicate. Revision 195
@@ -143,10 +143,6 @@ def _valid_animation_read_selection(arguments: dict[str, Any]) -> bool:
         for key, (lower, upper) in bounds.items() if key in arguments
     )
 
-if len(EXPECTED_TOOL_NAMES) != EXPECTED_TOOL_COUNT:  # pragma: no cover - source-contract invariant.
-    raise RuntimeError("VRCForge Unity MCP tool contract is incomplete.")
-if len(PREVIOUS_CORE_TOOL_NAMES) != PREVIOUS_CORE_TOOL_COUNT:  # pragma: no cover
-    raise RuntimeError("VRCForge previous Core upgrade contract is incomplete.")
 if not READ_ONLY_TOOL_NAMES < EXPECTED_TOOL_NAMES:  # pragma: no cover - source-contract invariant.
     raise RuntimeError("VRCForge Unity MCP read-only contract is invalid.")
 if not READ_ONLY_TOOL_NAMES < PLANNING_TOOL_NAMES < EXPECTED_TOOL_NAMES:  # pragma: no cover

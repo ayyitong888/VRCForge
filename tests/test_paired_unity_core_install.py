@@ -264,6 +264,19 @@ def test_core_identity_does_not_require_executable_integrity_metadata(monkeypatc
     assert len(identity["coreTree"]["sha256"]) == 64
 
 
+def test_core_identity_accepts_compact_const_formatting(monkeypatch, tmp_path):
+    source = _write_verified_payload(tmp_path)
+    contract = source / "Editor/MCP/VRCForgeMcpToolContract.cs"
+    contract.write_text(
+        contract.read_text().replace('internal const string CoreIdentity = "vrcforge.unity-core";',
+                                     'internal const string CoreIdentity="compact-core";'),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(runtime_paths, "ROOT_DIR", tmp_path)
+    identity = core_install._verified_unity_core_source_identity(source)
+    assert identity["compiledIdentity"]["coreIdentity"] == "compact-core"
+
+
 def test_missing_core_version_is_rejected_before_project_write(monkeypatch, tmp_path):
     payload = tmp_path / "payload"
     source = _write_verified_payload(payload, integrity_valid=False)

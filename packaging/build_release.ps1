@@ -657,39 +657,15 @@ try {
     Copy-Item -LiteralPath .\README.md -Destination (Join-Path $payloadRoot "README.md") -Force
     Copy-Item -LiteralPath .\USER_MANUAL.md -Destination (Join-Path $payloadRoot "USER_MANUAL.md") -Force
     Copy-Item -LiteralPath .\DEPENDENCIES.md -Destination (Join-Path $payloadRoot "DEPENDENCIES.md") -Force
-    Copy-Item -LiteralPath .\dashboard -Destination (Join-Path $payloadRoot "dashboard") -Recurse -Force
-    Copy-Item -LiteralPath .\tools -Destination (Join-Path $payloadRoot "tools") -Recurse -Force
-    New-Item -ItemType Directory -Force -Path (Join-Path $payloadRoot "backend\external") | Out-Null
-    Copy-Item -LiteralPath .\backend\__init__.py -Destination (Join-Path $payloadRoot "backend\__init__.py") -Force
-    Copy-Item -LiteralPath .\backend\external\__init__.py -Destination (Join-Path $payloadRoot "backend\external\__init__.py") -Force
-    Copy-Item -LiteralPath .\backend\external\resource_contract.py -Destination (Join-Path $payloadRoot "backend\external\resource_contract.py") -Force
-    New-Item -ItemType Directory -Force -Path (Join-Path $payloadRoot "backend\tools") | Out-Null
-    Copy-Item -LiteralPath .\backend\tools\__init__.py -Destination (Join-Path $payloadRoot "backend\tools\__init__.py") -Force
-    Copy-Item -LiteralPath .\backend\tools\argument_validation.py -Destination (Join-Path $payloadRoot "backend\tools\argument_validation.py") -Force
-    Copy-Item -LiteralPath .\agent_mcp_2026.py -Destination (Join-Path $payloadRoot "agent_mcp_2026.py") -Force
-    Copy-Item -LiteralPath .\agent_mcp_standard.py -Destination (Join-Path $payloadRoot "agent_mcp_standard.py") -Force
-    Copy-Item -LiteralPath .\external_mcp_http.py -Destination (Join-Path $payloadRoot "external_mcp_http.py") -Force
-    Copy-Item -LiteralPath .\external_mcp_stdio_catalog.py -Destination (Join-Path $payloadRoot "external_mcp_stdio_catalog.py") -Force
-    Copy-Item -LiteralPath .\unity_mcp_tool_contract.py -Destination (Join-Path $payloadRoot "unity_mcp_tool_contract.py") -Force
-    Copy-Item -LiteralPath .\agent_tool_result_contract.py -Destination (Join-Path $payloadRoot "agent_tool_result_contract.py") -Force
-    Copy-Item -LiteralPath .\planner_structured_tool_evidence.py -Destination (Join-Path $payloadRoot "planner_structured_tool_evidence.py") -Force
-    Copy-Item -LiteralPath .\credential_redaction.py -Destination (Join-Path $payloadRoot "credential_redaction.py") -Force
-    Copy-Item -LiteralPath .\diagnostic_privacy.py -Destination (Join-Path $payloadRoot "diagnostic_privacy.py") -Force
-    Copy-Item -LiteralPath .\external_tool_result_contract.py -Destination (Join-Path $payloadRoot "external_tool_result_contract.py") -Force
-    Copy-Item -LiteralPath .\external_mcp_result_projection.py -Destination (Join-Path $payloadRoot "external_mcp_result_projection.py") -Force
-    Copy-Item -LiteralPath .\operation_context.py -Destination (Join-Path $payloadRoot "operation_context.py") -Force
-    Copy-Item -LiteralPath .\execution_target.py -Destination (Join-Path $payloadRoot "execution_target.py") -Force
-    Copy-Item -LiteralPath .\mcp_tool_descriptor.py -Destination (Join-Path $payloadRoot "mcp_tool_descriptor.py") -Force
-    Copy-Item -LiteralPath .\tool_effect.py -Destination (Join-Path $payloadRoot "tool_effect.py") -Force
-    Copy-Item -LiteralPath .\tool_failure_guidance.py -Destination (Join-Path $payloadRoot "tool_failure_guidance.py") -Force
-    Copy-Item -LiteralPath .\internal_tool_blocks.py -Destination (Join-Path $payloadRoot "internal_tool_blocks.py") -Force
-    Copy-Item -LiteralPath .\tool_discovery_search.py -Destination (Join-Path $payloadRoot "tool_discovery_search.py") -Force
-    Copy-Item -LiteralPath .\agent_memory_tool_contract.py -Destination (Join-Path $payloadRoot "agent_memory_tool_contract.py") -Force
-    Copy-Item -LiteralPath .\avatar_composition_workflow_skills.py -Destination (Join-Path $payloadRoot "avatar_composition_workflow_skills.py") -Force
-    Copy-Item -LiteralPath .\dashboard_foundation.py -Destination (Join-Path $payloadRoot "dashboard_foundation.py") -Force
-    Copy-Item -LiteralPath .\vrcforge_runtime_paths.py -Destination (Join-Path $payloadRoot "vrcforge_runtime_paths.py") -Force
-    Copy-Item -LiteralPath .\atomic_file_replace.py -Destination (Join-Path $payloadRoot "atomic_file_replace.py") -Force
-    Copy-Item -LiteralPath .\data_root_migration.py -Destination (Join-Path $payloadRoot "data_root_migration.py") -Force
+    $releaseRuntimeManifest = Get-Content -LiteralPath (Join-Path $repoRoot "packaging\release_runtime_manifest.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($entry in $releaseRuntimeManifest.trees) {
+        Copy-Item -LiteralPath (Join-Path $repoRoot $entry) -Destination (Join-Path $payloadRoot $entry) -Recurse -Force
+    }
+    foreach ($entry in $releaseRuntimeManifest.files) {
+        $destination = Join-Path $payloadRoot $entry
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
+        Copy-Item -LiteralPath (Join-Path $repoRoot $entry) -Destination $destination -Force
+    }
     & $pythonExe (Join-Path $payloadRoot "tools\vrcforge_agent_mcp_stdio.py") --help | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "Packaged external stdio bridge import smoke failed."

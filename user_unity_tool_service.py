@@ -34,6 +34,7 @@ _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 _STAMP = "UserUnityToolDigestStamp.cs"
 _RECORD = "tool-package.json"
+_LEGACY_STAMP_FIELD = re.compile(rb'public const string ProjectionSha256 = "[0-9a-f]{64}"; (?=\} \} \}\n\Z)')
 
 
 def _sha(data: bytes) -> str:
@@ -54,7 +55,6 @@ def _stamp_payload(record: dict[str, Any]) -> bytes:
         f"public const string PackageId = {json.dumps(package_id)}; public const string PackageVersion = {json.dumps(record['packageVersion'])}; "
         f"public const string PackageDigest = {json.dumps(record['packageDigest'])}; public const string SourceAuthority = \"verified_installed_user_tool_package\"; "
         f"public const string SourceRelativePath = {json.dumps(source['sourceRelativePath'])}; public const string SourceSha256 = {json.dumps(source['sourceSha256'])}; "
-        f"public const string ProjectionSha256 = {json.dumps(source['projectionSha256'])}; "
         "} } }\n"
     ).encode()
 
@@ -204,9 +204,6 @@ class UserUnityToolService:
                 "authority": "verified_installed_user_tool_package",
                 "sourceRelativePath": source_path,
                 "sourceSha256": source_sha256,
-                # The projection is a byte-for-byte copy; retain an explicit
-                # digest so the installed copy can be checked without inference.
-                "projectionSha256": source_sha256,
             },
         )
         record = {
@@ -269,9 +266,9 @@ class UserUnityToolService:
                 or old.get("toolId") != new["toolId"] or old.get("source") != new["source"]
                 or not isinstance(provenance, dict) or provenance.get("authority") != "verified_installed_user_tool_package"
                 or not isinstance(provenance.get("sourceRelativePath"), str)
-                or any(provenance.get(key) != old.get("sourceSha256") for key in ("sourceSha256", "projectionSha256"))
+                or provenance.get("sourceSha256") != old.get("sourceSha256")
                 or not _SHA_RE.fullmatch(str(old.get("sourceSha256") or ""))
-                or contents[_STAMP] != _stamp_payload(current)):
+                or _LEGACY_STAMP_FIELD.sub(b"", contents[_STAMP]) != _stamp_payload(current)):
             raise ValueError("User Unity tool update did not match the existing managed package and tool identity.")
         installed_source = Path(old["source"]).name
         if snapshot[installed_source]["sha256"] not in {old["sourceSha256"], new["sourceSha256"]}:
@@ -383,9 +380,10 @@ class UserUnityToolService:
                 readback = []
                 for item in files:
                     name = item["name"]
-                    if not (directory / name).is_file():
-                        raise ValueError(f"Updated Unity tool file missing after publish: {name}.")
-                    readback.append({"path": item["target"]["targetRelativePath"], "sha256": item["sha256"]})
+                    observed, _ = _existing_file(directory / name, limit)
+                    if observed["sha256"] != item["sha256"]:
+                        raise ValueError(f"Updated Unity tool file readback hash mismatch after publish: {name}.")
+                    readback.append({"path": item["target"]["targetRelativePath"], **observed})
                 return readback
             except Exception as exc:
                 replacement_digests = {item["name"]: item["sha256"] for item in files}
@@ -412,7 +410,7 @@ class UserUnityToolService:
                          *, project: str, operation: str, updated_files: list[str] | None = None) -> dict[str, Any]:
         provenance = tool["sourceProvenance"]
         observed = next((item["sha256"] for item in readback if item["path"] == tool["source"]), "")
-        expected = provenance["projectionSha256"]
+        expected = provenance["sourceSha256"]
         if not observed or observed != expected:
             raise ValueError("Installed user Unity tool source provenance did not match its readback.")
         return {
@@ -427,7 +425,7 @@ class UserUnityToolService:
             "sourceProvenance": {
                 **provenance, "packageId": package["packageId"], "packageVersion": package["packageVersion"],
                 "packageDigest": package["packageDigest"], "recordAssetPath": tool["source"].rsplit("/", 1)[0] + "/" + _RECORD,
-                "projectionPath": tool["source"], "expectedProjectionSha256": expected,
+                "projectionPath": tool["source"], "projectionSha256": expected, "expectedProjectionSha256": expected,
                 "projectionReadbackSha256": observed, "projectionReadbackVerified": True,
             },
             "readback": {"verified": True, "scope": "user_tool_files", "files": readback},

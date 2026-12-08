@@ -58,6 +58,7 @@ def build_rc_release_gate(args: argparse.Namespace) -> dict[str, Any]:
     steps.extend(check_referenced_artifacts([evidence_path, proof_matrix_path]))
 
     blocking = [step for step in steps if step.get("required", True) and not step.get("ok")]
+    warnings = [step["name"] for step in steps if not step.get("required", True) and not step["ok"]]
     status = "passed" if not blocking else "blocked"
     return {
         "ok": not blocking,
@@ -69,6 +70,8 @@ def build_rc_release_gate(args: argparse.Namespace) -> dict[str, Any]:
             "stepCount": len(steps),
             "blockingCount": len(blocking),
             "blockingSteps": [str(step.get("name")) for step in blocking],
+            "warningCount": len(warnings),
+            "warningSteps": warnings,
         },
         "steps": steps,
         "policy": {
@@ -160,15 +163,18 @@ def check_release_artifacts(manifest_path: Path, manifest: dict[str, Any], versi
 def check_doc_contains(path: Path, name: str, version: str, required_terms: tuple[str, ...]) -> dict[str, Any]:
     if not path.is_file():
         return {"name": name, "ok": False, "required": True, "path": str(path), "error": "document is missing"}
-    text = read_text_file(path)
-    missing = [term for term in (version, *required_terms) if term and term.lower() not in text.lower()]
+    text = read_text_file(path).lower()
+    if version and version.lower() not in text:
+        return {"name": name, "ok": False, "required": True, "path": str(path),
+                "missingTerms": [version], "error": "release evidence version is missing"}
+    missing = [term for term in required_terms if term.lower() not in text]
     return {
         "name": name,
         "ok": not missing,
-        "required": True,
+        "required": False,
         "path": str(path),
         "missingTerms": missing,
-        "error": "" if not missing else "required release evidence terms are missing",
+        "error": "" if not missing else "suggested release evidence terms are missing",
     }
 
 

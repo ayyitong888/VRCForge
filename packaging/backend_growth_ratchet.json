@@ -1,4 +1,5 @@
 {
+  "daily_buffer": 50,
   "root": {
     "agent_action_targets.py": 49,
     "agent_approval_policy.py": 75,

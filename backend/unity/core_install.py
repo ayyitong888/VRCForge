@@ -85,7 +85,10 @@ def _unity_core_compiled_identity(source_assets: Path) -> dict[str, Any]:
     )
 
     def compiled_constant(source: str, name: str) -> str:
-        match = re.search(rf'(?:internal|private) const string {re.escape(name)} = "([^"]+)";', source)
+        match = re.search(
+            rf'\b(?:internal|private)\s+const\s+string\s+{re.escape(name)}\s*=\s*"([^"]+)"\s*;',
+            source,
+        )
         if match is None:
             raise RuntimeError(f"The packaged Unity Core compiled identity is missing {name}.")
         return match.group(1)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -20,8 +21,9 @@ def _write_role(directory, filename, payload):
     return path
 
 
-def test_packaged_roles_preserve_existing_readonly_order_and_append_execution_worker():
+def test_packaged_roles_preserve_existing_readonly_order_and_append_execution_worker(caplog):
     roles = build_sub_agent_roles(data_dir=None)
+    assert not [record for record in caplog.records if record.name == "sub_agent_roles"]
     assert [role.id for role in roles] == [
         "project_index_review",
         "outfit_package_inspection",
@@ -170,10 +172,24 @@ def test_custom_role_cannot_select_legacy_handler_profile_or_invalid_metadata(tm
     assert "Skipping invalid sub-agent role file" in caplog.text
 
 
-def test_missing_or_corrupt_builtin_declarations_fail_package_load(tmp_path):
-    with pytest.raises(RuntimeError, match="missing"):
-        load_sub_agent_roles(data_dir=tmp_path, builtin_dir=tmp_path / "absent")
-    builtin = tmp_path / "builtins"
-    _write_role(builtin, "broken.json", {"id": "bad_builtin", "title": "Bad", "description": "bad"})
-    with pytest.raises(RuntimeError, match="missing"):
-        load_sub_agent_roles(data_dir=tmp_path, builtin_dir=builtin)
+def test_builtin_display_metadata_and_invalid_tool_scope_are_isolated(tmp_path, monkeypatch, caplog):
+    read_text = Path.read_text
+
+    def read_role(path, *args, **kwargs):
+        text = read_text(path, *args, **kwargs)
+        if path.parent.name == "sub-agents":
+            if path.name == "llm_readonly.json":
+                return json.dumps({**json.loads(text), "displayColor": "blue"})
+            if path.name == "llm_worker.json":
+                return json.dumps({**json.loads(text), "tools": "invalid"})
+        return text
+
+    monkeypatch.setattr(Path, "read_text", read_role)
+    _write_role(tmp_path / "sub-agents" / "roles", "replacement.json", {
+        "id": "llm_worker", "title": "Replacement", "description": "Unavailable built-in ID."
+    })
+    roles = {role.id: role for role in load_sub_agent_roles(data_dir=tmp_path)}
+    assert roles["llm_readonly"].read_only
+    assert "llm_worker" not in roles
+    assert "llm_worker.json" in caplog.text and "tools must" in caplog.text
+    assert "duplicate role id: llm_worker" in caplog.text

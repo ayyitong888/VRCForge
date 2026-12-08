@@ -30,17 +30,6 @@ class SubAgentRole:
 
 _logger = logging.getLogger(__name__)
 _ROLE_ID = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
-_BUILTIN_IDS = {
-    "project_index_review",
-    "outfit_package_inspection",
-    "validation_triage",
-    "selected_context_review",
-    "package_install_diagnosis",
-    "outfit_import_plan_review",
-    "skill_delegate",
-    "llm_readonly",
-    "llm_worker",
-}
 _BUILTIN_ORDER = (
     "project_index_review",
     "outfit_package_inspection",
@@ -65,7 +54,7 @@ def load_sub_agent_roles(
     data_dir: str | Path | None = None,
     builtin_dir: str | Path | None = None,
 ) -> list[SubAgentRole]:
-    """Load eight packaged roles plus valid user-defined LLM roles.
+    """Load packaged roles plus valid user-defined LLM roles.
 
     User definitions are isolated by file: malformed, duplicate, or unsupported
     entries are logged and skipped so one bad file cannot prevent startup.
@@ -78,7 +67,8 @@ def load_sub_agent_roles(
     user_root = Path(data_dir) if data_dir is not None else Path(DATA_DIR)
     user_dir = user_root / _USER_ROLE_RELATIVE_DIR
     roles = list(packaged_roles)
-    known_ids = {role.id for role in roles}
+    # An invalid packaged declaration still owns its role ID.
+    known_ids = set(_BUILTIN_ORDER)
     if not user_dir.is_dir():
         return roles
     for path in sorted(user_dir.glob("*.json")):
@@ -96,33 +86,31 @@ def load_sub_agent_roles(
 
 
 def _load_builtin_roles(directory: Path) -> list[SubAgentRole]:
-    roles: list[SubAgentRole] = []
-    seen: set[str] = set()
-    try:
-        paths = sorted(directory.glob("*.json"))
-    except OSError as exc:
-        raise RuntimeError(f"Built-in sub-agent roles are unavailable at {directory}: {exc}") from exc
-    for path in paths:
+    by_id = {}
+    for path in sorted(directory.glob("*.json")):
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
             role = _parse_role(payload, source="builtin")
-            if role.id in seen:
+            if role.id not in _BUILTIN_ORDER:
+                raise ValueError(f"unknown built-in role id: {role.id}")
+            if role.id in by_id:
                 raise ValueError(f"duplicate built-in role id: {role.id}")
         except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
-            raise RuntimeError(f"Invalid built-in sub-agent role file {path}: {exc}") from exc
-        roles.append(role)
-        seen.add(role.id)
-    missing = _BUILTIN_IDS - seen
+            _logger.warning("Skipping invalid built-in sub-agent role file %s: %s", path, exc)
+            continue
+        by_id[role.id] = role
+    missing = set(_BUILTIN_ORDER) - by_id.keys()
     if missing:
-        raise RuntimeError(f"Built-in sub-agent role files are missing {sorted(missing)} in {directory}.")
-    by_id = {role.id: role for role in roles}
-    return [by_id[role_id] for role_id in _BUILTIN_ORDER]
+        _logger.warning("Unavailable built-in sub-agent roles in %s: %s", directory, sorted(missing))
+    return [by_id[role_id] for role_id in _BUILTIN_ORDER if role_id in by_id]
 
 
 def _parse_role(payload: Any, *, source: str) -> SubAgentRole:
     if not isinstance(payload, dict):
         raise ValueError("role definition must be a JSON object")
     unknown = set(payload) - _ROLE_FIELDS
+    if source == "builtin":
+        unknown = {key for key in unknown if not key.startswith("display")}
     if unknown:
         raise ValueError(f"unknown fields: {', '.join(sorted(map(str, unknown)))}")
     role_id = payload.get("id")

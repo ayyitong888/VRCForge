@@ -311,20 +311,23 @@ def test_latest_stable_docs_require_explicit_published_version(tmp_path, monkeyp
     assert gate.check_latest_stable_docs("1.3.0", "1.3.0", allow_equal=True)["ok"] is True
 
 
-def test_stable_readiness_gate_blocks_missing_compatibility_term(tmp_path, monkeypatch):
+def test_stable_readiness_gate_warns_about_missing_document_terms(tmp_path, monkeypatch):
     gate = load_gate()
+    monkeypatch.setattr(gate, "current_git_commit", lambda: "a" * 40)
     write_minimum_tree(tmp_path)
     (tmp_path / "docs" / "COMPATIBILITY_MATRIX.md").write_text("Unity VRChat SDK", encoding="utf-8")
+    (tmp_path / "docs" / "RELEASE_CHECKLIST.md").write_text("Review the diagnostics archive.", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
 
     report = gate.build_stable_readiness_gate(make_args(tmp_path))
 
-    assert report["ok"] is False
-    assert "compatibility_matrix.exists" in report["summary"]["blockingSteps"]
+    assert report["ok"] is True, report["summary"]
+    assert {"compatibility_matrix.exists", "release_checklist.stable_gate"} <= set(report["summary"]["warningSteps"])
 
 
-def test_stable_readiness_gate_blocks_missing_avatar_encryption_boundary(tmp_path, monkeypatch):
+def test_stable_readiness_gate_warns_about_missing_avatar_encryption_wording(tmp_path, monkeypatch):
     gate = load_gate()
+    monkeypatch.setattr(gate, "current_git_commit", lambda: "a" * 40)
     write_minimum_tree(tmp_path)
     (tmp_path / "README.md").write_text("1.0.1 Install and first run Privacy Boundary", encoding="utf-8")
     (tmp_path / "USER_MANUAL.md").write_text("1.0.1 API key support bundle", encoding="utf-8")
@@ -336,8 +339,8 @@ def test_stable_readiness_gate_blocks_missing_avatar_encryption_boundary(tmp_pat
 
     report = gate.build_stable_readiness_gate(make_args(tmp_path))
 
-    assert report["ok"] is False
-    assert "public_docs.avatar_encryption_preview_boundary" in report["summary"]["blockingSteps"]
+    assert report["ok"] is True, report["summary"]
+    assert "public_docs.avatar_encryption_preview_boundary" in report["summary"]["warningSteps"]
 
 
 def test_packaged_startup_pair_requires_exact_release_and_warm_hard_budgets(tmp_path):

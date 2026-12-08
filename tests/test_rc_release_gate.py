@@ -100,6 +100,20 @@ def test_rc_release_gate_blocks_missing_manifest(tmp_path, monkeypatch):
     assert "release_manifest.exists" in report["summary"]["blockingSteps"]
 
 
+def test_rc_gate_warns_about_document_wording_but_requires_current_evidence(tmp_path, monkeypatch):
+    gate = load_rc_gate()
+    write_minimum_release_tree(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    args = make_args(tmp_path)
+    evidence = Path(args.release_evidence)
+    text = evidence.read_text(encoding="utf-8").replace("Support bundle", "Diagnostic archive")
+    evidence.write_text(text, encoding="utf-8")
+    report = gate.build_rc_release_gate(args)
+    assert report["ok"] and report["summary"]["warningSteps"] == ["release_evidence.exists"]
+    evidence.write_text(text.replace(args.version, "older release"), encoding="utf-8")
+    assert "release_evidence.exists" in gate.build_rc_release_gate(args)["summary"]["blockingSteps"]
+
+
 def test_rc_release_gate_blocks_checksum_mismatch(tmp_path, monkeypatch):
     gate = load_rc_gate()
     write_minimum_release_tree(tmp_path)

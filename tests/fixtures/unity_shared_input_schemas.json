@@ -1,0 +1,435 @@
+{
+  "TEXTURE_IMPORT_SETTINGS_PUBLIC_INPUT_SCHEMA": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "projectPath",
+      "textureAssetPath",
+      "platform",
+      "maxTextureSize",
+      "format",
+      "compression",
+      "crunch",
+      "quality"
+    ],
+    "properties": {
+      "projectPath": {
+        "type": "string",
+        "description": "Exact existing Unity project root bound to this one-texture operation."
+      },
+      "textureAssetPath": {
+        "type": "string",
+        "pattern": "^Assets/",
+        "description": "Exact persistent project-relative texture path under Assets/."
+      },
+      "platform": {
+        "type": "string",
+        "enum": [
+          "default",
+          "standalone",
+          "android",
+          "ios"
+        ],
+        "description": "Exact TextureImporter platform settings to inspect or change."
+      },
+      "maxTextureSize": {
+        "type": "integer",
+        "enum": [
+          32,
+          64,
+          128,
+          256,
+          512,
+          1024,
+          2048,
+          4096,
+          8192
+        ],
+        "description": "Exact maximum texture dimension in pixels, chosen from the listed values."
+      },
+      "format": {
+        "type": "string",
+        "description": "Exact TextureImporter format token for the target platform. Use automatic for Unity's platform default.",
+        "enum": [
+          "automatic",
+          "rgb24",
+          "rgba32",
+          "dxt1",
+          "dxt5",
+          "dxt1_crunched",
+          "dxt5_crunched",
+          "bc7",
+          "etc_rgb4",
+          "etc2_rgb4",
+          "etc2_rgba8",
+          "etc_rgb4_crunched",
+          "etc2_rgba8_crunched",
+          "astc_4x4",
+          "astc_6x6",
+          "astc_8x8",
+          "pvrtc_rgb4",
+          "pvrtc_rgba4"
+        ]
+      },
+      "compression": {
+        "type": "string",
+        "enum": [
+          "uncompressed",
+          "normal",
+          "high",
+          "low"
+        ],
+        "description": "Exact importer compression preset."
+      },
+      "crunch": {
+        "type": "boolean"
+      },
+      "quality": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 100
+      },
+      "streamingMipmaps": {
+        "type": "boolean",
+        "description": "Optional mipmap-streaming state; omit to preserve the existing importer setting."
+      }
+    }
+  },
+  "_PROJECT_PATH_PROPERTY": {
+    "type": "string",
+    "description": "Exact absolute filesystem directory of the existing Unity project bound to this call. Preserve Windows path separators."
+  },
+  "_AVATAR_PATH_PROPERTY": {
+    "type": "string",
+    "description": "Exact loaded-scene avatar hierarchy path from inspection, with forward slashes between object names."
+  },
+  "MATERIAL_TEXTURE_ASSIGNMENT_PUBLIC_INPUT_SCHEMA": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "projectPath"
+    ],
+    "oneOf": [
+      {
+        "required": [
+          "materialAssetPath",
+          "propertyName",
+          "textureAssetPath"
+        ],
+        "not": {
+          "required": [
+            "assignments"
+          ]
+        }
+      },
+      {
+        "required": [
+          "assignments"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "materialAssetPath"
+              ]
+            },
+            {
+              "required": [
+                "propertyName"
+              ]
+            },
+            {
+              "required": [
+                "textureAssetPath"
+              ]
+            },
+            {
+              "required": [
+                "textureScale"
+              ]
+            },
+            {
+              "required": [
+                "textureOffset"
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "properties": {
+      "projectPath": {
+        "type": "string",
+        "description": "Exact absolute filesystem directory of the existing Unity project bound to this call. Preserve Windows path separators."
+      },
+      "materialAssetPath": {
+        "type": "string",
+        "pattern": "^Assets/.*\\.mat$",
+        "description": "Exact existing persistent Assets/... .mat material."
+      },
+      "propertyName": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Exact Texture property exposed by the installed shader on this material. Unity validates the property type; float, color, vector and unknown properties are rejected."
+      },
+      "textureAssetPath": {
+        "type": "string",
+        "pattern": "^Assets/.+",
+        "description": "Exact existing project Texture2D asset to assign."
+      },
+      "assignments": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 128,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "materialAssetPath",
+            "propertyName",
+            "textureAssetPath"
+          ],
+          "properties": {
+            "materialAssetPath": {
+              "type": "string",
+              "pattern": "^Assets/.*\\.mat$",
+              "description": "Exact existing persistent Assets/... .mat material."
+            },
+            "propertyName": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Exact Texture property exposed by the installed shader on this material. Unity validates the property type; float, color, vector and unknown properties are rejected."
+            },
+            "textureAssetPath": {
+              "type": "string",
+              "pattern": "^Assets/.+",
+              "description": "Exact existing project Texture2D asset to assign."
+            },
+            "textureScale": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "x",
+                "y"
+              ],
+              "properties": {
+                "x": {
+                  "type": "number",
+                  "minimum": -3.4028234663852886e+38,
+                  "maximum": 3.4028234663852886e+38
+                },
+                "y": {
+                  "type": "number",
+                  "minimum": -3.4028234663852886e+38,
+                  "maximum": 3.4028234663852886e+38
+                }
+              },
+              "description": "Optional finite float32 texture tiling; omitted preserves existing values. When to use: change this exact texture property's UV transform with the same sealed assignment transaction. When NOT to use: shader vectors, pixels or transforms of other properties. Single requests with a transform use a one-row batch receipt."
+            },
+            "textureOffset": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "x",
+                "y"
+              ],
+              "properties": {
+                "x": {
+                  "type": "number",
+                  "minimum": -3.4028234663852886e+38,
+                  "maximum": 3.4028234663852886e+38
+                },
+                "y": {
+                  "type": "number",
+                  "minimum": -3.4028234663852886e+38,
+                  "maximum": 3.4028234663852886e+38
+                }
+              },
+              "description": "Optional finite float32 texture offset; omitted preserves existing values. When to use: change this exact texture property's UV transform with the same sealed assignment transaction. When NOT to use: shader vectors, pixels or transforms of other properties. Single requests with a transform use a one-row batch receipt."
+            }
+          }
+        }
+      },
+      "textureScale": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "x",
+          "y"
+        ],
+        "properties": {
+          "x": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          },
+          "y": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "description": "Optional finite float32 texture tiling; omitted preserves existing values. When to use: change this exact texture property's UV transform with the same sealed assignment transaction. When NOT to use: shader vectors, pixels or transforms of other properties. Single requests with a transform use a one-row batch receipt."
+      },
+      "textureOffset": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "x",
+          "y"
+        ],
+        "properties": {
+          "x": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          },
+          "y": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "description": "Optional finite float32 texture offset; omitted preserves existing values. When to use: change this exact texture property's UV transform with the same sealed assignment transaction. When NOT to use: shader vectors, pixels or transforms of other properties. Single requests with a transform use a one-row batch receipt."
+      }
+    }
+  },
+  "EXPRESSION_PARAMETERS_MANAGE_PUBLIC_INPUT_SCHEMA": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "projectPath",
+      "avatarPath",
+      "action"
+    ],
+    "properties": {
+      "projectPath": {
+        "type": "string",
+        "description": "Exact absolute filesystem directory of the existing Unity project bound to this call. Preserve Windows path separators."
+      },
+      "avatarPath": {
+        "type": "string",
+        "description": "Exact loaded-scene avatar hierarchy path from inspection, with forward slashes between object names."
+      },
+      "action": {
+        "type": "string",
+        "enum": [
+          "update",
+          "delete",
+          "rename",
+          "reorder"
+        ],
+        "description": "Exact operation on the parameter list. Use reorder with orderNames and rename with newName."
+      },
+      "parameterName": {
+        "type": "string"
+      },
+      "newName": {
+        "type": "string"
+      },
+      "orderNames": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "valueType": {
+        "type": "string"
+      },
+      "defaultValue": {
+        "type": "number"
+      },
+      "saved": {
+        "type": "boolean"
+      },
+      "networkSynced": {
+        "type": "boolean"
+      }
+    }
+  },
+  "EXPRESSION_MENU_MANAGE_PUBLIC_INPUT_SCHEMA": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "projectPath",
+      "avatarPath",
+      "action"
+    ],
+    "properties": {
+      "projectPath": {
+        "type": "string",
+        "description": "Exact absolute filesystem directory of the existing Unity project bound to this call. Preserve Windows path separators."
+      },
+      "avatarPath": {
+        "type": "string",
+        "description": "Exact loaded-scene avatar hierarchy path from inspection, with forward slashes between object names."
+      },
+      "action": {
+        "type": "string",
+        "enum": [
+          "create",
+          "update",
+          "delete",
+          "reorder"
+        ],
+        "description": "Exact menu control operation. Select the owning menu with menuPath."
+      },
+      "assetDir": {
+        "type": "string",
+        "pattern": "^Assets/",
+        "description": "Project-relative Assets/... directory, with forward slashes."
+      },
+      "menuPath": {
+        "type": "string",
+        "description": "Submenu control-name hierarchy relative to the Avatar's root expression menu, e.g. Clothing/Casual. Omit or use an empty string for the root. This is not an Assets/... asset path; subMenuAssetPath selects a submenu asset assigned to a control."
+      },
+      "controlName": {
+        "type": "string"
+      },
+      "controlIndex": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "newName": {
+        "type": "string"
+      },
+      "controlType": {
+        "type": "string"
+      },
+      "controlFloat": {
+        "type": "number"
+      },
+      "value": {
+        "type": "number"
+      },
+      "parameterName": {
+        "type": "string"
+      },
+      "iconAssetPath": {
+        "type": "string",
+        "pattern": "^Assets/",
+        "description": "Project-relative Assets/... icon asset path with forward slashes."
+      },
+      "subMenuAssetPath": {
+        "type": "string",
+        "pattern": "^Assets/",
+        "description": "Project-relative Assets/... expression menu asset path with forward slashes."
+      },
+      "createSubMenu": {
+        "type": "boolean"
+      },
+      "subParameters": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "orderNames": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

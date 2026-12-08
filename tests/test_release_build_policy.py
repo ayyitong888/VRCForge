@@ -70,64 +70,6 @@ def test_tauri_manifest_selects_the_desktop_app_as_default_binary() -> None:
     assert manifest["package"]["default-run"] == "vrcforge-agentic-app"
 
 
-def test_release_payload_keeps_external_stdio_protocol_dependencies_and_smokes_imports() -> None:
-    source = _build_script()
-
-    assert (
-        r'Copy-Item -LiteralPath .\backend\tools\argument_validation.py -Destination '
-        r'(Join-Path $payloadRoot "backend\tools\argument_validation.py") -Force'
-    ) in source
-    assert (
-        'Copy-Item -LiteralPath .\\agent_mcp_2026.py -Destination '
-        '(Join-Path $payloadRoot "agent_mcp_2026.py") -Force'
-    ) in source
-    assert (
-        'Copy-Item -LiteralPath .\\agent_mcp_standard.py -Destination '
-        '(Join-Path $payloadRoot "agent_mcp_standard.py") -Force'
-    ) in source
-    assert (
-        'Copy-Item -LiteralPath .\\agent_tool_result_contract.py -Destination '
-        '(Join-Path $payloadRoot "agent_tool_result_contract.py") -Force'
-    ) in source
-    assert (
-        'Copy-Item -LiteralPath .\\external_tool_result_contract.py -Destination '
-        '(Join-Path $payloadRoot "external_tool_result_contract.py") -Force'
-    ) in source
-    assert (
-        'Copy-Item -LiteralPath .\\operation_context.py -Destination '
-        '(Join-Path $payloadRoot "operation_context.py") -Force'
-    ) in source
-    assert (
-        'Copy-Item -LiteralPath .\\execution_target.py -Destination '
-        '(Join-Path $payloadRoot "execution_target.py") -Force'
-    ) in source
-    assert (
-        'Copy-Item -LiteralPath .\\mcp_tool_descriptor.py -Destination '
-        '(Join-Path $payloadRoot "mcp_tool_descriptor.py") -Force'
-    ) in source
-    assert (
-        'Copy-Item -LiteralPath .\\internal_tool_blocks.py -Destination '
-        '(Join-Path $payloadRoot "internal_tool_blocks.py") -Force'
-    ) in source
-    assert (
-        'Copy-Item -LiteralPath .\\avatar_composition_workflow_skills.py -Destination '
-        '(Join-Path $payloadRoot "avatar_composition_workflow_skills.py") -Force'
-    ) in source
-    assert (
-        'Copy-Item -LiteralPath .\\dashboard_foundation.py -Destination '
-        '(Join-Path $payloadRoot "dashboard_foundation.py") -Force'
-    ) in source
-    assert (
-        'Copy-Item -LiteralPath .\\vrcforge_runtime_paths.py -Destination '
-        '(Join-Path $payloadRoot "vrcforge_runtime_paths.py") -Force'
-    ) in source
-    assert (
-        '& $pythonExe (Join-Path $payloadRoot '
-        '"tools\\vrcforge_agent_mcp_stdio.py") --help | Out-Null'
-    ) in source
-    assert 'throw "Packaged external stdio bridge import smoke failed."' in source
-
-
 def test_vite_dev_watcher_excludes_generated_and_evidence_trees() -> None:
     config = (REPO_ROOT / "vite.config.ts").read_text(encoding="utf-8")
 
@@ -138,18 +80,15 @@ def test_vite_dev_watcher_excludes_generated_and_evidence_trees() -> None:
 def test_external_stdio_import_closure_survives_packaging(tmp_path: Path) -> None:
     """No source-root imports may hide a missing packaged bridge dependency."""
     payload = tmp_path / "payload"
+    manifest = json.loads((REPO_ROOT / "packaging" / "release_runtime_manifest.json").read_text(encoding="utf-8"))
+    for tree in manifest["trees"]:
+        shutil.copytree(REPO_ROOT / tree, payload / tree)
     bridge = payload / "tools" / "vrcforge_agent_mcp_stdio.py"
-    bridge.parent.mkdir(parents=True)
-    shutil.copyfile(REPO_ROOT / "tools" / bridge.name, bridge)
     shutil.copyfile(REPO_ROOT / "VERSION", payload / "VERSION")
-    for source, destination in re.findall(
-        r'Copy-Item -LiteralPath \.\\([\w\\]+\.py) -Destination '
-        r'\(Join-Path \$payloadRoot "([\w\\]+\.py)"\)',
-        _build_script(),
-    ):
-        target = payload / destination.replace("\\", "/")
+    for relative in manifest["files"]:
+        target = payload / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(REPO_ROOT / source.replace("\\", "/"), target)
+        shutil.copyfile(REPO_ROOT / relative, target)
     environment = {key: value for key, value in os.environ.items() if key.upper() != "PYTHONPATH"}
     # Isolated mode and a clean environment ensure source-root imports cannot mask
     # a missing file in the staged package.

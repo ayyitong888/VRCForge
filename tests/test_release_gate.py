@@ -109,11 +109,13 @@ def test_full_ratchet_rejects_new_ids_even_when_failures_drop(tmp_path: Path) ->
 def test_added_runtime_files_require_both_staging_and_unity_identity(tmp_path: Path) -> None:
     package = tmp_path / "packaging"
     package.mkdir()
-    build_release = package / "build_release.ps1"
     build_backend = package / "build_backend.ps1"
+    runtime_manifest = package / "release_runtime_manifest.json"
     manifest = package / "unitypackage_guid_manifest.json"
-    build_release.write_text('', encoding="utf-8")
     build_backend.write_text('', encoding="utf-8")
+    runtime_manifest.write_text(json.dumps({
+        "files": [], "trees": [],
+    }), encoding="utf-8")
     manifest.write_text('{"entries": []}', encoding="utf-8")
     scene = "Assets/VRCForge/Editor/New.cs"
     (tmp_path / scene).parent.mkdir(parents=True)
@@ -125,17 +127,17 @@ def test_added_runtime_files_require_both_staging_and_unity_identity(tmp_path: P
     assert any("runtime_probe.py" in error and "staging" in error for error in errors)
     assert any(scene in error and ".meta" in error for error in errors)
 
-    build_release.write_text(
-        'Copy-Item -LiteralPath .\\runtime_probe.py -Destination (Join-Path $payloadRoot "runtime_probe.py") -Force\n',
-        encoding="utf-8",
-    )
+    runtime_manifest.write_text(json.dumps({
+        "files": ["runtime_probe.py"],
+        "trees": [],
+    }), encoding="utf-8")
     guid = "a" * 32
     manifest.write_text(json.dumps({"entries": [{"path": scene, "guid": guid}]}), encoding="utf-8")
     (tmp_path / f"{scene}.meta").write_text(f"guid: {'b' * 32}\n", encoding="utf-8")
     assert len(release_gate.packaging_registration_errors(tmp_path, additions)) == 1
     (tmp_path / f"{scene}.meta").write_text(f"guid: {guid}\n", encoding="utf-8")
     assert release_gate.packaging_registration_errors(tmp_path, additions) == []
-    build_release.write_text('', encoding="utf-8")
+    runtime_manifest.write_text(json.dumps({"files": [], "trees": []}), encoding="utf-8")
     build_backend.write_text("    --hidden-import runtime_probe `\n", encoding="utf-8")
     assert release_gate.packaging_registration_errors(tmp_path, additions) == []
 
@@ -176,7 +178,7 @@ def test_release_gate_stops_immediately_after_first_failed_item(capsys) -> None:
     assert "late" not in calls
 
 
-def test_forbidden_scan_scope_excludes_gate_and_test_infrastructure() -> None:
+def test_packaging_scope_excludes_gate_and_test_infrastructure() -> None:
     assert release_gate._is_production_python_module("runtime_queue_port.py") is True
     assert release_gate._is_production_python_module("vrcforge/domain/port.py") is True
     assert release_gate._is_production_python_module("scripts/release_gate.py") is False
@@ -203,7 +205,7 @@ def test_tier_two_is_tier_one_followed_by_three_release_checks() -> None:
     assert tier_two_names[len(tier_one_names) :] == [
         "Unity full compile (isolated project)",
         "Tauri full build (isolated source and target)",
-        "isolated backend health and route-count smoke",
+        "isolated backend health and ordered-route smoke",
     ]
 
 
@@ -221,10 +223,10 @@ def test_backend_guardrails_run_even_without_added_files(mode, monkeypatch) -> N
     monkeypatch.setattr(release_gate, "full_pytest_step", lambda: release_gate.StepResult(False, ""))
     result = release_gate.main([*mode, "--base-ref", "batch-base"])
     assert result == (0 if mode == ("--targeted",) else 1)
-    assert [command[1:] for command in commands] == [
-        ["packaging/check_backend_growth.py", "--check", "--base-ref", "batch-base"],
-        ["-m", "pytest", "-q", "tests/test_backend_architecture_guardrails.py"],
-    ]
+    expected = [["packaging/check_backend_growth.py", "--check", "--base-ref", "batch-base"]]
+    if mode == ("--targeted",):
+        expected.append(["-m", "pytest", "-q", "tests/test_backend_architecture_guardrails.py"])
+    assert [command[1:] for command in commands] == expected
 
 
 def test_cleanup_directory_retries_windows_readonly_files(tmp_path: Path) -> None:

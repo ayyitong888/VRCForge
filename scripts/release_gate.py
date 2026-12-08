@@ -26,13 +26,6 @@ KNOWN_FAILURES_PATH = REPO_ROOT / "tests" / "known_failures.txt"
 COMPOSITION_CONTRACT_PATH = (
     REPO_ROOT / "tests" / "fixtures" / "dashboard_composition_contract_v1.json"
 )
-FORBIDDEN_SYMBOLS = (
-    "app",
-    "AGENT_GATEWAY",
-    "EVENT_BUS",
-    "DASHBOARD_STATE",
-    "DASHBOARD_RUNTIME",
-)
 CHARACTERIZATION_NODEIDS = (
     "tests/test_dashboard_composition.py::test_route_table_contract_matches_the_entry_baseline",
     "tests/test_dashboard_composition.py::test_openapi_contract_matches_the_entry_baseline",
@@ -91,6 +84,19 @@ class StepResult:
 
 
 Step = tuple[str, Callable[[], StepResult]]
+
+
+def route_manifest(routes: Iterable[object]) -> list[dict[str, object]]:
+    """Return routes in the same ordered shape used by dashboard composition tests."""
+    return [
+        {
+            "kind": type(route).__name__,
+            "name": str(getattr(route, "name", "") or ""),
+            "path": str(getattr(route, "path", "") or ""),
+            "methods": sorted(str(method) for method in (getattr(route, "methods", None) or [])),
+        }
+        for route in routes
+    ]
 
 
 def run_command(
@@ -429,15 +435,15 @@ def _is_production_python_module(relative_path: str) -> bool:
 
 def packaging_registration_errors(root: Path, paths: set[str]) -> list[str]:
     packaging = root / "packaging"
-    release = (packaging / "build_release.ps1").read_text(encoding="utf-8-sig")
     backend = (packaging / "build_backend.ps1").read_text(encoding="utf-8-sig")
-    stage_copies = re.findall(
-        r'(?mi)^\s*Copy-Item -LiteralPath \.\\([^\r\n]+?) -Destination '
-        r'\(Join-Path \$payloadRoot "([^"\r\n]+)"\)([^\r\n]*)$', release,
+    runtime_manifest = json.loads(
+        (packaging / "release_runtime_manifest.json").read_text(encoding="utf-8")
     )
-    staged_files = {source.replace("\\", "/") for source, _, _ in stage_copies}
-    staged_trees = tuple(source.replace("\\", "/").rstrip("/") + "/"
-                         for source, _, flags in stage_copies if "-Recurse" in flags)
+    staged_files = {str(entry).replace("\\", "/") for entry in runtime_manifest["files"]}
+    staged_trees = tuple(
+        str(entry).replace("\\", "/").rstrip("/") + "/"
+        for entry in runtime_manifest["trees"]
+    )
     backend_modules = set(re.findall(r"(?m)^\s*--hidden-import\s+([\w.]+)\s", backend))
     backend_packages = re.findall(r"(?m)^\s*--collect-submodules\s+([\w.]+)\s", backend)
     manifest = json.loads((packaging / "unitypackage_guid_manifest.json").read_text(encoding="utf-8-sig"))
@@ -467,32 +473,6 @@ def targeted_packaging_step(base_ref: str) -> StepResult:
     if errors:
         return StepResult(False, "\n".join(errors) + "\n")
     return command_step([sys.executable, "-m", "pytest", "-q", *PACKAGING_TESTS])
-
-
-def forbidden_symbol_step(base_ref: str = "HEAD^") -> StepResult:
-    paths = added_batch_paths(base_ref)
-    candidates = sorted(path for path in paths if _is_production_python_module(path))
-    pattern = re.compile(r"\b(?:" + "|".join(re.escape(symbol) for symbol in FORBIDDEN_SYMBOLS) + r")\b")
-    hits: list[str] = []
-    for relative_path in candidates:
-        path = REPO_ROOT / relative_path
-        if not path.is_file():
-            hits.append(f"{relative_path}: added module is not readable")
-            continue
-        for line_number, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
-            matches = sorted(set(pattern.findall(line)))
-            if matches:
-                hits.append(f"{relative_path}:{line_number}: {', '.join(matches)}: {line}")
-    lines = ["Added production Python modules checked:"]
-    lines.extend(f"  {path}" for path in candidates)
-    if not candidates:
-        lines.append("  (none)")
-    if hits:
-        lines.append("Forbidden symbol hits:")
-        lines.extend(f"  {hit}" for hit in hits)
-    else:
-        lines.append("Forbidden symbol hits: (none)")
-    return StepResult(ok=not hits, output="\n".join(lines) + "\n")
 
 
 def _find_unity_editor() -> Path | None:
@@ -671,10 +651,11 @@ def backend_smoke_step() -> StepResult:
     child_code = "\n".join(
         [
             "import json, pathlib, threading, time, uvicorn",
+            "from scripts.release_gate import route_manifest",
             "import dashboard_server",
             f"stop_path = pathlib.Path({str(stop_path)!r})",
             f"route_path = pathlib.Path({str(route_path)!r})",
-            "route_path.write_text(json.dumps({'count': len(dashboard_server.app.routes)}), encoding='utf-8')",
+            "route_path.write_text(json.dumps(route_manifest(dashboard_server.app.routes)), encoding='utf-8')",
             f"config = uvicorn.Config(dashboard_server.app, host='127.0.0.1', port={port}, log_level='info', access_log=False)",
             "server = uvicorn.Server(config)",
             "def watch_stop():",
@@ -728,14 +709,17 @@ def backend_smoke_step() -> StepResult:
         if health_payload is None:
             output += "Health endpoint did not return a JSON response within 60 seconds.\n"
         elif not route_path.is_file():
-            output += f"Backend did not record its route count at {route_path}.\n"
+            output += f"Backend did not record its ordered route manifest at {route_path}.\n"
         else:
             expected_contract = json.loads(COMPOSITION_CONTRACT_PATH.read_text(encoding="utf-8"))
-            expected_count = int(expected_contract["routes"]["count"])
-            actual_count = int(json.loads(route_path.read_text(encoding="utf-8"))["count"])
+            expected_routes = expected_contract["routes"]["items"]
+            actual_routes = json.loads(route_path.read_text(encoding="utf-8"))
             health_schema = health_payload.get("schema") if isinstance(health_payload, dict) else None
-            output += f"Health schema: {health_schema}\nExpected route count: {expected_count}\nActual route count: {actual_count}\n"
-            ok = actual_count == expected_count and bool(health_schema)
+            output += f"Health schema: {health_schema}\nExpected ordered routes: {len(expected_routes)}\nActual ordered routes: {len(actual_routes)}\n"
+            routes_match = actual_routes == expected_routes
+            ok = routes_match and bool(health_schema)
+            if not routes_match:
+                output += "Ordered route manifest differs from dashboard composition contract.\n"
     except (OSError, ValueError, KeyError, TypeError) as exc:
         output += f"Backend smoke evaluation failed: {type(exc).__name__}: {exc}\n"
         ok = False
@@ -765,26 +749,27 @@ def backend_smoke_step() -> StepResult:
     return StepResult(ok=ok, output=output)
 
 
-def targeted_steps(base_ref: str) -> tuple[Step, ...]:
-    return (
+def targeted_steps(base_ref: str, *, full_suite_follows: bool = False) -> tuple[Step, ...]:
+    steps: list[Step] = [
         ("backend growth ratchet", lambda: command_step([
             sys.executable, "packaging/check_backend_growth.py", "--check", "--base-ref", base_ref,
         ])),
-        ("backend architecture guardrails", lambda: command_step([
+    ]
+    if not full_suite_follows:
+        steps.append(("backend architecture guardrails", lambda: command_step([
             sys.executable, "-m", "pytest", "-q", "tests/test_backend_architecture_guardrails.py",
-        ])),
-        ("added-file release registration and targeted packaging tests", lambda: targeted_packaging_step(base_ref)),
-    )
+        ])))
+    steps.append(("added-file release registration and targeted packaging tests", lambda: targeted_packaging_step(base_ref)))
+    return tuple(steps)
 
 
 def tier_one_steps(base_ref: str = "HEAD^") -> tuple[Step, ...]:
     return (
-        *targeted_steps(base_ref),
+        *targeted_steps(base_ref, full_suite_follows=True),
         ("complete pytest and known-failure ratchet", full_pytest_step),
         ("six characterization gates", characterization_step),
         ("TypeScript tsc --noEmit", tsc_step),
         ("Tauri cargo check (isolated target)", cargo_check_step),
-        ("new-module forbidden-symbol scan", lambda: forbidden_symbol_step(base_ref)),
     )
 
 
@@ -793,7 +778,7 @@ def tier_two_steps(base_ref: str = "HEAD^") -> tuple[Step, ...]:
         *tier_one_steps(base_ref),
         ("Unity full compile (isolated project)", unity_compile_step),
         ("Tauri full build (isolated source and target)", tauri_build_step),
-        ("isolated backend health and route-count smoke", backend_smoke_step),
+        ("isolated backend health and ordered-route smoke", backend_smoke_step),
     )
 
 

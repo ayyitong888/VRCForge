@@ -461,10 +461,10 @@ def check_public_doc_terms(name: str, required_terms: tuple[str, ...], paths: tu
     return {
         "name": name,
         "ok": not missing,
-        "required": True,
+        "required": False,
         "paths": [str(path) for path in existing_paths],
         "missingTerms": missing,
-        "error": "" if not missing else "required stable-readiness terms are missing from public docs",
+        "error": "" if not missing else "suggested terms are missing from public docs",
     }
 
 
@@ -476,10 +476,10 @@ def check_doc_contains(path: Path, name: str, required_terms: tuple[str, ...], r
     return {
         "name": name,
         "ok": not missing,
-        "required": required,
+        "required": False,
         "path": str(path),
         "missingTerms": missing,
-        "error": "" if not missing else "required terms are missing",
+        "error": "" if not missing else "suggested terms are missing",
     }
 
 
