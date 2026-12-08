@@ -19,6 +19,8 @@ SCOPED_ALLOW_RULE_FORBIDDEN_TOKENS = ("delete", "remove", "restore", "shell", "p
 def write_handler_allows_future_category(
     write_handler: AgentWriteHandler, approval: dict[str, Any]
 ) -> bool:
+    if "writeAuthorization" in approval and approval.get("requiresExplicitApproval"):
+        return False
     if not write_handler.allow_future_category or not write_handler.approval_category:
         return False
     target_tool = str(approval.get("targetTool") or write_handler.name).lower()

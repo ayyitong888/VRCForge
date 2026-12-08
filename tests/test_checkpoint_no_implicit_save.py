@@ -229,3 +229,102 @@ def test_production_safe_backup_still_requires_authorization(tmp_path, monkeypat
         tmp_path, monkeypatch, "vrcforge_create_safe_backup",
         {"assetPaths": ["Assets"], "includeOpenScenes": True, "refreshAssets": False},
     )
+
+
+@pytest.mark.parametrize("defer_at_dispatch", [False, True])
+def test_full_permission_save_respects_current_task_deferral(tmp_path, defer_at_dispatch):
+    from tests.test_native_permission_modes import _set_mode
+    from tests.test_native_runtime_gateway import call, run, setup_gateway
+
+    project = _project(tmp_path)
+    name = "vrcforge_scene_save"
+    args = {"projectPath": str(project), "scenePath": "Assets/Preview.unity", "action": "save"}
+    gateway, _, _ = setup_gateway(tmp_path, [call("save", name, args)])
+    _set_mode(gateway, "roslyn_full_auto")
+    saved = []
+
+    def save(arguments):
+        saved.append(arguments["scenePath"])
+        return {"ok": True, "committed": True, "sceneSaved": True}
+
+    gateway.register_tool(name, "When to use: save. When NOT to use: inspect.", "write/fixture", save, write=True)
+    service = gateway.approval_transactions
+    service.register_write_handler(name, "Save the scene", "high", save)
+    service.checkpoint_prepare_handler = lambda _project: {"ok": True}
+    service.write_scope.request_text = lambda _prompt: '{"operationQuote":"Save this scene","checkpointSaveQuote":""}'
+
+    def defer():
+        gateway.progress_writes.create({
+            "sessionId": "native-session", "projectRoot": str(project), "title": "Inspect preview", "deferSceneSave": True,
+        })
+
+    if defer_at_dispatch:
+        def started(stage, _event):
+            if stage == "approval_started":
+                defer()
+        service.apply_lifecycle_observer = started
+    else:
+        defer()
+
+    response = run(gateway, project, message="Save this scene")
+    assert saved == []
+    if defer_at_dispatch:
+        assert response["write"]["status"] == "not_executed"
+        assert "deferred before dispatch" in response["write"]["error"]
+        return
+    assert response["write"]["status"] == "awaiting_approval"
+    approval = response["write"]["approvalId"]
+    service.approve(approval, expected_project_root=str(project))
+    assert service.apply_approved({"approvalId": approval})["result"]["sceneSaved"]
+    assert saved == [args["scenePath"]]
+    assert gateway.progress.scene_save_deferred("native-session", str(project))
+
+
+@pytest.mark.parametrize("reviewer", ["offline", "assistant_quote", "permission_changed"])
+def test_unlinked_full_permission_proposal_requires_one_exact_decision(tmp_path, reviewer):
+    from tests.test_native_permission_modes import _set_mode
+    from tests.test_native_runtime_gateway import call, run, setup_gateway
+
+    project = _project(tmp_path)
+    name = "vrcforge_scene_save"
+    args = {"action": "save", "scenePath": "Assets/Preview.unity", "projectPath": str(project)}
+    promise = "I will save the scene now."
+    proposal = {**call("first-save", name, args), "content": promise}
+    gateway, _, _ = setup_gateway(tmp_path, [proposal, call("second-save", name, args)])
+    _set_mode(gateway, "roslyn_full_auto")
+    service = gateway.approval_transactions
+    saved = []
+
+    def save(values):
+        saved.append(values["scenePath"])
+        return {"ok": True, "committed": True, "sceneSaved": True}
+
+    gateway.register_tool(name, "When to use: save. When NOT to use: inspect.", "write/fixture", save, write=True)
+    service.register_write_handler(name, "Save a scene", "medium", save, approval_category="scene", allow_future_category=True)
+    service.checkpoint_prepare_handler = lambda _project: {"ok": True}
+
+    message = "Why is the scene different?"
+    if reviewer == "assistant_quote":
+        service.write_scope.request_text = lambda _: '{"operationQuote":"I will save the scene now.","checkpointSaveQuote":""}'
+    elif reviewer == "permission_changed":
+        message = "Save the scene."
+
+        def downgrade(_prompt):
+            _set_mode(gateway, "approval")
+            return '{"operationQuote":"Save the scene.","checkpointSaveQuote":""}'
+
+        service.write_scope.request_text = downgrade
+    first = run(gateway, project, clientTurnId="explain", message=message)
+    assert saved == []
+    assert first["write"]["status"] == "awaiting_approval"
+    first_id = first["write"]["approvalId"]
+    with pytest.raises(AgentGatewayError, match="cannot be remembered"):
+        service.approve_with_project_category_rule(first_id, expected_project_root=str(project))
+    service.approve(first_id, expected_project_root=str(project))
+    for _ in range(2):
+        assert service.apply_approved({"approvalId": first_id})["result"]["sceneSaved"]
+    assert saved == [args["scenePath"]]
+    second = run(gateway, project, clientTurnId="inspect-again", message="Inspect it again.")
+    assert second["write"]["status"] == "awaiting_approval"
+    assert second["write"]["approvalId"] != first_id
+    assert saved == [args["scenePath"]]

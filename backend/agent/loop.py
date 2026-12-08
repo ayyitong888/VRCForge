@@ -119,6 +119,7 @@ def run_turn_body(
     params: dict[str, Any] | None = None,
     agent_name: str = "desktop-agent",
     *,
+    write_source,
     task_continuation: dict[str, Any] | None = None,
     restore_frozen_native: Callable[..., dict[str, Any]] | None = None,
     continuation_shutdown_guard: bool = False,
@@ -679,6 +680,8 @@ def run_turn_body(
     def runtime_approval_seed(**kwargs: Any) -> dict[str, Any]:
         kwargs.setdefault("usage_parent_turn_id", turn_id)
         seed = native_turn.approval_seed(task_loop.approval_seed(**kwargs))
+        if write_source.instruction:
+            seed["_writeUserSource"] = write_source.evidence()
         seed["clientTurnId"] = client_turn_id
         seed["agentMode"] = mode
         for key in ("subAgentRoute", "thinkingLevel", "_executionWorker", "_pinnedSubAgentRoute"):
@@ -806,6 +809,7 @@ def run_turn_body(
             pass
 
     model_messages: dict[str, dict[str, Any]] = {}
+    write_source.assistant_messages = model_messages
     published_model_ids: set[str] = set()
     params["_runtimeFailureProgress"]["modelMessages"] = model_messages
 
@@ -939,8 +943,15 @@ def run_turn_body(
     live_todos = set()
     if native_question_answer:
         latest_feedback = feedback_source(native_question_answer["text"], questionId=native_question_answer["id"])
+        question = native_question_reference(native_question_answer["id"]) or {}
+        write_source.accept_input(native_question_answer["text"], native_question_answer["id"], question.get("text", ""))
     elif authenticated_app_input and input_source.is_human:
         latest_feedback = feedback_source(str(user_source.get("message") or message), clientTurnId=client_turn_id)
+        write_source.accept_input(str(user_source.get("message") or ""), client_turn_id)
+    elif continuation_context:
+        write_source.restore(continuation_context.get("_writeUserSource"), session_id, project_root)
+    write_source.session_id, write_source.project_root = session_id, project_root
+    write_source.input_pending = partial(self._runtime_session_state.steer_pending, session_id=session_id, client_turn_id=client_turn_id)
     memory_user_texts = [
         *([memory_request_text] if memory_request_text else []),
         *(str(item.get("text") or item.get("message") or "") for item in history if item.get("role") == "user"),
@@ -961,6 +972,8 @@ def run_turn_body(
                 if answer and input_id.startswith("question-answer:"):
                     source_ids["questionId"] = input_id.removeprefix("question-answer:")
                 latest_feedback = feedback_source(str(answer or item.get("message") or ""), **source_ids)
+                question = native_question_reference(source_ids["questionId"]) if "questionId" in source_ids else None
+                write_source.accept_input(str(answer or item.get("message") or ""), input_id, (question or {}).get("text", ""))
             steer_attachments = ensure_list(item.get("attachments"))
             if not steer_attachments:
                 continue

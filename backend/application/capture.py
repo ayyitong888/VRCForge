@@ -26,7 +26,8 @@ def request_supervised_vision_capture(
             "target_tool": target_tool,
             "arguments": request.model_dump(by_alias=True),
             "reason": reason,
-        }
+        },
+        user_selected_operation=True,
     )
 
 

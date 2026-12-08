@@ -464,6 +464,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
                 shell_execute_payload=lambda params, **lifecycle: shell_tools.execute_approved_process(params, **lifecycle),
                 runtime_cancel_requested=self._runtime_session_state.cancel_requested,
                 runtime_scene_save_deferred=self.progress.scene_save_deferred,
+                agent_tool_owner=self._tool_owner_context.get,
                 normalize_project_category_allow_rules=normalize_project_category_allow_rules,
                 signal_background_activity=self.signal_background_activity,
                 tool_params_audit=tool_params_audit,

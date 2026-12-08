@@ -26,6 +26,16 @@ from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntime
 MODES = ("approval", "auto", "roslyn_full_auto")
 
 
+def _authorize_fixture_operation(gateway, message, tool):
+    def review(prompt):
+        evidence = json.loads(prompt.splitlines()[-1])
+        assert evidence["userInstruction"] == message
+        assert evidence["proposedOperation"]["tool"] == tool
+        return json.dumps({"operationQuote": message, "checkpointSaveQuote": ""})
+
+    gateway.approval_transactions.write_scope.request_text = review
+
+
 @pytest.mark.parametrize("mode", MODES)
 def test_native_vpm_install_uses_local_permission_with_external_gateway_disabled(
     tmp_path: Path, monkeypatch, mode: str,
@@ -88,6 +98,8 @@ def test_native_vpm_install_uses_local_permission_with_external_gateway_disabled
             reviewed.append(approval["targetTool"])
             return "allow_auto"
         gateway.approval_transactions.auto_approval_reviewer = allow_review
+    if mode == "roslyn_full_auto":
+        _authorize_fixture_operation(gateway, f"Install {package_id}.", "vrcforge_install_vpm_package")
 
     with pytest.raises(AgentGatewayError, match="Agent Gateway is disabled"):
         gateway.external_tools.call_external_mcp_tool(tool_name, arguments, agent_name="internal-runtime")
@@ -226,7 +238,10 @@ def test_native_runtime_write_uses_real_approval_owner_for_each_permission_mode(
             return "allow_auto"
         gateway.approval_transactions.auto_approval_reviewer = allow_review
 
-    initial = _run(gateway, tmp_path, clientTurnId=f"write-{mode}")
+    message = f"Write {mode} to the fixture."
+    if mode == "roslyn_full_auto":
+        _authorize_fixture_operation(gateway, message, "fixture_write")
+    initial = run(gateway, tmp_path / "UnityProject", clientTurnId=f"write-{mode}", message=message)
     if mode == "approval":
         assert initial["write"]["status"] == "awaiting_approval"
         approval_id = initial["approval_id"]
@@ -328,7 +343,10 @@ def test_native_texture_prewrite_rejection_reaches_model_and_app_without_retry(t
         lambda _: approved_writes.unity_mcp_write_sync({"toolName": "vrc_set_texture_import_settings",
             "projectPath": project, "arguments": {"textureAssetPath": "Assets/Cloth.png"}})
     )
-    first = _run(gateway, tmp_path, clientTurnId="texture-file-modified")
+    user_message = "Apply the selected texture edit."
+    if mode == "roslyn_full_auto":
+        _authorize_fixture_operation(gateway, user_message, "fixture_write")
+    first = run(gateway, tmp_path / "UnityProject", clientTurnId="texture-file-modified", message=user_message)
     if mode == "approval":
         approval_id = first["approval_id"]
         gateway.approval_transactions.approve(approval_id)

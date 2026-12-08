@@ -1063,6 +1063,7 @@ def approval_task_context(
     )
     context = {
         "schema": TASK_APPROVAL_CONTEXT_SCHEMA,
+        **({"_writeUserSource": copy.deepcopy(seed["_writeUserSource"])} if seed.get("_writeUserSource") else {}),
         **({"_modelOverrideBase": base} if (base := _bounded_snapshot_digest(seed.get("_modelOverrideBase"))) else {}),
         "taskId": _bounded_text(seed.get("taskId"), 80),
         "objective": objective,

@@ -1251,7 +1251,7 @@ _PROGRESS_ITEM_PROPERTIES = {
     },
     "deferSceneSave": {
         "type": "boolean",
-        "description": "Set true on an unfinished task when the user defers saving the scene. Use in-memory adjustments while it is set and omit optional scene saves. Set false when the user releases the deferral.",
+        "description": "Set true on the unfinished task when the user defers saving or you commit to leaving the scene unsaved. Use in-memory adjustments while it is set. Set false when the user releases the deferral.",
     },
     "requirementIds": {
         "type": "array", "uniqueItems": True,

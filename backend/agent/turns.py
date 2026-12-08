@@ -278,11 +278,12 @@ class TurnEngine:
             if execution_worker and task_continuation and worker:
                 role = self.runtime_planner.bind_role_instructions(worker["systemPrompt"], allowed_tools=worker["tools"])
                 child_read_roots = tuple(worker["readRoots"])
-            with bind_runtime_core_dispatch(admit_core_dispatch), profile, role:
+            with bind_runtime_core_dispatch(admit_core_dispatch), profile, role, self.approval_transactions.write_scope.turn() as write_source:
                 response_payload = loop.run_turn_body(
                     self,
                     owned_params,
                     agent_name=agent_name,
+                    write_source=write_source,
                     task_continuation=task_continuation,
                     restore_frozen_native=restore_frozen_native,
                     continuation_shutdown_guard=continuation_shutdown_guard,
