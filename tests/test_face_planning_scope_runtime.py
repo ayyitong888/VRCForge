@@ -12,11 +12,18 @@ from dashboard_api_models import DashboardRequest
 @pytest.mark.parametrize("entry", ["prepared", "plan"])
 @pytest.mark.parametrize("field", ["scope", "filterScope"])
 def test_static_scope_reaches_planner_without_expression_or_unknown_rows(monkeypatch, entry, field):
-    export = {"summary": {}, "avatars": [{"avatarPath": "Avatar", "avatarName": "Avatar",
-        "sceneName": "Scene", "renderers": [{"rendererName": "Face", "rendererPath": "Avatar/Face",
+    root = "Scene/Avatar Wardrobe 衣柜"
+    export = {"summary": {}, "avatars": [{"avatarPath": root, "avatarName": "Avatar Wardrobe 衣柜",
+        "sceneName": "Scene", "renderers": [{"rendererName": "Face", "rendererPath": f"{root}/Face",
         "blendshapes": [{"name": name, "index": i, "currentWeight": 0} for i, name in enumerate([
             "----------FACEOPTION----------", "jaw_wide", "custom_cheek",
             "----------Expression----------", "smile", "vrc.v_aa"]) ]}]}]}
+    face = export["avatars"][0]["renderers"][0]
+    clothing = {**face, "rendererPath": f"{root}/Outfit/Face"}
+    if entry == "prepared":
+        face["relativeRendererPath"] = "Face"
+        clothing["relativeRendererPath"] = "Outfit/Face"
+    export["avatars"][0]["renderers"].append(clothing)
     before = deepcopy(export)
     monkeypatch.setattr(tuning, "load_dashboard_settings", lambda _: SimpleNamespace())
     monkeypatch.setattr(tuning.unity_results, "load_dashboard_export_payload", lambda *_: (export, "replay", False))

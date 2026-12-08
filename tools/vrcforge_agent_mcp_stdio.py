@@ -653,7 +653,7 @@ class VRCForgeBridge:
             if "outcome" not in payload:
                 payload["outcome"] = normalize_agent_tool_result(
                     payload,
-                    fallback_summary=f"{tool_name} completed.",
+                    tool_name=tool_name,
                     write=listed_write if listed_write is not None else bool(payload.get("write")),
                     surface="stdio",
                 )
@@ -977,7 +977,6 @@ def run_stdio_server(
                     failure_phase="tool_argument_validation",
                     operation_kind="discovery",
                     tool=tool_name,
-                    retryable=True,
                     **{key: value for key, value in recovery.items() if key != "status"},
                 )
         if tool_name == "vrcforge_bridge_preflight":

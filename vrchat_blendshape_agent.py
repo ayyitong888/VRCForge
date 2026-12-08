@@ -1460,6 +1460,7 @@ def classify_face_blendshape_usage(
     renderer: dict[str, Any],
     blendshape: dict[str, Any],
     author_section: str | None = None,
+    avatar_path: str | None = None,
 ) -> dict[str, str]:
     """Classify sculpt candidates conservatively; preserve ambiguous rows for explicit review."""
     name = str(blendshape.get("name") or "")
@@ -1480,7 +1481,7 @@ def classify_face_blendshape_usage(
             "classificationConfidence": "high",
             "classificationReason": "The name matches a known VRC/viseme/face-tracking naming pattern.",
         }
-    if not is_face_related_blendshape(renderer, blendshape):
+    if not is_face_related_blendshape(renderer, blendshape, avatar_path=avatar_path):
         return {
             "usageCategory": "non_face",
             "classificationSource": "existing_face_relevance_filter",
@@ -1530,6 +1531,7 @@ def filter_planning_payload_to_face_blendshapes(
 
     for avatar in export_payload.get("avatars") or []:
         filtered_renderers: list[dict[str, Any]] = []
+        avatar_path = avatar.get("avatarPath") or ""
         for renderer in avatar.get("renderers") or []:
             filtered_blendshapes = []
             author_section = None
@@ -1539,11 +1541,14 @@ def filter_planning_payload_to_face_blendshapes(
                     if marker:
                         author_section = marker
                         continue
-                    category = classify_face_blendshape_usage(renderer, blendshape, author_section)["usageCategory"]
+                    category = classify_face_blendshape_usage(
+                        renderer, blendshape, author_section,
+                        avatar_path=avatar_path,
+                    )["usageCategory"]
                     wanted = "static_shape" if scope == "face_static" else "unknown"
                     if category != wanted:
                         continue
-                elif not is_face_related_blendshape(renderer, blendshape):
+                elif not is_face_related_blendshape(renderer, blendshape, avatar_path=avatar_path):
                     continue
                 filtered_blendshapes.append(blendshape)
             if not filtered_blendshapes:
@@ -1581,14 +1586,21 @@ def filter_planning_payload_to_face_blendshapes(
     return payload
 
 
-def is_face_related_blendshape(renderer: dict[str, Any], blendshape: dict[str, Any]) -> bool:
+def is_face_related_blendshape(
+    renderer: dict[str, Any], blendshape: dict[str, Any], *, avatar_path: str | None = None,
+) -> bool:
     name_text = str(blendshape.get("name") or "").lower()
+    renderer_path = str(renderer.get("relativeRendererPath") or renderer.get("rendererPath") or "")
+    if not renderer.get("relativeRendererPath") and avatar_path:
+        normalized_avatar_path = avatar_path.replace("\\", "/").rstrip("/")
+        normalized_renderer_path = renderer_path.replace("\\", "/")
+        if normalized_renderer_path.startswith(normalized_avatar_path + "/"):
+            renderer_path = normalized_renderer_path[len(normalized_avatar_path) + 1:]
     context_text = " ".join(
         str(value or "")
         for value in (
             renderer.get("rendererName"),
-            renderer.get("rendererPath"),
-            renderer.get("relativeRendererPath"),
+            renderer_path,
             renderer.get("meshName"),
         )
     ).lower()

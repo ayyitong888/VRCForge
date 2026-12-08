@@ -209,7 +209,7 @@ class AgentRuntimeSkillExecutor:
         self, tool: RuntimeSkillTool, result: Any, params: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], str, str]:
         write = _actual_write_effect(tool, params or {}, result)
-        outcome = normalize_agent_tool_result(result, fallback_summary=tool.description, write=write, tool_name=tool.name)
+        outcome = normalize_agent_tool_result(result, write=write, tool_name=tool.name)
         approval_id = _result_approval_id(result)
         status = str(outcome["status"])
         if write and approval_id and status == "awaiting_approval":
@@ -218,7 +218,7 @@ class AgentRuntimeSkillExecutor:
             outcome = normalize_agent_tool_result(
                 {"status": "pending", "readbackState": "pending", "summary": "The reported approval is not pending.",
                  "next": "Read the operation and its approval before continuing."},
-                fallback_summary=tool.description, write=True, tool_name=tool.name,
+                write=True, tool_name=tool.name,
             )
             return outcome, str(outcome["status"]), ""
         return outcome, "executed" if status in {"ok", "done", "empty", "truncated"} else status, approval_id
@@ -350,7 +350,7 @@ class AgentRuntimeSkillExecutor:
                 "category": tool.category,
                 "write": actual_write,
                 "advanced": tool.advanced,
-                "summary": tool.description,
+                "summary": outcome["summary"],
                 "paramsSummary": params_summary,
                 "result": result,
                 "outcome": outcome,
@@ -387,7 +387,6 @@ class AgentRuntimeSkillExecutor:
                 "category": tool.category,
                 "write": actual_write,
                 "advanced": tool.advanced,
-                "summary": tool.description,
                 "paramsSummary": params_summary,
                 "error": str(exc),
                 **(
@@ -415,6 +414,7 @@ class AgentRuntimeSkillExecutor:
                 fallback_summary=str(exc),
                 write=actual_write,
             )
+            payload["summary"] = payload["outcome"]["summary"]
             payload["status"] = str(payload["outcome"].get("status") or payload["status"])
             strip_deleted_status_fields(payload)
             return payload

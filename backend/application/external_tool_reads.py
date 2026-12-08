@@ -138,7 +138,8 @@ class ExternalToolReader:
                     pending_question = owned.get("status") == "pending" and owned.get("blocking", True)
             outcome = normalize_agent_tool_result(
                 {**raw_result, "status": "awaiting_approval"} if pending_question else raw_result,
-                fallback_summary=str(question.get("question") or tool.description) if pending_question else tool.description,
+                fallback_summary=str(question.get("question") or "") if pending_question else "",
+                tool_name=tool.name,
                 write=write or pending_question,
             )
             if tool.name == "vrcforge_gesture_manager_status" and isinstance(raw_result, Mapping):
@@ -279,7 +280,7 @@ class ExternalToolReader:
             payload["outcome"] = external_mcp_visible_value(
                 normalize_agent_tool_result(
                     payload,
-                    fallback_summary=tool.description,
+                    tool_name=tool.name,
                     write=write,
                 )
             )

@@ -1226,6 +1226,8 @@ def tool_argument_recovery(issues: list) -> dict[str, Any]:
         "issues": issues,
         "toolRoutingStarted": False,
         "mutationStarted": False,
+        "committed": False,
+        "retryable": True,
     }
 
 

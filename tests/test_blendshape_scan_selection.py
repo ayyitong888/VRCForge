@@ -22,7 +22,6 @@ def scan(monkeypatch):
     monkeypatch.setattr(tuning,'resolve_avatar_selection',lambda payload,avatar:selected)
     monkeypatch.setattr(tuning,'remember_loaded_avatar',lambda *args:None)
     monkeypatch.setattr(tuning,'serialize_selected_avatar',lambda avatar:{'avatarPath':PATH,'rendererCount':4,'blendshapeCount':5})
-    monkeypatch.setattr(tuning,'is_face_related_blendshape',lambda renderer,shape:renderer['rendererName']=='Face')
     def invoke(**params):
         jsonschema.validate(params,UNITY_READ_TOOL_INPUT_SCHEMAS[TOOL])
         return server.AGENT_GATEWAY._tools[TOOL].handler(params)

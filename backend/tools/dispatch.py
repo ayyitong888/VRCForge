@@ -119,7 +119,7 @@ class ToolDispatch:
             duration_ms = round((time.perf_counter() - started_at) * 1000, 3)
             outcome = normalize_agent_tool_result(
                 result,
-                fallback_summary=tool.description,
+                tool_name=name,
                 write=tool.write,
             )
             outcome_status = str(outcome["status"])
@@ -253,7 +253,7 @@ class ToolDispatch:
             }
             response["outcome"] = normalize_agent_tool_result(
                 response,
-                fallback_summary=tool.description,
+                tool_name=name,
                 write=tool.write,
             )
             response["status"] = str(response["outcome"].get("status") or response["status"])

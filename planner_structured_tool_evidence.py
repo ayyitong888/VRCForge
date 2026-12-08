@@ -65,6 +65,38 @@ def _identity_key(name: object) -> bool:
     )) or normalized in {"defaultstate", "sourcestate", "destinationstate"}
 
 
+def result_fact_summary(receipt: Mapping, status: str) -> str:
+    """Summarize returned facts without copying record bodies or tool definitions."""
+    facts = []
+    if isinstance(receipt.get("hasMore"), bool):
+        fields = ("textOffset", "textTotalChars", "nextTextOffset", "offset", "returnedItems", "totalItems",
+                  "nextOffset", "totalCount", "remainingCount", "currentPage", "pageCount", "remainingPages")
+        facts = [f"{key}={json.dumps(receipt[key])}" for key in fields if type(receipt.get(key)) in (int, bool)]
+        request = receipt.get("nextRequest")
+        arguments = request.get("arguments") if isinstance(request, Mapping) else None
+        if isinstance(arguments, Mapping):
+            for cursor, following in (("textOffset", "nextTextOffset"), ("offset", "nextOffset")):
+                if type(arguments.get(cursor)) is int and following not in receipt:
+                    facts.append(f"{following}={arguments[cursor]}")
+        if facts:
+            facts.append(f"hasMore={json.dumps(receipt['hasMore'])}")
+            if isinstance(receipt.get("previewTruncated"), bool):
+                facts.append(f"previewTruncated={json.dumps(receipt['previewTruncated'])}")
+    if not facts:
+        for key, value in receipt.items():
+            if not isinstance(key, str) or key.startswith("_") or _private_or_opaque(key, value):
+                continue
+            if key in {"ok", "success"}:
+                continue
+            if isinstance(value, list):
+                facts.append(f"{key}={len(value)}")
+            elif type(value) in (int, bool, float) or (key in {"status", "state", "phase"} and isinstance(value, str)):
+                facts.append(f"{key}={json.dumps(value, ensure_ascii=False)}")
+            if len(facts) >= 8:
+                break
+    return (status + (": " + ", ".join(facts) if facts else ""))[:240]
+
+
 def project_tool_references(
     value: object, *, sanitize_text: Callable[[object, int], str], max_chars: int = 2000,
 ) -> dict[str, Any]:

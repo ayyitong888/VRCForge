@@ -999,9 +999,19 @@ def read_tool_result(params: Mapping[str, Any], *, sanitize: Callable[[object, i
     try:
         value = _select(root, pointer, sanitize)
     except _ResultFieldUnavailable as exc:
-        return _unavailable_field_page(
+        missing = _unavailable_field_page(
             exc, result_ref=ref, source=source, step=step, sanitize=sanitize,
         )
+        if (source == "owner_model" and step.get("resultRead", {}).get("resultRef") == ref
+                and eligible_result(str(step.get("tool") or ""), step.get("result"))):
+            try:
+                _select(step["result"], pointer, sanitize)
+            except (ValueError, PermissionError):
+                pass
+            else:
+                missing["next"]["arguments"] = {**params, "source": "result"}
+                missing["interpretation"] = "The field is absent from the model projection but is present in the retained result. No values were read."
+        return missing
     offset, requested_limit = position.offset, params.get("limit", DEFAULT_PAGE_ITEMS)
     if type(offset) is not int or offset < 0 or type(requested_limit) is not int or requested_limit < 1:
         raise ValueError("offset must be a nonnegative integer and limit must be a positive integer")

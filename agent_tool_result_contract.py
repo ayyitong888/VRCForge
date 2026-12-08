@@ -485,6 +485,8 @@ def _canonical_cause(views: list[Mapping[str, Any]]) -> dict[str, Any] | None:
         "code": source.get("errorCode") or source.get("causeCode") or source.get("code") or nested_details.get("errorCode") or nested_details.get("causeCode") or nested_details.get("code"),
         "message": source.get("message") or source.get("error") or source.get("reason") or nested_details.get("message") or nested_details.get("error") or nested_details.get("reason"),
     }
+    if isinstance(fields["message"], Mapping):
+        fields["message"] = _first_text([fields["message"]], ("summary", "message", "reason"))
     cause = {
         key: str(value).strip()[:600]
         for key, value in fields.items()
@@ -675,7 +677,7 @@ def _readback_target(views: list[Mapping[str, Any]], *, fallback: str = "") -> s
 def normalize_agent_tool_result(
     value: Any,
     *,
-    fallback_summary: str,
+    fallback_summary: str = "",
     write: bool,
     surface: str = "internal",
     tool_name: str = "",
@@ -819,7 +821,9 @@ def normalize_agent_tool_result(
             if failed_checks:
                 failure_views = failed_checks
         projected_error = _structured_error(failure_views)
-        summary = _first_text(failure_views, ("error", "reason", "message", "summary"))
+        summary = (
+            _first_text(failure_views, ("summary",)) if status == "partial" else ""
+        ) or _first_text(failure_views, ("error", "message")) or projected_error["summary"] or _first_text(failure_views, ("reason",))
         if failed_view is not None and failed_view.get("isError") is True and not summary:
             content = failed_view.get("content")
             if isinstance(content, (list, tuple)):
@@ -1004,6 +1008,10 @@ def normalize_agent_tool_result(
     if job:
         result["jobId"] = job.get("jobId") or job.get("job_id")
         result["jobStatus"] = job.get("lastKnownStatus") or job.get("status")
+    if status in {"ok", "empty", "truncated", "done"} and not _first_text(views, ("summary", "message")) and not fallback_summary:
+        from planner_structured_tool_evidence import result_fact_summary
+
+        result["summary"] = result_fact_summary(page or owner, status)
     if write:
         for key in ("executionId", "checkpointId"):
             identity = _first_text(causal_views, (key,))

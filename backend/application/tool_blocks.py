@@ -173,7 +173,12 @@ class InternalToolBlocks:
                             "mutationStarted": False,
                             "commitState": "not_started",
                         }
-                groups, unavailable = group_tool_selection(requested_tools, by_name)
+                resident = [name for name in requested_tools if by_name.get(name) == "core"]
+                groups, unavailable = group_tool_selection((name for name in requested_tools if name not in resident), by_name)
+                if resident:
+                    response["alreadyAvailableTools"] = resident
+                    response["error"] = "Core tools are already available. Use call_tool with their exact names."
+                    response["nextActions"] = [response["error"]]
                 if unavailable:
                     response["unavailableTools"] = unavailable
                 if groups:
@@ -181,7 +186,7 @@ class InternalToolBlocks:
                         {"name": "load_internal_tool_block", "arguments": {"block": owner, "tools": names}}
                         for owner, names in groups.items()
                     ]
-                if expected_block and len(groups) == 1 and not unavailable:
+                if expected_block and len(groups) == 1 and not unavailable and not resident:
                     response["data"] = {
                         "expectedBlock": expected_block,
                         "tool": invalid_name,

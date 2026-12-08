@@ -108,12 +108,14 @@ def record_planner_argument_failure(
         {
             **recovery,
             "status": "not_executed" if action_kind == "write" else "failed",
+            "summary": summary,
             "error": {
                 "type": "input",
                 "code": "planner_invalid_response",
                 "summary": summary,
                 "likelyCauses": [summary],
                 "nextActions": [
+                    summary if action_kind == "control" else
                     "Correct the tool arguments to match the registered schema before retrying."
                 ],
                 "retryable": True,

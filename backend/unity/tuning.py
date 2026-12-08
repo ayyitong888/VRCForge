@@ -1219,7 +1219,10 @@ def classify_face_blendshape_details(
             if marker:
                 author_section = marker
                 continue
-            classification = classify_face_blendshape_usage(renderer, blendshape, author_section)
+            classification = classify_face_blendshape_usage(
+                renderer, blendshape, author_section,
+                avatar_path=selected_avatar.avatar_path,
+            )
             category = classification["usageCategory"]
             if category not in counts:
                 continue
@@ -1281,7 +1284,9 @@ def serialize_blendshape_details(
         renderer_name = renderer.get("rendererName", "")
         mesh_name = renderer.get("meshName", "")
         for blendshape in renderer.get("blendshapes") or []:
-            if filter_scope == "face" and not is_face_related_blendshape(renderer, blendshape):
+            if filter_scope == "face" and not is_face_related_blendshape(
+                renderer, blendshape, avatar_path=selected_avatar.avatar_path
+            ):
                 continue
             details.append(
                 {

@@ -75,6 +75,43 @@ def test_no_change_exposes_the_observed_value_including_falsy_values():
         assert "readbackEvidence" not in result
 
 
+def test_normalized_registered_results_describe_values_and_page_extent():
+    from tests.test_native_runtime_gateway import setup_gateway
+    from tempfile import TemporaryDirectory
+    from pathlib import Path
+
+    with TemporaryDirectory() as directory:
+        gateway, _, _ = setup_gateway(Path(directory), [])
+        name = "vrcforge_read_text_file"
+        page = {"hasMore": True, "returnedItems": 2, "offset": 3, "totalItems": 8,
+                "nextRequest": {"tool": name, "arguments": {"offset": 5}}}
+        for raw, status, facts in [
+            ({"createCapable": False, "templates": []}, "ok", ["createCapable=false", "templates=0"]),
+            ({"matches": []}, "empty", ["matches=0"]),
+            (page, "truncated", ["offset=3", "returnedItems=2", "totalItems=8", "nextOffset=5"]),
+        ]:
+            gateway._tools[name].handler = lambda _, raw=raw: raw
+            payload = gateway._runtime_skill_executor.execute(name, {}, "test")
+            outcome = payload["outcome"]
+            assert payload["summary"] == outcome["summary"]
+            assert outcome["status"] == status
+            assert all(fact in outcome["summary"] for fact in facts), outcome["summary"]
+            if status == "truncated":
+                assert outcome["nextRequest"] == page["nextRequest"]
+
+
+def test_argument_rejection_preserves_no_change_and_specific_diagnosis():
+    from external_tool_result_contract import tool_argument_recovery
+    message = "Execution is already active. Choose a currently available action."
+    raw = {**tool_argument_recovery([{"path": "action", "code": "already_in_execution"}]),
+           "status": "failed", "error": {"type": "input", "summary": message, "retryable": True}}
+    outcome = normalize_agent_tool_result(raw, fallback_summary=message, write=False)
+    assert outcome["toolRoutingStarted"] is outcome["mutationStarted"] is outcome["committed"] is False
+    assert outcome["recovery"]["required"] is False
+    assert outcome["error"]["retryable"] is outcome["safeToRetry"] is True
+    assert outcome["why"] == outcome["summary"] == message
+
+
 def test_interrupted_envelope_preserves_completed_write_or_partial_step_facts():
     for facts, status in [
         ({"committed": True, "readback": {"value": 17}}, "done"),
@@ -918,6 +955,21 @@ def test_paged_read_retains_cursor_and_request_across_result_carriers():
         "next": {"action": "follow_instruction", "instruction": "Inspect the retained source receipt."}},
         write=False, tool="read")
     assert "hasMore" not in diagnostic["outcome"]
+
+
+def test_public_receipts_and_stdio_bridge_summarize_raw_success_facts(monkeypatch, tmp_path):
+    from operation_context import public_tool_receipt
+    from tools.vrcforge_agent_mcp_stdio import VRCForgeBridge
+
+    raw = {"ok": True, "createCapable": True, "templates": [{"name": "avatar"}]}
+    name = "vrcforge_project_lifecycle_status"
+    bridge = VRCForgeBridge(base_url="http://127.0.0.1:0", config_path=tmp_path / "gateway.json",
+                            timeout_seconds=0.1, start_runtime=False)
+    monkeypatch.setattr(bridge, "require_token", lambda: "fixture-token")
+    monkeypatch.setattr(bridge, "_mcp_request", lambda *args, **kwargs: {"structuredContent": raw})
+    for payload in (public_tool_receipt(raw, write=False, tool=name), bridge.call_tool(name, {})):
+        assert "createCapable=true" in payload["outcome"]["summary"]
+        assert "templates=1" in payload["outcome"]["summary"]
 
 
 def test_success_exposes_verbatim_references_from_structured_results_on_both_surfaces() -> None:

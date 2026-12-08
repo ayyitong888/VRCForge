@@ -826,6 +826,8 @@ class NativeRuntimeTurn:
                 outcome_status = last_outcome.get("status") if isinstance(last_outcome, Mapping) else None
                 status = str(outcome_status or last.get("status") or result.get("status") or "completed")
                 reason = str(last_result.get("code") or "") if isinstance(last_result, Mapping) else ""
+                if last.get("argumentValidation") and isinstance(last_result, Mapping):
+                    reason = str(last_result.get("summary") or reason)
                 for call in self._native_decision.get("calls", ()):
                     self.on_call_settled(call, status, reason)
             self._native_decision = None

@@ -3268,7 +3268,7 @@ class AgentApprovalTransactionService:
                 redact_sensitive(
                     normalize_agent_tool_result(
                         domain_receipt,
-                        fallback_summary=write_handler.description,
+                        tool_name=target_tool,
                         write=True,
                     )
                 )
@@ -3504,7 +3504,7 @@ class AgentApprovalTransactionService:
             completion_outcome = _reconcile_failure_outcome(
                 failure_result,
                 write_failure,
-                fallback_summary=f"{write_handler.description} failed.",
+                fallback_summary=f"{target_tool} failed.",
             )
             completion_outcome["executionId"] = execution_id
             if checkpoint and checkpoint.get("id"):
@@ -6773,7 +6773,7 @@ class AgentApprovalTransactionService:
                 redact_sensitive(
                     normalize_agent_tool_result(
                         domain_receipt,
-                        fallback_summary=write_handler.description,
+                        tool_name=target_tool,
                         write=True,
                     )
                 )
@@ -7066,7 +7066,7 @@ class AgentApprovalTransactionService:
             completion_outcome = _reconcile_failure_outcome(
                 failure_result,
                 write_failure,
-                fallback_summary=f"{write_handler.description} failed.",
+                fallback_summary=f"{target_tool} failed.",
             )
             completion_outcome["operationId"] = operation_id
             payload = {

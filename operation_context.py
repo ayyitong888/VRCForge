@@ -119,7 +119,7 @@ def public_tool_receipt(value: Any, *, write: bool, tool: str, surface: str = "h
     ):
         outcome = strip_deleted_status_fields(dict(existing_outcome))
     else:
-        outcome = normalize_agent_tool_result(value, fallback_summary=tool, write=write, surface=surface)
+        outcome = normalize_agent_tool_result(value, tool_name=tool, write=write, surface=surface)
     result = ensure_operation_result(value, write=write)
     # The public envelope can establish an unrouted rejection from errorDetails.
     if outcome["status"] == "unknown" and result["status"] in {"not_executed", "denied", "failed"}:

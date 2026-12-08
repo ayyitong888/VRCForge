@@ -111,7 +111,9 @@ def inspect_editor_ui_sync(params: dict[str, Any]) -> dict[str, Any]:
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(
         settings, "vrc_inspect_editor_ui", request)), "inspect editor ui")
-    return enrich_editor_ui_with_window_handles(payload, str(settings.get("projectPath") or ""))
+    if payload.get("ok") is False:
+        return payload
+    return enrich_editor_ui_with_window_handles(payload, settings.unity_project_path)
 
 
 def diagnostic_fix_sync(params: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:

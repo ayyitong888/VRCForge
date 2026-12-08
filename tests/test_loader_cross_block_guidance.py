@@ -64,6 +64,20 @@ def test_unknown_tool_reports_empty_expected_block_and_no_next_actions():
     assert "nextActions" not in result
 
 
+def test_core_members_in_wrong_leaf_remain_callable_without_loading():
+    names = ["find_files", "list_directory"]
+    scope = composition.INTERNAL_TOOL_BLOCKS.scope
+    token = scope.allowed.set(frozenset({"vrcforge_find_files"}))
+    try:
+        result = _load("", "project_environment/files", names)
+        assert result["ok"] is False
+        assert result["alreadyAvailableTools"] == ["find_files"]
+        assert result["unavailableTools"] == ["list_directory"]
+        assert not result.get("loadCalls")
+    finally:
+        scope.allowed.reset(token)
+
+
 def test_mixed_avatar_load_returns_independently_executable_leaf_calls():
     selection = [ITEMS, SHAPES, "unknown_tool"]
     for block in (HIERARCHY, MESH):

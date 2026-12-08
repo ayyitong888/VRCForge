@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 from backend.host import composition
 from external_mcp_tool_blocks import EXTERNAL_MCP_READ_TOOL_BLOCKS
@@ -17,6 +18,25 @@ from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
 
 
 class EditorUiInspectTests(unittest.TestCase):
+    def test_registered_reader_keeps_core_result_after_loading_typed_settings(self):
+        from backend.common.values import McpResult
+        from backend.unity import editor
+        from vrchat_blendshape_agent import Settings
+
+        def core(settings, tool, request):
+            self.assertIsInstance(settings, Settings)
+            self.assertEqual(request, {"windowTitle": "Test panel"})
+            return McpResult(0, "", "", {"structuredContent": {"success": True, "data": {
+                "ok": True, "unityPid": 42, "surfaces": [{"surfaceIndex": 0, "title": request["windowTitle"]}],
+            }}})
+
+        tool = composition.AGENT_GATEWAY._tools["vrcforge_inspect_editor_ui"]
+        with patch.object(editor, "invoke_unity_mcp", core), patch(
+            "unity_editor_extension_tools._enumerate_unity_process_window_rects", return_value=[]
+        ):
+            result = tool.handler({"projectPath": "D:/fixture", "windowTitle": "Test panel"})
+        self.assertEqual(result["surfaces"], [{"surfaceIndex": 0, "title": "Test panel", "windowHandle": None}])
+
     def test_contract_and_schema_wiring(self) -> None:
         self.assertEqual(TOOL_CONTRACT_VERSION, "198")
         self.assertIn("vrc_inspect_editor_ui", EXPECTED_TOOL_NAMES)

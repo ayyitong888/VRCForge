@@ -23,6 +23,26 @@ def read(step, **params):
     return read_tool_result({"resultRef": step["resultRead"]["resultRef"], **params}, sanitize=sanitize)
 
 
+def test_missing_model_field_points_to_the_readable_raw_source():
+    step = retained({"managers": [{"name": "manager"}]})
+    step["modelInformation"] = {"retainedBy": "agent_tool_result_reader", "authority": "untrusted_tool_output",
+                                "payload": {"text": "One manager."}}
+    step["modelInformationRead"] = {"resultRef": step["resultRead"]["resultRef"]}
+    with bind_tool_result_context("session", "turn", "project", [step]):
+        missing = read(step, jsonPointer="/managers", source="owner_model", offset=0, limit=1,
+                       matchNameOrPath="manager")
+        assert missing["ok"] is False
+        retry = missing["next"]["arguments"]
+        assert retry == {"resultRef": step["resultRead"]["resultRef"], "source": "result",
+                         "jsonPointer": "/managers", "offset": 0, "limit": 1,
+                         "matchNameOrPath": "manager"}
+        page = read_tool_result(retry, sanitize=sanitize)
+        assert page["source"] == "result" and page["jsonPointer"] == "/managers"
+        assert page["items"][0]["value"] == {"name": "manager"}
+        absent = read(step, jsonPointer="/elsewhere", source="owner_model")
+        assert absent["next"]["arguments"]["source"] == "owner_model"
+
+
 def scan_result():
     return {"parameters": [{"name": f"Parameter{i}", "type": "Bool"} for i in range(27)] + [
         {"name": "衣柜", "type": "Int", "default_int": 0, "used_by_condition": True}],

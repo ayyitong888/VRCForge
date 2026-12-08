@@ -888,8 +888,10 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
             observation["packageImportPreflight"] = preflight_record
     if step.get("tool") == "vrcforge_load_internal_tool_block" and isinstance(result.get("legalBlocks"), list):
         observation["legalBlocks"] = [x for x in result["legalBlocks"] if isinstance(x, str)]
-    if step.get("tool") == "vrcforge_load_internal_tool_block" and isinstance(result.get("loadCalls"), list):
-        observation["loadCalls"] = deepcopy(result["loadCalls"])
+    if step.get("tool") == "vrcforge_load_internal_tool_block":
+        for key in ("loadCalls", "alreadyAvailableTools", "unavailableTools"):
+            if isinstance(result.get(key), list):
+                observation[key] = deepcopy(result[key])
     if step.get("tool") == "vrcforge_load_internal_tool_block" and result.get("schema") == "vrcforge.internal_tool_search.v1":
         observation["toolSearch"] = deepcopy(result)
     if step.get("tool") == "vrcforge_load_internal_tool_block" and result.get("status") == "reused":
