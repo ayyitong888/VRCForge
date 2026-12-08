@@ -1,0 +1,90 @@
+"""Publish durable terminal turn receipts and channel notifications."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from agent_harness_journey import JourneyReceiptError, RuntimeJourneyReceiptAuthority
+from agent_runtime_event_projection import is_sub_agent_wait, project_runtime_turn_event
+from backend.common.values import ensure_dict
+from backend.sessions import timeline as run_timeline
+from backend.sessions.runs import AgentRuntimeRunLedger
+
+
+@dataclass
+class TurnCompletion:
+    authority: RuntimeJourneyReceiptAuthority
+    runs: AgentRuntimeRunLedger
+    events: Any
+    logs: Any
+    notify_available: Callable[[], None]
+    observe_continuation: Callable[[dict], None] | None = None
+
+    def attach(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Attach a receipt only after the complete Runtime-owned journey validates."""
+
+        if is_sub_agent_wait(ensure_dict(payload.get("plan"))):
+            return payload
+        if isinstance(payload.get("harnessJourneyReceipt"), dict):
+            return payload
+        try:
+            receipt = self.authority.issue(payload)
+        except JourneyReceiptError:
+            return payload
+        return {**payload, "harnessJourneyReceipt": receipt}
+
+    def persist(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        """Persist only the safe terminal projection after a receipt is issued."""
+
+        projected = project_runtime_turn_event(payload)
+        if projected is None:
+            return None
+        if isinstance(projected.get("harnessJourneyReceipt"), dict):
+            completion = ensure_dict(ensure_dict(projected.get("plan")).get("taskCompletion"))
+            try:
+                self.runs.append(
+                    {
+                        "event": "runtime_turn_journey_receipt_issued",
+                        "status": str(completion.get("status") or "completed")[:40],
+                        "sessionId": projected["sessionId"],
+                        "turnId": projected["turnId"],
+                        "clientTurnId": projected.get("clientTurnId") or "",
+                        "continuationEvent": projected,
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001 - task completion must remain visible.
+                try:
+                    self.logs.emit_log(
+                        "warning",
+                        "agent",
+                        "Harness journey receipt persistence failed; publishing the task result without release evidence.",
+                        {"errorType": type(exc).__name__},
+                        essential=True,
+                    )
+                except Exception:  # noqa: BLE001 - logging cannot suppress task completion.
+                    pass
+                projected = dict(projected)
+                projected.pop("harnessJourneyReceipt", None)
+        return projected
+
+    def publish(self, payload: dict[str, Any]) -> None:
+        """Publish the next visible boundary of an app-owned async continuation."""
+
+        projected = self.persist(
+            self.attach(payload)
+        )
+        if projected is None:
+            return
+        if projected.get("continuationSource") != "sub_agent_waiting":
+            self.notify_available()
+        self.events.broadcast_from_sync("agentRuntimeTurn", run_timeline._desktop_turn(projected))
+        if projected.get("continuationSource") != "sub_agent_waiting" and self.observe_continuation:
+            self.observe_continuation(projected)
+        self.events.broadcast_from_sync(
+            "agentRuntimeRuns",
+            self.runs.list_runs(
+                limit=30,
+                session_id=payload.get("sessionId") or payload.get("session_id") or "",
+                include_details=False,
+            ),
+        )

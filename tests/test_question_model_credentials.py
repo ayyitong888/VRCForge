@@ -80,7 +80,7 @@ def test_answer_reaches_production_planner_model_port_without_credentials(tmp_pa
     gateway.register_tool(
         "vrcforge_ask_user",
         "when-to-use: request a fixture answer. when-NOT-to-use: do not modify assets.",
-        "plan/preview", gateway.create_runtime_question,
+        "plan/preview", gateway.continuations.create_runtime_question,
         effect="session",
     )
 
@@ -109,4 +109,4 @@ def test_answer_reaches_production_planner_model_port_without_credentials(tmp_pa
         assert "E:/Packages/Creator/CityNoir" in resumed_input
         assert "tokenCount=512" in resumed_input
     finally:
-        assert gateway.shutdown_runtime_continuations(10)["ok"]
+        assert gateway.continuations.shutdown_runtime_continuations(10)["ok"]

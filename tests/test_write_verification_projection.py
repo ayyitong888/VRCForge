@@ -101,7 +101,7 @@ def test_native_approval_resume_exposes_bounded_verification_and_reader_pointer(
     assert "writeVerification" in json.dumps(applied)
     assert len(calls) == 1
 
-    resumed = gateway.resume_runtime_task_after_approval(approval, applied)
+    resumed = gateway.continuations.resume_runtime_task_after_approval(approval, applied)
     assert resumed["plan"]["nextStep"] == "done"
     assert len(calls) == 1
     resumed_request = model.requests[-1]

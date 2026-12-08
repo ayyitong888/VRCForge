@@ -148,6 +148,12 @@ class AgentProgressDomain:
         self.changed = changed
         self.turn: ContextVar[ProgressTurn | None] = ContextVar("progress_turn", default=None)
 
+    def scene_save_deferred(self, session_id: str, project_root: str) -> bool:
+        return bool(session_id and project_root and any(
+            item.get("deferSceneSave") is True and item.get("status") in {"pending", "running", "in_progress", "blocked"}
+            for item in self.scoped_todos(session_id, project_root)
+        ))
+
     def replace(self, params: dict[str, Any] | None, evidence: ProgressEvidence) -> dict[str, Any]:
         params = params or {}
         raw_items = params.get("items") or params.get("plan")

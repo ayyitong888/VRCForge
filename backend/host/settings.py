@@ -30,7 +30,6 @@ def configure_dashboard_paths() -> tuple[Path, Path, Path, Path]:
 def configure_paths(gateway, config_path: Path, audit_dir: Path) -> None:
     with gateway._lock:
         gateway.external_config.path = config_path
-        gateway.audit_dir = audit_dir
         gateway.audit.path = audit_dir / "approvals.jsonl"
         gateway.progress.log_path = audit_dir / "agent-progress.jsonl"
         gateway.tool_results.scan_store = ScanResultStore(audit_dir / "scan-results", gateway._lock)

@@ -58,11 +58,11 @@ def test_unscoped_stop_cannot_attach_to_a_future_session():
 def test_interrupted_visual_feedback_recovers_under_its_dispatched_identity(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     seed = {"sessionId": "fixture", "clientTurnId": "parent", "_questionKind": "visual_checkpoint", "_questionFeedbackRevision": 2}
-    expected = gateway._question_continuation_client_turn_id("question", seed)
-    event = gateway.record_interrupted_runtime_task(task_seed=seed, continuation_source="question_answered",
+    expected = gateway.continuations._question_continuation_client_turn_id("question", seed)
+    event = gateway.continuations.record_interrupted_runtime_task(task_seed=seed, continuation_source="question_answered",
                                                     owned_id="question", summary="fixture")
     assert event["clientTurnId"] == expected == "parent:question:question:feedback:2"
-    assert gateway.get_runtime_session("fixture", client_turn_id=expected)["status"] == "completed"
+    assert gateway.continuations.get_runtime_session("fixture", client_turn_id=expected)["status"] == "completed"
 
 
 def test_long_continuation_id_keeps_unique_suffix():
@@ -193,7 +193,7 @@ def test_fast_child_keeps_delivery_pending_until_parent_releases_owner(tmp_path,
         tmp_path / "children", roles=[SubAgentRole("fast", "Fast", "Fixture")],
         handlers={"fast": lambda *_: {"ok": True, "summaryText": "done"}},
         task_finished=lambda event: delivered.append((not state.session_busy("s"), event["status"])),
-        wait_parent_idle=gateway.wait_runtime_session_idle,
+        wait_parent_idle=gateway.continuations.wait_runtime_session_idle,
     )
     created = registry.create_task(role="fast", task="read", display_name="fast", parent_session_id="s", params={
         "_taskSeed": {"sessionId": "s", "turnId": "a", "clientTurnId": "ca"},
@@ -222,8 +222,8 @@ def test_shell_delivery_stays_pending_until_parent_owner_finishes(tmp_path, monk
         "sessionId": "s", "turnId": "a", "clientTurnId": "ca",
     }, terminal_event={"shellSessionId": "shell", "runtimeSessionId": "s", "turnId": "a", "clientTurnId": "ca"})
     delivered = []
-    monkeypatch.setattr(gateway, "resume_runtime_task_after_shell", lambda event: delivered.append(not state.session_busy("s")) or {"ok": True})
-    worker = threading.Thread(target=gateway._dispatch_runtime_shell_continuation, args=("shell",), daemon=True)
+    monkeypatch.setattr(gateway.continuations, "resume_runtime_task_after_shell", lambda event: delivered.append(not state.session_busy("s")) or {"ok": True})
+    worker = threading.Thread(target=gateway.continuations._dispatch_runtime_shell_continuation, args=("shell",), daemon=True)
     worker.start()
     worker.join(0.1)
     try:

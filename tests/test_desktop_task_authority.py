@@ -1,4 +1,6 @@
 from __future__ import annotations
+from tests.app_turn_fixture import bind_app_turns
+from backend.transport.http import turns as turn_routes
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
@@ -39,6 +41,7 @@ def test_authenticated_composer_application_permission_uses_mode(tmp_path, monke
     config.execution_mode = mode
     gateway.external_config.save_config(config)
     monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
+    bind_app_turns(monkeypatch, dashboard, gateway)
     monkeypatch.setattr(type(gateway.desktop._worker), "status", lambda _: {"bridgeId": "fixture-bridge"})
     monkeypatch.setattr(type(gateway.desktop), "_live_desktop_bridges", lambda _: [
         {"bridgeId": "fixture-bridge", "capabilities": ["computer_use"]},
@@ -100,7 +103,7 @@ def test_authenticated_composer_application_permission_uses_mode(tmp_path, monke
         return {"ok": True}
 
     monkeypatch.setattr(gateway.turns, "execute", capture)
-    response = asyncio.run(dashboard.app_agent_runtime_message(AgentRuntimeMessageRequest.model_validate({
+    response = asyncio.run(turn_routes.app_agent_runtime_message(AgentRuntimeMessageRequest.model_validate({
         **turn, "projectType": "unity", "message": message,
     })))
     assert response["ok"] is True

@@ -1,4 +1,6 @@
 from __future__ import annotations
+from backend.application.turns import agent_runtime_request_payload
+from backend.transport.http import turns as turn_routes
 
 import asyncio
 from copy import deepcopy
@@ -337,12 +339,12 @@ def test_external_request_does_not_receive_app_user_source_authority(monkeypatch
         message="skip checkpoint", session_id="external-session", clientTurnId="external-turn",
         projectRoot="D:/Project",
     )
-    assert "_humanUserMessageSource" not in dashboard_server.agent_runtime_request_payload(request)
+    assert "_humanUserMessageSource" not in agent_runtime_request_payload(request)
     captured = {}
-    monkeypatch.setattr(dashboard_server, "authenticate_agent_request", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(turn_routes, "authenticate_agent_request", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.turns, "run_turn",
                         lambda params, **_kwargs: captured.update(params) or {"ok": True})
-    dashboard_server.agent_runtime_message(object(), request)
+    turn_routes.agent_runtime_message(object(), request)
     assert "_humanUserMessageSource" not in captured
 
 
@@ -376,7 +378,7 @@ def test_app_route_overwrites_client_supplied_source_marker(monkeypatch):
     captured = {}
     monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.turns, "run_turn",
                         lambda params, **_kwargs: captured.update(params) or {"ok": True})
-    asyncio.run(dashboard_server.app_agent_runtime_message(request))
+    asyncio.run(turn_routes.app_agent_runtime_message(request))
     source = captured["_humanUserMessageSource"]
     assert source == {
         "source": "app_user_message", "message": request.message,

@@ -1,5 +1,6 @@
 """Fixture-provider acceptance for the isolated read-only child runtime."""
 from __future__ import annotations
+from tests.app_turn_fixture import bind_app_turns, bind_tool_blocks
 from backend.context import instructions as context_instructions
 from backend.context import prompt as prompt_projection
 
@@ -16,6 +17,7 @@ import dashboard_server as server
 from background_goal_runtime import RuntimeLaneBudget
 from general_agent_tools import read_text_file
 from outfit_package_inspector import inspect_outfit_package
+from tests.subagent_execution_fixture import subagent_execution
 from sub_agent_collaboration_service import SubAgentCollaborationPorts, SubAgentCollaborationService
 from sub_agent_delegate import build_sub_agent_role_handlers, build_sub_agent_roles, run_outfit_package_inspection
 from tests.test_native_runtime_gateway import call, setup_gateway
@@ -58,7 +60,7 @@ def _run(gateway, tmp_path, **overrides):
         project_path=str(tmp_path), selected_materials=[], cancel_event=cancel,
     )
     request.update(overrides)
-    return gateway.run_sub_agent_llm(**request)
+    return gateway.continuations.run_sub_agent_llm(**request)
 
 
 def test_child_uses_real_runtime_loop_for_two_readonly_tools_then_final(tmp_path):
@@ -91,7 +93,9 @@ def test_unity_child_can_inspect_a_renderer_on_its_first_model_turn(tmp_path, mo
     gateway.register_tool(name, original.description, original.category,
                           lambda args: reads.append(args) or {"ok": True}, write=False)
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
+    bind_app_turns(monkeypatch, server, gateway)
     gateway.turns.runtime_planner._catalog = server.create_runtime_planner_catalog()
+    bind_tool_blocks(monkeypatch, server, gateway)
     result = _run(gateway, tmp_path, project_path=str(project), max_steps=5)
     assert [args["gameObjectPath"] for args in reads] == ["Donor/Tail"]
     assert result["ok"] and len(model.requests) == 2
@@ -192,7 +196,7 @@ def test_delegated_child_uses_parent_general_read_scope_not_model_text(tmp_path,
 
     child.register_tool("vrcforge_read_text_file", "Read scoped file.", "plan/preview", scoped_read, write=False)
     service = SubAgentCollaborationService(SubAgentCollaborationPorts(
-        artifact_dir=tmp_path / "children", gateway=child, lane_budget=RuntimeLaneBudget(),
+        artifact_dir=tmp_path / "children", gateway=subagent_execution(child), lane_budget=RuntimeLaneBudget(),
         build_roles=build_sub_agent_roles, build_handlers=build_sub_agent_role_handlers,
     ))
     gateway, _model, _ = _child_gateway(tmp_path / "parent", [
@@ -210,15 +214,17 @@ def test_delegated_child_uses_parent_general_read_scope_not_model_text(tmp_path,
     ])
     _set_mode(gateway, "auto")
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(server, "SUB_AGENT_COLLABORATION", service)
+    bind_app_turns(monkeypatch, server, gateway)
+    monkeypatch.setattr(server.SUB_AGENT_ACTIONS, "tasks", service)
+    monkeypatch.setattr(server.SUB_AGENT_ACTIONS, "scope", gateway.turns.scope)
     gateway.register_tool(
-        "vrcforge_delegate_subagent", "Delegate scoped read.", "plan/preview", server.delegate_sub_agent_runtime,
+        "vrcforge_delegate_subagent", "Delegate scoped read.", "plan/preview", server.SUB_AGENT_ACTIONS.delegate,
         effect="session",
     )
     try:
         import asyncio
         from dashboard_api_models import AgentRuntimeMessageRequest
-        asyncio.run(server._execute_app_agent_runtime_message(AgentRuntimeMessageRequest(**{
+        asyncio.run(server.APP_TURNS.execute(AgentRuntimeMessageRequest(**{
             "message": f"Delegate reading files under {outside}" if granted else "Delegate a bounded read.",
             "sessionId": "parent-session", "projectRoot": str(project),
         }), human_user_message=True))
@@ -256,7 +262,7 @@ def test_parent_omitting_role_runs_general_readonly_child_without_project(tmp_pa
 
     child.register_tool("vrcforge_web_fetch", "Read public documentation.", "read/debug", fetch, write=False)
     service = SubAgentCollaborationService(SubAgentCollaborationPorts(
-        artifact_dir=tmp_path / "children", gateway=child, lane_budget=RuntimeLaneBudget(),
+        artifact_dir=tmp_path / "children", gateway=subagent_execution(child), lane_budget=RuntimeLaneBudget(),
         build_roles=build_sub_agent_roles, build_handlers=build_sub_agent_role_handlers,
     ))
     parent, _parent_model, _ = _child_gateway(tmp_path / "parent", [
@@ -264,9 +270,11 @@ def test_parent_omitting_role_runs_general_readonly_child_without_project(tmp_pa
         _finish,
     ])
     monkeypatch.setattr(server, "AGENT_GATEWAY", parent)
-    monkeypatch.setattr(server, "SUB_AGENT_COLLABORATION", service)
+    bind_app_turns(monkeypatch, server, parent)
+    monkeypatch.setattr(server.SUB_AGENT_ACTIONS, "tasks", service)
+    monkeypatch.setattr(server.SUB_AGENT_ACTIONS, "scope", parent.turns.scope)
     parent.register_tool(
-        "vrcforge_delegate_subagent", "Delegate a read.", "plan/preview", server.delegate_sub_agent_runtime,
+        "vrcforge_delegate_subagent", "Delegate a read.", "plan/preview", server.SUB_AGENT_ACTIONS.delegate,
         effect="session",
     )
     try:
@@ -352,19 +360,21 @@ def test_outfit_inspection_delegates_native_child_and_delivers_exact_scanner_rec
     def handoff(event):
         try:
             parent_deliveries.append(
-                parent.resume_runtime_task_after_sub_agent(event) if request_case == "verified" else event
+                parent.continuations.resume_runtime_task_after_sub_agent(event) if request_case == "verified" else event
             )
         finally:
             parent_ready.set()
 
     service = SubAgentCollaborationService(SubAgentCollaborationPorts(
-        artifact_dir=tmp_path / "children", gateway=child, lane_budget=RuntimeLaneBudget(),
+        artifact_dir=tmp_path / "children", gateway=subagent_execution(child), lane_budget=RuntimeLaneBudget(),
         build_roles=build_sub_agent_roles, build_handlers=build_sub_agent_role_handlers, task_finished=handoff,
     ))
     monkeypatch.setattr(server, "AGENT_GATEWAY", parent)
-    monkeypatch.setattr(server, "SUB_AGENT_COLLABORATION", service)
+    bind_app_turns(monkeypatch, server, parent)
+    monkeypatch.setattr(server.SUB_AGENT_ACTIONS, "tasks", service)
+    monkeypatch.setattr(server.SUB_AGENT_ACTIONS, "scope", parent.turns.scope)
     parent.register_tool(
-        "vrcforge_delegate_subagent", "Delegate a read.", "plan/preview", server.delegate_sub_agent_runtime,
+        "vrcforge_delegate_subagent", "Delegate a read.", "plan/preview", server.SUB_AGENT_ACTIONS.delegate,
         effect="session",
     )
     try:
@@ -532,10 +542,11 @@ def test_package_child_continues_owner_scoped_source_and_delivers_latest_invento
 
     gateway, _, _ = _child_gateway(tmp_path / "gateway", [call("scan", tool, initial), follow, _finish])
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
+    bind_app_turns(monkeypatch, server, gateway)
     monkeypatch.setattr(server.runtime_paths, "USER_DATA_DIR", tmp_path / "profile")
     gateway.register_tool(tool, "When to use: inspect the package. When NOT to use: import.",
                           "read/debug", server.WARDROBE_OUTFIT_WORKFLOWS.inspect_outfit_package, write=False)
-    result = run_outfit_package_inspection(gateway, {
+    result = run_outfit_package_inspection(subagent_execution(gateway), {
         **initial, "roleId": "outfit_package_inspection", "task": "Count all the materials.",
         "childSessionId": "child", "parentSessionId": "parent", "_taskSeed": {"turnId": "linked"},
         "model": "fixture", "maxSteps": 4, "projectPath": str(tmp_path), "tools": [tool],
@@ -655,7 +666,7 @@ def test_scoped_child_can_follow_its_scan_receipt_without_reopening_the_package(
         call("scan", tool, arguments), read_receipt, _finish,
     ])
     gateway.register_tool(tool, "When to use: inspect. When NOT to use: import.", "read/debug", inspect, write=False)
-    result = run_outfit_package_inspection(gateway, {
+    result = run_outfit_package_inspection(subagent_execution(gateway), {
         **arguments, "roleId": "outfit_package_inspection", "task": "Inspect the selected package.",
         "childSessionId": "inspection-owner", "model": "fixture-child-model", "maxSteps": 4,
         "projectPath": str(tmp_path), "tools": [tool], "_generalReadRoots": (str(folder),),

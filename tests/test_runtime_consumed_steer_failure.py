@@ -181,7 +181,7 @@ def test_original_unexpected_failure_preserves_exact_confirmed_ids_and_replay(tm
     assert terminal["error"]["type"] == "AttributeError"
     assert terminal["error"]["message"] == error_message
     assert published == [event]
-    turn = gateway.get_runtime_session("receipt-session")["session"]["turns"][-1]
+    turn = gateway.continuations.get_runtime_session("receipt-session")["session"]["turns"][-1]
     assert turn["consumedSteerInputIds"] == receipt_ids
     assert turn["error"]["message"] == error_message
     assert "late-unconsumed" not in event["consumedSteerInputIds"]

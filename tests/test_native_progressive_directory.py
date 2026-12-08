@@ -5,6 +5,7 @@ from backend.tools import scoped_catalog
 from copy import deepcopy
 import json
 
+from tests.app_turn_fixture import bind_tool_blocks
 import pytest
 
 from internal_tool_blocks import CANONICAL_TOOL_BLOCKS, build_internal_tool_block_tree
@@ -174,8 +175,9 @@ def test_actual_native_requests_browse_load_and_execute_without_global_directory
     monkeypatch.setattr(scoped_catalog, "internal_tool_block_leaves", lambda *args, **kwargs: deepcopy(leaves))
     gateway.register_tool("vrcforge_list_internal_tool_blocks", "When to use: browse. When NOT to use: write.", "read/debug",
                           lambda args: raw_directory(leaves, args.get("block")), write=False)
-    gateway.register_tool("vrcforge_load_internal_tool_block", "When to use: browse or load. When NOT to use: write.", "read/debug", d.load_internal_tool_block, effect="session")
+    gateway.register_tool("vrcforge_load_internal_tool_block", "When to use: browse or load. When NOT to use: write.", "read/debug", d.INTERNAL_TOOL_BLOCKS.load, effect="session")
     gateway.turns._runtime_planner._catalog = FakeCatalog(planning=PlannerCatalogSnapshot(visible_tools=tools, routable_tools=tools))
+    bind_tool_blocks(monkeypatch, d, gateway)
     selectors = [leaf] if direct_leaf else [None, "project_environment", leaf]
     replies = [call(f"browse-{i}", "load_internal_tool_block",
                    {"block": selector, "tools": ["read_text_file"] if selector == leaf else []} if selector else {"tools": []})

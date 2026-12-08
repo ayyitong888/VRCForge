@@ -48,13 +48,13 @@ async def worker(root):
     server.PROVIDER_CONFIGURATION.resolve_session_config = lambda **kwargs: SimpleNamespace(
         provider=kwargs.get("provider") or "openai", model=kwargs.get("model") or "chosen-model",
         api_key="synthetic-provider-key", base_url="http://127.0.0.1:1", api_type="openai", thinking_level="")
-    server.request_llm_plan = lambda settings, prompt: {"summary": "Preserve the blue outfit goal and completed inspection."}
+    server.TELEGRAM_ACTIONS.request_plan = lambda settings, prompt: {"summary": "Preserve the blue outfit goal and completed inspection."}
     def capture_compact(*args, **kwargs):
         result = compact_context(*args, **kwargs)
         results.append(result)
         assert normalize_compaction_recovery(result["recovery"]) == result["recovery"]
         return result
-    server.compact_context = capture_compact
+    server.TELEGRAM_ACTIONS.compact_context = capture_compact
     compact_entered = asyncio.Event()
     hold_compact = [False]
     async def native(params):
@@ -65,15 +65,15 @@ async def worker(root):
             compact_entered.set()
             await asyncio.Event().wait()
         try:
-            result = await server._telegram_compact_chat(chat, scope, instructions)
+            result = await server.TELEGRAM_ACTIONS.compact_chat(chat, scope, instructions)
         except Exception as exc:
             compact_diagnostics.append((type(exc).__name__, str(exc)))
             raise
         compact_diagnostics.append({key: value for key, value in result.items() if key != "chat"})
         assert result.get("ok") or result.get("reason") == "compact_no_reduction", result
         return result
-    runtime = make_telegram_runtime_factory(load_chats=server._telegram_chat_snapshot,
-        save_chats=server._telegram_save_chats, message=native, steer=lambda params: {}, cancel=lambda params: {},
+    runtime = make_telegram_runtime_factory(load_chats=server.TELEGRAM_ACTIONS.chat_snapshot,
+        save_chats=server.TELEGRAM_ACTIONS.save_chats, message=native, steer=lambda params: {}, cancel=lambda params: {},
         current_config=lambda: SimpleNamespace(provider="default-provider", model="default-model"),
         model_catalog=lambda scope: [{"provider": "openai", "id": "chosen-model"}],
         compactor=compactor)(lambda event: None)
@@ -82,7 +82,7 @@ async def worker(root):
     def update(number, text):
         return {"update_id": number, "message": {"from": {"id": OWNER}, "chat": {"id": OWNER, "type": "private"}, "text": text}}
     def stored(chat_id):
-        return next(chat for chat in server._telegram_chat_snapshot()["chats"] if chat["id"] == chat_id)
+        return next(chat for chat in server.TELEGRAM_ACTIONS.chat_snapshot()["chats"] if chat["id"] == chat_id)
     host = None
     try:
         short_chat = {"id": "short", "sessionId": "short-session", "projectPath": "", "items": [
@@ -100,7 +100,7 @@ async def worker(root):
             for turn in range(8):
                 chat["items"].extend([{"id": f"u{turn}", "type": "user", "text": "blue outfit goal " * 90},
                     {"id": f"a{turn}", "type": "agent", "response": {"ok": True, "plan": {"reply": "inspection complete " * 90, "summary": "Completed", "planner": "runtime", "shellNeeded": False}}}])
-            snapshot = server._telegram_chat_snapshot()
+            snapshot = server.TELEGRAM_ACTIONS.chat_snapshot()
             existing = snapshot["chats"]
             saved, _, _ = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[*existing, chat], sourceRevisions=snapshot["sourceRevisions"]))
             assert saved["ok"]

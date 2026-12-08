@@ -130,3 +130,7 @@ def register_workspace_reads(
         ),
         write=False,
     )
+
+
+def register_tool_registry(register_tool, build_tool_registry) -> None:
+    register_tool("vrcforge_tool_registry", "List standardized VRCForge tool metadata for Desktop, MCP, and CLI surfaces.", "read/debug", build_tool_registry, write=False)

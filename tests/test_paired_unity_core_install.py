@@ -11,6 +11,7 @@ import pytest
 
 from backend.workspace import projects as workspace_projects
 from backend.tools import contracts as tool_contracts
+from tests.app_turn_fixture import bind_tool_blocks
 import dashboard_server
 from backend.unity import core_install
 from backend.workspace import processes as workspace_processes
@@ -100,6 +101,7 @@ def test_native_avatar_task_can_bootstrap_core_without_a_unity_connection(monkey
         model=model,
         turn=NativeTurn(),
     ))
+    bind_tool_blocks(monkeypatch, dashboard_server, gateway)
     _set_mode(gateway, "roslyn_full_auto")
     project_path = project.as_posix()
     args = {"projectPath": project_path}

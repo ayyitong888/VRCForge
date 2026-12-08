@@ -388,7 +388,7 @@ def test_sub_agent_endpoint_runs_selected_context_worker(tmp_path: Path, monkeyp
 
 
 def test_tool_registry_v1_exposes_read_tools_and_supervised_writes() -> None:
-    registry = dashboard_server.AGENT_GATEWAY.build_tool_registry()
+    registry = dashboard_server.AGENT_GATEWAY.registry_projection.build_tool_registry()
     assert registry["ok"] is True
     assert registry["schema"] == "vrcforge.tool_registry.v1"
     by_name = {tool["name"]: tool for tool in registry["tools"]}

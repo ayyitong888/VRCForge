@@ -46,7 +46,7 @@ def _register_call_user(gateway: AgentGateway) -> None:
         "vrcforge_call_user",
         "when-to-use: request human visual acceptance. when-NOT-to-use: routine checks.",
         "plan/preview",
-        gateway.call_user,
+        gateway.continuations.call_user,
         effect="session",
     )
 
@@ -61,7 +61,7 @@ def test_call_user_rejects_incomplete_handoff_before_persisting(tmp_path, field,
     else:
         arguments[field] = invalid
     with pytest.raises(AgentQuestionServiceError, match=field):
-        gateway.call_user(arguments)
+        gateway.continuations.call_user(arguments)
     assert not gateway.questions.log_path.exists()
 
 
@@ -100,7 +100,7 @@ def test_blocking_call_user_persists_waiting_boundary_and_replays_exact_handoff(
     event = restarted.runtime_runs.read_events()[-1]
     assert event["event"] == "runtime_turn_waiting_user" and event["status"] == "blocked"
     assert "completedAt" not in event
-    replay = restarted.get_runtime_session("setup", client_turn_id="setup-turn")["response"]
+    replay = restarted.continuations.get_runtime_session("setup", client_turn_id="setup-turn")["response"]
     assert replay["status"] == "blocked" and replay["plan"]["businessStatus"] == status
     assert "completedAt" not in replay
 

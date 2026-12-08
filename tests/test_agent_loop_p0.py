@@ -112,7 +112,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.original_runtime_continuation_accepting = (
             self.gateway.turns._runtime_continuation_accepting
         )
-        self.gateway.start_runtime_continuations()
+        self.gateway.continuations.start_runtime_continuations()
         self.original_prepare = self.gateway.approval_transactions.checkpoint_prepare_handler
         self.original_create_checkpoint_prepare = self.gateway._write_handlers[
             "vrcforge_create_gameobject"
@@ -162,7 +162,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         if self.original_shell_path_guard is not None:
             self.gateway.shell.bind_project_path_guard(self.original_shell_path_guard)
         if not self.original_runtime_continuation_accepting:
-            self.gateway.shutdown_runtime_continuations(0)
+            self.gateway.continuations.shutdown_runtime_continuations(0)
         self.temp_dir.cleanup()
 
     def test_duplicate_active_client_turn_is_rejected_before_provider_or_tools(self) -> None:
@@ -1158,7 +1158,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         with patch.object(gateway.approval_transactions, "shell_asset_refresh_handler", return_value={"ok": True}):
             with patch.object(type(gateway.shell), "execute_payload", autospec=True, side_effect=execute) as execute_payload:
                 applied = gateway.shell.execute_approved({"approval_id": approval_id})
-                continuation = gateway.resume_runtime_task_after_approval(approval, applied)
+                continuation = gateway.continuations.resume_runtime_task_after_approval(approval, applied)
 
         self.assertEqual(applied["status"], "done")
         self.assertEqual(applied["result"]["changedFiles"], ["Assets/task-loop.txt"])
@@ -1252,7 +1252,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             }
 
         resume_contexts = []
-        original_resume = gateway.resume_runtime_task_after_approval
+        original_resume = gateway.continuations.resume_runtime_task_after_approval
 
         def resume_with_context_observation(*args, **kwargs):
             resume_contexts.append(gateway.resources.context.get())
@@ -1260,7 +1260,7 @@ class AgentLoopP0Tests(unittest.TestCase):
 
         try:
             with patch.object(gateway.turns.runtime_planner, "plan_agent_turn", side_effect=plan_turn), \
-                 patch.object(gateway, "resume_runtime_task_after_approval", side_effect=resume_with_context_observation), \
+                 patch.object(gateway.continuations, "resume_runtime_task_after_approval", side_effect=resume_with_context_observation), \
                  TestClient(dashboard_server.app) as client:
                 initial_response = client.post("/api/app/agent/message", json={
                     "message": "Perform the approved test action and inspect the bound project.",
@@ -1435,7 +1435,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             autospec=True,
             side_effect=AssertionError("the approved write must not be replayed"),
         ):
-            continuation = gateway.resume_runtime_task_after_approval(approval, execution)
+            continuation = gateway.continuations.resume_runtime_task_after_approval(approval, execution)
 
         self.assertIsNotNone(continuation)
         self.assertEqual(continuation["plan"]["nextStep"], "planner_failed")
@@ -1505,8 +1505,8 @@ class AgentLoopP0Tests(unittest.TestCase):
             autospec=True,
             side_effect=AssertionError("the completed Shell command must not be replayed"),
         ):
-            first = gateway.resume_runtime_task_after_shell(event)
-            second = gateway.resume_runtime_task_after_shell(event)
+            first = gateway.continuations.resume_runtime_task_after_shell(event)
+            second = gateway.continuations.resume_runtime_task_after_shell(event)
 
         self.assertIsNotNone(first)
         self.assertIsNone(second)
@@ -1558,7 +1558,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             autospec=True,
             side_effect=AssertionError("a timed-out Shell command must not be replayed"),
         ):
-            response = gateway.resume_runtime_task_after_shell(event)
+            response = gateway.continuations.resume_runtime_task_after_shell(event)
 
         assert response is not None
         assert response["plan"]["nextStep"] == "tool_failed"
@@ -1850,7 +1850,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             observed.append(event["result"])
             return {"sessionId": "shell-evidence-session", "plan": {"reply": "inspected"}}
 
-        with patch.object(self.gateway, "resume_runtime_task_after_shell", side_effect=resume), patch.object(
+        with patch.object(self.gateway.continuations, "resume_runtime_task_after_shell", side_effect=resume), patch.object(
             self.gateway.turns, "_runtime_turn_completed",
         ):
             self.gateway.shell._ports.session_finished(terminal)
@@ -1884,7 +1884,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             "taskContext": context,
         }
 
-        continuation = self.gateway.resume_runtime_task_after_approval(
+        continuation = self.gateway.continuations.resume_runtime_task_after_approval(
             approval,
             {"ok": False, "status": "blocked_concurrent_write"},
         )
@@ -2147,7 +2147,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                     },
                 )
                 initial = response.json()
-                continuation = gateway.resume_runtime_task_after_shell(
+                continuation = gateway.continuations.resume_runtime_task_after_shell(
                     {
                         "runtimeSessionId": initial["sessionId"],
                         "turnId": initial["turnId"],
@@ -2319,7 +2319,7 @@ class AgentLoopP0Tests(unittest.TestCase):
             )
             self.assertEqual(initial["plan"]["nextStep"], "waiting_for_tool")
             seed = created_params[0]["params"]["_taskSeed"]
-            continuation = gateway.resume_runtime_task_after_sub_agent(
+            continuation = gateway.continuations.resume_runtime_task_after_sub_agent(
                 {
                     "subAgentTaskId": "sub-task-fixture",
                     "status": "completed",
@@ -4277,7 +4277,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 autospec=True,
                 side_effect=execute_visual_audit,
             ) as execute_skill:
-                continuation = gateway.resume_runtime_task_after_approval(
+                continuation = gateway.continuations.resume_runtime_task_after_approval(
                     terminal_approval,
                     execution,
                 )
@@ -4662,7 +4662,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 autospec=True,
                 side_effect=execute_visual_audit,
             ) as execute_skill:
-                continuation = gateway.resume_runtime_task_after_approval(
+                continuation = gateway.continuations.resume_runtime_task_after_approval(
                     terminal_approval,
                     execution,
                 )
@@ -5900,7 +5900,7 @@ class AgentLoopP0Tests(unittest.TestCase):
                 "message": "Explain these supplied versions.",
                 "session_id": "formatted-final-answer",
             })
-        recorded = self.gateway.get_runtime_session("formatted-final-answer")["session"]["turns"][-1]
+        recorded = self.gateway.continuations.get_runtime_session("formatted-final-answer")["session"]["turns"][-1]
         for timeline in (response["timeline"], recorded["timeline"],
                          [item["timelineEvent"] for item in emitted]):
             final = next(event for event in reversed(timeline) if event["kind"] == "assistant")
@@ -5926,7 +5926,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertEqual(final, reply)
         self.assertEqual(response["plan"]["publicMessages"][-1]["text"], reply)
         self.assertEqual(response["plan"]["reply"], reply)
-        recovered = self.gateway.get_runtime_session("bounded-final-answer", client_turn_id="long-final")["response"]
+        recovered = self.gateway.continuations.get_runtime_session("bounded-final-answer", client_turn_id="long-final")["response"]
         self.assertEqual(recovered["timeline"][-1]["payload"]["summary"], reply)
 
     def test_repeated_tool_steps_keep_their_own_results_in_execution_order(self) -> None:
@@ -6038,7 +6038,7 @@ class AgentLoopP0Tests(unittest.TestCase):
         self.assertTrue(all(event.get("timestamp") for event in timeline))
         self.assertNotIn("arguments", json.dumps(timeline))
         self.assertEqual(timeline[-1]["payload"]["summary"], result["plan"]["reply"])
-        recorded = gateway.get_runtime_session("timeline-result-order-session")["session"]["turns"][-1]
+        recorded = gateway.continuations.get_runtime_session("timeline-result-order-session")["session"]["turns"][-1]
         self.assertEqual(recorded["timeline"], timeline)
         self.assertEqual([item["timelineEvent"] for item in emitted], timeline)
 

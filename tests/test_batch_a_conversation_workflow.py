@@ -1,3 +1,4 @@
+from backend.transport.http import turns as turn_routes
 from backend.transport.ws import DashboardEventBus
 
 import asyncio
@@ -5,12 +6,14 @@ import json
 from copy import deepcopy
 from unittest.mock import Mock
 
+from tests.app_turn_fixture import bind_tool_blocks
 import pytest
 from fastapi.testclient import TestClient
 
 from backend.workspace import projects as workspace_projects
 from backend.sessions import handoff as handoff_storage, project_index, transcripts
 import dashboard_server as host
+from tests.cross_session_fixture import bind_cross_session
 from tests.test_native_runtime_gateway import call, setup_gateway
 
 
@@ -27,9 +30,9 @@ def app_workflow(tmp_path, monkeypatch):
             "RUNTIME_QUEUE_PORT": gateway.turns.steering,
             "EVENT_BUS": DashboardEventBus(host.DASHBOARD_LOGS.write_socket_warning),
             "TELEGRAM_SERVICE": Mock(),
-            "_CROSS_SESSION_CONVERSATION_SERVICE": None,
         }.items():
             monkeypatch.setattr(host, key, value)
+        bind_cross_session(monkeypatch, host, gateway)
         monkeypatch.setattr(project_index, "state_root", lambda: tmp_path)
         monkeypatch.setattr(project_index, "CHAT_REQUESTED_PROJECT_PATHS", {})
         workspace = tmp_path / "workspace"
@@ -96,7 +99,7 @@ def test_one_step_app_handoff_consumes_only_separate_runtime_context(app_workflo
     assert card["handoffSource"] == "user" and card["summary"]["summary"] == handoff
     assert model.requests == [] and invoked == []
 
-    result = asyncio.run(host.app_agent_runtime_message(host.AgentRuntimeMessageRequest(
+    result = asyncio.run(turn_routes.app_agent_runtime_message(host.AgentRuntimeMessageRequest(
         message=human, session_id=created["sessionId"], chatId=created["chatId"], clientTurnId="first-human",
         projectPath=str(destination), projectType="general",
     )))
@@ -180,17 +183,18 @@ def test_model_tools_create_handoff_and_fork_without_starting_child(app_workflow
         {"role": "assistant", "content": relay_reply},
     ])
 
-    invoke = host._invoke_cross_session_conversation
+    invoke = host.CROSS_SESSION.invoke
 
     def capture_tool(method, params):
         result = invoke(method, params)
-        receipts[method] = result
+        receipts[method.__name__] = result
         return result
 
     host.register_agent_gateway_tools()
-    monkeypatch.setattr(host, "_invoke_cross_session_conversation", capture_tool)
+    monkeypatch.setattr(host.CROSS_SESSION, "invoke", capture_tool)
     gateway.turns.runtime_planner._catalog = host.create_runtime_planner_catalog()
-    response = asyncio.run(host.app_agent_runtime_message(host.AgentRuntimeMessageRequest(
+    bind_tool_blocks(monkeypatch, host, gateway)
+    response = asyncio.run(turn_routes.app_agent_runtime_message(host.AgentRuntimeMessageRequest(
         message="Prepare a follow-up chat and keep a branch.", session_id=parent["sessionId"], chatId=parent["id"],
         clientTurnId="source-tools-turn", projectPath=parent["projectPath"], projectType="general", maxAgenticTurns=6,
     )))
@@ -207,7 +211,7 @@ def test_model_tools_create_handoff_and_fork_without_starting_child(app_workflow
     fork = handoff_storage._load_handoff_chat(branch["chatId"], parent["projectPath"])
     assert fork["forkedFromChatId"] == parent["id"] and fork["forkPointMessageId"] == "first-answer"
 
-    service = host.cross_session_conversation_runtime()
+    service = host.CROSS_SESSION.service()
     context = {"_trustedConversationContext": {
         "chatId": parent["id"], "sessionId": parent["sessionId"], "clientTurnId": "source-tools-turn",
         "actionId": "explicit-delegation", "projectRoot": parent["projectPath"], "projectType": "general",

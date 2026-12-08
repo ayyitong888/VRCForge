@@ -164,7 +164,7 @@ def test_approval_wait_allows_new_provider_and_resumes_verified_write_once(tmp_p
     approval = gateway._approvals[approval_id]
     gateway.approval_transactions.approve(approval_id)
     applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-    resumed = gateway.resume_runtime_task_after_approval(approval, applied)
+    resumed = gateway.continuations.resume_runtime_task_after_approval(approval, applied)
     assert resumed["plan"]["nextStep"] == "done"
     assert target.read_text(encoding="utf-8") == "approved"
     assert len(writes) == 1 and len(model.requests) == 2

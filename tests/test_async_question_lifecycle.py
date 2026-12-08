@@ -41,6 +41,7 @@ def _question_app(gateway, monkeypatch):
         fixture.setattr(gateway.question_updates, "notify", dashboard_server.AGENT_GATEWAY.question_updates.notify)
         fixture.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
         fixture.setattr(question_routes, "questions", gateway.questions)
+        fixture.setattr(question_routes.answers, "questions", gateway.questions)
         fixture.setattr(event_bus, "_clients", set())
         fixture.setattr(event_bus, "_loop", None)
         fixture.setattr(host_lifecycle, "DASHBOARD_RUNTIME_STARTUP_TASK", None)
@@ -54,7 +55,7 @@ def _question_app(gateway, monkeypatch):
 
 def test_async_question_does_not_end_independent_runtime_work(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.create_runtime_question, effect="session")
+    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.continuations.create_runtime_question, effect="session")
     reads = []
     gateway.register_tool("vrcforge_fixture_read", "When to use: read. When NOT to use: write.", "read/debug", lambda _p: reads.append(True) or {"ok": True, "summary": "independent evidence"}, write=False)
     replies = iter([
@@ -94,7 +95,7 @@ def test_returned_blocked_question_reply_is_recovered_from_durable_ledger(tmp_pa
         "vrcforge_ask_user",
         "When to use: ask. When NOT to use: otherwise.",
         "plan/preview",
-        gateway.create_runtime_question,
+        gateway.continuations.create_runtime_question,
         effect="session",
     )
     replies = iter([
@@ -122,7 +123,7 @@ def test_returned_blocked_question_reply_is_recovered_from_durable_ledger(tmp_pa
     )["runs"][0]["status"] == "blocked"
 
     restarted = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    recovered = restarted.get_runtime_session(
+    recovered = restarted.continuations.get_runtime_session(
         "durable-question-session", client_turn_id="durable-question-cid"
     )
     assert recovered["status"] == "completed"
@@ -160,7 +161,7 @@ def test_returned_blocked_question_reply_is_recovered_from_durable_ledger(tmp_pa
         "planSummary": "summary is not a recoverable reply",
         "timeline": [{"kind": "assistant", "payload": {"summary": "partial timeline"}}],
     })
-    historical_recovery = restarted.get_runtime_session(
+    historical_recovery = restarted.continuations.get_runtime_session(
         "historical-blocked-session", client_turn_id="historical-blocked-cid"
     )
     assert historical_recovery["status"] == "missing"
@@ -176,7 +177,7 @@ def test_active_answer_steers_exact_turn_without_a_second_provider(tmp_path, mon
         "usageParentTurnId": "origin-turn", "projectRoot": str(tmp_path), "objective": "Fit the wardrobe",
     })["question"]
     assert question["originTurnId"] == "origin-turn"
-    monkeypatch.setattr(gateway, "_dispatch_runtime_task_after_question", lambda *_a: (_ for _ in ()).throw(AssertionError("must not dispatch a second provider")))
+    monkeypatch.setattr(gateway.continuations, "_dispatch_runtime_task_after_question", lambda *_a: (_ for _ in ()).throw(AssertionError("must not dispatch a second provider")))
     response = gateway.questions.answer(question["questionId"], {"sessionId": "async-session", "answer": "Example Outfit"})
     continuation = response["runtimeContinuation"]
     assert continuation["mode"] == "steer"
@@ -248,7 +249,7 @@ def test_answer_after_async_round_finishes_starts_one_new_turn(tmp_path):
         {"role": "assistant", "content": "Independent work finished; waiting for the choice."},
         {"role": "assistant", "content": "I'll use Example Outfit."},
     ], [])
-    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.create_runtime_question, effect="session")
+    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.continuations.create_runtime_question, effect="session")
     gateway.register_tool("vrcforge_fixture_read", "When to use: read. When NOT to use: write.", "read/debug", lambda _p: {"ok": True, "summary": "independent evidence retained"}, write=False)
     first = _run(gateway, tmp_path)
     assert first["plan"]["nextStep"] == "needs_user_action"
@@ -264,7 +265,7 @@ def test_answer_after_async_round_finishes_starts_one_new_turn(tmp_path):
     assert answer["runtimeContinuation"]["status"] == "queued"
     assert answer["question"]["answer"] == "Example Outfit"
     assert completed.wait(5)
-    assert gateway.shutdown_runtime_continuations(5)["ok"]
+    assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
     assert gateway.turns.steering.list_runtime_followups(session_id="native-continuation-session") == []
     assert len(model.requests) == 4
     assert {"role": "user", "content": "Example Outfit"} in model.requests[-1]["messages"]
@@ -292,10 +293,10 @@ def test_saved_unclaimed_answer_is_sent_as_user_text_after_restart(tmp_path):
         call("async-ask", "vrcforge_ask_user", {"question": "Which outfit next?", "blocking": False}),
         {"role": "assistant", "content": "Waiting for your choice."},
     ], [])
-    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.create_runtime_question, effect="session")
+    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.continuations.create_runtime_question, effect="session")
     _run(gateway, tmp_path)
     [question] = gateway.questions.list(session_id=session_id)["questions"]
-    assert gateway.shutdown_runtime_continuations(5)["ok"]
+    assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
     reply = gateway.questions.answer(question["questionId"], {"sessionId": session_id, "answer": "Example Outfit"})
     assert reply["question"]["runtimeContinuationStatus"] == "queued"
     assert len(model.requests) == 2
@@ -305,7 +306,7 @@ def test_saved_unclaimed_answer_is_sent_as_user_text_after_restart(tmp_path):
     restarted.turns._runtime_turn_completed = lambda _result: completed.set()
     assert restarted.questions.reconcile_runtime_continuations() == {"queued": 1, "interrupted": 0}
     assert completed.wait(5)
-    assert restarted.shutdown_runtime_continuations(5)["ok"]
+    assert restarted.continuations.shutdown_runtime_continuations(5)["ok"]
     assert len(restarted_model.requests) == 1
     assert {"role": "user", "content": "Example Outfit"} in restarted_model.requests[0]["messages"]
     assert restarted.questions.reconcile_runtime_continuations()["queued"] == 0
@@ -318,8 +319,8 @@ def test_real_native_answer_during_independent_read_has_one_execution_owner(tmp_
         call("independent-read", "vrcforge_fixture_read", {}),
         {"role": "assistant", "content": "Selected Example Outfit after the independent inspection."},
     ], [])
-    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.create_runtime_question, effect="session")
-    monkeypatch.setattr(gateway, "_dispatch_runtime_task_after_question", lambda *_a: (_ for _ in ()).throw(AssertionError("second execution owner")))
+    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.continuations.create_runtime_question, effect="session")
+    monkeypatch.setattr(gateway.continuations, "_dispatch_runtime_task_after_question", lambda *_a: (_ for _ in ()).throw(AssertionError("second execution owner")))
     results = []
     origin = "turn-" + "x" * 235
     runner = threading.Thread(target=lambda: results.append(_run(gateway, tmp_path, clientTurnId=origin)))
@@ -386,7 +387,7 @@ def test_answer_after_last_native_model_boundary_starts_a_new_turn(tmp_path, mon
         {"role": "assistant", "content": "Waiting for your choice."},
         {"role": "assistant", "content": "I'll use Example Outfit."},
     ], [])
-    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.create_runtime_question, effect="session")
+    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.continuations.create_runtime_question, effect="session")
     original_finish = AgentRuntimeSessionState.finish_turn
     def final_boundary(state, **identity):
         if state is gateway.runtime_sessions:
@@ -416,7 +417,7 @@ def test_answer_after_last_native_model_boundary_starts_a_new_turn(tmp_path, mon
         runner.join(5)
     assert not runner.is_alive() and results
     assert completed.wait(5)
-    assert gateway.shutdown_runtime_continuations(5)["ok"]
+    assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
     followups = gateway.turns.steering.list_runtime_followups(session_id="native-continuation-session", include_terminal=False)
     assert followups == []
     restarted = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
@@ -445,7 +446,7 @@ def test_answer_winning_before_seed_refresh_keeps_queued_handoff(tmp_path):
 
 def test_all_pending_async_questions_receive_latest_independent_obligations(tmp_path):
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.create_runtime_question, effect="session")
+    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.continuations.create_runtime_question, effect="session")
     gateway.register_tool("vrcforge_fixture_read", "When to use: read. When NOT to use: write.", "read/debug", lambda _p: {"ok": True}, write=False)
     replies = iter([
         {"action": "skill", "skill_tool": "vrcforge_ask_user", "skill_params": {"question": "Which outfit?", "blocking": False}},
@@ -470,7 +471,7 @@ def test_existing_durable_answer_spill_is_saved_without_dispatch(tmp_path, monke
     input_id = "question-answer:" + question["questionId"]
     gateway._runtime_followup_queue.enqueue(session_id="async-session", client_turn_id=input_id, message="Example Outfit",
         envelope={"questionId": question["questionId"], "continuationSource": "question_answered"})
-    monkeypatch.setattr(gateway, "_dispatch_runtime_task_after_question", lambda *_a: (_ for _ in ()).throw(AssertionError("must not duplicate durable dispatch")))
+    monkeypatch.setattr(gateway.continuations, "_dispatch_runtime_task_after_question", lambda *_a: (_ for _ in ()).throw(AssertionError("must not duplicate durable dispatch")))
     result = gateway.questions.answer(question["questionId"], {"sessionId": "async-session", "answer": "Example Outfit"})
     assert result["runtimeContinuation"]["status"] == "settled_without_dispatch"
     assert gateway.turns.steering.list_runtime_followups(session_id="async-session", include_terminal=False) == []
@@ -497,14 +498,14 @@ def test_blocking_question_continuation_retains_chat_followup_lane(tmp_path):
         call("ask-two", "vrcforge_ask_user", {"question": "Which color?", "blocking": False}),
         {"role": "assistant", "content": "Waiting for color."},
     ], [])
-    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.create_runtime_question, effect="session")
+    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.continuations.create_runtime_question, effect="session")
     _run(gateway, tmp_path, chatId="chat-owner")
     first = gateway.questions.list(session_id="native-continuation-session")["questions"][0]
     done = threading.Event()
     gateway.turns._runtime_turn_completed = lambda _p: done.set()
     gateway.questions.answer(first["questionId"], {"sessionId": "native-continuation-session", "answer": "Example Outfit"})
     assert done.wait(5)
-    assert gateway.shutdown_runtime_continuations(5)["ok"]
+    assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
     second = gateway.questions.list(session_id="native-continuation-session")["questions"][0]
     assert second["questionId"] != first["questionId"]
     saved = gateway.questions._project(include_answered=True)[second["questionId"]]
@@ -520,7 +521,7 @@ def test_blocking_question_continuation_preserves_chat_owner_for_later_delegate(
         }),
         {"role": "assistant", "content": "The selected outfit review is underway."},
     ], [])
-    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.create_runtime_question, effect="session")
+    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.continuations.create_runtime_question, effect="session")
     delegated = []
     gateway.register_tool(
         "vrcforge_delegate_subagent",
@@ -546,7 +547,7 @@ def test_blocking_question_continuation_preserves_chat_owner_for_later_delegate(
         assert response.status_code == 200, response.text
         assert response.json()["runtimeContinuation"]["status"] == "queued"
         assert done.wait(5)
-        assert gateway.shutdown_runtime_continuations(5)["ok"]
+        assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
     assert len(delegated) == 1
     assert delegated[0]["_taskSeed"]["parentChatId"] == "chat-owner"
 
@@ -555,7 +556,7 @@ def test_answer_to_an_old_question_does_not_join_another_active_turn(tmp_path, m
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     gateway.runtime_sessions.begin_turn(session_id="async-session", client_turn_id="different-active", turn_id="active-turn")
     question = _question(gateway, tmp_path)["question"]
-    monkeypatch.setattr(gateway, "_dispatch_runtime_task_after_question", lambda *_a: (_ for _ in ()).throw(AssertionError("must not start another writer")))
+    monkeypatch.setattr(gateway.continuations, "_dispatch_runtime_task_after_question", lambda *_a: (_ for _ in ()).throw(AssertionError("must not start another writer")))
     response = gateway.questions.answer(question["questionId"], {"sessionId": "async-session", "answer": "Example Outfit"})
     assert response["runtimeContinuation"]["status"] == "queued"
     saved = gateway.questions._project(include_answered=True)[question["questionId"]]
@@ -572,7 +573,7 @@ def test_answer_to_an_old_question_does_not_join_another_active_turn(tmp_path, m
     saved = gateway.questions.list(session_id="async-session", include_answered=True)["questions"][0]
     assert saved["runtimeContinuationStatus"] == "cancelled"
     assert saved["answer"] == "Example Outfit"
-    assert gateway.shutdown_runtime_continuations(5)["ok"]
+    assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
 
 
 def test_answer_to_old_question_does_not_join_reused_client_turn_id(tmp_path):
@@ -582,7 +583,7 @@ def test_answer_to_old_question_does_not_join_reused_client_turn_id(tmp_path):
     answer = gateway.questions.answer(question["questionId"], {"sessionId": "async-session", "answer": "Example Outfit"})
     assert answer["runtimeContinuation"]["status"] == "queued"
     assert gateway.runtime_sessions.drain_steer(session_id="async-session", client_turn_id="origin-cid") == []
-    assert gateway.shutdown_runtime_continuations(5)["ok"]
+    assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
 
 
 def test_answer_to_already_settled_blocking_native_call_starts_new_turn(tmp_path):
@@ -590,7 +591,7 @@ def test_answer_to_already_settled_blocking_native_call_starts_new_turn(tmp_path
         call("question-1", "vrcforge_ask_user", {"question": "Which outfit?"}),
         {"role": "assistant", "content": "I'll use Example Outfit."},
     ], [])
-    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.create_runtime_question, effect="session")
+    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.continuations.create_runtime_question, effect="session")
     original = _run(gateway, tmp_path)
     assert original["plan"]["nextStep"] == "needs_user_action"
     question = gateway.questions.list(session_id="native-continuation-session")["questions"][0]
@@ -604,7 +605,7 @@ def test_answer_to_already_settled_blocking_native_call_starts_new_turn(tmp_path
     assert answer["runtimeContinuation"]["status"] == "queued"
     assert answer["question"]["answer"] == "Example Outfit"
     assert completed.wait(5)
-    assert gateway.shutdown_runtime_continuations(5)["ok"]
+    assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
     assert len(model.requests) == 2
     [run] = gateway.runtime_runs.list_runs(
         session_id="native-continuation-session", client_turn_id=answer["runtimeContinuation"]["clientTurnId"],
@@ -618,7 +619,7 @@ def test_skip_blocking_question_saves_without_resuming_and_allows_next_message(t
         call("question-1", "vrcforge_ask_user", {"question": "Which outfit?"}),
         {"role": "assistant", "content": "Starting the new request."},
     ], [])
-    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.create_runtime_question, effect="session")
+    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.continuations.create_runtime_question, effect="session")
     original = _run(gateway, tmp_path)
     assert original["plan"]["nextStep"] == "needs_user_action"
     question_id = gateway.questions.list(session_id=session_id)["questions"][0]["questionId"]
@@ -656,7 +657,7 @@ def test_skip_older_question_during_newer_native_request(tmp_path, monkeypatch, 
         in_flight_request,
         call("distinct-question", "vrcforge_ask_user", {"question": "Which preview should be inspected?"}),
     ], [])
-    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.create_runtime_question, effect="session")
+    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.continuations.create_runtime_question, effect="session")
     gateway.register_tool("vrcforge_fixture_read", "When to use: read. When NOT to use: write.", "read/debug", lambda _p: {"ok": True}, write=False)
     assert _run(gateway, tmp_path)["plan"]["nextStep"] == "needs_user_action"
     [question] = gateway.questions.list(session_id=session_id)["questions"]
@@ -736,12 +737,12 @@ def test_visual_answer_to_returned_turn_starts_with_user_answer(tmp_path, resolu
         }),
         {"role": "assistant", "content": "Starting the new request."},
     ], [])
-    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.create_runtime_question, effect="session")
+    gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.", "plan/preview", gateway.continuations.create_runtime_question, effect="session")
     original = _run(gateway, tmp_path)
     assert original["plan"]["nextStep"] == "needs_user_action"
     question = gateway.questions.list(session_id=session_id)["questions"][0]
     origin = question["originClientTurnId"]
-    assert gateway.get_runtime_session(session_id, client_turn_id=origin)["status"] == "completed"
+    assert gateway.continuations.get_runtime_session(session_id, client_turn_id=origin)["status"] == "completed"
 
     completed = threading.Event()
     gateway.turns._runtime_turn_completed = lambda _result: completed.set()
@@ -752,7 +753,7 @@ def test_visual_answer_to_returned_turn_starts_with_user_answer(tmp_path, resolu
     assert answer["question"]["status"] == "answered"
     assert answer["question"]["resolution"] == resolution
     assert completed.wait(5)
-    assert gateway.shutdown_runtime_continuations(5)["ok"]
+    assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
     assert not gateway.turns.steering.list_runtime_followups(session_id=session_id)
     assert len(model.requests) == 2
     assert {"role": "user", "content": resolution.title()} in model.requests[-1]["messages"]
@@ -773,7 +774,7 @@ def test_visual_answer_during_blocking_tool_never_starts_another_turn(tmp_path, 
     during_tool = []
 
     def ask_and_answer(params):
-        result = gateway.create_runtime_question(params)
+        result = gateway.continuations.create_runtime_question(params)
         during_tool.append(gateway.questions.answer(result["question"]["questionId"], {
             "sessionId": session_id, "answer": resolution.title(), "resolution": resolution,
         }))
@@ -785,7 +786,7 @@ def test_visual_answer_during_blocking_tool_never_starts_another_turn(tmp_path, 
     )
     _run(gateway, tmp_path)
     assert during_tool[0]["runtimeContinuation"]["status"] == "steered"
-    assert gateway.shutdown_runtime_continuations(1)["ok"]
+    assert gateway.continuations.shutdown_runtime_continuations(1)["ok"]
     assert len(model.requests) == 2
     assert gateway.turns.steering.list_runtime_followups(session_id=session_id) == []
     saved = gateway.questions.list(session_id=session_id, include_answered=True)["questions"][0]

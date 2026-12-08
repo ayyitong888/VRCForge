@@ -153,14 +153,14 @@ def test_external_optional_project_read_fails_closed_after_two_scopes(tmp_path) 
     from agent_gateway import AgentGateway
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    gateway._guard_external_mcp_project_scope(  # noqa: SLF001 - focused policy test
+    gateway.external_project_scope.bind(  # noqa: SLF001 - focused policy test
         "vrcforge_scan_fx_animator", {"projectPath": str(tmp_path / "A")}
     )
-    gateway._guard_external_mcp_project_scope(  # noqa: SLF001
+    gateway.external_project_scope.bind(  # noqa: SLF001
         "vrcforge_scan_fx_animator", {"projectPath": str(tmp_path / "B")}
     )
     with pytest.raises(AgentGatewayError, match="multiple Unity project scopes") as rejected:
-        gateway._guard_external_mcp_project_scope("vrcforge_list_avatars", {})  # noqa: SLF001
+        gateway.external_project_scope.bind("vrcforge_list_avatars", {})  # noqa: SLF001
     details = rejected.value.external_error["details"]
     assert details["knownProjectPaths"] == [project_root_key(tmp_path / name) for name in ("A", "B")]
     assert "choose the exact intended projectpath" in details["nextAction"].casefold()
@@ -178,12 +178,12 @@ def test_external_project_path_is_explicit_even_with_a_single_scope(tmp_path, to
         gateway.workspace_guard.register_runtime_project_scope(project)
 
     with pytest.raises(AgentGatewayError, match="arguments.projectPath") as rejected:
-        gateway._guard_external_mcp_project_scope(tool_name, {})
+        gateway.external_project_scope.bind(tool_name, {})
 
     assert rejected.value.external_error["toolRoutingStarted"] is False
     assert rejected.value.external_error["mutationStarted"] is False
     assert rejected.value.external_error["mutationStarted"] is False and rejected.value.external_error["committed"] is False
-    gateway._guard_external_mcp_project_scope(tool_name, {"projectPath": project})
+    gateway.external_project_scope.bind(tool_name, {"projectPath": project})
 
 
 def test_external_project_scope_rejects_conflicting_path_aliases(tmp_path):
@@ -191,7 +191,7 @@ def test_external_project_scope_rejects_conflicting_path_aliases(tmp_path):
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     with pytest.raises(AgentGatewayError, match="same project"):
-        gateway._guard_external_mcp_project_scope(
+        gateway.external_project_scope.bind(
             "vrcforge_scan_blendshapes", {"projectPath": str(tmp_path / "a"), "project_path": str(tmp_path / "b")},
         )
 
@@ -201,10 +201,10 @@ def test_external_project_scope_preserves_explicit_nested_paths_and_rejects_rela
 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
     with pytest.raises(AgentGatewayError, match="absolute projectPath"):
-        gateway._guard_external_mcp_project_scope("vrcforge_scan_blendshapes", {"projectPath": "Other"})
+        gateway.external_project_scope.bind("vrcforge_scan_blendshapes", {"projectPath": "Other"})
 
     arguments = {"arguments": {"projectPath": str(tmp_path)}}
-    gateway._guard_external_mcp_project_scope("vrcforge_preview_parameter_bit_packing", arguments)
+    gateway.external_project_scope.bind("vrcforge_preview_parameter_bit_packing", arguments)
     assert arguments["projectPath"] == str(tmp_path)
 
 
@@ -228,7 +228,7 @@ def test_legacy_external_tool_endpoint_rejects_missing_project(tmp_path, monkeyp
 
     actions = replace(
         dashboard_server.EXTERNAL_AGENT_REQUESTS, calls=gateway.tool_calls,
-        transactions=gateway.approval_transactions, guard_project_scope=gateway._guard_external_mcp_project_scope,
+        transactions=gateway.approval_transactions, guard_project_scope=gateway.external_project_scope.bind,
     )
     app = FastAPI()
     app.include_router(build_external_tools_router(gateway.external_config, actions))
@@ -254,7 +254,7 @@ def test_global_project_catalog_status_bypasses_optional_project_scope_guard(tmp
     gateway.workspace_guard.register_runtime_project_scope(r"D:\Projects\A")
     gateway.workspace_guard.register_runtime_project_scope(r"D:\Projects\B")
 
-    gateway._guard_external_mcp_project_scope(  # noqa: SLF001
+    gateway.external_project_scope.bind(  # noqa: SLF001
         "vrcforge_project_catalog_registration_status", {}
     )
 
@@ -266,7 +266,7 @@ def test_internal_scopes_also_make_external_optional_read_fail_closed(tmp_path) 
     gateway.workspace_guard.register_runtime_project_scope(r"D:\Projects\A")
     gateway.workspace_guard.register_runtime_project_scope(r"D:\Projects\B")
     with pytest.raises(AgentGatewayError, match="multiple Unity project scopes"):
-        gateway._guard_external_mcp_project_scope("vrcforge_scan_fx_animator", {})  # noqa: SLF001
+        gateway.external_project_scope.bind("vrcforge_scan_fx_animator", {})  # noqa: SLF001
 
 
 @pytest.mark.parametrize("conflicting", [False, True])
@@ -278,7 +278,7 @@ def test_two_connected_projects_refuse_missing_or_conflicting_paths_with_project
     gateway.workspace_guard.set_connected_projects_provider(lambda: roots)
     arguments = {"projectPath": roots[0], "project_root": roots[1]} if conflicting else {}
     with pytest.raises(AgentGatewayError) as rejected:
-        gateway._guard_external_mcp_project_scope("vrcforge_scan_blendshapes", arguments)
+        gateway.external_project_scope.bind("vrcforge_scan_blendshapes", arguments)
     receipt = rejected.value.external_error
     assert receipt["status"] == "not_executed"
     assert receipt["details"]["connectedProjects"] == roots
@@ -293,7 +293,7 @@ def test_single_connected_project_supplies_the_missing_project_path(tmp_path):
     gateway.workspace_guard.set_connected_projects_provider(lambda: [project])
     name = "vrcforge_get_property"
     arguments = {}
-    gateway._guard_external_mcp_project_scope(name, arguments)
+    gateway.external_project_scope.bind(name, arguments)
     assert arguments["projectPath"] == project
     schema = _external_project_input_schema(name, canonical_unity_read_tool_input_schema(name))
     assert "projectPath" not in schema.get("required", [])
@@ -358,9 +358,9 @@ def test_connected_projects_require_explicit_path_even_for_known_unity_checkpoin
     preview = "vrcforge_preview_restore_checkpoint"
     for extra in ({}, {"projectPath": roots[1]}):
         with pytest.raises(AgentGatewayError) as rejected:
-            gateway._guard_external_mcp_project_scope(preview, {"checkpointId": "unity-checkpoint", **extra})
+            gateway.external_project_scope.bind(preview, {"checkpointId": "unity-checkpoint", **extra})
         assert rejected.value.external_error["status"] == "not_executed"
         assert rejected.value.external_error["details"]["connectedProjects"] == roots
-    assert gateway._guard_external_mcp_project_scope(
+    assert gateway.external_project_scope.bind(
         preview, {"checkpointId": "unity-checkpoint", "projectPath": roots[0]},
     ) == roots[0]

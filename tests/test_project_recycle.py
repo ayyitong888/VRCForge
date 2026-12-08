@@ -48,7 +48,7 @@ def test_recycle_reads_real_running_ledger_after_memory_review_source_commit(
     project = tmp_path / "project"
     project.mkdir()
     gateway = server.AGENT_GATEWAY
-    monkeypatch.setattr(gateway, "audit_dir", tmp_path / "audit")
+    monkeypatch.setattr(gateway.audit, "path", tmp_path / "audit" / "approvals.jsonl")
     gateway.runtime_runs.append({
         "event": "runtime_turn_started", "status": "running", "sessionId": "recycle-session",
         "turnId": "recycle-turn", "clientTurnId": "recycle-client-turn", "projectRoot": str(project),

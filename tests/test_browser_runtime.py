@@ -1,3 +1,5 @@
+from tests.app_turn_fixture import bind_app_turns, bind_tool_blocks
+from backend.transport.http import turns as turn_routes
 from backend.context.observations import RuntimePlannerDesktopObservation
 from backend.tools import scoped_catalog
 import asyncio
@@ -113,6 +115,8 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
     gateway.external_config.save_config(config)
     gateway.desktop.browser = BrowserService(headless=True)
     monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
+    bind_app_turns(monkeypatch, dashboard, gateway)
+    monkeypatch.setattr(dashboard.QUESTION_ANSWERS, "questions", gateway.questions)
     dashboard.register_agent_gateway_tools()
     registry = scoped_catalog.build_runtime_profiled_tool_registry(*gateway.external_catalog.registered_definitions())
     monkeypatch.setattr(dashboard, "_RUNTIME_PROFILED_TOOL_REGISTRY", registry)
@@ -213,6 +217,7 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
             gateway.bind_runtime_planner(RuntimePlannerService(
                 catalog=catalog, desktop=RuntimePlannerDesktopObservation(dashboard.AGENT_GATEWAY.desktop.desktop_action_observation), model=model, turn=NativeTurn(),
             ))
+            bind_tool_blocks(monkeypatch, dashboard, gateway)
             request = AgentRuntimeMessageRequest.model_validate({
                 "message": (f"请打开 {url} 并查看说明" if decision in ("natural_age", "approve", "full_zh")
                             else f"在 {url} 查看说明" if decision in ("deny", "full")
@@ -222,7 +227,7 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
                             + "Read the author instructions from the test page."),
                 "session_id": "browser-session", "clientTurnId": "browser-turn",
             })
-            initial = asyncio.run(dashboard.app_agent_runtime_message(request))
+            initial = asyncio.run(turn_routes.app_agent_runtime_message(request))
             if decision == "full_sensitive":
                 question, = gateway.questions.list(session_id="browser-session")["questions"]
                 assert visited.is_set() and not unexpected_logout.is_set()
@@ -242,7 +247,7 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
                 assert not gateway.questions.list(session_id="browser-session")["questions"]
                 assert not visited.is_set()
                 return
-            asyncio.run(dashboard.app_answer_agent_question(question["questionId"], AgentQuestionAnswerRequest.model_validate({
+            asyncio.run(dashboard.question_routes.app_answer_agent_question(question["questionId"], AgentQuestionAnswerRequest.model_validate({
                 "sessionId": "browser-session", "selectedOptionId": "deny" if decision == "deny_open" else "approve",
             })))
             assert completed.wait(10), "The site decision did not resume the browser task"
@@ -288,7 +293,7 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
                 answer = {"selectedOptionId": decision}
             else:
                 answer = {"selectedOptionId": "approve"}
-            asyncio.run(dashboard.app_answer_agent_question(question["questionId"], AgentQuestionAnswerRequest.model_validate({
+            asyncio.run(dashboard.question_routes.app_answer_agent_question(question["questionId"], AgentQuestionAnswerRequest.model_validate({
                 "sessionId": "browser-session", **answer,
             })))
             assert completed.wait(10), "The user answer did not resume the browser task"
@@ -297,7 +302,7 @@ def test_native_browser_turn_honors_user_click_decision(tmp_path, monkeypatch, d
             assert rendered.is_set() is (decision != "deny")
             assert not gateway.desktop.browser.can_resume("browser-session", "another-turn", continuations[-1]["clientTurnId"])
         finally:
-            gateway.shutdown_runtime_continuations(3)
+            gateway.continuations.shutdown_runtime_continuations(3)
             gateway.desktop.browser.close()
             server.shutdown()
             worker.join(timeout=3)

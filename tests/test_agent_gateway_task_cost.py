@@ -23,7 +23,7 @@ def test_three_provider_responses_across_two_questions_are_counted_once(tmp_path
         "vrcforge_ask_user",
         "When to use: ask a required question. When NOT to use: no missing input.",
         "plan/preview",
-        gateway.create_runtime_question,
+        gateway.continuations.create_runtime_question,
         effect="session",
     )
     requests = []
@@ -106,4 +106,4 @@ def test_three_provider_responses_across_two_questions_are_counted_once(tmp_path
         assert persisted_seeds[-1]["usageParentTurnId"] == reconciliation["parentTurnId"]
         assert persisted_seeds[-1]["providerUsageSnapshotSha256"] == reconciliation["parentSnapshotSha256"]
     finally:
-        assert gateway.shutdown_runtime_continuations(5)["ok"]
+        assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]

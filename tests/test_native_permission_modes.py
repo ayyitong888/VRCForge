@@ -12,6 +12,7 @@ import pytest
 
 from backend.common import values as backend_values
 from backend.tools.contracts import AgentGatewayError
+from tests.app_turn_fixture import bind_tool_blocks
 import dashboard_server
 from agent_gateway import AgentGateway
 from agent_question_service import AgentQuestionServiceError
@@ -52,6 +53,7 @@ def test_native_vpm_install_uses_local_permission_with_external_gateway_disabled
         model=model,
         turn=NativeTurn(),
     ))
+    bind_tool_blocks(monkeypatch, dashboard_server, gateway)
     config = gateway.external_config.ensure_config()
     config.enabled = False
     config.execution_mode = mode
@@ -118,7 +120,7 @@ def _question_gateway(tmp_path: Path, replies: list[object]) -> tuple[AgentGatew
         "vrcforge_ask_user",
         "When to use: ask one bounded user question. When NOT to use: otherwise.",
         "plan/preview",
-        gateway.create_runtime_question,
+        gateway.continuations.create_runtime_question,
         effect="session",
     )
     return gateway, model
@@ -202,7 +204,7 @@ def test_native_question_answer_continuation_uses_same_owner_in_all_permission_m
 
     assert answered["question"]["runtimeContinuationStatus"] in {"queued", "claimed", "delivered"}
     assert completed_event.wait(5)
-    assert gateway.shutdown_runtime_continuations(5)["ok"]
+    assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
     assert completed and completed[0]["continuationSource"] == "question_answered"
     assert len(model.requests) >= 2
 
@@ -233,7 +235,7 @@ def test_native_runtime_write_uses_real_approval_owner_for_each_permission_mode(
         gateway.approval_transactions.approve(approval_id)
         applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
         assert applied["status"] == "done"
-        resumed = gateway.resume_runtime_task_after_approval(approval, applied)
+        resumed = gateway.continuations.resume_runtime_task_after_approval(approval, applied)
         assert resumed["plan"]["nextStep"] == "done"
     else:
         assert initial["write"]["status"] == "done"
@@ -271,7 +273,7 @@ def test_native_approved_prewrite_failure_resumes_planner_without_replaying_writ
     assert applied["writeFailure"]["checkpointRecoveryRequired"] is False
     assert applied["next"]["action"] == "call_tool"
     assert applied["next"]["tool"] != "fixture_write"
-    resumed = gateway.resume_runtime_task_after_approval(approval, applied)
+    resumed = gateway.continuations.resume_runtime_task_after_approval(approval, applied)
 
     assert len(model.requests) == 3
     assert invoked == [{"projectRoot": str(tmp_path / "UnityProject"), "value": "retry"}]
@@ -331,7 +333,7 @@ def test_native_texture_prewrite_rejection_reaches_model_and_app_without_retry(t
         approval_id = first["approval_id"]
         gateway.approval_transactions.approve(approval_id)
         applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-        resumed = gateway.resume_runtime_task_after_approval(applied["approval"], applied)
+        resumed = gateway.continuations.resume_runtime_task_after_approval(applied["approval"], applied)
     else:
         resumed = first
         applied = first["write"]

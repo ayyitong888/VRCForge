@@ -16,7 +16,7 @@ class G:
     def request_runtime_project_selection(self,p,cb): return cb({"sessionId":"s","chatId":"c","clientTurnId":"t","projectRoot":"","requestText":"pick"})
 
 def test_register_and_scope():
-    g=G(); seen=[]; register_channel_project_selection(g,lambda scope: seen.append(scope) or {"status":"needs_user_action"})
+    g=G(); seen=[]; register_channel_project_selection(g.register_tool,g.request_runtime_project_selection,lambda scope: seen.append(scope) or {"status":"needs_user_action"})
     assert TOOL_NAME in g.tools
     assert g.tools[TOOL_NAME][1]=="plan/preview"
     assert g.tools[TOOL_NAME][2]({"ok":True})["status"]=="needs_user_action"
@@ -34,7 +34,7 @@ def test_real_gateway_registration_trusted_scope_and_external_rejection(tmp_path
             "outcome": {"kind": "project_selection"},
         })
     assert TOOL_NAME in gateway._tools
-    assert any(item.get("name") == TOOL_NAME for item in gateway.build_tool_registry()["tools"])
+    assert any(item.get("name") == TOOL_NAME for item in gateway.registry_projection.build_tool_registry()["tools"])
     from backend.tools.contracts import AgentGatewayError
     gateway.external_config.path.parent.mkdir(parents=True, exist_ok=True)
     gateway.external_config.path.write_text(json.dumps({"enabled": True, "require_token": False}), encoding="utf-8")

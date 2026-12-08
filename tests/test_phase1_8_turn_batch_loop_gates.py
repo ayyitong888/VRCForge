@@ -1,4 +1,5 @@
 from __future__ import annotations
+from tests.app_turn_fixture import bind_manual_compaction
 from backend.compaction import native as native_compaction
 
 import json
@@ -59,8 +60,12 @@ def test_compaction_at_85_keeps_pending_approval_and_manual_compaction_available
         global_instructions=lambda: "",
     )
     gateway.bind_runtime_planner(planner)
-    monkeypatch.setattr(dashboard, "RUNTIME_PLANNER", planner)
+    bind_manual_compaction(monkeypatch, dashboard.turn_routes.manual_compaction, gateway)
     monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(dashboard.APPROVAL_DECISIONS, "transactions", gateway.approval_transactions)
+    monkeypatch.setattr(dashboard.APPROVAL_DECISIONS, "continuations", gateway.continuations)
+    monkeypatch.setattr(dashboard.APPROVAL_DECISIONS, "goals", gateway.goal)
+    monkeypatch.setattr(dashboard.APPROVAL_DECISIONS, "runs", gateway.runtime_runs)
     monkeypatch.setattr(native_compaction, "fit_handoff_post_context", lambda summary, blocks, fit_limit, _m: (summary, blocks, fit_limit + 1))
 
     session_id = "sess-ro-lock"

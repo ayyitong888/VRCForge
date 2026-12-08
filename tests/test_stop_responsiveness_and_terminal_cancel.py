@@ -206,7 +206,7 @@ def test_question_continuation_transitions_publish_redacted_updates(tmp_path: Pa
     assert "_nativeConversation" not in json.dumps(posted[-1])
 
     posted.clear()
-    settled = gateway._settle_saved_question_answer(qid)
+    settled = gateway.continuations._settle_saved_question_answer(qid)
     assert settled["status"] == "settled_without_dispatch"
     assert posted and posted[-1]["runtimeContinuationStatus"] == "settled_without_dispatch"
     assert "runtimeTaskSeed" not in posted[-1]

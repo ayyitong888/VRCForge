@@ -81,17 +81,17 @@ def test_projectless_setup_block_exposes_only_host_lifecycle_tools():
 
     assert leaf_names("planning") == reads
     assert leaf_names("execution") == reads | writes
-    assert not dashboard.load_internal_tool_block({
+    assert not dashboard.INTERNAL_TOOL_BLOCKS.load({
         **params, "exposureLayer": "planning", "tools": ["unity_create_project"],
     })["ok"]
-    assert not dashboard.load_internal_tool_block({
+    assert not dashboard.INTERNAL_TOOL_BLOCKS.load({
         **params, "exposureLayer": "execution", "tools": ["unity_open_project"],
     })["ok"]
     try:
-        result = dashboard.load_internal_tool_block({
+        result = dashboard.INTERNAL_TOOL_BLOCKS.load({
             **params, "exposureLayer": "execution", "tools": sorted(reads | writes),
         })
         assert result["status"] == "loaded"
         assert set(result["selectedTools"]) == reads | writes
     finally:
-        dashboard.unload_internal_tool_block(params)
+        dashboard.INTERNAL_TOOL_BLOCKS.unload(params)

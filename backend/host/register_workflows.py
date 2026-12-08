@@ -471,3 +471,20 @@ def register_unity_workflows(
         "When to use: validate an exact existing Unity asset or folder, its GUID, and a new destination within Assets without moving anything. When not to use: searching by approximate name, selecting a scene object, or replacing an existing destination. Negative example: inspect a vague folder name with find_assets before previewing a move.",
         "read/debug", preview_move_asset_sync, write=False,
     )
+
+
+def register_vision_audit(register_tool, audit_managed_avatar_multi_screenshot_for_agent) -> None:
+    register_tool(
+        "vrcforge_vision_audit_multi",
+        (
+            "Audit one frozen fixed-angle avatar capture produced by the approved VRCForge capture tool. "
+            "When to use: when that tool returned a captureReceipt and the task needs complete multi-angle visual coverage. "
+            "For a specific visual concern, supply verificationQuestion with the disputed part and condition. "
+            "A local question can return inconclusive when the capture is broad or the part is obstructed. "
+            "When NOT to use: do not provide local paths, reuse an old receipt, capture screenshots, or audit a partial image set. "
+            "Negative example: do not call this tool with imagePaths from the user's filesystem."
+        ),
+        "read/debug",
+        audit_managed_avatar_multi_screenshot_for_agent,
+        write=False,
+    )

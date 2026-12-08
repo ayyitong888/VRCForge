@@ -17,6 +17,16 @@ GATED_FILES = (
     REPO / "dashboard_server.py",
     *sorted((REPO / "backend" / "transport").rglob("*.py")),
     REPO / "backend" / "application" / "workspace.py",
+    REPO / "backend" / "application" / "approvals.py",
+    REPO / "backend" / "application" / "turns.py",
+    REPO / "backend" / "application" / "compaction.py",
+    REPO / "backend" / "application" / "goals.py",
+    REPO / "backend" / "application" / "questions.py",
+    REPO / "backend" / "application" / "turn_completion.py",
+    REPO / "backend" / "application" / "telegram.py",
+    REPO / "backend" / "application" / "handoff.py",
+    REPO / "backend" / "application" / "subagents.py",
+    REPO / "backend" / "application" / "mcp_selection.py",
     REPO / "backend" / "workspace" / "readiness.py",
 )
 
@@ -52,7 +62,7 @@ def test_broadcast_payloads_never_carry_raw_exception_text() -> None:
 def test_unified_constructors_are_used_for_http_errors() -> None:
     source = "\n".join(path.read_text(encoding="utf-8") for path in GATED_FILES)
     assert "runtime_http_error(" in source, "the schema HTTP constructor must exist"
-    schema_sites = len(re.findall(r"raise runtime_http_error\(", source))
+    schema_sites = len(re.findall(r"raise (?:runtime_http_error|ApprovalDecisionError\.from_error)\(", source))
     # Literal-detail raises remain allowed; raw exception details do not (test 1).
     assert schema_sites >= 80, "migrated raises must go through the schema constructor"
 
@@ -62,6 +72,7 @@ def test_approval_error_keeps_domain_detail_and_scrubs_credential_text(monkeypat
 
     import pytest
     from fastapi import HTTPException
+    from backend.transport.http.approvals import build_decisions_router
     from backend.tools.contracts import AgentGatewayError
     import dashboard_server as server
 
@@ -71,9 +82,12 @@ def test_approval_error_keeps_domain_detail_and_scrubs_credential_text(monkeypat
             status_code=403,
         )
 
-    monkeypatch.setattr(server.AGENT_GATEWAY, "decide_external_mcp_confirmation", refuse)
+    decisions = server.APPROVAL_DECISIONS
+    monkeypatch.setattr(decisions, "owns_external", lambda _aid: True)
+    monkeypatch.setattr(decisions, "decide_external", refuse)
+    reject = next(route.endpoint for route in build_decisions_router(decisions).routes if route.name == "app_agent_reject")
     with pytest.raises(HTTPException) as caught:
-        asyncio.run(server.record_external_mcp_app_decision("fixture", "reject", None))
+        asyncio.run(reject("fixture", None))
     assert caught.value.status_code == 403
     assert caught.value.detail["code"] == "approval_request_failed"
     assert "The selected project does not own this approval." in caught.value.detail["message"]

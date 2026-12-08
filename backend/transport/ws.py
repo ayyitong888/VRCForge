@@ -16,6 +16,9 @@ class DashboardEventBus:
         self._loop: asyncio.AbstractEventLoop | None = None
         self.write_warning = write_warning
 
+    def event_loop(self) -> asyncio.AbstractEventLoop | None:
+        return self._loop
+
     def set_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
 

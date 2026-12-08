@@ -122,12 +122,12 @@ def test_dashboard_search_uses_host_runtime_availability_not_model_claims():
             "exposureLayer": "planning",
             "projectContextActive": True,
         }
-        active = dashboard_server.load_internal_tool_block(params)
+        active = dashboard_server.INTERNAL_TOOL_BLOCKS.load(params)
         active_match = active["matches"][0]
         assert "unity_bind_execution_target" not in active_match["alreadyLoadedTools"]
         assert "unity_list_execution_targets" in active_match["loadCall"]["tools"]
 
-        inactive = dashboard_server.load_internal_tool_block({
+        inactive = dashboard_server.INTERNAL_TOOL_BLOCKS.load({
             **params,
             "query": "list user Unity tools",
             "projectContextActive": False,
@@ -174,7 +174,7 @@ def test_multiple_description_and_schema_subject_hits_beat_a_generic_tool_name()
 def test_original_overlay_search_surfaces_layer_binding_and_the_exact_enable_preview():
     # The original tool call searched for a baked PNG and missed the supported
     # material-layer operation. Replay that query through the real catalog.
-    result = dashboard_server.load_internal_tool_block({
+    result = dashboard_server.INTERNAL_TOOL_BLOCKS.load({
         "query": "PNG texture alpha composite layers bake merge source overlay",
         "tools": [],
         "exposureLayer": "execution",
@@ -222,7 +222,7 @@ def test_composed_requests_retain_independently_loadable_actions_in_visible_cata
     )
     for query, layers in cases:
         for layer, expected in layers.items():
-            result = dashboard_server.load_internal_tool_block({
+            result = dashboard_server.INTERNAL_TOOL_BLOCKS.load({
                 "query": query, "tools": [], "exposureLayer": layer, "projectContextActive": True,
             })
             names = {name for row in result["matches"] for name in row["toolNames"]}

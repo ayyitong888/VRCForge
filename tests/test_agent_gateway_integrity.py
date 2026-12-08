@@ -50,9 +50,9 @@ def _gateway(tmp_path: Path) -> AgentGateway:
 def test_call_user_binds_external_question_to_gateway_authority(tmp_path: Path) -> None:
     gateway = _gateway(tmp_path)
     captured: list[dict] = []
-    gateway.create_runtime_question = lambda params=None: captured.append(dict(params or {})) or {"ok": True}  # type: ignore[method-assign]
+    gateway.continuations.create_runtime_question = lambda params=None: captured.append(dict(params or {})) or {"ok": True}  # type: ignore[method-assign]
 
-    result = gateway.call_user({
+    result = gateway.continuations.call_user({
         "question": "Confirm the preview",
         "sessionId": "trusted-session",
         "projectRoot": str(tmp_path / "Project"),
@@ -66,7 +66,7 @@ def test_call_user_binds_external_question_to_gateway_authority(tmp_path: Path) 
     assert captured[0]["sessionId"] == "trusted-session"
     assert captured[0]["kind"] == "decision"
 
-    visual = gateway.call_user({
+    visual = gateway.continuations.call_user({
         "kind": "visual_checkpoint",
         "question": "Confirm the screenshot",
         "sessionId": "trusted-session",
@@ -77,7 +77,7 @@ def test_call_user_binds_external_question_to_gateway_authority(tmp_path: Path) 
     assert [item["id"] for item in captured[1]["options"]] == ["pass", "fail", "uncertain", "later"]
 
     with pytest.raises(AgentGatewayError, match="does not match"):
-        gateway.call_user({
+        gateway.continuations.call_user({
             "question": "Confirm the preview",
             "sessionId": "forged-session",
             "_externalQuestionAuthority": {
@@ -1229,7 +1229,7 @@ def test_unity_read_schemas_are_precise_for_both_external_and_internal_agents(tm
         tool["name"]: tool
         for tool in gateway.build_external_mcp_tools("planning", tool_blocks=["*"])
     }
-    internal = {tool["name"]: tool for tool in gateway.build_tool_registry()["tools"]}
+    internal = {tool["name"]: tool for tool in gateway.registry_projection.build_tool_registry()["tools"]}
 
     assert external["vrcforge_scan_fx_animator"]["inputSchema"]["additionalProperties"] is False
     assert set(external["vrcforge_scan_fx_animator"]["inputSchema"]["properties"]) == {
@@ -1300,7 +1300,7 @@ def test_shared_registry_deduplicates_direct_supervised_writes_and_keeps_one_def
         "medium",
         handler,
     )
-    registry = gateway.build_tool_registry(exposure_layer="execution")
+    registry = gateway.registry_projection.build_tool_registry(exposure_layer="execution")
     matching = [item for item in registry["tools"] if item["name"] == "vrcforge_write_file"]
     assert len(matching) == 1
     assert registry["definitionCount"] == registry["count"]
@@ -1314,7 +1314,7 @@ def test_shared_registry_deduplicates_direct_supervised_writes_and_keeps_one_def
     assert internal_descriptor == external_descriptor
     assert all("definitionDigest" not in item for item in (internal_descriptor, external_descriptor, matching[0]))
 
-    planning = gateway.build_tool_registry(exposure_layer="planning")
+    planning = gateway.registry_projection.build_tool_registry(exposure_layer="planning")
     assert "vrcforge_write_file" not in {item["name"] for item in planning["tools"]}
 
 

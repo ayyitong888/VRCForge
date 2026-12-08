@@ -230,7 +230,7 @@ def test_gateway_final_response_cache_preserves_normal_response_shape(
     assert result["turnStatus"]["status"] in {"waiting_user", "failed"}
     funnelled = {key: value for key, value in result.items() if key != "turnStatus"}
     assert funnelled == expected
-    recovered = gateway.get_runtime_session("sess-normal", client_turn_id="client-normal")
+    recovered = gateway.continuations.get_runtime_session("sess-normal", client_turn_id="client-normal")
     assert recovered["status"] == "completed"
     recovered_response = {k: v for k, v in recovered["response"].items() if k != "turnStatus"}
     assert recovered_response == expected
@@ -254,7 +254,7 @@ def test_gateway_early_exception_converges_and_duplicate_owner_cannot_overwrite(
     monkeypatch.setattr(turn_loop, "run_turn_body", early_failure)
     with pytest.raises(RuntimeError, match="early failure"):
         gateway.turns.execute({})
-    early = gateway.get_runtime_session("sess-early", client_turn_id="client-early")
+    early = gateway.continuations.get_runtime_session("sess-early", client_turn_id="client-early")
     assert early["status"] == "failed"
     assert early["response"]["plan"]["nextStep"] == "failed"
 
@@ -285,7 +285,7 @@ def test_gateway_early_exception_converges_and_duplicate_owner_cannot_overwrite(
         session_id="sess-duplicate", client_turn_id="client-duplicate",
         status="completed", response={"sentinel": "original"},
     )
-    assert gateway.get_runtime_session("sess-duplicate", client_turn_id="client-duplicate")["response"] == {"sentinel": "original"}
+    assert gateway.continuations.get_runtime_session("sess-duplicate", client_turn_id="client-duplicate")["response"] == {"sentinel": "original"}
 
 
 def test_internal_tool_blocks_are_session_scoped_and_core_cannot_be_unloaded() -> None:

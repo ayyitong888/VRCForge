@@ -45,7 +45,7 @@ def test_checkpoint_id_remains_unambiguous_after_multiple_project_scopes(tmp_pat
     gateway.workspace_guard.register_runtime_project_scope(str(tmp_path / "one"))
     gateway.workspace_guard.register_runtime_project_scope(str(tmp_path / "two"))
     for name in ("vrcforge_preview_restore_checkpoint", "vrcforge_restore_checkpoint"):
-        gateway._guard_external_mcp_project_scope(name, {"checkpointId": "retained"})
+        gateway.external_project_scope.bind(name, {"checkpointId": "retained"})
 
 
 def test_recreated_same_path_project_isolates_old_checkpoints_and_rejects_shell_stop(tmp_path):

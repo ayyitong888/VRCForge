@@ -1,3 +1,5 @@
+from tests.app_turn_fixture import bind_app_turns
+from backend.transport.http import turns as turn_routes
 from backend.sessions import history as session_history
 from backend.sessions import project_index as chat_project_index
 from backend.sessions import transcripts
@@ -300,12 +302,13 @@ def test_incomplete_legacy_discovery_keeps_original_archive_across_load_send_and
 
     gateway, model, _ = setup_gateway(tmp_path, [finish, finish])
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
+    bind_app_turns(monkeypatch, server, gateway)
     request = AgentRuntimeMessageRequest(message="continue", chatId="chat", session_id="s", clientTurnId="first")
     with patch.object(archive, "_read_blob", wraps=archive._read_blob) as reads:
-        asyncio.run(server.app_agent_runtime_message(request))
+        asyncio.run(turn_routes.app_agent_runtime_message(request))
         assert [args.args[1]["itemId"] for args in reads.call_args_list] == ["src"]
         reads.reset_mock()
-        asyncio.run(server.app_agent_runtime_message(request.model_copy(update={"client_turn_id": "next"})))
+        asyncio.run(turn_routes.app_agent_runtime_message(request.model_copy(update={"client_turn_id": "next"})))
         assert reads.call_count == 0
     assert len(model.requests) == 2
     assert [row["summarySource"] for row in gateway.runtime_sessions.native_recovery_index(

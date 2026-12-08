@@ -125,7 +125,7 @@ def test_waiting_callback_selects_first_provider_request(tmp_path, monkeypatch, 
     gateway.turns.runtime_planner._model = model
     gateway.turns.runtime_planner.turn_scope.binding = binding
     gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: otherwise.",
-                          "plan/preview", gateway.create_runtime_question, effect="session")
+                          "plan/preview", gateway.continuations.create_runtime_question, effect="session")
     replies = ([call("question", "vrcforge_ask_user", {"question": "Which one?"})] if suspension == "question"
                else [call("phase", "vrcforge_runtime_action", {"action": "enter_execution"}),
                      call("write", "fixture_write", {"value": "x"})])
@@ -156,7 +156,7 @@ def test_waiting_callback_selects_first_provider_request(tmp_path, monkeypatch, 
     else:
         approval = gateway.approval_transactions.reject(first["approval_id"])["approval"]
         # Request a revised plan. A plain rejection may terminate without a model call.
-        gateway.resume_runtime_task_after_approval(approval, {}, revision_requested=True)
+        gateway.continuations.resume_runtime_task_after_approval(approval, {}, revision_requested=True)
     expected = ("deepseek", "deepseek-new") if change_default else (original.provider, initial_model)
     assert [item[:2] for item in samples[old_count:]] == [expected]
     from agent_native_history_store import project_native_binding

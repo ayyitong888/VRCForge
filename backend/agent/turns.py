@@ -25,7 +25,7 @@ from agent_shell_service import AgentShellService
 from backend.tasks.goals import AgentGoalService
 from backend.tasks import questions as question_tasks
 from agent_question_service import AgentQuestionService
-from backend.tasks.progress import AgentProgressDomain
+from backend.tasks.progress import AgentProgressDomain, require_agent_item_scope
 from desktop_computer_use_service import DesktopComputerUseService
 from desktop_worker import DesktopActionBrokerError
 from agent_runtime_session_state import AgentRuntimeSessionState
@@ -130,7 +130,6 @@ class TurnEngine:
     questions: AgentQuestionService
     approval_transactions: AgentApprovalTransactionService
     audit: AuditService
-    audit_dir: Path
     resources: ExternalResources
     workspace_guard: WorkspaceGuard
     external_config: ExternalConfigStore
@@ -166,6 +165,27 @@ class TurnEngine:
     _worker_turn_settled: Callable | None = None
     _runtime_subagent_parent_delivery_pending: Callable | None = None
     _runtime_continuation_accepting: bool = True
+
+    def _current_requirement_graph(self, session_id: str, project_root: str) -> dict[str, Any] | None:
+        if not session_id:
+            return None
+
+        def native_graph() -> dict[str, Any] | None:
+            binding = self._scoped_history_binding(session_id, project_root)
+            return self._runtime_session_state.native_handoff_graph(session_id, binding=binding) if binding else None
+
+        scope = self.scope._runtime_skill_scope.get()
+        if scope is not None:
+            if bool(project_root) != bool(scope.project_root):
+                raise AgentGatewayError("Requirement graph does not belong to this project.", status_code=404)
+            require_agent_item_scope(
+                {"sessionId": scope.session_id, "projectRoot": scope.project_root},
+                {"sessionId": session_id, "projectRoot": project_root},
+                label="Requirement graph",
+            )
+            return native_graph() or self.scope._runtime_legacy_progress_graph.get()
+        with self.runtime_planner.turn_scope.bind({"sessionId": session_id, "projectRoot": project_root}):
+            return native_graph()
 
     def run_turn(
         self,
@@ -650,7 +670,7 @@ class TurnEngine:
         approvals = self.approval_transactions.list_approvals(include_expired=False, project_root=project_root)
         goals = self.goal.list_agent_goals(limit=8, session_id=session_id or "", project_root=project_root)
         memory_preferences = self.memory_access.preferences()
-        automatic_memory = runtime_observation.automatic_memory_overview(self.audit_dir, project_root, memory_preferences)
+        automatic_memory = runtime_observation.automatic_memory_overview(self.audit.data_path(), project_root, memory_preferences)
         memories = (
             self.memory.list(
                 limit=12,

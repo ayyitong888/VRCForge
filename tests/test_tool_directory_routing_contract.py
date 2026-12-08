@@ -186,21 +186,22 @@ def test_desktop_directory_reports_settings_and_turn_grant_separately(tmp_path, 
     monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "_desktop", isolated.desktop)
     monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.external_config, "ensure_config", isolated.external_config.ensure_config)
     monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.external_catalog, "desktop", isolated.desktop)
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.turns.runtime_planner, "_catalog", dashboard_server.create_runtime_planner_catalog())
+    monkeypatch.setattr(dashboard_server.INTERNAL_TOOL_BLOCKS, "catalog", dashboard_server.create_runtime_planner_catalog())
+    monkeypatch.setattr(dashboard_server.INTERNAL_TOOL_BLOCKS, "desktop", isolated.desktop)
     name = "agent_desktop_action"
     owner = "core"
     params = {"block": owner, "tools": [name], "exposureLayer": "execution"}
     config = isolated.external_config.ensure_config()
     config.computer_use_enabled = False
     isolated.external_config.save_config(config)
-    disabled = dashboard_server.load_internal_tool_block(params)
+    disabled = dashboard_server.INTERNAL_TOOL_BLOCKS.load(params)
     assert disabled["errorCode"] == "computer_use_activation_required"
     assert "disabled" in disabled["error"]
     assert disabled["expectedBlock"] == owner and disabled["mutationStarted"] is False
 
     config.developer_options_enabled = config.computer_use_enabled = True
     isolated.external_config.save_config(config)
-    denied = dashboard_server.load_internal_tool_block(params)
+    denied = dashboard_server.INTERNAL_TOOL_BLOCKS.load(params)
     assert "no user-issued" in denied["error"]
     assert "/desktop" in denied["nextActions"][-1]
 
@@ -209,6 +210,6 @@ def test_desktop_directory_reports_settings_and_turn_grant_separately(tmp_path, 
     with isolated.desktop.runtime_turn_context({
         **scope, "_computerUseRequested": True, "_computerUseGrantId": grant["grantId"]
     }):
-        shown = dashboard_server.build_internal_tool_block_inventory(params)
+        shown = dashboard_server.INTERNAL_TOOL_BLOCKS.inventory(params)
         assert name in {tool["name"] for tool in shown["tree"]["tools"]}
-    assert dashboard_server.load_internal_tool_block(params)["error"] == denied["error"]
+    assert dashboard_server.INTERNAL_TOOL_BLOCKS.load(params)["error"] == denied["error"]

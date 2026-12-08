@@ -6,8 +6,14 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+from background_goal_runtime import PHASE_TIMEOUT_SECONDS
+from dashboard_api_models import AgentGoalWakeRequest
 from backend.common.values import ensure_dict
 from backend.tasks.goals import AgentGoalService
+
+
+class GoalWakeTimedOut(TimeoutError):
+    pass
 
 
 @dataclass
@@ -56,3 +62,29 @@ class BackgroundGoalActions:
             except Exception:  # Memory Review cannot interrupt Goal monitoring.
                 self.emit_log("warn", "agent", "Memory Review monitor check had a bounded warning.", {"failureClass": "monitor"})
             await asyncio.sleep(30)
+
+    async def wake(self, goal_id: str, request: AgentGoalWakeRequest) -> dict[str, Any]:
+        worker = asyncio.create_task(
+            asyncio.to_thread(
+                self.goals.wake_agent_goal,
+                goal_id,
+                {
+                    "sessionId": request.session_id,
+                    "chatId": request.chat_id,
+                    "projectRoot": request.project_root,
+                },
+            )
+        )
+        try:
+            payload = await asyncio.wait_for(
+                asyncio.shield(worker),
+                timeout=PHASE_TIMEOUT_SECONDS["wake"],
+            )
+        except TimeoutError as exc:
+            self.track_timed_out_goal_wake(worker)
+            raise GoalWakeTimedOut("Background goal wake timed out.") from exc
+        except asyncio.CancelledError:
+            self.track_timed_out_goal_wake(worker)
+            raise
+        await self.broadcast("agentGoals", self.goals.list_agent_goals(limit=30, session_id=request.session_id or ""))
+        return payload

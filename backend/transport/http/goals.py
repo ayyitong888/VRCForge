@@ -3,15 +3,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
-from backend.application.goals import BackgroundGoalActions
+from backend.application.goals import BackgroundGoalActions, GoalWakeTimedOut
 from backend.tasks.goals import AgentGoalService, AgentGoalServiceError
 from backend.transport.errors import runtime_http_error
 from backend.transport.ws import DashboardEventBus
 from dashboard_api_models import (
     AgentGoalBackgroundAcknowledgeRequest, AgentGoalCreateRequest, AgentGoalDeliveryDeferRequest,
-    AgentGoalDeliveryMaterializeRequest, AgentGoalOwnerBindRequest, AgentGoalUpdateRequest,
+    AgentGoalDeliveryMaterializeRequest, AgentGoalOwnerBindRequest, AgentGoalUpdateRequest, AgentGoalWakeRequest,
 )
 
 goals: AgentGoalService
@@ -160,3 +160,13 @@ async def app_update_agent_goal(goal_id: str, request: AgentGoalUpdateRequest) -
         raise runtime_http_error("agent_goal_request_failed", exc.status_code, exc) from exc
     await events.broadcast("agentGoals", goals.list_agent_goals(limit=30, session_id=request.session_id or ""))
     return payload
+
+
+@collection.post("/api/app/agent/goals/{goal_id}/wake")
+async def app_wake_agent_goal(goal_id: str, request: AgentGoalWakeRequest) -> dict[str, Any]:
+    try:
+        return await background.wake(goal_id, request)
+    except GoalWakeTimedOut as exc:
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
+    except AgentGoalServiceError as exc:
+        raise runtime_http_error("agent_goal_request_failed", exc.status_code, exc) from exc

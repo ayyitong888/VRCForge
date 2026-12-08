@@ -1303,12 +1303,11 @@ def test_gateway_startup_reconcile_dispatches_pending_shell_once_and_marks_deliv
     }
 
     with patch.object(
-        gateway,
-        "resume_runtime_task_after_shell",
+        gateway.continuations, "resume_runtime_task_after_shell",
         return_value=continuation,
     ) as resume, patch.object(gateway.turns, "_runtime_turn_completed") as completed:
-        reconciled = gateway.reconcile_runtime_shell_continuations()
-        duplicate = gateway.reconcile_runtime_shell_continuations()
+        reconciled = gateway.continuations.reconcile_runtime_shell_continuations()
+        duplicate = gateway.continuations.reconcile_runtime_shell_continuations()
 
     assert reconciled["pendingDispatched"] == 1
     assert reconciled["delivered"] == 1
@@ -1359,7 +1358,7 @@ def test_gateway_live_shell_terminal_claims_before_callback_and_deduplicates_sta
         "result": {"ok": True, "exitCode": 0, "stdout": "private-live-output", "stderr": ""},
         "taskSeed": {"schema": "vrcforge.agent_task_loop.v2", "taskId": "task-live"},
     }
-    with patch.object(gateway, "resume_runtime_task_after_shell", side_effect=resume) as resume_mock, patch.object(
+    with patch.object(gateway.continuations, "resume_runtime_task_after_shell", side_effect=resume) as resume_mock, patch.object(
         gateway.turns,
         "_runtime_turn_completed",
         side_effect=completed,
@@ -1404,12 +1403,11 @@ def test_gateway_dispatch_failure_and_restart_owned_dispatching_never_replay_she
     assert gateway.runtime_runs.claim_shell_continuation(abandoned_id) is not None
 
     with patch.object(
-        gateway,
-        "resume_runtime_task_after_shell",
+        gateway.continuations, "resume_runtime_task_after_shell",
         side_effect=RuntimeError("planner failed after the dispatch claim"),
     ) as resume, patch.object(gateway.turns, "_runtime_turn_completed") as completed:
-        first = gateway.reconcile_runtime_shell_continuations()
-        second = gateway.reconcile_runtime_shell_continuations()
+        first = gateway.continuations.reconcile_runtime_shell_continuations()
+        second = gateway.continuations.reconcile_runtime_shell_continuations()
 
     assert first["pendingDispatched"] == 1
     assert first["delivered"] == 0
@@ -1469,23 +1467,22 @@ def test_gateway_shutdown_closes_continuation_admission_and_boundedly_drains_own
         }
 
     with patch.object(
-        gateway,
-        "resume_runtime_task_after_shell",
+        gateway.continuations, "resume_runtime_task_after_shell",
         side_effect=blocked_resume,
     ), patch.object(gateway.turns, "_runtime_turn_completed"):
-        worker = threading.Thread(target=gateway.reconcile_runtime_shell_continuations)
+        worker = threading.Thread(target=gateway.continuations.reconcile_runtime_shell_continuations)
         worker.start()
         assert entered.wait(1)
-        shutdown = gateway.shutdown_runtime_continuations(0.01)
+        shutdown = gateway.continuations.shutdown_runtime_continuations(0.01)
         assert shutdown["ok"] is False
         assert shutdown["timedOutShellSessionIds"] == [shell_session_id]
         with pytest.raises(RuntimeError, match="work is active"):
-            gateway.start_runtime_continuations()
+            gateway.continuations.start_runtime_continuations()
         release.set()
         worker.join(2)
 
     assert gateway.runtime_runs.shell_continuation_states(limit=0)[0]["shellContinuationState"] == "delivered"
-    gateway.start_runtime_continuations()
+    gateway.continuations.start_runtime_continuations()
 
 
 def test_shutdown_during_continuation_planning_blocks_the_next_tool_and_interrupts(tmp_path: Path) -> None:
@@ -1565,12 +1562,12 @@ def test_shutdown_during_continuation_planning_blocks_the_next_tool_and_interrup
     ):
         worker = threading.Thread(
             target=lambda: reconcile_results.append(
-                gateway.reconcile_runtime_shell_continuations()
+                gateway.continuations.reconcile_runtime_shell_continuations()
             )
         )
         worker.start()
         assert planner_entered.wait(1)
-        shutdown = gateway.shutdown_runtime_continuations(0.01)
+        shutdown = gateway.continuations.shutdown_runtime_continuations(0.01)
         assert shutdown["ok"] is False
         assert shutdown["timedOutShellSessionIds"] == [shell_session_id]
         release_planner.set()
@@ -1794,14 +1791,13 @@ def test_shell_terminal_event_after_append_recovers_once_after_gateway_rebuild(t
         "plan": {"reply": "resumed once"},
     }
     with patch.object(
-        restarted,
-        "resume_runtime_task_after_shell",
+        restarted.continuations, "resume_runtime_task_after_shell",
         return_value=continuation,
     ) as resume, patch.object(restarted.turns, "_runtime_turn_completed") as completed, patch.object(
         type(restarted.shell), "execute", autospec=True
     ) as shell_execute:
-        reconciled = restarted.reconcile_runtime_shell_continuations()
-        duplicate = restarted.reconcile_runtime_shell_continuations()
+        reconciled = restarted.continuations.reconcile_runtime_shell_continuations()
+        duplicate = restarted.continuations.reconcile_runtime_shell_continuations()
 
     assert reconciled["pendingDispatched"] == 1
     assert reconciled["delivered"] == 1

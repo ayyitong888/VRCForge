@@ -74,7 +74,7 @@ def test_real_app_prepare_approval_resume_parks_without_provider(tmp_path, monke
     completion = approval_completion(context, raw_result=deepcopy(raw), outcome={
         "status": "ok", "summary": "prepared", "verification": {"state": "verified", "checks": []},
     })
-    result = gateway.resume_runtime_task_after_approval(
+    result = gateway.continuations.resume_runtime_task_after_approval(
         {"id": "prepare-approval", "taskContext": context, "arguments": arguments},
         {"status": "applied", "result": raw, "taskCompletion": completion},
     )

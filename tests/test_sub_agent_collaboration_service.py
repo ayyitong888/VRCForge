@@ -70,11 +70,11 @@ def test_parent_stop_while_report_is_pending_delivers_cancel_instead_of_report(t
 
     def wait_parent_idle(session_id, *, cancelled):
         wait_entered.set()
-        return gateway.wait_runtime_session_idle(session_id, cancelled=cancelled)
+        return gateway.continuations.wait_runtime_session_idle(session_id, cancelled=cancelled)
 
     service = SubAgentCollaborationService(SubAgentCollaborationPorts(
         artifact_dir=tmp_path / "sub-agents",
-        gateway=SubAgentExecutionPorts(gateway.runtime_skills.execute, gateway.run_sub_agent_llm, wait_parent_idle),
+        gateway=SubAgentExecutionPorts(gateway.runtime_skills.execute, gateway.continuations.run_sub_agent_llm, wait_parent_idle),
         lane_budget=RuntimeLaneBudget(),
         build_roles=lambda: [role],
         build_handlers=lambda _: {"fixture": lambda _payload, _cancel: {"ok": True, "summaryText": "Finished report"}},

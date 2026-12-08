@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_command_safety import normalize_filesystem_path
+from backend.common.paths import user_constraints_path
 from backend.common.atomic_io import atomic_write_durable_json
 from backend.common.values import ensure_list, utc_now_iso
 
@@ -118,6 +119,9 @@ class ExternalConfigStore:
         self.path = path
         self._lock = lock
         self.checkpoint_store_override: Path | None = None
+
+    def user_instructions_path(self) -> Path:
+        return user_constraints_path(self.path)
 
     def ensure_config(self) -> AgentGatewayConfig:
         with self._lock:

@@ -1,3 +1,4 @@
+from backend.application.turns import TurnRequestError
 import asyncio
 import time
 import unittest
@@ -19,10 +20,10 @@ class DashboardRuntimeLoopTests(unittest.TestCase):
                 queue = AgentGateway(root / "config.json", root / "audit").turns.steering
                 inserted = queue.enqueue_runtime_followup({"sessionId": "lane", "runtimeSessionId": "right-session",
                                                            "clientTurnId": "right-client", "message": "fixture"})
-                with (patch.object(dashboard_server, "RUNTIME_QUEUE_PORT", queue),
+                with (patch.object(dashboard_server.APP_TURNS, "queue", queue),
                       patch.object(dashboard_server.AGENT_GATEWAY.turns, "run_turn") as run):
-                    with self.assertRaises(dashboard_server.HTTPException) as failure:
-                        asyncio.run(dashboard_server._execute_app_agent_runtime_message(
+                    with self.assertRaises(TurnRequestError) as failure:
+                        asyncio.run(dashboard_server.APP_TURNS.execute(
                             dashboard_server.AgentRuntimeMessageRequest(message="fixture", session_id=session_id,
                                 client_turn_id=client_turn_id, followup_queue_id=inserted["queueId"], followup_lane_id="lane"),
                             human_user_message=False,
@@ -71,10 +72,10 @@ class DashboardRuntimeLoopTests(unittest.TestCase):
                     ),
                     patch.object(AgentRuntimeRunLedger, "list_runs", side_effect=slow_list_runs) as list_runs,
                     patch.object(dashboard_server.EVENT_BUS, "broadcast", new=AsyncMock()),
-                    patch.object(dashboard_server.TELEGRAM_SERVICE, "notify_foreground_result"),
+                    patch.object(dashboard_server.APP_TURNS, "notify_foreground"),
                     patch.object(
-                        dashboard_server,
-                        "attach_agent_harness_journey_receipt",
+                        dashboard_server.TURN_COMPLETION,
+                        "attach",
                         side_effect=lambda payload: payload,
                     ),
                     patch.object(
@@ -83,7 +84,7 @@ class DashboardRuntimeLoopTests(unittest.TestCase):
                         return_value=[],
                     ),
                 ):
-                    payload = await dashboard_server._execute_app_agent_runtime_message(
+                    payload = await dashboard_server.APP_TURNS.execute(
                         dashboard_server.AgentRuntimeMessageRequest(
                             message="synthetic event-loop regression",
                             session_id="test-session",
@@ -133,14 +134,13 @@ class DashboardRuntimeLoopTests(unittest.TestCase):
                 with (
                     patch.object(dashboard_server.AGENT_GATEWAY.turns, "run_turn", side_effect=fail_runtime),
                     patch.object(
-                        dashboard_server.AGENT_GATEWAY,
-                        "get_runtime_session",
+                        dashboard_server.APP_TURNS, "read_session",
                         side_effect=slow_get_runtime_session,
                     ) as get_runtime_session,
-                    patch.object(dashboard_server, "RUNTIME_QUEUE_PORT", queue),
+                    patch.object(dashboard_server.APP_TURNS, "queue", queue),
                 ):
                     with self.assertRaisesRegex(RuntimeError, "synthetic runtime failure"):
-                        await dashboard_server._execute_app_agent_runtime_message(
+                        await dashboard_server.APP_TURNS.execute(
                             dashboard_server.AgentRuntimeMessageRequest(
                                 message="synthetic followup failure",
                                 session_id="followup-session",

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.transport.http import turns as turn_routes
 
 from backend.transport.ws import DashboardEventBus
 
@@ -10,6 +11,7 @@ import pytest
 
 from backend.agent import turn_input
 import dashboard_server as host
+from tests.cross_session_fixture import bind_cross_session
 from tests.test_native_runtime_gateway import call, setup_gateway
 
 
@@ -27,7 +29,7 @@ def test_reference_text_does_not_expand_relay_filesystem_scope(tmp_path, monkeyp
     monkeypatch.setattr(host, "RUNTIME_QUEUE_PORT", gateway.turns.steering)
     monkeypatch.setattr(host, "TELEGRAM_SERVICE", Mock())
     monkeypatch.setattr(host, "EVENT_BUS", DashboardEventBus(host.DASHBOARD_LOGS.write_socket_warning))
-    monkeypatch.setattr(host, "_CROSS_SESSION_CONVERSATION_SERVICE", None)
+    bind_cross_session(monkeypatch, host, gateway)
     parse_scope = Mock(wraps=turn_input.extract_explicit_local_roots)
     monkeypatch.setattr(turn_input, "extract_explicit_local_roots", parse_scope)
     message = f"Review the glossary in this workspace. Reference folder: {reference}"
@@ -43,7 +45,7 @@ def test_reference_text_does_not_expand_relay_filesystem_scope(tmp_path, monkeyp
         message=message, session_id="target-session", chatId="target-chat",
         clientTurnId=turn_id, projectPath=str(workspace), projectType="general", **queue,
     )
-    result = asyncio.run(host.app_agent_runtime_message(request))
+    result = asyncio.run(turn_routes.app_agent_runtime_message(request))
     assert read_fixture, result["plan"]
     actual = {Path(path) for path in read_fixture[0]["_generalAllowedRoots"]}
     expected = {workspace} if agent_relay else {workspace, reference}

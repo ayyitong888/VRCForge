@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 import dashboard_server as server
 from backend.sessions.runs import AgentRuntimeRunLedger
 from background_goal_runtime import RuntimeLaneBudget
+from tests.subagent_execution_fixture import subagent_execution
 from sub_agent_collaboration_service import SubAgentCollaborationPorts, SubAgentCollaborationService
 from sub_agent_delegate import build_sub_agent_role_handlers, build_sub_agent_roles
 from tests.test_native_runtime_gateway import call
@@ -50,13 +51,13 @@ def test_http_child_conversation_readback_survives_resume_and_ledger_rebuild(tmp
     )
     service = SubAgentCollaborationService(SubAgentCollaborationPorts(
         artifact_dir=tmp_path / "children",
-        gateway=gateway,
+        gateway=subagent_execution(gateway),
         lane_budget=RuntimeLaneBudget(),
         build_roles=build_sub_agent_roles,
         build_handlers=build_sub_agent_role_handlers,
         task_finished=lambda _event: None,
     ))
-    monkeypatch.setattr(server, "SUB_AGENT_COLLABORATION", service)
+    monkeypatch.setattr(server.subagent_routes, "queries", service)
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
     try:
         with TestClient(server.app) as client:

@@ -38,7 +38,7 @@ def test_manual_checkpoint_archives_and_restores_project_files_including_package
         gateway.approval_transactions.create_manual_project_checkpoint,
         pre_write_checkpoint_required=False,
     )
-    registry = gateway.build_tool_registry(config)
+    registry = gateway.registry_projection.build_tool_registry(config)
     checkpoint_tool = next(item for item in registry["tools"] if item["name"] == tool)
     rollback_policy = checkpoint_tool["rollbackPolicy"]
     assert checkpoint_tool["requiresApproval"] is True

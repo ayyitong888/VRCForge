@@ -1,0 +1,237 @@
+"""Start delegated tasks, deliver their results, and reconcile saved continuations."""
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from backend.common.values import ensure_dict
+from dashboard_api_models import SubAgentCreateRequest, SubAgentHandoffAckRequest, SubAgentMergeRequest
+from general_agent_tools import extract_explicit_local_roots
+from sub_agent_collaboration_service import SubAgentCollaborationService
+
+
+if TYPE_CHECKING:
+    from backend.agent.turn_scope import TurnScope
+    from backend.providers.configuration_service import ProviderConfigurationService
+
+
+def create_task(tasks: SubAgentCollaborationService, request: SubAgentCreateRequest) -> dict[str, Any]:
+    worker_params = {**request.params, **request.model_dump(
+        include={"provider", "model", "thinking_level",
+                 "system_prompt", "max_steps", "selected_materials"},
+        by_alias=True, exclude_unset=True)}
+    worker_params.pop("_taskSeed", None)
+    explicit_package = str(worker_params.get("packagePath") or worker_params.get("package_path") or "").strip()
+    return tasks.create_task(
+        role=request.role,
+        task=request.task,
+        display_name=request.display_name,
+        parent_chat_id=request.parent_chat_id,
+        parent_session_id=request.parent_session_id,
+        project_path=request.project_path,
+        params=worker_params,
+        general_read_roots=tuple(
+            root for root in (request.project_path, *extract_explicit_local_roots(request.task), explicit_package)
+            if root
+        ),
+    )
+
+
+async def merge_task(
+    tasks: SubAgentCollaborationService, broadcast: Callable[[str, Any], Awaitable[None]],
+    task_id: str, request: SubAgentMergeRequest,
+) -> dict[str, Any]:
+    payload = tasks.merge_task(
+        task_id, decision=request.decision, chat_id=request.chat_id, expected_revision=request.expected_revision,
+    )
+    if payload.get("ok"):
+        await broadcast("subAgentTasks", tasks.list_tasks())
+    return payload
+
+
+async def acknowledge_handoff(
+    tasks: SubAgentCollaborationService, broadcast: Callable[[str, Any], Awaitable[None]],
+    task_id: str, request: SubAgentHandoffAckRequest,
+) -> dict[str, Any]:
+    payload = tasks.acknowledge_handoff(task_id, expected_revision=request.expected_revision)
+    if payload.get("ok"):
+        await broadcast("subAgentTasks", tasks.list_tasks())
+    return payload
+
+
+@dataclass
+class SubAgentActions:
+    tasks: SubAgentCollaborationService
+    scope: TurnScope
+
+    def delegate(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Create one task-linked worker without exposing its task seed."""
+
+        arguments = dict(params or {})
+        task_seed, runtime_session_id = self.scope.consume_runtime_task_link(arguments)
+        if not task_seed or not runtime_session_id:
+            return {"ok": False, "status": "failed", "error": "Delegating a sub-agent requires an active Agent turn."}
+        read_roots = self.scope.runtime_subagent_read_roots()
+        worker_params = {key: value for key, value in ensure_dict(arguments.get("params")).items()
+                         if not key.startswith("_")}
+        for key in ("provider", "model", "thinkingLevel",
+                    "systemPrompt", "maxSteps", "selectedMaterials"):
+            if key in arguments:
+                worker_params[key] = arguments[key]
+        worker_params["_taskSeed"] = task_seed
+        created = self.tasks.create_task(
+            role=str(arguments.get("role") or ""),
+            task=str(arguments.get("task") or arguments.get("prompt") or "Review the selected scope."),
+            display_name=str(arguments.get("displayName") or arguments.get("display_name") or ""),
+            parent_chat_id=str(task_seed.get("parentChatId") or ""),
+            parent_session_id=runtime_session_id,
+            project_path=str(task_seed.get("projectRoot") or ""),
+            params=worker_params,
+            general_read_roots=read_roots,
+        )
+        task = ensure_dict(created.get("task"))
+        return {
+            "ok": True,
+            "status": "running",
+            "taskId": str(task.get("id") or ""),
+            "task": task,
+            "summary": "The delegated sub-agent task is running.",
+        }
+
+    def resume(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        arguments = dict(params or {})
+        task_seed, runtime_session_id = self.scope.consume_runtime_task_link(arguments)
+        if not task_seed or not runtime_session_id:
+            return {"ok": False, "status": "failed", "error": "Resuming a sub-agent requires its owning Agent turn."}
+        read_roots = self.scope.runtime_subagent_read_roots()
+        result = self.tasks.resume_task(
+            str(arguments.get("taskId") or ""), task=str(arguments.get("task") or ""),
+            display_name=arguments.get("displayName"), task_seed=task_seed,
+            general_read_roots=read_roots)
+        if not result.get("ok"):
+            return result
+        task = result["task"]
+        return {"ok": True, "status": "running", "taskId": task["id"], "task": task,
+                "summary": "The existing sub-agent session is continuing with the new question."}
+
+
+@dataclass
+class SubAgentCompletion:
+    resume_parent: Callable[..., Any]
+    publish: Callable[..., Any]
+    interrupt: Callable[..., Any]
+    emit_log: Callable[..., Any]
+
+    def task_finished(self, event: dict[str, Any]) -> None:
+        """Project one durable worker terminal event back to its owning task."""
+
+        try:
+            continuation = self.resume_parent(event)
+            if continuation is not None:
+                self.publish(continuation)
+        except Exception:  # noqa: BLE001 - the durable worker result remains available for handoff.
+            self.interrupt(
+                task_seed=(
+                    dict(event.get("taskSeed"))
+                    if isinstance(event.get("taskSeed"), dict)
+                    else None
+                ),
+                continuation_source="sub_agent_finished",
+                owned_id=str(event.get("subAgentTaskId") or ""),
+                summary=(
+                    "The delegated task continuation was interrupted after dispatch began. "
+                    "Its result may already have affected later planning; inspect the task before retrying."
+                ),
+            )
+            self.emit_log(
+                "warn",
+                "agent",
+                "Sub-agent task continuation had a bounded warning.",
+                {
+                    "taskId": str(event.get("subAgentTaskId") or "")[:100],
+                    "status": str(event.get("status") or "unknown")[:40],
+                },
+            )
+            # The registry owns durable retry.  Propagate the failure so it keeps
+            # this continuation pending instead of falsely recording delivery.
+            raise
+
+
+async def replay_sub_agent_parent_continuations(
+    tasks: SubAgentCollaborationService, interrupt: Callable[..., Any],
+    reconcile_shell: Callable[..., Any], reconcile_questions: Callable[..., Any], emit_log: Callable[..., Any],
+) -> int:
+    """Replay safe never-dispatched task continuations off first paint."""
+
+    recovered = 0
+    try:
+        interrupted_sub_agents = await asyncio.to_thread(
+            tasks.interrupted_parent_continuations
+        )
+        for event in interrupted_sub_agents:
+            await asyncio.to_thread(
+                interrupt,
+                task_seed=(
+                    dict(event.get("taskSeed"))
+                    if isinstance(event.get("taskSeed"), dict)
+                    else None
+                ),
+                continuation_source="sub_agent_finished",
+                owned_id=str(event.get("subAgentTaskId") or ""),
+                summary=(
+                    "VRCForge restarted after this delegated task continuation was claimed. "
+                    "Its result is ambiguous; inspect the task before retrying."
+                ),
+            )
+    except Exception as exc:  # noqa: BLE001 - the task remains visibly interrupted.
+        emit_log(
+            "warn",
+            "subagent",
+            "Interrupted sub-agent continuation projection had a warning.",
+            {},
+        )
+    try:
+        shell_result = await asyncio.to_thread(
+            reconcile_shell
+        )
+        recovered += int(shell_result.get("delivered") or 0)
+    except Exception as exc:  # noqa: BLE001 - interrupted state remains durable.
+        emit_log(
+            "warn",
+            "agent",
+            "Shell task continuation reconciliation had a warning.",
+            {},
+        )
+    try:
+        await asyncio.to_thread(reconcile_questions)
+    except Exception as exc:  # noqa: BLE001 - saved answers remain available after recovery failure.
+        emit_log("warn", "agent", "Question task continuation reconciliation failed.", {"error": str(exc)})
+    try:
+        recovered += await asyncio.to_thread(
+            tasks.replay_parent_continuations
+        )
+    except Exception as exc:  # noqa: BLE001 - pending state remains durable for the next process.
+        emit_log(
+            "warn",
+            "subagent",
+            "Sub-agent parent continuation replay had a warning.",
+            {},
+        )
+    return recovered
+
+
+def resolve_model_route(configuration: ProviderConfigurationService, provider: str, model: str, thinking_level: str | None = None) -> tuple[str, str, str]:
+    config = configuration.resolve_session_config(
+        provider=provider, model=model, inherit_reasoning=thinking_level is None, thinking_level=thinking_level,
+    )
+    return config.provider, config.model, config.thinking_level
+
+
+def defer_cancelled_parent_delivery(event_loop: Callable[[], asyncio.AbstractEventLoop | None], deliver: Callable[[], None]) -> None:
+    # The stopped worker is already durable. Startup replays pending delivery
+    # when the dashboard loop is unavailable during shutdown.
+    loop = event_loop()
+    if loop is not None and loop.is_running():
+        loop.call_soon_threadsafe(loop.run_in_executor, None, deliver)

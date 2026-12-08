@@ -1,4 +1,5 @@
 """Offline Main/Worker replay with the native planner and supervised write path."""
+from backend.application.turns import agent_runtime_request_payload
 from backend.context import native as native_context
 import asyncio
 import threading
@@ -7,7 +8,9 @@ import pytest
 from fastapi import HTTPException
 
 import dashboard_server as host
+from dashboard_api_models import AgentQuestionAnswerRequest
 from background_goal_runtime import RuntimeLaneBudget
+from tests.subagent_execution_fixture import subagent_execution
 from sub_agent_collaboration_service import SubAgentCollaborationPorts, SubAgentCollaborationService, SubAgentExecutionPorts
 from sub_agent_delegate import build_sub_agent_role_handlers, build_sub_agent_roles
 from tests.test_native_approval_success import _project, _setup_write, _write_replies
@@ -31,11 +34,11 @@ def test_orchestrator_reads_delegates_and_worker_settles_after_checkpoint(tmp_pa
 
     def handoff(event):
         events.append(event)
-        continuations.append(parent.resume_runtime_task_after_sub_agent(event))
+        continuations.append(parent.continuations.resume_runtime_task_after_sub_agent(event))
         ready.set()
 
     service = SubAgentCollaborationService(SubAgentCollaborationPorts(
-        artifact_dir=tmp_path / "children", gateway=child, lane_budget=RuntimeLaneBudget(),
+        artifact_dir=tmp_path / "children", gateway=subagent_execution(child), lane_budget=RuntimeLaneBudget(),
         build_roles=build_sub_agent_roles, build_handlers=build_sub_agent_role_handlers,
         task_finished=handoff,
     ))
@@ -43,9 +46,10 @@ def test_orchestrator_reads_delegates_and_worker_settles_after_checkpoint(tmp_pa
                                       cancel_task=service.cancel_task, worker_turn_settled=service.settle_worker_turn)
     capabilities = host.AGENT_GATEWAY._tools["vrcforge_delegate_subagent"].capabilities
     monkeypatch.setattr(host, "AGENT_GATEWAY", parent)
-    monkeypatch.setattr(host, "SUB_AGENT_COLLABORATION", service)
+    monkeypatch.setattr(host.SUB_AGENT_ACTIONS, "tasks", service)
+    monkeypatch.setattr(host.SUB_AGENT_ACTIONS, "scope", parent.turns.scope)
     parent.turns.runtime_planner._catalog = host.create_runtime_planner_catalog()
-    production_tool = host.delegate_sub_agent_runtime
+    production_tool = host.SUB_AGENT_ACTIONS.delegate
     parent.register_tool("vrcforge_delegate_subagent", "Delegate a task.", "plan/preview",
                          production_tool, effect="session", capabilities=capabilities)
     try:
@@ -65,7 +69,7 @@ def test_orchestrator_reads_delegates_and_worker_settles_after_checkpoint(tmp_pa
         child.approval_transactions.approve(approval["id"])
         execution = child.approval_transactions.apply_approved({"approval_id": approval["id"]})
         assert execution["checkpoint"]["id"] and execution["readback"] == {"text": "hello"}
-        resumed = child.resume_runtime_task_after_approval(approval, execution)
+        resumed = child.continuations.resume_runtime_task_after_approval(approval, execution)
         assert resumed["plan"]["nextStep"] == "done"
         assert ready.wait(5) and len(events) == 1 and len(writes) == 1
         [continued] = continuations
@@ -95,7 +99,7 @@ def test_waiting_worker_question_and_stop(tmp_path, monkeypatch, waiting, action
     child, child_model, writes, _ = _setup_write(project, [*child_replies, finish])
     question_tool = host.AGENT_GATEWAY._tools["vrcforge_ask_user"]
     child.register_tool(question_tool.name, question_tool.description, question_tool.category,
-                        child.create_runtime_question, effect="session", capabilities=question_tool.capabilities)
+                        child.continuations.create_runtime_question, effect="session", capabilities=question_tool.capabilities)
     parent, _, _ = setup_gateway(tmp_path / "parent", [
         call("delegate", "delegate_subagent", {"role": "llm_worker", "task": "Inspect the requested finish."}), finish,
     ])
@@ -104,12 +108,12 @@ def test_waiting_worker_question_and_stop(tmp_path, monkeypatch, waiting, action
     def handoff(event):
         events.append(event)
         if action == "answer":
-            continued.append(parent.resume_runtime_task_after_sub_agent(event))
+            continued.append(parent.continuations.resume_runtime_task_after_sub_agent(event))
         delivered.set()
     service = SubAgentCollaborationService(SubAgentCollaborationPorts(
         artifact_dir=tmp_path / "children", lane_budget=RuntimeLaneBudget(),
-        gateway=SubAgentExecutionPorts(child.runtime_skills.execute, child.run_sub_agent_llm,
-                                       child.wait_runtime_session_idle),
+        gateway=SubAgentExecutionPorts(child.runtime_skills.execute, child.continuations.run_sub_agent_llm,
+                                       child.continuations.wait_runtime_session_idle),
         cancel_child_runtime=child.turns.cancellation.request_runtime_cancel,
         build_roles=build_sub_agent_roles, build_handlers=build_sub_agent_role_handlers, task_finished=handoff,
     ))
@@ -118,10 +122,11 @@ def test_waiting_worker_question_and_stop(tmp_path, monkeypatch, waiting, action
             cancel_task=service.cancel_task, worker_turn_settled=service.settle_worker_turn)
     capabilities = host.AGENT_GATEWAY._tools["vrcforge_delegate_subagent"].capabilities
     monkeypatch.setattr(host, "AGENT_GATEWAY", parent)
-    monkeypatch.setattr(host, "SUB_AGENT_COLLABORATION", service)
+    monkeypatch.setattr(host.SUB_AGENT_ACTIONS, "tasks", service)
+    monkeypatch.setattr(host.SUB_AGENT_ACTIONS, "scope", parent.turns.scope)
     parent.turns.runtime_planner._catalog = host.create_runtime_planner_catalog()
     parent.register_tool("vrcforge_delegate_subagent", "Delegate a task.", "plan/preview",
-                         host.delegate_sub_agent_runtime, effect="session", capabilities=capabilities)
+                         host.SUB_AGENT_ACTIONS.delegate, effect="session", capabilities=capabilities)
     try:
         result = parent.turns.run_turn({
             "message": "Delegate the finish.", "sessionId": "parent", "clientTurnId": "parent-input",
@@ -136,10 +141,11 @@ def test_waiting_worker_question_and_stop(tmp_path, monkeypatch, waiting, action
             [question] = child.questions.list(session_id=session, project_root=str(project))["questions"]
             assert question["originClientTurnId"] == task_id
             monkeypatch.setattr(host, "AGENT_GATEWAY", child)
-            answer = host.AgentQuestionAnswerRequest(sessionId=session, projectRoot=str(project),
+            monkeypatch.setattr(host.QUESTION_ANSWERS, "questions", child.questions)
+            answer = AgentQuestionAnswerRequest(sessionId=session, projectRoot=str(project),
                                                      answer="Brushed copper", selectedOptionId="custom")
         if action == "answer":
-            response = asyncio.run(host.app_answer_agent_question(question["questionId"], answer))
+            response = asyncio.run(host.question_routes.app_answer_agent_question(question["questionId"], answer))
             assert response["question"]["sessionId"] == session
             assert delivered.wait(5), (service.get_task(task_id), child.questions.list(session_id=session, include_answered=True))
             assert len(continued) == 1 and continued[0]["plan"]["nextStep"] == "done"
@@ -168,14 +174,14 @@ def test_waiting_worker_question_and_stop(tmp_path, monkeypatch, waiting, action
                 assert execution["status"] in {"not_executed", "cancelled", "denied"} and not writes
             else:
                 with pytest.raises(HTTPException):
-                    asyncio.run(host.app_answer_agent_question(question["questionId"], answer))
+                    asyncio.run(host.question_routes.app_answer_agent_question(question["questionId"], answer))
                 assert len(child_model.requests) == 1
             [retained] = child.questions.list(session_id=sibling_session, project_root=sibling_root)["questions"]
             assert retained["questionId"] == sibling["questionId"] and retained["status"] == "pending"
             assert len(events) == 1 and events[0]["status"] == "cancelled"
             assert service.get_task(task_id)["task"]["status"] == "cancelled"
     finally:
-        child.shutdown_runtime_continuations(5)
+        child.continuations.shutdown_runtime_continuations(5)
         service.shutdown()
 
 
@@ -187,7 +193,7 @@ def test_chat_mode_contract_and_legacy_default():
         ({"agentMode": "plan", "planMode": False}, "plan"), ({"agentMode": "orchestrator", "planMode": True}, "orchestrator"),
     ]:
         request = AgentRuntimeMessageRequest(message="Inspect", subAgentRoute={"thinkingLevel": "high"}, **fields)
-        params = host.agent_runtime_request_payload(request)
+        params = agent_runtime_request_payload(request)
         assert (params["agentMode"], params["planMode"], params["subAgentRoute"]) == (mode, mode == "plan", {"thinkingLevel": "high"})
 
 

@@ -3,6 +3,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.subagent_execution_fixture import subagent_execution
+
 from sub_agent_roles import SubAgentRole
 from agent_subagent_runtime import project_child_budget_pause
 from sub_agent_delegate import build_sub_agent_role_handlers, build_sub_agent_roles
@@ -18,7 +20,7 @@ def test_registry_child_runs_naturally_or_pauses_exactly_at_explicit_budget(tmp_
         {"role": "assistant", "content": "Six fixture checks agree."},
     ])
     gateway.external_config.ensure_config().agent_budget_policy = {"maxAgenticTurns": 1}
-    registry = SubAgentTaskRegistry(tmp_path / "registry", build_sub_agent_roles(), build_sub_agent_role_handlers(gateway))
+    registry = SubAgentTaskRegistry(tmp_path / "registry", build_sub_agent_roles(), build_sub_agent_role_handlers(subagent_execution(gateway)))
     record = registry.create_task(
         role="llm_readonly", task="Check the fixture evidence.", display_name="Reviewer",
         project_path=str(tmp_path / "runtime"),
@@ -43,7 +45,7 @@ def test_native_child_budget_pause_persists_receipts_and_resumes_same_session(tm
         {"role": "assistant", "content": "The saved check returned fixture-body."},
     ])
     roles = build_sub_agent_roles()
-    handlers = build_sub_agent_role_handlers(gateway)
+    handlers = build_sub_agent_role_handlers(subagent_execution(gateway))
     delivered = []
     registry_path = tmp_path / "registry"
     registry = SubAgentTaskRegistry(registry_path, roles, handlers, task_finished=delivered.append)

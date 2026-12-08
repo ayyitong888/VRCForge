@@ -1,4 +1,5 @@
 """Exact durable public timeline readback, independent of global ledger churn."""
+from backend.transport.http import turns as turn_routes
 
 import asyncio
 import json
@@ -205,13 +206,13 @@ def test_app_broadcast_reuses_persisted_terminal_without_mutating_response(tmp_p
     published = []
     async def broadcast(name, payload):
         published.append((name, payload))
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", SimpleNamespace(
-        turns=SimpleNamespace(run_turn=lambda *_args, **_kwargs: response), runtime_runs=ledger,
-        approval_transactions=SimpleNamespace(list_approvals=lambda: [])))
-    monkeypatch.setattr(dashboard_server, "EVENT_BUS", SimpleNamespace(broadcast=broadcast))
-    monkeypatch.setattr(dashboard_server, "TELEGRAM_SERVICE", SimpleNamespace(notify_foreground_result=lambda _: None))
-    monkeypatch.setattr(dashboard_server, "attach_agent_harness_journey_receipt", lambda value: value)
-    returned = asyncio.run(dashboard_server.app_agent_runtime_message(
+    monkeypatch.setattr(dashboard_server.APP_TURNS, "engine", SimpleNamespace(run_turn=lambda *_args, **_kwargs: response))
+    monkeypatch.setattr(dashboard_server.APP_TURNS, "runs", ledger)
+    monkeypatch.setattr(dashboard_server.APP_TURNS, "approvals", SimpleNamespace(list_approvals=lambda: []))
+    monkeypatch.setattr(dashboard_server.APP_TURNS, "events", SimpleNamespace(broadcast=broadcast))
+    monkeypatch.setattr(dashboard_server.APP_TURNS, "notify_foreground", lambda _: None)
+    monkeypatch.setattr(dashboard_server.TURN_COMPLETION, "attach", lambda value: value)
+    returned = asyncio.run(turn_routes.app_agent_runtime_message(
         dashboard_server.AgentRuntimeMessageRequest(message="Finish", session_id="session", client_turn_id="client")))
     event = next(payload for name, payload in published if name == "agentRuntimeTurn")
     if terminal_status == "completed":

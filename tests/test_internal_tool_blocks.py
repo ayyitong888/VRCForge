@@ -59,7 +59,7 @@ def test_dashboard_parent_load_browses_direct_children_without_touching_session_
         sentinel,
     )
     for parent in CANONICAL_TOOL_BLOCKS:
-        result = dashboard_server.load_internal_tool_block(
+        result = dashboard_server.INTERNAL_TOOL_BLOCKS.load(
             {"sessionId": "internal-block-regression", "block": parent, "tools": []}
         )
         assert result["ok"] is True
@@ -84,7 +84,7 @@ def test_dashboard_empty_load_browses_roots_without_loading(monkeypatch) -> None
         raise AssertionError("root browsing must not change loaded tools")
     monkeypatch.setattr(type(dashboard_server.AGENT_GATEWAY.runtime_sessions),
                         "load_internal_tool_block_selected", forbidden)
-    result = dashboard_server.load_internal_tool_block({"tools": []})
+    result = dashboard_server.INTERNAL_TOOL_BLOCKS.load({"tools": []})
     assert result["ok"] is True
     assert result.get("status") != "loaded"
     assert [entry["name"] for entry in result["blocks"]] == list(CANONICAL_TOOL_BLOCKS)
@@ -100,7 +100,7 @@ def test_dashboard_leaf_load_still_mutates_only_requested_session() -> None:
     session = "single-entry-leaf-regression"
     state.discard_session(session)
     try:
-        result = dashboard_server.load_internal_tool_block({
+        result = dashboard_server.INTERNAL_TOOL_BLOCKS.load({
             "sessionId": session, "block": "research/web_research", "exposureLayer": "execution", "tools": ["web_fetch", "web_search"],
         })
         assert result["ok"] is True
@@ -117,7 +117,7 @@ def test_dashboard_unknown_load_remains_rejected_without_state_mutation(monkeypa
     monkeypatch.setattr(type(dashboard_server.AGENT_GATEWAY.runtime_sessions),
                         "load_internal_tool_block_selected", forbidden)
     for selector in ("not-a-category", "research/not-a-leaf", "research/web_research/extra"):
-        result = dashboard_server.load_internal_tool_block({"sessionId": "invalid-load", "block": selector, "tools": []})
+        result = dashboard_server.INTERNAL_TOOL_BLOCKS.load({"sessionId": "invalid-load", "block": selector, "tools": []})
         assert result["ok"] is False
         assert result["status"] == "failed"
         assert result["errorCode"] == "internal_tool_block_selector_invalid"
@@ -641,7 +641,7 @@ def test_registered_loaded_block_exposes_every_advertised_tool_schema():
 
 
 def test_cross_block_selection_reports_authoritative_owner_for_retry() -> None:
-    result = dashboard_server.load_internal_tool_block({
+    result = dashboard_server.INTERNAL_TOOL_BLOCKS.load({
         "sessionId": "cross-block-owner-regression",
         "block": "behavior/parameters_menus_layers",
         "tools": ["unity_scan_avatar_items"],
@@ -658,7 +658,7 @@ def test_cross_block_selection_reports_authoritative_owner_for_retry() -> None:
 
 
 def test_planning_selection_of_hidden_write_requires_execution_mode() -> None:
-    result = dashboard_server.load_internal_tool_block({
+    result = dashboard_server.INTERNAL_TOOL_BLOCKS.load({
         "sessionId": "planning-hidden-write-regression",
         "block": "project_environment/files",
         "tools": ["set_skill_package_enabled"],
@@ -675,7 +675,7 @@ def test_planning_selection_of_hidden_write_requires_execution_mode() -> None:
     assert result["commitState"] == "not_started"
     assert any("enter_execution" in action for action in result["nextActions"])
 
-    inventory = dashboard_server.load_internal_tool_block({
+    inventory = dashboard_server.INTERNAL_TOOL_BLOCKS.load({
         "sessionId": "planning-package-inventory-regression",
         "block": "project_environment/assets_packages",
         "tools": ["list_skill_packages"],

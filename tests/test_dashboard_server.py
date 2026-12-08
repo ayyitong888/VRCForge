@@ -1,3 +1,5 @@
+from backend.transport.http import turns as turn_routes
+from backend.application.turns import agent_runtime_request_payload
 from backend.agent import loop as turn_loop
 from backend.context import budget as context_budget
 from backend.providers.errors import RuntimePlannerProviderCancelledError
@@ -11,7 +13,7 @@ from backend.workspace import readiness as workspace_readiness
 from backend.host import lifecycle as host_lifecycle
 from backend.host import cli as host_cli
 from backend.host.settings import configure_paths
-from dashboard_api_models import AvatarBlendshapeListRequest
+from dashboard_api_models import AgentApprovalRevisionRequest, AvatarBlendshapeListRequest
 from unity_execution_plans_scene import build_ensure_animator_state_request, build_ensure_expression_parameter_request
 from unity_execution_plans_workflows import build_workflow_execution_plan
 from backend.application import supervised_writes
@@ -602,12 +604,12 @@ class DashboardServerTests(unittest.TestCase):
         continuations_running = gateway.turns._runtime_continuation_accepting
         def restore_continuations():
             if continuations_running and not gateway.turns._runtime_continuation_accepting:
-                gateway.start_runtime_continuations()
+                gateway.continuations.start_runtime_continuations()
             elif not continuations_running and gateway.turns._runtime_continuation_accepting:
-                gateway.shutdown_runtime_continuations()
+                gateway.continuations.shutdown_runtime_continuations()
         self.addCleanup(restore_continuations)
         if not continuations_running:
-            gateway.start_runtime_continuations()
+            gateway.continuations.start_runtime_continuations()
         tuning.DASHBOARD_RUNTIME.manual_undo_stack.clear()
         tuning.DASHBOARD_RUNTIME.current_avatar_path = ""
         tuning.DASHBOARD_RUNTIME.current_avatar_name = ""
@@ -834,7 +836,7 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_conversation_tools_use_chat_links_with_scoped_durable_history(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir, patch.object(
-            dashboard_server, "_CROSS_SESSION_CONVERSATION_SERVICE", None,
+            dashboard_server.CROSS_SESSION, "_service", None,
         ):
             chat_id = "chat peer-喵"
             link = "vrcforge://chat/chat%20peer-%E5%96%B5"
@@ -889,16 +891,16 @@ class DashboardServerTests(unittest.TestCase):
 
     def test_handoff_target_busy_reads_one_runtime_snapshot(self) -> None:
         with patch.object(
-            dashboard_server,
-            "_handoff_runtime_snapshot",
+            dashboard_server.CROSS_SESSION,
+            "snapshot",
             return_value={"active_stream": False, "pending_approval": False, "pending_question": True},
         ) as runtime_snapshot:
-            self.assertTrue(dashboard_server._handoff_target_busy("chat-1", "session-1", "ProjectA"))
+            self.assertTrue(dashboard_server.CROSS_SESSION.target_busy("chat-1", "session-1", "ProjectA"))
 
         runtime_snapshot.assert_called_once_with("chat-1", "session-1", "ProjectA")
 
     def test_conversation_read_can_recover_long_message_tail(self) -> None:
-        with patch.object(dashboard_server, "_CROSS_SESSION_CONVERSATION_SERVICE", None):
+        with patch.object(dashboard_server.CROSS_SESSION, "_service", None):
             full_reply = "a" * 8500 + "\nFinal detail:\n    use the spare palette."
             transcripts.write_chat_transcripts_storage(dashboard_server.ChatTranscriptsRequest(chats=[
                 {"id": "long-peer", "sessionId": "peer-session", "items": [
@@ -1834,10 +1836,9 @@ class DashboardServerTests(unittest.TestCase):
                     patch.object(type(host_lifecycle.runtime.sub_agents), "start", start_sub_agents),
                     patch.object(type(host_lifecycle.runtime.sub_agents), "reconcile_startup", reconcile_sub_agents),
                     patch.object(type(host_lifecycle.runtime.sub_agents), "replay_parent_continuations", replay_parent_continuations),
-                    patch.object(
-                        dashboard_server.AGENT_GATEWAY,
-                        "reconcile_runtime_shell_continuations",
-                        reconcile_shell_continuations,
+                    patch.dict(
+                        host_lifecycle.runtime.replay_parent_continuations.keywords,
+                        reconcile_shell=reconcile_shell_continuations,
                     ),
                     patch.object(
                         dashboard_server.AGENT_GATEWAY.goal,
@@ -1924,10 +1925,9 @@ class DashboardServerTests(unittest.TestCase):
                     patch.object(type(host_lifecycle.runtime.sub_agents), "start", start_sub_agents),
                     patch.object(type(host_lifecycle.runtime.sub_agents), "reconcile_startup", reconcile_sub_agents),
                     patch.object(type(host_lifecycle.runtime.sub_agents), "replay_parent_continuations", replay_parent_continuations),
-                    patch.object(
-                        dashboard_server.AGENT_GATEWAY,
-                        "reconcile_runtime_shell_continuations",
-                        reconcile_shell_continuations,
+                    patch.dict(
+                        host_lifecycle.runtime.replay_parent_continuations.keywords,
+                        reconcile_shell=reconcile_shell_continuations,
                     ),
                     patch.object(
                         dashboard_server.AGENT_GATEWAY.goal,
@@ -3386,7 +3386,7 @@ class DashboardServerTests(unittest.TestCase):
 
             with (
                 patch.object(dashboard_server.AGENT_GATEWAY.goal, "wake_agent_goal", side_effect=slow_wake),
-                patch("dashboard_server.PHASE_TIMEOUT_SECONDS", {"wake": 0.01}),
+                patch("backend.application.goals.PHASE_TIMEOUT_SECONDS", {"wake": 0.01}),
             ):
                 response = client.post(
                     f"/api/app/agent/goals/{created['goalId']}/wake",
@@ -3570,9 +3570,9 @@ class DashboardServerTests(unittest.TestCase):
         broadcast = AsyncMock()
         with patch.object(dashboard_server.BACKGROUND_GOALS, "broadcast_background_goal_state", new=broadcast):
             payload = asyncio.run(
-                dashboard_server.app_agent_request_approval_revision(
+                dashboard_server.APPROVAL_DECISIONS.request_revision(
                     approval["id"],
-                    dashboard_server.AgentApprovalRevisionRequest(reason="change requested"),
+                    AgentApprovalRevisionRequest(reason="change requested"),
                 )
             )
 
@@ -3946,12 +3946,11 @@ class DashboardServerTests(unittest.TestCase):
             dashboard_server.EVENT_BUS,
             "broadcast_from_sync",
         ), patch.object(
-            dashboard_server.AGENT_GATEWAY,
-            "resume_runtime_task_after_sub_agent",
+            dashboard_server.SUB_AGENT_COMPLETION, "resume_parent",
             side_effect=RuntimeError("transient continuation failure"),
         ):
             with self.assertRaisesRegex(RuntimeError, "transient continuation failure"):
-                dashboard_server._sub_agent_task_finished(event)
+                dashboard_server.SUB_AGENT_COMPLETION.task_finished(event)
 
     def test_sub_agent_routes_persist_parent_handoff_and_merge_revision(self) -> None:
         original_service = dashboard_server.SUB_AGENT_COLLABORATION
@@ -4100,7 +4099,7 @@ class DashboardServerTests(unittest.TestCase):
             question_id = question["questionId"]
             dashboard_server.AGENT_GATEWAY.questions.answer(question_id, {"answer": "yes", **scope})
             dashboard_server.AGENT_GATEWAY.questions.record_runtime_continuation(question_id, "queued")
-            with patch.object(dashboard_server.EVENT_BUS, "broadcast", new_callable=AsyncMock) as broadcast:
+            with patch.object(dashboard_server.QUESTION_ANSWERS, "broadcast", new_callable=AsyncMock) as broadcast:
                 answered = client.post(f"/api/app/agent/questions/{question_id}/answer", json={"answer": "yes", **scope})
             snapshot = client.get("/api/app/runtime/snapshot", params=scope)
             other = client.get("/api/app/runtime/snapshot", params={**scope, "sessionId": "another-session"})
@@ -4153,7 +4152,7 @@ class DashboardServerTests(unittest.TestCase):
             question_id = questions.create({"question": "Which result should be kept?", **scope})["question"]["questionId"]
             for index in range(31):
                 questions.create({"question": f"Pending question {index}?", **scope})
-            with patch.object(dashboard_server.EVENT_BUS, "broadcast", new_callable=AsyncMock) as broadcast:
+            with patch.object(dashboard_server.QUESTION_ANSWERS, "broadcast", new_callable=AsyncMock) as broadcast:
                 answered = client.post(f"/api/app/agent/questions/{question_id}/answer", json={"answer": "The first result", **scope})
 
         self.assertEqual(answered.status_code, 200)
@@ -4655,7 +4654,8 @@ class DashboardServerTests(unittest.TestCase):
         mcp_headers = {"Authorization": f"Bearer {config.token}"}
         app_headers = {"Authorization": "Bearer disposable-app-session"}
         with (
-            patch.object(dashboard_server, "AGENT_GATEWAY", gateway),
+            patch.object(dashboard_server.APPROVAL_DECISIONS, "owns_external", gateway.owns_external_mcp_confirmation),
+            patch.object(dashboard_server.APPROVAL_DECISIONS, "decide_external", gateway.decide_external_mcp_confirmation),
             patch.object(dashboard_server.WORKSPACE, "external_confirmations", gateway.list_external_mcp_pending_confirmations),
             patch.object(dashboard_server.APP_AUTH, "required", True),
             patch.object(dashboard_server.APP_AUTH, "session_token", "disposable-app-session"),
@@ -5171,7 +5171,7 @@ class DashboardServerTests(unittest.TestCase):
                     "contextLimit": 64_000,
                 }
             )
-            selected_params = dashboard_server.agent_runtime_request_payload(mismatched)
+            selected_params = agent_runtime_request_payload(mismatched)
             with dashboard_server.RUNTIME_PLANNER.turn_scope.bind(selected_params) as selected_metadata:
                 self.assertEqual(selected_metadata.verified_context_limit, 64_000)
 
@@ -5190,13 +5190,13 @@ class DashboardServerTests(unittest.TestCase):
         self.assertEqual(forwarded["model"], "model-id")
 
     def test_agent_runtime_payload_freezes_general_or_project_context_per_turn(self) -> None:
-        general = dashboard_server.agent_runtime_request_payload(
+        general = agent_runtime_request_payload(
             dashboard_server.AgentRuntimeMessageRequest(
                 message="inspect an ordinary folder",
                 cwd=r"E:\ordinary-folder",
             )
         )
-        project = dashboard_server.agent_runtime_request_payload(
+        project = agent_runtime_request_payload(
             dashboard_server.AgentRuntimeMessageRequest(
                 message="inspect the selected avatar",
                 chatId="chat-project",
@@ -8470,6 +8470,7 @@ class DashboardServerTests(unittest.TestCase):
             gateway = AgentGateway(Path(tmp) / "config.json", Path(tmp) / "audit")
             original_gateway = dashboard_server.AGENT_GATEWAY
             dashboard_server.AGENT_GATEWAY = gateway
+            self.enterContext(patch.object(dashboard_server, "RUNTIME_QUEUE_PORT", gateway.turns.steering))
             try:
                 with TestClient(dashboard_server.app) as client:
                     body = {
@@ -8529,6 +8530,7 @@ class DashboardServerTests(unittest.TestCase):
             )
             original_gateway = dashboard_server.AGENT_GATEWAY
             dashboard_server.AGENT_GATEWAY = gateway
+            self.enterContext(patch.object(dashboard_server, "RUNTIME_QUEUE_PORT", gateway.turns.steering))
             try:
                 with TestClient(dashboard_server.app) as client:
                     response = client.post(
@@ -8586,6 +8588,9 @@ class DashboardServerTests(unittest.TestCase):
             })
             original_gateway = dashboard_server.AGENT_GATEWAY
             dashboard_server.AGENT_GATEWAY = gateway
+            self.enterContext(patch.object(dashboard_server.APP_TURNS, "engine", gateway.turns))
+            self.enterContext(patch.object(dashboard_server.APP_TURNS, "queue", gateway.turns.steering))
+            self.enterContext(patch.object(dashboard_server, "RUNTIME_QUEUE_PORT", gateway.turns.steering))
             try:
                 with TestClient(dashboard_server.app) as client:
                     response = client.post(
@@ -20395,18 +20400,18 @@ def test_app_harness_journey_routes_return_only_process_authenticated_safe_field
             return safe_journey
 
     monkeypatch.setattr(
-        dashboard_server,
-        "_execute_app_agent_runtime_message",
+        dashboard_server.APP_TURNS,
+        "execute",
         AsyncMock(return_value={**runtime_payload, "harnessJourneyReceipt": receipt}),
     )
-    monkeypatch.setattr(dashboard_server, "AGENT_HARNESS_JOURNEY_RECEIPTS", Authority())
+    monkeypatch.setattr(dashboard_server.TURN_COMPLETION, "authority", Authority())
 
     issued = asyncio.run(
-        dashboard_server.issue_agent_harness_journey(
+        turn_routes.issue_agent_harness_journey(
             dashboard_server.AgentRuntimeMessageRequest(message="run the explicit journey")
         )
     )
-    verified = dashboard_server.verify_agent_harness_journey(
+    verified = turn_routes.verify_agent_harness_journey(
         dashboard_server.AgentHarnessJourneyReceiptRequest(receipt=receipt)
     )
 
@@ -20426,9 +20431,9 @@ def test_terminal_runtime_payload_can_attach_one_authenticated_journey_receipt(
             assert supplied is payload
             return receipt
 
-    monkeypatch.setattr(dashboard_server, "AGENT_HARNESS_JOURNEY_RECEIPTS", Authority())
+    monkeypatch.setattr(dashboard_server.TURN_COMPLETION, "authority", Authority())
 
-    attached = dashboard_server.attach_agent_harness_journey_receipt(payload)
+    attached = dashboard_server.TURN_COMPLETION.attach(payload)
 
     assert attached == {**payload, "harnessJourneyReceipt": receipt}
     assert payload == {"ok": True, "turnId": "turn-1"}
@@ -20466,9 +20471,9 @@ def test_approval_terminal_journey_receipt_is_durable_for_exact_task_polling(
             self.events.append(event)
 
     ledger = Ledger()
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "_runtime_run_ledger", ledger)
+    monkeypatch.setattr(dashboard_server.TURN_COMPLETION, "runs", ledger)
 
-    projected = dashboard_server.persist_runtime_turn_journey_receipt(payload)
+    projected = dashboard_server.TURN_COMPLETION.persist(payload)
     bootstrap = {
         "runtimeContinuations": [ledger.events[-1]["continuationEvent"]]
     }
@@ -20518,14 +20523,14 @@ def test_terminal_task_still_broadcasts_when_journey_receipt_persistence_fails(
             return []
 
     broadcasts: list[tuple[str, object]] = []
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "_runtime_run_ledger", BrokenLedger())
+    monkeypatch.setattr(dashboard_server.TURN_COMPLETION, "runs", BrokenLedger())
     monkeypatch.setattr(
         dashboard_server.EVENT_BUS,
         "broadcast_from_sync",
         lambda event_type, event_payload: broadcasts.append((event_type, event_payload)),
     )
 
-    dashboard_server.broadcast_runtime_turn_completed(payload)
+    dashboard_server.TURN_COMPLETION.publish(payload)
 
     runtime_broadcasts = [
         (event_type, event_payload)

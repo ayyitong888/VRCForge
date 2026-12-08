@@ -1588,7 +1588,7 @@ def test_parent_tool_block_observation_preserves_exact_leaf_load_actions() -> No
     import dashboard_server
     from agent_tool_result_contract import normalize_agent_tool_result
 
-    result = dashboard_server.load_internal_tool_block(
+    result = dashboard_server.INTERNAL_TOOL_BLOCKS.load(
         {"sessionId": "planner-parent-block-regression", "block": "diagnostics_build", "tools": []}
     )
     outcome = normalize_agent_tool_result(

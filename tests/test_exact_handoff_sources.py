@@ -1,3 +1,4 @@
+from tests.app_turn_fixture import bind_manual_compaction
 from backend.compaction import native as native_compaction
 from backend.agent.compaction import NativeCompaction
 import json
@@ -70,7 +71,7 @@ def test_manual_native_endpoint_keeps_exact_instruction_and_todo_sources(tmp_pat
                                                      provider="openai", model="requested")),
                       global_instructions=lambda: gateway.instructions.read().content)
     gateway.bind_runtime_planner(planner)
-    monkeypatch.setattr(dashboard, "RUNTIME_PLANNER", planner)
+    bind_manual_compaction(monkeypatch, dashboard.turn_routes.manual_compaction, gateway)
     monkeypatch.setattr(dashboard, "AGENT_GATEWAY", gateway)
     todo = [{"title": "  TODO one 中文\r\n  ", "summary": "Exact source", "status": "in_progress", "order": 1},
             {"title": "TODO two 🐾", "summary": "second", "status": "pending", "order": 2}]

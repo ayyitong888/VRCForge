@@ -146,7 +146,7 @@ def test_tool_composition_workflow_reaches_model_on_every_step(tmp_path, native)
     try:
         _run(gateway, tmp_path)
     finally:
-        gateway.shutdown_runtime_continuations(0)
+        gateway.continuations.shutdown_runtime_continuations(0)
 
     assert calls == list(paths)
     for request in model.requests:
@@ -199,7 +199,7 @@ def test_ab_cycle_reminds_on_fifth_read_and_stops_on_sixth(tmp_path, native):
     try:
         result = _run(gateway, tmp_path)
     finally:
-        gateway.shutdown_runtime_continuations(0)
+        gateway.continuations.shutdown_runtime_continuations(0)
 
     assert calls == list(paths), result
     assert result["plan"]["nextStep"] == "done", result
@@ -218,7 +218,7 @@ def test_abc_cycle_reminds_on_seventh_read_and_stops_on_eighth(tmp_path, native)
     try:
         result = _run(gateway, tmp_path)
     finally:
-        gateway.shutdown_runtime_continuations(0)
+        gateway.continuations.shutdown_runtime_continuations(0)
 
     assert calls == list(paths), result
     assert result["plan"]["nextStep"] == "done", result
@@ -237,7 +237,7 @@ def test_alternating_reads_with_new_results_are_allowed_to_finish(tmp_path, nati
     try:
         result = _run(gateway, tmp_path)
     finally:
-        gateway.shutdown_runtime_continuations(0)
+        gateway.continuations.shutdown_runtime_continuations(0)
 
     assert calls == list(paths), result
     assert result["plan"]["nextStep"] == "done", result
@@ -256,7 +256,7 @@ def test_llm_child_reports_stalled_work_to_its_parent_without_asking_the_user(tm
     paths = ("a.txt",) * 6
     gateway, model, calls = _gateway_case(tmp_path, native=native, paths=paths, changing_results=False)
     try:
-        child = gateway.run_sub_agent_llm(
+        child = gateway.continuations.run_sub_agent_llm(
             task="Check the supplied files.",
             child_session_id=session_id,
             system_prompt="Use the available read-only evidence.",
@@ -265,7 +265,7 @@ def test_llm_child_reports_stalled_work_to_its_parent_without_asking_the_user(tm
             cancel_event=Event(),
         )
     finally:
-        gateway.shutdown_runtime_continuations(0)
+        gateway.continuations.shutdown_runtime_continuations(0)
 
     assert calls == list(paths)
     assert len(model.requests) == 6

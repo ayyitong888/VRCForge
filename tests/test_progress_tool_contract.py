@@ -231,9 +231,9 @@ def test_todo_only_counts_committed_verified_writes_and_explicit_visual_pass(tmp
     assert progress["completionEvidence"] == {"0": "face"}
 
     approval = {"id": "approval", "taskContext": {**scope, "actionId": "body", "tool": tool}}
-    gateway.resume_runtime_task_after_approval(approval, {"status": "approved", "outcome": verified})
+    gateway.continuations.resume_runtime_task_after_approval(approval, {"status": "approved", "outcome": verified})
     assert set(gateway.progress.list(session_id="owner")["items"][0]["completionEvidence"]) == {"0"}
-    gateway.resume_runtime_task_after_approval(approval, {
+    gateway.continuations.resume_runtime_task_after_approval(approval, {
         "status": "done", "outcome": verified, "result": {"target": "body", "committed": True},
     })
     assert set(gateway.progress.list(session_id="owner")["items"][0]["completionEvidence"]) == {"0", "1"}

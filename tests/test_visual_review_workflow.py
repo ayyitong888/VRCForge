@@ -68,7 +68,7 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
     gateway.register_tool("vrcforge_progress_replace", "Update the task TODO.", "plan/preview",
                           gateway.progress_writes.replace, effect="session")
     gateway.register_tool(ASK, "Ask the user to review the images.", "plan/preview",
-                          gateway.create_runtime_question, effect="session")
+                          gateway.continuations.create_runtime_question, effect="session")
 
     active = local
     def toggle(_settings, object_path, new_active, save_assets):

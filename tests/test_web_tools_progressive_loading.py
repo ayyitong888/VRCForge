@@ -107,16 +107,16 @@ def test_web_tools_are_discovered_and_loaded_through_runtime_catalog(
         assert not web_names.intersection(before), "Web definitions must not remain resident in core"
         assert "load_internal_tool_block" in before
 
-        roots = host.load_internal_tool_block({**params, "tools": []})
+        roots = host.INTERNAL_TOOL_BLOCKS.load({**params, "tools": []})
         assert roots["ok"] is True
         research = next(row for row in roots["blocks"] if row["id"] == "research")
-        branch = host.load_internal_tool_block({**params, **research["expandArguments"]})
+        branch = host.INTERNAL_TOOL_BLOCKS.load({**params, **research["expandArguments"]})
         leaf = next(row for row in branch["blocks"] if row["id"] == "research/web_research")
         assert set(leaf["toolNames"]) == web_names
         assert state.internal_tool_blocks(session_id) == frozenset({"core"})
         assert request_tools() == before
 
-        selected = host.load_internal_tool_block({
+        selected = host.INTERNAL_TOOL_BLOCKS.load({
             **params, **leaf["expandArguments"], "tools": ["web_fetch"],
         })
         assert selected["ok"] is True and selected["status"] == "loaded"
@@ -139,7 +139,7 @@ def test_web_tools_are_discovered_and_loaded_through_runtime_catalog(
         _, rejection = planner_responses.native_action_payload(call_tool_receipt("web_search", {"query": "offline"}), native_tools)
         assert rejection and rejection["issues"][0]["code"] == "tool_not_visible"
 
-        whole = host.load_internal_tool_block({**params, **leaf["expandArguments"], "tools": leaf["toolNames"]})
+        whole = host.INTERNAL_TOOL_BLOCKS.load({**params, **leaf["expandArguments"], "tools": leaf["toolNames"]})
         assert whole["ok"] is True and whole["status"] == "loaded"
         after = request_tools()
         assert list(after.items()) == list(before.items())
@@ -157,7 +157,7 @@ def test_web_tools_are_discovered_and_loaded_through_runtime_catalog(
             name: dict(registered[name].input_schema) for name in ("web_fetch", "web_search")
         }
 
-        host.unload_internal_tool_block({**params, **leaf["expandArguments"]})
+        host.INTERNAL_TOOL_BLOCKS.unload({**params, **leaf["expandArguments"]})
         assert request_tools() == before
         native_tools = selected_native_tools()
         _, rejection = planner_responses.native_action_payload(call_tool_receipt("web_fetch", {"url": "https://example.invalid"}), native_tools)
@@ -200,7 +200,7 @@ def test_native_send_appends_across_real_leaves_and_later_whole_leaf_load(monkey
             arguments = {**params, "block": block}
             if selected is not None:
                 arguments["tools"] = selected
-            result = host.load_internal_tool_block(arguments)
+            result = host.INTERNAL_TOOL_BLOCKS.load(arguments)
             assert result["ok"] is True and result["status"] == "loaded"
             current = request_tools()
             assert list(current.items()) == fixed_order

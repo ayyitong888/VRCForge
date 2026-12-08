@@ -1,3 +1,4 @@
+from backend.transport.http import turns as turn_routes
 from backend.context import assembly as context_assembly
 from backend.context import observations
 import asyncio
@@ -206,10 +207,10 @@ def test_real_runtime_memory_write_returns_receipt_and_exact_completion(project,
         return {"planner": "llm", "reply": "已记住", "nextStep": "done", "completionClaim": {"satisfied": True, "evidenceActionIds": [action_id]}}
 
     try:
-        with patch.object(dashboard_server, "AGENT_GATEWAY", gateway), patch.object(gateway.memory_access, "preferences", return_value={"memoryEnabled": True, "crossSessionEnabled": True}), patch.object(
+        with patch.object(dashboard_server.APP_TURNS, "engine", gateway.turns), patch.object(gateway.memory_access, "preferences", return_value={"memoryEnabled": True, "crossSessionEnabled": True}), patch.object(
             gateway.turns.runtime_planner, "plan_agent_turn", side_effect=planner,
         ):
-            result = asyncio.run(dashboard_server.app_agent_runtime_message(dashboard_server.AgentRuntimeMessageRequest(
+            result = asyncio.run(turn_routes.app_agent_runtime_message(dashboard_server.AgentRuntimeMessageRequest(
                 message=user_message, session_id="explicit-memory-receipt", projectPath=project_root or None,
             )))
         assert result["plan"]["nextStep"] == "done", result["plan"]

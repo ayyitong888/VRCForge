@@ -351,7 +351,7 @@ def test_app_selection_routes_require_app_session_and_consume_typed_receipt(monk
         config_digest=binding[2],
         resolved_api_type=binding[3],
     )
-    monkeypatch.setattr(dashboard_server, "MCP_TRIGGER_SELECTION_RECEIPTS", authority)
+    monkeypatch.setattr(dashboard_server.MCP_SELECTION, "receipts", authority)
     monkeypatch.setattr(dashboard_server.APP_AUTH, "required", True)
     monkeypatch.setattr(dashboard_server.APP_AUTH, "session_token", "selection-route-test-token")
     client = TestClient(dashboard_server.app)

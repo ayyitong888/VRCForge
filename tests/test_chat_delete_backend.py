@@ -63,7 +63,7 @@ def test_delete_rechecks_reference_added_while_runtime_settles(monkeypatch, tmp_
     session_id = "rebound-session"
     store = gateway.runtime_sessions._ports.native_history_store
     store.save(session_id, {"binding": "fixture", "messages": []}, {})
-    real_guard = gateway.runtime_session_idle_guard
+    real_guard = gateway.continuations.runtime_session_idle_guard
     chat = {"id": "rebound", "sessionId": session_id, "items": [{"id": "user-rebound", "type": "user", "text": "rebound"}]}
 
     @contextmanager
@@ -73,7 +73,7 @@ def test_delete_rechecks_reference_added_while_runtime_settles(monkeypatch, tmp_
         if timeout_seconds == 15.0:
             transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=[chat]))
 
-    monkeypatch.setattr(gateway, "runtime_session_idle_guard", guard)
+    monkeypatch.setattr(gateway.continuations, "runtime_session_idle_guard", guard)
     assert _delete(session_id) == {"ok": True, "removed": False}
     assert store.load(session_id) is not None
 
@@ -180,9 +180,9 @@ def test_delete_unknown_chat_is_a_noop_success() -> None:
 
 
 def _patch_delete_ports(monkeypatch, sessions, request_cancel, idle_guard):
-    monkeypatch.setattr(type(dashboard_server.AGENT_GATEWAY), "runtime_sessions", property(lambda _self: sessions))
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.turns.cancellation, "request_runtime_cancel", request_cancel)
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "runtime_session_idle_guard", idle_guard)
+    monkeypatch.setattr(dashboard_server.chat_actions, "sessions", lambda: sessions)
+    monkeypatch.setattr(dashboard_server.chat_actions, "cancel", request_cancel)
+    monkeypatch.setattr(dashboard_server.chat_actions, "idle_guard", idle_guard)
 
 
 def test_delete_cancels_and_waits_under_idle_guard_before_discard(monkeypatch):

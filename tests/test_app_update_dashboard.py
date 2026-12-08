@@ -39,7 +39,7 @@ def test_app_update_route_is_app_only_and_has_no_mode(monkeypatch) -> None:
         for route in dashboard_server.app.routes
     }
     assert ("/api/app/update", ("GET",)) in routes
-    tool_names = {tool["name"] for tool in dashboard_server.AGENT_GATEWAY.build_tool_registry()["tools"]}
+    tool_names = {tool["name"] for tool in dashboard_server.AGENT_GATEWAY.registry_projection.build_tool_registry()["tools"]}
     assert "app_update" not in tool_names
     assert "check_app_update" not in tool_names
     assert "vrcforge_check_app_update" not in tool_names

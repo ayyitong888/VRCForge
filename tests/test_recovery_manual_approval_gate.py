@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import asyncio
 from pathlib import Path
 
@@ -117,10 +119,13 @@ def test_checkpoint_restore_reuses_only_the_approved_incident_scope(tmp_path, mo
     assert calls == []
     assert controller.read_text(encoding="utf-8") == "partially saved controller"
     if changed_scope is None:
-        monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+        decisions = replace(
+            dashboard_server.APPROVAL_DECISIONS, transactions=gateway.approval_transactions,
+            goals=gateway.goal, desktop=gateway.desktop, shell=gateway.shell, continuations=gateway.continuations,
+        )
         approval_id = result["approval"]["id"]
         approval_scope = AgentApprovalScopeRequest(expectedProjectRoot=str(project), globalOnly=False)
-        receipt = asyncio.run(dashboard_server.app_agent_approve_and_execute(approval_id, approval_scope))
+        receipt = asyncio.run(decisions.approve(approval_id, approval_scope))
         assert receipt["ok"] is True and receipt["execution"]["status"] == "rolled_back"
         assert len(calls) == 1
         assert calls[0][OWNED_ROLLBACK_ARGUMENT] == {"approvalId": "approved-exact-write", "recoveryId": incident["id"]}

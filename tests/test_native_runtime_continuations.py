@@ -281,7 +281,7 @@ def test_native_approval_reject_keeps_call_id_and_never_runs_handler(tmp_path):
     assert gateway.runtime_sessions._native_pending(snapshot) == {"write-1"}
     assert any(message.get("role") == "assistant" and message.get("tool_calls", [{}])[0].get("id") == "write-1" for message in snapshot["messages"])
     gateway.approval_transactions.reject(approval_id)
-    resumed = gateway.resume_runtime_task_after_approval(
+    resumed = gateway.continuations.resume_runtime_task_after_approval(
         gateway._approvals[approval_id],
         {"status": "rejected", "taskCompletion": {"status": "failed", "outcome": {"status": "failed", "summary": "rejected"}}},
         rejected=True,
@@ -347,24 +347,24 @@ def test_native_approval_after_new_owner_message_keeps_exact_receipt(tmp_path, r
     if reject:
         approval = gateway.approval_transactions.reject(approval_id)["approval"]
         execution = {}
-        result = gateway.resume_runtime_task_after_approval(approval, execution, rejected=True)
+        result = gateway.continuations.resume_runtime_task_after_approval(approval, execution, rejected=True)
     else:
         gateway.approval_transactions.approve(approval_id)
         execution = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
         approval = execution["approval"]
         assert execution["status"] == "done"
         with ThreadPoolExecutor(max_workers=1) as pool:
-            pending = pool.submit(gateway.resume_runtime_task_after_approval, approval, execution)
+            pending = pool.submit(gateway.continuations.resume_runtime_task_after_approval, approval, execution)
             try:
                 assert resume_started.wait(5)
-                assert gateway.resume_runtime_task_after_approval(approval, execution) is None
+                assert gateway.continuations.resume_runtime_task_after_approval(approval, execution) is None
             finally:
                 resume_release.set()
             result = pending.result(timeout=5)
     assert result["resumedApprovalId"] == approval_id
     assert result["parentClientTurnId"] == initial["clientTurnId"]
     assert result["plan"]["nextStep"] == ("needs_user_action" if reject else "done")
-    assert gateway.resume_runtime_task_after_approval(approval, execution, rejected=reject) is None
+    assert gateway.continuations.resume_runtime_task_after_approval(approval, execution, rejected=reject) is None
     assert [args["value"] for args in invoked] == ([] if reject else ["first"])
     latest = gateway.runtime_sessions.native_conversation(initial["sessionId"], binding=binding)
     messages = latest["messages"]
@@ -403,7 +403,7 @@ def test_native_approval_pending_survives_gateway_restart_and_reject_resume_pair
     stored = next(item for item in approval if item["id"] == approval_id)
     assert stored["status"] == "pending"
     restarted.approval_transactions.reject(approval_id)
-    resumed = restarted.resume_runtime_task_after_approval(
+    resumed = restarted.continuations.resume_runtime_task_after_approval(
         stored,
         {"status": "rejected", "taskCompletion": {"status": "failed", "outcome": {"status": "failed", "summary": "rejected"}}},
         rejected=True,
@@ -432,7 +432,7 @@ def test_native_question_answer_continuation_keeps_pending_call_and_matches_answ
         "vrcforge_ask_user",
         "When to use: ask a bounded user question. When NOT to use: do not use otherwise.",
         "plan/preview",
-        gateway.create_runtime_question,
+        gateway.continuations.create_runtime_question,
         effect="session",
     )
     gateway.turns._runtime_turn_completed = lambda payload: (results.append(payload), completed.set())
@@ -507,7 +507,7 @@ def test_question_handoff_recovers_earlier_scope_and_continues_after_prerequisit
         call("next", "vrcforge_ask_user", {"question": "Which outfit starts enabled?"}),
     ])
     gateway.register_tool("vrcforge_ask_user", "When to use: ask. When NOT to use: for writes.",
-                          "plan/preview", gateway.create_runtime_question, effect="session")
+                          "plan/preview", gateway.continuations.create_runtime_question, effect="session")
     prior = gateway.questions.create({**scope, "question": "Which deliverables?"})["question"]
     gateway.questions.answer(prior["questionId"], {**scope, "answer": "Configure the avatar and all three outfits."})
     unrelated = gateway.questions.create({**scope, "sessionId": "other", "question": "Other?"})["question"]
@@ -560,7 +560,7 @@ def test_native_stop_cancels_only_matching_question_and_allows_same_session_new_
         "vrcforge_ask_user",
         "When to use: ask a bounded user question. When NOT to use: do not use otherwise.",
         "plan/preview",
-        gateway.create_runtime_question,
+        gateway.continuations.create_runtime_question,
         effect="session",
     )
 

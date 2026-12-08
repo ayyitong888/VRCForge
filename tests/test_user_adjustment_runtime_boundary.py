@@ -203,7 +203,7 @@ def test_production_approval_resume_parks_prepared_handoff_without_provider(tmp_
     context = approval_task_context(loop.approval_seed(requested_tool=TOOL, requested_arguments=arguments), tool=TOOL, arguments=arguments)
     raw = receipt(tmp_path)
     completion = approval_completion(context, raw_result=raw, outcome={"status": "ok", "summary": "prepared", "verification": {"state": "verified", "checks": []}})
-    result = gateway.resume_runtime_task_after_approval(
+    result = gateway.continuations.resume_runtime_task_after_approval(
         {"id": "prepare-approval", "taskContext": context, "arguments": arguments},
         {"status": "applied", "result": raw, "taskCompletion": completion},
     )
@@ -251,7 +251,7 @@ def test_approval_handoff_stops_original_resources_without_cancelling_other_turn
     context = approval_task_context(loop.approval_seed(requested_tool=TOOL, requested_arguments=arguments), tool=TOOL, arguments=arguments)
     raw = receipt(tmp_path)
     completion = approval_completion(context, raw_result=raw, outcome={"status": "ok", "summary": "prepared", "verification": {"state": "verified", "checks": []}})
-    result = gateway.resume_runtime_task_after_approval(
+    result = gateway.continuations.resume_runtime_task_after_approval(
         {"id": "prepare-approval", "taskContext": context, "arguments": arguments},
         {"status": "applied", "result": raw, "taskCompletion": completion},
     )

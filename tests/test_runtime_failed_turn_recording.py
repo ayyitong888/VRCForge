@@ -20,7 +20,7 @@ def test_mid_loop_409_records_failed_turn_and_terminal_without_masking(tmp_path,
     with pytest.raises(AgentGatewayError) as caught:
         gateway.turns.execute({"message":"read current model","provider":"fixture","model":"fixture-model"})
     assert caught.value is error
-    turn=gateway.get_runtime_session("failure-session")["session"]["turns"][-1]
+    turn=gateway.continuations.get_runtime_session("failure-session")["session"]["turns"][-1]
     assert turn["status"]=="failed" and turn["error"]["statusCode"]==409
     assert turn["steps"][0]["tool"]=="vrcforge_load_tool_block"
     assert turn["contextUsage"]=={"requestCount":5,"inputTokens":123}
@@ -65,7 +65,7 @@ def test_native_settlement_error_preserves_original_failure_and_terminal(tmp_pat
     with pytest.raises(NameError) as caught:
         gateway.turns.execute({"message": "list the materials directory"})
     assert caught.value is original
-    turn = gateway.get_runtime_session("s")["session"]["turns"][-1]
+    turn = gateway.continuations.get_runtime_session("s")["session"]["turns"][-1]
     assert turn["status"] == "failed"
     assert turn["error"]["message"] == str(original)
     assert turn["error"]["settlementError"]["message"] == "settlement failed"
@@ -91,7 +91,7 @@ def test_failure_record_uses_existing_redactor_and_omits_unknown_usage(tmp_path,
         raise AgentGatewayError("Authorization Bearer fake-test-secret",status_code=409)
     monkeypatch.setattr(turn_loop, "run_turn_body",body)
     with pytest.raises(AgentGatewayError):gateway.turns.execute({"message":"read"})
-    turn=gateway.get_runtime_session("s")["session"]["turns"][-1]
+    turn=gateway.continuations.get_runtime_session("s")["session"]["turns"][-1]
     assert "fake-test-secret" not in turn["error"]["message"]
     assert "contextUsage" not in turn
     assert "contextUsage" not in gateway._runtime_run_ledger.read_events(limit=20)[-1]

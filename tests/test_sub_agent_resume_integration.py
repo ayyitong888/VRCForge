@@ -6,6 +6,8 @@ from contextlib import nullcontext
 
 import pytest
 
+from tests.subagent_execution_fixture import subagent_execution
+
 from backend.agent.contracts import PlannerTurnMetadata
 from tests.test_native_runtime_gateway import call, runtime_state
 from tests.test_sub_agent_runtime_integration import _child_gateway, _finish
@@ -26,7 +28,7 @@ class RoutedTurn:
 
 def _run(gateway, tmp_path, *, task, turn_id, provider="fixture-provider", model="fixture-child-model",
          is_resume=False):
-    return gateway.run_sub_agent_llm(
+    return gateway.continuations.run_sub_agent_llm(
         task=task,
         child_session_id="resumable-child",
         provider=provider,
@@ -87,7 +89,7 @@ def test_resume_rejects_changed_project_or_missing_history_before_provider(
     if child_session_id == "resumable-child":
         _run(gateway, tmp_path, task="Create history", turn_id="initial-turn")
     with pytest.raises(Exception, match="original child history is unavailable"):
-        gateway.run_sub_agent_llm(
+        gateway.continuations.run_sub_agent_llm(
             task="Resume history", child_session_id=child_session_id,
             provider="fixture-provider", model="fixture-child-model",
             system_prompt="Continue.", max_steps=2, project_path=str(tmp_path / requested_project),
@@ -170,7 +172,7 @@ def test_registry_resume_retains_authoritative_child_scope_after_compaction(tmp_
     runtime.turns.runtime_planner.turn_scope.binding = RoutedTurn()
     root = tmp_path / "registry"
     roles = build_sub_agent_roles()
-    registry = SubAgentTaskRegistry(root, roles, build_sub_agent_role_handlers(runtime))
+    registry = SubAgentTaskRegistry(root, roles, build_sub_agent_role_handlers(subagent_execution(runtime)))
     original = "Recover all EX-menu bindings from the delegated avatar scope."
     source = registry.create_task(role="llm_readonly", task=original, display_name="Reviewer",
                                   parent_session_id="parent", project_path=str(tmp_path / "runtime"))["task"]
@@ -185,7 +187,7 @@ def test_registry_resume_retains_authoritative_child_scope_after_compaction(tmp_
     reopened.turns.runtime_planner.turn_scope.binding = RoutedTurn(8000)
     compactor = Compactor("Prior content compressed without the delegated objective.")
     reopened.turns.runtime_planner._compactor = compactor
-    restored = SubAgentTaskRegistry(root, roles, build_sub_agent_role_handlers(reopened))
+    restored = SubAgentTaskRegistry(root, roles, build_sub_agent_role_handlers(subagent_execution(reopened)))
     resumed = restored.resume_task(latest["id"], task="Continue using the same scope.")["task"]
     restored._threads[resumed["id"]].join(5)
     assert len(compactor.calls) == len(model.requests) == 1
@@ -222,7 +224,7 @@ def test_registry_resume_keeps_budget_pause_evidence_and_remaining_objective_aft
     runtime.turns.runtime_planner.turn_scope.binding = RoutedTurn()
     root = tmp_path / "registry"
     roles = build_sub_agent_roles()
-    registry = SubAgentTaskRegistry(root, roles, build_sub_agent_role_handlers(runtime))
+    registry = SubAgentTaskRegistry(root, roles, build_sub_agent_role_handlers(subagent_execution(runtime)))
     original = "Inspect the delegated fixture and report the evidence."
     source = registry.create_task(role="llm_readonly", task=original, display_name="Reviewer",
                                   parent_session_id="parent", project_path=str(tmp_path / "runtime"),
@@ -238,7 +240,7 @@ def test_registry_resume_keeps_budget_pause_evidence_and_remaining_objective_aft
     reopened.turns.runtime_planner.turn_scope.binding = RoutedTurn(8000)
     compactor = Compactor("Prior content compressed without the child handoff details.")
     reopened.turns.runtime_planner._compactor = compactor
-    restored = SubAgentTaskRegistry(root, roles, build_sub_agent_role_handlers(reopened))
+    restored = SubAgentTaskRegistry(root, roles, build_sub_agent_role_handlers(subagent_execution(reopened)))
     resumed = restored.resume_task(paused["id"], task="Conclude using the evidence already collected.")["task"]
     restored._threads[resumed["id"]].join(5)
     assert restored.get_task(resumed["id"])["task"]["status"] == "completed"

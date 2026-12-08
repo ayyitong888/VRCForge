@@ -102,7 +102,7 @@ def test_real_subprocess_timeout_producer_response_is_saved_and_not_replayed(tmp
         claimed = gateway.runtime_runs.claim_shell_continuation(terminal["shellSessionId"])
         assert claimed is not None
         resumed_event = {**claimed["terminalEvent"], "taskSeed": claimed["taskSeed"]}
-        response = gateway.resume_runtime_task_after_shell(resumed_event)
+        response = gateway.continuations.resume_runtime_task_after_shell(resumed_event)
         assert response["plan"]["nextStep"] == "tool_failed"
         assert response["plan"]["shellNeeded"] is False
         assert response["plan"]["task"]["actions"][-1]["status"] == "failed"

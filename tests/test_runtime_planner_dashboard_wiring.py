@@ -356,7 +356,7 @@ def test_native_planner_leaf_writes_joinable_rows_for_write_and_scan_mock_transp
             "firstApprovalRequestIds": ["approval-physical-1"],
         },
     }
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "audit_dir", tmp_path)
+    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.audit, "path", tmp_path / "approvals.jsonl")
     dashboard_server.AGENT_GATEWAY.runtime_sessions.set_stream_context(context)
     try:
         with (
@@ -555,7 +555,7 @@ def test_internal_tool_index_lists_only_tools_visible_in_the_requested_planner_l
         "read",
         return_value=snapshot,
     ) as read:
-        inventory = dashboard_server.build_internal_tool_block_inventory(
+        inventory = dashboard_server.INTERNAL_TOOL_BLOCKS.inventory(
             {
                 "sessionId": "index-layer-test",
                 "block": "diagnostics",
@@ -1144,12 +1144,12 @@ def test_external_tool_registry_keeps_internal_names() -> None:
 
 def test_internal_indexed_catalog_loads_per_session_without_leaking_to_external_mcp() -> None:
     session_id = "internal-tree-regression"
-    root = dashboard_server.build_internal_tool_block_inventory(
+    root = dashboard_server.INTERNAL_TOOL_BLOCKS.inventory(
         {"sessionId": session_id, "projectContextActive": True}
     )
     assert root["loadedBlocks"] == ["core"]
 
-    branch = dashboard_server.build_internal_tool_block_inventory(
+    branch = dashboard_server.INTERNAL_TOOL_BLOCKS.inventory(
         {"sessionId": session_id, "block": "behavior", "projectContextActive": True}
     )
     assert branch["tree"]["name"] == "behavior"
@@ -1160,12 +1160,12 @@ def test_internal_indexed_catalog_loads_per_session_without_leaking_to_external_
         "behavior/interaction_generated_systems",
     ]
 
-    loaded = dashboard_server.load_internal_tool_block(
+    loaded = dashboard_server.INTERNAL_TOOL_BLOCKS.load(
         {"sessionId": session_id, "block": "integrations/vrcfury", "tools": ["unity_scan_vrcfury"], "projectContextActive": True}
     )
     assert loaded["loadedBlocks"] == ["behavior/interaction_generated_systems", "core"]
     assert loaded["block"] == "behavior/interaction_generated_systems"
-    integrations = dashboard_server.build_internal_tool_block_inventory(
+    integrations = dashboard_server.INTERNAL_TOOL_BLOCKS.inventory(
         {"sessionId": session_id, "block": "integrations/vrcfury", "projectContextActive": True}
     )
     assert integrations["tree"]["name"] == "behavior/interaction_generated_systems"
@@ -1194,7 +1194,7 @@ def test_internal_catalog_labels_core_tools_as_core_for_exact_load() -> None:
     health = next(item for item in leaves if item["name"] == "find_files")
     assert health["block"] == "core"
     session_id = "core-exact-load-regression"
-    loaded = dashboard_server.load_internal_tool_block({
+    loaded = dashboard_server.INTERNAL_TOOL_BLOCKS.load({
         "sessionId": session_id,
         "block": "diagnostics_build/compile_logs",
         "tools": ["find_files"],
@@ -1203,7 +1203,7 @@ def test_internal_catalog_labels_core_tools_as_core_for_exact_load() -> None:
     })
     assert loaded["ok"] is False
     assert loaded["mutationStarted"] is False
-    core_loaded = dashboard_server.load_internal_tool_block({
+    core_loaded = dashboard_server.INTERNAL_TOOL_BLOCKS.load({
         "sessionId": session_id,
         "block": "core",
         "tools": ["find_files"],

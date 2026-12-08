@@ -168,7 +168,7 @@ def test_native_reply_attributes_only_current_cited_memories(tmp_path, scope):
     assert result["memoryUsage"] == expected
     assert result["plan"]["reply"] == "A concise answer."
     assert "memoryUsage" not in result["plan"]
-    assert gateway.get_runtime_session("memory-session", client_turn_id="memory-3")["response"]["memoryUsage"] == expected
+    assert gateway.continuations.get_runtime_session("memory-session", client_turn_id="memory-3")["response"]["memoryUsage"] == expected
     preferences["crossSessionEnabled"] = False
     assert "memoryUsage" not in turn(4)
     assert len(model.requests) == 4

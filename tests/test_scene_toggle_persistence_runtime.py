@@ -108,7 +108,7 @@ def test_toggle_schema_and_descriptions_reach_internal_and_external_agents():
         tool["name"]: tool
         for tool in server.AGENT_GATEWAY.build_external_mcp_tools("execution", tool_blocks=["*"])
     }
-    internal = {tool["name"]: tool for tool in server.AGENT_GATEWAY.build_tool_registry()["tools"]}
+    internal = {tool["name"]: tool for tool in server.AGENT_GATEWAY.registry_projection.build_tool_registry()["tools"]}
     for name in ("vrcforge_toggle_scene_object", "vrcforge_set_gameobject_active"):
         assert name in external
         assert name in internal

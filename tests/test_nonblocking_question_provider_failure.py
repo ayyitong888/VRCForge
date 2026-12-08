@@ -62,7 +62,7 @@ class NonblockingQuestionProviderFailureTests(unittest.TestCase):
 
         def fake_skill(_owner, tool, params, agent_name=None, owner_id="", *, restored_absent_paths=(), read_scope=None):
             if tool == "vrcforge_ask_user":
-                created = self.gateway.create_runtime_question(params)
+                created = self.gateway.continuations.create_runtime_question(params)
                 return {
                     "ok": True,
                     "tool": tool,

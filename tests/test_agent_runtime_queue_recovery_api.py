@@ -18,6 +18,7 @@ class AgentRuntimeQueueRecoveryApiTests(unittest.TestCase):
             )
             original_gateway = dashboard_server.AGENT_GATEWAY
             dashboard_server.AGENT_GATEWAY = gateway
+            self.enterContext(patch.object(dashboard_server, "RUNTIME_QUEUE_PORT", gateway.turns.steering))
             try:
                 attachments = [
                     {"id": "selection", "name": "Selected text", "type": "text/plain",
@@ -63,7 +64,7 @@ class AgentRuntimeQueueRecoveryApiTests(unittest.TestCase):
         files = [{"id": f"file-{i}", "name": f"file-{i}.txt"} for i in range(11)]
         quotes = [{"id": f"selection-{i}", "name": "Selected text", "text": "quote"} for i in range(6)]
         with (
-            patch.object(dashboard_server, "_execute_app_agent_runtime_message", new=AsyncMock(return_value={"ok": True})),
+            patch.object(dashboard_server.APP_TURNS, "execute", new=AsyncMock(return_value={"ok": True})),
             patch.object(dashboard_server, "RUNTIME_QUEUE_PORT"),
             TestClient(dashboard_server.app) as client,
         ):
@@ -86,6 +87,7 @@ class AgentRuntimeQueueRecoveryApiTests(unittest.TestCase):
             gateway = AgentGateway(Path(tmp) / "config.json", Path(tmp) / "audit")
             original_gateway = dashboard_server.AGENT_GATEWAY
             dashboard_server.AGENT_GATEWAY = gateway
+            self.enterContext(patch.object(dashboard_server, "RUNTIME_QUEUE_PORT", gateway.turns.steering))
             try:
                 with TestClient(dashboard_server.app) as client:
                     queued = client.post(

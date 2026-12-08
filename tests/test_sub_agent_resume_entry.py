@@ -35,7 +35,7 @@ def _build_service(gateway, artifact_dir, task_finished):
         artifact_dir=artifact_dir,
         gateway=SubAgentExecutionPorts(
             execute=gateway.runtime_skills.execute,
-            run_sub_agent_llm=gateway.run_sub_agent_llm,
+            run_sub_agent_llm=gateway.continuations.run_sub_agent_llm,
         ),
         lane_budget=RuntimeLaneBudget(),
         build_roles=lambda: roles,
@@ -63,7 +63,7 @@ def test_dashboard_composition_binds_both_child_execution_capabilities():
     assert callable(execution_ports.execute)
     assert callable(execution_ports.run_sub_agent_llm)
     assert execution_ports.execute.__self__ is server.AGENT_GATEWAY.runtime_skills
-    assert execution_ports.run_sub_agent_llm.__self__ is server.AGENT_GATEWAY
+    assert execution_ports.run_sub_agent_llm.__self__ is server.AGENT_GATEWAY.continuations
 
 
 def test_dashboard_resume_post_keeps_production_child_runtime_and_drops_old_seed(tmp_path, monkeypatch):
@@ -74,8 +74,7 @@ def test_dashboard_resume_post_keeps_production_child_runtime_and_drops_old_seed
     gateway.turns.runtime_planner.turn_scope.binding = RoutedTurn()
     events = []
     service = _build_service(gateway, tmp_path / "sub-agents", events.append)
-    original_service = server.SUB_AGENT_COLLABORATION
-    monkeypatch.setattr(server, "SUB_AGENT_COLLABORATION", service)
+    monkeypatch.setattr(server.subagent_routes, "queries", service)
     try:
         source = service.create_task(
             role="llm_readonly", task="Original child task", display_name="Manuka",
@@ -114,7 +113,6 @@ def test_dashboard_resume_post_keeps_production_child_runtime_and_drops_old_seed
         assert len(events) == 1, "HTTP resume must not replay the previous parent continuation seed"
     finally:
         service.shutdown(timeout_seconds=5)
-        server.SUB_AGENT_COLLABORATION = original_service
 
 
 class NativeResumeToolModel:
@@ -161,7 +159,7 @@ def test_native_resume_tool_uses_trusted_parent_seed_and_delivers_continuation(t
 
     def finish_task(event):
         events.append(event)
-        continuation_results.append(gateway.resume_runtime_task_after_sub_agent(event))
+        continuation_results.append(gateway.continuations.resume_runtime_task_after_sub_agent(event))
 
     service = _build_service(gateway, tmp_path / "sub-agents", finish_task)
     source = service.create_task(
@@ -185,12 +183,13 @@ def test_native_resume_tool_uses_trusted_parent_seed_and_delivers_continuation(t
         "vrcforge_resume_subagent",
         "When to use: resume an idle child with a new task. When NOT to use: retry a new child.",
         "plan/preview",
-        server.resume_sub_agent_runtime,
+        server.SUB_AGENT_ACTIONS.resume,
         effect="session",
     )
-    old_gateway, old_service = server.AGENT_GATEWAY, server.SUB_AGENT_COLLABORATION
+    old_gateway = server.AGENT_GATEWAY
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(server, "SUB_AGENT_COLLABORATION", service)
+    monkeypatch.setattr(server.SUB_AGENT_ACTIONS, "tasks", service)
+    monkeypatch.setattr(server.SUB_AGENT_ACTIONS, "scope", gateway.turns.scope)
     try:
         parent_result = gateway.turns.run_turn({
             "message": "PARENT_RESUME_TOOL_SENTINEL resume the child with its new question.",
@@ -230,4 +229,3 @@ def test_native_resume_tool_uses_trusted_parent_seed_and_delivers_continuation(t
     finally:
         service.shutdown(timeout_seconds=6)
         server.AGENT_GATEWAY = old_gateway
-        server.SUB_AGENT_COLLABORATION = old_service

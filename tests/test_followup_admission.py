@@ -1,3 +1,5 @@
+from tests.app_turn_fixture import bind_app_turns
+from backend.transport.http import turns as turn_routes
 import asyncio
 import threading
 from unittest.mock import AsyncMock, Mock
@@ -14,9 +16,10 @@ def test_rejected_followup_keeps_input_and_can_be_reclaimed(tmp_path, monkeypatc
     error.runtime_admitted = False
     gateway.turns.run_turn = Mock(side_effect=error)
     monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
+    bind_app_turns(monkeypatch, host, gateway)
     request = host.AgentRuntimeMessageRequest(message="do the requested task", session_id="s", clientTurnId="input", followupQueueId=queued["queueId"], followupLaneId="lane")
     with pytest.raises(host.HTTPException) as failure:
-        asyncio.run(host.app_agent_runtime_message(request))
+        asyncio.run(turn_routes.app_agent_runtime_message(request))
     item = gateway.turns.steering.list_runtime_followups(session_id="lane")[0]
     assert item["status"] == "paused"
     assert item["message"] == "do the requested task"
@@ -33,11 +36,12 @@ def test_followup_exception_uses_admission_and_exact_terminal_facts(tmp_path, mo
     error = RuntimeError("provider or response failed")
     error.runtime_admitted = admitted
     gateway.turns.run_turn = Mock(side_effect=error)
-    gateway.get_runtime_session = Mock(return_value={"status": recovery_status})
+    gateway.continuations.get_runtime_session = Mock(return_value={"status": recovery_status})
     monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
+    bind_app_turns(monkeypatch, host, gateway)
     request = host.AgentRuntimeMessageRequest(message="task", session_id="s", clientTurnId="input", followupQueueId=queued["queueId"], followupLaneId="lane")
     with pytest.raises((RuntimeError, host.HTTPException)):
-        asyncio.run(host.app_agent_runtime_message(request))
+        asyncio.run(turn_routes.app_agent_runtime_message(request))
     assert gateway.turns.steering.list_runtime_followups(session_id="lane")[0]["status"] == expected
 
 
@@ -76,10 +80,11 @@ def test_successful_runtime_is_consumed_even_if_response_projection_fails(tmp_pa
     queued = gateway.turns.steering.enqueue_runtime_followup({"sessionId": "lane", "clientTurnId": "input", "message": "task"})
     gateway.turns.run_turn = Mock(return_value={"ok": True})
     monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(host, "attach_agent_harness_journey_receipt", Mock(side_effect=RuntimeError("response projection failed")))
+    bind_app_turns(monkeypatch, host, gateway)
+    monkeypatch.setattr(host.TURN_COMPLETION, "attach", Mock(side_effect=RuntimeError("response projection failed")))
     request = host.AgentRuntimeMessageRequest(message="task", session_id="s", clientTurnId="input", followupQueueId=queued["queueId"], followupLaneId="lane")
     with pytest.raises(RuntimeError):
-        asyncio.run(host.app_agent_runtime_message(request))
+        asyncio.run(turn_routes.app_agent_runtime_message(request))
     assert gateway.turns.steering.list_runtime_followups(session_id="lane")[0]["status"] == "acked"
 
 
@@ -98,7 +103,7 @@ def test_queued_user_turn_waits_for_child_delivery_before_native_history_advance
     parent_resume = threading.Event()
     child_results = []
     dispatcher = Mock()
-    monkeypatch.setattr(host, "_CROSS_SESSION_CONVERSATION_SERVICE", dispatcher)
+    monkeypatch.setattr(host.CROSS_SESSION, "_service", dispatcher)
 
     def worker(_params, _cancel):
         assert worker_release.wait(5)
@@ -107,13 +112,13 @@ def test_queued_user_turn_waits_for_child_delivery_before_native_history_advance
     def deliver(event):
         dispatching.set()
         assert parent_resume.wait(5)
-        child_results.append(gateway.resume_runtime_task_after_sub_agent(event))
+        child_results.append(gateway.continuations.resume_runtime_task_after_sub_agent(event))
 
     registry = SubAgentTaskRegistry(
         tmp_path / "tasks", roles=[SubAgentRole("fixture", "Fixture", "Read the fixture.")],
         handlers={"fixture": worker}, task_finished=deliver,
-        wait_parent_idle=gateway.wait_runtime_session_idle,
-        parent_delivery_settled=host._notify_cross_session_runtime_available,
+        wait_parent_idle=gateway.continuations.wait_runtime_session_idle,
+        parent_delivery_settled=host.CROSS_SESSION.notify_available,
     )
     gateway.bind_runtime_subagent_control(
         active_parent_task_ids=registry.active_parent_task_ids, cancel_task=registry.cancel_task,
@@ -130,8 +135,9 @@ def test_queued_user_turn_waits_for_child_delivery_before_native_history_advance
     gateway.register_tool("vrcforge_delegate_subagent", "When to use: delegate a read. When NOT to use: write.",
                           "plan/preview", delegate, effect="session")
     monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
+    bind_app_turns(monkeypatch, host, gateway)
     monkeypatch.setattr(host, "TELEGRAM_SERVICE", Mock())
-    monkeypatch.setattr(host, "EVENT_BUS", Mock(broadcast=AsyncMock()))
+    monkeypatch.setattr(host.APP_TURNS, "events", Mock(broadcast=AsyncMock()))
     parent = {"sessionId": "parent", "clientTurnId": "initial", "projectRoot": str(tmp_path)}
     assert gateway.turns.run_turn({**parent, "message": "Read using the specialist."})["plan"]["reason"] == "sub_agent_pending"
     task_id = registry.list_tasks()["tasks"][0]["id"]
@@ -143,7 +149,7 @@ def test_queued_user_turn_waits_for_child_delivery_before_native_history_advance
 
     def assert_deferred():
         with pytest.raises(host.HTTPException) as failure:
-            asyncio.run(host.app_agent_runtime_message(request))
+            asyncio.run(turn_routes.app_agent_runtime_message(request))
         assert failure.value.status_code == 409
         assert failure.value.detail["code"] == "followup_queue_not_ready"
         assert gateway.turns.steering.list_runtime_followups(session_id="lane")[0]["status"] == "pending"
@@ -153,7 +159,7 @@ def test_queued_user_turn_waits_for_child_delivery_before_native_history_advance
     try:
         direct = host.AgentRuntimeMessageRequest(message="Next input", session_id="parent", clientTurnId="queued")
         with pytest.raises(host.HTTPException) as direct_failure:
-            asyncio.run(host.app_agent_runtime_message(direct))
+            asyncio.run(turn_routes.app_agent_runtime_message(direct))
         assert direct_failure.value.status_code == 409
         assert direct_failure.value.detail["businessStatus"]["code"] == "sub_agent_parent_delivery_pending"
         assert_deferred()
@@ -167,7 +173,7 @@ def test_queued_user_turn_waits_for_child_delivery_before_native_history_advance
     assert len(child_results) == 1 and child_results[0]["plan"]["nextStep"] == "done"
     assert registry.get_task(task_id)["task"]["parentContinuationStatus"] == "delivered"
     dispatcher.notify_runtime_available.assert_called_once()
-    sent = asyncio.run(host.app_agent_runtime_message(request))
+    sent = asyncio.run(turn_routes.app_agent_runtime_message(request))
     assert sent["plan"]["reply"] == "Queued input handled after the report."
     assert gateway.turns.steering.list_runtime_followups(session_id="lane")[0]["status"] == "acked"
     assert len(model.requests) == 3
@@ -183,14 +189,15 @@ def test_foreground_dispatch_keeps_queued_agent_relay_attributed(tmp_path, monke
     run = Mock(return_value={"ok": True, "sessionId": "session-b", "clientTurnId": turn_id})
     monkeypatch.setattr(gateway.turns, "run_turn", run)
     monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
+    bind_app_turns(monkeypatch, host, gateway)
     monkeypatch.setattr(host, "RUNTIME_QUEUE_PORT", gateway.turns.steering)
     monkeypatch.setattr(host, "TELEGRAM_SERVICE", Mock())
-    monkeypatch.setattr(host, "EVENT_BUS", Mock(broadcast=AsyncMock()))
+    monkeypatch.setattr(host.APP_TURNS, "events", Mock(broadcast=AsyncMock()))
     request = host.AgentRuntimeMessageRequest(
         message=relay, session_id="session-b", chatId="chat-b",
         clientTurnId=turn_id, followupQueueId=queued["queueId"], followupLaneId="chat-b",
     )
-    assert asyncio.run(host.app_agent_runtime_message(request))["ok"]
+    assert asyncio.run(turn_routes.app_agent_runtime_message(request))["ok"]
     runtime_params = run.call_args.args[0]
     assert runtime_params["message"] == relay
     assert "_humanUserMessageSource" not in runtime_params

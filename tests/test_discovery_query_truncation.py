@@ -73,11 +73,11 @@ def test_host_overlong_search_remains_read_only_and_returns_original_result_meta
         def read(self, *args, **kwargs):
             return snapshot
 
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.turns.runtime_planner, "_catalog", Catalog())
+    monkeypatch.setattr(dashboard_server.INTERNAL_TOOL_BLOCKS, "catalog", Catalog())
     session = "overlong-discovery-read-only"
     state = dashboard_server.AGENT_GATEWAY.runtime_sessions
     before = state.internal_tool_selections(session)
-    result = dashboard_server.load_internal_tool_block({
+    result = dashboard_server.INTERNAL_TOOL_BLOCKS.load({
         "sessionId": session, "query": QUERY, "tools": [],
         "projectContextActive": True, "exposureLayer": "planning",
     })
@@ -111,6 +111,6 @@ def test_exact_limit_does_not_truncate_valid_keywords():
     {"query": "   ", "tools": []},
 ])
 def test_truncation_does_not_admit_mixed_navigation_or_empty_queries(args):
-    result = dashboard_server.load_internal_tool_block(args)
+    result = dashboard_server.INTERNAL_TOOL_BLOCKS.load(args)
     assert result["ok"] is False
     assert result["mutationStarted"] is False

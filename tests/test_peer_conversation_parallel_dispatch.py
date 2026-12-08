@@ -9,6 +9,7 @@ import threading
 from backend.sessions import handoff as session_handoff_storage
 from backend.sessions import project_index as chat_project_index
 import dashboard_server as host
+from tests.cross_session_fixture import bind_cross_session
 from tests.test_native_runtime_gateway import setup_gateway
 
 
@@ -47,7 +48,7 @@ def test_background_relay_dispatch_overlaps_independent_chats_and_serializes_eac
     monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
     monkeypatch.setattr(host, "RUNTIME_QUEUE_PORT", gateway.turns.steering)
     monkeypatch.setattr(host, "EVENT_BUS", DashboardEventBus(host.DASHBOARD_LOGS.write_socket_warning))
-    monkeypatch.setattr(host, "_CROSS_SESSION_CONVERSATION_SERVICE", None)
+    bind_cross_session(monkeypatch, host, gateway)
     monkeypatch.setattr(chat_project_index, "chat_transcripts_path", lambda: tmp_path / "app-chats.json")
     monkeypatch.setattr(chat_project_index, "chat_project_index_path", lambda: tmp_path / "chat-projects.json")
     monkeypatch.setattr(chat_project_index, "CHAT_REQUESTED_PROJECT_PATHS", {})
@@ -58,7 +59,7 @@ def test_background_relay_dispatch_overlaps_independent_chats_and_serializes_eac
             "revision": 1, "projectPath": "", "projectType": "general", "items": [],
         }, "")
 
-    service = host.cross_session_conversation_runtime()
+    service = host.CROSS_SESSION.service()
 
     def request(action):
         return {"_trustedConversationContext": {

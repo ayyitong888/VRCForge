@@ -10,7 +10,7 @@ def test_lazy_component_tool_discovery_explains_safe_add_paths():
     modular_avatar = gateway.build_external_mcp_tools(
         "execution", ["integrations/modular-avatar"]
     )
-    tool_registry = gateway.build_tool_registry(exposure_layer="execution")["tools"]
+    tool_registry = gateway.registry_projection.build_tool_registry(exposure_layer="execution")["tools"]
     definitions = {
         tool["name"]: tool
         for tool in (*generic, *modular_avatar)

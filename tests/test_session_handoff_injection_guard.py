@@ -7,6 +7,8 @@ markers inside the transferred values are backslash-neutralized so the block
 cannot impersonate conversation turns or forge its own end.
 """
 from __future__ import annotations
+from tests.app_turn_fixture import bind_app_turns
+from backend.transport.http import turns as turn_routes
 from backend.context import prompt as legacy_prompt
 
 from backend.transport.ws import DashboardEventBus
@@ -95,7 +97,8 @@ def test_app_dispatch_binds_handoff_without_changing_human_source(tmp_path, monk
     reply = "  Original model wording.\r\n"
     gateway, model, _ = setup_gateway(tmp_path, [{"role": "assistant", "content": reply}] * 3)
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(dashboard_server, "EVENT_BUS", DashboardEventBus(dashboard_server.DASHBOARD_LOGS.write_socket_warning))
+    bind_app_turns(monkeypatch, dashboard_server, gateway)
+    monkeypatch.setattr(dashboard_server.APP_TURNS, "events", DashboardEventBus(dashboard_server.DASHBOARD_LOGS.write_socket_warning))
     monkeypatch.setattr(handoff_storage, "_load_handoff_chat", lambda chat_id, scope: {
         "id": chat_id, "sessionId": "bound-session", "projectPath": "",
     })
@@ -104,7 +107,7 @@ def test_app_dispatch_binds_handoff_without_changing_human_source(tmp_path, monk
     })
 
     def execute(session_id, turn):
-        return asyncio.run(dashboard_server.app_agent_runtime_message(dashboard_server.AgentRuntimeMessageRequest(
+        return asyncio.run(turn_routes.app_agent_runtime_message(dashboard_server.AgentRuntimeMessageRequest(
             chatId="target-chat", session_id=session_id, clientTurnId=turn, message=original,
         )))
 

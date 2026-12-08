@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.transport.http import turns as turn_routes
 
 from backend.transport.ws import DashboardEventBus
 
@@ -8,6 +9,7 @@ from unittest.mock import Mock
 from backend.sessions import handoff as session_handoff_storage
 from backend.sessions import project_index as chat_project_index
 import dashboard_server as host
+from tests.cross_session_fixture import bind_cross_session
 from tests.test_native_runtime_gateway import setup_gateway
 
 
@@ -30,15 +32,15 @@ def test_expired_relay_lease_recovers_existing_terminal_result_without_dispatch(
 
     # A restart happens after the runtime commits, before the queue ACK.
     restored, duplicate_model, _ = setup_gateway(tmp_path, [{"role": "assistant", "content": "Duplicate dispatch."}])
-    assert restored.get_runtime_session(session_id, client_turn_id=turn_id)["status"] == "completed"
+    assert restored.continuations.get_runtime_session(session_id, client_turn_id=turn_id)["status"] == "completed"
     monkeypatch.setattr(host, "AGENT_GATEWAY", restored)
     monkeypatch.setattr(host, "RUNTIME_QUEUE_PORT", restored.turns.steering)
     monkeypatch.setattr(host, "TELEGRAM_SERVICE", Mock())
     monkeypatch.setattr(host, "EVENT_BUS", DashboardEventBus(host.DASHBOARD_LOGS.write_socket_warning))
-    monkeypatch.setattr(host, "_CROSS_SESSION_CONVERSATION_SERVICE", None)
+    bind_cross_session(monkeypatch, host, restored)
     request = host.AgentRuntimeMessageRequest(message=input_text, session_id=session_id, chatId=lane,
                                              clientTurnId=turn_id, followupQueueId=queued["queueId"], followupLaneId=lane)
-    recovered = asyncio.run(host._execute_app_agent_runtime_message(request, human_user_message=False))
+    recovered = asyncio.run(host.APP_TURNS.execute(request, human_user_message=False))
     assert recovered["plan"]["reply"] == reply
     assert duplicate_model.requests == []
     assert restored.turns.steering.list_runtime_followups(session_id=lane)[0]["status"] == "acked"
@@ -47,13 +49,14 @@ def test_expired_relay_lease_recovers_existing_terminal_result_without_dispatch(
 def test_restarted_wake_chain_reaches_model_tool_and_human_restarts_it(tmp_path, monkeypatch):
     import json
     from fastapi import HTTPException
+    from tests.app_turn_fixture import bind_tool_blocks
     import pytest
     from tests.test_native_runtime_gateway import call
 
     def bind(gateway):
         monkeypatch.setattr(host, "AGENT_GATEWAY", gateway)
         monkeypatch.setattr(host, "RUNTIME_QUEUE_PORT", gateway.turns.steering)
-        monkeypatch.setattr(host, "_CROSS_SESSION_CONVERSATION_SERVICE", None)
+        bind_cross_session(monkeypatch, host, gateway)
 
     monkeypatch.setattr(host, "EVENT_BUS", DashboardEventBus(host.DASHBOARD_LOGS.write_socket_warning))
     monkeypatch.setattr(chat_project_index, "chat_transcripts_path", lambda: tmp_path / "app-chats.json")
@@ -69,7 +72,7 @@ def test_restarted_wake_chain_reaches_model_tool_and_human_restarts_it(tmp_path,
         }, "")["id"] == name
     source = {"chatId": "a", "sessionId": "session-a", "clientTurnId": "source-turn", "actionId": "start"}
     original = "  Check the original report verbatim.  "
-    started = host.cross_session_conversation_runtime().followup_task({
+    started = host.CROSS_SESSION.service().followup_task({
         "_trustedConversationContext": source, "chatId": "b", "message": original,
     })
     queue_id, turn_id = started["queueId"], started["clientTurnId"]
@@ -91,7 +94,7 @@ def test_restarted_wake_chain_reaches_model_tool_and_human_restarts_it(tmp_path,
     manual_return = call("manual-return-to-a", "followup_task", {"chatId": "a", "message": "Check A."})
     restored, model, _ = setup_gateway(tmp_path, [after_claim, return_to_a, reply, manual_return, reply])
     bind(restored)
-    service = host.cross_session_conversation_runtime()
+    service = host.CROSS_SESSION.service()
 
     def tool(params):
         outcome = service.followup_task(params)
@@ -101,11 +104,12 @@ def test_restarted_wake_chain_reaches_model_tool_and_human_restarts_it(tmp_path,
     restored.register_tool("vrcforge_followup_task", "When to use: delegate work. When NOT to use: edit.",
                            "plan/preview", tool, effect="session")
     restored.register_tool("vrcforge_load_internal_tool_block", "When to use: load. When NOT to use: write.",
-                           "read/debug", host.load_internal_tool_block, effect="session")
+                           "read/debug", host.INTERNAL_TOOL_BLOCKS.load, effect="session")
     restored.turns.runtime_planner._catalog = host.create_runtime_planner_catalog()
+    bind_tool_blocks(monkeypatch, host, restored)
 
     def run_queued(project=None):
-        return asyncio.run(host.app_agent_runtime_message(host.AgentRuntimeMessageRequest(
+        return asyncio.run(turn_routes.app_agent_runtime_message(host.AgentRuntimeMessageRequest(
             chatId="b", session_id="session-b", clientTurnId=turn_id,
             message="tampered foreground request", followupQueueId=queue_id, followupLaneId="b",
             projectPath=project,
@@ -123,7 +127,7 @@ def test_restarted_wake_chain_reaches_model_tool_and_human_restarts_it(tmp_path,
     assert restored.turns.steering.list_runtime_followups(session_id="a") == []
     assert restored.turns.steering.list_runtime_followups(session_id="b")[0]["status"] == "acked"
 
-    manual = asyncio.run(host.app_agent_runtime_message(host.AgentRuntimeMessageRequest(
+    manual = asyncio.run(turn_routes.app_agent_runtime_message(host.AgentRuntimeMessageRequest(
         chatId="b", session_id="session-b", clientTurnId="manual-b", message="Please ask A for a second check.",
     )))
     assert manual["plan"]["reply"] == reply["content"], (manual["plan"], outcomes)

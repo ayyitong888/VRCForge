@@ -882,7 +882,7 @@ def test_dashboard_process_discovery_unavailable_or_failed_stays_blocked(
                 r"C:\fixture\UnityProject",
             )
             scoped.setattr(workspace_selection.DASHBOARD_STATE, "unity_editor_path", __file__)
-            scoped.setattr(dashboard_server.AGENT_GATEWAY, "build_tool_registry", _tool_registry)
+            scoped.setattr(dashboard_server.AGENT_GATEWAY.registry_projection, "build_tool_registry", _tool_registry)
             scoped.setattr(
                 dashboard_server.KNOW_YOURSELF_READINESS,
                 "_ports",
@@ -956,7 +956,7 @@ def test_dashboard_preserves_optional_read_only_readiness_tool(monkeypatch: Any)
     )
     monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "selected_project_path", r"C:\fixture\UnityProject")
     monkeypatch.setattr(workspace_selection.DASHBOARD_STATE, "unity_editor_path", __file__)
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY, "build_tool_registry", _tool_registry)
+    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.registry_projection, "build_tool_registry", _tool_registry)
     monkeypatch.setattr(
         dashboard_server.KNOW_YOURSELF_READINESS,
         "_ports",

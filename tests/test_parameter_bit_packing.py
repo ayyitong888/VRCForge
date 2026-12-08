@@ -1165,8 +1165,12 @@ def test_fastapi_preview_request_and_approved_execution_chain(
     )
     requests = dashboard_server.EXTERNAL_AGENT_REQUESTS
     monkeypatch.setattr(requests, "calls", gateway.tool_calls)
-    monkeypatch.setattr(requests, "guard_project_scope", gateway._guard_external_mcp_project_scope)
+    monkeypatch.setattr(requests, "guard_project_scope", gateway.external_project_scope.bind)
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(dashboard_server.APPROVAL_DECISIONS, "transactions", gateway.approval_transactions)
+    monkeypatch.setattr(dashboard_server.APPROVAL_DECISIONS, "continuations", gateway.continuations)
+    monkeypatch.setattr(dashboard_server.APPROVAL_DECISIONS, "goals", gateway.goal)
+    monkeypatch.setattr(dashboard_server.APPROVAL_DECISIONS, "runs", gateway.runtime_runs)
     dashboard_server.register_agent_gateway_tools()
     config = gateway.external_config.ensure_config()
     config.enabled = True

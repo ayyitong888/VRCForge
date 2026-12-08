@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.application.turns import agent_runtime_request_payload
 
 
 import json
@@ -97,7 +98,7 @@ def test_runtime_payload_keeps_general_directory_out_of_unity_tool_context(tmp_p
         {"message": "inspect this repository", "projectPath": str(plain), "projectType": "general"}
     )
 
-    payload = dashboard_server.agent_runtime_request_payload(request)
+    payload = agent_runtime_request_payload(request)
 
     assert payload["projectType"] == "general"
     assert payload["_projectType"] == "general"
@@ -112,7 +113,7 @@ def test_exact_turn_steer_preserves_general_project_type(tmp_path: Path, monkeyp
         captured.update(payload)
         return {"accepted": True, "mode": "steer", "status": "accepted"}
 
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.turns.steering, "submit_runtime_steer", submit)
+    monkeypatch.setattr(dashboard_server.RUNTIME_QUEUE_PORT, "submit_runtime_steer", submit)
     with TestClient(dashboard_server.app) as client:
         response = client.post(
             "/api/app/agent/runs/queue",

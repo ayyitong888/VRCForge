@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import ast
 import json
 import shutil
@@ -1320,7 +1322,10 @@ def test_manual_shell_card_grants_one_project_and_structured_prefix(tmp_path, mo
     if not shutil.which(agent_shell_service.resolve_powershell_executable()):
         pytest.skip("PowerShell parser is required for Shell prefix approval")
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
-    monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+    decisions = replace(
+        dashboard_server.APPROVAL_DECISIONS, transactions=gateway.approval_transactions,
+        goals=gateway.goal, desktop=gateway.desktop, shell=gateway.shell, continuations=gateway.continuations,
+    )
     config = gateway.external_config.ensure_config()
     config.enabled = True
     config.execution_mode = "approval"
@@ -1366,7 +1371,7 @@ def test_manual_shell_card_grants_one_project_and_structured_prefix(tmp_path, mo
     assert first["approval"]["allowFutureEligible"] is True
     assert len(applied) == 0
     once = AgentApprovalScopeRequest(expectedProjectRoot=str(project), globalOnly=False)
-    asyncio.run(dashboard_server.app_agent_approve_and_execute(first["approval_id"], once))
+    asyncio.run(decisions.approve(first["approval_id"], once))
     assert len(applied) == 1
     assert not gateway.external_config.ensure_config().project_category_allow_rules
 
@@ -1374,7 +1379,7 @@ def test_manual_shell_card_grants_one_project_and_structured_prefix(tmp_path, mo
     assert parse_calls == 0
     assert remembered["status"] == "pending_approval"
     future = AgentApprovalScopeRequest(expectedProjectRoot=str(project), globalOnly=False, allowFutureCategory=True)
-    asyncio.run(dashboard_server.app_agent_approve_and_execute(remembered["approval_id"], future))
+    asyncio.run(decisions.approve(remembered["approval_id"], future))
     assert len(applied) == 2
     saved_rules = gateway.external_config.ensure_config().project_category_allow_rules
     assert len(saved_rules) == 1

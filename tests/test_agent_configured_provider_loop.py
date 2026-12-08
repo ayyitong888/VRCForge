@@ -53,14 +53,14 @@ def _isolated_gateway(tmp_path) -> Iterator[object]:
     continuations_running = gateway.turns._runtime_continuation_accepting
     configure_paths(gateway, tmp_path / "gateway-config.json", tmp_path / "gateway-audit")
     if not continuations_running:
-        gateway.start_runtime_continuations()
+        gateway.continuations.start_runtime_continuations()
     if not was_accepting:
         dashboard_server._RUNTIME_PLANNER_MODEL.workers.start()
     try:
         yield gateway
     finally:
         if not continuations_running:
-            gateway.shutdown_runtime_continuations()
+            gateway.continuations.shutdown_runtime_continuations()
         if not was_accepting:
             dashboard_server._RUNTIME_PLANNER_MODEL.workers.shutdown(timeout_seconds=1.0)
         configure_paths(gateway, *old_paths)

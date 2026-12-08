@@ -286,8 +286,8 @@ def test_planning_query_filters_write_tools_before_search(monkeypatch):
         def read(self, exposure_layer, *, project_context_active=True):
             return catalog
 
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.turns.runtime_planner, "_catalog", Catalog())
-    result = dashboard_server.load_internal_tool_block({
+    monkeypatch.setattr(dashboard_server.INTERNAL_TOOL_BLOCKS, "catalog", Catalog())
+    result = dashboard_server.INTERNAL_TOOL_BLOCKS.load({
         "sessionId": "discovery-planning-filter",
         "query": "FX animator",
         "tools": [],
@@ -344,7 +344,7 @@ def test_repeated_loader_call_reuses_session_without_second_state_mutation(monke
         def read(self, exposure_layer, *, project_context_active=True):
             return catalog
 
-    monkeypatch.setattr(dashboard_server.AGENT_GATEWAY.turns.runtime_planner, "_catalog", Catalog())
+    monkeypatch.setattr(dashboard_server.INTERNAL_TOOL_BLOCKS, "catalog", Catalog())
     state = dashboard_server.AGENT_GATEWAY.runtime_sessions
     original = type(state).load_internal_tool_block_selected
     mutations = []
@@ -362,8 +362,8 @@ def test_repeated_loader_call_reuses_session_without_second_state_mutation(monke
         "projectContextActive": True,
     }
 
-    first = dashboard_server.load_internal_tool_block(dict(params))
-    second = dashboard_server.load_internal_tool_block(dict(params))
+    first = dashboard_server.INTERNAL_TOOL_BLOCKS.load(dict(params))
+    second = dashboard_server.INTERNAL_TOOL_BLOCKS.load(dict(params))
 
     assert first["status"] == "loaded"
     assert second["status"] == "reused"

@@ -1,3 +1,4 @@
+from backend.transport.http import turns as turn_routes
 import asyncio
 import json
 from unittest.mock import patch
@@ -33,7 +34,7 @@ def test_pagination_only_publishes_the_accepted_final_in_live_and_saved_history(
         "nextRequest": {"tool": "vrcforge_read_text_file", "arguments": {"path": "notes.txt", "offset": 1}},
     }
     response = run(gateway, tmp_path)
-    saved = gateway.get_runtime_session("native-session", client_turn_id="native-turn")["response"]
+    saved = gateway.continuations.get_runtime_session("native-session", client_turn_id="native-turn")["response"]
     for turn in (response, saved):
         assert [message["text"] for message in turn["plan"]["publicMessages"]
                 if message["phase"] == "final_answer"] == [last]
@@ -105,7 +106,7 @@ def test_gesture_manager_observation_and_model_reply_keep_separate_states(tmp_pa
     assert finals[-1]["summary"] == REPORT and finals[-1]["messageId"], terminal
     assert finals[-1]["authorRole"] == "model"
     assert sum(final["summary"] == REPORT for final in finals) == 1
-    saved = gateway.get_runtime_session("native-session", client_turn_id="native-turn")["response"]["plan"]
+    saved = gateway.continuations.get_runtime_session("native-session", client_turn_id="native-turn")["response"]["plan"]
     assert saved["reply"] == REPORT
     assert saved.get("businessStatus") == result["plan"].get("businessStatus")
     read = next(step for step in result["steps"] if step.get("tool") == POLL)
@@ -157,7 +158,7 @@ def test_dashboard_http_status_does_not_turn_business_failures_into_hard_errors(
         patch.object(dashboard_server.AGENT_GATEWAY.turns, "run_turn", side_effect=error),
         pytest.raises(dashboard_server.HTTPException) as caught,
     ):
-        asyncio.run(dashboard_server.app_agent_runtime_message(request))
+        asyncio.run(turn_routes.app_agent_runtime_message(request))
     assert caught.value.status_code == status
     assert caught.value.detail[channel]["code"] == code
     assert ("hardError" in caught.value.detail) is (channel == "hardError")

@@ -70,13 +70,14 @@ async def _worker(root):
         server.AGENT_GATEWAY._approvals[approval_id] = {
             "id": approval_id, "status": "pending", "projectRoot": scope,
             "sessionId": session, "createdAt": "2026-10-12T00:00:00+00:00"}
+    from backend.application.approvals import ApprovalDecisionError
     approval_port = server.TELEGRAM_SERVICE.approval_port
     assert [row["id"] for row in await approval_port.list_pending("", "approval-session")] == ["general-fixture"]
     assert [row["id"] for row in await approval_port.list_pending(str(project), "approval-session")] == ["project-fixture"]
     try:
         await approval_port.decide("project-fixture", "", False)
         raise AssertionError("general scope accepted a project approval")
-    except server.HTTPException as error:
+    except ApprovalDecisionError as error:
         assert error.status_code == 409
     rejected = await approval_port.decide("general-fixture", "", False)
     assert rejected["ok"] is True
@@ -140,7 +141,7 @@ async def _worker(root):
         assert response.status_code == 200, response.text
         assert any(row["questionId"] == question_id and row["status"] == "answered" and row["answer"] == "yes"
                    for row in response.json()["questions"])
-    snapshot = server._telegram_chat_snapshot()
+    snapshot = server.TELEGRAM_ACTIONS.chat_snapshot()
     assert snapshot["sourceRevisions"] == snapshot["sources"]
     assert isinstance(snapshot["sourceRevisions"], list)
     observed = []
@@ -149,7 +150,7 @@ async def _worker(root):
         assert human_user_message is True and browser_available is False
         observed.append(request)
         return {"ok": True, "response": "isolated wiring response", "status": "completed"}
-    server._execute_app_agent_runtime_message = capture_validated_request
+    server.TELEGRAM_ACTIONS.execute = capture_validated_request
     runtime = server.TELEGRAM_SERVICE.runtime_factory(lambda _event: None)
     try:
         chat = await runtime.create_session(str(project), "Wiring smoke")

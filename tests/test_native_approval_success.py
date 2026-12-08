@@ -103,7 +103,7 @@ def test_native_pending_write_approval_apply_resume_readback_and_final_evidence(
     assert applied["result"]["readback"] == {"text": "hello"}
     assert len(handler_calls) == 1
 
-    resumed = gateway.resume_runtime_task_after_approval(approval, applied)
+    resumed = gateway.continuations.resume_runtime_task_after_approval(approval, applied)
     assert resumed is not None
     assert resumed["plan"]["nextStep"] == "done"
     snapshot = next(iter(gateway._runtime_session_state._native_conversations.values()))
@@ -180,7 +180,7 @@ def test_inline_frozen_approval_is_admitted_once_through_resume(tmp_path, monkey
     monkeypatch.setattr(store, "_write_atomic", write)
     monkeypatch.setattr(history_format, "normalize_compaction_recovery", count)
     if commit_recovers:
-        resumed = gateway.resume_runtime_task_after_approval(approval, applied)
+        resumed = gateway.continuations.resume_runtime_task_after_approval(approval, applied)
         assert resumed["plan"]["nextStep"] == "done"
         saved = state.native_conversation(session, binding=binding)
         assert saved == store.load(session, binding)["native"]
@@ -190,7 +190,7 @@ def test_inline_frozen_approval_is_admitted_once_through_resume(tmp_path, monkey
         assert sum(m.get("tool_call_id") == "write" for m in saved["messages"]) == 1
     else:
         with pytest.raises(PermissionError, match="recovery file is read-only"):
-            gateway.resume_runtime_task_after_approval(approval, applied)
+            gateway.continuations.resume_runtime_task_after_approval(approval, applied)
         assert not target.exists()
         assert state.native_conversation(session, binding=binding) == before
         assert durable_path.read_bytes() == durable_before
@@ -242,7 +242,7 @@ def test_large_native_pending_approval_uses_durable_history_reference(tmp_path: 
     assert "_nativeConversation" not in restored["taskContext"]
     restarted.approval_transactions.approve(approval_id)
     applied = restarted.approval_transactions.apply_approved({"approval_id": approval_id})
-    resumed = restarted.resume_runtime_task_after_approval(restored, applied)
+    resumed = restarted.continuations.resume_runtime_task_after_approval(restored, applied)
     assert resumed is not None and resumed["plan"]["nextStep"] == "done"
     assert len(handler_calls) == 0 and len(restarted_calls) == 1
 
@@ -270,7 +270,7 @@ def test_native_revision_preserves_same_call_rejection_without_reexecuting_handl
     revision = gateway.approval_transactions.request_approval_revision(
         approval_id, reason="Use a different target."
     )
-    resumed = gateway.resume_runtime_task_after_approval(
+    resumed = gateway.continuations.resume_runtime_task_after_approval(
         approval, revision, revision_requested=True
     )
 
@@ -307,7 +307,7 @@ def test_native_approval_freeze_isolated_from_later_same_session_history(tmp_pat
     restarted.approval_transactions.approve(approval_id)
     applied = restarted.approval_transactions.apply_approved({"approval_id": approval_id})
     with pytest.raises(AgentGatewayError, match="already been settled|earlier user turn|pending"):
-        restarted.resume_runtime_task_after_approval(restored, applied)
+        restarted.continuations.resume_runtime_task_after_approval(restored, applied)
     assert len(calls) == 1
     assert resumed_model.requests == []
     native_files = list((project / "audit" / "native-history").glob("*.json"))
@@ -347,7 +347,7 @@ def test_native_pending_restart_approve_executes_once_and_resumes_from_durable_s
     assert applied["result"]["readback"] == {"text": "hello"}
     assert len(restarted_calls) == 1 and original_calls == []
 
-    resumed = restarted.resume_runtime_task_after_approval(restored, applied)
+    resumed = restarted.continuations.resume_runtime_task_after_approval(restored, applied)
     assert resumed is not None and resumed["plan"]["nextStep"] == "done"
     assert len(original_model.requests) == 2
     assert len(resumed_model.requests) == 1
@@ -375,7 +375,7 @@ def test_native_pending_restart_approve_executes_once_and_resumes_from_durable_s
     ]
     assert "private-fixture-replay" not in json.dumps(resumed)
     # Repeated delivery of the same terminal approval cannot execute or sample again.
-    assert restarted.resume_runtime_task_after_approval(restored, applied) is None
+    assert restarted.continuations.resume_runtime_task_after_approval(restored, applied) is None
     assert (project / "Assets" / "out.txt").read_bytes() == b"hello"
     assert len(restarted_calls) == 1 and len(resumed_model.requests) == 1
 

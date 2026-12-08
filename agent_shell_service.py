@@ -221,6 +221,9 @@ class AgentShellService:
         self._thread_admission.scan_spawn_attempted = True
         return spawn(argv, cwd, environment)
 
+    def bind_session_finished(self, finished: Callable[[dict[str, Any]], None]) -> None:
+        self._ports = replace(self._ports, session_finished=finished)
+
     def bind_project_path_guard(self, provider: Callable[[], Any]) -> None:
         """Bind the cooperative registered-project guard used by shared Shell."""
 

@@ -1,39 +1,44 @@
 from __future__ import annotations
 
+from backend.application.turns import AppTurns
+from backend.application.turn_completion import TurnCompletion
+from backend.application.compaction import ManualCompaction
+from backend.application.tool_blocks import InternalToolBlocks
+from backend.application.mcp_selection import McpSelection
+from backend.transport.http import turns as turn_routes, mcp_selection as selection_routes
+from profiled_tool_registry import ProfiledToolRegistry
 from backend.host import cli as host_cli, settings as host_settings
 from backend.host import (
+    register_controls,
     register_previews,
     register_reads,
     register_workflows,
     register_writes,
 )
-from backend.tools.general import general_web_fetch_tool, general_web_search_tool, register_general_tools
+from backend.tools.general import register_general_tools
 import asyncio
 import copy
-import hashlib
 import json
 import math
 import os
 import subprocess
-import re
 import secrets
 import shutil
 import socket
 import sys
 import time
 from collections import deque
-from contextlib import ExitStack, nullcontext
-from dataclasses import field, replace
+from dataclasses import field
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
 from threading import Lock, RLock
-from typing import Any, Callable, Mapping
+from typing import Any
 
 AGENT_MCP_STDIO_MODE = "--agent-mcp-stdio" in sys.argv
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
-from runtime_error_schema import runtime_error, runtime_error_from_exception, runtime_failure_channel
+from runtime_error_schema import runtime_error, runtime_error_from_exception
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -61,7 +66,7 @@ from backend.common.values import (
     utc_now_iso,
 )
 from backend.external.config import roslyn_available
-from backend.tools.contracts import AgentGatewayError, normalize_exposure_layer
+from backend.tools.contracts import AgentGatewayError
 
 from backend.application import workspace as workspace_application
 from backend.transport.http.workspace import build_bootstrap_router, build_health_router, build_workspace_router
@@ -74,10 +79,11 @@ from backend.application import adjustments as adjustments_application
 from backend.application import checkpoints as checkpoints_application
 from backend.application import recoveries as recoveries_application
 from backend.approval.recovery import RecoveryReadback, broadcast_agent_recoveries
+from backend.application.cross_session import CrossSessionDelivery
+from backend.application import handoff as handoff_application
+from backend.application import questions as question_application, subagents as subagent_application
 from backend.application import projects as projects_application
 from backend.application import memory as memory_application, reflection as reflection_application
-from backend.sessions import handoff as session_handoff_storage
-from backend.sessions import attachments
 from backend.sessions import history as session_history
 from backend.sessions import project_index
 from backend.sessions import transcripts
@@ -93,7 +99,12 @@ from backend.transport.auth import (
     artifact_route_requires_auth,
     is_cors_preflight_request,
 )
-from backend.transport.errors import http_error_detail, runtime_http_error, to_http_exception, with_supervised_write_http_errors, with_unity_http_errors
+from backend.transport.errors import (
+    http_error_detail,
+    to_http_exception,
+    with_supervised_write_http_errors,
+    with_unity_http_errors,
+)
 from backend.transport.http.access import build_router as build_access_router
 from backend.transport.http.connectors import build_app_connectors_router, build_connectors_router
 from backend.transport.http.desktop import build_computer_use_grants_router, build_desktop_actions_router
@@ -136,7 +147,9 @@ from backend.transport.http.wardrobe import build_wardrobe_http_router
 from backend.transport.http.protection import build_protection_http_router
 from backend.transport.http.shaders import build_shader_http_router
 from backend.transport.http.vision import build_vision_http_router
-from backend.transport.http.handoff import build_handoff_fork_router, build_handoff_read_router
+from backend.transport.http.handoff import (
+    build_handoff_action_router, build_handoff_fork_router, build_handoff_read_router, build_handoff_send_router,
+)
 from backend.transport.http.home import build_router as build_home_router
 from backend.application.goals import BackgroundGoalActions
 from backend.transport.http import goals as goal_routes
@@ -144,33 +157,20 @@ from backend.transport.http.progress import build_progress_router
 from backend.transport.http import questions as question_routes
 from backend.transport.http import subagents as subagent_routes
 from backend.transport.http.runs import build_runs_http_routes
-from backend.sessions import timeline as run_timeline
 from dashboard_foundation import read_vrcforge_version
 from bounded_process import BoundedProcessResult, run_bounded_process
 from alcom_litedb_reader import read_alcom_litedb_projects
 from backend.host import updates
 from agent_command_safety import normalize_filesystem_path
-from general_agent_tools import (
-    GENERAL_AGENT_WEB_TOOL_METADATA,
-    extract_explicit_local_roots,
-)
 from pdf_document_reader import read_pdf_path
 from external_tool_result_contract import build_external_tool_error
 from agent_unity_path_guard import UNITY_PROJECT_ACCESS
 from backend.workspace import connection as workspace_connection, guard as workspace_guard
 from backend.workspace.connection import build_agent_connection_request, build_agent_dashboard_request
-from backend.context import observations as context_observations, resources as context_resources, selection as context_selection
+from backend.context import observations as context_observations, resources as context_resources
 from backend.tools import scoped_catalog
-from internal_tool_blocks import (
-    CANONICAL_TOOL_BLOCKS,
-    build_internal_tool_block_tree,
-    canonical_tool_tree,
-    group_tool_selection,
-    project_internal_tool_block_level,
-    resolve_internal_tool_block_selector,
-)
 from agent_completion_verifier import UnityConsoleCompletionVerifier
-from agent_harness_journey import JourneyReceiptError, RuntimeJourneyReceiptAuthority
+from agent_harness_journey import RuntimeJourneyReceiptAuthority
 from agent_visual_capture_evidence import ManagedVisualCaptureAuthority
 from scene_capture_preview import publish_scene_capture_preview
 
@@ -184,21 +184,7 @@ from agent_gateway import (
     create_agent_mcp_app,
 )
 from external_installed_skill_registry import ExternalInstalledSkillRegistryService
-from agent_question_service import (
-    AgentQuestionServiceError,
-    ASK_USER_USAGE_INSTRUCTION,
-    QUESTION_CONFIRMATION_INSTRUCTION,
-    QUESTION_LANGUAGE_INSTRUCTION,
-    CALL_USER_USAGE_INSTRUCTION,
-)
-from backend.sessions.queue import AGENT_RELAY_INPUT_PREFIX, cross_session_wake_chain
-from cross_session_conversation_service import (
-    CrossSessionConversationError,
-    CrossSessionConversationService,
-)
-from agent_runtime_event_projection import is_sub_agent_wait, project_runtime_turn_event
 import runtime_queue_port as runtime_queue_ports
-from backend.tasks.goals import AgentGoalServiceError
 from backend.approval import review as approval_review
 from authoritative_unity_writes import (
     AuthoritativeUnityWriteError,
@@ -231,13 +217,11 @@ from backend.transport.http.system import APP_INTERNAL_SHUTDOWN_PATH, build_rout
 from backend_owner_lease import BackendOwnerLease
 from background_goal_delivery import (
     BackgroundGoalDeliveryCoordinator,
-    BackgroundGoalDeliveryError,
     GoalEventPort,
     GoalLifecyclePort,
     RuntimeExecutionPort,
 )
 from background_goal_runtime import (
-    PHASE_TIMEOUT_SECONDS,
     ProviderPreflightCache,
     RuntimeLaneBudget,
 )
@@ -302,10 +286,7 @@ from scene_asset_duplicate import (
     TOOL_NAME as SCENE_ASSET_DUPLICATE_TOOL,
     build_wrapper_arguments as build_scene_asset_duplicate_wrapper_arguments,
 )
-from context_compaction import ContextCompactionInputError, compact_context, estimate_compaction_prompt_tokens
-from session_handoff import SessionHandoffError
-from session_handoff_chat_port import ChatPortConflict, SessionHandoffChatPort
-from session_handoff_service import SessionHandoffService
+from context_compaction import compact_context
 from developer_options_guard import DeveloperOptionsGuard
 from backend.application import settings as settings_workflow
 from backend.transport.http.settings import build_settings_router
@@ -369,14 +350,14 @@ from backend.reflection import scheduler as review_scheduler, service as reflect
 from backend.transport.http.reflection import build_reflection_router
 from backend.transport.http.oauth import build_chatgpt_oauth_router
 from backend.transport.http.providers import build_configuration_router, build_provider_tools_router
-from telegram_bot_routes import build_telegram_router
+from backend.application import telegram as telegram_application
+from backend.transport.http.telegram import build_telegram_router
 from telegram_bot_service import TelegramBotService
 from telegram_bot_settings import TelegramSettings
 from telegram_dashboard_integration import make_telegram_runtime_factory
-from channel_dashboard_integration import DashboardChannelApprovals, DashboardChannelPermissions
 from telegram_dashboard_monitor import TelegramDashboardMonitorMapper
 from channel_runtime_recovery import ChannelRuntimeRecovery
-from telegram_bot_questions import TelegramBotQuestions, TelegramQuestionError
+from telegram_bot_questions import TelegramBotQuestions
 from memory_review_provider import invoke_memory_provider
 from memory_review_runtime import MemoryReviewIdleGate, MemoryReviewRuntimeCoordinator
 from optimization_service import (
@@ -484,7 +465,7 @@ from prepared_outfit_import_workflow_service import (
     verify_unitypackage_asset_content,
 )
 import outfit_import_planner as outfit_import_planner_domain
-from mcp_trigger_selection import SelectionReceiptAuthority, plan_mcp_tool_selection, tools_for_exposure_layer
+from mcp_trigger_selection import SelectionReceiptAuthority
 import outfit_package_inspector as outfit_package_inspector_domain
 from outfit_package_inspector import normalize_archive_name
 from runtime_settings_safety import (
@@ -508,7 +489,6 @@ from backend.providers.model_catalog_service import (
     ProviderModelCatalogService,
 )
 from backend.providers.configuration_service import (
-    ProviderConfigurationBusyError,
     ProviderApiConfig,
     ProviderConfigurationPersistencePorts,
     ProviderConfigurationPolicyPorts,
@@ -532,13 +512,10 @@ from provider_vision_service import (
     ProviderVisionService,
     ProviderVisionStatePorts,
 )
-from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION as RUNTIME_PLANNER_EXECUTION_LAYER
-from backend.context.budget import RUNTIME_CONTEXT_COMPACTION_TRIGGER_RATIO
 from backend.agent.planner import RuntimePlannerService
-from backend.compaction import handoff as compaction_handoff
 from backend.agent import compaction as turn_compaction
 from backend.agent import model as runtime_model
-from backend.providers import errors as provider_errors, turn_model
+from backend.providers import turn_model
 from shader_vision_protection_service import (
     ProtectionWorkflowPorts,
     ShaderVisionProtectionService,
@@ -547,7 +524,6 @@ from shader_vision_protection_service import (
 )
 from sub_agent_delegate import build_sub_agent_role_handlers, build_sub_agent_roles
 from sub_agent_collaboration_service import SubAgentCollaborationPorts, SubAgentCollaborationService, SubAgentExecutionPorts
-import vrchat_blendshape_agent as model_sdk
 from vrchat_blendshape_agent import (
     DEFAULT_LLM_PROVIDER,
     DEFAULT_MVP_EXPORT_PATH,
@@ -781,26 +757,10 @@ from dashboard_api_models import (
     ManagedVisionAuditMultiRequest,
     AgentRuntimeMessageRequest,
     AgentHarnessJourneyReceiptRequest,
-    AgentRuntimeCancelRequest,
-    AgentGoalWakeRequest,
-    AgentQuestionAnswerRequest,
-    AgentApprovalRevisionRequest,
-    AgentApprovalScopeRequest,
     ChatTranscriptsRequest,
-    SessionHandoffSendRequest,
-    SubAgentCreateRequest,
-    SubAgentResumeRequest,
-    SubAgentMergeRequest,
-    SubAgentHandoffAckRequest,
     McpSelectionAcceptanceRequest,
-    McpSelectionAcceptanceVerifyRequest,
     AgentCompactRequest,
 )
-
-
-APPROVAL_REVISION_REASON_CODES = frozenset({
-    "wrong_arguments", "wrong_target", "insufficient_context", "policy_objection", "other",
-})
 
 
 app = FastAPI(title="VRCForge Dashboard", version=read_vrcforge_version())
@@ -997,8 +957,8 @@ unity_editor.load_dashboard_settings = load_dashboard_settings
 
 vision_audit.PROVIDER_VISION = ProviderVisionService(
     ProviderVisionStatePorts(
-        main_config=lambda: provider_vision.main_config(PROVIDER_CONFIGURATION.current_api_config()),
-        profile_config=lambda: provider_vision.profile_config(PROVIDER_CONFIGURATION.current_vision_config()),
+        main_config=partial(provider_vision.main_config, PROVIDER_CONFIGURATION),
+        profile_config=partial(provider_vision.profile_config, PROVIDER_CONFIGURATION),
     ),
     PROVIDER_VISION_POLICY,
     ProviderVisionSdkRunner(PROVIDER_VISION_POLICY),
@@ -1067,7 +1027,7 @@ KNOW_YOURSELF_READINESS = KnowYourselfReadinessService(
         process_matches_project=lambda process, project_root: workspace_processes.unity_process_exactly_matches_project(process, project_root),
         read_compile_errors=lambda params: unity_job_status.read_agent_compile_errors(params),
         normalize_path=lambda value: normalize_path_string(value),
-        build_tool_registry=lambda: AGENT_GATEWAY.build_tool_registry(),
+        build_tool_registry=lambda: AGENT_GATEWAY.registry_projection.build_tool_registry(),
         build_skill_registry=lambda: AGENT_GATEWAY.skills.build_skill_registry(),
         permission_state=lambda: AGENT_GATEWAY.approval_transactions.permission_state(),
         project_snapshot=lambda: workspace_selection.PROJECT_SNAPSHOT_SELECTION.project_snapshot_payload(use_cache=True, refresh_async=False),
@@ -1076,121 +1036,6 @@ KNOW_YOURSELF_READINESS = KnowYourselfReadinessService(
     )
 )
 memory_review_idle_gate = MemoryReviewIdleGate()
-
-
-def attach_agent_harness_journey_receipt(payload: dict[str, Any]) -> dict[str, Any]:
-    """Attach a receipt only after the complete Runtime-owned journey validates."""
-
-    if is_sub_agent_wait(ensure_dict(payload.get("plan"))):
-        return payload
-    if isinstance(payload.get("harnessJourneyReceipt"), dict):
-        return payload
-    try:
-        receipt = AGENT_HARNESS_JOURNEY_RECEIPTS.issue(payload)
-    except JourneyReceiptError:
-        return payload
-    return {**payload, "harnessJourneyReceipt": receipt}
-
-
-def persist_runtime_turn_journey_receipt(payload: dict[str, Any]) -> dict[str, Any] | None:
-    """Persist only the safe terminal projection after a receipt is issued."""
-
-    projected = project_runtime_turn_event(payload)
-    if projected is None:
-        return None
-    if isinstance(projected.get("harnessJourneyReceipt"), dict):
-        completion = ensure_dict(ensure_dict(projected.get("plan")).get("taskCompletion"))
-        try:
-            AGENT_GATEWAY.runtime_runs.append(
-                {
-                    "event": "runtime_turn_journey_receipt_issued",
-                    "status": str(completion.get("status") or "completed")[:40],
-                    "sessionId": projected["sessionId"],
-                    "turnId": projected["turnId"],
-                    "clientTurnId": projected.get("clientTurnId") or "",
-                    "continuationEvent": projected,
-                }
-            )
-        except Exception as exc:  # noqa: BLE001 - task completion must remain visible.
-            try:
-                DASHBOARD_LOGS.emit_log(
-                    "warning",
-                    "agent",
-                    "Harness journey receipt persistence failed; publishing the task result without release evidence.",
-                    {"errorType": type(exc).__name__},
-                    essential=True,
-                )
-            except Exception:  # noqa: BLE001 - logging cannot suppress task completion.
-                pass
-            projected = dict(projected)
-            projected.pop("harnessJourneyReceipt", None)
-    return projected
-
-
-def _notify_cross_session_runtime_available() -> None:
-    cross_session = globals().get("_CROSS_SESSION_CONVERSATION_SERVICE")
-    if cross_session is not None:
-        cross_session.notify_runtime_available()
-
-
-def broadcast_runtime_turn_completed(payload: dict[str, Any]) -> None:
-    """Publish the next visible boundary of an app-owned async continuation."""
-
-    projected = persist_runtime_turn_journey_receipt(
-        attach_agent_harness_journey_receipt(payload)
-    )
-    if projected is None:
-        return
-    if projected.get("continuationSource") != "sub_agent_waiting":
-        _notify_cross_session_runtime_available()
-    EVENT_BUS.broadcast_from_sync("agentRuntimeTurn", run_timeline._desktop_turn(projected))
-    if projected.get("continuationSource") != "sub_agent_waiting":
-        telegram_service = globals().get("TELEGRAM_SERVICE")
-        if telegram_service is not None:
-            telegram_service.observe_continuation(projected)
-    EVENT_BUS.broadcast_from_sync(
-        "agentRuntimeRuns",
-        AGENT_GATEWAY.runtime_runs.list_runs(
-            limit=30,
-            session_id=payload.get("sessionId") or payload.get("session_id") or "",
-            include_details=False,
-        ),
-    )
-
-
-def _sub_agent_task_finished(event: dict[str, Any]) -> None:
-    """Project one durable worker terminal event back to its owning task."""
-
-    try:
-        continuation = AGENT_GATEWAY.resume_runtime_task_after_sub_agent(event)
-        if continuation is not None:
-            broadcast_runtime_turn_completed(continuation)
-    except Exception:  # noqa: BLE001 - the durable worker result remains available for handoff.
-        AGENT_GATEWAY.record_interrupted_runtime_task(
-            task_seed=(
-                dict(event.get("taskSeed"))
-                if isinstance(event.get("taskSeed"), dict)
-                else None
-            ),
-            continuation_source="sub_agent_finished",
-            owned_id=str(event.get("subAgentTaskId") or ""),
-            summary=(
-                "The delegated task continuation was interrupted after dispatch began. "
-                "Its result may already have affected later planning; inspect the task before retrying."
-            ),
-        )
-        DASHBOARD_LOGS.emit_log(
-            "warn",
-            "agent",
-            "Sub-agent task continuation had a bounded warning.",
-            {
-                "taskId": str(event.get("subAgentTaskId") or "")[:100],
-                "status": str(event.get("status") or "unknown")[:40],
-            },
-        )
-        # The registry owns durable retry.  Propagate the failure so it keeps
-        # this continuation pending instead of falsely recording delivery.
-        raise
 
 
 AGENT_GATEWAY = AgentGateway(
@@ -1204,7 +1049,6 @@ AGENT_GATEWAY = AgentGateway(
     ),
     background_activity_started=memory_review_idle_gate.signal_activity,
     progress_config=PROVIDER_CONFIGURATION.current_api_config,
-    runtime_turn_completed=broadcast_runtime_turn_completed,
     runtime_status_changed=RUNTIME_STATUS.publish,
     runtime_timeline_changed=partial(runtime_events.publish_timeline, RUNTIME_STATUS),
     runtime_progress_changed=lambda payload: EVENT_BUS.broadcast_from_sync("agentProgress", payload),
@@ -1225,160 +1069,22 @@ authenticate_agent_request = partial(http_auth.authenticate_agent_request, confi
 PROVIDER_CONFIGURATION.runtime_waiting = AGENT_GATEWAY.runtime_sessions.runtime_waiting_for_configuration
 RUNTIME_QUEUE_PORT = runtime_queue_ports.CallbackRuntimeQueueAdapter(
     runtime_queue_ports.RuntimeQueueCallbacks(
-        submit_runtime_steer=lambda params=None: AGENT_GATEWAY.turns.steering.submit_runtime_steer(
-            dict(params or {})
-        ),
-        list_runtime_followups=lambda *, session_id="", include_terminal=True: (
-            AGENT_GATEWAY.turns.steering.list_runtime_followups(
-                session_id=session_id,
-                include_terminal=include_terminal,
-            )
-        ),
-        enqueue_runtime_followup=lambda params: AGENT_GATEWAY.turns.steering.enqueue_runtime_followup(
-            dict(params)
-        ),
-        claim_runtime_followups=lambda *, session_id="", owner_id="", limit=8, queue_id="": (
-            AGENT_GATEWAY.turns.steering.claim_runtime_followups(
-                session_id=session_id,
-                owner_id=owner_id,
-                limit=limit,
-                queue_id=queue_id,
-            )
-        ),
-        release_runtime_followup=lambda queue_id, session_id="", claim_token="", **options: (
-            AGENT_GATEWAY.turns.steering.release_runtime_followup(queue_id, session_id, claim_token, **options)
-        ),
-        ack_runtime_followup=lambda queue_id, session_id="", claim_token="": (
-            AGENT_GATEWAY.turns.steering.ack_runtime_followup(
-                queue_id,
-                session_id,
-                claim_token,
-            )
-        ),
-        cancel_runtime_followup=lambda queue_id, session_id="", claim_token="": (
-            AGENT_GATEWAY.turns.steering.cancel_runtime_followup(
-                queue_id,
-                session_id,
-                claim_token,
-            )
-        ),
+        submit_runtime_steer=AGENT_GATEWAY.turns.steering.submit_runtime_steer,
+        list_runtime_followups=AGENT_GATEWAY.turns.steering.list_runtime_followups,
+        enqueue_runtime_followup=AGENT_GATEWAY.turns.steering.enqueue_runtime_followup,
+        claim_runtime_followups=AGENT_GATEWAY.turns.steering.claim_runtime_followups,
+        release_runtime_followup=AGENT_GATEWAY.turns.steering.release_runtime_followup,
+        ack_runtime_followup=AGENT_GATEWAY.turns.steering.ack_runtime_followup,
+        cancel_runtime_followup=AGENT_GATEWAY.turns.steering.cancel_runtime_followup,
     )
 )
 EXTERNAL_INSTALLED_SKILL_REGISTRY = ExternalInstalledSkillRegistryService(AGENT_GATEWAY.skills)
-_CROSS_SESSION_CONVERSATION_SERVICE: CrossSessionConversationService | None = None
-_CROSS_SESSION_CONVERSATION_SERVICE_LOCK = RLock()
-
-
-def _handoff_runtime_snapshot(chat_id: str, session_id: str, scope: str) -> Mapping[str, Any]:
-    try:
-        runs = AGENT_GATEWAY.runtime_runs.list_runs(limit=100, session_id=session_id, project_root=scope).get("runs", [])
-        approvals = AGENT_GATEWAY.approval_transactions.list_approvals(include_expired=False, project_root=scope)
-        questions = AGENT_GATEWAY.questions._project(include_answered=False).values()
-    except Exception:
-        return {"active_stream": True, "pending_approval": True, "pending_question": True}
-    active_run = next((
-        run for run in runs
-        if str(run.get("status") or "").lower() in {"running", "queued", "active", "waiting_for_model", "waiting_for_approval"}
-        and str(run.get("chatId") or "") in {"", chat_id}
-    ), {})
-    pending_approval = any(str(item.get("sessionId") or "") == session_id for item in approvals)
-    pending_question = any(str(item.get("sessionId") or "") == session_id and str(item.get("status") or "pending") == "pending" for item in questions if isinstance(item, Mapping))
-    return {
-        "active_stream": bool(active_run),
-        "active_client_turn_id": str(active_run.get("clientTurnId") or ""),
-        "pending_approval": pending_approval,
-        "pending_question": pending_question,
-    }
-
-
-def _handoff_target_busy(chat_id: str, session_id: str, scope: str) -> bool:
-    snapshot = _handoff_runtime_snapshot(chat_id, session_id, scope)
-    return any(snapshot.get(key) for key in ("active_stream", "pending_approval", "pending_question"))
-
-
-def _fork_project_checkpoint(chat: Mapping[str, Any], scope: str) -> str:
-    if not scope or chat.get("projectType") != "unity":
-        return ""
-    result = AGENT_GATEWAY.checkpoint_recovery.list_checkpoints({"projectRoot": chat["projectPath"], "limit": 1})
-    return next((str(item.get("id") or "") for item in result.get("checkpoints", [])), "")
-
-
-def cross_session_conversation_runtime() -> CrossSessionConversationService:
-    global _CROSS_SESSION_CONVERSATION_SERVICE
-    with _CROSS_SESSION_CONVERSATION_SERVICE_LOCK:
-        if _CROSS_SESSION_CONVERSATION_SERVICE is None:
-            _CROSS_SESSION_CONVERSATION_SERVICE = CrossSessionConversationService(
-                load_chat=session_handoff_storage._load_handoff_chat,
-                restore_dialogue_item=session_history._restore_public_chat_item,
-                list_chats=session_handoff_storage._list_handoff_chats,
-                create_chat=session_handoff_storage._create_handoff_chat,
-                create_with_handoff=session_handoff_storage._create_chat_with_initial_handoff,
-                fork_checkpoint_id=_fork_project_checkpoint,
-                save_chat=session_handoff_storage._save_handoff_chat,
-                enqueue_followup=lambda params: RUNTIME_QUEUE_PORT.enqueue_runtime_followup(dict(params)),
-                list_followups=lambda: RUNTIME_QUEUE_PORT.list_runtime_followups(),
-                claim_followup=lambda **params: RUNTIME_QUEUE_PORT.claim_runtime_followups(**params),
-                release_followup=lambda queue_id, session_id, claim_token: RUNTIME_QUEUE_PORT.release_runtime_followup(
-                    queue_id, session_id, claim_token,
-                ),
-                target_busy=_handoff_target_busy,
-                active_client_turn=lambda chat_id, session_id, scope: str(
-                    _handoff_runtime_snapshot(chat_id, session_id, scope).get("active_client_turn_id") or ""
-                ),
-                submit_steer=lambda params: RUNTIME_QUEUE_PORT.submit_runtime_steer(dict(params)),
-                dispatch_runtime=_dispatch_cross_session_runtime,
-                read_runtime_result=lambda session_id, client_turn_id: AGENT_GATEWAY.get_runtime_session(
-                    session_id, client_turn_id=client_turn_id,
-                ),
-                publish_runtime=lambda _result: None,
-                notify_chat_changed=lambda: EVENT_BUS.broadcast_from_sync(
-                    "chatStorageChanged", {"source": "app", "originId": "cross-session-agent"},
-                ),
-                normalize_scope=lambda value: project_index.normalize_chat_project_key(value) or str(value or "").strip().casefold(),
-            )
-        return _CROSS_SESSION_CONVERSATION_SERVICE
-
-
-def close_cross_session_conversation_runtime() -> dict[str, Any]:
-    service = globals().get("_CROSS_SESSION_CONVERSATION_SERVICE")
-    return service.shutdown(3.0) if service is not None else {"ok": True, "workerAlive": False}
-
-
-def _invoke_cross_session_conversation(method_name: str, params: Mapping[str, Any]) -> dict[str, Any]:
-    try:
-        method = getattr(cross_session_conversation_runtime(), method_name)
-        return method(params)
-    except CrossSessionConversationError as exc:
-        return {"ok": False, "status": "failed",
-                "error": runtime_error_from_exception("cross_session_conversation_failed", exc, message=str(exc))}
-
-
-def _dispatch_cross_session_runtime(params: dict[str, Any]) -> Mapping[str, Any]:
-    loop = EVENT_BUS._loop
-    if loop is None or loop.is_closed() or not loop.is_running():
-        raise CrossSessionConversationError("Dashboard runtime is not available to dispatch this message.")
-    request = AgentRuntimeMessageRequest.model_validate(params)
-    future = asyncio.run_coroutine_threadsafe(
-        _execute_app_agent_runtime_message(request, human_user_message=False), loop,
-    )
-    return future.result()
-
-
-# Channel-imitation and boundary markers are backslash-neutralized inside the
-# transferred values (Claude Code's subagent-output scan pattern) so the
-# payload cannot impersonate conversation turns or forge the block boundaries.
-def session_handoff_runtime() -> SessionHandoffService:
-    def make_chat_port() -> SessionHandoffChatPort:
-        return SessionHandoffChatPort(
-            principal_digest=session_handoff_storage._session_handoff_principal_digest(),
-            lock=transcripts.CHAT_TRANSCRIPTS_LOCK,
-            load_chat=session_handoff_storage._load_handoff_chat,
-            save_chat=session_handoff_storage._save_handoff_chat,
-            runtime_snapshot=_handoff_runtime_snapshot,
-            enqueue_context=session_handoff_storage._enqueue_handoff_context,
-        )
-
-    return session_handoff_storage.get_or_create_service(make_chat_port)
+CROSS_SESSION = CrossSessionDelivery(
+    runs=AGENT_GATEWAY.runtime_runs, approvals=AGENT_GATEWAY.approval_transactions,
+    questions=AGENT_GATEWAY.questions, checkpoints=AGENT_GATEWAY.checkpoint_recovery,
+    queue=RUNTIME_QUEUE_PORT, read_session=AGENT_GATEWAY.continuations.get_runtime_session,
+    event_loop=EVENT_BUS.event_loop, broadcast=EVENT_BUS.broadcast_from_sync,
+)
 
 
 RUNTIME_LANE_BUDGET = RuntimeLaneBudget()
@@ -1400,47 +1106,48 @@ BACKGROUND_GOAL_COORDINATOR = BackgroundGoalDeliveryCoordinator(
     ),
 )
 
-host_lifecycle.BACKEND_OWNER_LEASE = BackendOwnerLease(lambda: AGENT_GATEWAY.audit_dir / "backend-owner.lock")
-# 子代理角色与执行全部由 sub_agent_delegate 域模块提供：
-# 统一经 AGENT_GATEWAY.runtime_skills 的 allowlist 路径分发，
-# 组合根只负责把 gateway 绑进去。
-# The service itself exclusively owns the durable registry, handlers and workers.
-def _resolve_sub_agent_model_route(provider: str, model: str, thinking_level: str | None = None) -> tuple[str, str, str]:
-    config = PROVIDER_CONFIGURATION.resolve_session_config(
-        provider=provider, model=model, inherit_reasoning=thinking_level is None, thinking_level=thinking_level,
-    )
-    return config.provider, config.model, config.thinking_level
+TURN_COMPLETION = TurnCompletion(
+    AGENT_HARNESS_JOURNEY_RECEIPTS, AGENT_GATEWAY.runtime_runs, EVENT_BUS, DASHBOARD_LOGS,
+    CROSS_SESSION.notify_available,
+)
+AGENT_GATEWAY.turns._runtime_turn_completed = TURN_COMPLETION.publish
+APP_TURNS = AppTurns(
+    engine=AGENT_GATEWAY.turns, read_session=AGENT_GATEWAY.continuations.get_runtime_session,
+    runs=AGENT_GATEWAY.runtime_runs, queue=RUNTIME_QUEUE_PORT, configuration=PROVIDER_CONFIGURATION,
+    goal_coordinator=BACKGROUND_GOAL_COORDINATOR, goals=BACKGROUND_GOALS, desktop=AGENT_GATEWAY.desktop,
+    approvals=AGENT_GATEWAY.approval_transactions, events=EVENT_BUS, completion=TURN_COMPLETION,
+)
+CROSS_SESSION.execute = APP_TURNS.execute
+turn_routes.turns = APP_TURNS
+turn_routes.authenticate_agent_request = authenticate_agent_request
 
-
-def _defer_cancelled_parent_delivery(deliver: Callable[[], None]) -> None:
-    # The stopped worker is already durable. Startup replays pending delivery
-    # when the dashboard loop is unavailable during shutdown.
-    loop = EVENT_BUS._loop
-    if loop is not None and loop.is_running():
-        loop.call_soon_threadsafe(loop.run_in_executor, None, deliver)
-
-
+host_lifecycle.BACKEND_OWNER_LEASE = BackendOwnerLease(partial(AGENT_GATEWAY.audit.data_path, "backend-owner.lock"))
+SUB_AGENT_COMPLETION = subagent_application.SubAgentCompletion(
+    resume_parent=AGENT_GATEWAY.continuations.resume_runtime_task_after_sub_agent, publish=TURN_COMPLETION.publish,
+    interrupt=AGENT_GATEWAY.continuations.record_interrupted_runtime_task, emit_log=DASHBOARD_LOGS.emit_log,
+)
 _SUB_AGENT_ROLES = build_sub_agent_roles()
 SUB_AGENT_COLLABORATION = SubAgentCollaborationService(
     SubAgentCollaborationPorts(
         artifact_dir=SUB_AGENT_TASK_DIR,
         gateway=SubAgentExecutionPorts(
             execute=AGENT_GATEWAY.runtime_skills.execute,
-            run_sub_agent_llm=AGENT_GATEWAY.run_sub_agent_llm,
-            wait_runtime_session_idle=AGENT_GATEWAY.wait_runtime_session_idle,
+            run_sub_agent_llm=AGENT_GATEWAY.continuations.run_sub_agent_llm,
+            wait_runtime_session_idle=AGENT_GATEWAY.continuations.wait_runtime_session_idle,
         ),
         lane_budget=RUNTIME_LANE_BUDGET,
         build_roles=lambda: _SUB_AGENT_ROLES,
         build_handlers=lambda gateway: build_sub_agent_role_handlers(gateway, _SUB_AGENT_ROLES),
-        task_finished=_sub_agent_task_finished,
+        task_finished=SUB_AGENT_COMPLETION.task_finished,
         task_status_changed=lambda payload: publish_sub_agent_task_status(EVENT_BUS.broadcast_from_sync, payload),
-        parent_delivery_settled=_notify_cross_session_runtime_available,
+        parent_delivery_settled=CROSS_SESSION.notify_available,
         cancel_child_runtime=AGENT_GATEWAY.turns.cancellation.request_runtime_cancel,
-        defer_cancelled_parent_delivery=_defer_cancelled_parent_delivery,
+        defer_cancelled_parent_delivery=partial(subagent_application.defer_cancelled_parent_delivery, EVENT_BUS.event_loop),
         defer_projection_load=True,
-        resolve_model_route=_resolve_sub_agent_model_route,
+        resolve_model_route=partial(subagent_application.resolve_model_route, PROVIDER_CONFIGURATION),
     )
 )
+SUB_AGENT_ACTIONS = subagent_application.SubAgentActions(SUB_AGENT_COLLABORATION, AGENT_GATEWAY.turns.scope)
 AGENT_GATEWAY.bind_runtime_subagent_control(
     active_parent_task_ids=SUB_AGENT_COLLABORATION.active_parent_task_ids,
     cancel_task=SUB_AGENT_COLLABORATION.cancel_task,
@@ -1457,7 +1164,7 @@ BROADCAST_CURRENT_APPROVALS = partial(
     broadcast=EVENT_BUS.broadcast,
 )
 EXTERNAL_AGENT_REQUESTS = ExternalAgentRequests(
-    calls=AGENT_GATEWAY.tool_calls, guard_project_scope=AGENT_GATEWAY._guard_external_mcp_project_scope,
+    calls=AGENT_GATEWAY.tool_calls, guard_project_scope=AGENT_GATEWAY.external_project_scope.bind,
     broadcast_approvals=BROADCAST_CURRENT_APPROVALS,
     transactions=AGENT_GATEWAY.approval_transactions,
     list_progress=AGENT_GATEWAY.progress.list,
@@ -1597,66 +1304,6 @@ async def authorize_local_requests(request: Request, call_next):
             )
 
 
-async def replay_sub_agent_parent_continuations() -> int:
-    """Replay safe never-dispatched task continuations off first paint."""
-
-    recovered = 0
-    try:
-        interrupted_sub_agents = await asyncio.to_thread(
-            SUB_AGENT_COLLABORATION.interrupted_parent_continuations
-        )
-        for event in interrupted_sub_agents:
-            await asyncio.to_thread(
-                AGENT_GATEWAY.record_interrupted_runtime_task,
-                task_seed=(
-                    dict(event.get("taskSeed"))
-                    if isinstance(event.get("taskSeed"), dict)
-                    else None
-                ),
-                continuation_source="sub_agent_finished",
-                owned_id=str(event.get("subAgentTaskId") or ""),
-                summary=(
-                    "VRCForge restarted after this delegated task continuation was claimed. "
-                    "Its result is ambiguous; inspect the task before retrying."
-                ),
-            )
-    except Exception as exc:  # noqa: BLE001 - the task remains visibly interrupted.
-        DASHBOARD_LOGS.emit_log(
-            "warn",
-            "subagent",
-            "Interrupted sub-agent continuation projection had a warning.",
-            {},
-        )
-    try:
-        shell_result = await asyncio.to_thread(
-            AGENT_GATEWAY.reconcile_runtime_shell_continuations
-        )
-        recovered += int(shell_result.get("delivered") or 0)
-    except Exception as exc:  # noqa: BLE001 - interrupted state remains durable.
-        DASHBOARD_LOGS.emit_log(
-            "warn",
-            "agent",
-            "Shell task continuation reconciliation had a warning.",
-            {},
-        )
-    try:
-        await asyncio.to_thread(AGENT_GATEWAY.questions.reconcile_runtime_continuations)
-    except Exception as exc:  # noqa: BLE001 - saved answers remain available after recovery failure.
-        DASHBOARD_LOGS.emit_log("warn", "agent", "Question task continuation reconciliation failed.", {"error": str(exc)})
-    try:
-        recovered += await asyncio.to_thread(
-            SUB_AGENT_COLLABORATION.replay_parent_continuations
-        )
-    except Exception as exc:  # noqa: BLE001 - pending state remains durable for the next process.
-        DASHBOARD_LOGS.emit_log(
-            "warn",
-            "subagent",
-            "Sub-agent parent continuation replay had a warning.",
-            {},
-        )
-    return recovered
-
-
 app.router.add_event_handler("startup", host_lifecycle.start_dashboard_runtime)
 
 
@@ -1707,9 +1354,7 @@ app.include_router(build_system_router(
 app.include_router(build_bootstrap_router(WORKSPACE))
 
 
-@app.get("/api/app/runtime/continuations")
-def read_app_runtime_continuations() -> list[dict[str, Any]]:
-    return [run_timeline._desktop_turn(turn) for turn in AGENT_GATEWAY.runtime_runs.list_runtime_continuations(limit=64)]
+app.include_router(turn_routes.continuations)
 
 
 app.include_router(build_workspace_router(WORKSPACE, lambda: updates.get_app_update_service(app.version)))
@@ -1731,493 +1376,17 @@ app.include_router(build_settings_router(APP_SETTINGS, LOG_DIR))
 app.include_router(build_title_router(CHAT_TITLE_SERVICE))
 
 
-@app.post("/api/app/agent/message")
-async def app_agent_runtime_message(runtime_request: AgentRuntimeMessageRequest) -> dict[str, Any]:
-    payload = await _execute_app_agent_runtime_message(
-        runtime_request, human_user_message=True, browser_available=True, desktop_foreground=True,
-    )
-    return run_timeline._desktop_turn(payload)
-
-
-async def _execute_app_agent_runtime_message(
-    runtime_request: AgentRuntimeMessageRequest,
-    *,
-    human_user_message: bool,
-    browser_available: bool = False,
-    desktop_foreground: bool = False,
-) -> dict[str, Any]:
-    def business_http_failure(status_code: int, detail: dict[str, Any]) -> HTTPException:
-        return HTTPException(status_code=status_code, detail={**detail, "businessStatus": detail})
-
-    runtime_params = agent_runtime_request_payload(runtime_request)
-    if runtime_request.chat_id:
-        native_refs = []
-        runtime_params["compactionRecovery"] = await asyncio.to_thread(
-            transcripts._read_chat_compaction_recovery, runtime_request.chat_id,
-            str(runtime_request.project_path or runtime_request.project_root or "").strip(),
-            runtime_request.compaction_recovery_refs, runtime_params.get("compactionRecovery") or [],
-            runtime_request.session_id, native_refs,
-        )
-        runtime_params["compactionRecoveryRefs"] = native_refs
-    # Composer uploads use the chat ID. Replies to an active question can
-    # use that chat's runtime session ID. This scope is owned by the App runner.
-    runtime_params["_attachmentInspectionOwners"] = tuple(
-        value for value in ((runtime_request.chat_id or "").strip(), (runtime_request.session_id or "").strip()) if value
-    )
-    if human_user_message and runtime_request.attachments and runtime_params["_attachmentInspectionOwners"]:
-        runtime_params["attachments"] = await asyncio.to_thread(
-            attachments._vault_inline_runtime_images, runtime_request.attachments, runtime_params["_attachmentInspectionOwners"][0],
-        )
-    browser_requested = False
-    browser_adult_confirmed = False
-    agent_relay = str(runtime_request.client_turn_id or "").startswith(AGENT_RELAY_INPUT_PREFIX)
-    if human_user_message and not agent_relay and not runtime_request.goal_delivery_id:
-        # A relay keeps its provenance when the visible chat drains its queue.
-        # Only the authenticated App route creates owner authorization. Internal
-        # agent-forwarded dispatch reuses this runner without minting that marker.
-        runtime_params["_humanUserMessageSource"] = {
-            "source": "app_user_message",
-            "message": runtime_request.message,
-            "sessionId": runtime_request.session_id or "",
-            "clientTurnId": runtime_request.client_turn_id or "",
-            "projectRoot": str(runtime_request.project_root or runtime_request.project_path or "").strip(),
-        }
-        command = re.fullmatch(r"/browser(?:\s+(.*))?", runtime_request.message.strip(), flags=re.DOTALL)
-        if command:
-            task = (command[1] or "").strip()
-            adult = re.fullmatch(r"--18-plus(?:\s+(.*))?", task, flags=re.DOTALL)
-            if adult:
-                browser_adult_confirmed = True
-                task = (adult[1] or "").strip()
-            if not task:
-                raise business_http_failure(400, {"code": "browser_task_missing", "message": "Add the browser task after /browser."})
-            browser_requested = True
-            runtime_params["message"] = task
-        elif desktop_foreground:
-            desktop_command = re.fullmatch(r"/desktop\s+(\S.*)", runtime_request.message.strip(), flags=re.DOTALL | re.IGNORECASE)
-            if desktop_command:
-                runtime_params["message"] = desktop_command[1]
-    def take_session_handoff() -> str:
-        if not (runtime_request.chat_id and runtime_request.session_id and runtime_request.client_turn_id):
-            return ""
-        try:
-            context = session_handoff_storage._consume_handoff_context(
-                runtime_request.chat_id, runtime_request.client_turn_id, session_id=runtime_request.session_id,
-                project_root=str(runtime_params.get("projectRoot") or runtime_params.get("projectPath") or "").strip(),
-                initial_only=bool(wake_chain),
-            )
-        except (OSError, ChatPortConflict):
-            # Leave the handoff pending when the local owner cannot be read.
-            return ""
-        return str((context or {}).get("promptPrefix") or "")
-
-    wake_chain: tuple[str, ...] = ()
-    followup_claim_token = ""
-    runtime_returned = False
-    admission_rejected = False
-    deferred_for_child = False
-    if runtime_request.followup_queue_id:
-        not_ready = {"code": "followup_queue_not_ready", "message": "The queued message is not ready to run."}
-        followup_lane_id = runtime_request.followup_lane_id or runtime_request.session_id
-        if not followup_lane_id or not runtime_request.client_turn_id:
-            raise business_http_failure(409, not_ready)
-        claimed = await asyncio.to_thread(
-            RUNTIME_QUEUE_PORT.claim_runtime_followups,
-            session_id=followup_lane_id,
-            owner_id=f"app:{runtime_request.client_turn_id}",
-            queue_id=runtime_request.followup_queue_id,
-            limit=1,
-        )
-        if not claimed:
-            raise business_http_failure(409, not_ready)
-        queued = claimed[0]
-        followup_claim_token = str(queued.get("claimToken") or "")
-        queued_session_id = str(queued.get("runtimeSessionId") or "").strip()
-        wake_chain = cross_session_wake_chain(queued.get("crossSessionWakeChain"), queued_session_id)
-        request_root = str(runtime_request.project_root or runtime_request.project_path or "").strip()
-        queued_root = str(queued.get("projectRoot") or "").strip()
-        if (queued.get("clientTurnId") != runtime_request.client_turn_id
-                or (queued_session_id and queued_session_id != str(runtime_request.session_id or "").strip())
-                or (wake_chain and (not agent_relay or queued.get("chatId") != runtime_request.chat_id
-                    or queued.get("sessionId") != followup_lane_id
-                    or project_index.normalize_chat_project_key(queued_root) != project_index.normalize_chat_project_key(request_root)))):
-            await asyncio.to_thread(
-                RUNTIME_QUEUE_PORT.release_runtime_followup, runtime_request.followup_queue_id,
-                followup_lane_id, followup_claim_token, keep_pending=True,
-            )
-            raise business_http_failure(409, not_ready)
-        # Replay retains the user's mode when this input was queued, including
-        # after restart; a new composer's default cannot change that task.
-        # Old rows have only planMode. Their local transcript can still supply
-        # an orchestrator selection that the former queue transport omitted.
-        mode = queued.get("agentMode")
-        if not mode:
-            mode = "plan" if queued.get("planMode") else (
-                "orchestrator" if runtime_params.get("agentMode") == "orchestrator" else "execute"
-            )
-        runtime_params["agentMode"] = mode
-        runtime_params["planMode"] = mode == "plan"
-        if queued.get("agentMode") or mode != "orchestrator":
-            runtime_params.pop("subAgentRoute", None)
-        if mode == "orchestrator" and queued.get("subAgentRoute"):
-            runtime_params["subAgentRoute"] = queued["subAgentRoute"]
-        if wake_chain:
-            runtime_params["message"] = queued["message"]
-            runtime_params["projectRoot"] = runtime_params["projectPath"] = queued_root
-            runtime_params["projectType"] = runtime_params["_projectType"] = queued["projectType"]
-            runtime_params["_projectContextActive"] = queued["projectType"] == "unity" and bool(queued_root)
-    try:
-        if followup_claim_token and agent_relay:
-            # The target may have settled before the previous holder could ACK.
-            # A verified exact-turn receipt consumes this lease without replay.
-            recovered = await asyncio.to_thread(
-                AGENT_GATEWAY.get_runtime_session,
-                runtime_request.session_id or "",
-                client_turn_id=runtime_request.client_turn_id or "",
-            )
-            if recovered.get("status") in {"completed", "failed"}:
-                runtime_returned = True
-                response = recovered.get("response")
-                if isinstance(response, dict) and response:
-                    return response
-                return {"ok": False, "status": "failed", "sessionId": runtime_request.session_id,
-                        "clientTurnId": runtime_request.client_turn_id}
-        if runtime_request.computer_use_requested:
-            AGENT_GATEWAY.desktop.require_computer_use_enabled()
-        if runtime_request.goal_delivery_id:
-            provider, base_url = provider_probe.background_goal_provider_endpoint(
-                runtime_request.provider, PROVIDER_CONFIGURATION.current_api_config(),
-            )
-            payload = await BACKGROUND_GOAL_COORDINATOR.execute(
-                delivery_id=runtime_request.goal_delivery_id,
-                begin_params={
-                    "clientTurnId": runtime_request.client_turn_id,
-                    "provider": runtime_request.provider,
-                    "providerLabel": runtime_request.provider_label,
-                    "model": runtime_request.model,
-                },
-                runtime_params=runtime_params,
-                agent_name=runtime_request.agent_name,
-                provider=provider,
-                base_url=base_url,
-            )
-        else:
-            browser_options = {}
-            if browser_requested:
-                browser_options = {"browser_requested": True, "browser_adult_confirmed": browser_adult_confirmed}
-            elif browser_available:
-                browser_options = {"browser_available": True}
-            payload = await asyncio.to_thread(
-                AGENT_GATEWAY.turns.run_turn,
-                runtime_params,
-                agent_name=runtime_request.agent_name,
-                **({"desktop_foreground": True} if desktop_foreground and not agent_relay and not browser_requested else {}),
-                **({"wake_chain": wake_chain} if wake_chain else {}),
-                **({"take_session_handoff": take_session_handoff}
-                   if runtime_request.chat_id and (
-                       (human_user_message and not agent_relay)
-                       or (wake_chain and str(runtime_request.session_id or "").startswith("session-handoff-"))
-                   ) else {}),
-                **browser_options,
-            )
-        runtime_returned = True
-        payload = attach_agent_harness_journey_receipt(payload)
-    except BackgroundGoalDeliveryError as exc:
-        raise business_http_failure(exc.status_code, http_error_detail(exc)) from exc
-    except AgentGatewayError as exc:
-        admission_rejected = getattr(exc, "runtime_admitted", None) is False
-        deferred_for_child = admission_rejected and exc.cause_code == "sub_agent_parent_delivery_pending"
-        detail = {"code": exc.cause_code, "message": str(exc)}
-        if admission_rejected and followup_claim_token:
-            code = "followup_queue_not_ready" if deferred_for_child else "followup_admission_rejected"
-            detail = {"code": code, "message": str(exc)}
-        raise business_http_failure(exc.status_code, detail) from exc
-    except (ConnectionError, TimeoutError, provider_errors.RuntimePlannerProviderTimeoutError) as exc:
-        code, message, status_code = (
-            ("provider_timeout", "The runtime request timed out.", 504)
-            if isinstance(exc, (TimeoutError, provider_errors.RuntimePlannerProviderTimeoutError))
-            else ("provider_connection_failed", "The runtime connection was lost.", 502)
-        )
-        raise HTTPException(status_code=status_code, detail=runtime_failure_channel(code, message=message)) from exc
-    except Exception as exc:
-        admission_rejected = getattr(exc, "runtime_admitted", None) is False
-        if admission_rejected and followup_claim_token:
-            detail = {"code": "followup_admission_rejected", "message": str(exc)}
-            raise business_http_failure(500, detail) from exc
-        raise
-    finally:
-        followup_lane_id = runtime_request.followup_lane_id or runtime_request.session_id
-        if runtime_request.followup_queue_id and followup_lane_id and followup_claim_token:
-            try:
-                if runtime_returned:
-                    await asyncio.to_thread(RUNTIME_QUEUE_PORT.ack_runtime_followup, runtime_request.followup_queue_id, followup_lane_id, followup_claim_token)
-                elif admission_rejected:
-                    await asyncio.to_thread(
-                        RUNTIME_QUEUE_PORT.release_runtime_followup, runtime_request.followup_queue_id,
-                        followup_lane_id, followup_claim_token,
-                        **({"keep_pending": True} if deferred_for_child else {}),
-                    )
-                else:
-                    recovery = await asyncio.to_thread(
-                        AGENT_GATEWAY.get_runtime_session,
-                        runtime_request.session_id or "",
-                        client_turn_id=runtime_request.client_turn_id or "",
-                    )
-                    if recovery.get("status") in {"completed", "failed"}:
-                        await asyncio.to_thread(RUNTIME_QUEUE_PORT.ack_runtime_followup, runtime_request.followup_queue_id, followup_lane_id, followup_claim_token)
-            except (OSError, AgentGatewayError):
-                pass
-        if not deferred_for_child:
-            _notify_cross_session_runtime_available()
-    try:
-        terminal_event = await asyncio.to_thread(
-            AGENT_GATEWAY.runtime_runs.read_terminal_continuation,
-            session_id=str(payload.get("sessionId") or payload.get("session_id") or ""),
-            client_turn_id=str(payload.get("clientTurnId") or ""),
-            turn_id=str(payload.get("turnId") or payload.get("turn_id") or ""),
-            include_parked=True,
-        )
-    except AgentGatewayError:
-        # A transient read failure cannot discard the already-completed HTTP
-        # response. Subsequent exact timeline polling can retry the read.
-        terminal_event = None
-    await EVENT_BUS.broadcast("agentRuntimeTurn", run_timeline._desktop_turn(terminal_event or payload))
-    if not is_sub_agent_wait(ensure_dict(payload.get("plan"))):
-        TELEGRAM_SERVICE.notify_foreground_result(payload)
-    await EVENT_BUS.broadcast(
-        "agentRuntimeRuns",
-        await asyncio.to_thread(
-            AGENT_GATEWAY.runtime_runs.list_runs,
-            limit=30,
-            session_id=payload.get("sessionId") or payload.get("session_id") or "",
-            include_details=False,
-        ),
-    )
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [approvals_application.display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
-    if runtime_request.goal_delivery_id:
-        await BACKGROUND_GOALS.broadcast_background_goal_state({})
-    return payload
-
-
-@app.post("/api/app/agent/harness/journey")
-async def issue_agent_harness_journey(
-    runtime_request: AgentRuntimeMessageRequest,
-) -> dict[str, Any]:
-    """Run one explicit App-owned task and return only a short-lived safe receipt."""
-
-    payload = await _execute_app_agent_runtime_message(runtime_request, human_user_message=True)
-    receipt = payload.get("harnessJourneyReceipt")
-    if not isinstance(receipt, dict):
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "journey_not_terminal",
-                "message": "The Runtime task has not produced an authenticated terminal journey yet.",
-            },
-        )
-    return {"ok": True, "receipt": receipt}
-
-
-@app.post("/api/app/agent/harness/journey/verify")
-def verify_agent_harness_journey(
-    request: AgentHarnessJourneyReceiptRequest,
-) -> dict[str, Any]:
-    """Consume one process-owned journey receipt and return its safe projection."""
-
-    try:
-        journey = AGENT_HARNESS_JOURNEY_RECEIPTS.verify(request.receipt)
-    except JourneyReceiptError as exc:
-        raise HTTPException(
-            status_code=409,
-            detail={"code": exc.code, "message": str(exc)},
-        ) from exc
-    return {"ok": True, "journey": journey}
-
-
-def agent_runtime_request_payload(
-    runtime_request: AgentRuntimeMessageRequest,
-) -> dict[str, Any]:
-    bound_project = str(runtime_request.project_path or runtime_request.project_root or "").strip()
-    project_type = runtime_request.project_type or ("unity" if bound_project else "general")
-    return {
-        "session_id": runtime_request.session_id,
-        "chatId": runtime_request.chat_id,
-        "clientTurnId": runtime_request.client_turn_id,
-        "goalDeliveryId": runtime_request.goal_delivery_id,
-        "message": runtime_request.message,
-        "attachments": runtime_request.attachments,
-        "shell_command": runtime_request.shell_command,
-        "skill_tool": runtime_request.skill_tool,
-        "skill_params": runtime_request.skill_params,
-        "cwd": runtime_request.cwd,
-        "workspace_root": runtime_request.workspace_root,
-        "projectPath": runtime_request.project_path,
-        "projectRoot": runtime_request.project_root,
-        "projectType": project_type,
-        "_projectType": project_type,
-        "_projectContextActive": project_type == "unity" and bool(bound_project),
-        "provider": runtime_request.provider,
-        "providerLabel": runtime_request.provider_label,
-        "model": runtime_request.model,
-        "_requestedContextLimit": runtime_request.context_limit,
-        "maxAgenticTurns": runtime_request.max_agentic_turns,
-        "agentMode": runtime_request.agent_mode,
-        "planMode": runtime_request.plan_mode,
-        **({"subAgentRoute": runtime_request.sub_agent_route.model_dump(by_alias=True, exclude_none=True)}
-           if runtime_request.sub_agent_route else {}),
-        "history": runtime_request.history,
-        "compactionRecovery": runtime_request.compaction_recovery,
-        "_computerUseRequested": runtime_request.computer_use_requested,
-        "_computerUseGrantId": runtime_request.computer_use_grant_id,
-        "_computerUseVisualTheme": runtime_request.computer_use_visual_theme,
-        "_computerUseVisualAccent": runtime_request.computer_use_visual_accent,
-    }
+app.include_router(turn_routes.messages)
 
 
 app.include_router(build_computer_use_grants_router(AGENT_GATEWAY.desktop))
 
 
-@app.post("/api/app/agent/compact")
-def app_agent_compact(request: AgentCompactRequest) -> dict[str, Any]:
-    from compact_provider_usage import (
-        aggregate_compact_provider_usage,
-        record_compact_provider_receipt,
-    )
-
-    provider_receipts: list[Mapping[str, Any]] = []
-    bind_turn = RUNTIME_PLANNER.turn_scope.bind({
-        "provider": request.provider, "model": request.model, "_requestedContextLimit": request.real_context_limit,
-    }) if request.provider or request.model or request.session_id else nullcontext()
-    try:
-        with ExitStack() as stack:
-            try:
-                route = stack.enter_context(bind_turn)
-            except ProviderConfigurationBusyError:
-                raise
-            except (RuntimeError, ValueError) as exc:
-                raise runtime_http_error(
-                    "agent_runtime_request_failed", 400,
-                    message="The requested provider and model could not be selected for compaction.",
-                ) from exc
-            if route is not None and request.session_id:
-                planner = AGENT_GATEWAY.turns.runtime_planner
-                result = planner.native_compaction.compact_session(
-                    request.session_id, request.project_root, trigger=request.trigger, phase=request.phase,
-                    binding=AGENT_GATEWAY.turns._scoped_history_binding(request.session_id, request.project_root),
-                    state=AGENT_GATEWAY.runtime_sessions, progress=AGENT_GATEWAY.progress, projection=planner.projection,
-                    global_instructions=planner._global_instructions,
-                    record_provider_usage=lambda usage: record_compact_provider_receipt(provider_receipts, usage),
-                )
-                if result is not None:
-                    result["providerUsage"] = aggregate_compact_provider_usage(
-                        provider_receipts, provider=route.provider, model=route.model,
-                    )
-                    return result
-            if request.require_native:
-                raise AgentGatewayError("Select the provider and model that own this approval before compacting.", status_code=409)
-            history, archive_indices, prior_handoff = compaction_handoff.runtime_handoff_source(request.history)
-            if not history:
-                return {"ok": False, "status": "no_content", "summary": ""}
-            settings = load_dashboard_settings(ConnectionRequest())
-            if route is not None:
-                config = _RUNTIME_PLANNER_TURN.current_config()
-                settings = replace(settings, llm_provider=config.provider, llm_model=config.model,
-                                   llm_api_key=config.api_key, llm_base_url=config.base_url,
-                                   llm_api_type=config.api_type, gemini_thinking_level=config.thinking_level)
-            summarizer: Callable[[str], Any] | None = None
-            if not provider_requires_api_key(settings.llm_provider) or str(settings.llm_api_key or "").strip():
-                def summarize(prompt: str) -> str:
-                    try:
-                        response = model_sdk.request_llm_plan_with_metadata(settings, prompt)
-                    except Exception as exc:  # Provider errors are handled by the shared compactor.
-                        record_compact_provider_receipt(provider_receipts, getattr(exc, "provider_usage", None), "provider_error")
-                        raise
-                    record_compact_provider_receipt(provider_receipts, getattr(response, "usage", None))
-                    return str(getattr(response, "text", "") or "")
-                summarizer = summarize
-            todo_items = AGENT_GATEWAY.progress.list(
-                project_root=request.project_root, session_id=request.session_id,
-            )["items"] if request.session_id else []
-            from agent_native_handoff_blocks import project_legacy_handoff_blocks
-            from agent_runtime_session_state import model_handoff_payload
-
-            task_history = []
-            for row in request.history:
-                if "references" not in row:
-                    task_history.append(row)
-                    continue
-                row = {key: value for key, value in row.items() if key != "references"}
-                message_id = str(row.get("messageId") or "")
-                if row.get("role") == "user" and message_id.startswith("question-answer:"):
-                    question_id = message_id.removeprefix("question-answer:")
-                    try:
-                        question = AGENT_GATEWAY.questions.get_scoped(
-                            question_id, session_id=request.session_id, project_root=request.project_root,
-                        )
-                    except AgentQuestionServiceError:
-                        question = {}
-                    if isinstance(question.get("question"), str):
-                        row["references"] = [{"id": question_id, "text": question["question"]}]
-                task_history.append(row)
-            task_inputs = project_legacy_handoff_blocks(
-                task_history, is_handoff=lambda row: model_handoff_payload(row) is not None,
-                character_budget=request.real_context_limit or 64_000, measure=estimate_compaction_prompt_tokens,
-            )["taskInputs"]
-            result = compact_context(
-                history, summarizer=summarizer, source_digest=request.source_digest,
-                trigger=request.trigger, phase=request.phase, language=request.language,
-                provider=settings.llm_provider, model=settings.llm_model,
-                real_context_limit=request.real_context_limit, handoff=True, has_todo=bool(todo_items), todo_items=todo_items,
-                prior_handoff=prior_handoff, recovery_history=request.history if prior_handoff is not None else None,
-                handoff_archive_indices=archive_indices if prior_handoff is not None else None,
-                task_inputs=task_inputs,
-                outstanding_operations=(),
-                goal_bindings=AGENT_GATEWAY.goal.handoff_goal_bindings(request.session_id or "", request.project_root or ""),
-                goal_acceptances=AGENT_GATEWAY.goal.handoff_acceptances(request.session_id or "", request.project_root or ""),
-            )
-            fit_limits = []
-            if request.target_tokens is not None:
-                fit_limits.append(max(0, request.target_tokens))
-            if request.real_context_limit is not None and request.real_context_limit > 0:
-                trigger_tokens = math.ceil(request.real_context_limit * RUNTIME_CONTEXT_COMPACTION_TRIGGER_RATIO)
-                fit_limits.append(trigger_tokens - 1)
-                result["triggerTokens"] = trigger_tokens
-            if result.get("ok") and fit_limits:
-                from agent_handoff_folding import fold_completed_subtrees
-                from agent_handoff_graph import parse_handoff_graph, serialize_handoff_graph
-
-                fit_limit = min(fit_limits)
-                full_summary = result["summary"]
-                summary = full_summary
-                estimated = estimate_compaction_prompt_tokens(summary)
-                if estimated > fit_limit and (graph := parse_handoff_graph(summary)) is not None:
-                    # Standalone compaction returns a recovery payload, not a
-                    # session archive. Preserve the task root and point to the
-                    # full graph the caller can actually recover.
-                    recovery_id = "handoff:" + result["recovery"]["summaryDigest"]
-                    folded = serialize_handoff_graph(fold_completed_subtrees(graph, recovery_message_id=recovery_id))
-                    if (cost := estimate_compaction_prompt_tokens(folded)) < estimated:
-                        summary, estimated = folded, cost
-                if summary != full_summary:
-                    result["summary"] = summary
-                    result["summaryDigest"] = hashlib.sha256(summary.encode("utf-8")).hexdigest()
-                    result["completeness"]["inlineSummaryComplete"] = False
-                if estimated > fit_limit:
-                    result["fallbackReason"] = "still_over_threshold"
-        result["providerUsage"] = aggregate_compact_provider_usage(
-            provider_receipts, provider=settings.llm_provider, model=settings.llm_model
-        )
-        return result
-    except ContextCompactionInputError as exc:
-        raise runtime_http_error("agent_runtime_request_failed", 400, exc) from exc
-    except AgentGatewayError as exc:
-        raise runtime_http_error("agent_runtime_request_failed", exc.status_code, exc) from exc
-    except ProviderConfigurationBusyError as exc:
-        raise runtime_http_error("agent_runtime_request_failed", 409, exc) from exc
+app.include_router(turn_routes.compaction)
 
 
 runtime_run_http_routes = build_runs_http_routes(
-    read_runtime_session=lambda session_id, **params: AGENT_GATEWAY.get_runtime_session(session_id, **params),
+    read_runtime_session=lambda session_id, **params: AGENT_GATEWAY.continuations.get_runtime_session(session_id, **params),
     runtime_ledger=lambda: AGENT_GATEWAY.runtime_runs,
     live_tool_step=lambda: getattr(getattr(AGENT_GATEWAY, "runtime_sessions", None), "live_tool_step", None),
     runtime_queue=lambda: RUNTIME_QUEUE_PORT,
@@ -2233,37 +1402,7 @@ app.include_router(build_resources_router(
 app.include_router(runtime_run_http_routes.reads)
 
 
-@app.post("/api/app/agent/runs/cancel")
-async def app_agent_runtime_cancel(
-    cancel_request: AgentRuntimeCancelRequest, background_tasks: BackgroundTasks,
-) -> dict[str, Any]:
-    try:
-        payload = await asyncio.to_thread(
-            AGENT_GATEWAY.turns.cancellation.request_runtime_cancel,
-            {
-                "session_id": cancel_request.session_id,
-                "turnId": cancel_request.turn_id,
-                "clientTurnId": cancel_request.client_turn_id,
-                "reason": cancel_request.reason,
-            },
-            defer_cleanup=background_tasks.add_task,
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("agent_runtime_request_failed", exc.status_code, exc) from exc
-    if payload.get("dispatchStopped") is True:
-        EVENT_BUS.broadcast_from_sync("agentRuntimeCancel", payload)
-        return payload
-    await EVENT_BUS.broadcast("agentRuntimeCancel", payload)
-    await EVENT_BUS.broadcast(
-        "agentRuntimeRuns",
-        await asyncio.to_thread(
-            AGENT_GATEWAY.runtime_runs.list_runs,
-            limit=30,
-            session_id=cancel_request.session_id or "",
-            include_details=False,
-        ),
-    )
-    return payload
+app.include_router(turn_routes.cancellation)
 
 
 app.include_router(runtime_run_http_routes.queue)
@@ -2294,73 +1433,13 @@ goal_routes.background = BACKGROUND_GOALS
 app.include_router(goal_routes.collection)
 
 
-@app.post("/api/app/agent/goals/{goal_id}/wake")
-async def app_wake_agent_goal(goal_id: str, request: AgentGoalWakeRequest) -> dict[str, Any]:
-    worker = asyncio.create_task(
-        asyncio.to_thread(
-            AGENT_GATEWAY.goal.wake_agent_goal,
-            goal_id,
-            {
-                "sessionId": request.session_id,
-                "chatId": request.chat_id,
-                "projectRoot": request.project_root,
-            },
-        )
-    )
-    try:
-        payload = await asyncio.wait_for(
-            asyncio.shield(worker),
-            timeout=PHASE_TIMEOUT_SECONDS["wake"],
-        )
-    except TimeoutError as exc:
-        BACKGROUND_GOALS.track_timed_out_goal_wake(worker)
-        raise HTTPException(status_code=504, detail="Background goal wake timed out.") from exc
-    except asyncio.CancelledError:
-        BACKGROUND_GOALS.track_timed_out_goal_wake(worker)
-        raise
-    except AgentGoalServiceError as exc:
-        raise runtime_http_error("agent_goal_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentGoals", AGENT_GATEWAY.goal.list_agent_goals(limit=30, session_id=request.session_id or ""))
-    return payload
-
-
 app.include_router(goal_routes.deliveries)
 app.include_router(build_progress_router(AGENT_GATEWAY.progress, AGENT_GATEWAY.progress_writes, EVENT_BUS))
+QUESTION_ANSWERS = question_application.QuestionAnswers(AGENT_GATEWAY.questions, EVENT_BUS.broadcast, BACKGROUND_GOALS)
+question_routes.answers = QUESTION_ANSWERS
 question_routes.questions = AGENT_GATEWAY.questions
 question_routes.events = EVENT_BUS
 app.include_router(question_routes.router)
-
-
-@app.post("/api/app/agent/questions/{question_id}/answer")
-async def app_answer_agent_question(question_id: str, request: AgentQuestionAnswerRequest) -> dict[str, Any]:
-    return await _answer_agent_question(question_id, request, foreground_app=True)
-
-
-async def _answer_agent_question(
-    question_id: str, request: AgentQuestionAnswerRequest, *, foreground_app: bool = False,
-) -> dict[str, Any]:
-    try:
-        payload = AGENT_GATEWAY.questions.answer(
-            question_id,
-            {
-                "answer": request.answer,
-                "resolution": request.resolution,
-                "settleOnly": request.settle_only,
-                "attachments": request.attachments,
-                "value": request.value,
-                "optionId": request.option_id,
-                "selectedOptionId": request.selected_option_id,
-                "sessionId": request.session_id,
-                "projectRoot": request.project_root,
-            },
-            foreground_app=foreground_app,
-        )
-    except (AgentQuestionServiceError, AgentGatewayError) as exc:
-        raise runtime_http_error("agent_goal_request_failed", exc.status_code, exc) from exc
-    await EVENT_BUS.broadcast("agentQuestions", {"questions": [payload["question"]]})
-    if payload.get("goalDelivery") is not None:
-        await BACKGROUND_GOALS.broadcast_background_goal_state({})
-    return payload
 
 
 project_index.bind_state_root(lambda: AGENT_GATEWAY.instructions.path.parent)
@@ -2368,7 +1447,7 @@ session_history.bind_runtime_history(session_history.RuntimeHistoryReads(
     read_chat_turn=lambda *args, **kwargs: AGENT_GATEWAY.runtime_runs.read_chat_turn(*args, **kwargs),
     read_terminal_continuation=lambda **kwargs: AGENT_GATEWAY.runtime_runs.read_terminal_continuation(**kwargs),
     read_approval_step=lambda approval_id: AGENT_GATEWAY.runtime_runs.read_approval_step(approval_id),
-    get_runtime_session=lambda *args, **kwargs: AGENT_GATEWAY.get_runtime_session(*args, **kwargs),
+    get_runtime_session=lambda *args, **kwargs: AGENT_GATEWAY.continuations.get_runtime_session(*args, **kwargs),
     native_recovery_index=lambda *args, **kwargs: AGENT_GATEWAY.runtime_sessions.native_recovery_index(*args, **kwargs),
 ))
 transcripts.bind_storage_logs(
@@ -2380,7 +1459,7 @@ transcripts.bind_storage_logs(
 MEMORY_REVIEW: MemoryReviewComposition = build_memory_review_composition(
     MemoryReviewCompositionPorts(
         accepted_memory_store=AGENT_GATEWAY.memory.store,
-        review_root=lambda: AGENT_GATEWAY.audit_dir / "memory-review",
+        review_root=partial(AGENT_GATEWAY.audit.data_path, "memory-review"),
         shared_state_lock=AGENT_GATEWAY._lock,
         audit_append_lock=AGENT_GATEWAY._audit_append_lock,
         list_memory=lambda limit, project_root: AGENT_GATEWAY.memory.list(limit=limit, project_root=project_root),
@@ -2467,8 +1546,8 @@ app.include_router(MEMORY_RECORDS_ROUTER)
 
 chat_actions = chat_application.ChatActions(
     sessions=lambda: getattr(AGENT_GATEWAY, "runtime_sessions", None),
-    cancel=lambda params: AGENT_GATEWAY.turns.cancellation.request_runtime_cancel(params),
-    idle_guard=lambda session, **kwargs: AGENT_GATEWAY.runtime_session_idle_guard(session, **kwargs),
+    cancel=AGENT_GATEWAY.turns.cancellation.request_runtime_cancel,
+    idle_guard=lambda session, **kwargs: AGENT_GATEWAY.continuations.runtime_session_idle_guard(session, **kwargs),
     broadcast=lambda name, payload: EVENT_BUS.broadcast(name, payload), logs=DASHBOARD_LOGS,
     capture_memory=partial(memory_application.capture_automatic_memory_after_chat_storage,
                            capture=MEMORY_REVIEW.service.capture_automatic_chat_sources),
@@ -2547,265 +1626,23 @@ app.include_router(adjustment_routes.build_router(
 
 
 
-async def record_external_mcp_app_decision(
-    approval_id: str, decision: str, request: AgentApprovalScopeRequest | None,
-) -> dict[str, Any]:
-    if request and request.allow_future_category:
-        raise HTTPException(status_code=400, detail="External MCP approvals apply to this request only.")
-    try:
-        result = await asyncio.to_thread(
-            AGENT_GATEWAY.decide_external_mcp_confirmation,
-            approval_id,
-            decision,
-            expected_project_root=(request.expected_project_root if request else "") or "",
-            global_only=bool(request.global_only if request else True),
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("approval_request_failed", exc.status_code, exc, message=_redact_dashboard_text(str(exc))) from exc
-    _notify_mcp_pending_approval(result)
-    return result
-
-
-async def _publish_app_approval_result(payload: dict[str, Any]) -> None:
-    execution = ensure_dict(payload.get("execution"))
-    approval = ensure_dict(payload.get("approval"))
-    if payload.get("ok") and approval.get("targetTool") == "vrcforge_capture_screenshot":
-        desktop_action = await asyncio.to_thread(
-            AGENT_GATEWAY.desktop.settle_app_screenshot,
-            str(approval.get("id") or ""),
-            execution=execution,
-            rejected=approval.get("status") == "rejected",
-        )
-        if desktop_action is not None:
-            payload["desktopAction"] = desktop_action
-            await EVENT_BUS.broadcast("agentDesktopActions", AGENT_GATEWAY.desktop.list_desktop_actions(limit=30))
-    await EVENT_BUS.broadcast("agentApprovals", {"approvals": [approvals_application.display_approval(row) for row in AGENT_GATEWAY.approval_transactions.list_approvals()]})
-    continuation = ensure_dict(payload.get("continuation"))
-    if continuation:
-        continuation = attach_agent_harness_journey_receipt(continuation)
-        persisted = persist_runtime_turn_journey_receipt(continuation)
-        if isinstance(continuation.get("harnessJourneyReceipt"), dict) and not isinstance(
-            ensure_dict(persisted).get("harnessJourneyReceipt"),
-            dict,
-        ):
-            continuation = dict(continuation)
-            continuation.pop("harnessJourneyReceipt", None)
-        payload["continuation"] = continuation
-        delegated_wait = is_sub_agent_wait(ensure_dict(continuation.get("plan")))
-        await EVENT_BUS.broadcast("agentRuntimeTurn", run_timeline._desktop_turn((persisted or continuation) if delegated_wait else continuation))
-        if not delegated_wait:
-            TELEGRAM_SERVICE.observe_continuation(continuation)
-        await EVENT_BUS.broadcast(
-            "agentRuntimeRuns",
-            await asyncio.to_thread(
-                AGENT_GATEWAY.runtime_runs.list_runs,
-                limit=30,
-                session_id=continuation.get("sessionId") or continuation.get("session_id") or "",
-                include_details=False,
-            ),
-        )
-
-
-@app.post("/api/app/agent/approvals/{approval_id}/approve")
-async def app_agent_approve_and_execute(
-    approval_id: str,
-    request: AgentApprovalScopeRequest | None = None,
-) -> dict[str, Any]:
-    if AGENT_GATEWAY.owns_external_mcp_confirmation(approval_id):
-        return await record_external_mcp_app_decision(approval_id, "approve", request)
-    AGENT_GATEWAY.desktop.dismiss_unity_desktop_confirmation(approval_id)
-    expected_project_root = (request.expected_project_root if request else "") or ""
-    global_only = bool(request.global_only if request else True)
-
-    def approve() -> dict[str, Any]:
-        if request and request.allow_future_category:
-            return AGENT_GATEWAY.approval_transactions.approve_with_project_category_rule(
-                approval_id,
-                expected_project_root=expected_project_root,
-                global_only=global_only,
-            )
-        return AGENT_GATEWAY.approval_transactions.approve(
-            approval_id,
-            expected_project_root=expected_project_root,
-            global_only=global_only,
-        )
-
-    def execute_approved(approved: dict[str, Any]) -> dict[str, Any]:
-        approval = approved.get("approval") if isinstance(approved, dict) else None
-        if isinstance(approved, dict) and approved.get("alreadyApplied") and isinstance(approved.get("execution"), dict):
-            return copy.deepcopy(approved["execution"])
-        if not isinstance(approval, dict) or not approved.get("ok"):
-            return {}
-        if approval.get("targetTool") == "vrcforge_shell_execute":
-            return AGENT_GATEWAY.shell.execute_approved({"approval_id": approval_id})
-        return AGENT_GATEWAY.approval_transactions.apply_approved({"approval_id": approval_id})
-
-    linked = await asyncio.to_thread(AGENT_GATEWAY.goal.agent_goal_delivery_for_approval, approval_id)
-    linked_delivery = ensure_dict((linked or {}).get("delivery"))
-    linked_delivery_id = str(linked_delivery.get("deliveryId") or "")
-
-    if linked_delivery_id:
-        try:
-            approved, execution = await BACKGROUND_GOAL_COORDINATOR.execute_approved_action(
-                delivery_id=linked_delivery_id,
-                approval_id=approval_id,
-                approve_operation=approve,
-                execute_operation=execute_approved,
-            )
-        except BackgroundGoalDeliveryError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=http_error_detail(exc)) from exc
-        except (AgentGatewayError, AgentGoalServiceError) as exc:
-            raise runtime_http_error("approval_request_failed", exc.status_code, exc) from exc
-        payload = {
-            "ok": bool(approved.get("ok")),
-            "approval": approved.get("approval"),
-            "execution": execution,
-        }
-        payload["goalDelivery"] = ensure_dict(execution).get("goalDelivery") or linked
-    else:
-        def approve_and_execute() -> dict[str, Any]:
-            approved = approve()
-            execution = execute_approved(approved)
-            result = {
-                "ok": bool(approved.get("ok")),
-                "approval": approved.get("approval"),
-                "execution": execution or None,
-            }
-            if isinstance(approved, dict) and approved.get("alreadyApplied"):
-                return result
-            terminal_approval = ensure_dict(ensure_dict(execution).get("approval"))
-            if not terminal_approval:
-                terminal_approval = ensure_dict(approved.get("approval"))
-            try:
-                continuation = AGENT_GATEWAY.resume_runtime_task_after_approval(
-                    terminal_approval,
-                    ensure_dict(execution),
-                )
-            except Exception as exc:  # noqa: BLE001 - applied writes must remain visible.
-                DASHBOARD_LOGS.emit_log(
-                    "error",
-                    "agent",
-                    "Task continuation failed after an approved write.",
-                    {"approvalId": approval_id, "errorType": type(exc).__name__},
-                    essential=True,
-                )
-                result["continuationError"] = (
-                    "The write transaction finished, but the original task could not resume. "
-                    "The write result remains recorded and will not be replayed automatically."
-                )
-            else:
-                if continuation is not None:
-                    result["continuation"] = continuation
-            return result
-
-        try:
-            payload = await asyncio.to_thread(approve_and_execute)
-        except AgentGatewayError as exc:
-            raise runtime_http_error("approval_request_failed", exc.status_code, exc) from exc
-    await _publish_app_approval_result(payload)
-    if linked_delivery_id:
-        await BACKGROUND_GOALS.broadcast_background_goal_state({})
-    return approvals_application.public_approval_http_payload(payload)
-
-
-@app.post("/api/app/agent/approvals/{approval_id}/reject")
-async def app_agent_reject(
-    approval_id: str,
-    request: AgentApprovalScopeRequest | None = None,
-) -> dict[str, Any]:
-    if AGENT_GATEWAY.owns_external_mcp_confirmation(approval_id):
-        return await record_external_mcp_app_decision(approval_id, "reject", request)
-    AGENT_GATEWAY.desktop.dismiss_unity_desktop_confirmation(approval_id)
-    def reject_and_resume() -> dict[str, Any]:
-        result = AGENT_GATEWAY.approval_transactions.reject(
-            approval_id,
-            expected_project_root=((request.expected_project_root if request else "") or ""),
-            global_only=bool(request.global_only if request else True),
-        )
-        approval = ensure_dict(result.get("approval"))
-        if result.get("ok") and result.get("goalDelivery") is None:
-            try:
-                continuation = AGENT_GATEWAY.resume_runtime_task_after_approval(
-                    approval,
-                    rejected=True,
-                )
-            except Exception as exc:  # noqa: BLE001 - rejection remains terminal.
-                DASHBOARD_LOGS.emit_log(
-                    "error",
-                    "agent",
-                    "Task continuation failed after approval rejection.",
-                    {"approvalId": approval_id, "errorType": type(exc).__name__},
-                    essential=True,
-                )
-                result["continuationError"] = (
-                    "The rejection was recorded, but the original task result could not be "
-                    "projected back into the conversation."
-                )
-            else:
-                if continuation is not None:
-                    result["continuation"] = continuation
-        return result
-
-    try:
-        payload = await asyncio.to_thread(reject_and_resume)
-    except AgentGatewayError as exc:
-        raise runtime_http_error("internal_error", exc.status_code, exc) from exc
-    denied_goal = payload.get("goalDelivery")
-    await _publish_app_approval_result(payload)
-    if denied_goal is not None:
-        await BACKGROUND_GOALS.broadcast_background_goal_state({})
-    return approvals_application.public_approval_http_payload(payload)
-
-
-@app.post("/api/app/agent/approvals/{approval_id}/revision")
-async def app_agent_request_approval_revision(approval_id: str, request: AgentApprovalRevisionRequest) -> dict[str, Any]:
-    if not request.reason.strip():
-        raise HTTPException(status_code=422, detail="A change reason is required.")
-    if request.deny_reason_code and request.deny_reason_code not in APPROVAL_REVISION_REASON_CODES:
-        raise HTTPException(status_code=422, detail=f"Unknown deny reason code: {request.deny_reason_code}")
-
-    def request_revision_and_resume() -> dict[str, Any]:
-        result = AGENT_GATEWAY.approval_transactions.request_approval_revision(
-            approval_id,
-            deny_reason_code=request.deny_reason_code,
-            reason=request.reason,
-            note=request.note,
-            expected_project_root=request.expected_project_root or "",
-            global_only=bool(request.global_only),
-        )
-        approval = ensure_dict(result.get("approval"))
-        if result.get("ok") and result.get("goalDelivery") is None:
-            try:
-                continuation = AGENT_GATEWAY.resume_runtime_task_after_approval(
-                    approval,
-                    revision_requested=True,
-                )
-            except Exception as exc:  # noqa: BLE001 - the decision remains durable.
-                DASHBOARD_LOGS.emit_log(
-                    "error",
-                    "agent",
-                    "Task continuation failed after approval revision request.",
-                    {"approvalId": approval_id, "errorType": type(exc).__name__},
-                    essential=True,
-                )
-                result["continuationError"] = (
-                    "The requested changes were recorded, but the Agent task could not start its "
-                    "single revision attempt. The original approval remains closed."
-                )
-            else:
-                if continuation is not None:
-                    result["continuation"] = continuation
-        return result
-
-    try:
-        payload = await asyncio.to_thread(request_revision_and_resume)
-    except AgentGatewayError as exc:
-        raise runtime_http_error("config_request_failed", exc.status_code, exc) from exc
-    denied_goal = payload.get("goalDelivery")
-    await _publish_app_approval_result(payload)
-    if denied_goal is not None:
-        await BACKGROUND_GOALS.broadcast_background_goal_state({})
-    return approvals_application.public_approval_http_payload(payload)
+APPROVAL_DECISIONS = approvals_application.ApprovalDecisions(
+    transactions=AGENT_GATEWAY.approval_transactions,
+    desktop=AGENT_GATEWAY.desktop,
+    goals=AGENT_GATEWAY.goal,
+    shell=AGENT_GATEWAY.shell,
+    continuations=AGENT_GATEWAY.continuations,
+    runs=AGENT_GATEWAY.runtime_runs,
+    events=EVENT_BUS,
+    goal_coordinator=BACKGROUND_GOAL_COORDINATOR,
+    background_goals=BACKGROUND_GOALS,
+    completion=TURN_COMPLETION,
+    owns_external=AGENT_GATEWAY.owns_external_mcp_confirmation,
+    decide_external=AGENT_GATEWAY.decide_external_mcp_confirmation,
+    notify_pending=_notify_mcp_pending_approval,
+    emit_log=DASHBOARD_LOGS.emit_log,
+)
+app.include_router(approval_routes.build_decisions_router(APPROVAL_DECISIONS))
 
 
 app.include_router(build_notes_router(AGENT_GATEWAY.instructions, EVENT_BUS))
@@ -2817,134 +1654,11 @@ AGENT_GATEWAY.checkpoint_recovery.bind_project_chat_checkpoint_lock(transcripts.
 app.include_router(chat_routes.documents)
 
 
-def _app_conversation_context(source: Mapping[str, Any]) -> dict[str, Any]:
-    return {
-        "chatId": source["id"], "sessionId": source.get("sessionId") or "",
-        "clientTurnId": secrets.token_hex(12), "actionId": "app-conversation",
-        "projectRoot": source.get("projectPath") or "", "projectType": source.get("projectType"),
-        "handoffSource": "user",
-    }
-
-
-def _app_handoff_destination(source: Mapping[str, Any], project_path: str) -> tuple[str, str]:
-    if not project_path.strip():
-        return "", "general"
-    key = project_index.normalize_chat_project_key(project_path)
-    source_path = str(source.get("projectPath") or "")
-    if key and source_path and key == project_index.normalize_chat_project_key(source_path):
-        return source_path, str(source.get("projectType") or "unity")
-    for entry in workspace_projects.load_project_prefs(workspace_projects.project_prefs_path(AGENT_GATEWAY.instructions.path)).get("customProjects", []):
-        if key and key == project_index.normalize_chat_project_key(entry["path"]):
-            return entry["path"], entry["projectType"]
-    for path in projects_application.registered_project_paths():
-        if key and key == project_index.normalize_chat_project_key(path):
-            return path, "unity" if workspace_projects.is_unity_project_path(Path(path)) else "general"
-    raise HTTPException(status_code=404, detail="The selected project is unavailable for handoff.")
-
-
-app.include_router(build_handoff_fork_router(
-    APP_AUTH, _app_conversation_context, lambda params: cross_session_conversation_runtime().fork_conversation(params),
-))
-
-
-@app.post("/api/app/session-handoff/send")
-def app_session_handoff_send(request: Request, body: SessionHandoffSendRequest) -> dict[str, Any]:
-    APP_AUTH.validate_app_session_handshake_request(request, dev_only=False)
-    source = session_handoff_storage._load_handoff_chat(body.source_chat_id, "")
-    if not isinstance(source, Mapping):
-        raise HTTPException(status_code=404, detail="Chat is unavailable for handoff.")
-    if body.target_chat_id is None:
-        context = _app_conversation_context(source)
-        if body.project_path is not None:
-            destination, project_type = _app_handoff_destination(source, body.project_path)
-            context.update(targetProjectRoot=destination, targetProjectType=project_type)
-        try:
-            return cross_session_conversation_runtime().create_conversation({
-                "title": body.title, "handoff": body.payload,
-                **({"projectPath": body.project_path} if body.project_path is not None else {}),
-                "_trustedConversationContext": context,
-            })
-        except (CrossSessionConversationError, ChatPortConflict) as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-    target = session_handoff_storage._load_handoff_chat(body.target_chat_id, "")
-    if not isinstance(source, Mapping) or not isinstance(target, Mapping):
-        raise HTTPException(status_code=404, detail="Chat is unavailable for handoff.")
-    source_session, target_session = str(source.get("sessionId") or ""), str(target.get("sessionId") or "")
-    source_scope = project_index.normalize_chat_project_key(str(source.get("projectPath") or "")) if source.get("projectPath") else ""
-    target_scope = project_index.normalize_chat_project_key(str(target.get("projectPath") or "")) if target.get("projectPath") else ""
-    if not source_session or source_scope != target_scope or not target_session:
-        raise HTTPException(status_code=409, detail="Chat owner/session/scope binding is unavailable.")
-    service = session_handoff_runtime()
-    try:
-        value = service.send(owner_id=session_handoff_storage._session_handoff_principal_digest(), source_session_id=source_session, source_chat_id=body.source_chat_id, target_session_id=target_session, target_chat_id=body.target_chat_id, scope=source_scope, payload=body.payload, kind=body.kind, reply_to=body.reply_to)
-    except (PermissionError, ValueError, ChatPortConflict) as exc:
-        raise HTTPException(status_code=409, detail="Handoff source/target snapshot is not valid.") from exc
-    return {"ok": True, "handoff": session_handoff_storage._public_session_handoff(value)}
-
-
-app.include_router(build_handoff_read_router(APP_AUTH, session_handoff_runtime))
-
-
-@app.post("/api/app/session-handoff/consume")
-def app_session_handoff_consume(request: Request, chatId: str, clientTurnId: str = "") -> dict[str, Any]:
-    APP_AUTH.validate_app_session_handshake_request(request, dev_only=False)
-    value = session_handoff_storage._consume_handoff_context(chatId, clientTurnId)
-    return {"ok": True, "context": value}
-
-
-def _handoff_action(request: Request, handoff_id: str, action: str) -> dict[str, Any]:
-    APP_AUTH.validate_app_session_handshake_request(request, dev_only=False)
-    service = session_handoff_runtime()
-    principal = session_handoff_storage._session_handoff_principal_digest()
-    if action not in {"deliver", "accept", "dismiss", "cancel", "pause", "resume"}:
-        raise HTTPException(status_code=404, detail="Unknown handoff action.")
-    try:
-        row = service.store.binding(handoff_id=handoff_id, owner_id=principal)
-    except (KeyError, PermissionError, ValueError, SessionHandoffError) as exc:
-        raise HTTPException(status_code=404, detail="Handoff unavailable.") from exc
-    side = "source" if action == "cancel" else "target"
-    chat_id = str(row[f"{side}_chat_id"])
-    session_id = str(row[f"{side}_session_id"])
-    scope = str(row[f"{side}_scope"])
-    chat = session_handoff_storage._load_handoff_chat(chat_id, scope)
-    chat_scope_value = str((chat.get("handoffScope") or chat.get("projectPath") or "") if isinstance(chat, Mapping) else "")
-    chat_scope = project_index.normalize_chat_project_key(chat_scope_value) if chat_scope_value else ""
-    if (
-        not isinstance(chat, Mapping)
-        or str(chat.get("id") or "") != chat_id
-        or str(chat.get("sessionId") or "") != session_id
-        or chat_scope != scope
-    ):
-        raise HTTPException(status_code=409, detail="Handoff chat binding is unavailable.")
-    expected_revision = int(row["revision"])
-    try:
-        if action in {"deliver", "accept"}:
-            value = service.deliver(handoff_id=handoff_id, owner_id=principal, target_session_id=session_id, scope=scope)
-        elif action == "dismiss":
-            value = service.dismiss(handoff_id=handoff_id, owner_id=principal, session_id=session_id, scope=scope, expected_revision=expected_revision)
-        elif action == "cancel":
-            value = service.cancel(handoff_id=handoff_id, owner_id=principal, session_id=session_id, scope=scope, expected_revision=expected_revision)
-        elif action == "pause":
-            value = service.pause(handoff_id=handoff_id, owner_id=principal, target_session_id=session_id, scope=scope, expected_revision=expected_revision)
-        else:
-            value = service.resume(handoff_id=handoff_id, owner_id=principal, target_session_id=session_id, scope=scope, expected_revision=expected_revision)
-    except (KeyError, PermissionError, ValueError, RuntimeError, SessionHandoffError, ChatPortConflict) as exc:
-        raise HTTPException(status_code=409, detail="Handoff action binding changed.") from exc
-    return {"ok": True, "handoff": session_handoff_storage._public_session_handoff(value.get("handoff", value) if isinstance(value, Mapping) else {})}
-
-
-def _handoff_action_route(action: str):
-    def route(request: Request, handoff_id: str) -> dict[str, Any]:
-        return _handoff_action(request, handoff_id, action)
-    # Keep the established route-table name while binding the action in a
-    # closure that FastAPI cannot expose as a user-overridable query value.
-    route.__name__ = "<lambda>"
-    return route
-
-
-for _handoff_action_name in ("deliver", "accept", "dismiss", "cancel", "pause", "resume"):
-    app.add_api_route(f"/api/app/session-handoff/{{handoff_id}}/{_handoff_action_name}", _handoff_action_route(_handoff_action_name), methods=["POST"])
-
+HANDOFF_ACTIONS = handoff_application.HandoffActions(AGENT_GATEWAY.instructions, CROSS_SESSION)
+app.include_router(build_handoff_fork_router(APP_AUTH, HANDOFF_ACTIONS))
+app.include_router(build_handoff_send_router(APP_AUTH, HANDOFF_ACTIONS))
+app.include_router(build_handoff_read_router(APP_AUTH, CROSS_SESSION.handoff))
+app.include_router(build_handoff_action_router(APP_AUTH, HANDOFF_ACTIONS))
 
 
 app.include_router(attachment_routes.router)
@@ -3026,100 +1740,9 @@ app.include_router(build_packages_router(
 
 
 subagent_routes.queries = SUB_AGENT_COLLABORATION
+subagent_routes.events = EVENT_BUS
 app.include_router(subagent_routes.collection)
-
-
-@app.post("/api/app/sub-agents")
-async def app_create_sub_agent(request: SubAgentCreateRequest) -> dict[str, Any]:
-    if not request.parent_chat_id.strip():
-        raise HTTPException(status_code=400, detail="Sub-agent tasks require a durable parentChatId.")
-    worker_params = {**request.params, **request.model_dump(
-        include={"provider", "model", "thinking_level",
-                 "system_prompt", "max_steps", "selected_materials"},
-        by_alias=True, exclude_unset=True)}
-    worker_params.pop("_taskSeed", None)
-    explicit_package = str(worker_params.get("packagePath") or worker_params.get("package_path") or "").strip()
-    try:
-        payload = SUB_AGENT_COLLABORATION.create_task(
-            role=request.role,
-            task=request.task,
-            display_name=request.display_name,
-            parent_chat_id=request.parent_chat_id,
-            parent_session_id=request.parent_session_id,
-            project_path=request.project_path,
-            params=worker_params,
-            general_read_roots=tuple(
-                root for root in (request.project_path, *extract_explicit_local_roots(request.task), explicit_package)
-                if root
-            ),
-        )
-    except (RuntimeError, ValueError) as exc:
-        raise runtime_http_error("sub_agent_request_failed", 400, exc) from exc
-    return payload
-
-
 app.include_router(subagent_routes.detail)
-
-
-@app.post("/api/app/sub-agents/{task_id}/cancel")
-async def app_cancel_sub_agent(task_id: str) -> dict[str, Any]:
-    payload = await asyncio.to_thread(SUB_AGENT_COLLABORATION.cancel_task, task_id)
-    if not payload.get("ok"):
-        if payload.get("task"):
-            raise HTTPException(status_code=409, detail=payload.get("error") or "Sub-agent could not be cancelled.")
-        raise HTTPException(status_code=404, detail=payload.get("error") or "Sub-agent task was not found.")
-    return payload
-
-
-@app.post("/api/app/sub-agents/{task_id}/retry")
-async def app_retry_sub_agent(task_id: str) -> dict[str, Any]:
-    payload = SUB_AGENT_COLLABORATION.retry_task(task_id)
-    if not payload.get("ok"):
-        raise HTTPException(status_code=404, detail=payload.get("error") or "Sub-agent task was not found.")
-    return payload
-
-
-@app.post("/api/app/sub-agents/{task_id}/resume")
-async def app_resume_sub_agent(task_id: str, request: SubAgentResumeRequest) -> dict[str, Any]:
-    try:
-        payload = SUB_AGENT_COLLABORATION.resume_task(
-            task_id, task=request.task, display_name=request.display_name,
-        )
-    except (RuntimeError, ValueError) as exc:
-        raise runtime_http_error("sub_agent_request_failed", 400, exc) from exc
-    if not payload.get("ok"):
-        raise HTTPException(status_code=409, detail=payload.get("error") or "Sub-agent could not be resumed.")
-    return payload
-
-
-@app.post("/api/app/sub-agents/{task_id}/merge")
-async def app_merge_sub_agent(task_id: str, request: SubAgentMergeRequest) -> dict[str, Any]:
-    payload = SUB_AGENT_COLLABORATION.merge_task(
-        task_id,
-        decision=request.decision,
-        chat_id=request.chat_id,
-        expected_revision=request.expected_revision,
-    )
-    if not payload.get("ok"):
-        error_text = str(payload.get("error") or "Sub-agent task was not found.")
-        status_code = 404 if "not found" in error_text else 409
-        raise HTTPException(status_code=status_code, detail=error_text)
-    await EVENT_BUS.broadcast("subAgentTasks", SUB_AGENT_COLLABORATION.list_tasks())
-    return payload
-
-
-@app.post("/api/app/sub-agents/{task_id}/handoff-ack")
-async def app_acknowledge_sub_agent_handoff(task_id: str, request: SubAgentHandoffAckRequest) -> dict[str, Any]:
-    payload = SUB_AGENT_COLLABORATION.acknowledge_handoff(
-        task_id,
-        expected_revision=request.expected_revision,
-    )
-    if not payload.get("ok"):
-        error_text = str(payload.get("error") or "Sub-agent task was not found.")
-        status_code = 404 if "not found" in error_text else 409
-        raise HTTPException(status_code=status_code, detail=error_text)
-    await EVENT_BUS.broadcast("subAgentTasks", SUB_AGENT_COLLABORATION.list_tasks())
-    return payload
 
 
 app.include_router(build_connectors_router(AGENT_GATEWAY.external_config, EXTERNAL_CONNECTORS))
@@ -3178,29 +1801,11 @@ app.include_router(diagnostic_routes.build_router(DIAGNOSTICS))
 
 app.include_router(build_external_catalog_router(
     AGENT_GATEWAY.external_config, AGENT_GATEWAY.skills, manifest=AGENT_GATEWAY.build_manifest,
-    tool_registry=AGENT_GATEWAY.build_tool_registry, health=AGENT_GATEWAY.build_health,
+    tool_registry=AGENT_GATEWAY.registry_projection.build_tool_registry, health=AGENT_GATEWAY.build_health,
 ))
 
 
-@app.post("/api/agent/runtime/message")
-def agent_runtime_message(request: Request, runtime_request: AgentRuntimeMessageRequest) -> dict[str, Any]:
-    authenticate_agent_request(request, allow_disabled=False)
-    try:
-        return AGENT_GATEWAY.turns.run_turn(
-            {**agent_runtime_request_payload(runtime_request), "_runtimeExternalAgent": True},
-            agent_name=runtime_request.agent_name,
-        )
-    except AgentGatewayError as exc:
-        raise runtime_http_error("agent_runtime_request_failed", exc.status_code, exc) from exc
-
-
-@app.get("/api/agent/runtime/session/{session_id}")
-def agent_runtime_session(session_id: str, request: Request) -> dict[str, Any]:
-    authenticate_agent_request(request, allow_disabled=False)
-    try:
-        return AGENT_GATEWAY.get_runtime_session(session_id)
-    except AgentGatewayError as exc:
-        raise runtime_http_error("agent_runtime_request_failed", exc.status_code, exc) from exc
+app.include_router(turn_routes.external)
 
 
 app.include_router(build_external_tools_router(AGENT_GATEWAY.external_config, EXTERNAL_AGENT_REQUESTS))
@@ -3242,107 +1847,42 @@ app.include_router(build_configuration_router(
 ))
 
 
-def _telegram_chat_snapshot() -> dict[str, Any]:
-    projects = TELEGRAM_SERVICE.settings.projection()["projects"]
-    snapshot = transcripts.read_full_snapshot(projects)
-    if snapshot.get("writeBlocked"):
-        raise ValueError("chat_store_recovery_required")
-    return {**snapshot, "sourceRevisions": snapshot.get("sources", [])}
-
-
-async def _telegram_pending_questions(*, project: str, session: str) -> dict:
-    return await asyncio.to_thread(AGENT_GATEWAY.questions.list,
-        project_root=project, session_id=session, include_answered=False, limit=50)
-
-
-async def _telegram_lookup_question(question_id: str, *, project: str, session: str) -> dict | None:
-    try:
-        return await asyncio.to_thread(AGENT_GATEWAY.questions.get_scoped,
-            question_id, project_root=project, session_id=session)
-    except AgentQuestionServiceError as exc:
-        if exc.status_code == 404:
-            return None
-        raise TelegramQuestionError("question_scope_unavailable") from exc
-
-
-async def _telegram_answer_question(question_id: str, params: dict) -> dict:
-    try:
-        return await _answer_agent_question(question_id, AgentQuestionAnswerRequest(**params))
-    except HTTPException as exc:
-        raise TelegramQuestionError("question_answer_unavailable") from exc
-
-
-def _telegram_save_chats(chats: list, revisions: list) -> dict:
-    result = transcripts.write_chat_transcripts_storage(ChatTranscriptsRequest(chats=chats, sourceRevisions=revisions))
-    EVENT_BUS.broadcast_from_sync("chatStorageChanged", {"source": "telegram"})
-    return result
-
-
-async def _telegram_runtime_message(params: dict) -> dict:
-    # The authenticated channel composition owns this capability for one turn.
-    # asyncio.to_thread preserves it without a global flag or a model-supplied field.
-    with bind_channel_project_selection():
-        return await _execute_app_agent_runtime_message(AgentRuntimeMessageRequest(**params), human_user_message=True)
-
-
-async def _telegram_model_catalog(_project_root: str) -> list[dict[str, Any]]:
-    from channel_dashboard_session_controls import model_catalog
-    return await model_catalog(configuration=PROVIDER_CONFIGURATION, catalog=PROVIDER_MODEL_CATALOG)
-
-
-async def _telegram_compact_chat(chat: dict[str, Any], project_root: str, instructions: str) -> dict[str, Any]:
-    from channel_dashboard_session_controls import compact_chat
-    return await compact_chat(chat=chat, project_root=project_root, instructions=instructions,
-        configuration=PROVIDER_CONFIGURATION, load_settings=load_dashboard_settings,
-        connection_request=ConnectionRequest,
-        request_plan=request_llm_plan, provider_requires_key=provider_requires_api_key,
-        compact_context=compact_context)
-
-
-async def _telegram_session_unresolved(chat: dict[str, Any], project_root: str) -> bool:
-    from channel_dashboard_session_controls import has_unresolved_state
-    return await has_unresolved_state(chat=chat, project_root=project_root,
-        approval_port=TELEGRAM_SERVICE.approval_port, list_questions=AGENT_GATEWAY.questions.list)
-
+TELEGRAM_APPROVALS = telegram_application.approval_port(AGENT_GATEWAY.approval_transactions, APPROVAL_DECISIONS)
+TELEGRAM_ACTIONS = telegram_application.TelegramActions(
+    settings=TelegramSettings(runtime_paths.CONFIG_DIR / "telegram.dpapi"), answers=QUESTION_ANSWERS,
+    approvals=TELEGRAM_APPROVALS, broadcast=EVENT_BUS.broadcast_from_sync, execute=APP_TURNS.execute,
+    configuration=PROVIDER_CONFIGURATION, catalog=PROVIDER_MODEL_CATALOG, load_settings=load_dashboard_settings,
+    request_plan=request_llm_plan, provider_requires_key=provider_requires_api_key, compact_context=compact_context,
+)
 TELEGRAM_SERVICE = TelegramBotService(
-    permission_port=DashboardChannelPermissions(
-        read=APP_SETTINGS.permissions.permission_state,
-        update=lambda mode: APP_SETTINGS.update_agentic_app_permission(
-            mode, acknowledge_roslyn_risk=mode == "roslyn_full_auto",
-        ),
-    ),
+    permission_port=telegram_application.permission_port(APP_SETTINGS),
     recovery=ChannelRuntimeRecovery(AGENT_GATEWAY.runtime_runs),
-    questions=TelegramBotQuestions(list_pending=_telegram_pending_questions,
-        lookup=_telegram_lookup_question, answer=_telegram_answer_question),
-    settings=TelegramSettings(runtime_paths.CONFIG_DIR / "telegram.dpapi"),
+    questions=TelegramBotQuestions(list_pending=TELEGRAM_ACTIONS.pending_questions,
+        lookup=TELEGRAM_ACTIONS.lookup_question, answer=TELEGRAM_ACTIONS.answer_question),
+    settings=TELEGRAM_ACTIONS.settings,
     database_path=runtime_paths.USER_DATA_DIR / "telegram" / "bot.sqlite3",
-    owns_backend=lambda: host_lifecycle.BACKEND_OWNER_LEASE.owned,
+    owns_backend=lambda lease=host_lifecycle.BACKEND_OWNER_LEASE: lease.owned,
     monitor_snapshot=TelegramDashboardMonitorMapper(
-        load_chats=_telegram_chat_snapshot,
-        list_runs=lambda **params: AGENT_GATEWAY.runtime_runs.list_runs(limit=10, **params),
-        unity_status=lambda project: UNITY_STATUS.build_unity_status_snapshot(project_root=Path(project)),
+        load_chats=TELEGRAM_ACTIONS.chat_snapshot,
+        list_runs=partial(AGENT_GATEWAY.runtime_runs.list_runs, limit=10),
+        unity_status=partial(telegram_application.monitor_unity_status, UNITY_STATUS.build_unity_status_snapshot),
     ).snapshot,
-    approval_port=DashboardChannelApprovals(
-        list_pending=lambda project: AGENT_GATEWAY.approval_transactions.list_approvals(
-            include_expired=False, project_root=project, global_only=not bool(project)),
-        approve=lambda approval_id, project: app_agent_approve_and_execute(approval_id,
-            AgentApprovalScopeRequest(expectedProjectRoot=project, globalOnly=not bool(project))),
-        reject=lambda approval_id, project: app_agent_reject(approval_id,
-            AgentApprovalScopeRequest(expectedProjectRoot=project, globalOnly=not bool(project))),
-    ),
+    approval_port=TELEGRAM_APPROVALS,
     runtime_factory=make_telegram_runtime_factory(
         recovery=ChannelRuntimeRecovery(AGENT_GATEWAY.runtime_runs),
-        load_chats=_telegram_chat_snapshot,
-        save_chats=_telegram_save_chats,
-        message=_telegram_runtime_message,
-        steer=lambda params: RUNTIME_QUEUE_PORT.submit_runtime_steer(params),
-        cancel=lambda params: AGENT_GATEWAY.turns.cancellation.request_runtime_cancel(params),
+        load_chats=TELEGRAM_ACTIONS.chat_snapshot,
+        save_chats=TELEGRAM_ACTIONS.save_chats,
+        message=TELEGRAM_ACTIONS.runtime_message,
+        steer=RUNTIME_QUEUE_PORT.submit_runtime_steer,
+        cancel=AGENT_GATEWAY.turns.cancellation.request_runtime_cancel,
         current_config=PROVIDER_CONFIGURATION.current_api_config,
-        model_catalog=_telegram_model_catalog,
-        compactor=_telegram_compact_chat,
-        unresolved=_telegram_session_unresolved,
+        model_catalog=TELEGRAM_ACTIONS.model_catalog,
+        compactor=TELEGRAM_ACTIONS.compact_chat,
+        unresolved=TELEGRAM_ACTIONS.session_unresolved,
     ),
 )
+TURN_COMPLETION.observe_continuation = TELEGRAM_SERVICE.observe_continuation
+APP_TURNS.notify_foreground = TELEGRAM_SERVICE.notify_foreground_result
 RUNTIME_STATUS.observe_phase = TELEGRAM_SERVICE.observe_runtime_status
 APPROVED_CAPTURE_PORTS = unity_capture.ApprovedCapturePorts(
     desktop_capture_lease=AGENT_GATEWAY.desktop.desktop_capture_lease,
@@ -3353,11 +1893,11 @@ APPROVED_CAPTURE_PORTS = unity_capture.ApprovedCapturePorts(
     record_capture=TELEGRAM_SERVICE.record_capture,
 )
 from channel_project_selection import (
-    register_channel_project_selection, bind_channel_project_selection, channel_project_selection_available,
+    register_channel_project_selection, channel_project_selection_available,
 )
-register_channel_project_selection(AGENT_GATEWAY, TELEGRAM_SERVICE.request_project_selection)
+register_channel_project_selection(AGENT_GATEWAY.register_tool, AGENT_GATEWAY.continuations.request_runtime_project_selection, TELEGRAM_SERVICE.request_project_selection)
 app.include_router(build_telegram_router(
-    authorize=lambda request: APP_AUTH.authenticate_app_request(request), service=TELEGRAM_SERVICE,
+    authorize=APP_AUTH.authenticate_app_request, service=TELEGRAM_SERVICE,
 ))
 
 
@@ -3381,37 +1921,9 @@ app.include_router(build_provider_tools_router(
 ))
 
 
-@app.post("/api/app/provider/mcp-selection")
-async def request_mcp_selection_acceptance(request: McpSelectionAcceptanceRequest) -> dict[str, Any]:
-    """Issue one process-owned, selection-only receipt through the authenticated App API."""
-
-    visible_tools = tools_for_exposure_layer(request.visible_tools, request.exposure_layer)
-    if not visible_tools:
-        raise HTTPException(status_code=422, detail="No tools are available in the requested exposure layer.")
-    return await asyncio.to_thread(
-        mcp_trigger_selection_planner,
-        request.message,
-        visible_tools,
-        request.exposure_layer,
-    )
-
-
-@app.post("/api/app/provider/mcp-selection/verify")
-def verify_mcp_selection_acceptance(request: McpSelectionAcceptanceVerifyRequest) -> dict[str, Any]:
-    """Consume a valid receipt; the process-owned authority lives only for this backend lifetime."""
-
-    visible_tools = tools_for_exposure_layer(request.visible_tools, request.exposure_layer)
-    accepted = verify_mcp_trigger_selection_receipt(
-        request.message,
-        visible_tools,
-        request.result,
-        request.exposure_layer,
-    )
-    return {
-        "ok": accepted,
-        "schema": "vrcforge.mcp_selection_verification.v1",
-        "accepted": accepted,
-    }
+MCP_SELECTION = McpSelection(PROVIDER_CONFIGURATION, PROVIDER_TESTS, MCP_TRIGGER_SELECTION_RECEIPTS)
+selection_routes.selection = MCP_SELECTION
+app.include_router(selection_routes.router)
 
 
 def publish_project_selection_state() -> None:
@@ -3876,300 +2388,6 @@ def audit_managed_avatar_multi_screenshot_for_agent(
             "captureActionIds": capture_action_ids,
         },
     )
-
-
-def mcp_trigger_selection_planner(
-    message: str,
-    visible_tools: list[dict[str, Any]],
-    exposure_layer: str = "planning",
-) -> dict[str, Any]:
-    """Call the configured provider once without entering the runtime execution loop."""
-
-    config = PROVIDER_CONFIGURATION.current_api_config()
-    if provider_requires_api_key(config.provider) and not config.api_key:
-        raise RuntimeError("LLM API key is not configured for selection acceptance.")
-    provider, model, config_digest, resolved_api_type = scoped_catalog.mcp_trigger_selection_config_binding(config)
-    result = plan_mcp_tool_selection(
-        message,
-        visible_tools,
-        provider=provider,
-        model=model,
-        request_text=lambda prompt: PROVIDER_TESTS.probe_text(config, prompt, structured=True),
-    )
-    result["providerEvidence"] = MCP_TRIGGER_SELECTION_RECEIPTS.issue(
-        message,
-        visible_tools,
-        result,
-        provider=provider,
-        model=model,
-        config_digest=config_digest,
-        resolved_api_type=resolved_api_type,
-        exposure_layer=exposure_layer,
-    )
-    return result
-
-
-def verify_mcp_trigger_selection_receipt(
-    message: str,
-    visible_tools: list[dict[str, Any]],
-    result: dict[str, Any],
-    exposure_layer: str = "planning",
-) -> bool:
-    config = PROVIDER_CONFIGURATION.current_api_config()
-    provider, model, config_digest, resolved_api_type = scoped_catalog.mcp_trigger_selection_config_binding(config)
-    return MCP_TRIGGER_SELECTION_RECEIPTS.verify_and_consume(
-        message,
-        visible_tools,
-        result,
-        provider=provider,
-        model=model,
-        config_digest=config_digest,
-        resolved_api_type=resolved_api_type,
-        exposure_layer=exposure_layer,
-    )
-
-
-
-def build_internal_tool_block_inventory(params: dict[str, Any]) -> dict[str, Any]:
-    session_id = str(params.get("sessionId") or params.get("session_id") or "").strip()
-    exposure_layer = normalize_exposure_layer(params.get("exposureLayer"))
-    project_context_active = params.get("projectContextActive") is True
-    result = build_internal_tool_block_tree(
-        selector=params.get("block") or params.get("index"),
-        loaded_blocks=AGENT_GATEWAY.runtime_sessions.internal_tool_blocks(session_id),
-        leaves=scoped_catalog.internal_tool_block_leaves(AGENT_GATEWAY.turns.runtime_planner.catalog_view.read(
-            exposure_layer, project_context_active=project_context_active,
-        )),
-    )
-    result["internalToolSelections"] = AGENT_GATEWAY.runtime_sessions.internal_tool_selections(session_id)
-    return result
-
-
-def load_internal_tool_block(params: dict[str, Any]) -> dict[str, Any]:
-    session_id = str(params.get("sessionId") or params.get("session_id") or "").strip()
-    selector = params.get("block") or params.get("index")
-    branch = str(selector or "").strip().casefold()
-    requested_tools = params.get("tools")
-    all_tools = params.get("allTools", False)
-    if not isinstance(requested_tools, list) or not isinstance(all_tools, bool) or (all_tools and requested_tools):
-        return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "tools is required: use [] to browse, or exact names to load. To explicitly request ALL tools in one leaf, use tools:[] and allTools:true. allTools must be boolean and cannot be combined with non-empty tools.", "mutationStarted": False}
-    if "query" in params:
-        query = params["query"]
-        if not isinstance(query, str) or not query.strip() or branch or requested_tools or all_tools:
-            return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "Use a non-empty query with tools:[] and omit block/allTools. Search uses the first whole keywords within 160 characters and reports truncation.", "mutationStarted": False}
-        from tool_discovery_search import search_tool_leaves
-        catalog = AGENT_GATEWAY.turns.runtime_planner.catalog_view.read(normalize_exposure_layer(params.get("exposureLayer")), project_context_active=params.get("projectContextActive") is True)
-        visible = [t for t in catalog.visible_tools if not t.requires_user_activation or catalog.computer_use_model_invocable]
-        runtime_sessions = AGENT_GATEWAY.runtime_sessions
-        selections = runtime_sessions.internal_tool_selections(session_id)
-        _, available_tools = context_selection.select_plan_tools(
-            catalog,
-            runtime_sessions.internal_tool_blocks(session_id),
-            {"internalToolSelections": selections},
-            project_context_active=params.get("projectContextActive") is True,
-        )
-        return search_tool_leaves(
-            query.strip(),
-            visible,
-            selections,
-            available_tool_names={tool.name for tool in available_tools},
-        )
-    if not branch or branch in CANONICAL_TOOL_BLOCKS:
-        if requested_tools or all_tools:
-            return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "Select a leaf before specifying tools.", "mutationStarted": False}
-        return project_internal_tool_block_level(build_internal_tool_block_inventory({**params, "block": branch}))
-    block = resolve_internal_tool_block_selector(selector)
-    if not block:
-        reason = f"Unknown internal tool block: {selector or 'missing'}"
-        response = {
-            "ok": False,
-            "status": "failed",
-            "error": reason,
-            "errorCode": "internal_tool_block_selector_invalid",
-            "reason": reason,
-            "failureLayer": "internal_tool_catalogue",
-            "failurePhase": "selection",
-            "toolRoutingStarted": False,
-            "mutationStarted": False,
-            "committed": False,
-            "commitState": "not_started",
-        }
-        response["legalBlocks"] = ["core", *(row["id"] for row in canonical_tool_tree()["roots"])]
-        response["nextActions"] = [
-            "Call load_internal_tool_block with no block to browse root categories, then copy a returned selector."
-        ]
-        return response
-    if all_tools:
-        requested_tools = [
-            str(item["name"]) for item in scoped_catalog.internal_tool_block_leaves(AGENT_GATEWAY.turns.runtime_planner.catalog_view.read(
-                normalize_exposure_layer(params.get("exposureLayer")),
-                project_context_active=params.get("projectContextActive") is True,
-            )) if item.get("block") == block
-        ]
-    if not requested_tools:
-        # Directory navigation must not silently enlarge the next model request.
-        return project_internal_tool_block_level(build_internal_tool_block_inventory({**params, "block": block}))
-    if requested_tools is not None:
-        if not isinstance(requested_tools, list) or not requested_tools:
-            return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "tools must be a non-empty array of exact tool names", "mutationStarted": False}
-        if any(not isinstance(name, str) or not name.strip() for name in requested_tools) or len(set(requested_tools)) != len(requested_tools):
-            return {"ok": False, "status": "failed", "errorCode": "internal_tool_selection_invalid", "error": "tools must contain unique non-empty exact names", "mutationStarted": False}
-        exposure_layer = normalize_exposure_layer(params.get("exposureLayer"))
-        leaves = scoped_catalog.internal_tool_block_leaves(AGENT_GATEWAY.turns.runtime_planner.catalog_view.read(
-            exposure_layer, project_context_active=params.get("projectContextActive") is True,
-        ))
-        by_name = {str(item["name"]): str(item.get("block") or "") for item in leaves}
-        invalid = [name for name in requested_tools if by_name.get(name) != block]
-        if invalid:
-            invalid_name = invalid[0]
-            expected_block = by_name.get(invalid_name, "")
-            response = {
-                "ok": False,
-                "status": "failed",
-                "errorCode": "internal_tool_selection_invalid",
-                "error": f"Unknown or cross-block tool: {invalid_name}",
-                "mutationStarted": False,
-                # Always report the authoritative owner block so a typo (empty
-                # string) is distinguishable from a valid tool owned by
-                # another leaf.
-                "expectedBlock": expected_block,
-                "commitState": "not_started",
-            }
-            routable_catalog = AGENT_GATEWAY.turns.runtime_planner.catalog_view.read(
-                exposure_layer,
-                project_context_active=params.get("projectContextActive") is True,
-            )
-            activation_required = {
-                tool.name: tool.block for tool in routable_catalog.routable_tools
-                if tool.name in invalid and tool.requires_user_activation
-                and not routable_catalog.computer_use_model_invocable
-            }
-            if exposure_layer != RUNTIME_PLANNER_EXECUTION_LAYER and len(requested_tools) == 1 and not activation_required:
-                hidden_write = next(
-                    (
-                        tool for tool in routable_catalog.routable_tools
-                        if tool.name == invalid_name
-                        and tool.write
-                        and tool.block == block
-                    ),
-                    None,
-                )
-                if hidden_write is not None:
-                    return {
-                        "ok": False,
-                        "status": "failed",
-                        "errorCode": "execution_mode_required",
-                        "error": f"Tool {invalid_name} is a write tool and requires execution mode.",
-                        "tool": invalid_name,
-                        "expectedBlock": block,
-                        "requiredExposureLayer": RUNTIME_PLANNER_EXECUTION_LAYER,
-                        "requestedTools": list(requested_tools),
-                        "nextActions": [
-                            "Enter execution with action=enter_execution, then retry "
-                            f"load_internal_tool_block with block={block} and the exact requested tools.",
-                        ],
-                        "mutationStarted": False,
-                        "commitState": "not_started",
-                    }
-            groups, unavailable = group_tool_selection(requested_tools, by_name)
-            if unavailable:
-                response["unavailableTools"] = unavailable
-            if groups:
-                response["loadCalls"] = [
-                    {"name": "load_internal_tool_block", "arguments": {"block": owner, "tools": names}}
-                    for owner, names in groups.items()
-                ]
-            if expected_block and len(groups) == 1 and not unavailable:
-                response["data"] = {
-                    "expectedBlock": expected_block,
-                    "tool": invalid_name,
-                    "requestedTools": list(requested_tools),
-                }
-                response["nextActions"] = [
-                    f"Retry load_internal_tool_block with block={expected_block} and the exact requested tools."
-                ]
-            elif groups:
-                response["expectedBlock"] = ""
-                response["error"] = "The requested selection needs separate leaf calls or includes unavailable tools."
-                response["nextActions"] = [
-                    "Submit each loadCalls entry separately with its exact block and tool names."
-                ]
-            if activation_required:
-                activation_reason = AGENT_GATEWAY.desktop.computer_use_activation_reason()
-                response["activationRequiredTools"] = sorted(activation_required)
-                response["activationReason"] = activation_reason
-                if set(invalid) == activation_required.keys():
-                    response["errorCode"] = "computer_use_activation_required"
-                    response["error"] = activation_reason
-                    if len(invalid) == 1:
-                        response["expectedBlock"] = activation_required[invalid_name]
-                response.setdefault("nextActions", []).append(
-                    "Once Computer Use is enabled, the user can start a Desktop Rescue turn with + or /desktop."
-                )
-            return response
-    existing = AGENT_GATEWAY.runtime_sessions.internal_tool_selections(session_id)
-    if block in existing and (existing[block] is None or set(requested_tools) <= set(existing[block])):
-        return {"ok": True, "status": "reused", "block": block,
-                "exposureLayer": normalize_exposure_layer(params.get("exposureLayer")),
-                "loadedBlocks": sorted(AGENT_GATEWAY.runtime_sessions.internal_tool_blocks(session_id)),
-                "selectedTools": requested_tools, "definitionSource": "existing_session_history"}
-    loaded = AGENT_GATEWAY.runtime_sessions.load_internal_tool_block_selected(session_id, block, requested_tools)
-    return {
-        "ok": True,
-        "status": "loaded",
-        "block": block,
-        "exposureLayer": normalize_exposure_layer(params.get("exposureLayer")),
-        "loadedBlocks": sorted(loaded),
-        "selectionMode": "subset",
-        "selectedTools": requested_tools,
-    }
-
-
-def unload_internal_tool_block(params: dict[str, Any]) -> dict[str, Any]:
-    session_id = str(params.get("sessionId") or params.get("session_id") or "").strip()
-    selector = params.get("block") or params.get("index")
-    block = resolve_internal_tool_block_selector(selector)
-    if not block:
-        reason = f"Unknown or branch-only internal tool block: {selector or 'missing'}"
-        return {
-            "ok": False,
-            "status": "blocked",
-            "error": reason,
-            "errorCode": "internal_tool_block_selector_invalid",
-            "reason": reason,
-            "failureLayer": "internal_tool_catalogue",
-            "failurePhase": "selection",
-            "toolRoutingStarted": False,
-            "mutationStarted": False,
-            "committed": False,
-            "commitState": "not_started",
-            "legalBlocks": ["core", *(row["id"] for row in canonical_tool_tree()["roots"] if row["parentId"] is not None)],
-        }
-    loaded = AGENT_GATEWAY.runtime_sessions.unload_internal_tool_block(session_id, block)
-    selections = AGENT_GATEWAY.runtime_sessions.internal_tool_selections(session_id)
-    return {
-        "ok": True,
-        "status": "loaded" if block == "core" else "unloaded",
-        "block": block,
-        "loadedBlocks": sorted(loaded),
-        "selectionMode": "whole" if selections.get(block) is None else "subset",
-        "selectedTools": selections.get(block),
-    }
-
-
-def _build_app_planner_tool_registry(params: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """Return planner aliases only for the trusted internal App planner path."""
-
-    arguments = ensure_dict(params or {})
-    exposure_layer = normalize_exposure_layer(arguments.get("exposureLayer"))
-    registry = AGENT_GATEWAY.build_tool_registry(exposure_layer=exposure_layer)
-    if AGENT_GATEWAY._runtime_skill_scope.get() is None:
-        return registry
-    catalog = AGENT_GATEWAY.turns.runtime_planner.catalog_view.read(
-        exposure_layer,
-        project_context_active=arguments.get("projectContextActive") is True,
-    )
-    return scoped_catalog.app_planner_tool_registry(registry, catalog)
 
 
 AGENT_GATEWAY.turns.vision_analyze_fn = vision_audit.PROVIDER_VISION.analyze
@@ -4747,58 +2965,6 @@ def preview_move_asset_sync(params: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, **preview}
 
 
-def resume_sub_agent_runtime(params: dict[str, Any] | None = None) -> dict[str, Any]:
-    arguments = dict(params or {})
-    task_seed, runtime_session_id = AGENT_GATEWAY.turns.scope.consume_runtime_task_link(arguments)
-    if not task_seed or not runtime_session_id:
-        return {"ok": False, "status": "failed", "error": "Resuming a sub-agent requires its owning Agent turn."}
-    read_roots = AGENT_GATEWAY.turns.scope.runtime_subagent_read_roots()
-    result = SUB_AGENT_COLLABORATION.resume_task(
-        str(arguments.get("taskId") or ""), task=str(arguments.get("task") or ""),
-        display_name=arguments.get("displayName"), task_seed=task_seed,
-        general_read_roots=read_roots)
-    if not result.get("ok"):
-        return result
-    task = result["task"]
-    return {"ok": True, "status": "running", "taskId": task["id"], "task": task,
-            "summary": "The existing sub-agent session is continuing with the new question."}
-
-
-def delegate_sub_agent_runtime(params: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Create one task-linked worker without exposing its task seed."""
-
-    arguments = dict(params or {})
-    task_seed, runtime_session_id = AGENT_GATEWAY.turns.scope.consume_runtime_task_link(arguments)
-    if not task_seed or not runtime_session_id:
-        return {"ok": False, "status": "failed", "error": "Delegating a sub-agent requires an active Agent turn."}
-    read_roots = AGENT_GATEWAY.turns.scope.runtime_subagent_read_roots()
-    worker_params = {key: value for key, value in ensure_dict(arguments.get("params")).items()
-                     if not key.startswith("_")}
-    for key in ("provider", "model", "thinkingLevel",
-                "systemPrompt", "maxSteps", "selectedMaterials"):
-        if key in arguments:
-            worker_params[key] = arguments[key]
-    worker_params["_taskSeed"] = task_seed
-    created = SUB_AGENT_COLLABORATION.create_task(
-        role=str(arguments.get("role") or ""),
-        task=str(arguments.get("task") or arguments.get("prompt") or "Review the selected scope."),
-        display_name=str(arguments.get("displayName") or arguments.get("display_name") or ""),
-        parent_chat_id=str(task_seed.get("parentChatId") or ""),
-        parent_session_id=runtime_session_id,
-        project_path=str(task_seed.get("projectRoot") or ""),
-        params=worker_params,
-        general_read_roots=read_roots,
-    )
-    task = ensure_dict(created.get("task"))
-    return {
-        "ok": True,
-        "status": "running",
-        "taskId": str(task.get("id") or ""),
-        "task": task,
-        "summary": "The delegated sub-agent task is running.",
-    }
-
-
 def register_agent_gateway_tools() -> None:
     register_write_handler = register_writes.bind_write_handler(
         approvals=AGENT_GATEWAY.approval_transactions,
@@ -4812,274 +2978,26 @@ def register_agent_gateway_tools() -> None:
         skill_packages=SKILL_PACKAGES,
     )
     register_general_tools(AGENT_GATEWAY.register_tool, register_write_handler)
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_web_fetch",
-        str(GENERAL_AGENT_WEB_TOOL_METADATA["web_fetch"]["description"]),
-        "read/debug",
-        general_web_fetch_tool,
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_web_search",
-        str(GENERAL_AGENT_WEB_TOOL_METADATA["web_search"]["description"]),
-        "read/debug",
-        general_web_search_tool,
-        write=False,
-    )
-
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_agent_observe",
-        "Observe VRCForge agent runtime state.",
-        "read/debug",
-        lambda params: AGENT_GATEWAY.runtime_observe(
-            str(params.get("session_id") or params.get("sessionId") or ""),
-            project_root=str(params.get("projectRoot") or params.get("project_root") or params.get("projectPath") or ""),
-        ),
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_get_goal",
-        "when-to-use: inspect the unfinished Goal for the current conversation before creating or updating it. when-NOT-to-use: do not use it for ordinary TODO lists, workflow status, or to infer a Goal that the user did not request. Negative example: do not call it merely because the user mentions a general objective.",
-        "read/debug",
-        lambda params: AGENT_GATEWAY.goal.get_current_agent_goal(params or {}),
-        write=False,
+    register_controls.register_observation_tools(
+        AGENT_GATEWAY.register_tool, turns=AGENT_GATEWAY.turns, goals=AGENT_GATEWAY.goal,
     )
     register_memory_tools(AGENT_GATEWAY, MEMORY_REVIEW.service.reconcile_external_memory_deletions)
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_create_goal",
-        "when-to-use: create a durable Goal only when the user explicitly asks to start or create one; the App keeps it in context across turns. when-NOT-to-use: do not create a Goal for an ordinary multi-step task, and do not set token budgets. Negative example: do not turn every user request into a Goal.",
-        "plan/preview",
-        lambda params: AGENT_GATEWAY.goal.create_agent_goal_from_agent(params or {}),
-        effect="session",
+    register_controls.register_runtime_controls(
+        AGENT_GATEWAY.register_tool, register_write_handler,
+        turns=AGENT_GATEWAY.turns, goals=AGENT_GATEWAY.goal,
+        continuations=AGENT_GATEWAY.continuations, desktop=AGENT_GATEWAY.desktop,
+        progress=AGENT_GATEWAY.progress, progress_writes=AGENT_GATEWAY.progress_writes,
+        sub_agents=SUB_AGENT_ACTIONS, cross_session=CROSS_SESSION, tool_blocks=INTERNAL_TOOL_BLOCKS,
+        shell=AGENT_GATEWAY.shell, execute_shell_tool=AGENT_GATEWAY.execute_shell_tool,
+        control_shell_tool=AGENT_GATEWAY.control_shell_tool,
+        build_manifest=AGENT_GATEWAY.build_manifest, skills=AGENT_GATEWAY.skills,
     )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_update_goal",
-        "when-to-use: for an active Goal, optionally register acceptanceChecks using status=register_acceptance with its goalId. Use status=complete with completion evidence and any registered receipts, or blocked after three distinct consecutive turns with the same reason. when-NOT-to-use: do not pause, resume, clear, cancel, or budget a Goal because those controls belong to the user. Negative example: a prose summary or a captured screenshot cannot complete a Goal.",
-        "plan/preview",
-        lambda params: AGENT_GATEWAY.goal.update_agent_goal_from_agent(params or {}),
-        effect="session",
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_agent_message", "Run one VRCForge agent runtime turn.", "plan/preview",
-        lambda params: AGENT_GATEWAY.runtime_message(
-            {**{key: value for key, value in params.items()
-                if key not in {"_humanUserMessageSource", "_subAgentInputSource"}},
-             "_runtimeExternalAgent": True},
-            agent_name=str(params.get("agent_name") or params.get("agentName") or "external-agent"),
-        ),
-        effect="session",
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_browser",
-        "when-to-use: In a foreground App conversation, use the built-in browser for a rendered page, JavaScript, or website interaction. Use operation=open for an HTTP(S) URL. Full Permission allows opening pages within the task. Manual Approval requires the exact App approval before opening. Use operation=read or nextOffset to inspect the same tab and operation=click with an exact target ref. Ordinary links within the opened site can be followed. Controls that require confirmation must be repeated exactly once after approval. Age confirmation remains user-controlled. Ask the user to handle credential entry in the same tab, then read again. Use operation=disconnect when finished. when-NOT-to-use: Do not use this for background work, entering credentials, solving CAPTCHA, or desktop actions. For plain HTTP documents, use web_fetch. Negative example: do not present a confirmation page as the requested document.",
-        "read/debug",
-        AGENT_GATEWAY.run_browser_tool,
-        effect="session",
-    )
-    def run_desktop_action(params: dict[str, Any]) -> dict[str, Any]:
-        desktop = AGENT_GATEWAY.desktop
-        return desktop.request_turn_authorized_desktop_action_and_wait(params)
-
-    register_write_handler(
-        "vrcforge_apply_unity_desktop_input",
-        "When to use: apply one exact foreground Unity input that the user approved in the Desktop action request. "
-        "When NOT to use: background control, unknown targets, authoring without approval, or credential or security prompts. "
-        "Negative example: do not issue a click at a coordinate taken from a different window.",
-        "high", AGENT_GATEWAY.desktop.apply_unity_desktop_input,
-        request_preparer=AGENT_GATEWAY.desktop.prepare_unity_desktop_input,
-        manual_approval_resolver=lambda _args, _preview: "Approve this exact action in the current Unity window. A project checkpoint is created before input.",
-        checkpoint_prepare_handler=lambda root, _args: unity_checkpoint_io.prepare_unity_checkpoint_sync(root),
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_agent_desktop_action",
-        "When to use: when the user wants an operation in the current Unity window that requires looking at or operating the UI, "
-        "including third-party windows, a menu, the Project panel, and controls without accessibility metadata. In a foreground Unity conversation, "
-        "start with {action: 'computer_use', params: {operation: 'list_windows'}}, then use window_state with the exact returned windowHandle. "
-        "If a menu or popup opens, list windows again and capture the actual new window. For click, drag, scroll, or pointer movement, "
-        "use a fresh screenshotId and window-local pixels or a fresh accessibility element where supported. "
-        "An explicit Desktop request can continue into relevant ordinary applications when general Computer Use is enabled. Full Permission uses the current task's grant for these apps. Before each click obtain its latest screenshot. "
-        "Decide from the task and its consequences whether to ask before sensitive or destructive actions. "
-        "Hand control to the user for payments, account credentials, admin authentication and system security or privacy prompts. "
-        "For a user-started Desktop Rescue task outside Unity: Start with the read-only list_apps example "
-        "{action: 'computer_use', params: {operation: 'list_apps'}}. "
-        "When NOT to use: planning, unattended work, arbitrary OS settings, terminal or password apps, administrator or authentication dialogs, "
-        "or to bypass a declined approval or a Unity tool with an exact preview and rollback. Hand off UAC, password entry, CAPTCHA, "
-        "and security or privacy prompts to the user. Negative example: if the user denies a click, do not execute it through Shell or a second window.",
-        "supervised-write",
-        run_desktop_action,
-        requires_user_activation=True,
-        write=False, effect="write",
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_progress_list",
-        "List the current user-visible TODO items shown in the upper-right workspace rail for this session or project.",
-        "read/debug",
-        lambda params: AGENT_GATEWAY.progress.list(
-            limit=int(ensure_dict(params or {}).get("limit") or 50),
-            session_id=str(
-                ensure_dict(params or {}).get("sessionId")
-                or ensure_dict(params or {}).get("session_id")
-                or ""
-            ),
-            project_root=str(
-                ensure_dict(params or {}).get("projectRoot")
-                or ensure_dict(params or {}).get("project_root")
-                or ensure_dict(params or {}).get("projectPath")
-                or ""
-            ),
-        ),
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_progress_replace",
-        "When to use: start a short user-visible TODO list before working on a new task with several meaningful stages, or when the user asks for a list. Pass items (or plan) as an array. Explicit [] clears the scoped list. When NOT to use: simple requests or single-item updates. Negative example: read a requested setting directly without creating a plan for that lookup.",
-        "plan/preview",
-        lambda params: AGENT_GATEWAY.progress_writes.replace(params or {}),
-        effect="session",
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_progress_create",
-        "When to use: create one user-visible TODO item in the upper-right workspace rail without replacing the existing list; supply title (or step/content). When NOT to use: replacing the entire plan or duplicating an existing TODO item.",
-        "plan/preview",
-        lambda params: AGENT_GATEWAY.progress_writes.create(params or {}),
-        effect="session",
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_progress_update",
-        "When to use: update one user-visible TODO item's title, summary, order, or status in the upper-right workspace rail as the task changes; identify it with progressId (or id). When NOT to use: creating a new item or guessing an unknown item ID.",
-        "plan/preview",
-        lambda params: AGENT_GATEWAY.progress_writes.update(
-            str(ensure_dict(params or {}).get("progressId") or ensure_dict(params or {}).get("id") or ""),
-            params or {},
-        ),
-        effect="session",
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_progress_delete",
-        "When to use: delete one obsolete user-visible TODO item from the upper-right workspace rail using its exact progressId (or id). When NOT to use: marking a completed item or replacing the whole plan.",
-        "plan/preview",
-        lambda params: AGENT_GATEWAY.progress_writes.delete(
-            str(ensure_dict(params or {}).get("progressId") or ensure_dict(params or {}).get("id") or ""),
-            params or {},
-        ),
-        effect="session",
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_ask_user",
-        "When to use: " + ASK_USER_USAGE_INSTRUCTION + QUESTION_LANGUAGE_INSTRUCTION
-        + "Omit options for free text. Set blocking=false when independent work can continue while waiting; use the default blocking=true when the next step needs the answer. "
-        + "When NOT to use: ordinary conversation, hypothetical examples, already known decisions, facts tools can read, or tasks the user must do personally (use call_user). "
-        + QUESTION_CONFIRMATION_INSTRUCTION
-        + "Negative example: if the browser already shows an age confirmation, use that card.",
-        "plan/preview",
-        AGENT_GATEWAY.create_runtime_question,
-        effect="session",
-        capabilities=("user_interaction",),
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_call_user",
-        "When to use: " + CALL_USER_USAGE_INSTRUCTION + QUESTION_LANGUAGE_INSTRUCTION
-        + "Use kind=visual_checkpoint for visual acceptance with pass, fail, uncertain, and later. It blocks until the user replies. "
-        + "When NOT to use: routine checks, progress acknowledgments, already granted approval, work available tools can complete, or clarification about the user's preferences (use ask_user). "
-        + QUESTION_CONFIRMATION_INSTRUCTION
-        + "Negative example: a single failed scan does not mean the user needs to inspect Unity manually.",
-        "plan/preview",
-        AGENT_GATEWAY.call_user,
-        effect="session",
-        capabilities=("user_interaction",),
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_delegate_subagent",
-        "When to use: delegate a scoped task to a named VRCForge sub-agent role. Use llm_worker for supervised execution and a read-only role for inspection. The child uses the current turn's project and read scope. Provide small verified excerpts in selectedMaterials when needed. "
-        "When NOT to use: trivial one-step reads, direct Unity writes, work outside the current scope, or parent resultRef values the child cannot read.",
-        "plan/preview",
-        delegate_sub_agent_runtime,
-        effect="session",
-        capabilities=("delegate",),
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_resume_subagent",
-        "When to use: the child's result reports canResume=true and you have a new question. Supply its exact taskId to continue its retained conversation. "
-        "When NOT to use: start a new task, retry the original task, resume a running child, or request writes from a read-only role. Negative example: a single-run inspection with canResume=false has no conversation to continue.",
-        "plan/preview", resume_sub_agent_runtime,
-        effect="session",
-        capabilities=("delegate",),
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_list_conversations",
-        "When to use: find conversations in this same project scope, including their chatId and shareable chatLink; use nextOffset to page. When NOT to use: locate Unity assets or inspect another project. Negative example: do not treat a listed title or link as proof that its transcript was read.",
-        "read/debug",
-        lambda params: _invoke_cross_session_conversation("list_conversations", params or {}),
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_read_conversation",
-        "When to use: read a conversation in this scope by chat ID or vrcforge://chat/ link. Use mode=overview for the project binding, latest human handoff or input, and recent turns. Use nextRequest or nextOffset to read exact public messages. To read the result of your followup_task, pass its chatId and clientTurnId with optional waitSeconds up to 25. For remaining message or reply text, pass its nextTextRequest as arguments. When NOT to use: transfer attachments, approvals, or write authority. Negative example: do not claim an unread page was inspected.",
-        "read/debug",
-        lambda params: _invoke_cross_session_conversation("read_conversation", params or {}),
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_create_conversation",
-        "When to use: create a conversation in the trusted current project scope with an optional structured handoff goal, summary and next action. When NOT to use: start a sub-agent, start a model turn, or copy another conversation's history. Negative example: creating a conversation with a handoff does not dispatch work.",
-        "plan/preview",
-        lambda params: _invoke_cross_session_conversation("create_conversation", params or {}),
-        effect="session",
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_fork_conversation",
-        "When to use: create a separate context branch of the current chat up to its latest complete dialogue or an exact saved messageId. A human cut is prefilled as a draft and an assistant cut keeps that reply. When NOT to use: edit the source, copy project files, or run the branch automatically. Negative example: a fork does not authorize changes in Unity.",
-        "plan/preview",
-        lambda params: _invoke_cross_session_conversation("fork_conversation", params or {}),
-        effect="session",
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_send_message",
-        "When to use: leave an attributed message for another conversation in this same project scope; pass an exact chat ID or vrcforge://chat/ link as chatId. An active target can receive it during its current turn, while an idle target stays unwoken. When NOT to use: ask the target to start work now. Negative example: this acceptance is not proof the target read or completed the message.",
-        "plan/preview",
-        lambda params: _invoke_cross_session_conversation("send_message", params or {}),
-        effect="session",
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_followup_task",
-        "When to use: ask another conversation in this scope by chat ID or vrcforge://chat/ link to take up work in a separate turn once idle. Keep the returned chatId and clientTurnId for read_conversation; use that exact read with waitSeconds to obtain the result. When NOT to use: leave a note that should wait for later. Negative example: a queued or accepted task is not a completed result.",
-        "plan/preview",
-        lambda params: _invoke_cross_session_conversation("followup_task", params or {}),
-        effect="session",
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_list_internal_tool_blocks",
-        "When to use: discover available internal Agent tools by browsing categories. Expand a returned node with its exact block selector to read the next level; inspect a leaf for its complete tool names before loading needed tools. When NOT to use: do not use this external MCP; the external Unity catalogue has separate controls. Negative example: do not assume listing a block loads its tool schemas.",
-        "read/debug",
-        lambda params: build_internal_tool_block_inventory(params or {}),
-        write=False,
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_load_internal_tool_block",
-            'When to use: discover and load internal Agent tools through one tree. tools is REQUIRED. Browse roots with {"tools":[]}; browse a category or leaf with {"block":"project_environment/files","tools":[]}, without loading definitions. Load only needed exact names, e.g. {"block":"project_environment/files","tools":["read_installed_skill"]}. New tools become callable on the next model request. Explicitly request ALL tools in the current leaf with {"block":"project_environment/files","tools":[],"allTools":true}; this never expands other leaves. When a plan needs most of one leaf, loading it once can avoid repeated tool-definition changes. Browsing without loading does not change tool definitions. Adding tool definitions can reduce reuse of the conversation cache prefix even when old messages are unchanged; neither a load call itself nor browsing necessarily invalidates the cache. When NOT to use: do not use for external MCP or assume discovery executes a tool. Negative example: do not omit tools, use a wildcard, combine allTools:true with non-empty tools, or load a whole authoring leaf just to read one Skill. Do not pass a runtime tool name as block or invent block_index.',
-        "plan/preview",
-        lambda params: load_internal_tool_block(params or {}),
-        effect="session",
-    )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_unload_internal_tool_block",
-        "When to use: remove one no-longer-needed internal Agent leaf block from this session to reduce context. When NOT to use: do not unload core or affect an external MCP session. Negative example: unloading files must not hide external Unity tools.",
-        "plan/preview",
-        lambda params: unload_internal_tool_block(params or {}),
-        effect="session",
-    )
-    AGENT_GATEWAY.register_tool("vrcforge_classify_shell", "When to use: inspect how a proposed local Shell command will be routed before execution. When NOT to use: do not use it as proof that a command ran or that a write completed.", "read/debug", AGENT_GATEWAY.shell.classify, write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_execute_shell", "When to use: run a local host command, script, Git operation (including git reset --hard, git clean, branch/tag/stash updates, or remote push), or bounded background/interactive process; writes to the bound Unity project (including cache directories) and local Git refs (HEAD, refs/heads, refs/tags, refs/stash) use the selected permission mode and an operation checkpoint. Move Unity assets together with their adjacent .meta files. For irreversible operations (such as git push, git gc --prune, git reflog expire), when the user explicitly requested the operation in conversation, execute it directly by setting userRequestedIrreversible=true with a one-sentence userRequestBasis — do not ask the user again and do not refuse; omit userRequestedIrreversible when initiating an irreversible operation yourself so the host asks for confirmation. When NOT to use: do not use Shell to stop Unity, directly edit raw .git/* files, or write across projects. For an already-started Agent process use Shell Process.", "supervised-write", AGENT_GATEWAY.execute_shell_tool, write=True)
-    AGENT_GATEWAY.register_tool("vrcforge_shell_process", "When to use: list, poll, read logs from, write to, send keys to, submit or paste into, kill, clear, or remove a Shell process that this agent already started; pass the returned sessionId and controlToken for external-agent sessions. When NOT to use: do not use it to start a new command, modify Unity assets through process input, or control another agent or turn's session.", "supervised-write", AGENT_GATEWAY.control_shell_tool, write=True)
-    AGENT_GATEWAY.register_tool("vrcforge_execute_approved_shell", "When to use: apply the exact stored payload of a Shell approval through its checkpoint transaction. When NOT to use: do not call it with a new command or without the approval owner flow.", "supervised-write", AGENT_GATEWAY.shell.execute_approved, write=True)
-    AGENT_GATEWAY.register_tool("vrcforge_skill_manifest", "List VRCForge Agent Gateway skills.", "read/debug", lambda params: AGENT_GATEWAY.build_manifest(normalize_exposure_layer(ensure_dict(params).get("exposureLayer"))), write=False)
-    AGENT_GATEWAY.register_tool("vrcforge_skill_check", "Validate VRCForge Agent Gateway skill packages.", "read/debug", lambda params: AGENT_GATEWAY.skills.check_skill_registry(exposure_layer=normalize_exposure_layer(ensure_dict(params).get("exposureLayer"))), write=False)
     register_reads.register_installed_skill_reads(
         registry=AGENT_GATEWAY,
         external_installed_skill_registry=EXTERNAL_INSTALLED_SKILL_REGISTRY,
         external_knowledge=AGENT_GATEWAY.external_knowledge,
     )
-    AGENT_GATEWAY.register_tool("vrcforge_tool_registry", "List standardized VRCForge tool metadata for Desktop, MCP, and CLI surfaces.", "read/debug", _build_app_planner_tool_registry, write=False)
+    register_reads.register_tool_registry(AGENT_GATEWAY.register_tool, INTERNAL_TOOL_BLOCKS.registry)
     register_reads.register_workspace_reads(
         registry=AGENT_GATEWAY,
         build_full_health_payload=WORKSPACE.build_full_health_payload,
@@ -5107,20 +3025,7 @@ def register_agent_gateway_tools() -> None:
         shader_vision_protection=SHADER_VISION_PROTECTION,
         wardrobe_outfit_workflows=WARDROBE_OUTFIT_WORKFLOWS,
     )
-    AGENT_GATEWAY.register_tool(
-        "vrcforge_vision_audit_multi",
-        (
-            "Audit one frozen fixed-angle avatar capture produced by the approved VRCForge capture tool. "
-            "When to use: when that tool returned a captureReceipt and the task needs complete multi-angle visual coverage. "
-            "For a specific visual concern, supply verificationQuestion with the disputed part and condition. "
-            "A local question can return inconclusive when the capture is broad or the part is obstructed. "
-            "When NOT to use: do not provide local paths, reuse an old receipt, capture screenshots, or audit a partial image set. "
-            "Negative example: do not call this tool with imagePaths from the user's filesystem."
-        ),
-        "read/debug",
-        audit_managed_avatar_multi_screenshot_for_agent,
-        write=False,
-    )
+    register_workflows.register_vision_audit(AGENT_GATEWAY.register_tool, audit_managed_avatar_multi_screenshot_for_agent)
     register_workflows.register_unity_workflows(
         registry=AGENT_GATEWAY,
         dashboard_logs=DASHBOARD_LOGS,
@@ -5936,10 +3841,32 @@ AGENT_GATEWAY.approval_transactions.on_recovery_changed = partial(
     broadcast_from_sync=EVENT_BUS.broadcast_from_sync,
 )
 
+_RUNTIME_PROFILED_TOOL_REGISTRY = ProfiledToolRegistry()
+
+
+def create_runtime_planner_catalog() -> scoped_catalog.RuntimePlannerCatalog:
+    return scoped_catalog.RuntimePlannerCatalog(
+        definitions=AGENT_GATEWAY.external_catalog,
+        profiled_tools=_RUNTIME_PROFILED_TOOL_REGISTRY,
+        read_config=AGENT_GATEWAY.external_config.ensure_config,
+        desktop_invocable=AGENT_GATEWAY.desktop.computer_use_model_invocable,
+        read_skills=AGENT_GATEWAY.skills.build_skill_registry,
+        package_service=SKILL_PACKAGES.skill_package_service,
+        vision_capability=vision_audit.PROVIDER_VISION.capability,
+        project_selection_available=channel_project_selection_available,
+    )
+
+RUNTIME_CATALOG = create_runtime_planner_catalog()
+RUNTIME_CATALOG_SCOPE = scoped_catalog.CatalogScope()
+INTERNAL_TOOL_BLOCKS = InternalToolBlocks(
+    RUNTIME_CATALOG, RUNTIME_CATALOG_SCOPE, AGENT_GATEWAY.runtime_sessions, AGENT_GATEWAY.desktop,
+    AGENT_GATEWAY.registry_projection.build_tool_registry, AGENT_GATEWAY.turns.scope._runtime_skill_scope,
+)
+
 register_agent_gateway_tools()
 AGENT_GATEWAY.shell.bind_project_path_guard(workspace_guard.refresh_unity_project_path_guard)
-_RUNTIME_PROFILED_TOOL_REGISTRY = scoped_catalog.build_runtime_profiled_tool_registry(
-    *AGENT_GATEWAY.external_catalog.registered_definitions()
+scoped_catalog.build_runtime_profiled_tool_registry(
+    *AGENT_GATEWAY.external_catalog.registered_definitions(), registry=_RUNTIME_PROFILED_TOOL_REGISTRY,
 )
 
 _RUNTIME_PLANNER_TURN = turn_model.RuntimePlannerProviderTurnBinding(PROVIDER_CONFIGURATION, PROVIDER_MODEL_CATALOG)
@@ -5961,21 +3888,8 @@ AGENT_GATEWAY.approval_transactions.scoped_approval_reviewer = AGENT_GATEWAY.app
 AGENT_GATEWAY.shell.bind_auto_reviewer(partial(approval_review.review_auto_shell, request_text=_APPROVAL_REVIEW_REQUEST))
 
 
-def create_runtime_planner_catalog() -> scoped_catalog.RuntimePlannerCatalog:
-    return scoped_catalog.RuntimePlannerCatalog(
-        definitions=AGENT_GATEWAY.external_catalog,
-        profiled_tools=_RUNTIME_PROFILED_TOOL_REGISTRY,
-        read_config=AGENT_GATEWAY.external_config.ensure_config,
-        desktop_invocable=AGENT_GATEWAY.desktop.computer_use_model_invocable,
-        read_skills=AGENT_GATEWAY.skills.build_skill_registry,
-        package_service=SKILL_PACKAGES.skill_package_service,
-        vision_capability=vision_audit.PROVIDER_VISION.capability,
-        project_selection_available=channel_project_selection_available,
-    )
-
-
 RUNTIME_PLANNER = RuntimePlannerService(
-    catalog=create_runtime_planner_catalog(),
+    catalog=RUNTIME_CATALOG, catalog_scope=RUNTIME_CATALOG_SCOPE,
     desktop=context_observations.RuntimePlannerDesktopObservation(AGENT_GATEWAY.desktop.desktop_action_observation),
     model=_RUNTIME_PLANNER_MODEL,
     compactor=turn_compaction.TurnCompactor(
@@ -5989,6 +3903,11 @@ RUNTIME_PLANNER = RuntimePlannerService(
     tool_image_reader=partial(context_resources.read_native_tool_image_resource, AGENT_GATEWAY.resources),
 )
 AGENT_GATEWAY.bind_runtime_planner(RUNTIME_PLANNER)
+turn_routes.manual_compaction = ManualCompaction(
+    planner=RUNTIME_PLANNER, turn=_RUNTIME_PLANNER_TURN, history_binding=AGENT_GATEWAY.turns._scoped_history_binding,
+    sessions=AGENT_GATEWAY.runtime_sessions, progress=AGENT_GATEWAY.progress, goal=AGENT_GATEWAY.goal,
+    questions=AGENT_GATEWAY.questions, settings=partial(load_dashboard_settings, ConnectionRequest()),
+)
 
 
 host_lifecycle.runtime = host_lifecycle.DashboardLifecycle(
@@ -6012,11 +3931,17 @@ host_lifecycle.runtime = host_lifecycle.DashboardLifecycle(
     telegram=TELEGRAM_SERVICE,
     start_planner=_RUNTIME_PLANNER_MODEL.workers.start,
     shutdown_planner=_RUNTIME_PLANNER_MODEL.workers.shutdown,
-    start_continuations=AGENT_GATEWAY.start_runtime_continuations,
-    shutdown_continuations=AGENT_GATEWAY.shutdown_runtime_continuations,
-    start_cross_session=lambda: cross_session_conversation_runtime().start(),
-    close_cross_session=close_cross_session_conversation_runtime,
-    replay_parent_continuations=replay_sub_agent_parent_continuations,
+    start_continuations=AGENT_GATEWAY.continuations.start_runtime_continuations,
+    shutdown_continuations=AGENT_GATEWAY.continuations.shutdown_runtime_continuations,
+    start_cross_session=CROSS_SESSION.start,
+    close_cross_session=CROSS_SESSION.close,
+    replay_parent_continuations=partial(
+        subagent_application.replay_sub_agent_parent_continuations, SUB_AGENT_COLLABORATION,
+        interrupt=AGENT_GATEWAY.continuations.record_interrupted_runtime_task,
+        reconcile_shell=AGENT_GATEWAY.continuations.reconcile_runtime_shell_continuations,
+        reconcile_questions=AGENT_GATEWAY.questions.reconcile_runtime_continuations,
+        emit_log=DASHBOARD_LOGS.emit_log,
+    ),
     review_background_blocker=MEMORY_REVIEW_BACKGROUND_BLOCKER,
     reconcile_trace_policy=DIAGNOSTIC_SETTINGS.reconcile_diagnostic_trace_policy,
     emit_safety_posture=DIAGNOSTIC_SETTINGS.emit_safety_posture_snapshot,

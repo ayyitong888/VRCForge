@@ -42,7 +42,7 @@ def test_block_enum_stays_fixed_across_turns_and_native_store_reload(tmp_path):
 
 def test_invalid_selector_error_includes_complete_legal_ids_without_loading():
     import dashboard_server as host
-    result = host.load_internal_tool_block({"sessionId": "invalid-block-report", "block": "unity", "tools": []})
+    result = host.INTERNAL_TOOL_BLOCKS.load({"sessionId": "invalid-block-report", "block": "unity", "tools": []})
     assert not result["ok"]
     assert result["errorCode"] == "internal_tool_block_selector_invalid"
     assert set(result["legalBlocks"]) == {"core", *(row["id"] for row in canonical_tool_tree()["roots"])}

@@ -21,6 +21,10 @@ class AuditService:
         self.path = path
         self._rotate = rotate
 
+    def data_path(self, *parts: str) -> Path:
+        """Locate an audit artifact under the currently configured storage root."""
+        return self.path.parent.joinpath(*parts)
+
     def append(self, entry: dict[str, Any]) -> None:
         safe_entry = ({
             "timestamp": utc_now_iso(),

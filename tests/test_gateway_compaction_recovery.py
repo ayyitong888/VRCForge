@@ -235,7 +235,7 @@ def test_gateway_state_has_one_bounded_catalog_and_all_twenty_entries_are_pageab
 
 def test_recovery_survives_http_request_projection_without_entering_history():
     from dashboard_api_models import AgentRuntimeMessageRequest
-    from dashboard_server import agent_runtime_request_payload
+    from backend.application.turns import agent_runtime_request_payload
 
     recovery = compact_context([{"role": "user", "text": "original fact"}])["recovery"]
     request = AgentRuntimeMessageRequest(message="recall", compactionRecovery=[recovery])

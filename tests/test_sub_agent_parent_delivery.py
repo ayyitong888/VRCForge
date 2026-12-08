@@ -8,6 +8,7 @@ from copy import deepcopy
 
 import pytest
 
+from tests.app_turn_fixture import bind_app_turns
 import dashboard_server as server
 from background_goal_runtime import RuntimeLaneBudget
 from backend.agent.contracts import PlannerModelResult
@@ -116,7 +117,7 @@ def test_parent_runtime_receives_child_summary_while_full_scan_stays_in_sidecar(
     continuation_results = []
 
     def resume_parent(event):
-        result = gateway.resume_runtime_task_after_sub_agent(event)
+        result = gateway.continuations.resume_runtime_task_after_sub_agent(event)
         continuation_results.append(result)
         return result
 
@@ -124,8 +125,8 @@ def test_parent_runtime_receives_child_summary_while_full_scan_stays_in_sidecar(
         artifact_dir=tmp_path / "sub-agents",
         gateway=SubAgentExecutionPorts(
             execute=gateway.runtime_skills.execute,
-            run_sub_agent_llm=gateway.run_sub_agent_llm,
-            wait_runtime_session_idle=gateway.wait_runtime_session_idle,
+            run_sub_agent_llm=gateway.continuations.run_sub_agent_llm,
+            wait_runtime_session_idle=gateway.continuations.wait_runtime_session_idle,
         ),
         lane_budget=RuntimeLaneBudget(),
         build_roles=build_sub_agent_roles,
@@ -133,7 +134,8 @@ def test_parent_runtime_receives_child_summary_while_full_scan_stays_in_sidecar(
         task_finished=resume_parent,
     ))
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(server, "SUB_AGENT_COLLABORATION", service)
+    monkeypatch.setattr(server.SUB_AGENT_ACTIONS, "tasks", service)
+    monkeypatch.setattr(server.SUB_AGENT_ACTIONS, "scope", gateway.turns.scope)
     continuation_runtime_params = []
     original_runtime_message_impl = gateway.turns.execute
 
@@ -144,7 +146,7 @@ def test_parent_runtime_receives_child_summary_while_full_scan_stays_in_sidecar(
 
     monkeypatch.setattr(gateway.turns, "execute", capture_continuation_runtime_params)
     def delegate(params):
-        result = server.delegate_sub_agent_runtime(params)
+        result = server.SUB_AGENT_ACTIONS.delegate(params)
         if early_child:
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
@@ -272,15 +274,15 @@ def test_fastapi_stop_during_dispatching_suppresses_parent_resume(tmp_path, monk
     def deliver(event):
         dispatching.set()
         assert resume.wait(5)
-        results.append(gateway.resume_runtime_task_after_sub_agent(event))
+        results.append(gateway.continuations.resume_runtime_task_after_sub_agent(event))
 
     roles = build_sub_agent_roles()
     service = SubAgentCollaborationService(SubAgentCollaborationPorts(
         artifact_dir=tmp_path / "sub-agents",
         gateway=SubAgentExecutionPorts(
             execute=gateway.runtime_skills.execute,
-            run_sub_agent_llm=gateway.run_sub_agent_llm,
-            wait_runtime_session_idle=gateway.wait_runtime_session_idle,
+            run_sub_agent_llm=gateway.continuations.run_sub_agent_llm,
+            wait_runtime_session_idle=gateway.continuations.wait_runtime_session_idle,
         ),
         lane_budget=RuntimeLaneBudget(),
         build_roles=lambda: roles,
@@ -288,8 +290,10 @@ def test_fastapi_stop_during_dispatching_suppresses_parent_resume(tmp_path, monk
         task_finished=deliver,
     ))
     monkeypatch.setattr(server, "AGENT_GATEWAY", gateway)
-    monkeypatch.setattr(server, "SUB_AGENT_COLLABORATION", service)
-    monkeypatch.setattr(server, "EVENT_BUS", Mock(broadcast=AsyncMock()))
+    monkeypatch.setattr(server.SUB_AGENT_ACTIONS, "tasks", service)
+    monkeypatch.setattr(server.SUB_AGENT_ACTIONS, "scope", gateway.turns.scope)
+    bind_app_turns(monkeypatch, server, gateway)
+    monkeypatch.setattr(server.APP_TURNS, "events", Mock(broadcast=AsyncMock()))
     registry = service._registry
     gateway.bind_runtime_subagent_control(
         active_parent_task_ids=registry.active_parent_task_ids, cancel_task=registry.cancel_task,
@@ -298,7 +302,7 @@ def test_fastapi_stop_during_dispatching_suppresses_parent_resume(tmp_path, monk
     gateway.register_tool(
         "vrcforge_delegate_subagent",
         "When to use: delegate a read. When NOT to use: write.",
-        "plan/preview", server.delegate_sub_agent_runtime,
+        "plan/preview", server.SUB_AGENT_ACTIONS.delegate,
         effect="session",
     )
     try:

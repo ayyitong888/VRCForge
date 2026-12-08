@@ -146,7 +146,7 @@ def test_legacy_runtime_compaction_offsets_prompt_or_pauses_at_trigger(monkeypat
             assert receipt["afterTokens"] == receipt["triggerTokens"] == 27_880
             assert result["plan"]["nextStep"] == "paused"
             assert len(model.prompts) == shell_execute.call_count == 4
-            assert "sessionReadOnly" not in gateway.get_runtime_session(session_id)["session"]
+            assert "sessionReadOnly" not in gateway.continuations.get_runtime_session(session_id)["session"]
             assert "hardError" not in result["plan"]
             assert result["plan"]["reply"] == ORIGINAL_COMMENTARY
             assert any(item["text"] == ORIGINAL_COMMENTARY and item["phase"] == "commentary"

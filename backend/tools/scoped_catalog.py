@@ -5,7 +5,8 @@ import copy
 import hashlib
 import json
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from agent_memory_tool_contract import MEMORY_TOOL_NAMES
@@ -221,8 +222,10 @@ def runtime_tool_set(tool_name: str) -> ToolSet:
 
 def build_runtime_profiled_tool_registry(
     tools: tuple[AgentTool, ...], write_handlers: tuple[AgentWriteHandler, ...],
+    *, registry: ProfiledToolRegistry | None = None,
 ) -> ProfiledToolRegistry:
-    registry = ProfiledToolRegistry()
+    if registry is None:
+        registry = ProfiledToolRegistry()
     direct_names = {tool.name for tool in tools}
     for tool in tools:
         registry.register(
@@ -499,3 +502,14 @@ class ScopedCatalog:
             visible_tools=tuple(tool for tool in catalog.visible_tools if role_allows(tool)),
             routable_tools=tuple(tool for tool in catalog.routable_tools if role_allows(tool)),
             skills=(), computer_use_model_invocable=False)
+
+
+@dataclass
+class CatalogScope:
+    """One turn-local exposure scope shared by planning and registered discovery tools."""
+
+    profile: ContextVar = field(default_factory=lambda: ContextVar("runtime_tool_profile", default="worker"))
+    allowed: ContextVar = field(default_factory=lambda: ContextVar("runtime_role_tool_names", default=None))
+
+    def view(self, source: PlannerCatalogPort) -> ScopedCatalog:
+        return ScopedCatalog(source, self.profile.get(), self.allowed.get())

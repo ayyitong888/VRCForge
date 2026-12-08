@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.transport.http import turns as turn_routes
 
 from backend.transport.ws import DashboardEventBus
 
@@ -7,11 +8,14 @@ import json
 import threading
 from unittest.mock import Mock
 
+from tests.app_turn_fixture import bind_tool_blocks
 import pytest
 
 from backend.sessions import handoff as session_handoff_storage
 from backend.sessions import project_index as chat_project_index
 import dashboard_server as host
+from cross_session_conversation_service import CrossSessionConversationService
+from tests.cross_session_fixture import bind_cross_session
 from tests.test_native_runtime_gateway import call, setup_gateway
 
 
@@ -76,7 +80,7 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
         expected = reply
         if long_reply:
             result_call = "read-report-tail"
-            expected = reply[host.CrossSessionConversationService.MAX_READ_MESSAGE_CHARS:]
+            expected = reply[CrossSessionConversationService.MAX_READ_MESSAGE_CHARS:]
         assert tool_data(request, result_call)["reply"]["text"] == expected
         if not target_plan:
             note = [text for text in relay_texts(request)
@@ -170,7 +174,7 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
     monkeypatch.setattr(host, "RUNTIME_QUEUE_PORT", gateway.turns.steering)
     monkeypatch.setattr(host, "EVENT_BUS", DashboardEventBus(host.DASHBOARD_LOGS.write_socket_warning))
     monkeypatch.setattr(host, "TELEGRAM_SERVICE", Mock())
-    monkeypatch.setattr(host, "_CROSS_SESSION_CONVERSATION_SERVICE", None)
+    bind_cross_session(monkeypatch, host, gateway)
     monkeypatch.setattr(chat_project_index, "chat_transcripts_path", lambda: tmp_path / "app-chats.json")
     monkeypatch.setattr(chat_project_index, "chat_project_index_path", lambda: tmp_path / "chat-projects.json")
     monkeypatch.setattr(chat_project_index, "CHAT_REQUESTED_PROJECT_PATHS", {})
@@ -195,10 +199,10 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
     assert session_handoff_storage._create_handoff_chat(source, workspace)["id"] == source_id
     assert session_handoff_storage._create_handoff_chat(target, workspace)["id"] == target_id
 
-    service = host.cross_session_conversation_runtime()
+    service = host.CROSS_SESSION.service()
 
     def tool(method, params):
-        result = host._invoke_cross_session_conversation(method, params)
+        result = host.CROSS_SESSION.invoke(getattr(CrossSessionConversationService, method), params)
         calls.append((method, result))
         return result
 
@@ -213,16 +217,17 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
 
     gateway.register_tool(
         "vrcforge_load_internal_tool_block", "When to use: load. When NOT to use: write.",
-        "read/debug", host.load_internal_tool_block,
+        "read/debug", host.INTERNAL_TOOL_BLOCKS.load,
         effect="session",
     )
     gateway.turns.runtime_planner._catalog = host.create_runtime_planner_catalog()
+    bind_tool_blocks(monkeypatch, host, gateway)
 
     async def exercise():
         host.EVENT_BUS.set_loop(asyncio.get_running_loop())
         service.start()
         try:
-            result = await host.app_agent_runtime_message(host.AgentRuntimeMessageRequest(
+            result = await turn_routes.app_agent_runtime_message(host.AgentRuntimeMessageRequest(
                 message="Leave a note for the glossary chat." if idle_note else
                         "Ask the existing glossary chat to verify its wording and summarize its answer.",
                 session_id=source_session, chatId=source_id, clientTurnId="request-glossary",
@@ -236,7 +241,7 @@ def test_app_turn_delegates_to_existing_conversation_and_uses_its_result(tmp_pat
             saved = session_handoff_storage._load_handoff_chat(target_id, workspace)
             note = next(item for item in saved["items"] if item.get("forwardedByAgent") is True)
             assert note["forwardedFrom"]["sourceChatId"] == source_id
-            return await host.app_agent_runtime_message(host.AgentRuntimeMessageRequest(
+            return await turn_routes.app_agent_runtime_message(host.AgentRuntimeMessageRequest(
                 message="What notes did I receive?", session_id=target_session, chatId=target_id,
                 clientTurnId="next-user-turn", projectPath=workspace, projectType="general",
                 history=service._history_before(saved, "next-user-turn"),

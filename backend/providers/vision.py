@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from backend.common.values import ensure_dict, summarize_text
-from backend.providers.configuration_service import ProviderApiConfig, ProviderVisionConfig
+from backend.providers.configuration_service import ProviderConfigurationService
 from chat_attachment_limits import MAX_MESSAGE_FILE_ATTACHMENTS
 from provider_vision_service import VisionModelConfig, VisionProfileConfig
 
@@ -11,7 +11,8 @@ from provider_vision_service import VisionModelConfig, VisionProfileConfig
 RUNTIME_VISION_ANALYSIS_MAX_CHARS = 4_000
 
 
-def main_config(config: ProviderApiConfig) -> VisionModelConfig:
+def main_config(configuration: ProviderConfigurationService) -> VisionModelConfig:
+    config = configuration.current_api_config()
     return VisionModelConfig(
         provider=config.provider,
         api_key=config.api_key,
@@ -20,7 +21,8 @@ def main_config(config: ProviderApiConfig) -> VisionModelConfig:
     )
 
 
-def profile_config(config: ProviderVisionConfig) -> VisionProfileConfig:
+def profile_config(configuration: ProviderConfigurationService) -> VisionProfileConfig:
+    config = configuration.current_vision_config()
     return VisionProfileConfig(
         provider=config.provider,
         api_key=config.api_key,

@@ -56,11 +56,11 @@ def test_one_shot_inspection_reports_resume_capability_to_parent(tmp_path):
                              parent_session_id=seed["sessionId"],
                              params={"_taskSeed": seed})
         assert finished.wait(3)
-        observation = gateway._prepare_subagent_parent_result(delivered[0])["taskContinuation"]["plannerObservation"]
+        observation = gateway.continuations._prepare_subagent_parent_result(delivered[0])["taskContinuation"]["plannerObservation"]
         assert observation["result"]["canResume"] is False
         assert "canResume" in context_assembly.complete_model_information(gateway.turns.runtime_planner.projection, observation, native_contract=True)
     finally:
-        gateway.shutdown_runtime_continuations(0)
+        gateway.continuations.shutdown_runtime_continuations(0)
 
 
 def test_parent_model_gets_the_sanitized_child_failure_separate_from_reports(tmp_path):
@@ -95,13 +95,13 @@ def test_parent_model_gets_the_sanitized_child_failure_separate_from_reports(tmp
             return PlannerModelResult("", assistant_message=reply, finish_reason="tool_calls")
 
         model.plan_native = explain_failure
-        continuation = gateway.resume_runtime_task_after_sub_agent(delivered[0])
+        continuation = gateway.continuations.resume_runtime_task_after_sub_agent(delivered[0])
         assert continuation["continuationSource"] == "sub_agent_finished"
         assert any("PermissionError: Outside the authorized read scope" in request and
                    "sub_agent_task_failed" in request for request in requests)
         assert all(private_path.name not in request and "Child agent report" not in request for request in requests)
     finally:
-        gateway.shutdown_runtime_continuations(0)
+        gateway.continuations.shutdown_runtime_continuations(0)
 
 
 def _embedded_json(text: str):
@@ -283,12 +283,12 @@ def test_parent_pages_child_final_report_through_owner_model_reader(tmp_path, na
         })
         assert gateway._parent_report_seed.get("seed"), initial
         seed = gateway._parent_report_seed["seed"]
-        continuation = gateway.resume_runtime_task_after_sub_agent({
+        continuation = gateway.continuations.resume_runtime_task_after_sub_agent({
             "subAgentTaskId": "child-report-task", "status": "completed",
             "taskSeed": seed, "summary": child["summaryText"], "result": child,
         })
     finally:
-        gateway.shutdown_runtime_continuations(0)
+        gateway.continuations.shutdown_runtime_continuations(0)
 
     assert continuation is not None
     assert continuation["continuationSource"] == "sub_agent_finished"
@@ -326,12 +326,12 @@ def test_parent_reads_paused_child_coverage_and_owned_report(tmp_path):
         gateway.turns.run_turn({"message": "Review the delegated specialist report.",
                                  "sessionId": "child-report-parent-session", "clientTurnId": "child-report-parent-turn",
                                  "projectRoot": str(tmp_path), "maxAgenticTurns": 8})
-        gateway.resume_runtime_task_after_sub_agent({
+        gateway.continuations.resume_runtime_task_after_sub_agent({
             "subAgentTaskId": "child-report-task", "status": "paused", "canResume": True,
             "taskSeed": gateway._parent_report_seed["seed"], "summary": child["summaryText"], "result": child,
         })
     finally:
-        gateway.shutdown_runtime_continuations(0)
+        gateway.continuations.shutdown_runtime_continuations(0)
     initial = json.dumps(model.first_continuation, ensure_ascii=False)
     assert "excerptedReceipts" in initial and "sourceIncompleteReceipts" in initial
     assert model.saw_full_report

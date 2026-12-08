@@ -6,11 +6,14 @@ from typing import Any
 from fastapi import APIRouter
 
 from agent_question_service import AgentQuestionService, AgentQuestionServiceError
+from backend.application.questions import QuestionAnswers
+from backend.tools.contracts import AgentGatewayError
 from backend.tasks.questions import read_scoped_question
 from backend.transport.errors import runtime_http_error
 from backend.transport.ws import DashboardEventBus
-from dashboard_api_models import AgentQuestionCreateRequest
+from dashboard_api_models import AgentQuestionCreateRequest, AgentQuestionAnswerRequest
 
+answers: QuestionAnswers
 questions: AgentQuestionService
 events: DashboardEventBus
 router = APIRouter()
@@ -38,3 +41,11 @@ async def app_create_agent_question(request: AgentQuestionCreateRequest) -> dict
         raise runtime_http_error("agent_goal_request_failed", exc.status_code, exc) from exc
     await events.broadcast("agentQuestions", questions.list(limit=30, session_id=request.session_id or "", project_root=request.project_root or "", include_answered=True))
     return payload
+
+
+@router.post("/api/app/agent/questions/{question_id}/answer")
+async def app_answer_agent_question(question_id: str, request: AgentQuestionAnswerRequest) -> dict[str, Any]:
+    try:
+        return await answers.answer(question_id, request, foreground_app=True)
+    except (AgentQuestionServiceError, AgentGatewayError) as exc:
+        raise runtime_http_error("agent_goal_request_failed", exc.status_code, exc) from exc

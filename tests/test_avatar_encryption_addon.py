@@ -488,7 +488,7 @@ def test_avatar_encryption_tools_are_projected_as_request_only_writes() -> None:
     assert unity_protection.AVATAR_ENCRYPTION_ADDON_APPLY_TOOL not in skill_names
     assert unity_protection.AVATAR_ENCRYPTION_ADDON_REMOVE_TOOL not in skill_names
 
-    registry = dashboard_server.AGENT_GATEWAY.build_tool_registry()
+    registry = dashboard_server.AGENT_GATEWAY.registry_projection.build_tool_registry()
     entries = [entry for entry in registry["tools"] if entry["name"].startswith("vrcforge_avatar_encryption")]
     assert {entry["category"] for entry in entries} == {"avatar-encryption"}
     risk_by_name = {entry["name"]: entry["risk"] for entry in entries}

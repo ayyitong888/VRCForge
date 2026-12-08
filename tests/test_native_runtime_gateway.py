@@ -494,7 +494,7 @@ def test_native_resumed_approval_suppresses_queued_duplicate_write(tmp_path):
     approval = gateway._approvals[approval_id]
     gateway.approval_transactions.approve(approval_id)
     applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-    result = gateway.resume_runtime_task_after_approval(approval, applied)
+    result = gateway.continuations.resume_runtime_task_after_approval(approval, applied)
 
     assert result["plan"]["nextStep"] == "done"
     assert len(invoked) == 1

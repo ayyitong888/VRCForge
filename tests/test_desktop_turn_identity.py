@@ -80,6 +80,7 @@ def test_question_answer_matches_composer_tool_visibility(
     gateway, turn = foreground_unity_turn(tmp_path, monkeypatch)
     bind_test_runtime_planner(gateway, lambda _prompt: {"text": "{}"})
     monkeypatch.setattr(dashboard_server, "AGENT_GATEWAY", gateway)
+    monkeypatch.setattr(dashboard_server.QUESTION_ANSWERS, "questions", gateway.questions)
     dashboard_server.register_agent_gateway_tools()
     registry = scoped_catalog.build_runtime_profiled_tool_registry(*gateway.external_catalog.registered_definitions())
     monkeypatch.setattr(dashboard_server, "_RUNTIME_PROFILED_TOOL_REGISTRY", registry)
@@ -131,11 +132,11 @@ def test_question_answer_matches_composer_tool_visibility(
     answer = {"answer": "你去看看是什么情况", "sessionId": session_id, "projectRoot": project_root}
     try:
         if app_answer:
-            result = asyncio.run(dashboard_server.app_answer_agent_question(
+            result = asyncio.run(dashboard_server.question_routes.app_answer_agent_question(
                 question["questionId"], AgentQuestionAnswerRequest.model_validate(answer),
             ))
         else:
-            result = asyncio.run(dashboard_server._telegram_answer_question(question["questionId"], answer))
+            result = asyncio.run(dashboard_server.TELEGRAM_ACTIONS.answer_question(question["questionId"], answer))
         assert result["runtimeContinuation"]["status"] == "queued"
         assert ready.wait(5)
         assert len(snapshots) == 2
@@ -147,7 +148,7 @@ def test_question_answer_matches_composer_tool_visibility(
             assert "unity_inspect_unity_editor_dialogs" in names
         assert selections[leaf] == loaded
     finally:
-        assert gateway.shutdown_runtime_continuations(5)["ok"]
+        assert gateway.continuations.shutdown_runtime_continuations(5)["ok"]
 
 
 def test_unity_observation_routes_only_to_bound_editor_and_input_requires_confirmation(tmp_path, monkeypatch):
@@ -302,7 +303,7 @@ def test_approved_unity_input_resumes_the_scoped_desktop_tool_for_readback(tmp_p
         return {"ok": True}
 
     monkeypatch.setattr(gateway.turns, "execute", readback)
-    result = gateway.resume_runtime_task_after_approval({
+    result = gateway.continuations.resume_runtime_task_after_approval({
         "id": "approval-1", "targetTool": "vrcforge_apply_unity_desktop_input",
         "arguments": {"userInstruction": original_instruction},
     }, {"status": "applied", "taskCompletion": {"status": "completed"}})

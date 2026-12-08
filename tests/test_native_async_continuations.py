@@ -122,7 +122,7 @@ def test_subagent_waits_are_recoverable_activity_until_the_parent_finishes(tmp_p
 
     def child_finished(n):
         seed = seeds[n - 1]
-        return gateway.resume_runtime_task_after_sub_agent({
+        return gateway.continuations.resume_runtime_task_after_sub_agent({
             "subAgentTaskId": f"child-{n}", "parentSessionId": seed["sessionId"],
             "status": "completed", "summary": f"Read fixture {n}.", "taskSeed": seed,
             "result": {"ok": True, "summaryText": f"Finding {n}"},
@@ -204,7 +204,7 @@ def test_child_result_then_second_delegation_preserves_wait_without_fabricating_
             "remainingTask": "Read back the unverified binding.",
             "finalReport": "Verified before pause: fixture-evidence-marker.",
         }
-    resumed = gateway.resume_runtime_task_after_sub_agent(child)
+    resumed = gateway.continuations.resume_runtime_task_after_sub_agent(child)
     assert resumed is not None
     assert resumed["parentClientTurnId"] == first["clientTurnId"]
     assert resumed["parentTurnId"] == first["turnId"]
@@ -228,7 +228,7 @@ def test_child_result_then_second_delegation_preserves_wait_without_fabricating_
     assert seeds[1]["usageParentTurnId"] == resumed["turnId"]
     assert seeds[1]["clientTurnId"] == resumed["clientTurnId"]
     assert len(model.requests) == 2
-    assert gateway.resume_runtime_task_after_sub_agent(child) is None
+    assert gateway.continuations.resume_runtime_task_after_sub_agent(child) is None
     snapshot = gateway.runtime_sessions.native_conversation("parent", binding=seeds[0]["_nativeConversation"]["binding"])
     assert len([item for item in snapshot["messages"]
                 if item.get("role") == "tool" and item.get("tool_call_id") == "delegate-first"]) == 1

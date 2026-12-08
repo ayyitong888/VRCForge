@@ -789,7 +789,7 @@ def test_mcp_projection_exposes_read_plan_without_direct_apply(
     assert "vrcforge_configure_optimizer_component" not in write_targets
     assert "vrcforge_install_vpm_package" not in write_targets
 
-    registry = dashboard_server.AGENT_GATEWAY.build_tool_registry()
+    registry = dashboard_server.AGENT_GATEWAY.registry_projection.build_tool_registry()
     optimization_entries = [entry for entry in registry["tools"] if entry["name"].startswith("vrcforge_optimization")]
     assert optimization_entries
     assert all(entry["category"] == "optimization" for entry in optimization_entries)

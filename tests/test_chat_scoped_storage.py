@@ -824,14 +824,15 @@ def test_overview_and_background_projection_from_same_large_tools(chat_store, tm
     ledger.append({**ident, "event": "runtime_turn_completed", "status": "completed", "steps": steps,
                    "continuationEvent": project_runtime_turn_event(completion)})
     monkeypatch.setattr(server, "AGENT_GATEWAY", SimpleNamespace(runtime_runs=ledger))
-    monkeypatch.setattr(server, "TELEGRAM_SERVICE", None)
-    monkeypatch.setattr(server, "_notify_cross_session_runtime_available", lambda: None)
+    monkeypatch.setattr(server.TURN_COMPLETION, "runs", ledger)
+    monkeypatch.setattr(server.TURN_COMPLETION, "observe_continuation", None)
+    monkeypatch.setattr(server.TURN_COMPLETION, "notify_available", lambda: None)
     published = {}
-    monkeypatch.setattr(server, "EVENT_BUS", SimpleNamespace(broadcast_from_sync=published.__setitem__))
+    monkeypatch.setattr(server.TURN_COMPLETION, "events", SimpleNamespace(broadcast_from_sync=published.__setitem__))
     before_overview = ledger.list_runs(session_id="sample")
     overview = client.get("/api/app/agent/runs", params={"sessionId": "sample"})
     before_event = project_runtime_turn_event(completion)
-    server.broadcast_runtime_turn_completed(completion)
+    server.TURN_COMPLETION.publish(completion)
     after_event = published["agentRuntimeTurn"]
     wire = lambda row: json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode()
     print("overview before/after", len(wire(before_overview)), len(overview.content),

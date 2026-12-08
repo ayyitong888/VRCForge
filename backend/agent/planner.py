@@ -64,7 +64,7 @@ class _RequestInputOverflow(Exception):
 
 
 class RuntimePlannerService:
-    def __init__(self, *, catalog: tool_contracts.PlannerCatalogPort, desktop: turn_contracts.DesktopPlanningObservationPort, model: turn_contracts.PlannerModelPort | None = None, compactor: turn_contracts.RuntimeHistoryCompactionPort | None = None, turn: PlannerTurnPort | None = None, global_instructions: Callable[[], str] | None = None, tool_image_reader: Callable[[Mapping[str, object], str], Mapping[str, object]] | None = None) -> None:
+    def __init__(self, *, catalog: tool_contracts.PlannerCatalogPort, catalog_scope: scoped_catalog.CatalogScope | None = None, desktop: turn_contracts.DesktopPlanningObservationPort, model: turn_contracts.PlannerModelPort | None = None, compactor: turn_contracts.RuntimeHistoryCompactionPort | None = None, turn: PlannerTurnPort | None = None, global_instructions: Callable[[], str] | None = None, tool_image_reader: Callable[[Mapping[str, object], str], Mapping[str, object]] | None = None) -> None:
         self._catalog = catalog
         self._desktop = desktop
         self._model = model
@@ -75,12 +75,12 @@ class RuntimePlannerService:
         # This is a soft planning budget in input tokens, independent of model capacity.
         self._work_budget_tokens = context_budget.usage_int(os.getenv("VRCFORGE_RUNTIME_WORK_BUDGET_TOKENS")) or context_budget.DEFAULT_RUNTIME_WORK_BUDGET_TOKENS
         self._role_instructions = ContextVar("runtime_role_instructions", default="")
-        self._role_tool_names = ContextVar("runtime_role_tool_names", default=None)
-        self.tool_profile_scope = ContextVar("runtime_tool_profile", default="worker")
+        self.catalog_scope = catalog_scope or scoped_catalog.CatalogScope()
+        self.tool_profile_scope = self.catalog_scope.profile
 
     @property
     def catalog_view(self) -> scoped_catalog.ScopedCatalog:
-        return scoped_catalog.ScopedCatalog(self._catalog, self.tool_profile, self._role_tool_names.get())
+        return self.catalog_scope.view(self._catalog)
 
     @property
     def projection(self) -> context_assembly.ContextInputs:
@@ -107,12 +107,12 @@ class RuntimePlannerService:
             # A tool receipt can span pages. The reader checks ownership of
             # each reference and cannot start another scan or open a file.
             tools = tools | {RESULT_READER_TOOL}
-        tools_token = self._role_tool_names.set(tools)
+        tools_token = self.catalog_scope.allowed.set(tools)
         try:
             yield
         finally:
             self._role_instructions.reset(token)
-            self._role_tool_names.reset(tools_token)
+            self.catalog_scope.allowed.reset(tools_token)
 
     def select_knowledge(self, user_intent, investigation, catalog):
         select = getattr(self._model, "select_knowledge", None)
@@ -1040,7 +1040,7 @@ class RuntimePlannerService:
                 catalog = self.catalog_view.read(exposure_layer, project_context_active=project_context_active)
                 _, visible_tools = tool_selection.select_plan_tools(
                     catalog, internal_tool_blocks, observe, project_context_active=project_context_active,
-                    preloaded=self._role_tool_names.get() is not None,
+                    preloaded=self.catalog_scope.allowed.get() is not None,
                 )
                 return planner_failures.planner_argument_error_plan(
                     base=base, action_kind="control", tool_name="shell", arguments=shell_params,

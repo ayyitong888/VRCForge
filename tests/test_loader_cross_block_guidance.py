@@ -17,7 +17,7 @@ def _execution_leaves():
 
 
 def _load(session_id, block, tools):
-    return dashboard_server.load_internal_tool_block({
+    return dashboard_server.INTERNAL_TOOL_BLOCKS.load({
         "sessionId": session_id,
         "block": block,
         "tools": tools,
@@ -85,7 +85,7 @@ def test_mixed_avatar_load_returns_independently_executable_leaf_calls():
 
 
 def test_planning_does_not_suggest_loading_unavailable_write():
-    result = dashboard_server.load_internal_tool_block({
+    result = dashboard_server.INTERNAL_TOOL_BLOCKS.load({
         "block": HIERARCHY, "tools": [ITEMS, SHAPES, "unity_apply_blendshapes"],
         "exposureLayer": "planning", "projectContextActive": True,
     })

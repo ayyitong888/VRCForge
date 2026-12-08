@@ -57,7 +57,7 @@ def test_only_actual_human_input_grants_scope_and_is_retained_as_user(tmp_path, 
         else:
             gateway.turns.run_turn(params, agent_name="external-agent" if source == "external" else "desktop-agent")
     finally:
-        gateway.shutdown_runtime_continuations(0)
+        gateway.continuations.shutdown_runtime_continuations(0)
     stored = gateway.runtime_sessions._native_conversations["session"]
     snapshot = gateway.runtime_sessions.native_conversation("session", binding=stored["binding"])
     retained = snapshot["humanUserMessageIndices"]
@@ -107,7 +107,7 @@ def test_live_steer_marks_runtime_context_without_losing_the_real_answer(tmp_pat
             },
         })
     finally:
-        gateway.shutdown_runtime_continuations(0)
+        gateway.continuations.shutdown_runtime_continuations(0)
 
     assert not reads
     source = RuntimeInputSource.RUNTIME if question else RuntimeInputSource.AGENT_RELAY

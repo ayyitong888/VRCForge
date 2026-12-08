@@ -4,7 +4,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from telegram_bot_routes import build_telegram_router
+from backend.transport.http.telegram import build_telegram_router
 from telegram_bot_settings import TelegramSettings
 
 

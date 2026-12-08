@@ -122,7 +122,7 @@ def test_real_pending_approval_outlives_an_older_shell_failure(loop_harness) -> 
     ) as resumed_invoke:
         gateway.approval_transactions.approve(approval_id)
         applied = gateway.approval_transactions.apply_approved({"approval_id": approval_id})
-        continuation = gateway.resume_runtime_task_after_approval(approval, applied)
+        continuation = gateway.continuations.resume_runtime_task_after_approval(approval, applied)
 
     assert applied["status"] == "done" and applied["approval"]["status"] == "applied"
     assert continuation["resumedApprovalId"] == approval_id
@@ -143,6 +143,6 @@ def test_real_pending_approval_outlives_an_older_shell_failure(loop_harness) -> 
             "nextStep": "done",
         },
     ):
-        duplicate = gateway.resume_runtime_task_after_approval(approval, applied)
+        duplicate = gateway.continuations.resume_runtime_task_after_approval(approval, applied)
     assert resumed_invoke.call_count == 1
     assert duplicate is None
