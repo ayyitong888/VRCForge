@@ -1,10 +1,23 @@
 from backend.context import prompt as legacy_prompt
 from copy import deepcopy
 import json
+from unittest.mock import patch
 
 from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
 from backend.tools.schemas import bounded_planner_tool_schema
 from test_runtime_planner_service import FakeCatalog, service
+
+
+def test_one_catalog_read_projects_each_routable_definition_once():
+    from backend.host import composition
+    from backend.tools import scoped_catalog
+
+    with patch.object(scoped_catalog, "planner_tool", wraps=scoped_catalog.planner_tool) as direct, \
+         patch.object(scoped_catalog, "planner_write_tool", wraps=scoped_catalog.planner_write_tool) as writes:
+        snapshot = composition.create_runtime_planner_catalog().read_tools("execution")
+
+    projected = [call.args[2].model_name for call in (*direct.call_args_list, *writes.call_args_list)]
+    assert sorted(projected) == sorted(tool.name for tool in snapshot.routable_tools)
 
 
 def prompt_schemas(prompt):

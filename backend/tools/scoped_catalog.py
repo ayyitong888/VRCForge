@@ -316,43 +316,35 @@ class RuntimePlannerCatalog:
         )
         # Reuse the executor's recursive/control-endpoint exclusions. Shell is
         # routed by the planner to its dedicated owner, never the skill executor.
-        projections = tuple(
+        projections = (
             projection for projection in self.profiled_tools.project(profile)
             if (projection.internal_name not in RUNTIME_BLOCKED_SKILLS
                 or projection.internal_name == "vrcforge_execute_shell")
             if projection.internal_name != "vrcforge_request_project_selection"
             or (not project_context_active and self.project_selection_available())
         )
-        visible_direct_tools = tuple(
-            planner_tool(self.definitions, tool, projection, gateway_config=gateway_config)
-            for projection in projections
-            for tool in [self.definitions.tool_by_name(projection.internal_name)]
-            if tool is not None
-            if not tool.requires_user_activation or computer_use_model_invocable
-            if self.definitions.tool_available(tool, gateway_config, layer, external=False)
-            and provider_capability_visible(tool, self.vision_capability)
-        )
-        visible_write_tools = tuple(
-            planner_write_tool(self.definitions, handler, projection, gateway_config=gateway_config)
-            for projection in projections
-            for handler in [self.definitions.write_handler_by_name(projection.internal_name)]
-            if handler is not None and self.definitions.tool_by_name(projection.internal_name) is None
-            and self.definitions.write_handler_available(handler, gateway_config, layer)
-        )
-        routable_write_tools = tuple(
-            planner_write_tool(self.definitions, handler, projection, gateway_config=gateway_config)
-            for projection in projections
-            for handler in [self.definitions.write_handler_by_name(projection.internal_name)]
-            if handler is not None and self.definitions.tool_by_name(projection.internal_name) is None
-        )
+        visible_direct_tools, visible_write_tools = [], []
+        routable_direct_tools, routable_write_tools = [], []
+        for projection in projections:
+            tool = self.definitions.tool_by_name(projection.internal_name)
+            if tool is not None:
+                available = self.definitions.tool_available(tool, gateway_config, layer, external=False)
+                if tool.name == "vrcforge_browser" and not available:
+                    continue
+                entry = planner_tool(self.definitions, tool, projection, gateway_config=gateway_config)
+                routable_direct_tools.append(entry)
+                if (available and (not tool.requires_user_activation or computer_use_model_invocable)
+                        and provider_capability_visible(tool, self.vision_capability)):
+                    visible_direct_tools.append(entry)
+                continue
+            handler = self.definitions.write_handler_by_name(projection.internal_name)
+            if handler is not None:
+                entry = planner_write_tool(self.definitions, handler, projection, gateway_config=gateway_config)
+                routable_write_tools.append(entry)
+                if self.definitions.write_handler_available(handler, gateway_config, layer):
+                    visible_write_tools.append(entry)
         visible_tools = (*visible_direct_tools, *visible_write_tools)
-        routable_tools = tuple(
-            planner_tool(self.definitions, tool, projection, gateway_config=gateway_config)
-            for projection in projections
-            for tool in [self.definitions.tool_by_name(projection.internal_name)]
-            if tool is not None
-            if tool.name != "vrcforge_browser" or self.definitions.tool_available(tool, gateway_config, layer, external=False)
-        ) + routable_write_tools
+        routable_tools = (*routable_direct_tools, *routable_write_tools)
         if not include_skills:
             return PlannerCatalogSnapshot(visible_tools=visible_tools, routable_tools=routable_tools,
                                          computer_use_model_invocable=computer_use_model_invocable)

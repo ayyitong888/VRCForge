@@ -12,6 +12,7 @@ from backend.common.values import ensure_dict
 from credential_redaction import redact_credential_text
 from diagnostic_dreaming import diagnostic_record_version
 from tool_discovery_search import _QUERY_FILLER_WORDS, _terms
+from tool_failure_guidance import is_catalogue_search
 
 # These are addresses in domain receipts. A display name alone does not identify an instance.
 _ADDRESS_FIELDS = (
@@ -421,6 +422,12 @@ def knowledge_step_evidence(steps, previous_blocker):
             objects.extend(ref for ref in refs if ref not in objects)
         outcome = ensure_dict(step.get("outcome"))
         if (outcome.get("status") or step.get("status")) in {"failed", "blocked", "not_executed"}:
+            route = ensure_dict(outcome.get("next"))
+            if (outcome.get("mutationStarted") is False and route.get("action") == "call_tool"
+                    and isinstance(route.get("tool"), str) and route["tool"].strip()
+                    and isinstance(route.get("arguments"), dict) and not is_catalogue_search(route)):
+                # The receipt already gives the main model a concrete correction.
+                continue
             blocker = {"tool": step.get("tool"), "reason": str(outcome.get("why") or step.get("error")
                                                                or outcome.get("reason") or "")[:400]}
     blocked = bool(blocker and blocker != previous_blocker)

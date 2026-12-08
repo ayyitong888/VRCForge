@@ -40,6 +40,14 @@ def search_error(error: str, surface: str) -> dict:
     return {"action": "call_tool", "tool": tool, "arguments": arguments}
 
 
+def is_catalogue_search(route: Mapping) -> bool:
+    if _text(route.get("tool")) not in {"vrcforge_list_tool_blocks", "vrcforge_load_internal_tool_block", "load_internal_tool_block"}:
+        return False
+    args = route.get("arguments", {})
+    return (isinstance(args, Mapping) and bool(_text(args.get("query")))
+            and not (set(args) - {"query", "tools"}) and not args.get("tools"))
+
+
 def validate_failure_guidance(
     fields: Mapping,
     *,
@@ -75,10 +83,8 @@ def failure_guidance(sources: Sequence[Mapping], *, what: str, why: str,
             # Core and gateway share facts with consumers that expose different catalogues.
             if route.get("method") == "tools/list" and _text(route.get("query")):
                 fields["next"] = search_error(route["query"], surface)
-            elif route.get("tool") in {"vrcforge_list_tool_blocks", "vrcforge_load_internal_tool_block", "load_internal_tool_block"}:
-                args = route.get("arguments", {})
-                if _text(args.get("query")) and not (set(args) - {"query", "tools"}) and not args.get("tools"):
-                    fields["next"] = search_error(args["query"], surface)
+            elif is_catalogue_search(route):
+                fields["next"] = search_error(route["arguments"]["query"], surface)
             return fields
     # The source may offer several independently valid calls. Expose the first
     # executable step and leave its siblings in the original receipt.

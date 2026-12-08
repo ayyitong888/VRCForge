@@ -30,25 +30,18 @@ def nonnegative_usage_int(value: object) -> int | None:
     return None
 
 
+_JSON_ESCAPE_PAIR = re.compile(r'\\["\\]')
+_CJK_RUN = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]+")
+
+
 def estimate_runtime_context_tokens(text: str) -> int:
     """Conservative dependency-free estimate for unsampled prompt deltas."""
-
-    quarter_tokens = 0
-    # Decode a layer of JSON string escapes that are carried by the wire but
-    # are not separate characters in the provider's prompt.
-    for character in re.sub(r'\\(["\\])', r'\1', str(text or "")):
-        codepoint = ord(character)
-        is_cjk = (
-            0x3400 <= codepoint <= 0x4DBF
-            or 0x4E00 <= codepoint <= 0x9FFF
-            or 0xF900 <= codepoint <= 0xFAFF
-            or 0x3040 <= codepoint <= 0x30FF
-            or 0xAC00 <= codepoint <= 0xD7AF
-        )
-        # Count Unicode scalar values, not UTF-8 bytes.  The provider receives
-        # the decoded JSON string (ensure_ascii=False), so byte length makes
-        # emoji and other non-ASCII scalars look artificially expensive.
-        quarter_tokens += 3 if is_cjk else 1
+    text = str(text or "")
+    # Each escaped quote or backslash decodes to one character instead of two.
+    quarter_tokens = len(text) - sum(1 for _ in _JSON_ESCAPE_PAIR.finditer(text))
+    if not text.isascii():
+        # len already counted every code point once; CJK characters weigh three.
+        quarter_tokens += 2 * sum(run.end() - run.start() for run in _CJK_RUN.finditer(text))
     return (quarter_tokens + 3) // 4
 
 
@@ -208,7 +201,7 @@ def record_context_usage(
     prompt: str,
     history: list[dict[str, object]],
     provider_usage: dict[str, object] | None,
-    *, update_window: bool = True, phase: str = "planner",
+    *, update_window: bool = True, phase: str = "planner", estimated_prompt_tokens: int | None = None,
 ) -> None:
     usage = ensure_dict(provider_usage)
     if not update_window and "lastInputTokens" in current and "lastUsageExact" not in current:
@@ -291,7 +284,9 @@ def record_context_usage(
     current["promptCharacterCount"] = int(current.get("promptCharacterCount") or 0) + len(prompt)
     if update_window:
         current["lastPromptCharacterCount"] = len(prompt)
-        current["lastPromptEstimatedTokens"] = estimate_runtime_context_tokens(prompt)
+        current["lastPromptEstimatedTokens"] = (
+            estimate_runtime_context_tokens(prompt) if estimated_prompt_tokens is None else estimated_prompt_tokens
+        )
         current["sentHistoryEntryCount"] = sum(
             1 for entry in history if isinstance(entry, dict) and str(entry.get("text") or "").strip()
         )

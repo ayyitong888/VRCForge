@@ -297,7 +297,10 @@ class RuntimePlannerService:
 
             def record_request_usage(measured: Mapping[str, object] | None) -> None:
                 if context_usage is not None:
-                    context_budget.record_context_usage(context_usage, prompt, history, dict(measured) if measured is not None else None)
+                    context_budget.record_context_usage(
+                        context_usage, prompt, history, dict(measured) if measured is not None else None,
+                        estimated_prompt_tokens=native_guard["requestTokens"] if native else None,
+                    )
                     if on_context_usage_changed is not None:
                         on_context_usage_changed()
 

@@ -4,7 +4,46 @@ import json
 import pytest
 
 from agent_runtime_turn_identity import continuation_client_turn_id
+from backend.context import budget as context_budget
+from backend.context.knowledge import knowledge_step_evidence
 from tests.test_native_runtime_gateway import call, run, setup_gateway
+from tool_failure_guidance import search_error
+
+
+def test_concrete_correction_does_not_trigger_or_hide_a_knowledge_lookup():
+    def failed(reason, next_action):
+        return {"actionId": "action", "tool": "read", "outcome": {
+            "status": "failed", "why": reason, "mutationStarted": False, "next": next_action,
+        }}
+
+    correction = failed("Wrong block", {"action": "call_tool", "tool": "load_internal_tool_block",
+                                       "arguments": {"block": "project/files", "tools": ["read"]}})
+    unresolved = failed("Lookup unavailable", search_error("Lookup unavailable", "internal"))
+    assert not knowledge_step_evidence([correction], None)[3]
+    _, _, blocker, needs_selection = knowledge_step_evidence([unresolved, correction], None)
+    assert needs_selection and blocker["reason"] == "Lookup unavailable"
+    assert not knowledge_step_evidence([unresolved], blocker)[3]
+
+
+def test_native_receipt_reuses_the_sent_request_estimate(tmp_path, monkeypatch):
+    gateway, model, _ = setup_gateway(tmp_path, [{"role": "assistant", "content": "Finished."}])
+    estimate = context_budget.estimate_runtime_context_tokens
+    post_dispatch_estimates = []
+
+    def observe_estimate(text):
+        if model.requests:
+            post_dispatch_estimates.append(len(text))
+        return estimate(text)
+
+    monkeypatch.setattr(context_budget, "estimate_runtime_context_tokens", observe_estimate)
+    response = run(gateway, tmp_path, message='Inspect "部品" and its path.')
+    assert response["plan"]["nextStep"] == "done"
+    sent, = model.requests
+    serialized = json.dumps(dict(sent), ensure_ascii=False, separators=(",", ":"))
+    usage = response["contextUsage"]
+    assert usage["lastPromptEstimatedTokens"] == estimate(serialized)
+    assert usage["lastPromptCharacterCount"] == len(serialized)
+    assert not post_dispatch_estimates, "Receipt accounting should not rescan the sent request"
 
 
 @pytest.mark.parametrize("question_count", [3, 4])
