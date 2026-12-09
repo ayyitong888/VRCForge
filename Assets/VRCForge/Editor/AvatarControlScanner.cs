@@ -128,6 +128,20 @@ namespace VRCForge.Editor
             return result;
         }
 
+        internal static object ReadAuthorMenu(Component source, string avatarPath)
+        {
+            var warnings = new List<string>();
+            var items = ReadExpressionMenuItems(source, ReadExpressionParameters(source), warnings);
+            return new
+            {
+                avatarPath,
+                prefabPath = AssetDatabase.GetAssetPath(source),
+                menuPath = AssetDatabase.GetAssetPath(GetMemberValue(source, "expressionsMenu") as UnityEngine.Object),
+                menuTraversalComplete = warnings.Count == 0,
+                items
+            };
+        }
+
         private static List<ControlItem> ReadExpressionMenuItems(Component descriptor, Dictionary<string, ParameterInfo> parameterMap, List<string> warnings)
         {
             var allControls = new List<ControlItem>();

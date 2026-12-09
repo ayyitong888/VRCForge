@@ -1289,7 +1289,18 @@ UNITY_READ_TOOL_INPUT_SCHEMAS.update({
     },
     "vrcforge_progress_update": {
         "type": "object", "additionalProperties": True,
-        "properties": {name: schema for name, schema in _PROGRESS_ITEM_PROPERTIES.items() if name not in {"step", "content"}},
+        "properties": {
+            **{name: schema for name, schema in _PROGRESS_ITEM_PROPERTIES.items() if name not in {"step", "content"}},
+            "checkObservation": {
+                "type": "object", "additionalProperties": False, "required": ["checkId", "evidenceRef", "visualFinding"],
+                "description": "Submit a wardrobe chest picture observation while the TODO is active. The tool attaches the computed outfit and crossing findings.",
+                "properties": {
+                    "checkId": {"type": "string"},
+                    "evidenceRef": {"type": "string", "description": "Receipt reference of the scoped wardrobe chest picture."},
+                    "visualFinding": {"type": "string", "enum": ["有异常", "未见异常", "看不清"]},
+                },
+            },
+        },
         "anyOf": [{"required": ["progressId"]}, {"required": ["id"]}],
     },
     "vrcforge_progress_delete": {

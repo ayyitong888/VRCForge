@@ -290,7 +290,7 @@ class AgentProgressDomain:
             "order": int(params.get("order")) if isinstance(params.get("order"), int) else int(existing.get("order") or 0),
         }
         todo_gates.bind_harness_state(event, existing, harness)
-        todo_gates.verify_harness_checks_evidence(event, existing, evidence.harness)
+        todo_gates.verify_harness_checks_evidence(event, existing, evidence.harness, submitted=params.get("checkObservation"))
         self._bind_todo_investigation(event, params, evidence, existing)
         pending = self._bind_todo_completion(event, params, existing)
         requested_requirements = self._bind_todo_requirements(event, params, existing)

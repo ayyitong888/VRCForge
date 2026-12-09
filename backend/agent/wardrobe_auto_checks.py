@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import math
 import os
+import json
 from collections import defaultdict
 
-from backend.common.values import ensure_dict, ensure_list, utc_now_iso
+from backend.common.values import ensure_dict, ensure_list
 from backend.context.engram_graph import regions_in
-from backend.tasks.todo_gates import ACTIVE_STATUSES, pending_chest_author_read, receipt_avatar_path
-from backend.tasks.todo_wardrobe_evidence import ANIMATION_BINDINGS, FX_SCAN
-from backend.tasks.wardrobe_author_defaults import read_author_chest_defaults
+from backend.tasks.todo_gates import ACTIVE_STATUSES, receipt_avatar_path
+from backend.tasks.wardrobe_chest_evidence import EVIDENCE_KIND, chest_review_enabled
 
 
 _OUTFIT_CHANGES = {
@@ -34,8 +34,7 @@ def _check(avatar, key, region, kind, summary, observed_at):
 
 
 def _wardrobe_checks(avatar, observed_at):
-    checks = [_check(avatar, "wardrobe:chest", "chest", "chest_author_default_then_closeup",
-                     "胸档位：先用 unity_scan_fx_animator 找作者默认状态，再用 unity_scan_animation_bindings 读曲线并比对素体与启用衣物，最后拍胸部近景（focusRegion=chest）", observed_at)]
+    checks = [_chest_check(avatar, observed_at)]
     for segment, name in _LIMBS.items():
         for side, side_name in (("left", "左"), ("right", "右")):
             region = f"{segment}_{side}"
@@ -71,13 +70,27 @@ def _suspected_chest_stack(result, avatar):
     return next(((path, active) for path, active in weights.items() if len(active) > 1), None)
 
 
-def _chest_capture_call(avatar):
-    return {"tool": "capture_screenshot", "arguments": {"avatarPath": avatar, "captureScope": "avatar",
-            "captureMode": "scene_view", "cameraMode": "framed", "focusRegion": "chest", "angle": "front"}}
+def _chest_check(avatar, observed_at, renderer=None, names=None):
+    if not chest_review_enabled():
+        check = _check(avatar, "wardrobe:chest", "chest", "chest_author_default_then_closeup",
+                       "用 unity_scan_fx_animator 和 unity_scan_animation_bindings 核对作者默认；再拍胸部近景（focusRegion=chest）。",
+                       observed_at)
+    else:
+        args = {"avatarPath": avatar, "captureScope": "avatar", "captureMode": "scene_view",
+                "focusRegion": "chest", "angle": "front"}
+        if renderer:
+            args["wardrobeChest"] = {"orderedLayerRendererPaths": [renderer], "blendshapeNames": names}
+        check = _check(avatar, "wardrobe:chest", "chest", EVIDENCE_KIND,
+                       f"用 capture_screenshot({json.dumps(args, ensure_ascii=False)})，在 wardrobeChest 填实际胸型键和"
+                       "从素体到外层的启用衣物渲染器路径。工具先查作者和现场，再拍胸部近景。"
+                       "看图后用 progress_update 的 checkObservation 提交本项 checkId、图片 evidenceRef 和 visualFinding"
+                       "（有异常 / 未见异常 / 看不清）。搭配和穿模读数由工具给出。", observed_at)
+    if renderer:
+        check.update(rendererPath=renderer, blendshapeNames=names)
+    return check
 
 
-def attach_wardrobe_auto_checks(progress, session_id, project_root, receipt, observed_at, *, known_wardrobe_switch=False,
-                                read_author_tool=None):
+def attach_wardrobe_auto_checks(progress, session_id, project_root, receipt, observed_at, *, known_wardrobe_switch=False):
     if not (session_id and project_root and receipt and observed_at):
         return
     result = receipt["result"]
@@ -102,77 +115,11 @@ def attach_wardrobe_auto_checks(progress, session_id, project_root, receipt, obs
     if stack:
         path, active_weights = stack
         names = sorted(active_weights)
-        chest = _check(avatar, "wardrobe:chest", "chest", "chest_author_default_then_closeup",
-                       "疑似胸型叠加：先用 unity_scan_fx_animator 找原装默认动画，再用 unity_scan_animation_bindings 核对哪些键能共存，最后拍胸部近景（focusRegion=chest）", observed_at)
-        chest.update(rendererPath=path, blendshapeNames=names)
+        chest = _chest_check(avatar, observed_at, path, names)
         # Repeated unchanged reads must not invalidate the evidence needed to settle the same check.
         previous = existing.get(chest["checkId"], {})
-        if previous.get("rendererPath") != path or previous.get("blendshapeNames") != names:
-            if read_author_tool is not None:
-                _attach_author_defaults(chest, read_author_tool, project_root, avatar, path, names, active_weights)
+        if (previous.get("rendererPath") != path or previous.get("blendshapeNames") != names
+                or previous.get("requiredEvidenceKind") != chest["requiredEvidenceKind"]):
             wardrobe_checks.append(chest)
     if wardrobe_checks and progress.attach_harness_checks(session_id, project_root, wardrobe_checks, (active["progressId"],)):
         progress.publish(session_id, project_root)
-
-
-def _attach_author_defaults(check, read, project_root, avatar, renderer, names, active_weights):
-    authored = read_author_chest_defaults(read, project_root, avatar, renderer, names)
-    check["authorChestDefaults"] = {**authored, "activeWeightsAtTrigger": active_weights}
-    check["observedAfter"] = utc_now_iso()
-    if authored["status"] == "observed":
-        review = check["authorChestDefaults"]
-        review["activeKeysWithNoDefaultCurve"] = [
-            row["name"] for row in authored["blendshapes"] if row["status"] == "not_found" and row["name"] in active_weights
-        ]
-        if prefab := authored.get("authorPrefabDefaults"):
-            prefab_active = {name for name, value in prefab["weights"].items() if value != 0}
-            review["activeKeysMatchAuthorPrefab"] = prefab_active == set(active_weights)
-            review["activeKeysOutsideAuthorPrefab"] = sorted(set(active_weights) - prefab_active)
-        check["chestCaptureCall"] = _chest_capture_call(avatar)
-        check["summaryOneLine"] = ("按 chestCaptureCall 拍胸部近景，读图后直接给结论，本项只做拍照和判断。"
-                                   "Harness 已实读作者默认 FX。结合已找到的原装 Prefab 默认权重及动画曲线，"
-                                   "明确回答当前同时打开的键是否符合作者默认搭配，另报图上有无穿模。"
-                                   "没找到曲线如实写没找到。")
-
-
-def _next_author_read(check, authored, avatar, needed):
-    clips = authored.get("defaultClipPaths")
-    if needed == FX_SCAN and not clips:
-        return {"tool": "unity_scan_fx_animator", "arguments": {"avatarPath": avatar}}
-    args = {"bindingView": "details", "avatarPath": avatar}
-    if clips:
-        args["clipPaths"] = clips
-    renderer = check.get("rendererPath", "")[len(avatar):].lstrip("/")
-    args["bindingSelectors"] = [{"path": renderer, "componentType": "UnityEngine.SkinnedMeshRenderer",
-                                "propertyName": f"blendShape.{name}"} for name in check["blendshapeNames"]]
-    return {"tool": "unity_scan_animation_bindings", "arguments": args}
-
-
-def check_chest_capture_prerequisite(progress, session_id, project_root, tool, arguments, steps):
-    if (tool != "vrcforge_capture_screenshot" or arguments.get("focusRegion") != "chest"
-            or not session_id or not project_root or not arguments.get("avatarPath")):
-        return None
-    avatar = arguments["avatarPath"].strip("/")
-    for item in progress.scoped_todos(session_id, project_root):
-        if item["status"] not in ACTIVE_STATUSES:
-            continue
-        for check in item.get("harnessChecks", ()):
-            if (check.get("requiredEvidenceKind") != "chest_author_default_then_closeup"
-                    or check.get("status") != "open" or check.get("avatarPath") != avatar
-                    or not check.get("blendshapeNames")):
-                continue
-            authored = ensure_dict(check.get("authorChestDefaults"))
-            if authored.get("status") == "observed":
-                continue
-            if _enabled("VRCFORGE_CHEST_STACK_AUTO_CHECK") and (needed := pending_chest_author_read(item, check, steps)):
-                code = "chest_author_default_read_required"
-                next_read = _next_author_read(check, authored, avatar, needed)
-                summary = f"作者默认动画取证还缺一项。按 requiredReadCall 调 {next_read['tool']}，取证后按 chestCaptureCall 拍胸部近景。"
-                state = {"toolRoutingStarted": False, "mutationStarted": False}
-                required_tool = FX_SCAN if next_read["tool"] == "unity_scan_fx_animator" else ANIMATION_BINDINGS
-                hints = {"authorChestDefaults": authored, "requiredReadCall": next_read,
-                         "chestCaptureCall": _chest_capture_call(avatar)}
-                return {"status": "not_executed",
-                        "result": {"ok": False, "code": code, "summary": summary, "requiredReadTool": required_tool, **hints, **state},
-                        "outcome": {"status": "not_executed", "reason": code, "summary": summary,
-                                    "error": {"code": code, "message": summary, "retryable": True}, **state}}

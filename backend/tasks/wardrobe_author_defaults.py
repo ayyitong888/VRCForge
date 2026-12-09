@@ -9,7 +9,7 @@ _BINDING_LIMIT = 64
 _PAGE_LIMIT = 16
 
 
-def read_author_chest_defaults(read, project_root, avatar, renderer, names):
+def read_author_chest_defaults(read, project_root, avatar, renderer, names, *, fx_scan=None):
     """Return authored keyframes, with no inferred values for missing curves."""
     names = list(dict.fromkeys(names or ()))
     result = {
@@ -24,8 +24,10 @@ def read_author_chest_defaults(read, project_root, avatar, renderer, names):
     if (not project_root or not avatar or not renderer or not names or len(names) > 32
             or renderer != avatar and not renderer.startswith(avatar + "/")):
         return {**result, "reason": "缺少同一角色、准确渲染器或具体形态键范围。"}
-    scan = ensure_dict(read(FX_SCAN, {"projectPath": project_root, "avatarPath": avatar,
-        "authorDefaultsRendererPath": renderer, "authorDefaultsBlendshapeNames": names}))
+    scan = fx_scan if fx_scan is not None else ensure_dict(read(FX_SCAN, {
+        "projectPath": project_root, "avatarPath": avatar, "authorDefaultsRendererPath": renderer,
+        "authorDefaultsBlendshapeNames": names,
+    }))
     controller = scan.get("controller_path")
     if (scan.get("ok") is not True or scan.get("avatar_path") != avatar or not controller
             or scan.get("hasMore") is True):
@@ -39,21 +41,25 @@ def read_author_chest_defaults(read, project_root, avatar, renderer, names):
     if not defaults or len(clip_names) != len(defaults):
         return {**result, "reason": "该角色的根默认状态没有可精确读取的动画片段。"}
 
-    relative_renderer = renderer[len(avatar):].lstrip("/")
-    selectors = [
-        {"path": relative_renderer, "componentType": "UnityEngine.SkinnedMeshRenderer",
-         "propertyName": f"blendShape.{name}"}
-        for name in names
-    ]
-    arguments = {
-        "projectPath": project_root, "clipPaths": result["defaultClipPaths"],
-        "bindingView": "details", "bindingSelectors": selectors, "bindingLimit": _BINDING_LIMIT,
-    }
-    complete, curves = _read_curves(read, arguments, clip_names, relative_renderer, names)
+    complete, curves = read_chest_curves(read, project_root, avatar, renderer, names, clip_names)
     _add_facts(result, curves, complete)
     if not complete:
         result["reason"] = "未能完整读取所选作者默认曲线。"
     return result
+
+
+def read_chest_curves(read, project_root, avatar, renderer, names, clips):
+    relative_renderer = renderer[len(avatar):].lstrip("/")
+    selectors = [
+        {"path": relative_renderer, "componentType": "UnityEngine.SkinnedMeshRenderer",
+         "propertyName": f"blendShape.{name}"}
+        for name in names or ()
+    ] or [{"path": relative_renderer, "componentType": "UnityEngine.SkinnedMeshRenderer"}]
+    arguments = {
+        "projectPath": project_root, "clipPaths": sorted(clips),
+        "bindingView": "details", "bindingSelectors": selectors, "bindingLimit": _BINDING_LIMIT,
+    }
+    return _read_curves(read, arguments, clips, relative_renderer, names)
 
 
 def _prefab_defaults(scan, renderer, names):
@@ -67,7 +73,7 @@ def _prefab_defaults(scan, renderer, names):
 
 
 def _read_curves(read, arguments, clip_names, renderer, names):
-    properties = {f"blendShape.{name}": name for name in names}
+    properties = {f"blendShape.{name}": name for name in names} if names is not None else None
     curves = {}
     offsets = (0, 0, 0)
     request = arguments
@@ -111,7 +117,10 @@ def _read_curves(read, arguments, clip_names, renderer, names):
 
 def _collect_curve(binding, ids, clip_names, renderer, properties, key_offset, curves):
     path, local_id = binding.get("clip_path"), binding.get("clip_local_id")
-    name = properties.get(binding.get("property_name"))
+    property_name = binding.get("property_name") or ""
+    if properties is None and not property_name.startswith("blendShape."):
+        return True
+    name = property_name.removeprefix("blendShape.") if properties is None else properties.get(property_name)
     clip = ids.get((path, local_id))
     if (not name or clip is None or clip != clip_names.get(path) or binding.get("path") != renderer
             or binding.get("type_name") != "SkinnedMeshRenderer" or binding.get("binding_kind") != "float_curve"):

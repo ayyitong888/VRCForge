@@ -17,6 +17,7 @@ from backend.tasks.todo_wardrobe_evidence import (
     ANIMATION_BINDINGS, FX_SCAN, PARAMETER_READ as _PARAMETER_READ, PARAMETER_WRITE as _PARAMETER_WRITE,
     chest_default_then_closeup, rows as _rows, scoped_limb_read_is_complete, wardrobe_roundtrip,
 )
+from backend.tasks.wardrobe_chest_evidence import EVIDENCE_KIND, chest_review_enabled, submit_chest_observation
 from backend.tools.contracts import AgentGatewayError
 
 
@@ -40,6 +41,7 @@ class HarnessCheck(TypedDict):
     blendshapeNames: NotRequired[list[str]]
     authorChestDefaults: NotRequired[dict[str, Any]]
     chestCaptureCall: NotRequired[dict[str, Any]]
+    observation: NotRequired[dict[str, Any]]
 
 
 class HarnessTodoState(TypedDict, total=False):
@@ -56,7 +58,7 @@ _CHECK_REQUIRED = frozenset({"checkId", "category", "summaryOneLine", "requiredE
 _CHECK_FIELDS = frozenset(HarnessCheck.__annotations__)
 _COMPACT_CHECK_FIELDS = (
     "checkId", "origin", "category", "region", "summaryOneLine", "pointerId",
-    "requiredEvidenceKind", "status", "evidenceRef", "authorChestDefaults", "chestCaptureCall",
+    "requiredEvidenceKind", "status", "evidenceRef",
 )
 _VERIFY_TITLE = re.compile(r"验证|验收|复核|校验|\b(?:verify|verification|validate|review)\b", re.IGNORECASE)
 WARDROBE_POINTER_ID = "wardrobe:scan"
@@ -92,7 +94,8 @@ def validate_harness_state(state: HarnessTodoState) -> HarnessTodoState:
                     "region", "avatarPath", "rendererPath", "targetPath", "pointerId", "evidenceRef", "observedAfter", "wardrobeParameter"))
                 or ("blendshapeNames" in check and (not isinstance(names := check["blendshapeNames"], list)
                     or not names or not all(_nonempty_text(name) for name in names)))
-                or any(key in check and not isinstance(check[key], dict) for key in ("authorChestDefaults", "chestCaptureCall"))
+                or any(key in check and not isinstance(check[key], dict)
+                       for key in ("authorChestDefaults", "chestCaptureCall", "observation"))
                 or ("wardrobeDefault" in check and type(check["wardrobeDefault"]) not in (int, float))
                 or (check.get("status") == "verified" and "evidenceRef" not in check)
                 or ("verifiedAtEpoch" in check and (type(check["verifiedAtEpoch"]) is not int or check["verifiedAtEpoch"] < 0))):
@@ -251,12 +254,8 @@ def project_lean_active_todo(
             view["evidence"] = list(dict.fromkeys(ref for ref in refs if _nonempty_text(ref)))
         elif status in ACTIVE_STATUSES:
             view["pointerStale"] = pointer_stale(item, compaction_epoch)
-            view["harnessChecks"] = [
-                {**{key: check[key] for key in _COMPACT_CHECK_FIELDS if key in check},
-                 **({"rendererPath": check["rendererPath"], "blendshapeNames": check["blendshapeNames"]}
-                    if check.get("blendshapeNames") and check.get("rendererPath") else {})}
-                for check in checks
-            ]
+            view["harnessChecks"] = [{key: check[key] for key in _COMPACT_CHECK_FIELDS if key in check}
+                                     for check in checks]
         elif status in {"pending", "blocked"}:
             view["openChecksCount"] = sum(check["status"] == "open" for check in checks)
         projected.append(view)
@@ -369,13 +368,6 @@ def _recorded_receipts(steps, created_at: str):
             yield receipt
 
 
-def pending_chest_author_read(item, check, steps):
-    since = check.get("observedAfter") or item.get("createdAt") or ""
-    return chest_default_then_closeup(
-        _recorded_receipts(steps, since), check["avatarPath"], check, avatar_path=receipt_avatar_path, closeup=None,
-    )
-
-
 def _shape_weights(rows, *, requested: bool) -> dict[tuple[str, str], float]:
     weights = {}
     for row in rows:
@@ -475,6 +467,8 @@ def _harness_evidence_ref(check, receipts, rejected):
     explicit_target = _named_paths(check, "rendererPath", "targetPath")
     avatar = str(check.get("avatarPath") or "").strip("/")
     kind = check["requiredEvidenceKind"]
+    if kind == EVIDENCE_KIND and not chest_review_enabled():
+        kind = "chest_author_default_then_closeup"
     writes = []
     for index, receipt in enumerate(receipts):
         if receipt["kind"] != "write" or is_evidence_observation(receipt["tool"]) or receipt["tool"] == _PARAMETER_WRITE:
@@ -514,6 +508,19 @@ def _harness_evidence_ref(check, receipts, rejected):
             (receipt for _, receipt in reversed(candidates)), avatar, check, avatar_path=receipt_avatar_path,
             closeup=capture,
         )
+    if kind == EVIDENCE_KIND:
+        observation = ensure_dict(check.get("observation"))
+        if not observation:
+            return None
+        if not any(observation["evidenceRef"] == receipt["id"] for _, receipt in candidates):
+            return None
+        if observation["blocksCompletion"]:
+            raise AgentGatewayError(
+                f"Wardrobe review blocks TODO {check['checkId']}: "
+                f"{observation['outfitFinding']['status']}, {observation['layerFinding']}, {observation['visualFinding']}.",
+                status_code=409,
+            )
+        return observation["evidenceRef"]
     if kind in {"region_closeup_capture", "wardrobe_limb_geometry"}:
         # Resolve measurements before considering photos so a screenshot cannot
         # hide a still-abnormal covered region.
@@ -546,7 +553,23 @@ def _harness_evidence_ref(check, receipts, rejected):
     return None
 
 
-def verify_harness_checks_evidence(entry, previous, evidence) -> None:
+def record_check_observation(entry, previous, submitted, evidence):
+    checks = _checks(entry)
+    def receipts(check):
+        if entry["status"] not in ACTIVE_STATUSES or not evidence:
+            return
+        steps, _ = evidence()
+        rejected = set(previous.get("rejectedVisualActionIds") or ())
+        for receipt in _recorded_receipts(steps, check.get("observedAfter") or previous.get("createdAt") or ""):
+            if rejected.isdisjoint(receipt["refs"]) and _closeup(receipt, check, check["avatarPath"], set(),
+                                                               require_region_framing=True):
+                yield receipt
+    entry["harnessChecks"] = submit_chest_observation(checks, submitted, receipts)
+
+
+def verify_harness_checks_evidence(entry, previous, evidence, *, submitted=None) -> None:
+    if submitted is not None:
+        record_check_observation(entry, previous, submitted, evidence)
     if entry["status"] != "completed":
         return
     checks = _checks(entry)

@@ -6,7 +6,7 @@ import json
 from datetime import datetime, timezone
 
 from agent_progress_evidence import accepted_receipt, matched_checks
-from backend.agent.wardrobe_auto_checks import attach_wardrobe_auto_checks, check_chest_capture_prerequisite
+from backend.agent.wardrobe_auto_checks import attach_wardrobe_auto_checks
 from backend.common.values import ensure_dict, ensure_list, utc_now_iso
 from backend.context.engram_graph import derive_suspicion_checks, measured_regions_for_write, objection_regions, regions_in
 from backend.tasks.progress import cited_progress_refs, progress_investigation_uses
@@ -84,26 +84,12 @@ def attach_write_checks(progress, session_id, project_root, receipt, steps=()):
         progress.publish(session_id, project_root)
 
 
-def make_author_tool_reader(executor, agent_name, project_root, *, scope, allows, policy_block, cancelled):
-    def read(tool, arguments):
-        if tool not in {FX_SCAN, ANIMATION_BINDINGS} or not allows(tool) or policy_block(tool) or cancelled():
-            return {"ok": False, "error": "The scoped author-animation read is unavailable in this turn."}
-        with scope():
-            payload = executor.execute(tool, {**arguments, "projectPath": project_root}, agent_name)
-        result = ensure_dict(payload.get("result"))
-        if payload.get("error"):
-            return {**result, "ok": False, "error": payload["error"]}
-        return result
-
-    return read
-
-
-def attach_resumed_write_checks(progress, session_id, project_root, step, arguments, steps, *, read_author_tool=None):
+def attach_resumed_write_checks(progress, session_id, project_root, step, arguments, steps):
     receipt = accepted_receipt(step["tool"], "write", step["actionId"], arguments,
                                step["result"], step["outcome"], status="applied")
     attach_write_checks(progress, session_id, project_root, receipt, steps)
     attach_wardrobe_auto_checks(progress, session_id, project_root, receipt, step.get("harnessObservedAt") or utc_now_iso(),
-                                known_wardrobe_switch=_is_wardrobe_switch(receipt, steps), read_author_tool=read_author_tool)
+                                known_wardrobe_switch=_is_wardrobe_switch(receipt, steps))
 
 
 def attach_objection_checks(progress, session_id, project_root, feedback, visual_feedback):
@@ -136,11 +122,9 @@ def progress_scope_steps(tool, params, task_loop, steps):
     return tuple(steps)
 
 
-def check_pre_write_pointer_gate(progress, native_turn, session_id, project_root, kind, definition, *, tool="", arguments=None, steps=()):
+def check_pre_write_pointer_gate(progress, native_turn, session_id, project_root, kind, definition, *, tool="", arguments=None):
     if not session_id or not (kind == "write" or definition and definition.write):
         return None
-    if blocked := check_chest_capture_prerequisite(progress, session_id, project_root, tool, arguments or {}, steps):
-        return blocked
     active = progress.active_harness_pointer(session_id, project_root)
     if not active or not pointer_stale(active, native_turn.compaction_epoch()):
         return None
@@ -193,11 +177,11 @@ def _is_wardrobe_switch(receipt, steps):
 
 
 def after_tool_result(progress, native_turn, session_id, project_root, step, receipt, arguments, observed_at, todo_items,
-                      *, requested_arguments, steps=(), read_author_tool=None):
+                      *, requested_arguments, steps=()):
     retain_evidence_step(step, arguments, observed_at)
     attach_write_checks(progress, session_id, project_root, receipt, steps)
     attach_wardrobe_auto_checks(progress, session_id, project_root, receipt, step.get("harnessObservedAt") or observed_at,
-                                known_wardrobe_switch=_is_wardrobe_switch(receipt, steps), read_author_tool=read_author_tool)
+                                known_wardrobe_switch=_is_wardrobe_switch(receipt, steps))
     if not (session_id and receipt and receipt["kind"] in {"read", "skill"}
             and receipt["result"].get("ok") is not False
             and receipt["outcome"].get("status") in {"ok", "done"}):

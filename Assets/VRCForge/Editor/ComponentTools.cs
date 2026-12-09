@@ -88,9 +88,13 @@ namespace VRCForge.Editor
             string authorDefaultsRendererPath = null, List<string> authorDefaultsBlendshapeNames = null)
         {
             var descriptor = string.IsNullOrWhiteSpace(controllerPath) ? ResolveAvatarDescriptor(avatarPath) : null;
+            var authorDescriptor = authorDefaultsRendererPath != null && descriptor != null
+                ? PrefabUtility.GetCorrespondingObjectFromSource(descriptor) : null;
+            var sourceController = authorDescriptor is VRC.SDK3.Avatars.Components.VRCAvatarDescriptor authorAvatar
+                ? AvatarAuthoringCrudCore.GetFxController(authorAvatar) : null;
             var controller = !string.IsNullOrWhiteSpace(controllerPath)
                 ? LoadController(controllerPath)
-                : ResolveFxController(descriptor);
+                : sourceController ?? ResolveFxController(descriptor);
             var controllerAssetPath = AssetDatabase.GetAssetPath(controller);
             var layers = new List<LayerItem>();
             var allTransitions = new List<TransitionItem>();
@@ -167,6 +171,8 @@ namespace VRCForge.Editor
                 controller_path = controllerAssetPath,
                 author_prefab_blendshape_defaults = ReadAuthorPrefabBlendshapeDefaults(
                     descriptor, authorDefaultsRendererPath, authorDefaultsBlendshapeNames),
+                author_menu = sourceController != null
+                    ? AvatarControlScanner.ReadAuthorMenu(authorDescriptor, GetTransformPath(descriptor.transform)) : null,
                 layers = layers,
                 parameters = controllerParameters,
                 animation_clips = clipMap.Values.OrderBy(clip => clip.asset_path, StringComparer.OrdinalIgnoreCase).ToList(),
@@ -704,6 +710,8 @@ namespace VRCForge.Editor
             public string controller_path;
             [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
             public object author_prefab_blendshape_defaults;
+            [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+            public object author_menu;
             public List<LayerItem> layers;
             public List<ControllerParameterItem> parameters;
             public List<ClipItem> animation_clips;

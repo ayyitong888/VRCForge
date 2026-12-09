@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol
 
-from pydantic import Field, ValidationError, model_validator
+from pydantic import ValidationError
 
 from agent_visual_capture_evidence import ManagedVisualCaptureError
 from approved_unity_execution import current_approved_unity_execution
@@ -25,7 +25,7 @@ from dashboard_api_models import (
     VisionCaptureStatusRequest,
 )
 from prepared_unity_execution import PREPARED_UNITY_EXECUTION_ARGUMENT_KEY, install_prepared_calls, prepared_call
-from unity_shared_input_schemas import FocusRegion
+from backend.unity.wardrobe_chest_capture import ToolCaptureRequest as _ToolCaptureRequest, chest_review_enabled, read_wardrobe_chest
 from vrchat_blendshape_agent import Settings, UnityMcpError, invoke_unity_mcp
 
 
@@ -52,24 +52,6 @@ _VISION_CAPTURE_RESERVED_ARGUMENTS = {
     "setRotation", "set_rotation", "restoreView", "restore_view",
     "statusOnly", "status_only", "preview",
 }
-
-
-class _ToolCaptureRequest(VisionCaptureRequest):
-    focus_region: FocusRegion | None = Field(default=None, alias="focusRegion")
-    focus_renderer_path: str | None = Field(default=None, alias="focusRendererPath", min_length=1)
-
-    @model_validator(mode="after")
-    def validate_focus(self) -> _ToolCaptureRequest:
-        if (self.focus_region or self.focus_renderer_path) and (
-            self.camera_mode != "framed" or self.framing == "face" or self.capture_scope == "face"
-        ):
-            raise ValueError("Automatic focus requires framed cameraMode and avatar captureScope.")
-        if self.focus_renderer_path is not None and not self.focus_renderer_path.strip().strip("/\\"):
-            raise ValueError("focusRendererPath must identify a Renderer.")
-        return self
-
-    def focus_arguments(self) -> dict[str, str]:
-        return self.model_dump(include={"focus_region", "focus_renderer_path"}, by_alias=True, exclude_none=True)
 
 
 def _reject_capture_reserved_arguments(arguments: dict[str, Any]) -> None:
@@ -277,6 +259,8 @@ def prepare_capture_screenshot_request(arguments: dict[str, Any], preview: Any) 
     output_path = _vision_capture_output_path("vision_capture.png")
     call = _scene_view_capture_call(request, output_path, angle=angle)
     prepared_base = _prepared_capture_base(request)
+    if request.wardrobe_chest is not None:
+        prepared_base["wardrobeChest"] = request.wardrobe_chest.model_dump(by_alias=True)
     if execution_target is not None:
         prepared_base["executionTarget"] = execution_target
     if request.camera_mode != "free":
@@ -516,6 +500,8 @@ def capture_avatar_screenshot_approved_sync(arguments: dict[str, Any]) -> dict[s
         angle=angle,
     )
     with APPROVED_CAPTURE_PORTS.desktop_capture_lease():
+        wardrobe = (read_wardrobe_chest(request, load_dashboard_settings(request))
+                    if request.wardrobe_chest and chest_review_enabled() else {})
         payload = _execute_prepared_scene_view_capture(
             arguments,
             request,
@@ -523,7 +509,7 @@ def capture_avatar_screenshot_approved_sync(arguments: dict[str, Any]) -> dict[s
             [angle] if angle else [],
         )
     if payload.get("ok") is False:
-        return payload
+        return {**payload, **wardrobe}
     capture = payload["captures"][0]
     emit_log("success", "vision", "Screenshot captured through approval.", {"imagePath": capture["imagePath"]})
     return {
@@ -534,6 +520,9 @@ def capture_avatar_screenshot_approved_sync(arguments: dict[str, Any]) -> dict[s
         "commitStateKnown": True,
         "readbackVerified": True,
         **capture,
+        **wardrobe,
+        **({"summary": "胸部近景已拍。请看图，再用 progress_update 的 checkObservation 交图片回执和 visualFinding。"
+                       "搭配结论和逐层穿出点数在 readback。"} if wardrobe else {}),
     }
 
 
