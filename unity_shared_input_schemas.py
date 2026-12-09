@@ -3,9 +3,6 @@ from __future__ import annotations
 
 from typing import Any, Literal, get_args
 
-from backend.tools.skinned_deformation_schema import build_skinned_deformation_schema
-
-
 ShaderMaterialCategory = Literal["skin", "eyes", "hair", "clothes", "accessory", "unknown"]
 BoneRegion = Literal["chest", "upper_torso", "waist_hip", "upper_arm_left", "upper_arm_right",
                      "forearm_left", "forearm_right", "hand_left", "hand_right", "thigh_left", "thigh_right",
@@ -163,10 +160,6 @@ _GAME_OBJECT_PATH_PROPERTY = {
     "type": "string",
     "description": "Exact scene GameObject hierarchy path from inspection, with forward slashes between object names.",
 }
-SKINNED_DEFORMATION_INPUT_SCHEMA = build_skinned_deformation_schema(
-    _PROJECT_PATH_PROPERTY, _GAME_OBJECT_PATH_PROPERTY, list(get_args(BoneRegion))
-)
-
 MATERIAL_TEXTURE_ASSIGNMENT_PUBLIC_INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
@@ -199,6 +192,53 @@ MATERIAL_TEXTURE_ASSIGNMENT_PUBLIC_INPUT_SCHEMA["properties"]["assignments"] = {
     "items": {"type": "object", "additionalProperties": False,
         "required": ["materialAssetPath", "propertyName", "textureAssetPath"],
         "properties": {key: MATERIAL_TEXTURE_ASSIGNMENT_PUBLIC_INPUT_SCHEMA["properties"][key] for key in ("materialAssetPath", "propertyName", "textureAssetPath")}},
+}
+_BONE_REGIONS = list(get_args(BoneRegion))
+_LIMB_CLOTHING_REGIONS = [region for region in _BONE_REGIONS
+                         if region.rsplit("_", 1)[0] in {"upper_arm", "forearm", "thigh", "calf"}]
+_GEOMETRY_PATH = {**_GAME_OBJECT_PATH_PROPERTY, "minLength": 1}
+_GEOMETRY_PATHS = {"type": "array", "minItems": 1, "uniqueItems": True, "items": _GEOMETRY_PATH}
+_GEOMETRY_NAMES = {"type": "array", "minItems": 1, "uniqueItems": True,
+                   "items": {"type": "string", "minLength": 1}}
+_PLANE_VECTOR = {"type": "object", "additionalProperties": False, "required": ["x", "y", "z"],
+                 "properties": {axis: {"type": "number"} for axis in ("x", "y", "z")}}
+_CHEST_MEASUREMENT_FIELDS = ("chestBlendshapeNames", "exclusiveChestBlendshapeNames", "measureChestShape", "orderedLayerRendererPaths")
+
+SKINNED_DEFORMATION_INPUT_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["projectPath", "gameObjectPath", "componentIndex"],
+    "dependentRequired": {
+        **{key: ["boneRegion"] for key in ("referenceGameObjectPath", "clothingRendererPaths", "referencePlane", "orderedLayerRendererPaths")},
+        "footwearRendererPaths": ["referencePlane"],
+        "chestBlendshapeNames": ["boneRegion", "referenceGameObjectPath"],
+        "exclusiveChestBlendshapeNames": ["chestBlendshapeNames"],
+        "measureChestShape": ["chestBlendshapeNames"],
+    },
+    "allOf": [
+        {"if": {"required": [key]}, "then": {"properties": {"boneRegion": {"enum": regions}}}}
+        for key, regions in (("referencePlane", ["foot_left", "foot_right"]), ("clothingRendererPaths", _LIMB_CLOTHING_REGIONS))
+    ] + [{"if": {"anyOf": [{"required": [key]} for key in _CHEST_MEASUREMENT_FIELDS]},
+          "then": {"properties": {"boneRegion": {"const": "chest"}}}}],
+    "properties": {
+        "projectPath": _PROJECT_PATH_PROPERTY,
+        "gameObjectPath": _GAME_OBJECT_PATH_PROPERTY,
+        "componentIndex": {"type": "integer", "minimum": 0, "default": 0},
+        "boneRegion": {"type": "string", "enum": _BONE_REGIONS,
+                       "description": "Measure the exact humanoid region on the evaluated renderer with clothing and drivers left active."},
+        "includeSuspectBlendshapes": {"type": "boolean", "default": True,
+                                      "description": "For a region with abnormal geometry, report up to five active shape keys ranked by vertex displacement. Set false to disable."},
+        "referenceGameObjectPath": {**_GEOMETRY_PATH, "description": "Separate exact scene renderer with the same indexed rest geometry and matched pose."},
+        "clothingRendererPaths": {**_GEOMETRY_PATHS, "minItems": 0, "description": "Exact verified skinned clothing renderers for limb coverage. Exclude accessories. Pass an empty list only after verifying there is no clothing."},
+        "footwearRendererPaths": {**_GEOMETRY_PATHS, "description": "Exact footwear renderer paths for signed sole heights and shoe-surface comparison."},
+        "referencePlane": {
+            "type": "object", "additionalProperties": False, "required": ["point", "normal"],
+            "properties": {key: _PLANE_VECTOR for key in ("point", "normal")},
+            "description": "World point and nonzero normal defining a signed foot reference plane.",
+        },
+        "chestBlendshapeNames": {**_GEOMETRY_NAMES, "description": "Exact shape names defining chest measurement landmarks on the current and reference renderer."},
+        "exclusiveChestBlendshapeNames": {**_GEOMETRY_NAMES, "description": "Exact alternatives proven mutually exclusive by the author's default animation. Omit for authored combinations."},
+        "measureChestShape": {"type": "boolean", "default": True, "description": "Set false when chest shape metrics do not apply. Circumference and signed projection remain measurable."},
+        "orderedLayerRendererPaths": {**_GEOMETRY_PATHS, "description": "Exact hierarchy paths ordered from nearest the body to outermost. Include disabled declared layers so the receipt can report them separately."},
+    },
 }
 
 RENDERER_MATERIAL_SLOT_PUBLIC_INPUT_SCHEMA: dict[str, Any] = {

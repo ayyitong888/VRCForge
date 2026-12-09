@@ -32,23 +32,27 @@ def test_animation_reader_selectors_reject_ambiguous_avatar_and_fx(tmp_path):
     '''+ '\n'.join(classes)+r'''
     class Probe {
      static Component Avatar(string path){Transform t=null;foreach(var part in path.Split('/')) t=new Transform{name=part,parent=t};var d=new VRC.SDK3.Avatars.Components.VRCAvatarDescriptor{transform=t,gameObject=new GameObject{name=t.name}};Resources.Items.Add(d);return d;}
-     static void Run(string name,Func<string,Component> resolve,Func<Component,AnimatorController> fx){
+     static void Run(string name,Func<string,Component> resolve,Func<Component,AnimatorController> fx,bool required){
      foreach(var item in new[]{("empty-many","",new[]{"Root/A","Root/B"}),("duplicate-leaf","Avatar",new[]{"A/Avatar","B/Avatar"}),("duplicate-full","Root/Avatar",new[]{"Root/Avatar","Root/Avatar"})}){
-     Resources.Items.Clear();foreach(var p in item.Item3)Avatar(p);try{var found=resolve(item.Item2);Console.WriteLine(name+" "+item.Item1+" ACCEPTED "+found.name);}catch(Exception e){Console.WriteLine(name+" "+item.Item1+" REJECTED "+e.Message);}}
-     Resources.Items.Clear();var d=Avatar("Unique");((VRC.SDK3.Avatars.Components.VRCAvatarDescriptor)d).baseAnimationLayers=new[]{new VRC.SDK3.Avatars.Components.VRCAvatarDescriptor.CustomAnimLayer{animatorController=new AnimatorController{name="first"}},new VRC.SDK3.Avatars.Components.VRCAvatarDescriptor.CustomAnimLayer{animatorController=new AnimatorController{name="second"}}};try{Console.WriteLine(name+" duplicate-FX ACCEPTED "+fx(d).name);}catch(Exception e){Console.WriteLine(name+" duplicate-FX REJECTED "+e.Message);}
+     Resources.Items.Clear();foreach(var p in item.Item3)Avatar(p);try{resolve(item.Item2);throw new Exception(name+" accepted "+item.Item1);}catch(InvalidOperationException e){if(!e.Message.Contains("ambiguous"))throw;Console.WriteLine(name+" "+item.Item1+" REJECTED");}}
+     Resources.Items.Clear();var d=Avatar("Unique");((VRC.SDK3.Avatars.Components.VRCAvatarDescriptor)d).baseAnimationLayers=new[]{new VRC.SDK3.Avatars.Components.VRCAvatarDescriptor.CustomAnimLayer{animatorController=new AnimatorController{name="first"}},new VRC.SDK3.Avatars.Components.VRCAvatarDescriptor.CustomAnimLayer{animatorController=new AnimatorController{name="second"}}};try{fx(d);throw new Exception(name+" accepted duplicate FX");}catch(InvalidOperationException e){if(!e.Message.Contains("FX layer is ambiguous"))throw;Console.WriteLine(name+" duplicate-FX REJECTED");}
      var avatar=(VRC.SDK3.Avatars.Components.VRCAvatarDescriptor)d;
      avatar.baseAnimationLayers=new[]{avatar.baseAnimationLayers[0]};
      if(resolve("")!=d || resolve("Unique")!=d || fx(d).name!="first") throw new Exception("unique selection regressed");
      Console.WriteLine("UNIQUE_PRESERVED "+name);
      avatar.baseAnimationLayers=new VRC.SDK3.Avatars.Components.VRCAvatarDescriptor.CustomAnimLayer[0];
-     try{fx(d);throw new Exception("missing FX accepted");}catch(InvalidOperationException e){if(e.Message!="No FX AnimatorController found on the avatar.")throw;Console.WriteLine("NO_FX_PRESERVED "+name);}
+     if(required){try{fx(d);throw new Exception("missing FX accepted");}catch(InvalidOperationException e){if(e.Message!="No FX AnimatorController found on the avatar.")throw;}}
+     else if(fx(d)!=null)throw new Exception("Optional scan invented an FX controller");
+     Console.WriteLine("NO_FX_PRESERVED "+name);
      }
-     static int Main(){Run("scan_fx_animator",Fx.ResolveAvatarDescriptor,Fx.ResolveFxController);Run("scan_animation_bindings",Bindings.ResolveAvatarDescriptor,Bindings.ResolveFxController);return 0;}
+     static int Main(){Run("scan_fx_animator",Fx.ResolveAvatarDescriptor,d=>Fx.ResolveFxController(d,true),true);Run("scan_fx_optional",Fx.ResolveAvatarDescriptor,d=>Fx.ResolveFxController(d,false),false);Run("scan_animation_bindings",Bindings.ResolveAvatarDescriptor,Bindings.ResolveFxController,true);return 0;}
     }
     '''
     (folder/'Program.cs').write_text(program,encoding='utf8');(folder/'probe.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>netcoreapp3.1</TargetFramework></PropertyGroup></Project>',encoding='utf8')
     r=subprocess.run(['dotnet','run','--project',str(folder/'probe.csproj'),'--nologo'],text=True,capture_output=True,timeout=45)
     assert r.returncode==0,r.stdout+r.stderr
-    assert r.stdout.count('REJECTED')==8,r.stdout+r.stderr
-    assert r.stdout.count('UNIQUE_PRESERVED')==2,r.stdout+r.stderr
-    assert r.stdout.count('NO_FX_PRESERVED')==2,r.stdout+r.stderr
+    for reader in ("scan_fx_animator", "scan_fx_optional", "scan_animation_bindings"):
+        for case in ("empty-many", "duplicate-leaf", "duplicate-full", "duplicate-FX"):
+            assert f"{reader} {case} REJECTED" in r.stdout, r.stdout + r.stderr
+        assert f"UNIQUE_PRESERVED {reader}" in r.stdout, r.stdout + r.stderr
+        assert f"NO_FX_PRESERVED {reader}" in r.stdout, r.stdout + r.stderr

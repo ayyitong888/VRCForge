@@ -99,7 +99,7 @@ def test_actual_renderer_resolver_rejects_ambiguous_matches(tmp_path):
     from test_constraint_conversion_scope_runtime import run
     revision = os.environ.get('VRCFORGE_BLENDSHAPE_GIT_REF')
     source = subprocess.check_output(['git', 'show', revision + ':Assets/VRCForge/Editor/BlendshapeApplier.cs'], cwd=ROOT, text=True, encoding='utf-8') if revision else (ROOT/'Assets/VRCForge/Editor/BlendshapeApplier.cs').read_text(encoding='utf-8')
-    body = method(source, 'private static SkinnedMeshRenderer ResolveRenderer(')
+    body = method(source, 'internal static SkinnedMeshRenderer ResolveRenderer(')
     run(tmp_path, '''using System;using System.Linq;
 class SkinnedMeshRenderer {public string transform="Avatar/Face";}
 class Resources {public static SkinnedMeshRenderer[] items;public static T[] FindObjectsOfTypeAll<T>()=>items as T[];}
@@ -109,6 +109,6 @@ static string GetTransformPath(string t)=>t;static string FindAvatarRoot(string 
 static int Main(){var first=new SkinnedMeshRenderer();Resources.items=new[]{first};
 if(ResolveRenderer("Avatar","Avatar/Face")!=first)throw new Exception("unique lookup changed");
 Resources.items=new[]{first,new SkinnedMeshRenderer()};bool rejected=false;
-try{ResolveRenderer("Avatar","Avatar/Face");}catch(InvalidOperationException){rejected=true;}
+try{ResolveRenderer("Avatar","Avatar/Face");}catch(InvalidOperationException e){rejected=e.Message.Contains("found 2");}
 if(!rejected)throw new Exception("ambiguous renderer silently selected");return 0;}}
 ''')

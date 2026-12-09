@@ -1,5 +1,6 @@
 from backend.agent import todo_gate_hooks
 from backend.agent.wardrobe_auto_checks import attach_wardrobe_auto_checks
+from backend.tasks.wardrobe_chest_evidence import EVIDENCE_KIND
 
 from tests.test_todo_dual_gates_and_epoch import AVATAR, SCOPE, progress
 
@@ -28,17 +29,19 @@ def active_shape(name, weight, renderer=None):
 
 def test_outfit_write_attaches_chest_and_exact_sided_limb_checks(progress, monkeypatch):
     monkeypatch.setenv("VRCFORGE_WARDROBE_AUTO_CHECKS", "1")
+    monkeypatch.setenv("VRCFORGE_WARDROBE_CHEST_EVIDENCE", "1")
     domain, _, _ = progress
     checks = attach(domain, wardrobe_receipt())
     assert len(checks) == 11 and all(row["origin"] == "harness" and row["avatarPath"] == AVATAR for row in checks)
     assert {row["region"] for row in checks if row["requiredEvidenceKind"] == "wardrobe_limb_geometry"} == {
         f"{region}_{side}" for region in ("upper_arm", "forearm", "thigh", "calf", "foot") for side in ("left", "right")}
-    assert checks[0]["requiredEvidenceKind"] == "chest_author_default_then_closeup"
+    assert checks[0]["requiredEvidenceKind"] == EVIDENCE_KIND
 
 
 def test_scoped_chest_suspicion_is_idempotent_and_does_not_assume_mutual_exclusion(progress, monkeypatch):
     monkeypatch.setenv("VRCFORGE_WARDROBE_AUTO_CHECKS", "0")
     monkeypatch.setenv("VRCFORGE_CHEST_STACK_AUTO_CHECK", "1")
+    monkeypatch.setenv("VRCFORGE_WARDROBE_CHEST_EVIDENCE", "1")
     domain, _, _ = progress
     assert not attach(domain, wardrobe_receipt())
     assert not attach(domain, shapes_receipt([active_shape("Bust A", 1), active_shape("Bust B", 0)]))
@@ -48,9 +51,10 @@ def test_scoped_chest_suspicion_is_idempotent_and_does_not_assume_mutual_exclusi
     checks = attach(domain, report)
     assert len(checks) == 1
     check = checks[0]
-    assert check["requiredEvidenceKind"] == "chest_author_default_then_closeup"
+    assert check["requiredEvidenceKind"] == EVIDENCE_KIND
     assert check["rendererPath"] == f"{AVATAR}/Body" and check["blendshapeNames"] == ["Bust A", "Bust B"]
-    assert "核对哪些键能共存，最后拍" in check["summaryOneLine"]
+    assert "capture_screenshot" in check["summaryOneLine"] and "checkObservation" in check["summaryOneLine"]
+    assert "互斥" not in check["summaryOneLine"]
     assert attach(domain, report, "2026-01-01T12:03:00+00:00") == checks
 
 
