@@ -8,6 +8,7 @@ from typing import Any
 
 from backend.common import values as backend_values
 from backend.common.values import ensure_dict_payload
+from backend.tasks.todo_regional_geometry import covered_limb_fit_readback
 from backend.unity.scene import build_gameobject_target
 from backend.workspace.connection import build_agent_connection_request
 from vrchat_blendshape_agent import Settings, invoke_unity_mcp
@@ -118,6 +119,8 @@ def inspect_skinned_mesh_deformation_sync(params: dict[str, Any]) -> dict[str, A
         "inspect skinned mesh deformation",
     )
     payload.setdefault("ok", payload.get("success") is not False)
+    if fit := covered_limb_fit_readback(payload):
+        payload["coveredLimbFit"] = fit
     return payload
 
 

@@ -39,6 +39,14 @@ namespace VRCForge.Tests.EditMode
 
         private static JObject Measure(Renderer inner, params Renderer[] outer) => JObject.FromObject(SkinnedMeshLayerFit.Measure(inner, outer));
 
+        [TestCase(1f, 40f)]
+        [TestCase(3f, 120f)]
+        public void LimbDiameterUsesMedianRadialThicknessAndScalesWithAvatar(float scale, float expectedMm)
+        {
+            var radii = new List<float> { 0.025f * scale, 0.1f * scale, 0.015f * scale, 0.015f * scale };
+            Assert.That(SkinnedMeshRegionInspection.LimbRestDiameterMm(radii), Is.EqualTo(expectedMm).Within(0.001f));
+        }
+
         [Test]
         public void ParallelCoverReportsItsPositiveNormalGap()
         {

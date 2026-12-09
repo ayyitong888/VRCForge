@@ -15,7 +15,8 @@ _INCOMPATIBLE_REFERENCE = "regional_reference_incompatible"
 _EXCLUSIVE = "mutually_exclusive_blendshapes_active"
 _UNKNOWN_WEIGHTS = "exclusive_blendshape_weights_unmeasured"
 _SOLE_PLANE_CLEARANCE = "footwear_sole_reference_plane_clearance"
-_SLEEVE_REGIONS = {"upper_arm_left", "upper_arm_right", "forearm_left", "forearm_right"}
+_CLOTHING_FIT_REGIONS = {"upper_arm", "forearm", "thigh", "calf"}
+_EXTREME_DEPTH_DIAMETER_RATIO = 0.25
 
 
 def _region_parts(region):
@@ -170,38 +171,65 @@ def measured_layer_paths(result):
             for paths, _ in _layer_pairs(result, key) for path in paths}
 
 
-def _has_local_sleeve_advisory(result, fit, pairs):
-    region = result.get("boneRegion")
-    path = result.get("gameObjectPath")
-    if (not isinstance(region, str) or region not in _SLEEVE_REGIONS or not isinstance(path, str)
-            or not _usable_sample(result) or result["collapsedVertexRatio"] != 0
-            or result["bakedToRestScaleRatio"] <= 0 or type(result.get("regionOrphanedVertexCount")) is not int
-            or result["regionOrphanedVertexCount"] != 0 or fit.get("status") != "protrusion"
-            or fit.get("comparesEachOuterToInner") is not False or fit.get("unmeasuredDeclaredPairs") != []
-            or len(pairs) != 1 or len(ensure_list(fit.get("activeLayerPairs"))) != 1):
-        return False
-    paths, pair = pairs[0]
-    if paths[0] != path.strip("/") or paths[0] == paths[1] or pair.get("status") != "protrusion":
-        return False
-    declared = [ensure_dict(layer) for layer in ensure_list(fit.get("declaredLayers"))]
-    if tuple(layer.get("path") for layer in declared) != paths or any(layer.get("active") is not True for layer in declared):
-        return False
-    candidate, clear, protruding, unknown = (pair.get(name) for name in (
-        "candidateVertexCount", "confirmedClearCount", "confirmedProtrudingCount", "indeterminateCount"))
-    return (all(type(count) is int and count >= 0 for count in (candidate, clear, protruding, unknown))
-            and 0 < protruding < clear and candidate == clear + protruding + unknown)
+def covered_limb_fit_readback(result):
+    """Classify measurements against active clothing with skin weights on this limb."""
+    part, side = _region_parts(result.get("boneRegion"))
+    if not side or part not in _CLOTHING_FIT_REGIONS or not _has_measured_limb_cover(result):
+        return []
+    body = result["gameObjectPath"].strip("/")
+    fit = ensure_dict(result.get("layerFit"))
+    active = {layer.get("path", "").strip("/") for layer in map(ensure_dict, ensure_list(fit.get("declaredLayers")))
+              if layer.get("active") is True and isinstance(layer.get("path"), str)}
+    covers = {path.strip("/") for path in result["limbCoveringRendererPaths"]} & active
+    diameter = result.get("limbRestDiameterMm")
+    limit = (_EXTREME_DEPTH_DIAMETER_RATIO * diameter
+             if type(diameter) in (int, float) and math.isfinite(diameter) and diameter > 0 else None)
+    reports = []
+    for paths, pair in _layer_pairs(result, "activeLayerPairs"):
+        if paths[0] != body or body not in active or paths[1] not in covers:
+            continue
+        candidate, clear, protruding, unknown = (pair.get(name) for name in (
+            "candidateVertexCount", "confirmedClearCount", "confirmedProtrudingCount", "indeterminateCount"))
+        if not (all(type(count) is int and count >= 0 for count in (candidate, clear, protruding, unknown))
+                and candidate == clear + protruding + unknown):
+            continue
+        depth = pair.get("maximumConfirmedDepthMm")
+        if not (type(depth) in (int, float) and math.isfinite(depth) and depth > 0):
+            depth = None
+        ratio = unknown / candidate if candidate else None
+        unreadable = ratio is None or ratio > 0.5
+        extreme = bool(protruding and limit is not None and depth is not None and depth > limit)
+        finding = ("extreme_depth" if extreme else
+                   "indeterminate" if unreadable or protruding and (depth is None or limit is None) else
+                   "advisory" if protruding else "clear_in_measured_scope")
+        depth_text = f"最深 {depth:.2f} mm" if depth is not None else "无确认深度"
+        visibility = "没有可判读的采样点" if ratio is None else f"{ratio:.1%} 的点看不清"
+        reports.append({
+            "innerPath": paths[0], "outerPath": paths[1], "status": finding,
+            "candidateVertexCount": candidate, "confirmedClearCount": clear, "confirmedProtrudingCount": protruding,
+            "indeterminateCount": unknown, "indeterminateRatio": ratio, "maximumConfirmedDepthMm": depth,
+            "extremeDepthLimitMm": limit, "visibility": "看不清" if unreadable else "至少半数可判读",
+            "message": f"确认穿出 {protruding} 点，{depth_text}，{visibility}。",
+        })
+    return reports
 
 
-def _layer_observations(result, target_layers, *, allow_local_sleeve_advisory=False):
+def _layer_observations(result, target_layers, *, allow_covered_limb_advisory=False):
     fit = ensure_dict(result.get("layerFit"))
     active_pairs = list(_layer_pairs(result, "activeLayerPairs"))
-    if allow_local_sleeve_advisory and _has_local_sleeve_advisory(result, fit, active_pairs):
-        # Keep the raw crossing and unknown points on the evidence receipt.
-        # An advisory does not clear a prior blocking layer observation.
-        return {}
+    covered = {(report["innerPath"], report["outerPath"]): report
+               for report in covered_limb_fit_readback(result)} if allow_covered_limb_advisory and _usable_sample(result) else {}
     observed = {}
     for paths, pair in active_pairs:
         if not target_layers.issubset(paths):
+            continue
+        if paths in covered:
+            report = covered[paths]
+            observed["layer_indeterminate", paths] = (report["status"] == "indeterminate"
+                                                      or report["visibility"] == "看不清")
+            observed["layer_protrusion_extreme", paths] = report["status"] == "extreme_depth"
+            if report["status"] == "clear_in_measured_scope":
+                observed["layer_protrusion", paths] = False
             continue
         status = pair.get("status")
         protruding = pair.get("confirmedProtrudingCount")
@@ -219,7 +247,7 @@ def _layer_observations(result, target_layers, *, allow_local_sleeve_advisory=Fa
     for paths, _ in _layer_pairs(result, "unmeasuredDeclaredPairs"):
         if target_layers.issubset(paths):
             observed["layer_indeterminate", paths] = True
-    if not target_layers and not any(observed.values()):
+    if not target_layers and not covered and not any(observed.values()):
         if fit.get("status") in {"protrusion", "indeterminate"}:
             observed["layer_indeterminate", ()] = True
         elif fit.get("status") == "clear_in_measured_scope" and active_pairs:
@@ -229,7 +257,7 @@ def _layer_observations(result, target_layers, *, allow_local_sleeve_advisory=Fa
 
 def geometry_allows_acceptance(result):
     return not (any(_body_observations(result).values())
-                or any(_layer_observations(result, set(), allow_local_sleeve_advisory=True).values()))
+                or any(_layer_observations(result, set(), allow_covered_limb_advisory=True).values()))
 
 
 def regional_geometry_evidence(newest_first, region, targets=()):
@@ -244,7 +272,7 @@ def regional_geometry_evidence(newest_first, region, targets=()):
         target_layers = set(targets) - {path}
         observed = _body_observations(result) if not target_layers else _footwear_plane_observations(result, target_layers)
         observed.update(_layer_observations(
-            result, target_layers, allow_local_sleeve_advisory=not target_layers and not any(observed.values())
+            result, target_layers, allow_covered_limb_advisory=not target_layers
         ))
         remaining = sorted({code for (code, scope), abnormal in observed.items()
                             if abnormal and (target, code, scope) not in corrected})

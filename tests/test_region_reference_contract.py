@@ -101,14 +101,30 @@ def test_limb_coverage_inputs_and_results_cross_the_registered_reader(monkeypatc
     def core(_settings, command, arguments, *, preserve_tool_error):
         assert command == "vrc_inspect_skinned_mesh_deformation"
         assert arguments == request and preserve_tool_error
-        return McpResult(exit_code=0, stdout="", stderr="", payload={"data": {
-            "boneRegion": "forearm_left", "limbCoveringRendererPaths": paths,
-        }})
+        facts = {"boneRegion": "forearm_left", "avatarPath": "Avatar", "gameObjectPath": "Avatar/Body",
+                 "limbCoveringRendererPaths": paths}
+        if paths:
+            facts["limbRestDiameterMm"] = 60
+            facts["layerFit"] = {
+                "declaredLayers": [{"path": path, "active": True} for path in ("Avatar/Body", *paths)],
+                "activeLayerPairs": [{"innerPath": "Avatar/Body", "outerPath": paths[0], "candidateVertexCount": 100,
+                                      "confirmedClearCount": 29, "confirmedProtrudingCount": 9, "indeterminateCount": 62,
+                                      "maximumConfirmedDepthMm": 8}],
+            }
+        return McpResult(exit_code=0, stdout="", stderr="", payload={"data": facts})
 
     monkeypatch.setattr(skinning, "load_dashboard_settings", lambda _: SimpleNamespace())
     monkeypatch.setattr(skinning, "invoke_unity_mcp", core)
     response = composition.AGENT_GATEWAY._tools[tool].handler(params)
     assert response["limbCoveringRendererPaths"] == paths
+    if not paths:
+        assert "coveredLimbFit" not in response
+        return
+    fit, = response["coveredLimbFit"]
+    assert fit["status"] == "indeterminate"
+    assert fit["visibility"] == "看不清"
+    assert fit["extremeDepthLimitMm"] == 15
+    assert fit["message"] == "确认穿出 9 点，最深 8.00 mm，62.0% 的点看不清。"
 
 
 @pytest.mark.parametrize("include", [None, False])

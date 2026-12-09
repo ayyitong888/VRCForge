@@ -64,8 +64,10 @@ namespace VRCForge.Editor
             var animator = renderer.GetComponentInParent<Animator>(true);
             if (animator == null || !animator.isHuman)
                 return VRCForgeToolResult.Failed("boneRegion requires a Humanoid Animator above the SkinnedMeshRenderer.");
-            var limbCoveringRendererPaths = options.clothingRendererPaths == null ? null
+            var limbCovers = options.clothingRendererPaths == null ? null
                 : FindLimbCoveringClothing(renderer, animator, axes[0].bone, options.clothingRendererPaths);
+            var fitVertices = limbCovers?.Length > 0 ? new List<int>() : null;
+            var restRadii = fitVertices != null ? new List<float>() : null;
             var shoePaths = options.footwearRendererPaths ?? Array.Empty<string>();
             var footRegion = region == "foot_left" || region == "foot_right";
             var chestNames = options.chestBlendshapeNames ?? Array.Empty<string>();
@@ -140,7 +142,14 @@ namespace VRCForge.Editor
                 if (restRadius <= 0.00001f) continue;
                 var bakedRadius = Vector3.Cross(baked[i] - frame.bakedCenter, frame.bakedAxis).magnitude;
                 measured++;
-                if (bakedRadius < restRadius * CollapsedRadiusRatio) collapsed++;
+                var isCollapsed = bakedRadius < restRadius * CollapsedRadiusRatio;
+                if (isCollapsed) collapsed++;
+                if (fitVertices == null) continue;
+                var toWorld = renderer.localToWorldMatrix;
+                var worldAxis = toWorld.MultiplyVector(frame.restAxis).normalized;
+                var worldRadius = Vector3.Cross(toWorld.MultiplyVector(rest[i] - frame.restCenter), worldAxis).magnitude;
+                if (Finite(worldRadius) && worldRadius > 0f) restRadii.Add(worldRadius);
+                if (!isCollapsed) fitVertices.Add(i);
             }
 
             (SkinnedMeshRenderer renderer, Animator avatar, Vector3[] baked) referencePose = default;
@@ -168,6 +177,12 @@ namespace VRCForge.Editor
                 footRegion ? Enumerable.Range(0, regionMask.Length).Where(index => regionMask[index] && covered[index]).ToArray() :
                 selected.Where(index => covered[index]).ToArray();
             var layerFit = InspectSkinnedMeshDeformationTool.MeasureLayerFit(renderer, options, baked, bakedNormals, fitSample);
+            if (fitVertices?.Count > 0)
+            {
+                var fitScope = new HashSet<int>(fitVertices);
+                layerFit = SkinnedMeshLayerFit.Measure(renderer, limbCovers, fitScope.Contains, baked, bakedNormals,
+                    compareEachOuterToInner: true);
+            }
             var hasLocalAnomaly = collapsed > 0 || abnormalOrphans > 0 || reference?.removedTriangleCount > 0 || chest?.coActive == true;
             var suspectBlendshapes = SkinnedMeshBlendshapeSuspects.Measure(renderer,
                 fitSample.Where(index => index < rest.Length && index < baked.Length && Finite(rest[index]) && Finite(baked[index])),
@@ -179,7 +194,8 @@ namespace VRCForge.Editor
                 boneRegion = region, regionVertexCount = selected.Count, regionMeasuredVertexCount = measured, regionFiniteVertexCount = bakedFinite,
                 regionTopologyVertexCount = topologyVertexCount, regionOrphanedVertexCount = orphans,
                 regionReferencedFiniteVertexCount = surfaceFinite,
-                limbCoveringRendererPaths,
+                limbCoveringRendererPaths = limbCovers?.Select(cover => ComponentCrudCore.GetHierarchyPath(cover.transform)).ToArray(),
+                limbRestDiameterMm = restRadii == null ? null : LimbRestDiameterMm(restRadii),
                 regionRestAabb = restFinite > 0 ? BoundsPayload(restBounds) : null,
                 regionBakedAabb = surfaceFinite > 0 ? BoundsPayload(bakedBounds) : null,
                 bakedToRestScaleRatio = surfaceFinite > 0 && restBounds.size.magnitude > 0f
@@ -309,7 +325,15 @@ namespace VRCForge.Editor
             return result;
         }
 
-        private static string[] FindLimbCoveringClothing(SkinnedMeshRenderer body, Animator avatar,
+        // Doubling the median bind-pose radius gives a thickness, independent of the limb's length or pose.
+        internal static float? LimbRestDiameterMm(List<float> worldRadii)
+        {
+            if (worldRadii.Count == 0) return null;
+            worldRadii.Sort();
+            return (worldRadii[(worldRadii.Count - 1) / 2] + worldRadii[worldRadii.Count / 2]) * 1000f;
+        }
+
+        private static SkinnedMeshRenderer[] FindLimbCoveringClothing(SkinnedMeshRenderer body, Animator avatar,
             HumanBodyBones segment, string[] clothingPaths)
         {
             if (segment is not (HumanBodyBones.LeftUpperArm or HumanBodyBones.RightUpperArm
@@ -322,7 +346,7 @@ namespace VRCForge.Editor
             var humanoidBones = new HashSet<Transform>(Enumerable.Range(0, (int)HumanBodyBones.LastBone)
                 .Select(index => avatar.GetBoneTransform((HumanBodyBones)index)).Where(bone => bone != null));
             var garments = new HashSet<SkinnedMeshRenderer>();
-            var covering = new List<string>();
+            var covering = new List<SkinnedMeshRenderer>();
             foreach (var path in clothingPaths)
             {
                 var item = ResolveExactObject(path);
@@ -341,7 +365,7 @@ namespace VRCForge.Editor
                 });
                 var surface = TriangleVertexCoverage(garment.sharedMesh);
                 if (Enumerable.Range(0, surface.Length).Any(index => surface[index] && weighted[index]))
-                    covering.Add(ComponentCrudCore.GetHierarchyPath(item.transform));
+                    covering.Add(garment);
             }
             return covering.ToArray();
         }

@@ -2,7 +2,7 @@ import pytest
 
 from backend.common.values import utc_now_iso
 from backend.tasks.progress import ProgressEvidence
-from backend.tasks.todo_regional_geometry import geometry_allows_acceptance
+from backend.tasks.todo_regional_geometry import covered_limb_fit_readback, geometry_allows_acceptance
 from backend.tools.contracts import AgentGatewayError
 from tests.test_todo_dual_gates_and_epoch import AVATAR, RENDERER, SCOPE, apply, attempt, capture, check, progress, step
 
@@ -259,18 +259,17 @@ def test_abnormal_read_is_not_eligible_for_generic_todo_completion(progress, iss
     assert domain.find("a", SCOPE)["completionEvidence"] == {"0": "clean-read"}
 
 
-def sleeve_read(ref, **overrides):
+def sleeve_read(ref, *, unknown=49, protruding=9, depth=7.015, **overrides):
     sleeve = f"{AVATAR}/Outfit/Sleeve"
     pair = {
-        **layer_pair(RENDERER, sleeve, protruding=9, indeterminate=208),
-        "candidateVertexCount": 253, "confirmedClearCount": 36, "maximumConfirmedDepthMm": 7.015,
-        "indeterminateByReason": {"intersection_with_unresolved_layer_side": 94,
-                                  "outward_projection_without_intersection": 114},
+        **layer_pair(RENDERER, sleeve, protruding=protruding, indeterminate=unknown),
+        "candidateVertexCount": 253, "confirmedClearCount": 253 - unknown - protruding, "maximumConfirmedDepthMm": depth,
     }
     fit = {"status": "protrusion", "declaredLayers": [{"path": path, "active": True} for path in (RENDERER, sleeve)],
-           "activeLayerPairs": [pair], "unmeasuredDeclaredPairs": [], "comparesEachOuterToInner": False}
+           "activeLayerPairs": [pair], "unmeasuredDeclaredPairs": [], "comparesEachOuterToInner": True}
     return measurement(ref, **{"regionOrphanedVertexCount": 0, "bakedToRestScaleRatio": 1.0586617,
-                               "layerFit": fit, **overrides})
+                               "regionVertexCount": 253, "regionFiniteVertexCount": 253, "regionMeasuredVertexCount": 253,
+                               "limbCoveringRendererPaths": [sleeve], "limbRestDiameterMm": 56, "layerFit": fit, **overrides})
 
 
 def test_local_sleeve_residual_allows_core_forearm_completion_and_keeps_raw_evidence(progress):
@@ -281,7 +280,36 @@ def test_local_sleeve_residual_allows_core_forearm_completion_and_keeps_raw_evid
     completed = attempt(domain, owner, [receipt])
     assert completed["harnessChecks"][0]["evidenceRef"] == "qualified-local-sleeve"
     pair = receipt["result"]["layerFit"]["activeLayerPairs"][0]
-    assert (pair["status"], pair["confirmedProtrudingCount"], pair["indeterminateCount"]) == ("protrusion", 9, 208)
+    assert (pair["status"], pair["confirmedProtrudingCount"], pair["indeterminateCount"]) == ("protrusion", 9, 49)
+    report, = covered_limb_fit_readback(receipt["result"])
+    assert report["status"] == "advisory"
+    assert report["maximumConfirmedDepthMm"] == 7.015
+    assert report["indeterminateRatio"] == pytest.approx(49 / 253)
+    assert report["message"] == "确认穿出 9 点，最深 7.01 mm，19.4% 的点看不清。"
+
+
+def test_majority_unreadable_is_reported_and_cannot_clear_the_fit(progress):
+    domain, owner, _ = progress
+    attach_local_check(domain, "forearm_left")
+    measurement = sleeve_read("mostly-obscured", unknown=208)
+    result = measurement["result"]
+    report, = covered_limb_fit_readback(result)
+    assert report["status"] == "indeterminate" and report["visibility"] == "看不清"
+    assert report["confirmedProtrudingCount"] == 9 and report["maximumConfirmedDepthMm"] == 7.015
+    assert report["indeterminateRatio"] == pytest.approx(208 / 253)
+    assert not geometry_allows_acceptance(result)
+    with pytest.raises(AgentGatewayError, match="mostly-obscured.*layer_indeterminate"):
+        attempt(domain, owner, [measurement])
+
+
+@pytest.mark.parametrize(("diameter", "status"), [(40, "extreme_depth"), (44, "advisory"), (80, "advisory")])
+def test_depth_limit_scales_with_limb_thickness_and_requires_exceeding_it(diameter, status):
+    result = sleeve_read("relative-depth", depth=11, protruding=160, limbRestDiameterMm=diameter)["result"]
+    report, = covered_limb_fit_readback(result)
+    assert report["confirmedProtrudingCount"] == 160
+    assert report["extremeDepthLimitMm"] == diameter / 4
+    assert report["status"] == status
+    assert geometry_allows_acceptance(result) == (status == "advisory")
 
 
 def test_generic_core_todo_can_bind_the_local_sleeve_receipt(progress):
@@ -324,7 +352,7 @@ def test_advisory_does_not_clear_previous_unqualified_layer_evidence(progress):
     {"regionMeasuredVertexCount": 0},
     {"regionFiniteVertexCount": 64},
     {"regionOrphanedVertexCount": 1},
-    {"collapsedVertexRatio": 1 / 65},
+    {"collapsedVertexRatio": 1 / 65, "limbCoveringRendererPaths": []},
     {"geometryFindings": [{"code": "regional_triangles_removed", "severity": "abnormal"}]},
     {"geometryFindings": [{"code": "regional_reference_incompatible", "severity": "indeterminate"}]},
 ])
@@ -332,26 +360,28 @@ def test_local_residual_does_not_override_wrong_scope_or_unhealthy_core(override
     assert not geometry_allows_acceptance(sleeve_read("still-blocked", **overrides)["result"])
 
 
-@pytest.mark.parametrize("case", ["majority_crossing", "no_coverage", "unaccounted_vertices",
-                                  "unmeasured_pair", "additional_active_pair", "wrong_inner", "no_active_declaration"])
+@pytest.mark.parametrize("case", ["no_coverage", "unaccounted_vertices", "unmeasured_pair", "additional_crossing",
+                                  "wrong_inner", "no_active_declaration", "missing_diameter", "missing_depth"])
 def test_local_residual_requires_qualified_partial_coverage(case):
     result = sleeve_read(f"unqualified-{case}")["result"]
     fit = result["layerFit"]
     pair = fit["activeLayerPairs"][0]
-    if case == "majority_crossing":
-        pair.update(confirmedProtrudingCount=36, confirmedClearCount=9)
-    elif case == "no_coverage":
+    if case == "no_coverage":
         pair.update(confirmedProtrudingCount=0, confirmedClearCount=0, indeterminateCount=253, status="indeterminate")
     elif case == "unaccounted_vertices":
         pair["candidateVertexCount"] += 1
     elif case == "unmeasured_pair":
         fit["unmeasuredDeclaredPairs"].append({"innerPath": RENDERER, "outerPath": f"{AVATAR}/Cuff"})
-    elif case == "additional_active_pair":
-        fit["activeLayerPairs"].append(layer_pair(RENDERER, f"{AVATAR}/Lining"))
+    elif case == "additional_crossing":
+        fit["activeLayerPairs"].append(layer_pair(RENDERER, f"{AVATAR}/Lining", protruding=1))
     elif case == "wrong_inner":
         pair["innerPath"] = f"{AVATAR}/OtherBody"
-    else:
+    elif case == "no_active_declaration":
         fit["declaredLayers"][-1]["active"] = False
+    elif case == "missing_diameter":
+        del result["limbRestDiameterMm"]
+    else:
+        del pair["maximumConfirmedDepthMm"]
     assert not geometry_allows_acceptance(result)
 
 
