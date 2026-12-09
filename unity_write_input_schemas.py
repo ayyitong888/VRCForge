@@ -139,6 +139,8 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             },
             "source_mode": {"type": "string", "enum": ["unity_live_export", "configured_export", "custom_export", "mvp_sample"], "default": "unity_live_export", "description": "Defaults to unity_live_export for live Unity target validation before approval."},
             "mock_execute": {"type": "boolean", "default": False, "description": "Defaults to false for a live approval request. Mock execution is preview-only."},
+            "verifyInPlayMode": {"type": "boolean", "default": False,
+                "description": "Explicitly request one guarded Edit-mode write followed by a bounded Play readback and return to Edit. This does not change Gesture Manager parameters or save the scene."},
             "save_artifacts": {"type": "boolean", "default": True, "description": "Controls workflow artifacts, not whether the approved Unity write saves assets."},
             "scope": {"type": ["string", "null"], "description": "Use all for clothing or body shapes; face limits face-oriented workflows."},
         },

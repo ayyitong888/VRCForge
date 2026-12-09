@@ -713,6 +713,8 @@ namespace VRCForge.Editor
         }
         public static object HandleCommand(JObject args)
         {
+            if (BlendshapeRepairTransaction.TryStatus(args, out var repair) ||
+                BlendshapeRepairObservation.TryStatus(args, out repair)) return repair;
             var id = args.Value<string>("jobId") ?? "";
             if (!RuntimeObservation.Jobs.TryGetValue(id, out var job)) return VRCForgeToolResult.Failed("Observation job unavailable in this Editor lifetime.");
             if (args.Value<string>("avatarPath") != job.Manager.AvatarPath) return VRCForgeToolResult.Failed("Observation Avatar identity mismatch.");

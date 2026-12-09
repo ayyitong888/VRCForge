@@ -24,6 +24,7 @@ class Renderer {public Go gameObject=new Go();public Mesh sharedMesh=new Mesh();
 class Mathf {public static float Clamp(float x,float min,float max)=>Math.Max(min,Math.Min(max,x));}
 class EditorUtility {public static void SetDirty(object o){}}
 class ComponentCrudCore {public static bool PrefabRecorded;public static void RecordPropertyPrefabOverride(object renderer){PrefabRecorded=true;}}
+class BlendshapeRepairTransaction {public static object Start(JObject args)=>throw new Exception("Legacy write must not start repair.");}
 class Undo {public static bool Pending;public static void RecordObject(object r,string s){}public static void FlushUndoRecordObjects(){Pending=false;}}
 class SceneObjectCopyCore {public const string SceneNotSavedNotice="改动在内存里，场景还没保存";}
 class AssetDatabase {public static int Saves;public static void SaveAssets(){Saves++;}}

@@ -182,6 +182,14 @@
       "guid": "90c10f2d2d6143fc8d0a86f9cf63b0c8"
     },
     {
+      "path": "Assets/VRCForge/Editor/BlendshapeRepairObservation.cs",
+      "guid": "a12a1b286ceb4d738ab8a9d35bc8d41f"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/BlendshapeRepairTransaction.cs",
+      "guid": "faef038f1a234e96813cc134f3724773"
+    },
+    {
       "path": "Assets/VRCForge/Editor/CheckpointRecoveryTool.cs",
       "guid": "718290bc8caa4f2d9b8e4845ab0099e9"
     },

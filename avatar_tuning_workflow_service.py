@@ -11,6 +11,7 @@ from threading import Lock
 from typing import Any, Callable, MutableMapping, Protocol
 
 from backend.unity.blendshape_diagnostics import build_co_active_diagnostics_from_targets
+from backend.unity.blendshape_repair import prepare_repair, repair_requested, run_repair
 from prepared_blendshape_writes import (
     require_exact_evidence as require_exact_blendshape_evidence,
 )
@@ -933,6 +934,7 @@ class AvatarTuningPreparedService:
                 "No valid Blendshape adjustments remain after target/lock validation.",
                 409,
             )
+        repair = prepare_repair(self._ports.invoke_unity, context, adjustments) if repair_requested(arguments) else None
         prepared = install_prepared_calls(
             arguments,
             [
@@ -942,10 +944,11 @@ class AvatarTuningPreparedService:
                         "avatarPath": context.avatar_path,
                         "adjustments": adjustments,
                         "saveAssets": True,
+                        **({"repair": repair} if repair else {}),
                     },
                 )
             ],
-            {**state["evidence"], "undoItems": state["undoItems"]},
+            {**state["evidence"], "undoItems": state["undoItems"], **({"repair": repair} if repair else {})},
         )
         return prepared, {
             "ok": True,
@@ -955,6 +958,7 @@ class AvatarTuningPreparedService:
             "skippedAdjustments": state["skippedAdjustments"],
             "coActiveNonZeroOnTouchedRenderers": state["evidence"]["coActiveNonZeroOnTouchedRenderers"],
             "coActiveOverlapWarnings": state["evidence"]["coActiveOverlapWarnings"],
+            **({"playVerification": "Write in Edit Mode, enter Play to read back, then return to Edit Mode."} if repair else {}),
         }
 
     def execute_manual_apply(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -969,6 +973,7 @@ class AvatarTuningPreparedService:
             "avatarPath": evidence["avatarPath"],
             "adjustments": tool_arguments.get("adjustments"),
             "saveAssets": True,
+            **({"repair": evidence["repair"]} if "repair" in evidence else {}),
         }
         if tool_name != "vrc_apply_blendshapes":
             raise RuntimeError("Prepared Blendshape Core call is invalid.")
@@ -1014,6 +1019,18 @@ class AvatarTuningPreparedService:
             using_mock_execute=False,
             selected_avatar=selected_avatar,
         )
+        if "repair" in evidence:
+            changes = [{**item, "previousWeight": allowed_targets[(item["rendererPath"], item["blendshapeName"])]["currentWeight"]}
+                       for item in tool_arguments["adjustments"]]
+            repair = run_repair(self._ports.invoke_unity, context, arguments, tool_name, tool_arguments,
+                                lambda: self._ports.verify_live_changes(context, changes))
+            before = (repair.get("editReceipt") or {}).get("before")
+            if repair.get("committed") is True and before:
+                undo = [{"rendererPath": row["rendererPath"], "blendshapeName": row["blendshapeName"],
+                         "targetWeight": row["weight"]} for row in before]
+                repair["undoDepth"] = self._undo.push(avatar_path, undo)
+                repair["appliedAdjustments"] = tool_arguments["adjustments"]
+            return repair
         result = self._ports.invoke_unity(
             context.settings,
             tool_name,

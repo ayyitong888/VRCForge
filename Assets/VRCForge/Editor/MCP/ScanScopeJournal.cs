@@ -8,8 +8,10 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEditor.Animations;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.SceneManagement;
 using VRCForge.Core.MCP;
 using Object = UnityEngine.Object;
 
@@ -23,6 +25,7 @@ namespace VRCForge.Editor
         private const int MaxObjects = 2048;
         private const int MaxStateBytes = 4 * 1024 * 1024;
         private static Journal state;
+        private static readonly Dictionary<int, long> repairSceneRevisions = new Dictionary<int, long>();
 
         private sealed class Journal
         {
@@ -53,6 +56,9 @@ namespace VRCForge.Editor
             public Dictionary<string, string> objects;
             public Dictionary<string, string> files;
             public string[] metadataOnlyAssetPaths;
+            public JObject repairFootprint;
+            public JArray repairBefore;
+            public long repairSceneRevision;
         }
 
         static ScanScopeJournal()
@@ -77,6 +83,8 @@ namespace VRCForge.Editor
             Undo.postprocessModifications += Postprocess;
             Undo.undoRedoPerformed += Observe;
             EditorApplication.playModeStateChanged += PlayChanged;
+            EditorSceneManager.sceneDirtied += NoteRepairSceneChange;
+            EditorSceneManager.sceneClosed += scene => repairSceneRevisions.Remove(scene.handle);
             Persist();
         }
 
@@ -128,12 +136,21 @@ namespace VRCForge.Editor
                 var target = modification.currentValue?.target ?? modification.previousValue?.target;
                 if (target != null && state.watches.TryGetValue(Identity(target), out var watch))
                     watch.revision++;
+                var gameObject = target as GameObject ?? (target as Component)?.gameObject;
+                if (gameObject != null)
+                    NoteRepairSceneChange(gameObject.scene);
             }
             Observe();
             return modifications;
         }
 
         private static void ChangesPublished(ref ObjectChangeEventStream stream) { Observe(); }
+
+        private static void NoteRepairSceneChange(Scene scene)
+        {
+            if (repairSceneRevisions.TryGetValue(scene.handle, out var revision))
+                repairSceneRevisions[scene.handle] = revision + 1;
+        }
 
         private static void Observe()
         {
@@ -641,6 +658,185 @@ namespace VRCForge.Editor
             }
         }
 
+        internal static JObject CaptureBlendshapeRepair(JObject request)
+        {
+            try { return RegisterRepairScope(MeasureBlendshapeRepair(request)); }
+            catch (Exception exception) { return Receipt(false, exception.Message); }
+        }
+
+        internal static bool IsBlendshapeRepairToken(string token)
+        {
+            return token != null && state.scopes.TryGetValue(token, out var scope) && scope.repairFootprint != null;
+        }
+
+        // The approved write consumes its scope. A restart may retain the fresh
+        // observation, but only for exactly the previously approved footprint.
+        internal static JObject CheckBlendshapeRepair(string token, JObject write, bool allowRestart)
+        {
+            if (token == null || !state.scopes.TryGetValue(token, out var saved) || saved.repairFootprint == null)
+                return Receipt(false, "scope_token_unavailable");
+            if (write != null)
+            {
+                state.scopes.Remove(token);
+                Persist();
+            }
+            if (saved.epoch != state.epoch) return Receipt(false, "domain_reload_observation_gap");
+            if (saved.sceneEpoch != state.sceneEpoch) return Receipt(false, "play_mode_scene_scope_changed");
+
+            try
+            {
+                if (write != null && !JToken.DeepEquals(saved.selector, RepairSelection(write)))
+                    return RepairIdentityChanged("repair_scope_request_changed");
+                var current = MeasureBlendshapeRepair(saved.selector);
+                if (!JToken.DeepEquals(saved.repairFootprint, current.repairFootprint))
+                    return RepairIdentityChanged("repair_scope_identity_changed");
+                var unchanged = saved.repairSceneRevision == current.repairSceneRevision
+                    && SameObservations(saved.objects, current.objects)
+                    && SameObservations(saved.files, current.files)
+                    && JToken.DeepEquals(saved.repairBefore, current.repairBefore);
+                var result = Receipt(unchanged, unchanged ? "" : "scope_content_or_revision_changed");
+                result["scenePath"] = current.repairFootprint["scenePath"];
+                result["before"] = current.repairBefore;
+                if (!unchanged && allowRestart)
+                    result["restartScopeToken"] = RegisterRepairScope(current)["token"];
+                return result;
+            }
+            catch (RepairTargetException exception) { return RepairIdentityChanged(exception.Message); }
+            catch (Exception exception) { return Receipt(false, exception.Message); }
+        }
+
+        private static JObject RepairIdentityChanged(string reason)
+        {
+            var result = Receipt(false, reason);
+            result["scopeChangedRequiresApproval"] = true;
+            return result;
+        }
+
+        private static bool SameObservations(Dictionary<string, string> first, Dictionary<string, string> second)
+        {
+            return first.Count == second.Count
+                && first.All(pair => second.TryGetValue(pair.Key, out var observed) && observed == pair.Value);
+        }
+
+        private static JObject RegisterRepairScope(Scope scope)
+        {
+            if (state.scopes.Count >= MaxScopes) throw new InvalidDataException("scope_journal_full");
+            var token = "scope_" + Guid.NewGuid().ToString("N");
+            state.scopes.Add(token, scope);
+            Persist();
+            var result = Receipt(true, "");
+            result["token"] = token;
+            result["capturedAt"] = scope.capturedAt;
+            result["dependencyCoverage"] = "complete";
+            result["assetPaths"] = new JArray(scope.files.Keys.Where(path => path.StartsWith("Assets/", StringComparison.Ordinal)));
+            result["scenePath"] = scope.repairFootprint["scenePath"];
+            result["before"] = scope.repairBefore;
+            return result;
+        }
+
+        private static JObject RepairSelection(JObject request)
+        {
+            var avatar = ((string)request?["avatarPath"] ?? "").Trim();
+            if (string.IsNullOrEmpty(avatar) || !(request?["adjustments"] is JArray rows)
+                || rows.Count == 0 || rows.Count > 64)
+                throw new InvalidDataException("invalid_blendshape_repair_scope");
+            var selected = new JArray();
+            var keys = new HashSet<(string, string)>();
+            foreach (var row in rows)
+            {
+                if (!(row is JObject adjustment))
+                    throw new InvalidDataException("invalid_blendshape_repair_scope");
+                var path = ((string)adjustment["rendererPath"] ?? "").Trim();
+                var name = ((string)adjustment["blendshapeName"] ?? "").Trim();
+                var value = (float?)adjustment["targetWeight"] ?? float.NaN;
+                if ((path != avatar && !path.StartsWith(avatar + "/", StringComparison.Ordinal)) || string.IsNullOrEmpty(name)
+                    || float.IsNaN(value) || float.IsInfinity(value) || !keys.Add((path, name)))
+                    throw new InvalidDataException("invalid_blendshape_repair_scope");
+                selected.Add(new JObject
+                {
+                    ["rendererPath"] = path, ["blendshapeName"] = name, ["targetWeight"] = Mathf.Clamp(value, 0f, 100f),
+                });
+            }
+            return new JObject { ["avatarPath"] = avatar, ["adjustments"] = selected };
+        }
+
+        private static Scope MeasureBlendshapeRepair(JObject request)
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode)
+                throw new InvalidDataException("blendshape_repair_requires_edit_mode");
+            var selection = RepairSelection(request);
+            var avatar = (string)selection["avatarPath"];
+            var scene = default(Scene);
+            var footprint = new JArray();
+            var assets = new HashSet<string>(StringComparer.Ordinal);
+            var scope = new Scope
+            {
+                epoch = state.epoch, sceneEpoch = state.sceneEpoch, scene = true, selector = selection,
+                capturedAt = DateTime.UtcNow.ToString("o"), objects = new Dictionary<string, string>(),
+                files = new Dictionary<string, string>(), repairBefore = new JArray(),
+            };
+            foreach (var row in (JArray)selection["adjustments"])
+            {
+                var path = (string)row["rendererPath"];
+                var name = (string)row["blendshapeName"];
+                SkinnedMeshRenderer renderer;
+                try { renderer = BlendshapeApplier.ResolveRenderer(avatar, path); }
+                catch (InvalidOperationException) { throw new RepairTargetException("repair_target_renderer_changed"); }
+                var mesh = renderer.sharedMesh;
+                var index = mesh != null ? mesh.GetBlendShapeIndex(name) : -1;
+                if (index < 0)
+                    throw new RepairTargetException("repair_target_mesh_or_shape_changed");
+                var ownerScene = renderer.gameObject.scene;
+                if (!ownerScene.IsValid() || !ownerScene.isLoaded || !AssetPath(ownerScene.path)
+                    || EditorSceneManager.IsPreviewScene(ownerScene)
+                    || (footprint.Count > 0 && scene.handle != ownerScene.handle))
+                    throw new RepairTargetException("repair_target_scene_changed");
+                scene = ownerScene;
+                var rendererId = Identity(renderer);
+                var meshId = Identity(mesh);
+                scope.objects[rendererId] = "0:" + EditorUtility.GetDirtyCount(renderer) + ":renderer";
+                scope.objects[meshId] = "0:" + EditorUtility.GetDirtyCount(mesh) + ":" + mesh.blendShapeCount;
+                var meshPath = AssetDatabase.GetAssetPath(mesh);
+                if (!string.IsNullOrEmpty(meshPath)) assets.Add(meshPath);
+                footprint.Add(new JObject { ["rendererId"] = rendererId, ["meshId"] = meshId, ["shapeIndex"] = index });
+                var weight = renderer.GetBlendShapeWeight(index);
+                if (float.IsNaN(weight) || float.IsInfinity(weight))
+                    throw new InvalidDataException("repair_target_weight_unavailable");
+                scope.repairBefore.Add(new JObject
+                {
+                    ["rendererPath"] = path, ["blendshapeName"] = name, ["weight"] = weight,
+                });
+            }
+            var sceneGuid = AssetDatabase.AssetPathToGUID(scene.path);
+            if (string.IsNullOrEmpty(sceneGuid))
+                throw new RepairTargetException("repair_target_scene_changed");
+            var playStart = EditorSceneManager.playModeStartScene;
+            if (playStart != null && AssetDatabase.GetAssetPath(playStart) != scene.path)
+                throw new InvalidDataException("blendshape_repair_play_start_scene_differs");
+            assets.Add(scene.path);
+            if (!repairSceneRevisions.TryGetValue(scene.handle, out var sceneRevision))
+                repairSceneRevisions[scene.handle] = sceneRevision;
+            scope.repairSceneRevision = sceneRevision;
+            scope.repairFootprint = new JObject
+            {
+                ["scenePath"] = scene.path, ["sceneGuid"] = sceneGuid, ["sceneHandle"] = scene.handle,
+                ["targets"] = footprint,
+            };
+            scope.roots = scope.objects.Keys.OrderBy(value => value, StringComparer.Ordinal).ToArray();
+            long budget = 128 * 1024 * 1024;
+            foreach (var path in assets)
+            {
+                if (!state.paths.TryGetValue(path, out var revision)) state.paths[path] = revision;
+                scope.files[path] = revision + ":" + FileHash(path, ref budget) + ":" + FileHash(path + ".meta", ref budget);
+            }
+            return scope;
+        }
+
+        private sealed class RepairTargetException : Exception
+        {
+            internal RepairTargetException(string message) : base(message) { }
+        }
+
         internal static JObject Validate(JObject parameters)
         {
             try
@@ -693,9 +889,13 @@ namespace VRCForge.Editor
             [VRCForgeInput("Exact scan arguments.", IsRequired = false)] public object arguments { get; set; }
             [VRCForgeInput("Exact asset roots.", IsRequired = false)] public string[] assetPaths { get; set; }
             [VRCForgeInput("Exact journal object identities.", IsRequired = false)] public string[] objectIds { get; set; }
+            [VRCForgeInput("Exact Edit-mode avatarPath and Blendshape adjustments for a guarded write scope.", IsRequired = false)]
+            public JObject blendshapeRepair { get; set; }
         }
         public static object HandleCommand(JObject parameters)
         {
+            if (parameters?["blendshapeRepair"] is JObject request)
+                return VRCForgeToolResult.Completed("Captured guarded Blendshape repair scope.", ScanScopeJournal.CaptureBlendshapeRepair(request));
             return VRCForgeToolResult.Completed("Captured read-only scan scope.", ScanScopeJournal.Capture(parameters));
         }
     }
@@ -711,6 +911,10 @@ namespace VRCForge.Editor
         }
         public static object HandleCommand(JObject parameters)
         {
+            var token = (string)parameters?["token"];
+            if (ScanScopeJournal.IsBlendshapeRepairToken(token))
+                return VRCForgeToolResult.Completed("Validated guarded Blendshape repair scope.",
+                    ScanScopeJournal.CheckBlendshapeRepair(token, null, false));
             return VRCForgeToolResult.Completed("Validated read-only scan scope.", ScanScopeJournal.Validate(parameters));
         }
     }

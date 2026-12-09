@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from backend.common import values as backend_values
 from backend.common.values import ensure_dict_payload
 from backend.unity import editor as unity_editor, results as unity_results, shaders as unity_shaders
+from backend.unity.blendshape_repair import SCHEMA as BLENDSHAPE_REPAIR_SCHEMA
 from backend.workspace.connection import build_agent_connection_request
 from editor_state_completion import bound_editor_readback, fresh_play_mode_readback_arguments, verified_editor_receipt
 from external_tool_result_contract import build_external_tool_error
@@ -65,6 +66,8 @@ def runtime_observation_status_sync(arguments):
     detail = state_detail(arguments)
     selection = state_selection(arguments)
     result = runtime_observation_status_raw(arguments)
+    if result.get("schema") == BLENDSHAPE_REPAIR_SCHEMA:
+        return result
     # Preserve a terminal Core read error before projection.  A selector cannot
     # be applied when the Editor no longer has the observation job's frames;
     # otherwise it masks the actionable Core error with state_selection_no_frames.
@@ -83,6 +86,8 @@ def runtime_observation_status_raw(arguments):
     settings = load_dashboard_settings(build_agent_connection_request(arguments))
     with bound_editor_readback(arguments):
         result = ensure_dict_payload(backend_values.extract_tool_result_payload(invoke_unity_mcp(settings, "vrc_get_runtime_observation", {key: arguments[key] for key in ("jobId", "avatarPath", "detailPage") if key in arguments}, preserve_tool_error=True)), "runtime observation status")
+    if result.get("schema") == BLENDSHAPE_REPAIR_SCHEMA:
+        return result
     if result.get("status") == "completed":
         from runtime_observation import validate_result
         result = validate_result(result, {"jobId": arguments["jobId"], "avatarPath": arguments["avatarPath"],

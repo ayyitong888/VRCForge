@@ -26,10 +26,14 @@ namespace VRCForge.Editor
             public JArray adjustments { get; set; } = new JArray();
             [VRCForgeInput("Retained for schema compatibility; blendshape edits remain in memory without auto-saving scenes.", IsRequired = false, DefaultLiteral = "false")]
             public bool? saveAssets { get; set; } = false;
+            [VRCForgeInput("Gateway-approved guarded Edit repair job and exact scan scope token.", IsRequired = false)]
+            public JObject repair { get; set; }
         }
 
         public static object HandleCommand(JObject @params)
         {
+            if (@params?["repair"] != null && @params["repair"].Type != JTokenType.Null)
+                return BlendshapeRepairTransaction.Start(@params);
             var recovery = new WriteAnimationCurveTool.AssetEditRecovery();
             var originals = new Dictionary<Tuple<SkinnedMeshRenderer, int>, float>();
             var sceneDirty = new Dictionary<UnityEngine.SceneManagement.Scene, bool>();
@@ -212,7 +216,7 @@ namespace VRCForge.Editor
             public float currentWeight;
         }
 
-        private static SkinnedMeshRenderer ResolveRenderer(string avatarPath, string rendererPath)
+        internal static SkinnedMeshRenderer ResolveRenderer(string avatarPath, string rendererPath)
         {
             var renderers = Resources.FindObjectsOfTypeAll<SkinnedMeshRenderer>().Where(IsSceneObject);
 
