@@ -1236,6 +1236,8 @@ _PROGRESS_TITLE_FIELDS = {
     }.items()
 }
 _PROGRESS_ITEM_PROPERTIES = {
+    # harnessChecks and pointer state are read-only progress_list outputs. Omitting a TODO
+    # with an open harness check is rejected, and a scope can have only one active TODO.
     **_PROGRESS_TITLE_FIELDS,
     "progressId": {"type": "string", "minLength": 1, "pattern": r"\S", "description": "Exact ID of the TODO item."},
     "id": {"type": "string", "minLength": 1, "pattern": r"\S", "description": "Compatibility alias for progressId."},

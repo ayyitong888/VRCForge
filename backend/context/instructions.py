@@ -664,10 +664,10 @@ def _read_only_runtime_constraint(observe: Mapping[str, object]) -> str:
 
 
 def project_provider_history(
-    metadata, messages: list[dict[str, Any]], *, handoff_snapshot=None, resume_read_projection=None, related_context=None,
+    metadata, messages: list[dict[str, Any]], *, handoff_snapshot=None, resume_read_projection=None, related_context=None, todo_items=None,
 ) -> list[dict[str, Any]]:
     projected = native_model_history(messages, handoff_snapshot=handoff_snapshot,
-                                     provider_route=metadata.provider_route)
+                                     provider_route=metadata.provider_route, todo_items=todo_items)
     projected = _without_legacy_memory_slots(projected)
     projected = _latest_skill_scope_only(projected)
     from backend.context.knowledge import historical_knowledge_view, scope_skill_receipts

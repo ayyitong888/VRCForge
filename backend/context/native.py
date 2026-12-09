@@ -20,6 +20,7 @@ from backend.context import instructions as context_instructions
 from backend.context import observations
 from backend.context import selection as tool_selection
 from backend.skills.scope import ACTIVATION_SCHEMA, tool_block_reason
+from backend.tasks.todo_gates import project_lean_active_todo
 from backend.tools import contracts as tool_contracts
 from backend.tools import schemas as planner_schemas
 from backend.tools.contracts import EXPOSURE_LAYER_EXECUTION, EXPOSURE_LAYER_PLANNING
@@ -388,7 +389,7 @@ def build_native_plan_request(
         if active_todo or "activeTodo" in prior_turn or any(
             model_handoff_payload(row) is not None for row in projected_messages
         ):
-            turn_context["activeTodo"] = active_todo
+            turn_context["activeTodo"] = project_lean_active_todo(active_todo)
     has_turn_context = "activeTodo" in turn_context or any(turn_context.values())
     turn_context_message = ""
     turn_added = False
@@ -466,6 +467,8 @@ def build_native_plan_request(
     projected_messages.append(state_message)
     origin = {
         "childReadOnly": child_read_only,
+        # Handoff and its budget use the authoritative rows, separate from the provider slot.
+        "handoffTodoItems": observe.get("activeTodo"),
         "currentRuntimeContextDigests": [generated_message_digest(native_runtime_observation(value))
                                          for value in (stable_context_message, turn_context_message) if value],
         # Only a context message created in this projection is classified.

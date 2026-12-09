@@ -387,7 +387,8 @@ class RuntimePlannerService:
                     following_observations = native_request["messages"][state_index + 1:]
                     provider_messages = context_instructions.project_provider_history(self.turn_scope.metadata, native_request["messages"], handoff_snapshot=native_turn.snapshot(),
                                                                        resume_read_projection=project_resume_reads,
-                                                                       related_context=observe.get("relatedContext"))
+                                                                       related_context=observe.get("relatedContext"),
+                                                                       todo_items=observe.get("activeTodo"))
                     native_request = copy_native_request(native_request, {"messages": provider_messages})
                     native_guard = context_budget.native_context_guard(self.turn_scope.metadata, self.work_context_budget,
                         native_request, context_usage=context_usage, messages_projected=True,

@@ -179,7 +179,8 @@ class NativeBudget:
             child_read_only = origin.get("childReadOnly") is True
             current_digests = values.ensure_list(origin.get("currentRuntimeContextDigests"))
             current_context = []
-            todo_items = []
+            live_todo = origin.get("handoffTodoItems")
+            todo_items = values.ensure_list(live_todo)
             for digest in current_digests:
                 current = next((item for item in reversed(request["messages"])
                                 if item.get("runtimeObservation") is True and isinstance(item.get("content"), str)
@@ -189,7 +190,7 @@ class NativeBudget:
                     payload = json.loads(current["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
                     if "runtimeContextTurn" in payload:
                         payload = context_instructions._merged_slot_context(request["messages"], "runtimeContextTurn")
-                    if "activeTodo" in payload:
+                    if live_todo is None and "activeTodo" in payload:
                         todo_items = values.ensure_list(payload["activeTodo"])
                     if "runtimeContextTurn" in payload and not child_read_only:
                         # This field contains attachment bodies and delegated vision text.

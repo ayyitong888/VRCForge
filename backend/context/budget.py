@@ -89,7 +89,8 @@ def native_context_guard(
     messages = request.get("messages")
     if isinstance(messages, list) and not messages_projected:
         projected_messages = context_instructions.project_provider_history(metadata, messages, handoff_snapshot=handoff_snapshot,
-                                                            resume_read_projection=resume_read_projection, related_context=related_context)
+                                                            resume_read_projection=resume_read_projection, related_context=related_context,
+                                                            todo_items=ensure_dict(request.get("_diagnosticOrigin")).get("handoffTodoItems"))
         request = {**request, "messages": projected_messages}
     serialized = json.dumps(
         _native_measurement_projection(dict(request)),

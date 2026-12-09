@@ -411,7 +411,8 @@ def project_native_runtime_state_history(messages: list[dict[str, Any]], *, user
     return projected
 
 
-def native_model_history(messages: list[dict[str, Any]], *, handoff_snapshot=None, provider_route: str = "") -> list[dict[str, Any]]:
+def native_model_history(messages: list[dict[str, Any]], *, handoff_snapshot=None, provider_route: str = "",
+                         todo_items=None) -> list[dict[str, Any]]:
     """Translate saved authorship at the shared provider boundary, including older hidden host notes."""
     compacted = any(model_handoff_payload(item) is not None for item in messages)
     narrative = NATIVE_MACHINE_HANDOFF_ID in (handoff_snapshot or {}).get("handoffArchive", {})
@@ -431,8 +432,8 @@ def native_model_history(messages: list[dict[str, Any]], *, handoff_snapshot=Non
         return (row.get("role") == "user" and not (row.get("messageId") or row.get("handoffUser") or row.get("runtimeInputSource"))
                 and isinstance(content := row.get("content"), str) and content in legacy_host_notes)
     projected = []
-    todos = None
-    for item in reversed(messages):
+    todos = todo_items
+    for item in reversed(messages) if todos is None else ():
         content = item.get("content")
         if (not (item.get("runtimeObservation") is True or is_legacy_host_note(item))
                 or not isinstance(content, str) or not content.startswith(NATIVE_RUNTIME_CONTEXT_PREFIX)):
