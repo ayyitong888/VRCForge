@@ -9,6 +9,12 @@ CONTEXT = SimpleNamespace(settings=SimpleNamespace(unity_project_path="Project")
 WRITE = "vrc_apply_blendshapes"
 PROBE = "vrc_get_runtime_observation"
 ARGS = {"repair": {"jobId": "test-job", "scopeToken": "scope_test"}}
+EDIT = {
+    "readbackVerified": True,
+    "applied": [{"previousWeight": 100, "targetWeight": 0, "currentWeight": 0}],
+    "before": [{"weight": 100}],
+    "after": [{"weight": 0}],
+}
 
 
 def _engine(status, **values):
@@ -48,16 +54,18 @@ def test_play_result_accepts_stable_weight_and_keeps_overwrite_frames(finding, e
         assert arguments == {"jobId": "test-job", "avatarPath": "Avatar", "detailPage": 0}
         return _transport(_engine("completed" if expected else "failed", initialEditSucceeded=True,
             runtimeFinding=finding, returnedToEdit=True, frames=[{"unityFrame": 3, "weight": 55}],
-            restarts=0, editReceipt={"before": [{"weight": 10}]}))
+            restarts=0, editReceipt=EDIT))
 
     outcome = repair.run_repair(invoke, CONTEXT, {}, WRITE, ARGS, lambda: pytest.fail("terminal receipt was available"))
     assert calls == [WRITE, PROBE]
     assert outcome["ok"] is expected and outcome["readbackVerified"] is expected
     assert outcome["committed"] is True and outcome["readback"]["restarts"] == 0
     assert outcome["readback"]["frames"] == [{"unityFrame": 3, "weight": 55}]
-    assert outcome["editReceipt"]["before"] == [{"weight": 10}]
+    assert outcome["editReceipt"]["before"] == [{"weight": 100}]
+    assert outcome["editOutcome"] == "confirmed"
     if not expected:
         assert outcome["errorCode"] == "blendshape_repair_overwritten"
+        assert "未改住" in outcome["playMessage"]
 
 
 def test_write_transport_timeout_polls_original_job_without_reissuing():
@@ -89,6 +97,59 @@ def test_matching_current_weights_without_a_receipt_remain_unknown(monkeypatch):
     result = repair.run_repair(invoke, CONTEXT, {}, WRITE, ARGS, lambda: {"matchesRequestedWeight": True})
     assert calls == [WRITE]
     assert result["commitState"] == "unknown" and result["committed"] is None
+    assert result["editOutcome"] == "unconfirmed" and not result["ok"]
     assert result["safeToRetry"] is False
     assert result["currentReadback"] == {"matchesRequestedWeight": True}
     assert result["nextAction"]["arguments"]["jobId"] == "test-job"
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_timeout_keeps_original_edit_proof_separate_from_play(monkeypatch, enabled):
+    monkeypatch.setenv("VRCFORGE_BLENDSHAPE_TIMEOUT_RECEIPT", "1" if enabled else "0")
+    monkeypatch.setattr(repair, "_STATUS_TIMEOUT_SECONDS", 0)
+    calls = []
+
+    def invoke(settings, tool, arguments):
+        calls.append(tool)
+        return _transport(_engine("pending", initialEditSucceeded=True, editReceipt=EDIT))
+
+    result = repair.run_repair(invoke, CONTEXT, {}, WRITE, ARGS, lambda: [{"actualWeight": 0}])
+    assert calls == [WRITE] and result["safeToRetry"] is False
+    assert result["committed"] is True and result["commitState"] == "complete"
+    assert result["editReceipt"]["after"] == [{"weight": 0}]
+    assert not result["ok"] and not result["readbackVerified"]
+    if enabled:
+        assert result["status"] == "partial" and result["editMessage"] == "超时但已确认写入"
+        assert result["errorCode"] == "blendshape_repair_timeout_edit_confirmed"
+        assert result["playMessage"] == "播放验证尚无最终回执"
+    else:
+        assert result["status"] == "unknown" and "editOutcome" not in result
+        assert result["errorCode"] == "blendshape_repair_receipt_timeout"
+
+
+def test_timeout_then_original_terminal_receipt_reports_write_and_overwrite_separately():
+    calls = []
+
+    def invoke(settings, tool, arguments):
+        calls.append(tool)
+        if tool == WRITE:
+            raise TimeoutError("write response lost")
+        return _transport(_engine("failed", initialEditSucceeded=True, editReceipt=EDIT,
+                                  runtimeFinding="overwritten", frames=[{"weight": 100}]))
+
+    result = repair.run_repair(invoke, CONTEXT, {}, WRITE, ARGS, lambda: pytest.fail("terminal receipt exists"))
+    assert calls == [WRITE, PROBE] and result["safeToRetry"] is False
+    assert result["editMessage"] == "超时但已确认写入" and "未改住" in result["playMessage"]
+    assert result["status"] == "failed" and result["readback"]["frames"] == [{"weight": 100}]
+
+
+def test_timeout_with_only_the_original_success_flag_is_not_write_proof(monkeypatch):
+    monkeypatch.setattr(repair, "_STATUS_TIMEOUT_SECONDS", 0)
+
+    def invoke(settings, tool, arguments):
+        assert tool == WRITE
+        return _transport(_engine("pending", initialEditSucceeded=True))
+
+    result = repair.run_repair(invoke, CONTEXT, {}, WRITE, ARGS, lambda: [{"actualWeight": 0}])
+    assert result["status"] == "unknown" and result["committed"] is None
+    assert result["editOutcome"] == "unconfirmed" and result["safeToRetry"] is False

@@ -22,6 +22,15 @@ def repair_requested(arguments):
     return arguments.get("verifyInPlayMode") is True and enabled not in {"0", "false", "off", "no"}
 
 
+def _separate_receipt_enabled():
+    return os.environ.get("VRCFORGE_BLENDSHAPE_TIMEOUT_RECEIPT", "1").strip().lower() not in {"0", "false", "off", "no"}
+
+
+def _confirmed_edit(receipt):
+    edit = ensure_dict(receipt.get("editReceipt"))
+    return receipt.get("initialEditSucceeded") is True and edit.get("readbackVerified") is True and bool(edit.get("applied"))
+
+
 def _read(invoke, settings, tool, arguments):
     result = invoke(settings, tool, arguments)
     return ensure_dict(extract_tool_result_payload(result))
@@ -74,9 +83,13 @@ def run_repair(invoke, context, arguments, tool_name, tool_arguments, recover_re
     connection = {**arguments, "projectPath": str(context.settings.unity_project_path),
                   "avatarPath": context.avatar_path}
     request = {"jobId": tool_arguments["repair"]["jobId"], "avatarPath": context.avatar_path, "detailPage": 0}
+    submission_timed_out = False
     try:
         initial = _read(invoke, context.settings, tool_name, tool_arguments)
-    except (RuntimeError, OSError, TimeoutError) as exc:
+    except TimeoutError as exc:
+        initial = {"error": str(exc), "commitState": "unknown"}
+        submission_timed_out = True
+    except (RuntimeError, OSError) as exc:
         initial = {"error": str(exc), "commitState": "unknown"}
     if (initial.get("ok") is False and initial.get("commitState") == "not_started"
             and initial.get("mutationStarted") is False):
@@ -85,8 +98,16 @@ def run_repair(invoke, context, arguments, tool_name, tool_arguments, recover_re
     next_read = {"tool": "vrcforge_get_runtime_observation", "arguments": {
         "projectPath": connection["projectPath"], "jobId": request["jobId"], "avatarPath": request["avatarPath"],
     }}
+    separate_receipt = _separate_receipt_enabled()
     if receipt.get("status") in {"completed", "failed", "cancelled"}:
-        return {**_final_result(receipt, initial), "observationReadCall": next_read}
+        result = _final_result(receipt, initial)
+        if separate_receipt:
+            if _confirmed_edit(receipt):
+                result["editOutcome"] = "confirmed_after_timeout" if submission_timed_out else "confirmed"
+                result["editMessage"] = "超时但已确认写入" if submission_timed_out else "编辑模式已确认写入"
+            if receipt.get("runtimeFinding") == "overwritten":
+                result["playMessage"] = "未改住：播放时被动画写回"
+        return {**result, "observationReadCall": next_read}
 
     # A missing receipt cannot make a matching value proof that this write ran.
     # Keep the independent current values alongside the original submission.
@@ -94,15 +115,22 @@ def run_repair(invoke, context, arguments, tool_name, tool_arguments, recover_re
         readback = contextvars.Context().run(recover_readback)
     except (RuntimeError, OSError, TimeoutError):
         readback = None
-    known_edit = receipt.get("initialEditSucceeded") is True
-    return {"ok": False, "status": "unknown", "errorCode": "blendshape_repair_receipt_timeout",
-            "error": "No terminal repair receipt was observed. The approved write was not sent again.",
+    known_edit = _confirmed_edit(receipt) if separate_receipt else receipt.get("initialEditSucceeded") is True
+    confirmed_after_timeout = separate_receipt and known_edit
+    return {"ok": False, "status": "partial" if confirmed_after_timeout else "unknown",
+            "errorCode": "blendshape_repair_timeout_edit_confirmed" if confirmed_after_timeout
+            else "blendshape_repair_receipt_timeout",
+            "error": "超时但已确认写入。播放验证尚无最终回执。" if confirmed_after_timeout
+            else "No terminal repair receipt was observed. The approved write was not sent again.",
             "schema": SCHEMA, "jobId": request["jobId"], "avatarPath": request["avatarPath"],
             "mutationStarted": True if known_edit else None, "committed": True if known_edit else None,
             "commitState": "complete" if known_edit else "unknown", "readbackVerified": False,
             "retryable": False, "safeToRetry": False,
             "initialReceipt": initial, "latestReceipt": receipt, "currentReadback": readback,
             **({"editReceipt": receipt["editReceipt"]} if known_edit and "editReceipt" in receipt else {}),
+            **({"editOutcome": "confirmed_after_timeout" if known_edit else "unconfirmed",
+                "editMessage": "超时但已确认写入" if known_edit else "超时，写入尚无原回执证据",
+                "playMessage": "播放验证尚无最终回执"} if separate_receipt else {}),
             "nextAction": next_read}
 
 
