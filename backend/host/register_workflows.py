@@ -461,7 +461,7 @@ def register_unity_workflows(
     )
     registry.register_tool(
         "vrcforge_inspect_skinned_mesh_deformation",
-        "When to use: read one SkinnedMeshRenderer's in-memory Rest/Play deformation, finite-vertex, AABB, percentile-distance, and reconstructed skin-matrix metrics before dynamic avatar-part acceptance. When NOT to use: do not use for mesh export, renderer replacement, or any asset/scene write. Negative example: do not call it to repair a deformed mesh.",
+        "When to use: measure an evaluated renderer with clothing and drivers active. Use boneRegion and referenceGameObjectPath for matched regional displacement and topology, chestBlendshapeNames for chest measurements, and orderedLayerRendererPaths for adjacent garment clearance and crossing. Use referencePlane and exact footwearRendererPaths for signed foot, sole and shoe-surface measurements. When NOT to use: do not infer build-time results from an unprocessed Edit Mode mesh or alter any scene or mesh. Negative example: do not call it to repair a deformed mesh.",
         "read/debug",
         unity_skinning.inspect_skinned_mesh_deformation_sync,
         write=False,

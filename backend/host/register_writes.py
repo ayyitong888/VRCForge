@@ -361,7 +361,7 @@ def register_writes(
         "vrcforge_capture_screenshot",
         "Capture one fixed dashboard scene-view artifact through VRCForge approval. "
         "The only writable target is the managed dashboard latest PNG; no Unity project checkpoint or rollback is used. "
-        "When to use: capture one requested current view or one named angle; an external Agent may call this "
+        "When to use: capture one current view or named angle. Pass focusRegion or focusRendererPath for an automatic close-up; an external Agent may call this "
         "atomic tool once per angle while it owns the multi-angle audit loop. "
         "When NOT to use: do not treat one capture as complete multi-angle coverage, and do not request multiple "
         "images in one call.",

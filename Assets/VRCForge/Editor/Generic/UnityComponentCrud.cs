@@ -1803,7 +1803,7 @@ namespace VRCForge.Editor
 
     [VRCForgeCommand(
         toolId: "vrc_inspect_skinned_mesh_deformation",
-        Summary = "Bake a SkinnedMeshRenderer in memory and report finite deformation/AABB/outlier metrics (read-only).",
+        Summary = "when-to-use: measure evaluated geometry with clothing active, including matched regional topology, chest landmarks and adjacent garment fit, or signed foot and shoe-plane heights. when-NOT-to-use: do not change weights or infer unevaluated build-time drivers.",
         Access = VRCForgeCommandAccess.ReadOnly
     )]
     public static class InspectSkinnedMeshDeformationTool
@@ -1817,6 +1817,64 @@ namespace VRCForge.Editor
 
             [VRCForgeInput("Which SkinnedMeshRenderer instance to inspect when several exist (default 0).", IsRequired = false)]
             public int? componentIndex { get; set; } = 0;
+
+            [VRCForgeInput("Humanoid region: chest, upper_torso, waist_hip, or upper_arm, forearm, hand, thigh, calf, foot with _left or _right suffix.", IsRequired = false)]
+            public string boneRegion { get; set; }
+
+            [VRCForgeInput("Exact path of a separate reference SkinnedMeshRenderer with the same indexed rest geometry. Requires boneRegion.", IsRequired = false)]
+            public string referenceGameObjectPath { get; set; }
+
+            [VRCForgeInput("Exact verified clothing renderer paths for upper arm, forearm, thigh, or calf coverage. Exclude accessories. Pass an empty list only when no clothing is present.", IsRequired = false)]
+            public string[] clothingRendererPaths { get; set; }
+
+            [VRCForgeInput("Exact footwear renderer paths beneath the avatar. Requires a foot region and referencePlane.", IsRequired = false)]
+            public string[] footwearRendererPaths { get; set; }
+
+            [VRCForgeInput("Optional Unity world reference plane with point and normal vectors. Valid for a foot region.", IsRequired = false)]
+            public JObject referencePlane { get; set; }
+
+            [VRCForgeInput("Exact BlendShape names whose authored deltas identify the chest measurement patch. Requires a chest reference.", IsRequired = false)]
+            public string[] chestBlendshapeNames { get; set; }
+
+            [VRCForgeInput("Exact members from chestBlendshapeNames proven mutually exclusive by the author's default animation. Omit for authored combinations.", IsRequired = false)]
+            public string[] exclusiveChestBlendshapeNames { get; set; }
+
+            [VRCForgeInput("False when chest shape metrics do not apply; still measures the two tape lines and signed projection.", IsRequired = false)]
+            public bool measureChestShape { get; set; } = true;
+
+            [VRCForgeInput("Exact garment renderer paths in anatomical order, closest to the chest first. Include authored inactive layers when they must be accounted for.", IsRequired = false)]
+            public string[] orderedLayerRendererPaths { get; set; }
+        }
+
+        internal static object MeasureLayerFit(SkinnedMeshRenderer body, InspectSkinnedMeshDeformationParameters p,
+            Vector3[] bakedVertices, Vector3[] bakedNormals, IEnumerable<int> sampleIndices)
+        {
+            var paths = p.orderedLayerRendererPaths ?? p.footwearRendererPaths;
+            if (paths == null) return null;
+            if (paths.Length == 0 || paths.Distinct(StringComparer.Ordinal).Count() != paths.Length)
+                throw new ArgumentException("Layer fit requires distinct exact renderer paths.");
+            if (p.orderedLayerRendererPaths != null && p.boneRegion != "chest")
+                throw new ArgumentException("orderedLayerRendererPaths requires the chest region.");
+            var avatar = body.GetComponentInParent<Animator>(true);
+            if (avatar == null) throw new ArgumentException("Layer fit requires an enclosing Avatar Animator.");
+            var layers = new List<Renderer>();
+            foreach (var path in paths)
+            {
+                var target = ComponentCrudCore.ResolveGameObject(path);
+                if (!string.Equals(ComponentCrudCore.GetHierarchyPath(target.transform), path?.Trim('/'), StringComparison.Ordinal)
+                    || !target.transform.IsChildOf(avatar.transform))
+                    throw new ArgumentException($"Layer path is not exact or is outside the target Avatar: '{path}'.");
+                var renderers = target.GetComponents<Renderer>();
+                if (renderers.Length != 1 || renderers[0] == body || layers.Contains(renderers[0]))
+                    throw new ArgumentException($"Layer path must identify one distinct outer Renderer: '{path}'.");
+                layers.Add(renderers[0]);
+            }
+            var samples = new HashSet<int>(sampleIndices);
+            Vector3? up = null;
+            if (p.footwearRendererPaths != null && p.referencePlane?["normal"] is JObject normal)
+                up = new Vector3(normal.Value<float>("x"), normal.Value<float>("y"), normal.Value<float>("z"));
+            return SkinnedMeshLayerFit.Measure(body, layers, samples.Contains, bakedVertices, bakedNormals,
+                compareEachOuterToInner: p.footwearRendererPaths != null, upDirection: up);
         }
 
         private static bool Finite(Vector3 value)
@@ -1916,6 +1974,13 @@ namespace VRCForge.Editor
                 renderer.BakeMesh(baked, false);
                 var restVertices = renderer.sharedMesh.vertices ?? new Vector3[0];
                 var playVertices = baked.vertices ?? new Vector3[0];
+                var chestOptions = p.chestBlendshapeNames != null || p.exclusiveChestBlendshapeNames != null || !p.measureChestShape || p.orderedLayerRendererPaths != null;
+                if (chestOptions && p.boneRegion != "chest")
+                    throw new ArgumentException("Chest measurements and ordered clothing layers require boneRegion chest.");
+                if (!string.IsNullOrWhiteSpace(p.boneRegion))
+                    return SkinnedMeshRegionInspection.Measure(renderer, componentIndex, p, restVertices, playVertices, baked.normals);
+                if (p.referenceGameObjectPath != null || p.clothingRendererPaths != null || p.footwearRendererPaths != null || p.referencePlane != null)
+                    throw new ArgumentException("Reference and clothing or footwear measurements require boneRegion.");
                 int restFiniteCount, playFiniteCount, worldFiniteCount;
                 float[] restDistances, playDistances, worldDistances;
                 var restAabb = Aabb(restVertices, Matrix4x4.identity, out restFiniteCount, out restDistances);

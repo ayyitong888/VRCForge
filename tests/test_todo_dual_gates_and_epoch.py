@@ -168,7 +168,7 @@ def test_failed_mutation_prevents_reusing_previous_readback(progress):
 def test_user_veto_reopens_verified_harness_capture(progress):
     domain, owner, _ = progress
     attach(domain, "region_closeup_capture")
-    write, close = apply(), capture("original", framingKind="region_closeup")
+    write, close = apply(), capture("original", framingKind="region_closeup", focusRendererPath=RENDERER)
     assert attempt(domain, owner, [write, close])["status"] == "completed"
     assert domain.reopen_visual_feedback({**SCOPE, "questionId": "review", "resolution": "fail",
                                          "reviewedVisualReceiptIds": ["original"]})

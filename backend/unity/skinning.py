@@ -99,13 +99,18 @@ def inspect_skinned_mesh_deformation_sync(params: dict[str, Any]) -> dict[str, A
             "commitStateKnown": True,
             "toolRoutingStarted": False,
         }
+    request = {"gameObjectPath": go_path, "componentIndex": component_index}
+    for key in ("boneRegion", "referenceGameObjectPath", "clothingRendererPaths", "footwearRendererPaths", "referencePlane",
+                "chestBlendshapeNames", "exclusiveChestBlendshapeNames", "measureChestShape", "orderedLayerRendererPaths"):
+        if params.get(key) is not None:
+            request[key] = params[key]
     settings = load_dashboard_settings(build_agent_connection_request(params))
     payload = ensure_dict_payload(
         backend_values.extract_tool_result_payload(
             invoke_unity_mcp(
                 settings,
                 "vrc_inspect_skinned_mesh_deformation",
-                {"gameObjectPath": go_path, "componentIndex": component_index},
+                request,
                 preserve_tool_error=True,
             )
         ),

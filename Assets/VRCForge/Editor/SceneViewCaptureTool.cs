@@ -73,7 +73,7 @@ namespace VRCForge.Editor
         toolId: "vrc_capture_scene_view",
         ReadMode = VRCForgeReadMode.StatusOnly,
         Access = VRCForgeCommandAccess.RequiresApproval,
-        Summary = "when-to-use: capture a verified Unity Scene/Game View image for visual review, including fixed front/side/back/bottom avatar angles. when-NOT-to-use: do not use for arbitrary image editing or to replace explicit free-camera positioning. Named-angle negatives: do not combine angle with pitch, yaw, roll, or cameraMode=free."
+        Summary = "when-to-use: capture a verified Unity Scene/Game View image, including named avatar angles and automatic region or renderer close-ups. when-NOT-to-use: do not use for arbitrary image editing. Do not combine angle with pitch/yaw/roll or free camera, or combine automatic focus with free camera."
     )]
     public static class SceneViewCaptureTool
     {
@@ -105,7 +105,9 @@ namespace VRCForge.Editor
             [VRCForgeInput("Scene view roll in degrees.", IsRequired = false)] public float? roll { get; set; } = 0f;
             [VRCForgeInput("Named deterministic framed angle: front, side_left, side_right, back, or bottom (true underneath view). Do not combine with pitch/yaw/roll or free camera.", IsRequired = false)] public string angle { get; set; } = "";
             [VRCForgeInput("Optional avatar hierarchy path used for avatar-scoped capture.", IsRequired = false)] public string avatarPath { get; set; } = "";
-            [VRCForgeInput("Capture scope: avatar or scene.", IsRequired = false)] public string captureScope { get; set; } = "avatar";
+            [VRCForgeInput("Capture scope: avatar, face, or scene.", IsRequired = false)] public string captureScope { get; set; } = "avatar";
+            [VRCForgeInput("Automatic humanoid close-up: chest, upper_torso, waist_hip, arm_left, arm_right, leg_left, leg_right, or foot.", IsRequired = false)] public string focusRegion { get; set; }
+            [VRCForgeInput("Optional exact scene hierarchy path to a visible Renderer for automatic close-up.", IsRequired = false)] public string focusRendererPath { get; set; }
             [VRCForgeInput("Include all Gesture Manager runtime parameters in capture status.", IsRequired = false)] public bool? includeGestureManagerParameters { get; set; } = false;
             [VRCForgeInput("Exact Gesture Manager parameter names to include without returning the full parameter list.", IsRequired = false)] public string[] gestureManagerParameterNames { get; set; } = Array.Empty<string>();
             [VRCForgeInput("Gesture Manager parameter-name prefix to include without returning the full parameter list.", IsRequired = false)] public string gestureManagerParameterPrefix { get; set; } = "";
@@ -144,6 +146,9 @@ namespace VRCForge.Editor
                 }
                 var avatarPath = @params?["avatarPath"]?.ToString() ?? string.Empty;
                 var captureScope = (@params?["captureScope"]?.ToString() ?? "avatar").Trim().ToLowerInvariant();
+                var focusRegion = (@params?["focusRegion"]?.ToString() ?? string.Empty).Trim().ToLowerInvariant();
+                var focusRendererPath = NormalizeTransformPath(@params?["focusRendererPath"]?.ToString());
+                var focused = focusRegion.Length > 0 || focusRendererPath.Length > 0;
                 if (captureScope != "avatar" && captureScope != "face" && captureScope != "scene")
                 {
                     return VRCForgeToolResult.RejectedBeforeMutation("capture_scope_invalid", "captureScope must be avatar, face, or scene.", "unity_capture", "argument_validation");
@@ -163,6 +168,30 @@ namespace VRCForge.Editor
                 {
                     return VRCForgeToolResult.RejectedBeforeMutation("camera_mode_invalid", "cameraMode must be framed or free.", "unity_capture", "argument_validation");
                 }
+                if (focused && (cameraMode != "framed" || captureScope != "avatar"))
+                    return VRCForgeToolResult.RejectedBeforeMutation("capture_focus_conflict", "Automatic focus requires framed camera mode and avatar capture scope.", "unity_capture", "argument_validation");
+                Bounds focusBounds = default;
+                Quaternion focusRotation = default;
+                var focusAvatarPath = string.Empty;
+                if (focused)
+                {
+                    if (!TryResolveFocus(avatarPath, focusRegion, ref focusRendererPath, out focusBounds, out focusRotation, out focusAvatarPath))
+                        return VRCForgeToolResult.RejectedBeforeMutation("capture_focus_not_found", "Could not resolve the requested humanoid region or visible Renderer on the target avatar.", "unity_capture", "capture_precondition");
+                    setRotation = true;
+                }
+
+                bool TryGetTarget(out Bounds bounds, out Quaternion rotation, out string path)
+                {
+                    if (!focused) return TryResolveCaptureTarget(avatarPath, captureScope, out bounds, out rotation, out path);
+                    bounds = focusBounds;
+                    rotation = focusRotation;
+                    path = focusAvatarPath;
+                    return true;
+                }
+
+                string FramingKind(bool orbit) => !orbit || captureScope == "scene" ? "scene"
+                    : focused ? "region_closeup" : captureScope == "face" ? "face_closeup" : "full_body";
+
                 var freeCamera = default(FreeCameraSpec);
                 if (cameraMode == "free")
                 {
@@ -189,8 +218,8 @@ namespace VRCForge.Editor
                 {
                     return VRCForgeToolResult.RejectedBeforeMutation("framed_camera_parameters_conflict", "Explicit free-camera parameters require cameraMode=free.", "unity_capture", "argument_validation");
                 }
-                if (cameraMode == "framed" && !string.IsNullOrEmpty(avatarPath)
-                    && !TryResolveCaptureTarget(avatarPath, captureScope, out _, out _, out _))
+                if (!focused && cameraMode == "framed" && !string.IsNullOrEmpty(avatarPath)
+                    && !TryGetTarget(out _, out _, out _))
                 {
                     return VRCForgeToolResult.RejectedBeforeMutation("capture_target_not_found", "The requested avatarPath could not be resolved; capture refused without fallback.", "unity_capture", "capture_precondition");
                 }
@@ -201,7 +230,7 @@ namespace VRCForge.Editor
                         return VRCForgeToolResult.RejectedBeforeMutation("capture_angle_scope_conflict", "Named angles require avatar or face captureScope.", "unity_capture", "argument_validation");
                     }
                     ApplyNamedAngle(requestedAngle, ref setRotation, ref pitch, ref yaw, ref roll);
-                    if (!TryResolveCaptureTarget(avatarPath, captureScope, out _, out _, out _))
+                    if (!TryGetTarget(out _, out _, out _))
                     {
                         return VRCForgeToolResult.RejectedBeforeMutation("capture_target_not_found", "Named-angle capture requires an unambiguous avatarPath target; capture refused without fallback.", "unity_capture", "capture_precondition");
                     }
@@ -254,7 +283,7 @@ namespace VRCForge.Editor
                             angle = requestedAngle,
                             captureMode,
                             requirePlayMode,
-                            canCapture = !playModeNeeded || isPlayMode,
+                            canCapture = (!playModeNeeded || isPlayMode) && (!focused || captureMode != "game_view" || activeGameCamera != null),
                             gestureManagerDetected,
                             gestureManager = gestureManagerStatus,
                             activeGameCameraDetected = activeGameCamera != null,
@@ -272,9 +301,9 @@ namespace VRCForge.Editor
                         "unity_capture",
                         "capture_precondition");
                 }
-                if (!string.IsNullOrEmpty(requestedAngle) && captureMode == "game_view" && activeGameCamera == null)
+                if ((focused || !string.IsNullOrEmpty(requestedAngle)) && captureMode == "game_view" && activeGameCamera == null)
                 {
-                    return VRCForgeToolResult.RejectedBeforeMutation("capture_camera_unavailable", "Named-angle Game View capture requires an active Game camera; capture refused without screen fallback.", "unity_capture", "capture_precondition");
+                    return VRCForgeToolResult.RejectedBeforeMutation("capture_camera_unavailable", "Focused or named-angle Game View capture requires an active Game camera.", "unity_capture", "capture_precondition");
                 }
 
                 var absolutePath = ResolveToAbsolutePath(outputPath);
@@ -305,14 +334,12 @@ namespace VRCForge.Editor
                             cameraPosition = ToObject(freeCamera.Position), targetPosition = ToObject(freeCamera.Target), upVector = ToObject(freeCamera.Up),
                             cameraBasis = freeObservation.Basis, cameraQuaternion = ToObject(freeObservation.Rotation), projectionMatrix = FlattenRowMajor(freeObservation.Projection),
                             viewMatrix = FlattenRowMajor(freeObservation.View), cameraEvidence = BuildCameraEvidence(freeObservation),
-                            warnings = warnings.ToArray(), captureMode, isPlayMode
+                            warnings = warnings.ToArray(), captureMode, isPlayMode, framingKind = "scene"
                         });
                     }
                     if (setRotation
                         && activeGameCamera != null
-                        && TryResolveCaptureTarget(
-                            avatarPath,
-                            captureScope,
+                        && TryGetTarget(
                             out var playBounds,
                             out var playBaseRotation,
                             out playResolvedAvatarPath))
@@ -328,6 +355,7 @@ namespace VRCForge.Editor
                             bounds: playBounds,
                             baseRotation: playBaseRotation,
                             avatarPath: playResolvedAvatarPath,
+                            focused: focused,
                             out playTargetCenter,
                             out playCameraPosition,
                             out playOrthographicSize);
@@ -354,6 +382,9 @@ namespace VRCForge.Editor
                             yaw,
                             roll,
                             captureScope,
+                            framingKind = FramingKind(playUsedOrbitCamera),
+                            focusRegion = focused && focusRegion.Length > 0 ? focusRegion : null,
+                            focusRendererPath = focused && focusRendererPath.Length > 0 ? focusRendererPath : null,
                             setRotation,
                             avatarPath,
                             requestedCaptureMode,
@@ -406,7 +437,7 @@ namespace VRCForge.Editor
                         cameraPosition = ToObject(freeCamera.Position), targetPosition = ToObject(freeCamera.Target), upVector = ToObject(freeCamera.Up),
                         cameraBasis = freeObservation.Basis, cameraQuaternion = ToObject(freeObservation.Rotation), projectionMatrix = FlattenRowMajor(freeObservation.Projection),
                         viewMatrix = FlattenRowMajor(freeObservation.View), cameraEvidence = BuildCameraEvidence(freeObservation),
-                        warnings = warnings.ToArray(), captureMode, isPlayMode
+                        warnings = warnings.ToArray(), captureMode, isPlayMode, framingKind = "scene"
                     });
                 }
 
@@ -417,7 +448,7 @@ namespace VRCForge.Editor
                 var orthographicSize = 0f;
                 CameraObservation cameraObservation = null;
 
-                if (setRotation && TryResolveCaptureTarget(avatarPath, captureScope, out var bounds, out var baseRotation, out resolvedAvatarPath))
+                if (setRotation && TryGetTarget(out var bounds, out var baseRotation, out resolvedAvatarPath))
                 {
                     cameraObservation = CaptureOrbitCamera(
                         sceneCamera: camera,
@@ -430,6 +461,7 @@ namespace VRCForge.Editor
                         bounds: bounds,
                         baseRotation: baseRotation,
                         avatarPath: resolvedAvatarPath,
+                        focused: focused,
                         out targetCenter,
                         out cameraPosition,
                         out orthographicSize);
@@ -469,6 +501,9 @@ namespace VRCForge.Editor
                         yaw,
                         roll,
                         captureScope,
+                        framingKind = FramingKind(usedOrbitCamera),
+                        focusRegion = focused && focusRegion.Length > 0 ? focusRegion : null,
+                        focusRendererPath = focused && focusRendererPath.Length > 0 ? focusRendererPath : null,
                         setRotation,
                         avatarPath,
                         requestedCaptureMode,
@@ -990,6 +1025,7 @@ namespace VRCForge.Editor
             Bounds bounds,
             Quaternion baseRotation,
             string avatarPath,
+            bool focused,
             out Vector3 targetCenter,
             out Vector3 cameraPosition,
             out float orthographicSize)
@@ -997,9 +1033,17 @@ namespace VRCForge.Editor
             var rotation = baseRotation * Quaternion.Euler(pitch, yaw, roll);
             targetCenter = bounds.center;
             var maxHorizontal = Mathf.Max(bounds.extents.x, bounds.extents.z);
+            var vertical = bounds.extents.y;
+            if (focused)
+            {
+                // Project the world-space bounds onto the actual camera basis, including aspect.
+                float Extent(Vector3 axis) => Vector3.Dot(bounds.extents, Abs(axis));
+                maxHorizontal = Extent(rotation * Vector3.right) * height / width;
+                vertical = Extent(rotation * Vector3.up);
+            }
             orthographicSize = Mathf.Clamp(
-                Mathf.Max(bounds.extents.y * 1.05f, maxHorizontal * 1.25f),
-                0.18f,
+                Mathf.Max(vertical * 1.05f, maxHorizontal * 1.25f),
+                focused ? 0.03f : 0.18f,
                 4.0f);
             var distance = Mathf.Clamp(bounds.size.magnitude * 2.5f, 2.0f, 24.0f);
             cameraPosition = targetCenter - (rotation * Vector3.forward * distance);
@@ -1101,6 +1145,65 @@ namespace VRCForge.Editor
                 case "bottom": pitch = -90f; break;
                 default: throw new ArgumentOutOfRangeException(nameof(angle), angle, "Unsupported named capture angle.");
             }
+        }
+
+        private static Vector3 Abs(Vector3 axis) => new Vector3(Mathf.Abs(axis.x), Mathf.Abs(axis.y), Mathf.Abs(axis.z));
+
+        private static bool TryResolveFocus(string avatarPath, string region, ref string rendererPath, out Bounds bounds, out Quaternion rotation, out string resolvedPath)
+        {
+            bounds = default;
+            rotation = Quaternion.identity;
+            resolvedPath = string.Empty;
+            var renderer = rendererPath.Length > 0 ? ResolveTransform(rendererPath)?.GetComponent<Renderer>() : null;
+            if (rendererPath.Length > 0 && (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy)) return false;
+            var root = avatarPath.Length > 0 ? ResolveTransform(avatarPath) : renderer != null ? FindAvatarOrientationRoot(renderer.transform) : null;
+            if (avatarPath.Length == 0 && renderer == null)
+            {
+                var avatars = UnityEngine.Object.FindObjectsOfType<Animator>().Where(item => item.isActiveAndEnabled && item.isHuman).Take(2).ToArray();
+                root = avatars.Length == 1 ? avatars[0].transform : null;
+            }
+            if (root == null || (renderer != null && !renderer.transform.IsChildOf(root))) return false;
+            var animator = root.GetComponentInParent<Animator>(true) ?? root.GetComponentInChildren<Animator>(true);
+            if (avatarPath.Length == 0 && animator != null) root = animator.transform;
+            if (!TryResolveCaptureTarget(GetTransformPath(root), "avatar", out var avatarBounds, out rotation, out resolvedPath)) return false;
+            if (renderer != null) rendererPath = GetTransformPath(renderer.transform);
+            var rendererBounds = renderer != null ? renderer.bounds : default;
+            if (renderer is SkinnedMeshRenderer skin)
+            {
+                var baked = new Mesh();
+                try
+                {
+                    skin.BakeMesh(baked, false);
+                    var vertices = baked.vertices.Where(v => IsFinite(v.x) && IsFinite(v.y) && IsFinite(v.z)).ToArray();
+                    if (vertices.Length == 0) return false;
+                    rendererBounds = GeometryUtility.CalculateBounds(vertices, skin.localToWorldMatrix);
+                }
+                finally { UnityEngine.Object.DestroyImmediate(baked); }
+            }
+            if (region.Length == 0)
+            {
+                bounds = PadBounds(rendererBounds, 1.10f, 0.03f);
+                return true;
+            }
+            if (animator == null || !animator.isHuman) return false;
+            var bones = region switch
+            {
+                "chest" => new[] { HumanBodyBones.Chest, HumanBodyBones.UpperChest, HumanBodyBones.LeftUpperArm, HumanBodyBones.RightUpperArm },
+                "upper_torso" => new[] { HumanBodyBones.Spine, HumanBodyBones.Chest },
+                "waist_hip" => new[] { HumanBodyBones.Hips, HumanBodyBones.LeftUpperLeg, HumanBodyBones.RightUpperLeg },
+                "arm_left" => new[] { HumanBodyBones.LeftUpperArm, HumanBodyBones.LeftLowerArm, HumanBodyBones.LeftHand },
+                "arm_right" => new[] { HumanBodyBones.RightUpperArm, HumanBodyBones.RightLowerArm, HumanBodyBones.RightHand },
+                "leg_left" => new[] { HumanBodyBones.LeftUpperLeg, HumanBodyBones.LeftLowerLeg, HumanBodyBones.LeftFoot },
+                "leg_right" => new[] { HumanBodyBones.RightUpperLeg, HumanBodyBones.RightLowerLeg, HumanBodyBones.RightFoot },
+                "foot" => new[] { HumanBodyBones.LeftFoot, HumanBodyBones.LeftToes, HumanBodyBones.RightFoot, HumanBodyBones.RightToes },
+                _ => Array.Empty<HumanBodyBones>()
+            };
+            var joints = bones.Select(animator.GetBoneTransform).Where(bone => bone != null).Select(bone => bone.position).ToArray();
+            if (joints.Length == 0) return false;
+            bounds = new Bounds(joints[0], Vector3.zero);
+            foreach (var joint in joints.Skip(1)) bounds.Encapsulate(joint);
+            bounds.Expand(Mathf.Max(avatarBounds.size.y * (region == "chest" ? 0.21f : 0.13f), 0.03f));
+            return renderer == null || bounds.Intersects(rendererBounds);
         }
 
         private static bool TryResolveCaptureTarget(

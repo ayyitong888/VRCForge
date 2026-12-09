@@ -202,6 +202,11 @@ def clamp_blendshape_weight(value: Any) -> float:
     return min(100.0, max(0.0, number))
 
 
+def capture_framing_metadata(capture: Mapping[str, Any]) -> dict[str, str]:
+    return {key: value for key in ("framingKind", "focusRegion", "focusRendererPath")
+            if isinstance(value := capture.get(key), str) and value}
+
+
 def _audit_verified_avatar_images(
     verified_images: list[dict[str, Any]],
     angles: tuple[str, ...],

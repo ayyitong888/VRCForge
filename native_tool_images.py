@@ -332,6 +332,9 @@ def _provider_content(
         for key, value, limit in (
             ("captureId", (frame.get("preview") or {}).get("captureId"), 80),
             ("captureScope", frame.get("captureScope"), 80),
+            ("framingKind", frame.get("framingKind"), 80),
+            ("focusRegion", frame.get("focusRegion"), 80),
+            ("focusRendererPath", frame.get("focusRendererPath"), 1024),
             ("angle", frame.get("angle"), 80),
             ("cameraTargetPath", camera.get("targetPath") if isinstance(camera, Mapping) else None, 1024),
         ):

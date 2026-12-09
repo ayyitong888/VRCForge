@@ -5,16 +5,106 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
-from agent_progress_evidence import matched_checks
+from agent_progress_evidence import accepted_receipt, matched_checks
+from backend.agent.wardrobe_auto_checks import attach_wardrobe_auto_checks, check_chest_capture_prerequisite
+from backend.common.values import ensure_dict, ensure_list, utc_now_iso
+from backend.context.engram_graph import derive_suspicion_checks, measured_regions_for_write, objection_regions, regions_in
 from backend.tasks.progress import cited_progress_refs, progress_investigation_uses
-from backend.tasks.todo_gates import ACTIVE_STATUSES, is_evidence_observation, pointer_stale
+from backend.tasks.todo_gates import ACTIVE_STATUSES, WARDROBE_POINTER_ID, is_evidence_observation, pointer_stale, receipt_avatar_path
+from backend.tasks.todo_wardrobe_evidence import ANIMATION_BINDINGS
 
 
 _CODE = "todo_pointer_read_required"
 _RECEIPT_ARGUMENTS = (
     "avatarPath", "avatar_path", "rendererPath", "gameObjectPath", "game_object_path",
-    "objectPath", "targetPath",
+    "objectPath", "targetPath", "outfitPath", "outfit_path",
 )
+_WARDROBE_WRITES = frozenset({"vrcforge_create_wardrobe", "vrcforge_add_wardrobe_outfit", "vrcforge_manage_wardrobe"})
+_OUTFIT_WRITES = _WARDROBE_WRITES | {"vrcforge_add_outfit", "vrcforge_setup_outfit", "vrcforge_add_outfit_part"}
+_FACE_WRITES = frozenset({"vrcforge_run_face_tuning", "vrcforge_apply_tuning_preset"})
+_MORPH_WRITES = _FACE_WRITES | {"vrcforge_apply_blendshapes", "vrcforge_undo_blendshapes"}
+_SUSPICION_WRITES = _MORPH_WRITES | _OUTFIT_WRITES
+_MA_COMPONENT_WRITE = "vrcforge_add_modular_avatar_component"
+
+
+def _shape_changer(value):
+    return "shapechanger" in "".join(value.lower().replace("_", " ").split())
+
+
+def _observed_wardrobes(steps, avatar):
+    for step in reversed(steps):
+        if step.get("tool") != "vrcforge_scan_wardrobe" or step.get("status") != "executed":
+            continue
+        result = ensure_dict(step.get("result"))
+        if result.get("ok") is not False and receipt_avatar_path({"arguments": ensure_dict(step.get("harnessArguments")), "result": result}) == avatar:
+            return [row for row in map(ensure_dict, ensure_list(result.get("wardrobes")))
+                    if len(ensure_list(row.get("outfits"))) > 1]
+    return []
+
+
+def _wardrobe_check(check, source):
+    parameter = source.get("parameterName")
+    if not isinstance(parameter, str) or not parameter:
+        return check
+    default = source.get("wardrobeDefaultValue", source.get("parameterDefault"))
+    return {**check, "checkId": f"{check['checkId']}:{parameter}", "wardrobeParameter": parameter,
+            **({"wardrobeDefault": default} if type(default) in (int, float) else {})}
+
+
+def attach_write_checks(progress, session_id, project_root, receipt, steps=()):
+    if not (session_id and project_root and receipt and receipt["kind"] == "write"):
+        return
+    tool, arguments, result = receipt["tool"], receipt["arguments"], receipt["result"]
+    if result.get("ok") is False or result.get("error"):
+        return
+    avatar = receipt_avatar_path(receipt)
+    wardrobe = tool == "vrcforge_add_wardrobe_outfit" or tool == "vrcforge_add_outfit" and arguments.get("manageWardrobe") is True
+    driver = str(result.get("componentType") or arguments.get("componentType") or "")
+    if tool not in _SUSPICION_WRITES and not (tool == _MA_COMPONENT_WRITE and _shape_changer(driver)):
+        return
+    renderers = {}
+    adjustments = ensure_list(result.get("appliedAdjustments"))
+    for row in map(ensure_dict, adjustments):
+        if isinstance(path := row.get("rendererPath"), str) and path:
+            renderers.setdefault(path, [path.rsplit("/", 1)[-1]]).append(row.get("blendshapeName") or row.get("name"))
+    if not renderers and isinstance(path := result.get("rendererPath") or arguments.get("rendererPath"), str) and path:
+        renderers[path] = [path.rsplit("/", 1)[-1]]
+    outfit = str(result.get("outfitPath") or arguments.get("outfitPath") or arguments.get("outfit_path")
+                 or arguments.get("gameObjectPath") or arguments.get("game_object_path") or "")
+    regions = ("face",) if tool in _FACE_WRITES else regions_in(outfit.removeprefix(avatar + "/"))
+    wardrobes = [result] if wardrobe else _observed_wardrobes(steps, avatar) if avatar else []
+    checks = derive_suspicion_checks(renderers, regions, bool(wardrobes),
+                                    (driver,), (), avatar_path=avatar, target_path=outfit,
+                                    measured_regions=measured_regions_for_write(steps, avatar, renderers) if avatar else None,
+                                    requires_readback=tool == "vrcforge_apply_blendshapes" and bool(adjustments))
+    if checks and checks[-1]["requiredEvidenceKind"] == "wardrobe_roundtrip_readback":
+        template = checks.pop()
+        checks.extend(_wardrobe_check(template, row) for row in wardrobes)
+    if checks and progress.attach_harness_checks(session_id, project_root, checks):
+        progress.publish(session_id, project_root)
+
+
+def attach_resumed_write_checks(progress, session_id, project_root, step, arguments, steps):
+    receipt = accepted_receipt(step["tool"], "write", step["actionId"], arguments,
+                               step["result"], step["outcome"], status="applied")
+    attach_write_checks(progress, session_id, project_root, receipt, steps)
+    attach_wardrobe_auto_checks(progress, session_id, project_root, receipt, step.get("harnessObservedAt") or utc_now_iso(),
+                                known_wardrobe_switch=_is_wardrobe_switch(receipt, steps))
+
+
+def attach_objection_checks(progress, session_id, project_root, feedback, visual_feedback):
+    if not (session_id and project_root) or not (regions := objection_regions(feedback.get("text"))):
+        return
+    issue = next((row for row in visual_feedback if row["questionId"] == feedback.get("questionId")), {})
+    captures = issue.get("reviewedCaptures") or ()
+    avatars = {capture["avatarPath"] for capture in captures if capture.get("avatarPath")}
+    checks = derive_suspicion_checks({}, (), False, (), regions, avatar_path=next(iter(avatars)) if len(avatars) == 1 else "",
+                                    target_path=str(issue.get("visualEvidenceTarget") or ""))
+    answered_at = datetime.fromisoformat(issue.get("answeredAt") or utc_now_iso()).astimezone(timezone.utc).isoformat()
+    for check in checks:
+        check["observedAfter"] = answered_at
+    if progress.attach_harness_checks(session_id, project_root, checks, issue.get("reviewedTodoIds") or ()):
+        progress.publish(session_id, project_root)
 
 
 def todo_gate_observe(observe, native_turn):
@@ -32,13 +122,24 @@ def progress_scope_steps(tool, params, task_loop, steps):
     return tuple(steps)
 
 
-def check_pre_write_pointer_gate(progress, native_turn, session_id, project_root, kind, definition):
+def check_pre_write_pointer_gate(progress, native_turn, session_id, project_root, kind, definition, *, tool="", arguments=None, steps=()):
     if not session_id or not (kind == "write" or definition and definition.write):
         return None
+    if blocked := check_chest_capture_prerequisite(progress, session_id, project_root, tool, arguments or {}, steps):
+        return blocked
     active = progress.active_harness_pointer(session_id, project_root)
     if not active or not pointer_stale(active, native_turn.compaction_epoch()):
         return None
     call = active.get("pointerReadCall")
+    if active["pointerId"] == WARDROBE_POINTER_ID:
+        args = arguments or {}
+        if tool not in _SUSPICION_WRITES and tool != "vrcforge_gesture_manager_set_parameter" and not (
+            tool == _MA_COMPONENT_WRITE and _shape_changer(str(args.get("componentType") or ""))
+        ):
+            return None
+        target = args.get("avatarPath") or args.get("avatar_path")
+        if target and call and target.strip("/") != call["arguments"]["avatarPath"]:
+            return None
     if call:
         command = f"{call['tool']}({json.dumps(call['arguments'], ensure_ascii=False, separators=(',', ':'))})"
         summary = f"Read the TODO pointer before writing: {command}"
@@ -56,17 +157,33 @@ def check_pre_write_pointer_gate(progress, native_turn, session_id, project_root
 
 def retain_evidence_step(step, arguments, observed_at):
     """Retain selectors excluded from the public step, without copying arguments wholesale."""
-    if step["kind"] != "write" and not is_evidence_observation(step["tool"]):
+    if step["kind"] != "write" and not is_evidence_observation(step["tool"]) and step["tool"] != "vrcforge_scan_wardrobe":
         return
     step["harnessObservedAt"] = datetime.fromisoformat(observed_at).astimezone(timezone.utc).isoformat()
     selectors = {key: arguments[key] for key in _RECEIPT_ARGUMENTS if isinstance(arguments.get(key), str)}
+    if step["tool"] == ANIMATION_BINDINGS:
+        clips = arguments.get("clipPaths") or arguments.get("clip_paths")
+        if isinstance(clips, list) and all(isinstance(clip, str) for clip in clips):
+            selectors["clipPaths"] = clips
     if selectors:
         step["harnessArguments"] = selectors
 
 
+def _is_wardrobe_switch(receipt, steps):
+    if not receipt or receipt["tool"] != "vrcforge_gesture_manager_set_parameter":
+        return False
+    result = receipt["result"]
+    return (result.get("readbackVerified") is True and result.get("beforeValue") != result.get("afterValue")
+            and any(row.get("parameterName") == result.get("parameterName")
+                    for row in _observed_wardrobes(steps, receipt_avatar_path(receipt))))
+
+
 def after_tool_result(progress, native_turn, session_id, project_root, step, receipt, arguments, observed_at, todo_items,
-                      *, requested_arguments):
+                      *, requested_arguments, steps=()):
     retain_evidence_step(step, arguments, observed_at)
+    attach_write_checks(progress, session_id, project_root, receipt, steps)
+    attach_wardrobe_auto_checks(progress, session_id, project_root, receipt, step.get("harnessObservedAt") or observed_at,
+                                known_wardrobe_switch=_is_wardrobe_switch(receipt, steps))
     if not (session_id and receipt and receipt["kind"] in {"read", "skill"}
             and receipt["result"].get("ok") is not False
             and receipt["outcome"].get("status") in {"ok", "done"}):

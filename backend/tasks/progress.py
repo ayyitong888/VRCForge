@@ -257,6 +257,7 @@ class AgentProgressDomain:
         requested_requirements = self._bind_todo_requirements(event, params, {})
         if requested_requirements:
             self._validate_todo_requirements({progress_id: requested_requirements}, event["sessionId"], evidence.graph)
+        todo_gates.require_no_open_terminal(event)
         self._require_available_claim(event)
         self.journal.append(self.log_path, "vrcforge.agent_progress.v1", event)
         progress = self.find(progress_id, event)
@@ -415,6 +416,11 @@ class AgentProgressDomain:
         return next((item for item in self.scoped_todos(session_id, project_root)
                      if item["status"] in todo_gates.ACTIVE_STATUSES and item.get("pointerId")), None)
 
+    def attach_harness_checks(self, session_id, project_root, checks, preferred=()):
+        with self._lock:
+            if attachment := todo_gates.suspicion_attachment(self._write_scope(session_id, project_root), checks, preferred):
+                return self.update(attachment[0], {"sessionId": session_id, "projectRoot": project_root}, ProgressEvidence(), harness=attachment[1])["ok"]
+
     def note_harness_pointer_read(self, session_id: str, project_root: str, epoch, consumed) -> None:
         with self._lock:
             item = self.active_harness_pointer(session_id, project_root)
@@ -449,9 +455,8 @@ class AgentProgressDomain:
                 previous_pages = ensure_dict(item.get("completionPages"))
                 pages = dict(previous_pages)
                 stale_ids = set(ensure_list(item.get("rejectedVisualActionIds")))
-                fresh_receipts = [receipt for receipt in scoped_receipts if receipt["id"] not in stale_ids and (
-                    not pending_reviews or review_settled or not receipt.get("visualAcceptance")
-                )]
+                fresh_receipts = todo_gates.eligible_completion_receipts(
+                    scoped_receipts, stale_ids, pending_reviews and not review_settled)
                 evidence = matched_checks(checks, previous, fresh_receipts, page_coverage=pages,
                                           rechecked_questions=rechecked_questions if review_settled else ())
                 if evidence == previous and pages == previous_pages and not review_settled:

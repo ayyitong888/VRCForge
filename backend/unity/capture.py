@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol
 
-from pydantic import ValidationError
+from pydantic import Field, ValidationError, model_validator
 
 from agent_visual_capture_evidence import ManagedVisualCaptureError
 from approved_unity_execution import current_approved_unity_execution
@@ -25,6 +25,7 @@ from dashboard_api_models import (
     VisionCaptureStatusRequest,
 )
 from prepared_unity_execution import PREPARED_UNITY_EXECUTION_ARGUMENT_KEY, install_prepared_calls, prepared_call
+from unity_shared_input_schemas import FocusRegion
 from vrchat_blendshape_agent import Settings, UnityMcpError, invoke_unity_mcp
 
 
@@ -51,6 +52,24 @@ _VISION_CAPTURE_RESERVED_ARGUMENTS = {
     "setRotation", "set_rotation", "restoreView", "restore_view",
     "statusOnly", "status_only", "preview",
 }
+
+
+class _ToolCaptureRequest(VisionCaptureRequest):
+    focus_region: FocusRegion | None = Field(default=None, alias="focusRegion")
+    focus_renderer_path: str | None = Field(default=None, alias="focusRendererPath", min_length=1)
+
+    @model_validator(mode="after")
+    def validate_focus(self) -> _ToolCaptureRequest:
+        if (self.focus_region or self.focus_renderer_path) and (
+            self.camera_mode != "framed" or self.framing == "face" or self.capture_scope == "face"
+        ):
+            raise ValueError("Automatic focus requires framed cameraMode and avatar captureScope.")
+        if self.focus_renderer_path is not None and not self.focus_renderer_path.strip().strip("/\\"):
+            raise ValueError("focusRendererPath must identify a Renderer.")
+        return self
+
+    def focus_arguments(self) -> dict[str, str]:
+        return self.model_dump(include={"focus_region", "focus_renderer_path"}, by_alias=True, exclude_none=True)
 
 
 def _reject_capture_reserved_arguments(arguments: dict[str, Any]) -> None:
@@ -84,6 +103,7 @@ def _scene_view_capture_call(
     request_yaw = getattr(request, "yaw", None)
     request_roll = getattr(request, "roll", None)
     request_capture_scope = getattr(request, "capture_scope", None)
+    focus = request.focus_arguments() if isinstance(request, _ToolCaptureRequest) else {}
     explicit_rotation = any(value is not None for value in (request_pitch, request_yaw, request_roll))
     if angle and explicit_rotation:
         raise ValueError("Screenshot angle cannot be combined with explicit pitch, yaw, or roll.")
@@ -95,8 +115,8 @@ def _scene_view_capture_call(
         pitch = float(request_pitch or 0.0)
         yaw = float(request_yaw or 0.0)
         roll = float(request_roll or 0.0)
-    capture_scope = request_capture_scope or request.framing or ("face" if angle else "avatar")
-    set_rotation = bool(angle or explicit_rotation or request_capture_scope or request.framing)
+    capture_scope = request_capture_scope or request.framing or ("face" if angle and not focus else "avatar")
+    set_rotation = bool(angle or explicit_rotation or request_capture_scope or request.framing or focus)
     call = {
         "outputPath": str(output_path),
         "width": request.width,
@@ -107,6 +127,7 @@ def _scene_view_capture_call(
         "requirePlayMode": request.require_play_mode,
         "captureMode": request.capture_mode,
         "cameraMode": getattr(request, "camera_mode", "framed"),
+        **focus,
         **({
             "cameraPosition": request.camera_position.model_dump(),
             "targetPosition": request.target_position.model_dump(),
@@ -142,10 +163,11 @@ def _prepared_capture_base(request: VisionCaptureRequest | VisionCaptureMultiReq
         "orthographic_size": getattr(request, "orthographic_size", None),
         "field_of_view": getattr(request, "field_of_view", None),
     }
-    if isinstance(request, VisionCaptureRequest):
+    if isinstance(request, _ToolCaptureRequest):
         prepared.update({
             "angle": request.angle,
             "capture_scope": request.capture_scope,
+            **request.focus_arguments(),
             "pitch": request.pitch,
             "yaw": request.yaw,
             "roll": request.roll,
@@ -250,7 +272,7 @@ def prepare_capture_screenshot_request(arguments: dict[str, Any], preview: Any) 
     _reject_capture_reserved_arguments(arguments)
     request_arguments = dict(arguments)
     execution_target = request_arguments.pop("executionTarget", None)
-    request = VisionCaptureRequest(**request_arguments)
+    request = _ToolCaptureRequest(**request_arguments)
     angle = normalize_capture_angles([request.angle])[0] if request.angle else None
     output_path = _vision_capture_output_path("vision_capture.png")
     call = _scene_view_capture_call(request, output_path, angle=angle)
@@ -419,12 +441,23 @@ def _execute_prepared_scene_view_capture(
         if reported_scope != expected_arguments["captureScope"]:
             raise RuntimeError("Unity returned a screenshot scope outside the approved capture plan.")
         camera_evidence = _require_camera_evidence(payload, expected_arguments)
+        framing = vision_audit.capture_framing_metadata(payload)
+        expected_region = expected_arguments.get("focusRegion")
+        expected_renderer = expected_arguments.get("focusRendererPath")
+        if expected_region or expected_renderer:
+            requested_path = (expected_renderer or "").strip().replace("\\", "/").strip("/")
+            observed_path = framing.get("focusRendererPath", "").strip("/")
+            if (framing.get("framingKind") != "region_closeup" or not camera_evidence
+                    or expected_region and framing.get("focusRegion") != expected_region
+                    or requested_path and not (observed_path == requested_path or observed_path.endswith("/" + requested_path))):
+                raise RuntimeError("Unity did not verify the approved close-up focus.")
         capture = {
             "imagePath": image_path,
             "imageUrl": to_artifact_url(image_path, unity_results.DASHBOARD_ARTIFACTS_DIR),
             "capture": payload,
             "rotation": reported_rotation,
             "captureScope": reported_scope,
+            **framing,
         }
         if camera_evidence is not None:
             capture["cameraEvidence"] = camera_evidence
@@ -475,7 +508,7 @@ def capture_avatar_screenshot_approved_sync(arguments: dict[str, Any]) -> dict[s
         for key, value in arguments.items()
         if key not in {"rotation", "executionTarget"} and not key.startswith("_vrcforge_")
     }
-    request = VisionCaptureRequest(**request_arguments)
+    request = _ToolCaptureRequest(**request_arguments)
     angle = normalize_capture_angles([request.angle])[0] if request.angle else None
     expected = _scene_view_capture_call(
         request,

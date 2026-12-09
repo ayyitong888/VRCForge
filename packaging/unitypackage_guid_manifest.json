@@ -294,6 +294,18 @@
       "guid": "4606369cb045466a89a544b1a2b8a272"
     },
     {
+      "path": "Assets/VRCForge/Editor/Generic/SkinnedMeshRegionInspection.cs",
+      "guid": "a2405b8c775545ddadc8f410accfa1a4"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Generic/SkinnedMeshChestMeasurement.cs",
+      "guid": "d460ad4018384ad3bb3499c81fc3b2ed"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/Generic/SkinnedMeshLayerFit.cs",
+      "guid": "3483e46633564305800020a6ee03a9ee"
+    },
+    {
       "path": "Assets/VRCForge/Editor/Generic/UnityGameObjectCrud.cs",
       "guid": "9840237206a64e8bb7360a086df0aaec"
     },

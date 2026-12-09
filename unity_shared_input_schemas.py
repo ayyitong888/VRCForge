@@ -3,8 +3,14 @@ from __future__ import annotations
 
 from typing import Any, Literal, get_args
 
+from backend.tools.skinned_deformation_schema import build_skinned_deformation_schema
+
 
 ShaderMaterialCategory = Literal["skin", "eyes", "hair", "clothes", "accessory", "unknown"]
+BoneRegion = Literal["chest", "upper_torso", "waist_hip", "upper_arm_left", "upper_arm_right",
+                     "forearm_left", "forearm_right", "hand_left", "hand_right", "thigh_left", "thigh_right",
+                     "calf_left", "calf_right", "foot_left", "foot_right"]
+FocusRegion = Literal["chest", "upper_torso", "waist_hip", "arm_left", "arm_right", "leg_left", "leg_right", "foot"]
 
 
 def outfit_import_input_schema(*, require_project_path: bool) -> dict[str, Any]:
@@ -157,6 +163,9 @@ _GAME_OBJECT_PATH_PROPERTY = {
     "type": "string",
     "description": "Exact scene GameObject hierarchy path from inspection, with forward slashes between object names.",
 }
+SKINNED_DEFORMATION_INPUT_SCHEMA = build_skinned_deformation_schema(
+    _PROJECT_PATH_PROPERTY, _GAME_OBJECT_PATH_PROPERTY, list(get_args(BoneRegion))
+)
 
 MATERIAL_TEXTURE_ASSIGNMENT_PUBLIC_INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",

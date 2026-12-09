@@ -1,0 +1,111 @@
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from backend.common.values import McpResult
+from backend.host import composition
+from backend.tools.argument_validation import tool_argument_validator
+from backend.unity import skinning
+from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
+
+
+def test_regional_reference_inputs_and_findings_reach_the_agent(monkeypatch):
+    tool = "vrcforge_inspect_skinned_mesh_deformation"
+    project = "D:/Unity/Avatar"
+    arguments = {
+        "gameObjectPath": "TestAvatar/Body",
+        "componentIndex": 0,
+        "boneRegion": "foot_left",
+        "referenceGameObjectPath": "ReferenceAvatar/Body",
+        "footwearRendererPaths": ["TestAvatar/Left Shoe"],
+        "referencePlane": {"point": {"x": 0, "y": 1, "z": 0}, "normal": {"x": 0, "y": 1, "z": 0}},
+    }
+    expected = {
+        "boneRegion": "foot_left",
+        "regionMeasuredVertexCount": 16,
+        "referenceGeometry": {"removedTriangleCount": 3},
+        "footGeometry": {"soleHeightMeters": -0.012},
+        "geometryFindings": [{"severity": "abnormal", "code": "regional_topology_loss"}],
+    }
+    params = {"projectPath": project, **arguments}
+    validator = tool_argument_validator(canonical_unity_read_tool_input_schema(tool))
+    assert validator.is_valid(params)
+    assert validator.is_valid({key: params[key] for key in ("projectPath", "gameObjectPath", "componentIndex")})
+    assert not validator.is_valid({key: value for key, value in params.items() if key != "referencePlane"})
+    assert not validator.is_valid({**params, "boneRegion": "forearm_left"})
+
+    monkeypatch.setattr(skinning, "load_dashboard_settings", lambda _: SimpleNamespace())
+
+    def core(_settings, command, request, *, preserve_tool_error):
+        assert command == "vrc_inspect_skinned_mesh_deformation"
+        assert request == arguments and preserve_tool_error
+        return McpResult(exit_code=0, stdout="", stderr="", payload={"data": expected})
+
+    monkeypatch.setattr(skinning, "invoke_unity_mcp", core)
+    response = composition.AGENT_GATEWAY._tools[tool].handler(params)
+    assert response == {"ok": True, **expected}
+    observation = composition.RUNTIME_PLANNER.projection.observe_result({
+        "kind": "read", "status": "executed", "tool": tool, "result": response,
+    })
+    evidence, _ = json.JSONDecoder().raw_decode(observation["observation"].split("structuredEvidence=", 1)[1])
+    assert {key: evidence["data"][key] for key in expected} == expected
+
+
+def test_chest_fit_options_keep_declared_alternatives_separate_from_landmarks(monkeypatch):
+    tool = "vrcforge_inspect_skinned_mesh_deformation"
+    request = {
+        "gameObjectPath": "Avatar/Body", "componentIndex": 0, "boneRegion": "chest",
+        "referenceGameObjectPath": "Reference/Body",
+        "chestBlendshapeNames": ["Flat", "Small", "Large", "Independent"],
+        "exclusiveChestBlendshapeNames": ["Small", "Large"],
+        "measureChestShape": False,
+        "orderedLayerRendererPaths": ["Avatar/Underlayer", "Avatar/Dress", "Avatar/Apron"],
+    }
+    params = {"projectPath": "D:/Unity/Avatar", **request}
+    validator = tool_argument_validator(canonical_unity_read_tool_input_schema(tool))
+    assert validator.is_valid(params)
+    assert not validator.is_valid({**params, "boneRegion": "forearm_left"})
+    assert not validator.is_valid({**params, "orderedLayerRendererPaths": ["Avatar/Dress", "Avatar/Dress"]})
+    for required in ("referenceGameObjectPath", "chestBlendshapeNames", "boneRegion"):
+        assert not validator.is_valid({key: value for key, value in params.items() if key != required})
+
+    def core(_settings, command, arguments, *, preserve_tool_error):
+        assert command == "vrc_inspect_skinned_mesh_deformation"
+        assert arguments == request and preserve_tool_error
+        return McpResult(exit_code=0, stdout="", stderr="", payload={"data": {
+            "chestGeometry": {"shapeStatus": "not_applicable", "coActive": True},
+            "layerFit": {"status": "protrusion", "activeLayerPairs": [
+                {"innerPath": "Avatar/Dress", "outerPath": "Avatar/Apron", "confirmedProtrudingCount": 2},
+            ]},
+        }})
+
+    monkeypatch.setattr(skinning, "load_dashboard_settings", lambda _: SimpleNamespace())
+    monkeypatch.setattr(skinning, "invoke_unity_mcp", core)
+    response = composition.AGENT_GATEWAY._tools[tool].handler(params)
+    assert response["chestGeometry"] == {"shapeStatus": "not_applicable", "coActive": True}
+    assert response["layerFit"]["activeLayerPairs"][0]["confirmedProtrudingCount"] == 2
+
+
+@pytest.mark.parametrize("paths", [["Avatar/Sleeve"], []])
+def test_limb_coverage_inputs_and_results_cross_the_registered_reader(monkeypatch, paths):
+    tool = "vrcforge_inspect_skinned_mesh_deformation"
+    request = {"gameObjectPath": "Avatar/Body", "componentIndex": 0, "boneRegion": "forearm_left",
+               "clothingRendererPaths": paths}
+    params = {"projectPath": "D:/Unity/Avatar", **request}
+    validator = tool_argument_validator(canonical_unity_read_tool_input_schema(tool))
+    assert validator.is_valid(params)
+    assert not validator.is_valid({**params, "boneRegion": "chest"})
+    assert not validator.is_valid({key: value for key, value in params.items() if key != "boneRegion"})
+
+    def core(_settings, command, arguments, *, preserve_tool_error):
+        assert command == "vrc_inspect_skinned_mesh_deformation"
+        assert arguments == request and preserve_tool_error
+        return McpResult(exit_code=0, stdout="", stderr="", payload={"data": {
+            "boneRegion": "forearm_left", "limbCoveringRendererPaths": paths,
+        }})
+
+    monkeypatch.setattr(skinning, "load_dashboard_settings", lambda _: SimpleNamespace())
+    monkeypatch.setattr(skinning, "invoke_unity_mcp", core)
+    response = composition.AGENT_GATEWAY._tools[tool].handler(params)
+    assert response["limbCoveringRendererPaths"] == paths

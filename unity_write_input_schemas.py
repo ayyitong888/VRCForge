@@ -1,7 +1,7 @@
 """Canonical supervised-write input schemas; execution remains in registered handlers."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, get_args
 
 from path_to_skill_controller import PATH_TO_SKILL_WRITE_INPUT_SCHEMA
 from checkpoint_recovery_input_schemas import (
@@ -15,6 +15,7 @@ from unity_shared_input_schemas import (
     AVATAR_DESCRIPTOR_WRITE_PUBLIC_INPUT_SCHEMA,
     EXPRESSION_MENU_MANAGE_PUBLIC_INPUT_SCHEMA,
     EXPRESSION_PARAMETERS_MANAGE_PUBLIC_INPUT_SCHEMA,
+    FocusRegion,
     MANAGE_FX_ANIMATOR_PUBLIC_INPUT_SCHEMA,
     MATERIAL_VARIANT_FLATTEN_PUBLIC_INPUT_SCHEMA,
     MATERIAL_TEXTURE_ASSIGNMENT_PUBLIC_INPUT_SCHEMA,
@@ -725,6 +726,8 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "properties": {
             "projectPath": {"type": "string", "description": "Exact existing Unity project root bound to this capture."},
             "avatarPath": {"type": "string", "description": "Optional exact avatar hierarchy path; omit only when the active avatar is unambiguous."},
+            "focusRegion": {"type": "string", "enum": list(get_args(FocusRegion)), "description": "Automatically frame this humanoid region with cameraMode=framed. Use angle to choose the viewpoint."},
+            "focusRendererPath": {"type": "string", "minLength": 1, "description": "Exact Renderer hierarchy path on the selected Avatar for automatic close-up framing."},
             "cameraMode": {"type": "string", "enum": ["framed", "free"], "default": "framed", "description": "Use framed for angle or framing presets, or free for an explicit position, target and projection."},
             "cameraPosition": {"$ref": "#/$defs/vector3"},
             "targetPosition": {"$ref": "#/$defs/vector3"},

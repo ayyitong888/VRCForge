@@ -489,6 +489,7 @@ def run_turn_body(
             completed_step["result"] = approved_result
             completed_step["outcome"] = continuation_completion.get("outcome")
             todo_gate_hooks.retain_evidence_step(completed_step, ensure_dict(continuation_context.get("requestedArguments")), str(ensure_dict(approved_execution.get("approval")).get("appliedAt") or started["createdAt"]))
+            todo_gate_hooks.attach_resumed_write_checks(self.progress, session_id, project_root, completed_step, ensure_dict(continuation_context.get("requestedArguments")), steps)
             if visual_review_observations([completed_step]):
                 completed_step["visualObservedAt"] = str(ensure_dict(approved_execution.get("approval")).get("appliedAt")
                                                          or started["createdAt"])
@@ -2281,7 +2282,10 @@ def run_turn_body(
         private_material_scan_result: dict[str, Any] | None = None
         activation_receipt_id = ""
         activation_instructions = ""
-        if step_payload := todo_gate_hooks.check_pre_write_pointer_gate(self.progress, native_turn, session_id, project_root, action_kind, planned_definition):
+        if step_payload := todo_gate_hooks.check_pre_write_pointer_gate(
+            self.progress, native_turn, session_id, project_root, action_kind, planned_definition,
+            tool=planned_tool, arguments=planned_arguments, steps=steps,
+        ):
             step_tool, action_arguments = planned_tool, execution_arguments
             loop_state.append({"tool": step_tool, "kind": action_kind, **step_payload})
         elif action_kind == "shell":
@@ -2639,6 +2643,7 @@ def run_turn_body(
             action_arguments,
             step_payload.get("result"), step_timeline_outcome, status=str(step_payload.get("status") or ""),
         )
+        todo_gate_hooks.after_tool_result(self.progress, native_turn, session_id, project_root, steps[-1], receipt, action_arguments, utc_now_iso(), None if queued_native_action else planner_observe.get("activeTodo", ()), requested_arguments=planned_arguments, steps=steps)
         if receipt:
             if visual_id:
                 steps[-1]["receiptId"] = visual_id
@@ -2654,7 +2659,6 @@ def run_turn_body(
             todo_receipts.append(receipt)
             if step_tool in todo_tools:
                 self.progress.advance(session_id, project_root, [receipt])
-        todo_gate_hooks.after_tool_result(self.progress, native_turn, session_id, project_root, steps[-1], receipt, action_arguments, utc_now_iso(), None if queued_native_action else planner_observe.get("activeTodo", ()), requested_arguments=planned_arguments)
         if (step_tool in {"vrcforge_progress_replace", "vrcforge_progress_create",
                           "vrcforge_progress_update", "vrcforge_progress_delete"}
                 and step_timeline_outcome.get("status") == "ok"):

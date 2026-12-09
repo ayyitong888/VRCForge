@@ -1,0 +1,614 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Newtonsoft.Json.Linq;
+using UnityEngine;
+using VRCForge.Core.MCP;
+
+namespace VRCForge.Editor
+{
+    internal static class SkinnedMeshRegionInspection
+    {
+        private const float CollapsedRadiusRatio = 0.15f;
+
+        private static (HumanBodyBones bone, HumanBodyBones end)[] RegionAxes(string region)
+        {
+            return region switch
+            {
+                "chest" => new[] { (HumanBodyBones.Chest, HumanBodyBones.Neck), (HumanBodyBones.UpperChest, HumanBodyBones.Neck) },
+                "upper_torso" => new[] { (HumanBodyBones.Spine, HumanBodyBones.Chest) },
+                "waist_hip" => new[] { (HumanBodyBones.Hips, HumanBodyBones.Spine) },
+                "upper_arm_left" => new[] { (HumanBodyBones.LeftUpperArm, HumanBodyBones.LeftLowerArm) },
+                "upper_arm_right" => new[] { (HumanBodyBones.RightUpperArm, HumanBodyBones.RightLowerArm) },
+                "forearm_left" => new[] { (HumanBodyBones.LeftLowerArm, HumanBodyBones.LeftHand) },
+                "forearm_right" => new[] { (HumanBodyBones.RightLowerArm, HumanBodyBones.RightHand) },
+                "hand_left" => new[] { (HumanBodyBones.LeftHand, HumanBodyBones.LeftMiddleProximal) },
+                "hand_right" => new[] { (HumanBodyBones.RightHand, HumanBodyBones.RightMiddleProximal) },
+                "thigh_left" => new[] { (HumanBodyBones.LeftUpperLeg, HumanBodyBones.LeftLowerLeg) },
+                "thigh_right" => new[] { (HumanBodyBones.RightUpperLeg, HumanBodyBones.RightLowerLeg) },
+                "calf_left" => new[] { (HumanBodyBones.LeftLowerLeg, HumanBodyBones.LeftFoot) },
+                "calf_right" => new[] { (HumanBodyBones.RightLowerLeg, HumanBodyBones.RightFoot) },
+                "foot_left" => new[] { (HumanBodyBones.LeftFoot, HumanBodyBones.LeftToes) },
+                "foot_right" => new[] { (HumanBodyBones.RightFoot, HumanBodyBones.RightToes) },
+                _ => throw new ArgumentException($"Unsupported boneRegion '{region}'.")
+            };
+        }
+
+        private static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+
+        private static bool Finite(Vector3 value) => Finite(value.x) && Finite(value.y) && Finite(value.z);
+
+        private static object VectorPayload(Vector3 value) => new { x = value.x, y = value.y, z = value.z };
+
+        private static object BoundsPayload(Bounds bounds) => new
+        {
+            min = VectorPayload(bounds.min), max = VectorPayload(bounds.max),
+            center = VectorPayload(bounds.center), size = VectorPayload(bounds.size)
+        };
+
+        private static int DominantBone(BoneWeight weight)
+        {
+            var first = Mathf.Max(weight.weight0, weight.weight1);
+            var second = Mathf.Max(weight.weight2, weight.weight3);
+            if (Mathf.Max(first, second) <= 0f) return -1;
+            if (first >= second) return weight.weight0 >= weight.weight1 ? weight.boneIndex0 : weight.boneIndex1;
+            return weight.weight2 >= weight.weight3 ? weight.boneIndex2 : weight.boneIndex3;
+        }
+
+        internal static VRCForgeToolResult Measure(SkinnedMeshRenderer renderer, int componentIndex,
+            InspectSkinnedMeshDeformationTool.InspectSkinnedMeshDeformationParameters options, Vector3[] rest,
+            Vector3[] baked, Vector3[] bakedNormals)
+        {
+            var region = options.boneRegion.Trim();
+            var axes = RegionAxes(region);
+            var animator = renderer.GetComponentInParent<Animator>(true);
+            if (animator == null || !animator.isHuman)
+                return VRCForgeToolResult.Failed("boneRegion requires a Humanoid Animator above the SkinnedMeshRenderer.");
+            var limbCoveringRendererPaths = options.clothingRendererPaths == null ? null
+                : FindLimbCoveringClothing(renderer, animator, axes[0].bone, options.clothingRendererPaths);
+            var shoePaths = options.footwearRendererPaths ?? Array.Empty<string>();
+            var footRegion = region == "foot_left" || region == "foot_right";
+            var chestNames = options.chestBlendshapeNames ?? Array.Empty<string>();
+            var exclusiveNames = options.exclusiveChestBlendshapeNames ?? Array.Empty<string>();
+            if ((chestNames.Length != 0 || exclusiveNames.Length != 0) &&
+                (region != "chest" || chestNames.Length == 0 || string.IsNullOrWhiteSpace(options.referenceGameObjectPath)))
+                throw new ArgumentException("Chest geometry requires boneRegion chest, exact chestBlendshapeNames and a referenceGameObjectPath.");
+            if (!footRegion && (options.referencePlane != null || shoePaths.Length != 0))
+                throw new ArgumentException("referencePlane and footwearRendererPaths require a foot region.");
+            if (shoePaths.Length != 0 && options.referencePlane == null)
+                throw new ArgumentException("footwearRendererPaths requires an explicit referencePlane.");
+
+            var bones = renderer.bones;
+            var poses = renderer.sharedMesh.bindposes;
+            var weights = renderer.sharedMesh.boneWeights;
+            var toLocal = renderer.transform.worldToLocalMatrix;
+            var frames = new Dictionary<int, (Vector3 restCenter, Vector3 restAxis, Vector3 bakedCenter, Vector3 bakedAxis)>();
+            foreach (var (human, end) in axes)
+            {
+                var bone = animator.GetBoneTransform(human);
+                if (bone == null) continue;
+                var next = animator.GetBoneTransform(end) ?? bone.parent;
+                if (next == null) continue;
+                var nextIndex = Array.IndexOf(bones, next);
+                for (var index = 0; index < bones.Length && index < poses.Length; index++)
+                {
+                    if (bones[index] != bone) continue;
+                    var bindToRest = poses[index].inverse;
+                    var center = bindToRest.MultiplyPoint3x4(Vector3.zero);
+                    var axis = nextIndex >= 0 && nextIndex < poses.Length
+                        ? poses[nextIndex].inverse.MultiplyPoint3x4(Vector3.zero) - center
+                        : bindToRest.MultiplyVector(bone.InverseTransformPoint(next.position));
+                    frames[index] = (center, axis.normalized, toLocal.MultiplyPoint3x4(bone.position),
+                        toLocal.MultiplyVector(next.position - bone.position).normalized);
+                }
+            }
+
+            // Mesh.vertices retains unused importer/build vertices. Only indexed triangles provide a surface.
+            var covered = TriangleVertexCoverage(renderer.sharedMesh);
+            var scope = axes.SelectMany(axis => new[] { axis.bone, axis.end }).Distinct().ToArray();
+            var regionMask = InfluencedVertices(renderer, animator, scope);
+            var topologyVertexCount = regionMask.Count(inScope => inScope);
+            var orphans = Enumerable.Range(0, covered.Length).Count(index => regionMask[index] && !covered[index]);
+            var selected = new List<int>();
+            var restFinite = 0;
+            var bakedFinite = 0;
+            var surfaceFinite = 0;
+            var measured = 0;
+            var collapsed = 0;
+            var restBounds = new Bounds();
+            var bakedBounds = new Bounds();
+            for (var i = 0; i < rest.Length && i < weights.Length; i++)
+            {
+                if (!frames.TryGetValue(DominantBone(weights[i]), out var frame)) continue;
+                selected.Add(i);
+                var haveBaked = i < baked.Length && Finite(baked[i]);
+                if (haveBaked) bakedFinite++;
+                if (!covered[i]) continue;
+                var haveRest = Finite(rest[i]);
+                if (haveRest)
+                {
+                    if (restFinite++ == 0) restBounds = new Bounds(rest[i], Vector3.zero);
+                    else restBounds.Encapsulate(rest[i]);
+                }
+                if (haveBaked)
+                {
+                    if (surfaceFinite++ == 0) bakedBounds = new Bounds(baked[i], Vector3.zero);
+                    else bakedBounds.Encapsulate(baked[i]);
+                }
+                if (!haveRest || !haveBaked || frame.restAxis == Vector3.zero || frame.bakedAxis == Vector3.zero) continue;
+                var restRadius = Vector3.Cross(rest[i] - frame.restCenter, frame.restAxis).magnitude;
+                if (restRadius <= 0.00001f) continue;
+                var bakedRadius = Vector3.Cross(baked[i] - frame.bakedCenter, frame.bakedAxis).magnitude;
+                measured++;
+                if (bakedRadius < restRadius * CollapsedRadiusRatio) collapsed++;
+            }
+
+            (SkinnedMeshRenderer renderer, Animator avatar, Vector3[] baked) referencePose = default;
+            var reference = string.IsNullOrWhiteSpace(options.referenceGameObjectPath) ? null : CompareReference(
+                renderer, animator, scope, componentIndex, options.referenceGameObjectPath, rest, baked,
+                selected, regionMask, covered, out referencePose);
+            if (selected.Count == 0 && reference == null)
+                return VRCForgeToolResult.Failed($"No vertices have dominant weights in boneRegion '{region}'.");
+
+            var chest = chestNames.Length == 0 ? null : SkinnedMeshChestMeasurement.Measure(renderer, animator, baked,
+                referencePose.renderer, referencePose.avatar, referencePose.baked, chestNames, exclusiveNames, options.measureChestShape);
+            var findings = new List<object>(CoverageFindings(measured, reference?.comparisonStatus));
+            var abnormalOrphans = reference?.newlyOrphanedVertexCount ?? orphans;
+            if (abnormalOrphans > 0)
+                findings.Add(new { code = "regional_vertices_orphaned", severity = "abnormal", orphanedVertexCount = abnormalOrphans });
+            if (chest?.coActive == true)
+                findings.Add(new { code = "mutually_exclusive_blendshapes_active", severity = "abnormal",
+                    chest.exclusiveBlendshapeNames, chest.activeBlendshapeNames });
+            if (collapsed > 0)
+                findings.Add(new { code = "regional_vertices_collapsed", severity = "abnormal", collapsedVertexCount = collapsed });
+            if (reference?.removedTriangleCount > 0)
+                findings.Add(new { code = "regional_triangles_removed", severity = "abnormal", removedTriangleCount = reference.removedTriangleCount });
+
+            var fitSample = chest?.FitIndices.Length > 0 ? chest.FitIndices :
+                footRegion ? Enumerable.Range(0, regionMask.Length).Where(index => regionMask[index] && covered[index]).ToArray() :
+                selected.Where(index => covered[index]).ToArray();
+            var layerFit = InspectSkinnedMeshDeformationTool.MeasureLayerFit(renderer, options, baked, bakedNormals, fitSample);
+            return VRCForgeToolResult.Completed("Inspected current baked humanoid-region geometry without changing clothing or assets.", new
+            {
+                action = "inspect_skinned_mesh_deformation", gameObjectPath = ComponentCrudCore.GetHierarchyPath(renderer.transform),
+                avatarPath = ComponentCrudCore.GetHierarchyPath(animator.transform), componentIndex, meshName = renderer.sharedMesh.name,
+                boneRegion = region, regionVertexCount = selected.Count, regionMeasuredVertexCount = measured, regionFiniteVertexCount = bakedFinite,
+                regionTopologyVertexCount = topologyVertexCount, regionOrphanedVertexCount = orphans,
+                regionReferencedFiniteVertexCount = surfaceFinite,
+                limbCoveringRendererPaths,
+                regionRestAabb = restFinite > 0 ? BoundsPayload(restBounds) : null,
+                regionBakedAabb = surfaceFinite > 0 ? BoundsPayload(bakedBounds) : null,
+                bakedToRestScaleRatio = surfaceFinite > 0 && restBounds.size.magnitude > 0f
+                    ? (float?)(bakedBounds.size.magnitude / restBounds.size.magnitude) : null,
+                collapsedVertexRatio = measured > 0 ? (float?)collapsed / measured : null,
+                referenceGeometry = reference,
+                chestGeometry = chest,
+                layerFit,
+                footGeometry = options.referencePlane == null ? null : MeasureFoot(
+                    renderer, animator, baked, region == "foot_left", options.referencePlane, shoePaths, referencePose),
+                geometryFindings = findings.ToArray(),
+                outfitsUntouchedNote = "No clothing GameObject activeSelf or renderer visibility was changed.",
+                geometryScope = "Current evaluated mesh and pose; unevaluated build-time drivers are not applied by this inspection."
+            });
+        }
+
+        internal static IEnumerable<object> CoverageFindings(int measuredVertexCount, string referenceComparisonStatus)
+        {
+            if (measuredVertexCount == 0)
+                yield return new { code = "regional_surface_unmeasurable", severity = "indeterminate", measuredVertexCount };
+            if (referenceComparisonStatus != null && referenceComparisonStatus != "comparable")
+                yield return new { code = "regional_reference_incompatible", severity = "indeterminate", referenceComparisonStatus };
+        }
+
+        private sealed class ReferenceGeometry
+        {
+            public string comparisonStatus { get; set; }
+            public string referenceGameObjectPath { get; set; }
+            public string referenceScenePath { get; set; }
+            public int referenceRegionVertexCount { get; set; }
+            public int currentRegionVertexCount { get; set; }
+            public int referenceTriangleCount { get; set; }
+            public int currentTriangleCount { get; set; }
+            public int? removedTriangleCount { get; set; }
+            public int? addedTriangleCount { get; set; }
+            public int referenceOrphanedVertexCount { get; set; }
+            public int currentOrphanedVertexCount { get; set; }
+            public int? newlyOrphanedVertexCount { get; set; }
+            public object displacement { get; set; }
+            public string topologyScope { get; set; }
+        }
+
+        private static ReferenceGeometry CompareReference(SkinnedMeshRenderer current, Animator currentAvatar,
+            HumanBodyBones[] scope, int componentIndex, string path, Vector3[] rest, Vector3[] baked, List<int> selected,
+            bool[] currentMask, bool[] currentCovered,
+            out (SkinnedMeshRenderer renderer, Animator avatar, Vector3[] baked) referencePose)
+        {
+            referencePose = default;
+            var target = ResolveExactObject(path);
+            var reference = ComponentCrudCore.ResolveComponent(target, typeof(SkinnedMeshRenderer), componentIndex) as SkinnedMeshRenderer;
+            if (reference == null || reference.sharedMesh == null || reference == current)
+                throw new ArgumentException("referenceGameObjectPath must identify a separate SkinnedMeshRenderer with a shared mesh.");
+            var referenceAvatar = reference.GetComponentInParent<Animator>(true);
+            if (referenceAvatar == null || !referenceAvatar.isHuman)
+                throw new ArgumentException("referenceGameObjectPath requires a reference Humanoid Animator.");
+
+            // Include the joint at the far end so seams contributing to this segment stay in scope.
+            var referenceMask = InfluencedVertices(reference, referenceAvatar, scope);
+            var referenceCovered = TriangleVertexCoverage(reference.sharedMesh);
+            var currentTriangles = RegionTriangles(current.sharedMesh, currentMask);
+            var referenceTriangles = RegionTriangles(reference.sharedMesh, referenceMask);
+            var result = new ReferenceGeometry
+            {
+                comparisonStatus = "incompatible_vertex_mapping",
+                referenceGameObjectPath = ComponentCrudCore.GetHierarchyPath(reference.transform),
+                referenceScenePath = reference.gameObject.scene.path,
+                referenceRegionVertexCount = referenceMask.Count(value => value),
+                currentRegionVertexCount = currentMask.Count(value => value),
+                referenceTriangleCount = referenceTriangles.Values.Sum(),
+                currentTriangleCount = currentTriangles.Values.Sum(),
+                currentOrphanedVertexCount = Enumerable.Range(0, currentMask.Length)
+                    .Count(index => currentMask[index] && !currentCovered[index]),
+                referenceOrphanedVertexCount = Enumerable.Range(0, referenceMask.Length)
+                    .Count(index => referenceMask[index] && !referenceCovered[index]),
+                topologyScope = "Triangle submeshes; a triangle is in scope when at least one vertex has a positive weight to the regional or endpoint bone."
+            };
+
+            // A topology-changing build can renumber vertices. Its counts above remain useful,
+            // but index-based differences are only defensible for the same indexed rest geometry.
+            if (!rest.SequenceEqual(reference.sharedMesh.vertices) || !currentMask.SequenceEqual(referenceMask))
+                return result;
+            result.comparisonStatus = "comparable";
+            result.removedTriangleCount = CountMissingTriangles(referenceTriangles, currentTriangles);
+            result.addedTriangleCount = CountMissingTriangles(currentTriangles, referenceTriangles);
+            result.newlyOrphanedVertexCount = Enumerable.Range(0, currentMask.Length)
+                .Count(index => currentMask[index] && referenceCovered[index] && !currentCovered[index]);
+            var referenceBaked = BakeVertices(reference);
+            referencePose = (reference, referenceAvatar, referenceBaked);
+            result.displacement = MeasureDisplacement(current, currentAvatar.transform, baked,
+                reference, referenceAvatar.transform, referenceBaked, selected.Where(index => currentCovered[index] && referenceCovered[index]).ToList());
+            return result;
+        }
+
+        internal static bool[] InfluencedVertices(SkinnedMeshRenderer renderer, Animator avatar, HumanBodyBones[] scope)
+        {
+            var regionBones = new HashSet<Transform>(scope.Select(avatar.GetBoneTransform).Where(bone => bone != null));
+            return InfluencedVertices(renderer, regionBones.Contains);
+        }
+
+        private static bool[] InfluencedVertices(SkinnedMeshRenderer renderer, Func<Transform, bool> matchesBone)
+        {
+            var mesh = renderer.sharedMesh;
+            var matchingBones = renderer.bones.Select(matchesBone).ToArray();
+            var counts = mesh.GetBonesPerVertex();
+            var weights = mesh.GetAllBoneWeights();
+            var result = new bool[mesh.vertexCount];
+            var cursor = 0;
+            for (var vertex = 0; vertex < counts.Length; vertex++)
+            {
+                var end = cursor + counts[vertex];
+                for (; cursor < end; cursor++)
+                {
+                    var weight = weights[cursor];
+                    if (weight.weight > 0f && matchingBones[weight.boneIndex])
+                        result[vertex] = true;
+                }
+            }
+            return result;
+        }
+
+        private static string[] FindLimbCoveringClothing(SkinnedMeshRenderer body, Animator avatar,
+            HumanBodyBones segment, string[] clothingPaths)
+        {
+            if (segment is not (HumanBodyBones.LeftUpperArm or HumanBodyBones.RightUpperArm
+                or HumanBodyBones.LeftLowerArm or HumanBodyBones.RightLowerArm
+                or HumanBodyBones.LeftUpperLeg or HumanBodyBones.RightUpperLeg
+                or HumanBodyBones.LeftLowerLeg or HumanBodyBones.RightLowerLeg))
+                throw new ArgumentException("clothingRendererPaths requires a sided upper arm, forearm, thigh, or calf region.");
+            var segmentBone = avatar.GetBoneTransform(segment);
+            if (segmentBone == null) throw new ArgumentException("The requested Humanoid limb bone is missing.");
+            var humanoidBones = new HashSet<Transform>(Enumerable.Range(0, (int)HumanBodyBones.LastBone)
+                .Select(index => avatar.GetBoneTransform((HumanBodyBones)index)).Where(bone => bone != null));
+            var garments = new HashSet<SkinnedMeshRenderer>();
+            var covering = new List<string>();
+            foreach (var path in clothingPaths)
+            {
+                var item = ResolveExactObject(path);
+                var renderers = item.GetComponents<SkinnedMeshRenderer>();
+                if (!item.transform.IsChildOf(avatar.transform) || renderers.Length != 1 || renderers[0] == body
+                    || !garments.Add(renderers[0]))
+                    throw new ArgumentException($"Clothing path must identify one distinct skinned garment under the avatar: '{path}'.");
+                var garment = renderers[0];
+                if (!garment.enabled || !garment.gameObject.activeInHierarchy || garment.forceRenderingOff) continue;
+                if (garment.sharedMesh == null || !garment.sharedMesh.isReadable)
+                    throw new ArgumentException($"Active clothing mesh is missing or unreadable: '{path}'.");
+                var weighted = InfluencedVertices(garment, bone =>
+                {
+                    for (; bone != null && !humanoidBones.Contains(bone); bone = bone.parent) { }
+                    return bone == segmentBone;
+                });
+                var surface = TriangleVertexCoverage(garment.sharedMesh);
+                if (Enumerable.Range(0, surface.Length).Any(index => surface[index] && weighted[index]))
+                    covering.Add(ComponentCrudCore.GetHierarchyPath(item.transform));
+            }
+            return covering.ToArray();
+        }
+
+        private static Dictionary<(int, int, int), int> RegionTriangles(Mesh mesh, bool[] included)
+        {
+            var result = new Dictionary<(int, int, int), int>();
+            for (var submesh = 0; submesh < mesh.subMeshCount; submesh++)
+            {
+                if (mesh.GetTopology(submesh) != MeshTopology.Triangles) continue;
+                var indices = mesh.GetTriangles(submesh);
+                for (var index = 0; index < indices.Length; index += 3)
+                {
+                    var a = indices[index];
+                    var b = indices[index + 1];
+                    var c = indices[index + 2];
+                    if (a == b || a == c || b == c || !included[a] && !included[b] && !included[c]) continue;
+                    if (a > b) (a, b) = (b, a);
+                    if (b > c) (b, c) = (c, b);
+                    if (a > b) (a, b) = (b, a);
+                    var key = (a, b, c);
+                    result.TryGetValue(key, out var count);
+                    result[key] = count + 1;
+                }
+            }
+            return result;
+        }
+
+        private static int CountMissingTriangles(Dictionary<(int, int, int), int> baseline,
+            Dictionary<(int, int, int), int> current)
+        {
+            var missing = 0;
+            foreach (var pair in baseline)
+            {
+                current.TryGetValue(pair.Key, out var count);
+                missing += Math.Max(0, pair.Value - count);
+            }
+            return missing;
+        }
+
+        internal static Vector3[] BakeVertices(SkinnedMeshRenderer renderer)
+        {
+            var baked = new Mesh();
+            try
+            {
+                renderer.BakeMesh(baked, false);
+                return baked.vertices;
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(baked);
+            }
+        }
+
+        private static object MeasureDisplacement(SkinnedMeshRenderer current, Transform currentRoot, Vector3[] currentVertices,
+            SkinnedMeshRenderer reference, Transform referenceRoot, Vector3[] referenceVertices, List<int> selected)
+        {
+            var currentOrientation = Quaternion.Inverse(currentRoot.rotation);
+            var referenceOrientation = Quaternion.Inverse(referenceRoot.rotation);
+            var offsets = new List<Vector3>(selected.Count);
+            foreach (var index in selected)
+            {
+                if (index >= currentVertices.Length || index >= referenceVertices.Length) continue;
+                var currentPoint = currentOrientation * (current.transform.TransformPoint(currentVertices[index]) - currentRoot.position);
+                var referencePoint = referenceOrientation * (reference.transform.TransformPoint(referenceVertices[index]) - referenceRoot.position);
+                var delta = currentPoint - referencePoint;
+                if (Finite(delta)) offsets.Add(delta);
+            }
+            return new
+            {
+                measuredVertexCount = offsets.Count,
+                magnitudeMetersP95 = Quantile(offsets.Select(offset => offset.magnitude), 0.95f),
+                signedMeters = new
+                {
+                    x = Distribution(offsets.Select(offset => offset.x)),
+                    y = Distribution(offsets.Select(offset => offset.y)),
+                    z = Distribution(offsets.Select(offset => offset.z))
+                },
+                coordinateSpace = "Meters along each Avatar root's positive X/Y/Z axes after aligning the roots. Compare matching poses for shape-only changes."
+            };
+        }
+
+        private static object Distribution(IEnumerable<float> values)
+        {
+            var sorted = values.OrderBy(value => value).ToArray();
+            return new { p05 = QuantileSorted(sorted, 0.05f), median = QuantileSorted(sorted, 0.50f), p95 = QuantileSorted(sorted, 0.95f) };
+        }
+
+        private static float? Quantile(IEnumerable<float> values, float percentile) =>
+            QuantileSorted(values.OrderBy(value => value).ToArray(), percentile);
+
+        private static float? QuantileSorted(float[] sorted, float percentile) =>
+            sorted.Length == 0 ? (float?)null : sorted[Mathf.RoundToInt((sorted.Length - 1) * percentile)];
+
+        private static GameObject ResolveExactObject(string path)
+        {
+            var target = ComponentCrudCore.ResolveGameObject(path);
+            if (!string.Equals(ComponentCrudCore.GetHierarchyPath(target.transform), path.Trim().Replace('\\', '/').Trim('/'),
+                    StringComparison.Ordinal))
+                throw new ArgumentException($"An exact hierarchy path is required: '{path}'.");
+            return target;
+        }
+
+        private static Vector3 ReadPlaneVector(JObject plane, string key)
+        {
+            if (!(plane[key] is JObject vector) || new[] { "x", "y", "z" }.Any(axis =>
+                    vector[axis] == null || vector[axis].Type != JTokenType.Float && vector[axis].Type != JTokenType.Integer))
+                throw new ArgumentException($"referencePlane.{key} must contain numeric x, y and z.");
+            var value = new Vector3(vector.Value<float>("x"), vector.Value<float>("y"), vector.Value<float>("z"));
+            if (!Finite(value)) throw new ArgumentException($"referencePlane.{key} must be finite.");
+            return value;
+        }
+
+        private static object MeasureFoot(SkinnedMeshRenderer body, Animator animator, Vector3[] baked, bool left,
+            JObject plane, string[] shoePaths, (SkinnedMeshRenderer renderer, Animator avatar, Vector3[] baked) referencePose)
+        {
+            var origin = ReadPlaneVector(plane, "point");
+            var normal = ReadPlaneVector(plane, "normal").normalized;
+            if (!Finite(normal) || normal == Vector3.zero)
+                throw new ArgumentException("referencePlane.normal must have a direction.");
+            var footBone = left ? HumanBodyBones.LeftFoot : HumanBodyBones.RightFoot;
+            var toeBone = left ? HumanBodyBones.LeftToes : HumanBodyBones.RightToes;
+            var foot = animator.GetBoneTransform(footBone);
+            if (foot == null) throw new ArgumentException("The requested Humanoid foot bone is missing.");
+            var bodySurface = FootSurface(body, animator, baked, footBone, toeBone);
+            var referenceAvatar = referencePose.avatar;
+            var referenceToCurrent = referenceAvatar == null ? Quaternion.identity :
+                animator.transform.rotation * Quaternion.Inverse(referenceAvatar.transform.rotation);
+            Vector3 Aligned(Vector3 point) => referenceAvatar == null ? point :
+                animator.transform.position + referenceToCurrent * (point - referenceAvatar.transform.position);
+            var referenceSurface = referenceAvatar == null ? null :
+                FootSurface(referencePose.renderer, referenceAvatar, referencePose.baked, footBone, toeBone)
+                    .ToDictionary(sample => sample.Key, sample => Aligned(sample.Value));
+            var axisAvatar = referenceAvatar ?? animator;
+            var axisSurface = referenceSurface ?? bodySurface;
+            var axisFoot = axisAvatar.GetBoneTransform(footBone);
+            var axisToes = axisAvatar.GetBoneTransform(toeBone);
+            if (axisFoot == null) throw new ArgumentException("The requested reference Humanoid foot bone is missing.");
+            var footOrigin = Aligned(axisFoot.position);
+            var footCenter = axisSurface.Count == 0 ? footOrigin :
+                axisSurface.Values.Aggregate(Vector3.zero, (sum, point) => sum + point) / axisSurface.Count;
+            var direction = Vector3.ProjectOnPlane((axisToes == null ? footCenter : Aligned(axisToes.position)) - footOrigin, normal).normalized;
+            var longitudinal = direction == Vector3.zero ? Array.Empty<int>() : axisSurface
+                .OrderBy(sample => Vector3.Dot(sample.Value - footOrigin, direction)).Select(sample => sample.Key).ToArray();
+            float Height(Vector3 point) => Vector3.Dot(point - origin, normal);
+            var samplesPerEnd = (longitudinal.Length + 2) / 3;
+            var heel = longitudinal.Take(samplesPerEnd).Where(bodySurface.ContainsKey).ToArray();
+            var forefoot = longitudinal.Skip(longitudinal.Length - samplesPerEnd).Where(bodySurface.ContainsKey).ToArray();
+            var sole = new List<float>();
+            var resolvedShoes = new List<string>();
+            var inactiveShoes = new List<string>();
+
+            if (shoePaths.Length != 0)
+            {
+                var opposite = animator.GetBoneTransform(left ? HumanBodyBones.RightFoot : HumanBodyBones.LeftFoot);
+                if (opposite == null) throw new ArgumentException("Both Humanoid foot bones are required to scope shoe vertices to one side.");
+                var sideDirection = Vector3.ProjectOnPlane(foot.position - opposite.position, normal).normalized;
+                if (sideDirection == Vector3.zero) throw new ArgumentException("The reference plane cannot separate the Humanoid feet.");
+                var midpoint = (foot.position + opposite.position) * 0.5f;
+                foreach (var path in shoePaths)
+                {
+                    var target = ResolveExactObject(path);
+                    var renderers = target.GetComponents<Renderer>();
+                    if (renderers.Length != 1 || !target.transform.IsChildOf(animator.transform) || renderers[0] == body)
+                        throw new ArgumentException($"Each footwear path must identify one separate Renderer below the current Humanoid: '{path}'.");
+                    var resolvedPath = ComponentCrudCore.GetHierarchyPath(target.transform);
+                    if (!target.activeInHierarchy || !renderers[0].enabled)
+                    {
+                        inactiveShoes.Add(resolvedPath);
+                        continue;
+                    }
+                    var mesh = renderers[0] is SkinnedMeshRenderer skinned ? skinned.sharedMesh :
+                        renderers[0] is MeshRenderer ? target.GetComponent<MeshFilter>()?.sharedMesh : null;
+                    if (mesh == null) throw new ArgumentException($"Footwear needs a readable mesh: '{path}'.");
+                    var points = renderers[0] is SkinnedMeshRenderer shoe ? BakeVertices(shoe) : mesh.vertices;
+                    foreach (var sample in SurfaceVertices(mesh, points, target.transform))
+                    {
+                        if (Vector3.Dot(sample.point - midpoint, sideDirection) > 0f) sole.Add(Height(sample.point));
+                    }
+                    resolvedShoes.Add(resolvedPath);
+                }
+            }
+            var heelHeights = heel.Select(index => Height(bodySurface[index])).ToArray();
+            var forefootHeights = forefoot.Select(index => Height(bodySurface[index])).ToArray();
+            return new
+            {
+                side = left ? "left" : "right",
+                referencePlane = new { point = VectorPayload(origin), normal = VectorPayload(normal), contactToleranceMeters = PlaneToleranceMeters },
+                longitudinalAxisSource = direction == Vector3.zero ? "unavailable" : axisToes == null ? "foot_surface_centroid" : "toe_bone",
+                longitudinalSampleSource = referenceSurface == null ? "current_surface" : "indexed_reference_surface",
+                heelSampleCount = heel.Length, forefootSampleCount = forefoot.Length, soleSampleCount = sole.Count,
+                heelHeightMeters = Quantile(heelHeights, 0.50f),
+                forefootHeightMeters = Quantile(forefootHeights, 0.50f),
+                heelHeightRange = HeightRange(heelHeights),
+                forefootHeightRange = HeightRange(forefootHeights),
+                soleHeightRange = HeightRange(sole),
+                soleLowestPointRelation = sole.Count == 0 ? "unavailable" : PlaneRelation(sole.Min()),
+                referenceHeelHeightMeters = referenceSurface == null ? null : Quantile(heel.Select(index => Height(referenceSurface[index])), 0.50f),
+                referenceForefootHeightMeters = referenceSurface == null ? null : Quantile(forefoot.Select(index => Height(referenceSurface[index])), 0.50f),
+                heelDeltaFromReferenceMeters = referenceSurface == null ? null : Quantile(heel.Select(index => Height(bodySurface[index]) - Height(referenceSurface[index])), 0.50f),
+                forefootDeltaFromReferenceMeters = referenceSurface == null ? null : Quantile(forefoot.Select(index => Height(bodySurface[index]) - Height(referenceSurface[index])), 0.50f),
+                soleHeightMeters = sole.Count == 0 ? (float?)null : sole.Min(),
+                footwearRendererPaths = resolvedShoes.ToArray(),
+                inactiveFootwearRendererPaths = inactiveShoes.ToArray(),
+                heightScope = "Signed distance along the stated world plane normal. Heel and forefoot use medians of the posterior and anterior thirds, paired by reference vertex when available. Sole is the lowest sampled active footwear point on this side."
+            };
+        }
+
+        internal sealed class PlaneHeightRange
+        {
+            public float? minimumMeters { get; set; }
+            public float? maximumMeters { get; set; }
+            public int belowPlaneCount { get; set; }
+            public int onPlaneCount { get; set; }
+            public int abovePlaneCount { get; set; }
+            public string relation { get; set; }
+        }
+
+        private const float PlaneToleranceMeters = 0.00005f;
+
+        private static string PlaneRelation(float height) =>
+            height < -PlaneToleranceMeters ? "below_plane" : height > PlaneToleranceMeters ? "above_plane" : "on_plane";
+
+        internal static PlaneHeightRange HeightRange(IReadOnlyCollection<float> heights)
+        {
+            var result = new PlaneHeightRange { relation = "unavailable" };
+            if (heights.Count == 0) return result;
+            result.minimumMeters = heights.Min();
+            result.maximumMeters = heights.Max();
+            result.belowPlaneCount = heights.Count(value => value < -PlaneToleranceMeters);
+            result.abovePlaneCount = heights.Count(value => value > PlaneToleranceMeters);
+            result.onPlaneCount = heights.Count - result.belowPlaneCount - result.abovePlaneCount;
+            result.relation = result.belowPlaneCount > 0 && result.abovePlaneCount > 0 ? "straddles_plane" :
+                result.belowPlaneCount > 0 ? "below_plane" : result.abovePlaneCount > 0 ? "above_plane" : "on_plane";
+            return result;
+        }
+
+        internal static bool[] TriangleVertexCoverage(Mesh mesh)
+        {
+            var covered = new bool[mesh.vertexCount];
+            for (var submesh = 0; submesh < mesh.subMeshCount; submesh++)
+            {
+                if (mesh.GetTopology(submesh) != MeshTopology.Triangles) continue;
+                var indices = mesh.GetTriangles(submesh);
+                for (var i = 0; i < indices.Length; i += 3)
+                {
+                    var a = indices[i];
+                    var b = indices[i + 1];
+                    var c = indices[i + 2];
+                    if (a == b || a == c || b == c) continue;
+                    covered[a] = covered[b] = covered[c] = true;
+                }
+            }
+            return covered;
+        }
+
+        private static Dictionary<int, Vector3> FootSurface(SkinnedMeshRenderer body, Animator avatar, Vector3[] baked,
+            HumanBodyBones footBone, HumanBodyBones toeBone)
+        {
+            var foot = avatar.GetBoneTransform(footBone);
+            var toes = avatar.GetBoneTransform(toeBone);
+            var bones = body.bones;
+            var weights = body.sharedMesh.boneWeights;
+            return SurfaceVertices(body.sharedMesh, baked, body.transform).Where(sample =>
+                sample.index < weights.Length && IsFootBone(DominantBone(weights[sample.index]), bones, foot, toes))
+                .ToDictionary(sample => sample.index, sample => sample.point);
+        }
+
+        private static bool IsFootBone(int index, Transform[] bones, Transform foot, Transform toes) =>
+            index >= 0 && index < bones.Length && bones[index] != null && (bones[index] == foot || bones[index] == toes);
+
+        private static IEnumerable<(int index, Vector3 point)> SurfaceVertices(Mesh mesh, Vector3[] vertices, Transform transform)
+        {
+            var covered = TriangleVertexCoverage(mesh);
+            for (var index = 0; index < vertices.Length && index < covered.Length; index++)
+            {
+                if (!covered[index]) continue;
+                var point = transform.TransformPoint(vertices[index]);
+                if (Finite(point)) yield return (index, point);
+            }
+        }
+    }
+}
