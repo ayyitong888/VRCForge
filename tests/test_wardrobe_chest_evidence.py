@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -17,7 +18,9 @@ GARMENT_SHAPES = ("Cloth profile 1", "Cloth profile 2")
 MOTIONS = ("Assets/Left.anim", "Assets/Right.anim")
 
 
-def _fixture(names, active, garment_active, *, author_choices=True, author_allows_stack=False):
+def _fixture(names, active, garment_active, *, author_choices=True, author_allows_stack=False,
+             source_names=None, requested_names=None, has_geometry=True, fx_only=False):
+    detected = list(names if source_names is None else source_names)
     states = [{"state_path": str(i), "clip_paths": [clip], "motion_type": "AnimationClip",
                "motion_name": clip, "write_default_values": False} for i, clip in enumerate(MOTIONS)]
     scan = {"ok": True, "avatar_path": AVATAR, "controller_path": "Assets/FX.controller",
@@ -32,6 +35,10 @@ def _fixture(names, active, garment_active, *, author_choices=True, author_allow
             "prefabPath": "Assets/Avatar.prefab", "menuPath": "Assets/Menu.asset",
             "items": [{"source": "menu_control", "controlType": "Toggle", "parameterName": PARAMETER,
                        "value": i, "valueType": "Int"} for i in range(2)] if author_choices else []}
+    if fx_only:
+        scan["author_menu"].update(menuPath=None, items=[])
+        for transition in scan["layers"][0]["transitions"]:
+            transition.update(transition_kind="any_state", from_state_machine_path="", duration=0)
     live = {"avatars": [{"avatarPath": AVATAR, "renderers": [
         {"rendererPath": path, "blendshapes": [{"name": name, "currentWeight": value} for name, value in zip(shape_names, weights)]}
         for path, shape_names, weights in ((BODY, names, active), (GARMENT, GARMENT_SHAPES, garment_active))
@@ -45,6 +52,10 @@ def _fixture(names, active, garment_active, *, author_choices=True, author_allow
         if tool == review.LAYERS:
             assert args["gameObjectPath"] == BODY
             assert args["orderedLayerRendererPaths"] == [GARMENT]
+        if tool == FX_SCAN and args.get("measureSourceChestSizeKeys") and has_geometry:
+            defaults = scan["author_prefab_blendshape_defaults"]
+            defaults["sourceSizing"] = {"status": "measured", "keys": [{"name": name} for name in detected]}
+            defaults["weights"] = [row for row in defaults["weights"] if row["name"] in detected]
         if tool != ANIMATION_BINDINGS:
             return {FX_SCAN: scan, review.WEIGHTS: live, review.LAYERS: fit}[tool]
         selectors = args["bindingSelectors"]
@@ -60,9 +71,13 @@ def _fixture(names, active, garment_active, *, author_choices=True, author_allow
                               "property_name": f"blendShape.{name}", "binding_kind": "float_curve", "keyOffset": 0,
                               "keyframe_count": 1, "keys": [{"time": 0, "value": 30 if MOTIONS.index(clip) == i
                                                             or author_allows_stack and clip == MOTIONS[1] else 0}]}
-                             for clip in clips for i, name in enumerate(shape_names)]}
+                             for clip in clips for i, name in enumerate(shape_names)
+                             if not selectors[0].get("propertyName")
+                             or {"path": renderer, "componentType": "UnityEngine.SkinnedMeshRenderer",
+                                 "propertyName": f"blendShape.{name}"} in selectors]}
 
-    return review.collect_chest_evidence(read, "project", AVATAR, [BODY, GARMENT], list(names))
+    return review.collect_chest_evidence(read, "project", AVATAR, [BODY, GARMENT],
+                                        list(names if requested_names is None else requested_names))
 
 
 @pytest.mark.parametrize("names", [BASE_SHAPES, ("Alternative ridge", "Alternative smooth")])
@@ -84,13 +99,63 @@ def test_default_prefab_and_single_active_curve_do_not_prove_exclusivity():
     evidence = _fixture(BASE_SHAPES, (30, 30), (0, 30), author_choices=False)
     assert evidence["authorDefaults"]["status"] == "observed"
     assert evidence["authorSelectors"] == []
-    assert evidence["outfitFinding"]["status"] == "insufficient_evidence"
+    assert evidence["outfitFinding"] == {
+        "status": "possible_stack", "activeWeights": {name: 30 for name in BASE_SHAPES},
+        "message": "可能叠开，也可能是作者的叠加式设计，请确认",
+    }
+    assert not review.make_chest_observation(evidence, "capture-1", "未见异常")["blocksCompletion"]
 
 
 def test_authored_coactive_keys_are_a_valid_option():
     evidence = _fixture(BASE_SHAPES, (30, 30), (30, 30), author_allows_stack=True)
     assert evidence["authorSelectors"][0]["exclusivePairs"] == []
-    assert evidence["outfitFinding"]["status"] == "normal"
+    assert evidence["outfitFinding"]["status"] == "possible_stack"
+    assert not review.make_chest_observation(evidence, "capture-1", "未见异常")["blocksCompletion"]
+
+
+def test_complete_immediate_author_fx_proves_alternatives_without_menu(monkeypatch):
+    evidence = _fixture(BASE_SHAPES, (30, 60), (0, 30), fx_only=True)
+    assert evidence["outfitFinding"] == {"status": "exclusive_stack", "activeKeys": sorted(BASE_SHAPES),
+                                         "authorSelector": PARAMETER}
+    monkeypatch.setenv("VRCFORGE_WARDROBE_CHEST_SOURCE_GEOMETRY", "0")
+    legacy = _fixture(BASE_SHAPES, (30, 60), (0, 30), fx_only=True)
+    assert legacy["outfitFinding"]["status"] == "insufficient_evidence"
+
+
+def test_dictionary_only_proves_exact_pairs_from_the_source_prefab(tmp_path, monkeypatch):
+    rules = tmp_path / "avatar-rules.json"
+    rules.write_text(json.dumps({"avatars": {"avatar": ["alias"]}, "chestSizeExclusivity": {
+        "Assets/Avatar.prefab": [list(BASE_SHAPES)],
+        "Assets/Other.prefab": [["Fold", "Surface"]],
+    }}), encoding="utf-8")
+    monkeypatch.setenv("VRCFORGE_AVATAR_ALIAS_PATH", str(rules))
+    found = _fixture(BASE_SHAPES, (30, 60), (30, 0), author_choices=False, requested_names=[])
+    assert found["outfitFinding"] == {"status": "exclusive_stack", "activeKeys": sorted(BASE_SHAPES),
+                                     "source": "avatar_dictionary"}
+    assert review.make_chest_observation(found, "capture-1", "未见异常")["blocksCompletion"]
+    assert _fixture(("Fold", "Surface"), (30, 60), (30, 0), author_choices=False)["outfitFinding"]["status"] == "possible_stack"
+    monkeypatch.setenv("VRCFORGE_WARDROBE_CHEST_DICTIONARY", "0")
+    assert _fixture(BASE_SHAPES, (30, 60), (30, 0), author_choices=False)["outfitFinding"]["status"] == "possible_stack"
+
+
+def test_only_measured_size_keys_take_part_and_intermediate_weight_is_allowed():
+    physical = ("surface-a", "surface-b", "active-lift", "active-shrink")
+    found = _fixture(physical, (60, 0, 75, 75), (30, 0), author_choices=False,
+                     source_names=physical[:2], requested_names=physical[2:])
+    assert found["chestSizeKeys"] == list(physical[:2])
+    assert found["blendshapeNames"] == list(physical[2:])
+    assert found["outfitFinding"]["status"] == "normal"
+    assert found["liveWeights"][BODY]["surface-a"] == 60
+
+
+def test_missing_source_geometry_is_not_replaced_by_named_candidates(monkeypatch):
+    found = _fixture(BASE_SHAPES, (30, 30), (30, 0), has_geometry=False)
+    assert found["chestSizeKeys"] == [] and found["outfitFinding"] == {
+        "status": "insufficient_evidence", "reason": "source_chest_geometry_unavailable",
+    }
+    monkeypatch.setenv("VRCFORGE_WARDROBE_CHEST_SOURCE_GEOMETRY", "0")
+    legacy = _fixture(BASE_SHAPES, (30, 30), (30, 0), author_choices=False, has_geometry=False)
+    assert "chestSizeKeys" not in legacy and legacy["outfitFinding"]["status"] == "insufficient_evidence"
 
 
 def test_capture_receipt_exposes_measured_verdict_and_layer_counts_to_model(monkeypatch):

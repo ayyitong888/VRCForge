@@ -249,6 +249,7 @@ def scan_fx_animator_sync(params: dict[str, Any]) -> dict[str, Any]:
     params = params or {}
     source_renderer = params.get("authorDefaultsRendererPath")
     source_shapes = params.get("authorDefaultsBlendshapeNames")
+    measure_source = params.get("measureSourceChestSizeKeys") is True
     return run_unity_artifact_scan_sync(
         params,
         "vrc_scan_fx_animator",
@@ -257,7 +258,8 @@ def scan_fx_animator_sync(params: dict[str, Any]) -> dict[str, Any]:
             "controllerPath": str(params.get("controller_path") or params.get("controllerPath") or "").strip(),
             "refreshAssets": False,
             **({"authorDefaultsRendererPath": source_renderer, "authorDefaultsBlendshapeNames": source_shapes}
-               if source_renderer and source_shapes else {}),
+               if source_renderer and (source_shapes or measure_source) else {}),
+            **({"measureSourceChestSizeKeys": True} if measure_source else {}),
         },
         "FX animator scan",
         payload_transform=lambda payload: _summarize_fx_write_defaults(payload, only=params.get("writeDefaultsOnly") is True),

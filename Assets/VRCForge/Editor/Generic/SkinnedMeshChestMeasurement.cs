@@ -54,6 +54,126 @@ namespace VRCForge.Editor
             public float? skinContourMeters { get; set; }
         }
 
+        internal sealed class SizeKey
+        {
+            public string name { get; set; }
+            public int index { get; set; }
+            public float authoredFrameWeight { get; set; }
+            public float chestDisplacementShare { get; set; }
+            public float projectionDeltaMeters { get; set; }
+            public float? tapeDeltaMeters { get; set; }
+        }
+
+        internal sealed class SourceSizing
+        {
+            public string status { get; set; }
+            public int testedShapeCount { get; set; }
+            public SizeKey[] keys { get; set; } = Array.Empty<SizeKey>();
+        }
+
+        internal static SourceSizing ClassifySourceSizeKeys(SkinnedMeshRenderer source, Mesh mesh)
+        {
+            var animator = source.GetComponentInParent<Animator>(true);
+            if (animator == null || !animator.isHuman || !mesh.isReadable)
+                return new SourceSizing { status = "source_geometry_unavailable" };
+            var rest = mesh.vertices;
+            var frame = new Frame(animator, source, rest);
+            var torso = frame.Torso();
+            var chestBone = animator.GetBoneTransform(HumanBodyBones.Chest);
+            var spineBone = animator.GetBoneTransform(HumanBodyBones.Spine);
+            var neckBone = animator.GetBoneTransform(HumanBodyBones.Neck);
+            if (chestBone == null || spineBone == null || neckBone == null)
+                return new SourceSizing { status = "source_chest_bones_unavailable" };
+            var chest = frame.Point(chestBone.position);
+            var spine = frame.Point(spineBone.position);
+            var neck = frame.Point(neckBone.position);
+            var torsoHeight = neck.y - spine.y;
+            if (torsoHeight <= WeldMeters)
+                return new SourceSizing { status = "source_chest_axis_unavailable" };
+
+            var points = frame.MeshPoints(source, rest);
+            var faces = TriangleIndices(mesh);
+            var covered = SkinnedMeshRegionInspection.TriangleVertexCoverage(mesh);
+            var influenced = SkinnedMeshRegionInspection.InfluencedVertices(source, animator, InfluenceBones);
+            var anterior = new bool[points.Length];
+            var side = new bool[points.Length];
+            var frontRadius = new float[points.Length];
+            for (var i = 0; i < points.Length; i++)
+            {
+                var point = points[i];
+                var center = CenterAtHeight(torso, point.y);
+                frontRadius[i] = point.z - center.y;
+                anterior[i] = covered[i] && influenced[i] && frontRadius[i] > torsoHeight * 0.08f &&
+                    point.y > Mathf.Lerp(spine.y, chest.y, 0.25f) && point.y < Mathf.Lerp(chest.y, neck.y, 0.90f);
+                side[i] = point.x >= center.x;
+            }
+            if (anterior.Count(value => value) < 6)
+                return new SourceSizing { status = "source_chest_surface_unavailable" };
+
+            var deltas = new Vector3[points.Length];
+            var deformed = new Vector3[points.Length];
+            var localOrigin = frame.Point(source.transform.position);
+            var keys = new List<SizeKey>();
+            for (var shape = 0; shape < mesh.blendShapeCount; shape++)
+            {
+                SizeKey key = null;
+                for (var sample = 0; sample < mesh.GetBlendShapeFrameCount(shape); sample++)
+                {
+                    mesh.GetBlendShapeFrameVertices(shape, sample, deltas, null, null);
+                    var left = new List<int>();
+                    var right = new List<int>();
+                    float total = 0, chestMotion = 0, horizontal = 0, collapse = 0;
+                    for (var i = 0; i < points.Length; i++)
+                    {
+                        deformed[i] = points[i];
+                        if (!covered[i] || deltas[i].sqrMagnitude == 0f) continue;
+                        var delta = frame.Point(source.transform.TransformPoint(deltas[i])) - localOrigin;
+                        deformed[i] += delta;
+                        var distance = delta.magnitude;
+                        total += distance;
+                        if (!anterior[i]) continue;
+                        chestMotion += distance;
+                        horizontal += new Vector2(delta.x, delta.z).magnitude;
+                        if (frontRadius[i] + delta.z < frontRadius[i] * 0.15f) collapse += distance;
+                        if (distance >= torsoHeight * 0.002f) (side[i] ? right : left).Add(i);
+                    }
+                    // Use displacement across the entire source surface to reject broadly driven keys.
+                    // A pure vertical shift or collapse into the skeleton has a separate failure condition.
+                    if (chestMotion <= WeldMeters || chestMotion <= total * 0.5f ||
+                        horizontal < chestMotion * 0.10f || collapse > chestMotion * 0.35f) continue;
+
+                    var priorPeak = Vector3.zero;
+                    var nextPeak = Vector3.zero;
+                    var sideCount = 0;
+                    foreach (var vertices in new[] { left, right })
+                    {
+                        if (vertices.Count < 3) continue;
+                        var indices = vertices.ToArray();
+                        var prior = ForemostPatch(points, faces, indices);
+                        var next = ForemostPatch(deformed, faces, indices);
+                        if (prior.count < 3 || next.count < 3) continue;
+                        priorPeak += prior.mean;
+                        nextPeak += next.mean;
+                        sideCount++;
+                    }
+                    if (sideCount == 0) continue;
+                    priorPeak /= sideCount;
+                    nextPeak /= sideCount;
+                    var projection = nextPeak.z - priorPeak.z;
+                    var tapeDelta = MeasureTape(deformed, faces, nextPeak.y, torso).tapeMeters -
+                        MeasureTape(points, faces, priorPeak.y, torso).tapeMeters;
+                    if (Mathf.Abs(projection) < torsoHeight * 0.006f &&
+                        (!tapeDelta.HasValue || Mathf.Abs(tapeDelta.Value) < torsoHeight * 0.02f)) continue;
+                    key = new SizeKey { name = mesh.GetBlendShapeName(shape), index = shape,
+                        authoredFrameWeight = mesh.GetBlendShapeFrameWeight(shape, sample),
+                        chestDisplacementShare = chestMotion / total, projectionDeltaMeters = projection,
+                        tapeDeltaMeters = tapeDelta };
+                }
+                if (key != null) keys.Add(key);
+            }
+            return new SourceSizing { status = "measured", testedShapeCount = mesh.blendShapeCount, keys = keys.ToArray() };
+        }
+
         private sealed class ChestSide
         {
             public string side { get; set; }

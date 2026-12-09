@@ -39,6 +39,9 @@ namespace VRCForge.Editor
             [VRCForgeInput("Exact blendshape names to read on the selected renderer's source prefab.", IsRequired = false)]
             public List<string> authorDefaultsBlendshapeNames { get; set; }
 
+            [VRCForgeInput("Identify chest size shapes from the selected renderer's source mesh geometry.", IsRequired = false)]
+            public bool measureSourceChestSizeKeys { get; set; }
+
             [VRCForgeInput("Asset-relative or absolute output path. Leave empty to skip writing JSON.", IsRequired = false)]
             public string outputPath { get; set; } = DefaultOutputPath;
 
@@ -62,7 +65,8 @@ namespace VRCForge.Editor
             try
             {
                 var payload = BuildFxAnimatorPayload(parameters.avatarPath ?? "", parameters.controllerPath ?? "",
-                    parameters.authorDefaultsRendererPath, parameters.authorDefaultsBlendshapeNames);
+                    parameters.authorDefaultsRendererPath, parameters.authorDefaultsBlendshapeNames,
+                    parameters.measureSourceChestSizeKeys);
                 var requestedPath = parameters.outputPath ?? "";
                 if (!string.IsNullOrWhiteSpace(requestedPath))
                 {
@@ -85,7 +89,8 @@ namespace VRCForge.Editor
         }
 
         private static FxAnimatorPayload BuildFxAnimatorPayload(string avatarPath, string controllerPath,
-            string authorDefaultsRendererPath = null, List<string> authorDefaultsBlendshapeNames = null)
+            string authorDefaultsRendererPath = null, List<string> authorDefaultsBlendshapeNames = null,
+            bool measureSourceChestSizeKeys = false)
         {
             var descriptor = string.IsNullOrWhiteSpace(controllerPath) ? ResolveAvatarDescriptor(avatarPath) : null;
             var authorDescriptor = authorDefaultsRendererPath != null && descriptor != null
@@ -94,14 +99,14 @@ namespace VRCForge.Editor
                 ? AvatarAuthoringCrudCore.GetFxController(authorAvatar) : null;
             var controller = !string.IsNullOrWhiteSpace(controllerPath)
                 ? LoadController(controllerPath)
-                : sourceController ?? ResolveFxController(descriptor);
-            var controllerAssetPath = AssetDatabase.GetAssetPath(controller);
+                : sourceController ?? ResolveFxController(descriptor, required: !measureSourceChestSizeKeys);
+            var controllerAssetPath = controller != null ? AssetDatabase.GetAssetPath(controller) : "";
             var layers = new List<LayerItem>();
             var allTransitions = new List<TransitionItem>();
             var clipMap = new Dictionary<string, ClipItem>(StringComparer.OrdinalIgnoreCase);
             var usedParameters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            foreach (var layer in controller.layers ?? Array.Empty<AnimatorControllerLayer>())
+            foreach (var layer in controller?.layers ?? Array.Empty<AnimatorControllerLayer>())
             {
                 var layerStates = new List<StateItem>();
                 var layerTransitions = new List<TransitionItem>();
@@ -143,7 +148,7 @@ namespace VRCForge.Editor
                 allTransitions.AddRange(layerTransitions);
             }
 
-            var controllerParameters = (controller.parameters ?? Array.Empty<AnimatorControllerParameter>())
+            var controllerParameters = (controller?.parameters ?? Array.Empty<AnimatorControllerParameter>())
                 .Select(parameter => new ControllerParameterItem
                 {
                     name = parameter.name,
@@ -167,10 +172,10 @@ namespace VRCForge.Editor
                 unity_project = Directory.GetParent(Application.dataPath)?.Name ?? "UnknownProject",
                 avatar_name = descriptor != null ? descriptor.name : "",
                 avatar_path = descriptor != null ? GetTransformPath(descriptor.transform) : "",
-                controller_name = controller.name,
+                controller_name = controller != null ? controller.name : "",
                 controller_path = controllerAssetPath,
                 author_prefab_blendshape_defaults = ReadAuthorPrefabBlendshapeDefaults(
-                    descriptor, authorDefaultsRendererPath, authorDefaultsBlendshapeNames),
+                    descriptor, authorDefaultsRendererPath, authorDefaultsBlendshapeNames, measureSourceChestSizeKeys),
                 author_menu = sourceController != null
                     ? AvatarControlScanner.ReadAuthorMenu(authorDescriptor, GetTransformPath(descriptor.transform)) : null,
                 layers = layers,
@@ -191,9 +196,10 @@ namespace VRCForge.Editor
         }
 
         private static object ReadAuthorPrefabBlendshapeDefaults(
-            Component descriptor, string rendererPath, List<string> names)
+            Component descriptor, string rendererPath, List<string> names, bool measureSourceChestSizeKeys)
         {
-            if (descriptor == null || string.IsNullOrEmpty(rendererPath) || names == null || names.Count == 0)
+            if (descriptor == null || string.IsNullOrEmpty(rendererPath) ||
+                (!measureSourceChestSizeKeys && (names == null || names.Count == 0)))
                 return null;
 
             var renderers = descriptor.GetComponentsInChildren<SkinnedMeshRenderer>(true)
@@ -209,8 +215,11 @@ namespace VRCForge.Editor
             if (string.IsNullOrEmpty(assetPath))
                 return null;
 
+            var sourceSizing = measureSourceChestSizeKeys
+                ? SkinnedMeshChestMeasurement.ClassifySourceSizeKeys(source, source.sharedMesh) : null;
+            var selected = sourceSizing != null ? sourceSizing.keys.Select(key => key.name) : names;
             var weights = new List<object>();
-            foreach (var name in names.Distinct(StringComparer.Ordinal))
+            foreach (var name in selected.Distinct(StringComparer.Ordinal))
             {
                 if (string.IsNullOrEmpty(name))
                     return null;
@@ -222,6 +231,8 @@ namespace VRCForge.Editor
                     return null;
                 weights.Add(new { name, weight });
             }
+            if (sourceSizing != null)
+                return new { assetPath, rendererPath, weights, sourceSizing };
             return new { assetPath, rendererPath, weights };
         }
 
@@ -555,12 +566,14 @@ namespace VRCForge.Editor
             return AvatarAuthoringCrudCore.ResolveAvatarDescriptor(avatarPath);
         }
 
-        private static AnimatorController ResolveFxController(Component descriptor)
+        private static AnimatorController ResolveFxController(Component descriptor, bool required)
         {
             var avatar = descriptor as VRC.SDK3.Avatars.Components.VRCAvatarDescriptor
                 ?? throw new InvalidOperationException("The selected component is not a VRChat avatar descriptor.");
-            return AvatarAuthoringCrudCore.GetFxController(avatar)
-                ?? throw new InvalidOperationException("No FX AnimatorController found on the avatar.");
+            var controller = AvatarAuthoringCrudCore.GetFxController(avatar);
+            if (required && controller == null)
+                throw new InvalidOperationException("No FX AnimatorController found on the avatar.");
+            return controller;
         }
 
         private static bool ContainsAny(string value, params string[] keywords)

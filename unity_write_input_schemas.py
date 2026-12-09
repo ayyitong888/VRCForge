@@ -731,13 +731,13 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "focusRegion": {"type": "string", "enum": list(get_args(FocusRegion)), "description": "Automatically frame this humanoid region with cameraMode=framed. Use angle to choose the viewpoint."},
             "focusRendererPath": {"type": "string", "minLength": 1, "description": "Exact Renderer hierarchy path on the selected Avatar for automatic close-up framing."},
             "wardrobeChest": {
-                "type": "object", "additionalProperties": False, "required": ["orderedLayerRendererPaths", "blendshapeNames"],
+                "type": "object", "additionalProperties": False, "required": ["orderedLayerRendererPaths"],
                 "description": "Wardrobe chest review. Reads live weights, author FX/menu/prefab and clothing crossings before taking the framed chest close-up.",
                 "properties": {
                     "orderedLayerRendererPaths": {"type": "array", "minItems": 1, "maxItems": 12,
                         "items": {"type": "string"}, "description": "Exact renderer paths, body first, followed by enabled layers from inside to outside."},
                     "blendshapeNames": {"type": "array", "minItems": 1, "maxItems": 32,
-                        "items": {"type": "string"}, "description": "Exact chest shape names to measure, including the suspected active keys."},
+                        "items": {"type": "string"}, "description": "Optional exact keys referenced by the current TODO. Size keys are measured on the source mesh, including any additional candidates."},
                 },
             },
             "cameraMode": {"type": "string", "enum": ["framed", "free"], "default": "framed", "description": "Use framed for angle or framing presets, or free for an explicit position, target and projection."},

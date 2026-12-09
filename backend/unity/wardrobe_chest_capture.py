@@ -8,7 +8,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from backend.common.values import ensure_dict_payload, extract_tool_result_payload
 from backend.tasks.todo_wardrobe_evidence import ANIMATION_BINDINGS, FX_SCAN
-from backend.tasks.wardrobe_chest_evidence import LAYERS, WEIGHTS, chest_review_enabled, collect_chest_evidence, summarize_layer_fit
+from backend.tasks.wardrobe_chest_evidence import (
+    LAYERS, WEIGHTS, chest_review_enabled, collect_chest_evidence, source_chest_size_enabled, summarize_layer_fit,
+)
 from backend.unity import inspection, skinning
 from dashboard_api_models import VisionCaptureRequest
 from unity_shared_input_schemas import FocusRegion
@@ -18,7 +20,7 @@ from vrchat_blendshape_agent import Settings, invoke_unity_mcp
 class _WardrobeChestRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     layer_paths: list[str] = Field(alias="orderedLayerRendererPaths", min_length=1, max_length=12)
-    names: list[str] = Field(alias="blendshapeNames", min_length=1, max_length=32)
+    names: list[str] = Field(default_factory=list, alias="blendshapeNames", max_length=32)
 
 
 class ToolCaptureRequest(VisionCaptureRequest):
@@ -40,6 +42,7 @@ class ToolCaptureRequest(VisionCaptureRequest):
                     or self.capture_scope != "avatar" or self.camera_mode != "framed"
                     or any(not path.startswith(avatar + "/") for path in self.wardrobe_chest.layer_paths)
                     or len(set(self.wardrobe_chest.layer_paths)) != len(self.wardrobe_chest.layer_paths)
+                    or (not self.wardrobe_chest.names and not source_chest_size_enabled())
                     or len(set(self.wardrobe_chest.names)) != len(self.wardrobe_chest.names)
                     or any(not name.strip() for name in self.wardrobe_chest.names)):
                 raise ValueError("wardrobeChest requires a framed chest close-up, exact Avatar paths with the body first, and distinct exact keys.")
@@ -73,6 +76,7 @@ def read_wardrobe_chest(request: ToolCaptureRequest, settings: Settings) -> dict
                                      request.avatar_path.strip("/"), selection.layer_paths, selection.names)
     return {"wardrobeChestEvidence": evidence, "readback": {
         "outfitFindingCode": evidence["outfitFinding"]["status"],
+        **({"outfitMessage": evidence["outfitFinding"]["message"]} if "message" in evidence["outfitFinding"] else {}),
         "measuredLayerFinding": evidence["layerFinding"],
         "layerCounts": summarize_layer_fit(evidence["layerFit"])["activeLayerPairs"],
     }}

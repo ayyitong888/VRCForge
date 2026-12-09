@@ -1,9 +1,11 @@
 """Combine scoped author, live renderer, and layer facts for a wardrobe close-up."""
 
+import json
 import math
 import os
 from collections import defaultdict
 from itertools import combinations
+from pathlib import Path
 
 from backend.common.values import ensure_dict
 from backend.context.engram_graph import regions_in
@@ -19,6 +21,30 @@ LAYERS = "vrcforge_inspect_skinned_mesh_deformation"
 
 def chest_review_enabled():
     return os.environ.get("VRCFORGE_WARDROBE_CHEST_EVIDENCE", "1").strip().lower() not in {"0", "false", "off", "no"}
+
+
+def source_chest_size_enabled():
+    return os.environ.get("VRCFORGE_WARDROBE_CHEST_SOURCE_GEOMETRY", "1").strip().lower() not in {"0", "false", "off", "no"}
+
+
+def _dictionary_pairs(source_prefab):
+    if (not source_prefab or os.environ.get("VRCFORGE_WARDROBE_CHEST_DICTIONARY", "1").strip().lower()
+            in {"0", "false", "off", "no"}):
+        return ()
+    path = os.environ.get("VRCFORGE_AVATAR_ALIAS_PATH", "").strip()
+    if not path:
+        return ()
+    try:
+        document = ensure_dict(json.loads(Path(path).read_text(encoding="utf-8-sig")))
+    except (OSError, ValueError):
+        return ()
+    # Alias matches alone say nothing about mutually exclusive shapes.
+    rules = ensure_dict(document.get("chestSizeExclusivity"))
+    pairs = rules.get(source_prefab)
+    return [pair for pair in pairs if isinstance(pair, list) and len(pair) == 2
+            and all(isinstance(name, str) and name for name in pair) and pair[0] != pair[1]
+            ] if isinstance(pairs, list) else ()
+
 
 
 def _number(value):
@@ -38,43 +64,56 @@ def _menu_choices(menu):
     return values
 
 
-def _choice_states(scan, menu):
-    if menu.get("menuTraversalComplete") is not True or scan.get("hasMore") is True:
+def _choice_states(scan, menu, *, permit_fx_only=False):
+    menu_complete = menu.get("menuTraversalComplete") is True and bool(menu.get("menuPath"))
+    if scan.get("hasMore") is True or not (menu_complete or permit_fx_only):
         return
-    choices = _menu_choices(menu)
+    choices = _menu_choices(menu) if menu_complete else {}
     for layer in rows(scan, "layers"):
         if layer.get("synced_layer_index") != -1 or layer.get("blending_mode") != "Override":
             continue
         states = {s.get("state_path"): s for s in rows(layer, "states")}
         selectors = defaultdict(dict)
+        immediate_choices = defaultdict(dict)
         ambiguous = set()
-        for transition in rows(layer, "transitions"):
+        transitions = list(rows(layer, "transitions"))
+        for transition in transitions:
             conditions = list(rows(transition, "conditions"))
             if transition.get("mute") or transition.get("is_exit") or len(conditions) != 1:
                 continue
             condition = conditions[0]
             parameter, mode = condition.get("parameter"), condition.get("mode")
             value = {"If": 1, "IfNot": 0}.get(mode, condition.get("threshold"))
-            if mode not in {"Equals", "If", "IfNot"} or value not in choices.get(parameter, ()):
+            if mode not in {"Equals", "If", "IfNot"} or not parameter or not _number(value):
                 continue
             path = transition.get("to_state_path")
+            immediate = (permit_fx_only and transition.get("transition_kind") == "any_state"
+                         and transition.get("from_state_machine_path") == "" and transition.get("duration") == 0)
+            if not immediate and value not in choices.get(parameter, ()):
+                continue
+            if immediate:
+                immediate_choices[parameter][value] = path
             previous = selectors[parameter].setdefault(value, path)
             if previous != path:
                 ambiguous.add(parameter)
         for parameter, paths in selectors.items():
-            if parameter not in ambiguous and len(paths) >= 2 and set(paths) == choices[parameter]:
+            # Without a menu, the complete layer must consist of explicitly
+            # selected, immediate alternatives. Unmapped states cannot prove a pair.
+            from_fx = (paths == immediate_choices.get(parameter) and set(paths.values()) == states.keys()
+                       and all(row.get("mute") or row.get("duration") == 0 for row in transitions))
+            if parameter not in ambiguous and len(paths) >= 2 and (set(paths) == choices.get(parameter) or from_fx):
                 selected = {value: states.get(path, {}) for value, path in paths.items()}
                 if all(s.get("motion_type") == "AnimationClip" and len(s.get("clip_paths", ())) == 1
                        for s in selected.values()):
                     yield layer, parameter, selected
 
 
-def _selector_proofs(read, project, avatar, layers, names, scan, menu, prefab):
+def _selector_proofs(read, project, avatar, layers, names, scan, menu, prefab, *, permit_fx_only=False):
     if (not prefab or menu.get("avatarPath") != avatar
-            or not menu.get("menuPath") or menu.get("prefabPath") != prefab.get("assetPath")):
+            or menu.get("prefabPath") != prefab.get("assetPath")):
         return []
     proofs = []
-    for layer, parameter, states in _choice_states(scan, menu):
+    for layer, parameter, states in _choice_states(scan, menu, permit_fx_only=permit_fx_only):
         clips = {s["clip_paths"][0]: s["motion_name"] for s in states.values()}
         if len(clips) != len(states):
             continue
@@ -135,7 +174,7 @@ def _live_weights(payload, avatar, layers, names):
             path = renderer.get("rendererPath")
             if path in layers:
                 observed[path].update({row["name"]: row["currentWeight"] for row in rows(renderer, "blendshapes")
-                                       if row.get("name") and (path != layers[0] or row["name"] in names)
+                                       if row.get("name") and (path != layers[0] or names is None or row["name"] in names)
                                        and _number(row.get("currentWeight"))})
     return dict(observed)
 
@@ -183,14 +222,24 @@ def collect_chest_evidence(read, project, avatar, layers, names):
     """Execute at the approved close-up entry, before taking the picture."""
     context = {"projectPath": project, "avatarPath": avatar}
     renderer = layers[0]
-    live = _live_weights(ensure_dict(read(WEIGHTS, context)), avatar, layers, names)
-    body_names = [name for name in names if name in live.get(renderer, {})]
+    measure_source = source_chest_size_enabled()
+    live = _live_weights(ensure_dict(read(WEIGHTS, context)), avatar, layers, None if measure_source else names)
+    live_body = live.get(renderer, {})
+    if measure_source:
+        scan = ensure_dict(read(FX_SCAN, {**context, "authorDefaultsRendererPath": renderer,
+                                         "measureSourceChestSizeKeys": True}))
+        source = ensure_dict(scan.get("author_prefab_blendshape_defaults"))
+        sizing = ensure_dict(source.get("sourceSizing")) if source.get("rendererPath") == renderer else {}
+        body_names = [row["name"] for row in rows(sizing, "keys") if isinstance(row.get("name"), str)]
+    else:
+        body_names = [name for name in names if name in live_body]
+        scan = ensure_dict(read(FX_SCAN, {**context, "authorDefaultsRendererPath": renderer,
+                                         "authorDefaultsBlendshapeNames": body_names})) if body_names else {}
     unresolved_names = [name for name in names if not any(name in weights for weights in live.values())]
-    scan = ensure_dict(read(FX_SCAN, {**context, "authorDefaultsRendererPath": renderer,
-                                     "authorDefaultsBlendshapeNames": body_names})) if body_names else {}
     author = read_author_chest_defaults(read, project, avatar, renderer, body_names, fx_scan=scan)
     menu = ensure_dict(scan.get("author_menu"))
-    proofs = _selector_proofs(read, project, avatar, layers, body_names, scan, menu, author.get("authorPrefabDefaults"))
+    proofs = _selector_proofs(read, project, avatar, layers, body_names, scan, menu,
+                              author.get("authorPrefabDefaults"), permit_fx_only=measure_source)
     geometry = ensure_dict(read(LAYERS, {**context, "gameObjectPath": renderer, "boneRegion": "chest",
                                         "orderedLayerRendererPaths": layers[1:]})) if len(layers) > 1 else {}
     fit = ensure_dict(geometry.get("layerFit"))
@@ -199,23 +248,53 @@ def collect_chest_evidence(read, project, avatar, layers, names):
         "indeterminate" if not layer_findings or any(layer_findings.values()) else "clear_in_measured_scope"
     )
     prefab = ensure_dict(ensure_dict(author.get("authorPrefabDefaults")).get("weights"))
-    outfit = (_match_outfit(proofs, layers, body_names, live, fit) if body_names else
-              {"status": "insufficient_evidence", "reason": "body_weights_missing"})
-    if unresolved_names and outfit["status"] == "normal":
-        outfit = {"status": "insufficient_evidence", "reason": "requested_keys_missing"}
+    if measure_source:
+        outfit = _source_size_finding(proofs, layers, body_names, live, fit, sizing, source.get("assetPath"))
+    else:
+        outfit = (_match_outfit(proofs, layers, body_names, live, fit) if body_names else
+                  {"status": "insufficient_evidence", "reason": "body_weights_missing"})
+        if unresolved_names and outfit["status"] == "normal":
+            outfit = {"status": "insufficient_evidence", "reason": "requested_keys_missing"}
+    requested_body = [name for name in names if name in live_body]
     shown = {path: {name: weight for name, weight in live[path].items()
-                   if path == renderer or name in names or "chest" in regions_in(name)
+                   if (path == renderer and (name in body_names or name in names))
+                   or (path != renderer and (name in names or "chest" in regions_in(name)))
                    or any(name in weights for proof in proofs
                           for weights in proof["rendererWeightsByValue"].get(path, {}).values())} for path in live}
-    return {"avatarPath": avatar, "rendererPath": renderer, "blendshapeNames": body_names,
+    return {"avatarPath": avatar, "rendererPath": renderer, "blendshapeNames": requested_body,
+            **({"sourceChestSizing": {**sizing, "sourcePrefab": source.get("assetPath")},
+                "chestSizeKeys": body_names} if measure_source else {}),
             "unresolvedRequestedKeys": unresolved_names,
             "liveWeights": shown, "authorDefaults": author, "authorSelectors": proofs,
             "authorMenuPath": menu.get("menuPath"),
-            "matchesAuthorPrefabWeights": live.get(renderer) == prefab if prefab and renderer in live else None,
+            "matchesAuthorPrefabWeights": (all(live_body.get(name) == weight for name, weight in prefab.items())
+                                           if prefab and prefab.keys() <= live_body.keys() else None),
             "outfitFinding": outfit,
             "layerFit": fit or {"status": "indeterminate", "reason": geometry.get("error")
                                 or ("layer_measurement_unavailable" if len(layers) > 1 else "no_ordered_garments")},
             "layerFinding": layer_status}
+
+
+def _source_size_finding(proofs, layers, names, live, fit, sizing, source_prefab):
+    if sizing.get("status") != "measured":
+        return {"status": "insufficient_evidence", "reason": "source_chest_geometry_unavailable"}
+    body = live.get(layers[0], {})
+    observed = [name for name in names if name in body]
+    if not body or (names and not observed):
+        return {"status": "insufficient_evidence", "reason": "body_weights_missing"}
+    scoped_live = {**live, layers[0]: {name: body[name] for name in observed}}
+    authored = _match_outfit(proofs, layers, observed, scoped_live, fit)
+    if authored["status"] == "exclusive_stack":
+        return authored
+    active = {name: body[name] for name in observed if body[name] != 0}
+    if len(active) > 1:
+        overlap = sorted({name for pair in _dictionary_pairs(source_prefab) if set(pair) <= active.keys()
+                          for name in pair})
+        if overlap:
+            return {"status": "exclusive_stack", "activeKeys": overlap, "source": "avatar_dictionary"}
+        return {"status": "possible_stack", "activeWeights": active,
+                "message": "可能叠开，也可能是作者的叠加式设计，请确认"}
+    return authored if authored["status"] == "level_mismatch" else {"status": "normal"}
 
 
 def make_chest_observation(facts, ref, visual):
@@ -224,7 +303,7 @@ def make_chest_observation(facts, ref, visual):
     conflict = visual == "未见异常" and measured == "protrusion"
     return {"evidenceRef": ref, "visualFinding": visual, "outfitFinding": outfit,
             "layerFinding": measured, "layerFit": summarize_layer_fit(facts["layerFit"]), "visualConflict": conflict,
-            "blocksCompletion": outfit["status"] != "normal" or measured != "clear_in_measured_scope"
+            "blocksCompletion": outfit["status"] not in {"normal", "possible_stack"} or measured != "clear_in_measured_scope"
                                 or visual != "未见异常"}
 
 

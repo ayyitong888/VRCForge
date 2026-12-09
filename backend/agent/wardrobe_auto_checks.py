@@ -10,7 +10,7 @@ from collections import defaultdict
 from backend.common.values import ensure_dict, ensure_list
 from backend.context.engram_graph import regions_in
 from backend.tasks.todo_gates import ACTIVE_STATUSES, receipt_avatar_path
-from backend.tasks.wardrobe_chest_evidence import EVIDENCE_KIND, chest_review_enabled
+from backend.tasks.wardrobe_chest_evidence import EVIDENCE_KIND, chest_review_enabled, source_chest_size_enabled
 
 
 _OUTFIT_CHANGES = {
@@ -80,9 +80,11 @@ def _chest_check(avatar, observed_at, renderer=None, names=None):
                 "focusRegion": "chest", "angle": "front"}
         if renderer:
             args["wardrobeChest"] = {"orderedLayerRendererPaths": [renderer], "blendshapeNames": names}
+        selection = ("从素体到外层的启用衣物渲染器路径，大小键由源网格识别"
+                     if source_chest_size_enabled() else "实际胸型键和从素体到外层的启用衣物渲染器路径")
         check = _check(avatar, "wardrobe:chest", "chest", EVIDENCE_KIND,
-                       f"用 capture_screenshot({json.dumps(args, ensure_ascii=False)})，在 wardrobeChest 填实际胸型键和"
-                       "从素体到外层的启用衣物渲染器路径。工具先查作者和现场，再拍胸部近景。"
+                       f"用 capture_screenshot({json.dumps(args, ensure_ascii=False)})，在 wardrobeChest 填{selection}。"
+                       "工具先查作者和现场，再拍胸部近景。"
                        "看图后用 progress_update 的 checkObservation 提交本项 checkId、图片 evidenceRef 和 visualFinding"
                        "（有异常 / 未见异常 / 看不清）。搭配和穿模读数由工具给出。", observed_at)
     if renderer:
