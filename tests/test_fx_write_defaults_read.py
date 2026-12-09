@@ -1,5 +1,9 @@
+import json
 from copy import deepcopy
+from pathlib import Path
 from unittest.mock import Mock
+
+import pytest
 
 from backend.unity import inspection
 from agent_tool_result_reader import scan_result_summary
@@ -27,7 +31,6 @@ def test_fx_scan_exposes_write_defaults_before_large_result_paging(monkeypatch):
     assert summary["fields"]["writeDefaultsOffExample"] == "FX / Nested/State 0"
 
 
-
 def test_fx_summary_reports_incomplete_coverage_without_inventing_a_convention():
     payload = {
         "summary": {"stateCount": 2},
@@ -53,3 +56,29 @@ def test_write_defaults_only_keeps_controller_and_evidence_without_bulk_rows(mon
         "writeDefaultsStatus": "all_off", "writeDefaultsOnCount": 0,
         "writeDefaultsOffCount": 1, "writeDefaultsOffExample": "FX / Idle",
     }
+
+
+@pytest.mark.parametrize(("values", "status"), [
+    ([True, True], "all_on"), ([True, None], "incomplete"), ([], "no_states"),
+])
+def test_write_defaults_read_distinguishes_conventions_and_missing_states(values, status):
+    result = inspection._summarize_fx_write_defaults({
+        "summary": {"stateCount": len(values)},
+        "layers": [{"name": "Wardrobe", "states": [
+            {"name": str(index), "write_default_values": value} for index, value in enumerate(values)
+        ]}],
+    })
+    assert result["writeDefaultsStatus"] == status
+    assert result["writeDefaultsOnCount"] == values.count(True)
+    assert result["writeDefaultsOffCount"] == values.count(False)
+
+
+def test_wardrobe_fx_contract_requires_owner_mode_and_different_exit_checks():
+    root = Path(__file__).resolve().parents[1] / "artifacts/skills/vrcforge-avatar-wardrobe"
+    workflow = json.loads((root / "workflows/wardrobe-authoring.json").read_text(encoding="utf-8"))
+    rule = workflow["communityWardrobeContract"]["fx"]["writeDefaults"]
+    assert {"avatar_fx_controller", "affected_fx_states", "relevant_ma_merge_animator_source_and_target",
+            "matchAvatarWriteDefaults"} == set(rule["readBeforeEditing"])
+    assert rule["preserveVerifiedAvatarMode"] and not rule["introduceMixedModes"]
+    assert rule["off"] == "each_wardrobe_state_explicitly_keys_its_own_affected_shrink_and_visibility"
+    assert rule["on"] == "verify_body_hierarchy_defaults_and_read_back_shrink_and_visibility_after_switch"

@@ -216,6 +216,14 @@
     },
     "fx": {
       "existingVerifiedMustPreserve": true,
+      "writeDefaults": {
+        "readBeforeEditing": ["avatar_fx_controller", "affected_fx_states", "relevant_ma_merge_animator_source_and_target", "matchAvatarWriteDefaults"],
+        "preserveVerifiedAvatarMode": true,
+        "introduceMixedModes": false,
+        "ambiguousOrAlreadyMixed": "identify_owner_before_editing_do_not_flip_existing_states_in_bulk",
+        "off": "each_wardrobe_state_explicitly_keys_its_own_affected_shrink_and_visibility",
+        "on": "verify_body_hierarchy_defaults_and_read_back_shrink_and_visibility_after_switch"
+      },
       "readbackRequiredFields": [
         "source",
         "destination",
@@ -268,6 +276,27 @@
       "verification": ["same_outfit_multiview_coverage_and_clipping", "independent_visibility_and_binding_readback", "switch_between_outfits_and_restore_confirmed_default"]
     },
     "bodyShapeFitting": {
+      "acceptance": {
+        "armsAndLegs": {
+          "regions": ["upper_arm_left", "upper_arm_right", "forearm_left", "forearm_right", "thigh_left", "thigh_right", "calf_left", "calf_right"],
+          "coverageEvidence": ["active_garment_renderer", "garment_skin_weights_on_exact_region", "actual_coverage_of_affected_surface"],
+          "accessoriesCountAsCoverage": false,
+          "unverifiedCoverage": "indeterminate",
+          "exposedSurface": "must_be_intact_without_collapse_or_missing_faces",
+          "coveredSurface": "preserve_existing_author_shrink",
+          "permanentBuildTimeDeletion": "retain_only_when_every_reachable_outfit_including_original_is_verified_to_cover_affected_surface"
+        },
+        "chest": {
+          "reference": "author_default_motion_and_evidenced_coexistence",
+          "compare": "body_and_enabled_garments_each_against_their_author_shape_mapping_and_weights",
+          "coexistence": "keep_author_confirmed_stacks_flag_only_evidenced_exclusion_or_mismatch",
+          "unverifiedEvidence": "indeterminate"
+        },
+        "feet": "inside_footwear_without_visible_protrusion_ground_penetration_or_suspension",
+        "minorLocalGarmentFit": "report_without_blocking_core_acceptance_after_core_verified_and_existing_fit_controls_exhausted",
+        "preserveAuthorMesh": true,
+        "explicitScopeStillApplies": true
+      },
       "fitTradeoff": {
         "appliesWhen": "a_real_appearance_choice_remains_after_checking_available_local_fit_controls",
         "askUserBeforeChoosing": true,
@@ -404,7 +433,7 @@
     },
     {
       "name": "inspect_animation_or_morph_evidence_when_relevant",
-      "guidance": "For outfit fit, call scan_blendshapes with scope=all and rendererPaths containing the actual affected body and clothing renderers. Resolve state/motion and component ownership for the affected binding. Distinguish the observed trial-start value from the baseline of each state.",
+      "guidance": "Read the affected body and clothing renderers with scan_blendshapes(scope=all, rendererPaths=…). Resolve actual state/motion and component ownership. For hidden geometry keep the Shape Changer GameObject and its parents active and read inspect_skinned_mesh_deformation with the matching boneRegion. See references/workflow.md#occluded_body_verification.",
       "tool": "vrcforge_scan_animation_bindings",
       "tools": [
         "vrcforge_scan_blendshapes",
@@ -496,6 +525,7 @@
     },
     {
       "name": "edit_only_approved_animation_differences",
+      "guidance": "Before changing states or animation, read and apply the FX Write Defaults rule above, including relevant MA merges. With WD Off, every affected wardrobe state keys its own shrink and visibility. Preserve source timelines and verify the affected states on switching.",
       "tool": "vrcforge_preview_write_animation_curve",
       "tools": [
         "vrcforge_write_animation_curve",
@@ -511,7 +541,7 @@
     },
     {
       "name": "apply_authorized_existing_body_shapes",
-      "guidance": "Use existing garment controls and correct outfit-specific body hiding or stale fit within the requested appearance. Preserve the user's body proportions; changing that appearance needs their explicit choice. Record the initial outfit and actual trial-start weight. Compare the problem view with a fresh readback after the approved trial. If effective, bind its value to the actual owner and verify affected switches. If unchanged, restore the trial and inspect another observed control. If switching overrides it, inspect the state, clip binding or component active at the change. Restore observation-only toggles. Preserve unrelated shapes, physics and manual edits. Carry trial, source, owner and remaining work in this outfit's existing investigation.",
+      "guidance": "Use existing garment controls. Preserve author shrink on verified covered surfaces and keep exposed surfaces intact. Explicitly authorized local shrink belongs in the garment's MA Shape Changer or its dedicated FX clip. Under WD Off, every affected wardrobe state keys its own shrink and visibility. Use the checkpoint for trial recovery and record each outfit's own baseline. Follow the core acceptance and minor local fit rule above, including preserving the author mesh.",
       "tool": "vrcforge_preview_blendshape_apply",
       "tools": [
         "vrcforge_apply_blendshapes"

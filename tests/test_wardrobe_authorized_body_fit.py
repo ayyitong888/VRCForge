@@ -38,6 +38,49 @@ def test_body_fit_workflow_requires_authority_and_preserves_baseline():
     assert workflow["checkpoint"]["required"]
 
 
+def test_wardrobe_acceptance_preserves_core_checks_and_reports_minor_garment_fit():
+    workflow = json.loads((ROOT / "workflows/wardrobe-authoring.json").read_text(encoding="utf-8"))
+    acceptance = workflow["communityWardrobeContract"]["bodyShapeFitting"]["acceptance"]
+    assert acceptance["feet"] == "inside_footwear_without_visible_protrusion_ground_penetration_or_suspension"
+    assert acceptance["minorLocalGarmentFit"] == "report_without_blocking_core_acceptance_after_core_verified_and_existing_fit_controls_exhausted"
+    assert acceptance["preserveAuthorMesh"] and acceptance["explicitScopeStillApplies"]
+
+
+def test_wardrobe_limbs_preserve_author_shrink_only_on_verified_covered_surface():
+    workflow = json.loads((ROOT / "workflows/wardrobe-authoring.json").read_text(encoding="utf-8"))
+    limbs = workflow["communityWardrobeContract"]["bodyShapeFitting"]["acceptance"]["armsAndLegs"]
+    assert limbs["regions"] == [
+        "upper_arm_left", "upper_arm_right", "forearm_left", "forearm_right",
+        "thigh_left", "thigh_right", "calf_left", "calf_right",
+    ]
+    assert set(limbs["coverageEvidence"]) == {
+        "active_garment_renderer", "garment_skin_weights_on_exact_region", "actual_coverage_of_affected_surface",
+    }
+    assert limbs["accessoriesCountAsCoverage"] is False
+    assert limbs["unverifiedCoverage"] == "indeterminate"
+    assert limbs["exposedSurface"] == "must_be_intact_without_collapse_or_missing_faces"
+    assert limbs["coveredSurface"] == "preserve_existing_author_shrink"
+    assert limbs["permanentBuildTimeDeletion"] == (
+        "retain_only_when_every_reachable_outfit_including_original_is_verified_to_cover_affected_surface"
+    )
+    for text in (parse_skill_markdown(ROOT / "SKILL.md")["body"], (ROOT / "references/workflow.md").read_text(encoding="utf-8")):
+        assert "上臂、前臂、大腿" in text and "小腿" in text
+        assert "蒙皮权重" in text and "饰品" in text
+        assert "所有可达套装" in text and "受影响表面" in text
+
+
+def test_wardrobe_chest_uses_author_default_motion_and_keeps_confirmed_stacks():
+    workflow = json.loads((ROOT / "workflows/wardrobe-authoring.json").read_text(encoding="utf-8"))
+    chest = workflow["communityWardrobeContract"]["bodyShapeFitting"]["acceptance"]["chest"]
+    assert chest["reference"] == "author_default_motion_and_evidenced_coexistence"
+    assert chest["compare"] == "body_and_enabled_garments_each_against_their_author_shape_mapping_and_weights"
+    assert chest["coexistence"] == "keep_author_confirmed_stacks_flag_only_evidenced_exclusion_or_mismatch"
+    assert chest["unverifiedEvidence"] == "indeterminate"
+    for text in (parse_skill_markdown(ROOT / "SKILL.md")["body"], (ROOT / "references/workflow.md").read_text(encoding="utf-8")):
+        assert "作者默认动画" in text and "共存" in text
+        assert "素体" in text and "启用衣物" in text
+
+
 def test_fit_tradeoff_requires_current_user_choice_in_projected_skill(tmp_path):
     skill = parse_skill_markdown(ROOT / "SKILL.md")
     projected = tmp_path / "SKILL.md"

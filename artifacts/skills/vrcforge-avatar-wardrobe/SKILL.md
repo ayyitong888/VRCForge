@@ -90,7 +90,8 @@ support-files:
 - 用户只问外观、默认穿搭或原因时，已有充分证据就直接解释。当前实例状态不明时，先做必要的只读取证。仅询问原因不更改未确认的默认穿搭、不启用替代套装、不保存场景。
 
 ## 观察、验收与提问时机
-- 整套切换用修复前后同构图的全身图复验。局部细节看不清或有遮挡时再补相关视角或近景。分辨衣物开口和穿模时结合作者说明。
+- 整套切换用修复前后同构图的全身图复验。局部细节用 `vrcforge_capture_screenshot(focusRegion=…)` 对准问题部位。衣袖等挡住身体时用 `vrcforge_inspect_skinned_mesh_deformation(boneRegion=…)`，保留带 MA Shape Changer 的物体及其父级启用。见[遮挡部位复核](references/workflow.md#occluded_body_verification)。
+- **核心验收**：左右上臂、前臂、大腿、小腿逐段核对。露出的身体表面须完整，启用衣物在同一肢段确有蒙皮权重并遮住的部分保留作者缩体，饰品不算遮盖。构建期永久删面须证实所有可达套装都遮住受影响表面。胸部按作者默认动画和已确认的键共存关系核对素体与启用衣物。脚留在鞋内且不穿地或悬空。核心通过后，已有服装控制调不掉的轻微局部版型穿出只提示并记录，禁止为消这些点克隆或改原衣网格。见[身体与衣服验收](references/workflow.md#wardrobe_fit_acceptance)。
 - 取景、验收和提问时机见[公共约定](references/common-avatar-rules.md#观察验收与提问时机)。
 - 需要用户手调位置时用 `vrcforge_select_scene_object` 选中目标并写明部位，交回后读回变换和绑定。
 
@@ -103,6 +104,7 @@ support-files:
 - 问“有哪些衣服、默认哪套、怎么切换”时，将 `vrcforge_scan_avatar_controls` 与参数、Descriptor、FX 和动画绑定一起加载；不用 `vrcforge_scan_wardrobe` 候选条目替代完整菜单（同一参数/值的多个菜单入口分别保留）。
 - 逐套核对对象开关时按 clip 身份、绑定身份和分页记录，区分写入 1、写入 0 与未绑定；局部改曲线时用 `vrcforge_scan_animation_bindings` 的 `clipPaths` 与 `bindingSelectors`（先 `bindingView=index` 再 `details`），不扫全 FX 或面捕。
 - 识别到 Bool/Float/BlendTree 时按实际结构处理，不隐式迁成 Int；Build 同步参数超限如实报告，但不单独阻断已获批准的本地编辑。
+- **FX / Write Defaults**：增改状态或动画前，读取原 FX、目标层和相关 MA Merge Animator 的 `matchAvatarWriteDefaults` 与源状态，遵循已确认的 WD 模式，禁止混用。WD Off 时，每个衣柜状态自己把缩体和显隐明写一遍。WD On 核实素体层级默认值并在换装后读回。见[FX 修改规则](references/workflow.md#wardrobe_write_defaults)。
 
 ## 换装核心实操
 
@@ -114,7 +116,7 @@ support-files:
   4. **执行与待办**。记录实际写入、诊断临时显隐、读回结果及未完成条件。已写入的替代套装如实列为写入，不能补写成用户已选默认。
 - 交付外观确实依赖尚未明确的默认选择时，先完成可做的只读定位，再用现有提问机制确认这一项，随后执行依赖该选择的写入。用户已有明确选择和授权时沿用，不重复问。
 - `create_wardrobe` 的 `wardrobeStage="skeleton"` 只证明 Int 参数默认 0、FX Equals 0 和菜单骨架，原装服装还未自动接入。参数 0、`Default` 名称、空 clip 或只有 timing curve 的 clip 都不能证明恢复原装；没有对象显隐绑定的 clip 也不能证明主动关闭了全部服装。
-- **检查本体与控制**：首次确认基线或出现身体疑点时，按原模型可用方式观察本体；临时隐藏穿戴物仅作诊断，检查结束恢复观察前显隐，不保存成新默认或强制交付裸模。读出身体 Renderer 相关 Shrink/遮体键，并核对换衣动画、默认/退出状态以及 **Modular Avatar Shape Changer / Delete** 控制（MA 官方不建议 Shape Changer 与其他动画同写同一 BlendShape，多组件有优先级，Delete 分静态与可动画模式，不能把“自动恢复”当成万能保证）。
+- **检查本体与控制**：读出身体 Renderer 相关 Shrink/遮体键，并核对换衣动画、默认/退出状态及 MA Shape Changer 的实际驱动。
 - 身体和衣物用 `scope="all"` 加实际 `rendererPaths` 扫描。每套及受影响的退出状态各自记录目标基线和依据；试调前的现场值可能残留上一套 Shrink，只用于解释或撤回本次试调。
 
 ### 2. Prefab 解包与安装入口
@@ -124,7 +126,7 @@ support-files:
 
 ### 3. 原模叠穿、形态同步与体型适配
 - **原模叠穿**：逐套试穿时盘点原模内衣、袜子、袖口、系带等小件；小件多先查父级和现有绑定，同姿势下对照开/关决定保留遮盖或关闭穿模件，写后验证原装与新衣往返切换（详看 [原模服装叠穿与切换](references/workflow.md#原模服装叠穿与切换)）。
-- 用户要求修合身、穿模或切换残留时，主动用服装已有调节项做可恢复试调。把有效值落到实际驱动该状态的 clip 或 MA 组件，在该套 TODO 的 `investigation` 留下绑定、尝试、剩余切换及 `deliveryRefs`。[试调、曲线和 MA 示例](references/workflow.md#身体与衣服形态同步)
+- **多衣柜局部调整**：用户明确要求缩体或局部调整时，保留素体静态默认权重，用该套衣物的 MA Shape Changer 或专属 FX Clip 隔离，并核对退出后原装与邻套的读回。`checkpoint` 用于试错恢复。用服装已有调节项做可恢复试调，在该套 TODO 留下真实驱动与剩余切换。见[逐套隔离与往返](references/workflow.md#multi_wardrobe_isolation)。
 - 默认保留全局体型。只有确需在外观效果间取舍时才用外观语言询问，例如保留衣服版型还是调整身形。沿用用户当前选择，旧偏好仅作背景；删套装另按授权处理该套实例与专属引用，保留源包。
 
 ### 4. 层级整理与作者物理组件
