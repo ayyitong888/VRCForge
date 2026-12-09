@@ -6,6 +6,7 @@ from sub_agent_roles import DEFAULT_SUB_AGENT_ROLE, SubAgentRole, load_sub_agent
 
 import hashlib
 import json
+import os
 import re
 from collections.abc import Mapping
 from copy import deepcopy
@@ -18,6 +19,10 @@ from provider_runtime_adapters import SHELL_COMMAND_FORMAT_DESCRIPTION, SHELL_CW
 
 
 _PLANNER_SCHEMA_ANNOTATION_KEYS = frozenset({"description", "title", "examples"})
+
+
+def source_chest_size_enabled():
+    return os.environ.get("VRCFORGE_WARDROBE_CHEST_SOURCE_GEOMETRY", "1").strip().lower() not in {"0", "false", "off", "no"}
 
 
 _HIGH_CONFUSION_TOOL_INPUT_CONTRACTS: dict[str, tuple[str, ...]] = {

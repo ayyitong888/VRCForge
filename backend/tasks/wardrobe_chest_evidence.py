@@ -13,6 +13,7 @@ from backend.tasks.todo_regional_geometry import _layer_observations
 from backend.tasks.todo_wardrobe_evidence import FX_SCAN, rows
 from backend.tasks.wardrobe_author_defaults import read_author_chest_defaults, read_chest_curves
 from backend.tools.contracts import AgentGatewayError
+from backend.tools.schemas import source_chest_size_enabled
 
 EVIDENCE_KIND = "wardrobe_chest_review"
 WEIGHTS = "vrcforge_scan_blendshapes"
@@ -21,10 +22,6 @@ LAYERS = "vrcforge_inspect_skinned_mesh_deformation"
 
 def chest_review_enabled():
     return os.environ.get("VRCFORGE_WARDROBE_CHEST_EVIDENCE", "1").strip().lower() not in {"0", "false", "off", "no"}
-
-
-def source_chest_size_enabled():
-    return os.environ.get("VRCFORGE_WARDROBE_CHEST_SOURCE_GEOMETRY", "1").strip().lower() not in {"0", "false", "off", "no"}
 
 
 def _dictionary_pairs(source_prefab):

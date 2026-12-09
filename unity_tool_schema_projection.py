@@ -156,6 +156,10 @@ def canonical_unity_write_tool_input_schema(tool_name: str) -> dict[str, Any]:
         return with_execution_target_scope_guidance(schema, name=name, write=True)
 
     properties = dict(schema.get("properties") or {})
+    if name == "vrcforge_capture_screenshot" and not planner_schemas.source_chest_size_enabled():
+        chest = properties["wardrobeChest"]
+        chest["required"].append("blendshapeNames")
+        chest["properties"]["blendshapeNames"]["description"] = "Exact chest shape names to review."
     properties["checkpointChoice"] = {
         "type": "object",
         "description": (

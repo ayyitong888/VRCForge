@@ -119,3 +119,13 @@ def test_unitypackage_import_status_exposes_exact_readonly_poll_contract() -> No
     assert set(schema["required"]) == {"projectPath", "jobId"}
     assert set(schema["properties"]) == {"projectPath", "jobId"}
     assert schema["properties"]["jobId"]["pattern"] == "^[0-9a-fA-F]{32}$"
+
+
+def test_wardrobe_capture_requires_exact_shape_names_when_geometry_is_turned_off(monkeypatch):
+    tool = "vrcforge_capture_screenshot"
+    monkeypatch.setenv("VRCFORGE_WARDROBE_CHEST_SOURCE_GEOMETRY", "0")
+    disabled = projection.canonical_unity_write_tool_input_schema(tool)
+    assert disabled["properties"]["wardrobeChest"]["required"] == ["orderedLayerRendererPaths", "blendshapeNames"]
+    monkeypatch.setenv("VRCFORGE_WARDROBE_CHEST_SOURCE_GEOMETRY", "1")
+    enabled = projection.canonical_unity_write_tool_input_schema(tool)
+    assert enabled["properties"]["wardrobeChest"]["required"] == ["orderedLayerRendererPaths"]
