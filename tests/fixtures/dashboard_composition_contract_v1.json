@@ -11472,7 +11472,8 @@
             "blendshapeNames": {
               "anyOf": [{"items": {"type": "string"}, "type": "array", "maxItems": 32, "minItems": 1}, {"type": "null"}],
               "title": "Blendshapenames"
-            }
+            },
+            "nonZeroOnly": {"type": "boolean", "title": "Nonzeroonly", "default": false}
           },
           "type": "object",
           "title": "AvatarBlendshapeListRequest"

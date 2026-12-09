@@ -174,6 +174,7 @@ class AvatarSceneScanRequest(ConnectionRequest):
 class AvatarBlendshapeListRequest(DashboardRequest):
     renderer_paths: list[str] | None = Field(default=None, alias="rendererPaths", min_length=1, max_length=32)
     blendshape_names: list[str] | None = Field(default=None, alias="blendshapeNames", min_length=1, max_length=32)
+    non_zero_only: bool = Field(default=False, alias="nonZeroOnly")
 
     @model_validator(mode="after")
     def validate_selectors(self) -> "AvatarBlendshapeListRequest":

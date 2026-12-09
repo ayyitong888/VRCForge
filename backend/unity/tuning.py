@@ -23,7 +23,7 @@ from backend.common import values as backend_values
 from backend.common.values import McpResult, extract_json_block, resolve_local_path
 from backend.workspace import selection as workspace_selection
 from backend.workspace.connection import build_agent_dashboard_request
-from backend.unity import results as unity_results, vision_audit
+from backend.unity import blendshape_diagnostics, results as unity_results, vision_audit
 from dashboard_api_models import (
     AvatarBlendshapeListRequest,
     AvatarSceneScanRequest,
@@ -74,6 +74,8 @@ class DashboardRuntimeState:
 DASHBOARD_RUNTIME = DashboardRuntimeState()
 TUNING_STORE_LOCK = Lock()
 AVATAR_TUNING_UNDO = AvatarTuningUndoStore(DASHBOARD_RUNTIME.manual_undo_stack, BLENDSHAPE_UNDO_LOCK)
+BLENDSHAPE_FACT_CACHE: blendshape_diagnostics.BlendshapeFactCache
+current_session_id: Callable[[], str]
 
 # Bound by the host to the active workspace, logs and persistent stores.
 load_dashboard_settings: Callable[[DashboardRequest], Settings]
@@ -152,7 +154,12 @@ def _read_avatar_blendshapes_tuning_adapter(request: AvatarBlendshapeListRequest
         export_payload, export_source, using_mock_execute = unity_results.load_dashboard_export_payload(settings, request)
         selected_avatar = resolve_avatar_selection(export_payload, request.avatar)
         remember_loaded_avatar(selected_avatar.avatar_name, selected_avatar.avatar_path)
-        filter_scope = resolve_blendshape_filter_scope(request)
+        if request.source_mode == "unity_live_export" and not using_mock_execute:
+            BLENDSHAPE_FACT_CACHE.observe_export(
+                export_payload, session_id=current_session_id(), project_root=getattr(settings, "unity_project_path", ""),
+                avatar_path=selected_avatar.avatar_path,
+            )
+        filter_scope = "all" if request.non_zero_only else resolve_blendshape_filter_scope(request)
         scoped_export = export_payload
         if request.renderer_paths is not None:
             avatar_payload = next(avatar for avatar in export_payload.get("avatars") or [] if avatar.get("avatarPath") == selected_avatar.avatar_path)
@@ -175,7 +182,7 @@ def _read_avatar_blendshapes_tuning_adapter(request: AvatarBlendshapeListRequest
         unknown_blendshapes = None
         unknown_preview = None
         candidate_avatar_payload = None
-        name_selection = set(request.blendshape_names or ())
+        name_selection = set(request.blendshape_names or ()) if not request.non_zero_only else set()
         if filter_scope in {"face_static", "face_unknown"}:
             classified_rows, classification_summary = classify_face_blendshape_details(
                 scoped_export, selected_avatar
@@ -212,17 +219,22 @@ def _read_avatar_blendshapes_tuning_adapter(request: AvatarBlendshapeListRequest
             blendshapes = serialize_blendshape_details(scoped_export, selected_avatar, filter_scope)
             if name_selection:
                 blendshapes = [row for row in blendshapes if row["blendshapeName"] in name_selection]
-        if name_selection or classification_summary is not None:
+        non_zero_fields: dict[str, Any] = {}
+        if request.non_zero_only:
+            non_zero_fields, blendshapes = blendshape_diagnostics.build_non_zero_blendshape_report(
+                export_payload, selected_avatar.avatar_path, rows=blendshapes, requested_renderer_paths=request.renderer_paths,
+            )
+        if name_selection or classification_summary is not None or request.non_zero_only:
             candidate_avatar_payload = filter_avatar_to_blendshape_rows(
                 scoped_export,
                 selected_avatar.avatar_path,
                 blendshapes,
             )
         avatars = [candidate_avatar_payload] if candidate_avatar_payload is not None else scoped_export.get("avatars", [])
+        explicit_selection = request.renderer_paths is not None or bool(name_selection) or request.non_zero_only
         source_summary = export_payload.get("summary", {})
-        explicit_selection = request.renderer_paths is not None or bool(name_selection)
         selection_summary = (
-            _blendshape_selection_summary({"avatars": avatars} if name_selection else scoped_export)
+            _blendshape_selection_summary({"avatars": avatars} if (name_selection or request.non_zero_only) else scoped_export)
             if explicit_selection
             else source_summary
         )
@@ -241,6 +253,12 @@ def _read_avatar_blendshapes_tuning_adapter(request: AvatarBlendshapeListRequest
                 "scope": "blendshape_selection_inventory" if name_selection else "renderer_selection_inventory",
             }
             summary_scope = "selection_inventory"
+        filtered_diag = {}
+        if not request.non_zero_only and (request.renderer_paths is not None or name_selection):
+            filtered_diag = blendshape_diagnostics.build_filtered_scan_diagnostics(
+                export_payload, selected_avatar.avatar_path, returned_rows=blendshapes,
+                requested_renderer_paths=request.renderer_paths, requested_blendshape_names=request.blendshape_names,
+            )
         emit_log(
             "info",
             "blendshape",
@@ -264,7 +282,9 @@ def _read_avatar_blendshapes_tuning_adapter(request: AvatarBlendshapeListRequest
             **({"blendshapeNames": request.blendshape_names, "matchStatus": "matched" if blendshapes else "no_matches"}
                if name_selection else {}),
             "filterNote": (
-                "Face-related is broader than static sculpting and can include preset expressions. face_static returns all classified static candidates plus a bounded unknown preview; use face_unknown to inspect the full ambiguous set."
+                f"Only non-zero static blendshapes are shown. {blendshape_diagnostics.STATIC_SCOPE_NOTICE}"
+                if request.non_zero_only
+                else "Face-related is broader than static sculpting and can include preset expressions. face_static returns all classified static candidates plus a bounded unknown preview; use face_unknown to inspect the full ambiguous set."
                 if filter_scope == "face_static"
                 else "Only ambiguous face-related shapes are shown. They were withheld from static sculpt candidates because their use could not be established from names or authored sections."
                 if filter_scope == "face_unknown"
@@ -272,6 +292,8 @@ def _read_avatar_blendshapes_tuning_adapter(request: AvatarBlendshapeListRequest
                 if filter_scope == "face"
                 else "All blendshapes from the selected avatar renderers are shown."
             ),
+            **filtered_diag,
+            **non_zero_fields,
             **({"classificationSummary": classification_summary, "unknownBlendshapes": unknown_blendshapes,
                 "unknownPreview": unknown_preview,
                 "candidateSummary": {"blendshapeCount": len(blendshapes)}} if classification_summary is not None else {}),
@@ -357,7 +379,13 @@ def _preview_manual_blendshapes_adapter(request: ManualBlendshapeApplyRequest) -
             apply_payload = render_manual_blendshape_payload_json(selected_avatar.avatar_path, validated_adjustments)
             result = mock_execute_payload(apply_payload, selected_avatar, export_source)
         else:
-            result = apply_blendshapes_direct(settings, selected_avatar.avatar_path, validated_adjustments)
+            try:
+                result = apply_blendshapes_direct(settings, selected_avatar.avatar_path, validated_adjustments)
+            finally:
+                BLENDSHAPE_FACT_CACHE.invalidate_for_write(
+                    project_root=getattr(settings, "unity_project_path", ""), avatar_path=selected_avatar.avatar_path,
+                    renderer_paths=(item["rendererPath"] for item in validated_adjustments),
+                )
 
         undo_depth = AVATAR_TUNING_UNDO.push(selected_avatar.avatar_path, undo_items)
         emit_log(
@@ -374,6 +402,7 @@ def _preview_manual_blendshapes_adapter(request: ManualBlendshapeApplyRequest) -
             "appliedAdjustments": validated_adjustments,
             "skippedAdjustments": skipped_adjustments,
             "undoDepth": undo_depth,
+            **blendshape_diagnostics.build_co_active_diagnostics_from_targets(allowed_targets, validated_adjustments),
         }
     except (RuntimeError, UnityMcpError) as exc:
         emit_log("error", "blendshape", "Failed to apply manual blendshape adjustments.", {"error": str(exc)})
@@ -1640,4 +1669,5 @@ def _preview_agent_blendshape_adapter(params: dict[str, Any]) -> dict[str, Any]:
         "executionMode": "mock" if using_mock_execute else "live-unity",
         "applyPayload": payload,
         **({"changePreview": change_preview} if has_project_context else {}),
+        **(blendshape_diagnostics.build_co_active_diagnostics(export_payload, output_avatar_path, normalized) if has_project_context else {}),
     }

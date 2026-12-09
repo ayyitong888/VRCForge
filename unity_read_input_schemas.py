@@ -562,6 +562,11 @@ UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
                 "items": {"type": "string", "minLength": 1, "pattern": "\\S"},
                 "description": "Optional exact case-sensitive Blendshape names. Match any listed name within the selected avatar, rendererPaths and scope. Use scope=all if the names might be outside the face scope. No match returns zero rows.",
             },
+            "nonZeroOnly": {
+                "type": "boolean",
+                "default": False,
+                "description": "Return Edit-mode static SkinnedMeshRenderer shapes with nonzero weights across the avatar or rendererPaths. Overrides scope and blendshapeNames. When more than 60 keys are active without rendererPaths, returns counts only. Excludes FX, Modular Avatar Shape Changer, and AAO drivers.",
+            },
         },
     },
     "vrcforge_preview_blendshape_apply": {

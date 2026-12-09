@@ -63,17 +63,20 @@ def register_avatar_workflows(
     registry.register_tool(
         "vrcforge_scan_blendshapes",
         "Read avatar blendshape names, current weights and renderer identity. "
-        "When to use: pass blendshapeNames for known exact case-sensitive names and rendererPaths for known renderers. "
+        "When to use: pass blendshapeNames for known exact case-sensitive names and rendererPaths for known renderers "
+        "(filtered scans also return otherActiveBlendshapes and siblingActiveWarnings for non-zero sibling keys); "
+        "pass nonZeroOnly=true to list Edit-mode static non-zero weights grouped by renderer with counts (excludes FX/MA/AAO drivers). "
         "scope=face lists face-related shapes including expressions; scope=face_static lists evidence-classified "
         "static sculpt candidates and a bounded preview of ambiguous shapes; use scope=face_unknown to inspect "
         "the full ambiguous set; scope=all preserves the complete inventory. "
-        "When NOT to use: do not treat face as a static-sculpt filter or use this read tool to change weights/materials. "
+        "When NOT to use: do not treat face as a static-sculpt filter, assume nonZeroOnly covers FX/MA/AAO drivers, or use this read tool to change weights/materials. "
         "Negative example: 'set the dress blendshape to 100' requires a separate approved write.",
         "read/debug",
         lambda params: avatar_tuning.AVATAR_TUNING_WORKFLOWS.read_avatar_blendshapes(AvatarBlendshapeListRequest(
             **build_agent_dashboard_request(params).model_dump(),
             rendererPaths=params.get("rendererPaths"),
             blendshapeNames=params.get("blendshapeNames"),
+            nonZeroOnly=params.get("nonZeroOnly", False),
         )),
         write=False,
     )

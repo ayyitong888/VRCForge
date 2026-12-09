@@ -20,6 +20,7 @@ class ToolResults:
         self.material_capture: ContextVar[dict[str, Any] | None] = ContextVar(
             "vrcforge_material_scan_capture", default=None,
         )
+        self.on_scan_invalidation: Callable[[str, str, Any], Any] | None = None
 
     def capture_material_scan_result(self, payload: object) -> bool | None:
         """Borrow a validated compact index into the current exact scan call."""
@@ -64,10 +65,21 @@ class ToolResults:
         name, _, phase = reason.rpartition(":")
         if phase == "starting":
             return self.scan_store.begin_mutation(project_root, name)
-        elif phase == "finished":
-            self.scan_store.end_mutation(project_root, name)
+        if phase == "finished":
+            result = self.scan_store.end_mutation(project_root, name)
         else:
-            self.scan_store.invalidate(project_root, None, reason)
+            result = self.scan_store.invalidate(project_root, None, reason)
+        if self.on_scan_invalidation is not None:
+            self.on_scan_invalidation(project_root, name if phase == "finished" else reason, None)
+        return result
+
+    def complete_scan_mutation(
+        self, project_root: str, reason: str, outcome: Any = None, marker: Any = None,
+    ) -> Any:
+        result = self.scan_store.end_mutation(project_root, reason, outcome=outcome, marker=marker)
+        if self.on_scan_invalidation is not None:
+            self.on_scan_invalidation(project_root, reason, outcome)
+        return result
 
 
 def capture_tool_receipt_resources(

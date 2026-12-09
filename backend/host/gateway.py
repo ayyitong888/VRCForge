@@ -481,7 +481,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
                 save_config=self.external_config.save_config,
                 resource_context_for_approval=self.resources.approved_resource_context,
                 invalidate_scan_results=self.tool_results.invalidate_scan_results,
-                complete_scan_mutation=self.tool_results.scan_store.end_mutation,
+                complete_scan_mutation=self.tool_results.complete_scan_mutation,
                 freeze_native_history=self._runtime_session_state.freeze_native_conversation,
                 native_result_observation=lambda step: planner_observations.native_result_observation(context_assembly.complete_model_information, None, step),
                 session_checkpoint_choice=self._runtime_session_state.checkpoint_choice,

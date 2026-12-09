@@ -10,6 +10,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, Callable, MutableMapping, Protocol
 
+from backend.unity.blendshape_diagnostics import build_co_active_diagnostics_from_targets
 from prepared_blendshape_writes import (
     require_exact_evidence as require_exact_blendshape_evidence,
 )
@@ -895,6 +896,7 @@ class AvatarTuningPreparedService:
                     "currentWeight": current_weight,
                 }
             )
+        co_active = build_co_active_diagnostics_from_targets(context.allowed_targets, validated)
         return {
             "context": context,
             "validatedAdjustments": validated,
@@ -907,6 +909,7 @@ class AvatarTuningPreparedService:
                 # approved call must not perform a second Unity export.
                 "selectedAvatar": self._ports.serialize_avatar(context),
                 "skippedAdjustments": skipped,
+                **co_active,
             },
         }
 
@@ -950,6 +953,8 @@ class AvatarTuningPreparedService:
             "avatarPath": context.avatar_path,
             "adjustmentCount": len(adjustments),
             "skippedAdjustments": state["skippedAdjustments"],
+            "coActiveNonZeroOnTouchedRenderers": state["evidence"]["coActiveNonZeroOnTouchedRenderers"],
+            "coActiveOverlapWarnings": state["evidence"]["coActiveOverlapWarnings"],
         }
 
     def execute_manual_apply(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -1064,6 +1069,8 @@ class AvatarTuningPreparedService:
             "skippedAdjustments": list(evidence.get("skippedAdjustments") or []),
             "verifiedChanges": verified_changes,
             "undoDepth": undo_depth,
+            "coActiveNonZeroOnTouchedRenderers": list(evidence.get("coActiveNonZeroOnTouchedRenderers") or []),
+            "coActiveOverlapWarnings": list(evidence.get("coActiveOverlapWarnings") or []),
         }
 
     @staticmethod
