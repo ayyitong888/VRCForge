@@ -2,7 +2,7 @@
 
 MECHANISMS = {
     "body_morph_exclusive_group": (
-        ("breast", "breasts", "bust", "body morph", "body shape", "互斥键", "胸型", "体型", "胸部", "バスト", "胸サイズ", "体型差分"),
+        ("breast", "breasts", "bust", "body morph", "body shape", "互斥键", "胸型", "体型", "胸部", "胸", "バスト", "おっぱい", "胸サイズ", "体型差分"),
         ("fx_blendshape_driver", "occluded_body_verification"),
         "读取素体和启用衣物各自的胸型权重与作者默认动画。对应变体应对齐，按该动画判断哪些键可叠加、哪些互斥；仅凭键同时非零或名称相似不能判异常。",
     ),
@@ -53,7 +53,7 @@ VERIFY_CHECK_TEMPLATES = {
 }
 
 REGION_ALIASES = {
-    "chest": ("chest", "breast", "breasts", "bust", "cleavage", "bra", "胸", "胸部", "乳房", "バスト"),
+    "chest": ("chest", "breast", "breasts", "bust", "cleavage", "bra", "胸部", "胸", "乳房", "バスト", "おっぱい"),
     "forearm": ("forearm", "lower arm", "sleeve", "cuff", "前臂", "小臂", "袖", "前腕"),
     "arm": ("arm", "arms", "upper arm", "手臂", "胳膊", "上腕", "腕"),
     "hand": ("hand", "hands", "finger", "fingers", "手部", "手指", "手首"),

@@ -3,6 +3,7 @@ import pytest
 from backend.agent.todo_gate_hooks import check_pre_write_pointer_gate
 from backend.agent.wardrobe_auto_checks import attach_wardrobe_auto_checks
 from backend.common.values import utc_now_iso
+from backend.context.engram_graph import regions_in, resolve_warning_slice
 from backend.tasks.wardrobe_chest_evidence import EVIDENCE_KIND
 from backend.tasks.progress import ProgressEvidence
 from backend.tasks.todo_gates import project_lean_active_todo
@@ -14,6 +15,12 @@ from tests.test_todo_dual_gates_and_epoch import AVATAR, RENDERER, SCOPE, attemp
 CHEST = "chest_author_default_then_closeup"
 LIMB = "wardrobe_limb_geometry"
 CLIP = "Assets/Author/Original.anim"
+
+
+@pytest.mark.parametrize("term", ["胸", "バスト", "おっぱい"])
+def test_chest_terms_identify_the_region_and_the_morph_check(term):
+    assert regions_in(term) == ("chest",)
+    assert resolve_warning_slice([term])[0]["mechanismId"] == "body_morph_exclusive_group"
 
 
 def attach(domain, kind, region, **extra):
