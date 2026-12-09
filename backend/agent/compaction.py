@@ -125,7 +125,8 @@ class NativeCompaction(native.NativeBudget):
             raise tool_contracts.AgentGatewayError("Wait for the active model or tool to finish before compacting this session.", status_code=409)
         todo = progress.list(limit=None, session_id=session_id,
                                         project_root=project_root, exact_scope=True)["items"]
-        observe = {"activeTodo": todo, "internalToolSelections": state.internal_tool_selections(session_id)}
+        observe = {"activeTodo": todo, "compactionEpoch": snapshot.get("compactionEpoch", 0),
+                   "internalToolSelections": state.internal_tool_selections(session_id)}
         turn = NativeRuntimeTurn(
             state, projection.observe_result, session_id, snapshot["turnId"], binding, "", [], None, None, None,
             project_context_active=bool(project_root), compaction_only=True,

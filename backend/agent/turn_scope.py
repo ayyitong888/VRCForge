@@ -25,12 +25,13 @@ class TurnScope:
         self, loop: AgentTaskLoop, *, subagent_read_roots: tuple[str, ...] = (),
         legacy_progress_graph: dict[str, Any] | None = None,
         progress_binding: str = "", progress_steps: tuple[dict[str, Any], ...] = (),
+        progress_epoch: int = 0,
     ) -> Iterator[None]:
         token = self._runtime_skill_scope.set(loop)
         scope_token = self._runtime_subagent_read_scope.set(subagent_read_roots)
         graph_token = self._runtime_legacy_progress_graph.set(legacy_progress_graph)
         progress_token = self.progress.turn.set(ProgressTurn(
-            loop.session_id, loop.project_root, progress_binding, legacy_progress_graph, progress_steps,
+            loop.session_id, loop.project_root, progress_binding, legacy_progress_graph, progress_steps, progress_epoch,
         ))
         try:
             yield

@@ -12,6 +12,7 @@ from backend.context import instructions as context_instructions
 from backend.context import native as native_context
 from backend.tools import contracts as tool_contracts
 from context_compaction import MODEL_HANDOFF_PREFIX
+from backend.tasks.todo_gates import mark_pointer_stale_on_compaction
 from backend.sessions.history_format import normalize_compaction_recovery
 from agent_handoff_folding import handoff_character_budget, restore_working_handoff
 from agent_handoff_graph import parse_handoff_graph, serialize_handoff_graph
@@ -176,6 +177,7 @@ class NativeBudget:
             runtime_state_text = runtime_messages[0]["content"]
             project_root = ensure_dict(json.loads(runtime_state_text[len(NATIVE_RUNTIME_STATE_PREFIX):])).get("projectPath", "")
             origin = ensure_dict(request.get("_diagnosticOrigin"))
+            next_epoch = snapshot.get("compactionEpoch", 0) + 1
             child_read_only = origin.get("childReadOnly") is True
             current_digests = values.ensure_list(origin.get("currentRuntimeContextDigests"))
             current_context = []
@@ -190,6 +192,8 @@ class NativeBudget:
                     payload = json.loads(current["content"][len(NATIVE_RUNTIME_CONTEXT_PREFIX):])
                     if "runtimeContextTurn" in payload:
                         payload = context_instructions._merged_slot_context(request["messages"], "runtimeContextTurn")
+                    if "activeTodo" in payload:
+                        payload["activeTodo"] = mark_pointer_stale_on_compaction(live_todo, payload["activeTodo"], next_epoch)
                     if live_todo is None and "activeTodo" in payload:
                         todo_items = values.ensure_list(payload["activeTodo"])
                     if "runtimeContextTurn" in payload and not child_read_only:

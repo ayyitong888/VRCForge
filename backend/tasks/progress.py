@@ -30,6 +30,7 @@ class ProgressTurn:
     native_binding: str
     legacy_graph: dict[str, Any] | None
     steps: tuple[dict[str, Any], ...]
+    compaction_epoch: int = 0
 
     def binding_for(self, session_id: str, project_root: str) -> str:
         if bool(project_root) != bool(self.project_root):
@@ -47,6 +48,7 @@ class ProgressEvidence:
     steps: list[dict[str, Any]] = field(default_factory=list)
     questions: dict[str, dict[str, Any]] = field(default_factory=dict)
     experiences: set[str] = field(default_factory=set)
+    harness: Callable[[], tuple[list[dict[str, Any]], int]] | None = None
 
 
 def require_agent_item_scope(existing: dict[str, Any], params: dict[str, Any], *, label: str) -> None:
@@ -191,6 +193,7 @@ class AgentProgressDomain:
                 raise AgentGatewayError(f"Progress replacement contains duplicate progressId: {progress_id}.", status_code=400)
             progress_ids.add(progress_id)
             todo_gates.bind_harness_state(entry, previous)
+            todo_gates.verify_harness_checks_evidence(entry, previous, evidence.harness)
             self._bind_todo_investigation(entry, item, evidence, previous)
             if pending := self._bind_todo_completion(entry, item, previous):
                 completion_pending.append(pending)
@@ -286,6 +289,7 @@ class AgentProgressDomain:
             "order": int(params.get("order")) if isinstance(params.get("order"), int) else int(existing.get("order") or 0),
         }
         todo_gates.bind_harness_state(event, existing, harness)
+        todo_gates.verify_harness_checks_evidence(event, existing, evidence.harness)
         self._bind_todo_investigation(event, params, evidence, existing)
         pending = self._bind_todo_completion(event, params, existing)
         requested_requirements = self._bind_todo_requirements(event, params, existing)
@@ -407,6 +411,21 @@ class AgentProgressDomain:
             for check in item.get("completionChecks", [])
         }
 
+    def active_harness_pointer(self, session_id: str, project_root: str) -> dict[str, Any] | None:
+        return next((item for item in self.scoped_todos(session_id, project_root)
+                     if item["status"] in todo_gates.ACTIVE_STATUSES and item.get("pointerId")), None)
+
+    def note_harness_pointer_read(self, session_id: str, project_root: str, epoch, consumed) -> None:
+        with self._lock:
+            item = self.active_harness_pointer(session_id, project_root)
+            if item and (call := item.get("pointerReadCall")) and consumed(call):
+                current = epoch()
+                if todo_gates.pointer_stale(item, current):
+                    self.journal.append(self.log_path, "vrcforge.agent_progress.v1", {
+                        "event": "progress_updated", "progressId": item["progressId"],
+                        "sessionId": session_id, "projectRoot": item["projectRoot"], "readEpoch": current,
+                    })
+
     def advance(
         self, session_id: str, project_root: str, receipts: list[dict[str, Any]], *, publish: bool = False,
         settles_visual_question_id: str = "", rechecked_questions: tuple[dict[str, str], ...] = (),
@@ -448,7 +467,8 @@ class AgentProgressDomain:
                     "completionEvidence": evidence,
                     "completionPages": pages,
                     **({"pendingVisualReviewIds": remaining_reviews} if review_settled else {}),
-                    **({"rejectedVisualActionIds": []} if stale_ids and (complete or not checks and not remaining_reviews) else {}),
+                    **({"rejectedVisualActionIds": []} if stale_ids and not item.get("harnessChecks")
+                       and (complete or not checks and not remaining_reviews) else {}),
                 })
                 publish = True
         if publish:
@@ -499,22 +519,24 @@ class AgentProgressDomain:
                     if (set(question_ref) & (check["arguments"].keys() | check["result"].keys()))
                     and matched_checks([check], {}, [asked])
                 }
+                visual_refs = visual_actions | set(reviewed_action_ids)
+                harness = None if unassessed else todo_gates.revoke_harness_visual_checks(item, visual_refs)
                 if not (
                     item["progressId"] in review_todos
                     or rechecks in pending_reviews
                     or (question_checks and item.get("status") == "completed")
                     or question_checks.intersection(evidence)
-                    or (set(reviewed_action_ids) | visual_actions).intersection(evidence.values())
+                    or visual_refs.intersection(evidence.values()) or harness is not None
                 ):
                     continue
                 revoked = set() if unassessed else question_checks | {slot for slot, action in evidence.items() if action in visual_actions}
-                if item.get("status") == "completed" and (unassessed or checks and not revoked):
+                if item.get("status") == "completed" and (unassessed or checks and not revoked and harness is None):
                     # This answer raises a new discrepancy. The receipts that
                     # completed the original operation still stand.
                     continue
                 stale = set(ensure_list(item.get("rejectedVisualActionIds")))
                 if not unassessed:
-                    stale.update(visual_actions)
+                    stale.update(visual_refs if item.get("harnessChecks") else visual_actions)
                     stale.update(action for slot, action in evidence.items() if slot in revoked)
                 status = item["status"]
                 if not unassessed:
@@ -530,6 +552,7 @@ class AgentProgressDomain:
                     "completionPages": {k: v for k, v in ensure_dict(item.get("completionPages")).items() if k not in revoked},
                     "pendingVisualReviewIds": [review for review in (*pending_reviews, question_id) if review != rechecks],
                     "rejectedVisualActionIds": sorted(stale),
+                    **({"harnessChecks": harness} if harness is not None else {}),
                 })
                 publish = True
         return publish

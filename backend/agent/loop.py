@@ -55,7 +55,6 @@ from backend.tools import schemas as planner_schemas
 from backend.desktop import shell as desktop_shell
 from backend.tasks import questions as question_tasks
 from agent_question_service import AgentQuestionServiceError
-from backend.tasks.progress import cited_progress_refs, progress_investigation_uses
 from agent_runtime_session_state import latest_handoff_graph, model_handoff_payload
 from agent_investigation_context import feedback_source
 from agent_runtime_input import (
@@ -67,6 +66,7 @@ from agent_runtime_input import (
 from agent_runtime_turn_identity import continuation_identity, dispatch_turn_id
 from agent_runtime_native_turn import NativeRuntimeTurn
 from agent_progress_evidence import accepted_receipt, visual_receipt_id
+from backend.agent import todo_gate_hooks
 from backend.sessions.queue import cross_session_wake_chain
 from agent_runtime_event_projection import is_sub_agent_wait
 from agent_runtime_skill_executor import checkpoint_restore_absence_paths
@@ -488,6 +488,7 @@ def run_turn_body(
                                    if key in approved_result}
             completed_step["result"] = approved_result
             completed_step["outcome"] = continuation_completion.get("outcome")
+            todo_gate_hooks.retain_evidence_step(completed_step, ensure_dict(continuation_context.get("requestedArguments")), str(ensure_dict(approved_execution.get("approval")).get("appliedAt") or started["createdAt"]))
             if visual_review_observations([completed_step]):
                 completed_step["visualObservedAt"] = str(ensure_dict(approved_execution.get("approval")).get("appliedAt")
                                                          or started["createdAt"])
@@ -2280,7 +2281,10 @@ def run_turn_body(
         private_material_scan_result: dict[str, Any] | None = None
         activation_receipt_id = ""
         activation_instructions = ""
-        if action_kind == "shell":
+        if step_payload := todo_gate_hooks.check_pre_write_pointer_gate(self.progress, native_turn, session_id, project_root, action_kind, planned_definition):
+            step_tool, action_arguments = planned_tool, execution_arguments
+            loop_state.append({"tool": step_tool, "kind": action_kind, **step_payload})
+        elif action_kind == "shell":
             step_tool = "unity_shell" if shell_protection_scope == "unity_project" else "shell"
             explicit_shell_location = bool(
                 shell_step_params.get("cwd")
@@ -2390,8 +2394,8 @@ def run_turn_body(
                 with self.scope._bind_runtime_skill_scope(
                     task_loop, subagent_read_roots=general_allowed_roots if step_tool in SUB_AGENT_TASK_TOOLS else (),
                     legacy_progress_graph=legacy_progress_graph, progress_binding=native_binding,
-                    progress_steps=(tuple(task_loop.historical_steps()) if step_tool.startswith("vrcforge_progress_")
-                                    and cited_progress_refs(progress_investigation_uses(step_params)) else ()),
+                    progress_steps=todo_gate_hooks.progress_scope_steps(step_tool, step_params, task_loop, steps),
+                    progress_epoch=native_turn.compaction_epoch() if step_tool in {"vrcforge_progress_update", "vrcforge_progress_replace"} else 0,
                 ), (bind_memory_tool_context(project_root, memory_request_text, tuple(memory_user_texts)) if step_tool in MEMORY_TOOL_NAMES else nullcontext()), (
                     bind_tool_result_context(session_id, turn_id, project_root, [*model_context_steps, *steps],
                                              snapshot_lookup=self.tool_results.scan_store.lookup if project_root else None,
@@ -2650,6 +2654,7 @@ def run_turn_body(
             todo_receipts.append(receipt)
             if step_tool in todo_tools:
                 self.progress.advance(session_id, project_root, [receipt])
+        todo_gate_hooks.after_tool_result(self.progress, native_turn, session_id, project_root, steps[-1], receipt, action_arguments, utc_now_iso(), None if queued_native_action else planner_observe.get("activeTodo", ()), requested_arguments=planned_arguments)
         if (step_tool in {"vrcforge_progress_replace", "vrcforge_progress_create",
                           "vrcforge_progress_update", "vrcforge_progress_delete"}
                 and step_timeline_outcome.get("status") == "ok"):
@@ -2776,7 +2781,7 @@ def run_turn_body(
             capture_result=steps[-1].get("result"),
             chat_tool_step={"callEventId": call_event_id, "index": len(steps) - 1},
             call_trace=dispatched_trace or {**call_trace, "endedAt": utc_now_iso(),
-                "dispatchStarted": result_status not in {"approval_pending", "pending_approval", "awaiting_approval"}},
+                "dispatchStarted": ensure_dict(step_payload.get("result")).get("toolRoutingStarted", result_status not in {"approval_pending", "pending_approval", "awaiting_approval"})},
             timing={"toolPhaseMs": round((time.perf_counter() - tool_phase_started) * 1000, 3)},
         )
 
@@ -2854,6 +2859,7 @@ def run_turn_body(
         # different proposal must still pass the existing authority checks.
         replan_after_rejection = (
             replan_after_restore
+            or error_code == "todo_pointer_read_required"
             or error_code == "visual_evidence_inconclusive"
             or (step_tool in _EXTERNAL_GENERAL_READ_TOOLS and error_code == "authorization_scope_denied")
             or (action_kind == "shell" and error_code in SHELL_PREFLIGHT_REJECTION_CODES)

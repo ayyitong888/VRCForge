@@ -365,6 +365,9 @@ class NativeRuntimeTurn:
     def snapshot(self) -> dict[str, Any]:
         return self._state.native_conversation(self._session_id, binding=self._binding) or {}
 
+    def compaction_epoch(self) -> int:
+        return self._state.native_compaction_epoch(self._session_id, binding=self._binding)
+
     def begin_auto_compaction(self, source_digest: str, context_limit: int) -> bool:
         return self._state.begin_native_auto_compaction(self._session_id, source_digest, context_limit)
 

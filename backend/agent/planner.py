@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from backend.agent.todo_gate_hooks import todo_gate_observe
+
 import json
 import os
 from contextlib import contextmanager
@@ -313,7 +315,7 @@ class RuntimePlannerService:
                     if project_context_active:
                         binding_tool_definition = native_turn.freeze_binding_tool_definition(binding_tool_definition)
                 native_request, native_tools = native_context.build_native_plan_request(self.projection,
-                    native_history_messages, observe=observe, exposure_layer=exposure_layer,
+                    native_history_messages, observe=todo_gate_observe(observe, native_turn), exposure_layer=exposure_layer,
                     project_context_active=project_context_active, project_path=project_path,
                     internal_tool_blocks=internal_tool_blocks,
                     global_instructions=global_instructions, project_instructions=project_instructions,

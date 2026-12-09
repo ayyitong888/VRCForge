@@ -1173,7 +1173,7 @@ class AgentRuntimeSessionState:
         required = {"binding", "turnId", "messages", "activeTurnStart"}
         if not isinstance(snapshot, dict) or not required <= set(snapshot) or set(snapshot) - required - {
             "toolOrder", "compactionRecovery", "compactionPressureLimit", "handoffMessageSources", "toolBlockIds", "bindingToolDefinition",
-            "compactionRecoveryIndex",
+            "compactionRecoveryIndex", "compactionEpoch",
             "humanUserMessageIndices", "activeDispatchCallId", "activeParallelReadIds", "adoptedSubAgentTaskIds", "relayInputIds",
             "handoffArchive", "handoffLastReplyId", "handoffLastReplyIndex",
         }:
@@ -1334,6 +1334,11 @@ class AgentRuntimeSessionState:
             if type(limit) is not int or limit < 0:
                 raise ValueError("Native compaction pressure window is invalid")
             normalized["compactionPressureLimit"] = limit
+        epoch = snapshot.get("compactionEpoch", 0)
+        if type(epoch) is not int or epoch < 0:
+            raise ValueError("Native compaction epoch is invalid")
+        if epoch:
+            normalized["compactionEpoch"] = epoch
         if "compactionRecovery" in snapshot:
             normalized["compactionRecovery"] = merge_native_recoveries([], snapshot["compactionRecovery"])
         if "compactionRecoveryIndex" in snapshot:
@@ -1581,6 +1586,14 @@ class AgentRuntimeSessionState:
                 return None
             return copy.deepcopy(snapshot)
 
+    def native_compaction_epoch(self, session_id: str, *, binding: str) -> int:
+        if not session_id or not binding:
+            return 0
+        with self._ports.shared_state_lock:
+            self._load_native(session_id, binding)
+            snapshot = self._native_conversations.get(session_id)
+            return snapshot.get("compactionEpoch", 0) if snapshot and snapshot["binding"] == binding else 0
+
     def native_available_tool_names(self, session_id: str, turn_id: str) -> set[str] | None:
         """Read the tool names shown in this turn's latest native request."""
         with self._ports.shared_state_lock:
@@ -1722,8 +1735,11 @@ class AgentRuntimeSessionState:
             for item in normalized.get("compactionRecovery", ()):
                 recoveries.setdefault(recovery_identity(item), item)
             message_sources = {**normalized.get("handoffMessageSources", {}), **existing.get("handoffMessageSources", {})}
+            epoch = max(existing.get("compactionEpoch", 0), normalized.get("compactionEpoch", 0))
             def restored(candidate: dict[str, Any]) -> dict[str, Any]:
                 candidate = copy.deepcopy(candidate)
+                if epoch:
+                    candidate["compactionEpoch"] = epoch
                 if indexes:
                     candidate["compactionRecoveryIndex"] = indexes
                 if recoveries or "compactionRecovery" in candidate:
@@ -1967,6 +1983,7 @@ class AgentRuntimeSessionState:
                     if handoff_blocks is not None else [{"role": "assistant", "content": summary}]
                     + inject_native_handoff_context(retained_messages, current_context or []),
                 "activeTurnStart": active_turn_start,
+                "compactionEpoch": current.get("compactionEpoch", 0) + 1,
                 "humanUserMessageIndices": ([index + 1 for index, original in enumerate(kept_indices) if original in known_humans]
                     if kept_indices is not None else [index + 1 for index, item in enumerate(retained_messages)
                         if item["role"] == "user" and not item.get("runtimeInputSource")]),

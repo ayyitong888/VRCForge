@@ -304,6 +304,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
             self.progress, self._lock, self._runtime_run_ledger._exact_run_events,
             self.memory.store.list_diagnostic_records, self.questions.get_scoped,
             self.runtime_sessions.prepare_project_history, self.runtime_sessions.native_handoff_graph, progress_config,
+            self._runtime_session_state.native_compaction_epoch,
         )
         # In-progress approved writes, keyed by approval id. This is a global,
         # deliberately conservative lane: even writes for different projects

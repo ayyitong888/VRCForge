@@ -116,7 +116,12 @@ def test_manual_native_endpoint_keeps_exact_instruction_and_todo_sources(tmp_pat
     saved = state.native_conversation("owner", binding=binding)
     contexts = [json.loads(message["content"].split(": ", 1)[1]) for message in saved["messages"]
                 if isinstance(message.get("content"), str) and '"activeTodo"' in message["content"]]
-    assert contexts[-1]["activeTodo"] == todo
+    assert request.get("_diagnosticOrigin")["handoffTodoItems"] == todo
+    assert contexts[-1]["activeTodo"] == [
+        {"title": todo[0]["title"], "status": "in_progress", "pointerStale": False, "harnessChecks": []},
+        {"title": todo[1]["title"], "status": "pending", "openChecksCount": 0},
+    ]
+    assert saved["compactionEpoch"] == 1
     assert state._native_pending(saved) == {"pending-call"}
     assert any(message.get("content") == first_source.model_text("  Exact first request\r\n") for message in saved["messages"])
     original_graph = parse_handoff_graph(next(payload for row in saved["messages"] if (payload := model_handoff_payload(row))))
@@ -134,6 +139,7 @@ def test_manual_native_endpoint_keeps_exact_instruction_and_todo_sources(tmp_pat
         assert state._native_pending(state.native_conversation("owner", binding=binding)) == {"pending-call"}
         return
 
+    original_recovery = state.native_recoveries("owner", binding=binding)[0]
     state.settle_native_call("owner", binding=binding, call_id="pending-call", content='{"status":"approved"}')
     for index in range(3):
         state.begin_native_turn("owner", binding=binding, turn_id=f"next-{index}", message=f"New task {index}")
@@ -142,6 +148,7 @@ def test_manual_native_endpoint_keeps_exact_instruction_and_todo_sources(tmp_pat
     assert second.status_code == 200, second.text
     assert second.json().get("nativeApplied") is True, second.text[:800]
     saved_again = state.native_conversation("owner", binding=binding)
+    assert saved_again["compactionEpoch"] == 2
     graph = parse_handoff_graph(next(payload for row in saved_again["messages"] if (payload := model_handoff_payload(row))))
     assert graph["nodes"]["goal"] == original_graph["nodes"]["goal"] == {
         "kind": "goal", "text": "  Exact first request\r\n",
@@ -151,14 +158,15 @@ def test_manual_native_endpoint_keeps_exact_instruction_and_todo_sources(tmp_pat
     assert graph["nodes"]["inspect"] == {**original_graph["nodes"]["inspect"], "text": "Inspect the newer observation"}
     assert json.loads(prompts[1].split("\nPRIOR_HANDOFF=", 1)[1].split("\nRETAINED_STATUS=", 1)[0]) == task_narrative(original_graph)
     assert "Inspect the saved observation" not in prompts[1].split("\nREDACTED_ENTRIES=", 1)[1]
-    assert saved_again["compactionRecovery"][0] == saved["compactionRecovery"][0]
+    recoveries = state.native_recoveries("owner", binding=binding)
+    assert recoveries[0] == original_recovery
     original_operation = state.native_handoff_archive("owner", binding=binding, message_id="operation:old-inspection")
     archived_operation = json.loads(original_operation["text"])["node"]
     assert archived_operation["text"] == "Read the historical material"
     assert saved_again["handoffArchive"]["operation:old-inspection"] == saved["handoffArchive"]["operation:old-inspection"]
     assert graph["edges"] == original_graph["edges"]
     digest, record_index = archived_operation["evidence"][0]["id"].split(":")
-    archive = next(archive for archive in saved_again["compactionRecovery"] if archive["sourceDigest"] == digest)
+    archive = next(archive for archive in recoveries if archive["sourceDigest"] == digest)
     assert archive["sourceEntries"][int(record_index)]["text"] == "Long historical detail " * 850
 
     state.begin_native_turn("short", binding=binding, turn_id="first", message="Only the first request")
