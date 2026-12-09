@@ -101,6 +101,142 @@ namespace VRCForge.Tests.EditMode
                 Is.EqualTo("no_closed_torso_contour"));
         }
 
+        [TestCase(0f, 0.04f, true, TestName = "ClassifierRecognizesForwardChestSizeChange")]
+        [TestCase(0f, -0.12f, false, TestName = "ClassifierRejectsChestCollapseIntoSkeleton")]
+        [TestCase(0.04f, 0f, false, TestName = "ClassifierRejectsPureChestLift")]
+        public void ClassifierUsesDeformation(float up, float forward, bool isSizeKey)
+        {
+            WithChestSource(renderer =>
+            {
+                AddChestShape(renderer.sharedMesh, "ArbitraryShape", new Vector3(0, up, forward));
+
+                var result = SkinnedMeshChestMeasurement.ClassifySourceSizeKeys(renderer, renderer.sharedMesh);
+
+                Assert.That(result.status, Is.EqualTo("measured"));
+                Assert.That(result.testedShapeCount, Is.EqualTo(1));
+                Assert.That(result.keys.Length, Is.EqualTo(isSizeKey ? 1 : 0));
+                if (!isSizeKey) return;
+                Assert.That(result.keys[0].projectionDeltaMeters, Is.EqualTo(forward).Within(0.00001f));
+                Assert.That(result.keys[0].chestDisplacementShare, Is.EqualTo(1f));
+                Assert.That(renderer.GetBlendShapeWeight(0), Is.Zero);
+            });
+        }
+
+        [Test]
+        public void ClassifierKeepsTheSameGeometryAfterRenamingBlendShapes()
+        {
+            WithChestSource(renderer =>
+            {
+                var mesh = renderer.sharedMesh;
+                AddChestShape(mesh, "Size", new Vector3(0, 0, 0.04f));
+                AddChestShape(mesh, "Collapse", new Vector3(0, 0, -0.12f));
+                AddChestShape(mesh, "Lift", new Vector3(0, 0.04f, 0));
+                var original = SkinnedMeshChestMeasurement.ClassifySourceSizeKeys(renderer, mesh);
+
+                var renamed = UnityEngine.Object.Instantiate(mesh);
+                try
+                {
+                    renamed.ClearBlendShapes();
+                    var deltas = new Vector3[mesh.vertexCount];
+                    var names = new[] { "k17c", "s42b", "r31a" };
+                    for (var i = 0; i < mesh.blendShapeCount; i++)
+                    {
+                        mesh.GetBlendShapeFrameVertices(i, 0, deltas, null, null);
+                        renamed.AddBlendShapeFrame(names[i], mesh.GetBlendShapeFrameWeight(i, 0), deltas, null, null);
+                    }
+
+                    var result = SkinnedMeshChestMeasurement.ClassifySourceSizeKeys(renderer, renamed);
+
+                    Assert.That(result.status, Is.EqualTo("measured"));
+                    Assert.That(result.testedShapeCount, Is.EqualTo(3));
+                    var before = original.keys.Single();
+                    var after = result.keys.Single();
+                    Assert.That(after.index, Is.EqualTo(before.index));
+                    Assert.That(after.name, Is.EqualTo(names[before.index]));
+                    Assert.That(after.name, Is.Not.EqualTo(before.name));
+                    Assert.That(after.authoredFrameWeight, Is.EqualTo(before.authoredFrameWeight));
+                    Assert.That(after.chestDisplacementShare, Is.EqualTo(before.chestDisplacementShare));
+                    Assert.That(after.projectionDeltaMeters, Is.EqualTo(before.projectionDeltaMeters));
+                    Assert.That(after.tapeDeltaMeters, Is.EqualTo(before.tapeDeltaMeters));
+                }
+                finally { UnityEngine.Object.DestroyImmediate(renamed); }
+            });
+        }
+
+        private static void AddChestShape(Mesh mesh, string name, Vector3 delta) =>
+            mesh.AddBlendShapeFrame(name, 80f, Enumerable.Repeat(delta, mesh.vertexCount).ToArray(), null, null);
+
+        private static void WithChestSource(Action<SkinnedMeshRenderer> test)
+        {
+            var root = new GameObject("SyntheticHumanoid");
+            var mesh = new Mesh();
+            Avatar avatar = null;
+            try
+            {
+                var humanBones = new List<HumanBone>();
+                Transform Bone(Transform parent, string name, Vector3 position)
+                {
+                    var bone = new GameObject(name).transform;
+                    bone.SetParent(parent, false);
+                    bone.position = position;
+                    humanBones.Add(new HumanBone
+                    {
+                        humanName = name, boneName = name, limit = new HumanLimit { useDefaultValues = true }
+                    });
+                    return bone;
+                }
+
+                var hips = Bone(root.transform, "Hips", Vector3.up);
+                var spine = Bone(hips, "Spine", Vector3.up * 1.25f);
+                var chest = Bone(spine, "Chest", Vector3.up * 1.45f);
+                var neck = Bone(chest, "Neck", Vector3.up * 1.75f);
+                Bone(neck, "Head", Vector3.up * 1.90f);
+                foreach (var (side, x) in new[] { ("Left", -1f), ("Right", 1f) })
+                {
+                    var upperLeg = Bone(hips, side + "UpperLeg", new Vector3(x * 0.13f, 0.95f, 0));
+                    var lowerLeg = Bone(upperLeg, side + "LowerLeg", new Vector3(x * 0.13f, 0.50f, 0));
+                    var foot = Bone(lowerLeg, side + "Foot", new Vector3(x * 0.13f, 0.09f, 0));
+                    Bone(foot, side + "Toes", new Vector3(x * 0.13f, 0.05f, 0.13f));
+                    var upperArm = Bone(chest, side + "UpperArm", new Vector3(x * 0.22f, 1.62f, 0));
+                    var lowerArm = Bone(upperArm, side + "LowerArm", new Vector3(x * 0.54f, 1.62f, 0));
+                    Bone(lowerArm, side + "Hand", new Vector3(x * 0.78f, 1.62f, 0));
+                }
+
+                avatar = AvatarBuilder.BuildHumanAvatar(root, new HumanDescription
+                {
+                    human = humanBones.ToArray(),
+                    skeleton = root.GetComponentsInChildren<Transform>().Select(bone => new SkeletonBone
+                    {
+                        name = bone.name, position = bone.localPosition,
+                        rotation = bone.localRotation, scale = bone.localScale
+                    }).ToArray()
+                });
+                Assert.That(avatar.isValid && avatar.isHuman, Is.True, "Synthetic T-pose must resolve as a Unity Humanoid.");
+                root.AddComponent<Animator>().avatar = avatar;
+
+                mesh.vertices = new[]
+                {
+                    new Vector3(-0.13f, 1.42f, 0.12f), new Vector3(-0.06f, 1.42f, 0.12f),
+                    new Vector3(-0.10f, 1.50f, 0.12f), new Vector3(0.06f, 1.42f, 0.12f),
+                    new Vector3(0.13f, 1.42f, 0.12f), new Vector3(0.10f, 1.50f, 0.12f)
+                };
+                mesh.triangles = new[] { 0, 1, 2, 3, 4, 5 };
+                mesh.bindposes = new[] { chest.worldToLocalMatrix * root.transform.localToWorldMatrix };
+                mesh.boneWeights = Enumerable.Repeat(new BoneWeight { boneIndex0 = 0, weight0 = 1f }, mesh.vertexCount).ToArray();
+                var renderer = root.AddComponent<SkinnedMeshRenderer>();
+                renderer.rootBone = chest;
+                renderer.bones = new[] { chest };
+                renderer.sharedMesh = mesh;
+                test(renderer);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(root);
+                UnityEngine.Object.DestroyImmediate(mesh);
+                if (avatar != null) UnityEngine.Object.DestroyImmediate(avatar);
+            }
+        }
+
         [Test]
         public void OnlyMeasuredWeightsInTheDeclaredExclusiveGroupDetermineStacking()
         {
