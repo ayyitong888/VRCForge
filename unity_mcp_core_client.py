@@ -44,6 +44,7 @@ APP_AVATAR_UPLOAD_POLL_LANE = "app_avatar_upload_poll"
 MAX_FRAME_BYTES = 1024 * 1024
 MAX_RESPONSE_FRAME_BYTES = 8 * 1024 * 1024
 DEFAULT_TIMEOUT_SECONDS = 5.0
+WRITE_TIMEOUT_RECOVERY_META = "io.vrcforge/writeTimeoutRecovery"
 _EDITOR_WAIT_PROBE_INTERVAL = 3.0
 _READ_STOP_POLL_INTERVAL = 0.1
 _QUEUED_STOP_INTERVAL = 0.05
@@ -850,8 +851,15 @@ class UnityMcpCoreClient:
                 result = self.recover_write_operation(
                     params["name"], execution_context=execution_context,
                 )
+                timed_out = getattr(exc, "reason", "") == "unity_core_response_timeout"
                 if result is None:
-                    raise self._unresolved_write_operation(execution_context) from exc
+                    raise self._unresolved_write_operation(execution_context, timed_out=timed_out) from exc
+                if timed_out:
+                    metadata = result.get("_meta")
+                    return {**result, "_meta": {
+                        **(metadata if isinstance(metadata, dict) else {}),
+                        WRITE_TIMEOUT_RECOVERY_META: "recovered",
+                    }}
                 return result
             if is_write and isinstance(result, dict) and result.get("schema") == "vrcforge.write-operation.v1":
                 return self._await_write_operation(result, params["name"], execution_context)
@@ -889,7 +897,7 @@ class UnityMcpCoreClient:
             return None
 
     @staticmethod
-    def _unresolved_write_operation(execution_context, snapshot=None):
+    def _unresolved_write_operation(execution_context, snapshot=None, *, timed_out=False):
         snapshot = snapshot or {}
         error = UnityMcpCoreConnectionError(
             "The submitted Unity write outcome is unknown. Check its receipt before taking any further action."
@@ -919,6 +927,7 @@ class UnityMcpCoreClient:
             "commitState": "unknown",
             "recoveryAction": "query_receipt",
             "safeToRetry": False,
+            **({"writeTimeoutRecovery": "unresolved"} if timed_out else {}),
         }
         return error
 
@@ -937,8 +946,9 @@ class UnityMcpCoreClient:
             if result is not None:
                 _validate_tool_result(result)
                 return result
-            if snapshot.get("status") in {"unknown", "not_found", "expired", "failed", "done"} or time.monotonic() >= deadline:
-                raise self._unresolved_write_operation(execution_context, snapshot)
+            timed_out = time.monotonic() >= deadline
+            if snapshot.get("status") in {"unknown", "not_found", "expired", "failed", "done"} or timed_out:
+                raise self._unresolved_write_operation(execution_context, snapshot, timed_out=timed_out)
             delay = max(0.25, min(float(snapshot.get("retryAfterMs", 500)) / 1000, 2.0))
             poll_at = min(deadline, time.monotonic() + delay)
             cancelled = None
@@ -962,7 +972,7 @@ class UnityMcpCoreClient:
                 # A domain reload temporarily removes/replaces the descriptor.
                 # The next step is another status read, never another write.
                 if time.monotonic() >= deadline:
-                    raise self._unresolved_write_operation(execution_context, snapshot) from exc
+                    raise self._unresolved_write_operation(execution_context, snapshot, timed_out=True) from exc
 
     def _binding_key(self) -> tuple[str, str, int, str, str]:
         project_root = getattr(self._connection, "project_root", None) or getattr(self, "_project_root", "") or ""

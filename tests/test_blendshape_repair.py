@@ -153,3 +153,15 @@ def test_timeout_with_only_the_original_success_flag_is_not_write_proof(monkeypa
     result = repair.run_repair(invoke, CONTEXT, {}, WRITE, ARGS, lambda: [{"actualWeight": 0}])
     assert result["status"] == "unknown" and result["committed"] is None
     assert result["editOutcome"] == "unconfirmed" and result["safeToRetry"] is False
+
+
+def test_terminal_play_result_cannot_replace_original_write_proof():
+    def invoke(settings, tool, arguments):
+        if tool == WRITE:
+            raise TimeoutError("write response lost")
+        return _transport(_engine("completed", initialEditSucceeded=True, runtimeFinding="stable",
+                                  returnedToEdit=True, committed=True, commitState="complete"))
+
+    result = repair.run_repair(invoke, CONTEXT, {}, WRITE, ARGS, lambda: pytest.fail("terminal receipt exists"))
+    assert result["status"] == "unknown" and result["committed"] is None
+    assert result["editOutcome"] == "unconfirmed" and not result["ok"] and not result["readbackVerified"]

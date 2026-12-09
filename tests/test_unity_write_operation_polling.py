@@ -12,6 +12,7 @@ import json
 import socket
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -329,4 +330,64 @@ def test_lost_submission_and_unavailable_receipt_preserve_execution_id(core_endp
         assert fake.requests.count("tools/call") == 1
         assert fake.requests.count("server/write-operation") == 1
     finally:
+        fake.close()
+
+
+@pytest.mark.parametrize("recover_transport_receipt", [False, True])
+def test_blendshape_repair_gets_timeout_from_managed_transport(
+    core_endpoint, monkeypatch, recover_transport_receipt,
+):
+    from approved_unity_execution import bind_approved_unity_execution, create_approved_unity_execution_plan
+    from backend.unity import blendshape_repair
+    import vrchat_blendshape_agent as agent
+
+    project = core_endpoint[0]
+    settings = SimpleNamespace(unity_project_path=project, unity_mcp_timeout_seconds=2, unity_mcp_retries=1)
+    context = SimpleNamespace(settings=settings, avatar_path="Avatar")
+    tool = "vrc_apply_blendshapes"
+    arguments = {"avatarPath": "Avatar", "repair": {"jobId": JOB_ID, "scopeToken": "scope-1"}}
+    plan = create_approved_unity_execution_plan({
+        "lane": "approved_write", "approvalId": "approval-1", "checkpointId": "checkpoint-1",
+        "targetTool": "apply-blendshapes", "projectRoot": str(project),
+    }, [(tool, arguments)])
+    execution_id = plan.diagnostic_context()["executionId"]
+    original = {"schema": blendshape_repair.SCHEMA, "jobId": JOB_ID, "avatarPath": "Avatar"}
+    observed = {
+        **original, "status": "failed", "initialEditSucceeded": True, "runtimeFinding": "overwritten",
+        "editReceipt": {"readbackVerified": True, "applied": [
+            {"previousWeight": 100, "targetWeight": 0, "currentWeight": 0},
+        ]},
+        "frames": [{"weights": [{"weight": 100}]}],
+    }
+    terminal = {**_tool_result(), "structuredContent": {"success": True, "data": observed}}
+    pending = {**_tool_result(), "structuredContent": {"success": True, "data": {**original, "status": "pending"}}}
+    fake = _start_core(core_endpoint, {
+        "tools/call": [_snapshot("queued", executionId=execution_id), terminal],
+        "server/write-operation": [_snapshot("done", executionId=execution_id, toolName=tool, result=pending)
+                                   if recover_transport_receipt else _snapshot("running", executionId=execution_id)],
+    })
+    receive = UnityMcpCoreClient._receive_modern_response
+
+    def drop_queued_reply(client, connection, request_id):
+        response = receive(client, connection, request_id)
+        if response.get("schema") == SCHEMA and response["status"] == "queued":
+            raise socket.timeout("Simulated timeout after the approved write was sent")
+        return response
+
+    monkeypatch.setattr(UnityMcpCoreClient, "_receive_modern_response", drop_queued_reply)
+    monkeypatch.setattr(agent, "probe_unity_reload_dialog", lambda _: {})
+    try:
+        with bind_approved_unity_execution(plan):
+            result = blendshape_repair.run_repair(
+                agent.invoke_unity_mcp, context, {}, tool, arguments,
+                lambda: pytest.fail("The original job's terminal receipt was available."),
+            )
+        assert fake.requests == ["tools/call", "server/write-operation", "tools/call"]
+        assert result["editMessage"] == "超时但已确认写入"
+        assert result["writeTimeoutRecovery"] == ("recovered" if recover_transport_receipt else "unresolved")
+        assert result["committed"] is True and result["safeToRetry"] is False and not result["ok"]
+        assert "未改住" in result["playMessage"]
+        assert result["readback"]["frames"] == observed["frames"]
+    finally:
+        close_cached_core_connections(project)
         fake.close()

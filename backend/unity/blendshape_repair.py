@@ -10,6 +10,7 @@ from uuid import uuid4
 from backend.common.values import ensure_dict, extract_tool_result_payload
 from backend.unity import editor as unity_editor
 from editor_state_completion import bound_editor_readback, fresh_play_mode_readback_arguments
+from unity_mcp_core_client import WRITE_TIMEOUT_RECOVERY_META
 
 SCHEMA = "vrcforge.blendshape_repair.v1"
 _STATUS_TOOL = "vrc_get_runtime_observation"
@@ -28,12 +29,18 @@ def _separate_receipt_enabled():
 
 def _confirmed_edit(receipt):
     edit = ensure_dict(receipt.get("editReceipt"))
-    return receipt.get("initialEditSucceeded") is True and edit.get("readbackVerified") is True and bool(edit.get("applied"))
+    applied = edit.get("applied")
+    return (receipt.get("initialEditSucceeded") is True and edit.get("readbackVerified") is True
+            and isinstance(applied, list) and bool(applied))
 
 
 def _read(invoke, settings, tool, arguments):
     result = invoke(settings, tool, arguments)
-    return ensure_dict(extract_tool_result_payload(result))
+    payload = ensure_dict(extract_tool_result_payload(result))
+    meta = ensure_dict(ensure_dict(result.payload).get("_meta"))
+    if meta.get(WRITE_TIMEOUT_RECOVERY_META) == "recovered":
+        return {**payload, "writeTimeoutRecovery": "recovered"}
+    return payload
 
 
 def prepare_repair(invoke, context, adjustments):
@@ -83,14 +90,13 @@ def run_repair(invoke, context, arguments, tool_name, tool_arguments, recover_re
     connection = {**arguments, "projectPath": str(context.settings.unity_project_path),
                   "avatarPath": context.avatar_path}
     request = {"jobId": tool_arguments["repair"]["jobId"], "avatarPath": context.avatar_path, "detailPage": 0}
-    submission_timed_out = False
     try:
         initial = _read(invoke, context.settings, tool_name, tool_arguments)
-    except TimeoutError as exc:
-        initial = {"error": str(exc), "commitState": "unknown"}
-        submission_timed_out = True
     except (RuntimeError, OSError) as exc:
         initial = {"error": str(exc), "commitState": "unknown"}
+        details = ensure_dict(ensure_dict(getattr(exc, "external_error", None)).get("details"))
+        if isinstance(exc, TimeoutError) or details.get("writeTimeoutRecovery") == "unresolved":
+            initial["writeTimeoutRecovery"] = "unresolved"
     if (initial.get("ok") is False and initial.get("commitState") == "not_started"
             and initial.get("mutationStarted") is False):
         return {**initial, "ok": False, "retryable": False, "safeToRetry": False}
@@ -99,15 +105,20 @@ def run_repair(invoke, context, arguments, tool_name, tool_arguments, recover_re
         "projectPath": connection["projectPath"], "jobId": request["jobId"], "avatarPath": request["avatarPath"],
     }}
     separate_receipt = _separate_receipt_enabled()
+    known_edit = _confirmed_edit(receipt) if separate_receipt else receipt.get("initialEditSucceeded") is True
+    timeout_recovery = initial.pop("writeTimeoutRecovery", None)
+    timeout_field = {"writeTimeoutRecovery": timeout_recovery} if separate_receipt and timeout_recovery else {}
     if receipt.get("status") in {"completed", "failed", "cancelled"}:
-        result = _final_result(receipt, initial)
+        result = _final_result(receipt, initial, known_edit, separate_receipt=separate_receipt)
         if separate_receipt:
-            if _confirmed_edit(receipt):
-                result["editOutcome"] = "confirmed_after_timeout" if submission_timed_out else "confirmed"
-                result["editMessage"] = "超时但已确认写入" if submission_timed_out else "编辑模式已确认写入"
+            if known_edit:
+                result["editOutcome"] = "confirmed_after_timeout" if timeout_recovery else "confirmed"
+                result["editMessage"] = "超时但已确认写入" if timeout_recovery else "编辑模式已确认写入"
+            else:
+                result["editOutcome"] = "unconfirmed"
             if receipt.get("runtimeFinding") == "overwritten":
                 result["playMessage"] = "未改住：播放时被动画写回"
-        return {**result, "observationReadCall": next_read}
+        return {**result, **timeout_field, "observationReadCall": next_read}
 
     # A missing receipt cannot make a matching value proof that this write ran.
     # Keep the independent current values alongside the original submission.
@@ -115,7 +126,6 @@ def run_repair(invoke, context, arguments, tool_name, tool_arguments, recover_re
         readback = contextvars.Context().run(recover_readback)
     except (RuntimeError, OSError, TimeoutError):
         readback = None
-    known_edit = _confirmed_edit(receipt) if separate_receipt else receipt.get("initialEditSucceeded") is True
     confirmed_after_timeout = separate_receipt and known_edit
     return {"ok": False, "status": "partial" if confirmed_after_timeout else "unknown",
             "errorCode": "blendshape_repair_timeout_edit_confirmed" if confirmed_after_timeout
@@ -127,6 +137,7 @@ def run_repair(invoke, context, arguments, tool_name, tool_arguments, recover_re
             "commitState": "complete" if known_edit else "unknown", "readbackVerified": False,
             "retryable": False, "safeToRetry": False,
             "initialReceipt": initial, "latestReceipt": receipt, "currentReadback": readback,
+            **timeout_field,
             **({"editReceipt": receipt["editReceipt"]} if known_edit and "editReceipt" in receipt else {}),
             **({"editOutcome": "confirmed_after_timeout" if known_edit else "unconfirmed",
                 "editMessage": "超时但已确认写入" if known_edit else "超时，写入尚无原回执证据",
@@ -134,13 +145,17 @@ def run_repair(invoke, context, arguments, tool_name, tool_arguments, recover_re
             "nextAction": next_read}
 
 
-def _final_result(receipt, initial):
+def _final_result(receipt, initial, edited, *, separate_receipt):
     stable = (receipt.get("status") == "completed" and receipt.get("runtimeFinding") == "stable"
-              and receipt.get("initialEditSucceeded") is True and receipt.get("returnedToEdit") is True)
-    edited = receipt.get("initialEditSucceeded") is True
+              and edited and receipt.get("returnedToEdit") is True)
     flags = {"mutationStarted": True, "committed": True, "commitState": "complete"} if edited else {
         key: receipt[key] for key in ("mutationStarted", "committed", "commitState") if key in receipt
     }
+    if separate_receipt and not edited:
+        if flags.get("committed") is True or flags.get("commitState") == "complete":
+            flags.update(committed=None, commitState="unknown")
+        if receipt.get("status") == "completed":
+            flags["status"] = "unknown"
     return {**receipt, **flags, "ok": stable, "readbackVerified": stable,
             "retryable": False, "safeToRetry": False, "initialReceipt": initial,
             **({"errorCode": "blendshape_repair_overwritten",
