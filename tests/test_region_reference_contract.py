@@ -109,3 +109,41 @@ def test_limb_coverage_inputs_and_results_cross_the_registered_reader(monkeypatc
     monkeypatch.setattr(skinning, "invoke_unity_mcp", core)
     response = composition.AGENT_GATEWAY._tools[tool].handler(params)
     assert response["limbCoveringRendererPaths"] == paths
+
+
+@pytest.mark.parametrize("include", [None, False])
+def test_regional_suspect_blendshapes_reach_the_agent_or_respect_opt_out(monkeypatch, include):
+    tool = "vrcforge_inspect_skinned_mesh_deformation"
+    request = {"gameObjectPath": "Example/Body", "componentIndex": 0, "boneRegion": "upper_arm_left"}
+    if include is not None:
+        request["includeSuspectBlendshapes"] = include
+    params = {"projectPath": "D:/Unity/Avatar", **request}
+    suspects = [
+        {"name": "SleeveFit", "currentWeight": 67.0, "affectedVertexCount": 31,
+         "rmsDisplacementMeters": 0.02, "maximumDisplacementMeters": 0.03},
+    ]
+    geometry = {"boneRegion": "upper_arm_left", "regionMeasuredVertexCount": 31,
+                "geometryFindings": [{"code": "regional_vertices_collapsed", "collapsedVertexCount": 31}]}
+    if include is not False:
+        geometry["suspectBlendshapes"] = suspects
+    schema = canonical_unity_read_tool_input_schema(tool)
+    validator = tool_argument_validator(schema)
+    assert schema["properties"]["includeSuspectBlendshapes"]["default"] is True
+    assert validator.is_valid(params)
+    assert not validator.is_valid({**params, "includeSuspectBlendshapes": "false"})
+
+    def core(_settings, command, arguments, *, preserve_tool_error):
+        assert command == "vrc_inspect_skinned_mesh_deformation"
+        assert arguments == request and preserve_tool_error
+        return McpResult(exit_code=0, stdout="", stderr="", payload={"data": geometry})
+
+    monkeypatch.setattr(skinning, "load_dashboard_settings", lambda _: SimpleNamespace())
+    monkeypatch.setattr(skinning, "invoke_unity_mcp", core)
+    response = composition.AGENT_GATEWAY._tools[tool].handler(params)
+    assert response == {**geometry, "ok": True}
+    observation = composition.RUNTIME_PLANNER.projection.observe_result({
+        "kind": "read", "status": "executed", "tool": tool, "result": response,
+    })
+    evidence, _ = json.JSONDecoder().raw_decode(observation["observation"].split("structuredEvidence=", 1)[1])
+    assert {key: evidence["data"][key] for key in geometry} == geometry
+    assert ("suspectBlendshapes" in evidence["data"]) == (include is not False)

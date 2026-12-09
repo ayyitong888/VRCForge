@@ -133,5 +133,108 @@ namespace VRCForge.Tests.EditMode
                 UnityEngine.Object.DestroyImmediate(mesh);
             }
         }
+
+        [TestCase(40f, 0f, 20f)]
+        [TestCase(40f, 0f, -20f)]
+        [TestCase(30f, 80f, 45f)]
+        [TestCase(30f, 80f, -15f)]
+        [TestCase(30f, 80f, 110f)]
+        [TestCase(-60f, 25f, -20f)]
+        [TestCase(-60f, 25f, -80f)]
+        [TestCase(-80f, -30f, -120f)]
+        [TestCase(-80f, -30f, 16f)]
+        public void SuspectFrameContributionMatchesNativeBakeInWorldMeters(float first, float second, float current)
+        {
+            var go = new GameObject("Pose");
+            var mesh = new Mesh();
+            Mesh neutralMesh = null;
+            var baked = new Mesh();
+            try
+            {
+                go.transform.localScale = new Vector3(2f, 0.5f, 1.3f);
+                var jointA = new GameObject("Joint A").transform;
+                jointA.SetParent(go.transform, false);
+                jointA.localRotation = Quaternion.Euler(0f, 0f, 35f);
+                jointA.localScale = new Vector3(1.4f, 1.7f, 0.8f);
+                var jointB = new GameObject("Joint B").transform;
+                jointB.SetParent(go.transform, false);
+                jointB.localRotation = Quaternion.Euler(-40f, 0f, 0f);
+                jointB.localPosition = new Vector3(-0.12f, 0.22f, 0.19f);
+                var rest = new[] { new Vector3(0.1f, 0.2f, 0.3f), Vector3.right, Vector3.up };
+                mesh.vertices = rest;
+                mesh.triangles = new[] { 0, 1, 2 };
+                mesh.bindposes = new[] { Matrix4x4.identity, Matrix4x4.identity };
+                mesh.boneWeights = Enumerable.Repeat(new BoneWeight
+                {
+                    boneIndex0 = 0, weight0 = 0.75f, boneIndex1 = 1, weight1 = 0.25f
+                }, rest.Length).ToArray();
+                neutralMesh = UnityEngine.Object.Instantiate(mesh);
+                mesh.AddBlendShapeFrame("Local", first, new[] { Vector3.right * 0.16f, Vector3.zero, Vector3.zero }, null, null);
+                if (second != 0f)
+                    mesh.AddBlendShapeFrame("Local", second, new[] { Vector3.up * 0.24f, Vector3.zero, Vector3.zero }, null, null);
+                var renderer = go.AddComponent<SkinnedMeshRenderer>();
+                renderer.rootBone = jointA;
+                renderer.bones = new[] { jointA, jointB };
+                renderer.quality = SkinQuality.Bone4;
+                renderer.sharedMesh = neutralMesh;
+                renderer.BakeMesh(baked, true);
+                var neutral = baked.vertices[0];
+                renderer.sharedMesh = mesh;
+                renderer.SetBlendShapeWeight(0, current);
+                renderer.BakeMesh(baked, true);
+                var expected = renderer.transform.TransformVector(baked.vertices[0] - neutral).magnitude;
+
+                var suspects = SkinnedMeshBlendshapeSuspects.Measure(renderer, new[] { 0, 1 }, true, true);
+
+                Assert.That(expected, Is.GreaterThan(0f));
+                Assert.That(suspects, Has.Length.EqualTo(1));
+                Assert.That(suspects[0].currentWeight, Is.EqualTo(current));
+                Assert.That(suspects[0].affectedVertexCount, Is.EqualTo(1));
+                Assert.That(suspects[0].maximumDisplacementMeters, Is.EqualTo(expected).Within(0.00002));
+                Assert.That(suspects[0].rmsDisplacementMeters, Is.EqualTo(expected / Math.Sqrt(2d)).Within(0.00002));
+                Assert.That(renderer.GetBlendShapeWeight(0), Is.EqualTo(current));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(go);
+                UnityEngine.Object.DestroyImmediate(mesh);
+                if (neutralMesh != null) UnityEngine.Object.DestroyImmediate(neutralMesh);
+                UnityEngine.Object.DestroyImmediate(baked);
+            }
+        }
+
+        [Test]
+        public void SuspectsRankOnlyActiveLocalShapesAndHonorOptOut()
+        {
+            var go = new GameObject("Mesh");
+            var mesh = new Mesh();
+            try
+            {
+                mesh.vertices = new[] { Vector3.zero, Vector3.right, Vector3.up, Vector3.forward };
+                mesh.triangles = new[] { 0, 1, 2 };
+                for (var i = 1; i <= 7; i++)
+                    mesh.AddBlendShapeFrame("Shape" + i, 10f,
+                        new[] { Vector3.right * i, Vector3.zero, Vector3.zero, Vector3.zero }, null, null);
+                mesh.AddBlendShapeFrame("Elsewhere", 10f, new[] { Vector3.zero, Vector3.zero, Vector3.right * 80f, Vector3.zero }, null, null);
+                mesh.AddBlendShapeFrame("Unreferenced", 10f, new[] { Vector3.zero, Vector3.zero, Vector3.zero, Vector3.right * 80f }, null, null);
+                mesh.AddBlendShapeFrame("Inactive", 10f, new[] { Vector3.right * 100f, Vector3.zero, Vector3.zero, Vector3.zero }, null, null);
+                var renderer = go.AddComponent<SkinnedMeshRenderer>();
+                renderer.sharedMesh = mesh;
+                for (var index = 0; index < mesh.blendShapeCount - 1; index++) renderer.SetBlendShapeWeight(index, 10f);
+                var scope = new[] { 0, 1 };
+
+                var suspects = SkinnedMeshBlendshapeSuspects.Measure(renderer, scope, true, true);
+                CollectionAssert.AreEqual(new[] { "Shape7", "Shape6", "Shape5", "Shape4", "Shape3" },
+                    suspects.Select(item => item.name).ToArray());
+                Assert.That(SkinnedMeshBlendshapeSuspects.Measure(renderer, scope, false, true), Is.Empty);
+                Assert.That(SkinnedMeshBlendshapeSuspects.Measure(renderer, scope, true, false), Is.Empty);
+                Assert.That(SkinnedMeshBlendshapeSuspects.Measure(renderer, Array.Empty<int>(), true, true), Is.Empty);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(go);
+                UnityEngine.Object.DestroyImmediate(mesh);
+            }
+        }
     }
 }

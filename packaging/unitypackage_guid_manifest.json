@@ -298,6 +298,10 @@
       "guid": "a2405b8c775545ddadc8f410accfa1a4"
     },
     {
+      "path": "Assets/VRCForge/Editor/Generic/SkinnedMeshBlendshapeSuspects.cs",
+      "guid": "c6e64cee8cfe41a7bf78d263bc9a479f"
+    },
+    {
       "path": "Assets/VRCForge/Editor/Generic/SkinnedMeshChestMeasurement.cs",
       "guid": "d460ad4018384ad3bb3499c81fc3b2ed"
     },

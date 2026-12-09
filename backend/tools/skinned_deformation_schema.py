@@ -38,6 +38,8 @@ def build_skinned_deformation_schema(project_path, game_object_path, bone_region
             "componentIndex": {"type": "integer", "minimum": 0, "default": 0},
             "boneRegion": {"type": "string", "enum": bone_regions,
                            "description": "Measure the exact humanoid region on the evaluated renderer with clothing and drivers left active."},
+            "includeSuspectBlendshapes": {"type": "boolean", "default": True,
+                                           "description": "For a region with abnormal geometry, report up to five active shape keys ranked by vertex displacement. Set false to disable."},
             "referenceGameObjectPath": {**exact_path, "description": "Separate exact scene renderer with the same indexed rest geometry and matched pose."},
             "clothingRendererPaths": {**path_list, "minItems": 0, "description": "Exact verified skinned clothing renderers for limb coverage. Exclude accessories. Pass an empty list only after verifying there is no clothing."},
             "footwearRendererPaths": {**path_list, "description": "Exact footwear renderer paths for signed sole heights and shoe-surface comparison."},

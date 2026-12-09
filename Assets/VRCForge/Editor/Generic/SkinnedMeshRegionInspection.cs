@@ -168,7 +168,11 @@ namespace VRCForge.Editor
                 footRegion ? Enumerable.Range(0, regionMask.Length).Where(index => regionMask[index] && covered[index]).ToArray() :
                 selected.Where(index => covered[index]).ToArray();
             var layerFit = InspectSkinnedMeshDeformationTool.MeasureLayerFit(renderer, options, baked, bakedNormals, fitSample);
-            return VRCForgeToolResult.Completed("Inspected current baked humanoid-region geometry without changing clothing or assets.", new
+            var hasLocalAnomaly = collapsed > 0 || abnormalOrphans > 0 || reference?.removedTriangleCount > 0 || chest?.coActive == true;
+            var suspectBlendshapes = SkinnedMeshBlendshapeSuspects.Measure(renderer,
+                fitSample.Where(index => index < rest.Length && index < baked.Length && Finite(rest[index]) && Finite(baked[index])),
+                options.includeSuspectBlendshapes, hasLocalAnomaly);
+            object payload = new
             {
                 action = "inspect_skinned_mesh_deformation", gameObjectPath = ComponentCrudCore.GetHierarchyPath(renderer.transform),
                 avatarPath = ComponentCrudCore.GetHierarchyPath(animator.transform), componentIndex, meshName = renderer.sharedMesh.name,
@@ -189,7 +193,16 @@ namespace VRCForge.Editor
                 geometryFindings = findings.ToArray(),
                 outfitsUntouchedNote = "No clothing GameObject activeSelf or renderer visibility was changed.",
                 geometryScope = "Current evaluated mesh and pose; unevaluated build-time drivers are not applied by this inspection."
-            });
+            };
+            if (suspectBlendshapes.Length != 0)
+            {
+                var enriched = JObject.FromObject(payload);
+                enriched["suspectBlendshapes"] = JArray.FromObject(suspectBlendshapes);
+                enriched["suspectBlendshapeDisplacementScope"] =
+                    "Per-shape vertex deltas at the current weight and reconstructed skin pose, in world meters. RMS includes unchanged vertices in the measured region. This ranks contributions for investigation.";
+                payload = enriched;
+            }
+            return VRCForgeToolResult.Completed("Inspected current baked humanoid-region geometry without changing clothing or assets.", payload);
         }
 
         internal static IEnumerable<object> CoverageFindings(int measuredVertexCount, string referenceComparisonStatus)

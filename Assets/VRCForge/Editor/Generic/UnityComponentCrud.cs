@@ -1821,6 +1821,9 @@ namespace VRCForge.Editor
             [VRCForgeInput("Humanoid region: chest, upper_torso, waist_hip, or upper_arm, forearm, hand, thigh, calf, foot with _left or _right suffix.", IsRequired = false)]
             public string boneRegion { get; set; }
 
+            [VRCForgeInput("Include up to five active BlendShapes ranked by displacement on the anomalous measured region (default true).", IsRequired = false)]
+            public bool includeSuspectBlendshapes { get; set; } = true;
+
             [VRCForgeInput("Exact path of a separate reference SkinnedMeshRenderer with the same indexed rest geometry. Requires boneRegion.", IsRequired = false)]
             public string referenceGameObjectPath { get; set; }
 
