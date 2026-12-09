@@ -19,7 +19,7 @@ MOTIONS = ("Assets/Left.anim", "Assets/Right.anim")
 
 
 def _fixture(names, active, garment_active, *, author_choices=True, author_allows_stack=False,
-             source_names=None, requested_names=None, has_geometry=True, fx_only=False):
+             source_names=None, requested_names=None, has_geometry=True, fx_only=False, missing_live_names=()):
     detected = list(names if source_names is None else source_names)
     states = [{"state_path": str(i), "clip_paths": [clip], "motion_type": "AnimationClip",
                "motion_name": clip, "write_default_values": False} for i, clip in enumerate(MOTIONS)]
@@ -40,7 +40,8 @@ def _fixture(names, active, garment_active, *, author_choices=True, author_allow
         for transition in scan["layers"][0]["transitions"]:
             transition.update(transition_kind="any_state", from_state_machine_path="", duration=0)
     live = {"avatars": [{"avatarPath": AVATAR, "renderers": [
-        {"rendererPath": path, "blendshapes": [{"name": name, "currentWeight": value} for name, value in zip(shape_names, weights)]}
+        {"rendererPath": path, "blendshapes": [{"name": name, "currentWeight": value} for name, value in zip(shape_names, weights)
+                                               if path != BODY or name not in missing_live_names]}
         for path, shape_names, weights in ((BODY, names, active), (GARMENT, GARMENT_SHAPES, garment_active))
     ]}]}
     fit = {"layerFit": {"status": "clear_in_measured_scope", "declaredLayers": [
@@ -146,6 +147,26 @@ def test_only_measured_size_keys_take_part_and_intermediate_weight_is_allowed():
     assert found["blendshapeNames"] == list(physical[2:])
     assert found["outfitFinding"]["status"] == "normal"
     assert found["liveWeights"][BODY]["surface-a"] == 60
+
+
+def test_proven_clothing_mismatch_takes_priority_over_unproven_stacking():
+    names = (*BASE_SHAPES, "Other size")
+    found = _fixture(names, (0, 30, 70), (30, 0))
+    assert found["outfitFinding"]["status"] == "level_mismatch"
+    assert review.make_chest_observation(found, "capture-1", "未见异常")["blocksCompletion"]
+
+
+def test_measured_mesh_with_zero_size_keys_has_insufficient_evidence():
+    found = _fixture(BASE_SHAPES, (30, 0), (30, 0), source_names=[])
+    assert found["outfitFinding"] == {"status": "insufficient_evidence", "reason": "no_source_chest_size_keys"}
+
+
+def test_partial_live_weights_have_insufficient_evidence_even_with_an_active_pair():
+    names = (*BASE_SHAPES, "Missing size")
+    found = _fixture(names, (30, 30, 0), (30, 0), missing_live_names=("Missing size",))
+    assert found["outfitFinding"] == {
+        "status": "insufficient_evidence", "reason": "body_weights_missing", "missingKeys": ["Missing size"],
+    }
 
 
 def test_missing_source_geometry_is_not_replaced_by_named_candidates(monkeypatch):

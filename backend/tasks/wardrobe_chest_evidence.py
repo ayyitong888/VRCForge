@@ -278,20 +278,24 @@ def collect_chest_evidence(read, project, avatar, layers, names):
 def _source_size_finding(proofs, layers, names, live, fit, sizing, source_prefab):
     if sizing.get("status") != "measured":
         return {"status": "insufficient_evidence", "reason": "source_chest_geometry_unavailable"}
+    if not names:
+        return {"status": "insufficient_evidence", "reason": "no_source_chest_size_keys"}
     body = live.get(layers[0], {})
-    observed = [name for name in names if name in body]
-    if not body or (names and not observed):
-        return {"status": "insufficient_evidence", "reason": "body_weights_missing"}
-    scoped_live = {**live, layers[0]: {name: body[name] for name in observed}}
-    authored = _match_outfit(proofs, layers, observed, scoped_live, fit)
+    missing = sorted(set(names) - body.keys())
+    if missing:
+        return {"status": "insufficient_evidence", "reason": "body_weights_missing", "missingKeys": missing}
+    scoped_live = {**live, layers[0]: {name: body[name] for name in names}}
+    authored = _match_outfit(proofs, layers, names, scoped_live, fit)
     if authored["status"] == "exclusive_stack":
         return authored
-    active = {name: body[name] for name in observed if body[name] != 0}
+    active = {name: body[name] for name in names if body[name] != 0}
     if len(active) > 1:
         overlap = sorted({name for pair in _dictionary_pairs(source_prefab) if set(pair) <= active.keys()
                           for name in pair})
         if overlap:
             return {"status": "exclusive_stack", "activeKeys": overlap, "source": "avatar_dictionary"}
+        if authored["status"] == "level_mismatch":
+            return authored
         return {"status": "possible_stack", "activeWeights": active,
                 "message": "可能叠开，也可能是作者的叠加式设计，请确认"}
     return authored if authored["status"] == "level_mismatch" else {"status": "normal"}
