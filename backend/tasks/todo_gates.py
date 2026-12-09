@@ -38,6 +38,8 @@ class HarnessCheck(TypedDict):
     wardrobeParameter: NotRequired[str]
     wardrobeDefault: NotRequired[int | float]
     blendshapeNames: NotRequired[list[str]]
+    authorChestDefaults: NotRequired[dict[str, Any]]
+    chestCaptureCall: NotRequired[dict[str, Any]]
 
 
 class HarnessTodoState(TypedDict, total=False):
@@ -54,7 +56,7 @@ _CHECK_REQUIRED = frozenset({"checkId", "category", "summaryOneLine", "requiredE
 _CHECK_FIELDS = frozenset(HarnessCheck.__annotations__)
 _COMPACT_CHECK_FIELDS = (
     "checkId", "origin", "category", "region", "summaryOneLine", "pointerId",
-    "requiredEvidenceKind", "status", "evidenceRef",
+    "requiredEvidenceKind", "status", "evidenceRef", "authorChestDefaults", "chestCaptureCall",
 )
 _VERIFY_TITLE = re.compile(r"验证|验收|复核|校验|\b(?:verify|verification|validate|review)\b", re.IGNORECASE)
 WARDROBE_POINTER_ID = "wardrobe:scan"
@@ -90,6 +92,7 @@ def validate_harness_state(state: HarnessTodoState) -> HarnessTodoState:
                     "region", "avatarPath", "rendererPath", "targetPath", "pointerId", "evidenceRef", "observedAfter", "wardrobeParameter"))
                 or ("blendshapeNames" in check and (not isinstance(names := check["blendshapeNames"], list)
                     or not names or not all(_nonempty_text(name) for name in names)))
+                or any(key in check and not isinstance(check[key], dict) for key in ("authorChestDefaults", "chestCaptureCall"))
                 or ("wardrobeDefault" in check and type(check["wardrobeDefault"]) not in (int, float))
                 or (check.get("status") == "verified" and "evidenceRef" not in check)
                 or ("verifiedAtEpoch" in check and (type(check["verifiedAtEpoch"]) is not int or check["verifiedAtEpoch"] < 0))):
@@ -502,9 +505,14 @@ def _harness_evidence_ref(check, receipts, rejected):
         if rejected.isdisjoint(receipt["refs"]) and (not since or (receipt["observedAt"] or "") >= since):
             candidates.append((offset, receipt))
     if kind == "chest_author_default_then_closeup" and avatar:
+        def capture(receipt):
+            return _closeup(receipt, {**check, "region": "chest"}, avatar, targets, require_region_framing=True)
+
+        if ensure_dict(check.get("authorChestDefaults")).get("status") == "observed":
+            return next((receipt["id"] for _, receipt in candidates if capture(receipt)), None)
         return chest_default_then_closeup(
             (receipt for _, receipt in reversed(candidates)), avatar, check, avatar_path=receipt_avatar_path,
-            closeup=lambda receipt: _closeup(receipt, {**check, "region": "chest"}, avatar, targets, require_region_framing=True),
+            closeup=capture,
         )
     if kind in {"region_closeup_capture", "wardrobe_limb_geometry"}:
         # Resolve measurements before considering photos so a screenshot cannot

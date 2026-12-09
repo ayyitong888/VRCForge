@@ -472,6 +472,11 @@ def run_turn_body(
     steps: list[dict[str, Any]] = (
         task_loop.historical_steps() if continuation_context else []
     )
+    read_author_tool = todo_gate_hooks.make_author_tool_reader(
+        self._runtime_skill_executor, agent_name, project_root, scope=partial(self.scope._bind_runtime_skill_scope, task_loop),
+        allows=self.runtime_planner.catalog_view.allows, policy_block=task_loop.skill_policy_block_reason,
+        cancelled=partial(self._runtime_session_state.cancel_requested, session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id),
+    ) if project_context_active else None
     visual_feedback = self._runtime_visual_feedback(session_id, project_root) if project_context_active else []
     approved_execution = ensure_dict(ensure_dict(task_continuation).get("execution"))
     approved_result = approved_execution.get("result")
@@ -489,7 +494,8 @@ def run_turn_body(
             completed_step["result"] = approved_result
             completed_step["outcome"] = continuation_completion.get("outcome")
             todo_gate_hooks.retain_evidence_step(completed_step, ensure_dict(continuation_context.get("requestedArguments")), str(ensure_dict(approved_execution.get("approval")).get("appliedAt") or started["createdAt"]))
-            todo_gate_hooks.attach_resumed_write_checks(self.progress, session_id, project_root, completed_step, ensure_dict(continuation_context.get("requestedArguments")), steps)
+            todo_gate_hooks.attach_resumed_write_checks(self.progress, session_id, project_root, completed_step,
+                ensure_dict(continuation_context.get("requestedArguments")), steps, read_author_tool=read_author_tool)
             if visual_review_observations([completed_step]):
                 completed_step["visualObservedAt"] = str(ensure_dict(approved_execution.get("approval")).get("appliedAt")
                                                          or started["createdAt"])
@@ -2643,7 +2649,9 @@ def run_turn_body(
             action_arguments,
             step_payload.get("result"), step_timeline_outcome, status=str(step_payload.get("status") or ""),
         )
-        todo_gate_hooks.after_tool_result(self.progress, native_turn, session_id, project_root, steps[-1], receipt, action_arguments, utc_now_iso(), None if queued_native_action else planner_observe.get("activeTodo", ()), requested_arguments=planned_arguments, steps=steps)
+        todo_gate_hooks.after_tool_result(self.progress, native_turn, session_id, project_root, steps[-1], receipt, action_arguments,
+            utc_now_iso(), None if queued_native_action else planner_observe.get("activeTodo", ()),
+            requested_arguments=planned_arguments, steps=steps, read_author_tool=read_author_tool)
         if receipt:
             if visual_id:
                 steps[-1]["receiptId"] = visual_id

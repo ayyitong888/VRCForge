@@ -33,6 +33,12 @@ namespace VRCForge.Editor
             [VRCForgeInput("Optional AnimatorController asset path. If set, this overrides avatar FX lookup.", IsRequired = false)]
             public string controllerPath { get; set; } = "";
 
+            [VRCForgeInput("Exact avatar renderer hierarchy path for optional source prefab blendshape weights.", IsRequired = false)]
+            public string authorDefaultsRendererPath { get; set; } = "";
+
+            [VRCForgeInput("Exact blendshape names to read on the selected renderer's source prefab.", IsRequired = false)]
+            public List<string> authorDefaultsBlendshapeNames { get; set; }
+
             [VRCForgeInput("Asset-relative or absolute output path. Leave empty to skip writing JSON.", IsRequired = false)]
             public string outputPath { get; set; } = DefaultOutputPath;
 
@@ -55,7 +61,8 @@ namespace VRCForge.Editor
 
             try
             {
-                var payload = BuildFxAnimatorPayload(parameters.avatarPath ?? "", parameters.controllerPath ?? "");
+                var payload = BuildFxAnimatorPayload(parameters.avatarPath ?? "", parameters.controllerPath ?? "",
+                    parameters.authorDefaultsRendererPath, parameters.authorDefaultsBlendshapeNames);
                 var requestedPath = parameters.outputPath ?? "";
                 if (!string.IsNullOrWhiteSpace(requestedPath))
                 {
@@ -77,7 +84,8 @@ namespace VRCForge.Editor
             }
         }
 
-        private static FxAnimatorPayload BuildFxAnimatorPayload(string avatarPath, string controllerPath)
+        private static FxAnimatorPayload BuildFxAnimatorPayload(string avatarPath, string controllerPath,
+            string authorDefaultsRendererPath = null, List<string> authorDefaultsBlendshapeNames = null)
         {
             var descriptor = string.IsNullOrWhiteSpace(controllerPath) ? ResolveAvatarDescriptor(avatarPath) : null;
             var controller = !string.IsNullOrWhiteSpace(controllerPath)
@@ -157,6 +165,8 @@ namespace VRCForge.Editor
                 avatar_path = descriptor != null ? GetTransformPath(descriptor.transform) : "",
                 controller_name = controller.name,
                 controller_path = controllerAssetPath,
+                author_prefab_blendshape_defaults = ReadAuthorPrefabBlendshapeDefaults(
+                    descriptor, authorDefaultsRendererPath, authorDefaultsBlendshapeNames),
                 layers = layers,
                 parameters = controllerParameters,
                 animation_clips = clipMap.Values.OrderBy(clip => clip.asset_path, StringComparer.OrdinalIgnoreCase).ToList(),
@@ -172,6 +182,41 @@ namespace VRCForge.Editor
                     likelyToggleGroupCount = toggleGroups.Count
                 }
             };
+        }
+
+        private static object ReadAuthorPrefabBlendshapeDefaults(
+            Component descriptor, string rendererPath, List<string> names)
+        {
+            if (descriptor == null || string.IsNullOrEmpty(rendererPath) || names == null || names.Count == 0)
+                return null;
+
+            var renderers = descriptor.GetComponentsInChildren<SkinnedMeshRenderer>(true)
+                .Where(renderer => GetTransformPath(renderer.transform) == rendererPath)
+                .Take(2).ToArray();
+            if (renderers.Length != 1)
+                return null;
+
+            var source = PrefabUtility.GetCorrespondingObjectFromSource(renderers[0]);
+            if (source == null || source.sharedMesh == null)
+                return null;
+            var assetPath = AssetDatabase.GetAssetPath(source);
+            if (string.IsNullOrEmpty(assetPath))
+                return null;
+
+            var weights = new List<object>();
+            foreach (var name in names.Distinct(StringComparer.Ordinal))
+            {
+                if (string.IsNullOrEmpty(name))
+                    return null;
+                var index = source.sharedMesh.GetBlendShapeIndex(name);
+                if (index < 0)
+                    return null;
+                var weight = source.GetBlendShapeWeight(index);
+                if (float.IsNaN(weight) || float.IsInfinity(weight))
+                    return null;
+                weights.Add(new { name, weight });
+            }
+            return new { assetPath, rendererPath, weights };
         }
 
         private static void ScanStateMachine(
@@ -657,6 +702,8 @@ namespace VRCForge.Editor
             public string avatar_path;
             public string controller_name;
             public string controller_path;
+            [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+            public object author_prefab_blendshape_defaults;
             public List<LayerItem> layers;
             public List<ControllerParameterItem> parameters;
             public List<ClipItem> animation_clips;

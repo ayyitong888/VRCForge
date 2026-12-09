@@ -11,7 +11,7 @@ from backend.common.values import ensure_dict, ensure_list, utc_now_iso
 from backend.context.engram_graph import derive_suspicion_checks, measured_regions_for_write, objection_regions, regions_in
 from backend.tasks.progress import cited_progress_refs, progress_investigation_uses
 from backend.tasks.todo_gates import ACTIVE_STATUSES, WARDROBE_POINTER_ID, is_evidence_observation, pointer_stale, receipt_avatar_path
-from backend.tasks.todo_wardrobe_evidence import ANIMATION_BINDINGS
+from backend.tasks.todo_wardrobe_evidence import ANIMATION_BINDINGS, FX_SCAN
 
 
 _CODE = "todo_pointer_read_required"
@@ -84,12 +84,26 @@ def attach_write_checks(progress, session_id, project_root, receipt, steps=()):
         progress.publish(session_id, project_root)
 
 
-def attach_resumed_write_checks(progress, session_id, project_root, step, arguments, steps):
+def make_author_tool_reader(executor, agent_name, project_root, *, scope, allows, policy_block, cancelled):
+    def read(tool, arguments):
+        if tool not in {FX_SCAN, ANIMATION_BINDINGS} or not allows(tool) or policy_block(tool) or cancelled():
+            return {"ok": False, "error": "The scoped author-animation read is unavailable in this turn."}
+        with scope():
+            payload = executor.execute(tool, {**arguments, "projectPath": project_root}, agent_name)
+        result = ensure_dict(payload.get("result"))
+        if payload.get("error"):
+            return {**result, "ok": False, "error": payload["error"]}
+        return result
+
+    return read
+
+
+def attach_resumed_write_checks(progress, session_id, project_root, step, arguments, steps, *, read_author_tool=None):
     receipt = accepted_receipt(step["tool"], "write", step["actionId"], arguments,
                                step["result"], step["outcome"], status="applied")
     attach_write_checks(progress, session_id, project_root, receipt, steps)
     attach_wardrobe_auto_checks(progress, session_id, project_root, receipt, step.get("harnessObservedAt") or utc_now_iso(),
-                                known_wardrobe_switch=_is_wardrobe_switch(receipt, steps))
+                                known_wardrobe_switch=_is_wardrobe_switch(receipt, steps), read_author_tool=read_author_tool)
 
 
 def attach_objection_checks(progress, session_id, project_root, feedback, visual_feedback):
@@ -179,11 +193,11 @@ def _is_wardrobe_switch(receipt, steps):
 
 
 def after_tool_result(progress, native_turn, session_id, project_root, step, receipt, arguments, observed_at, todo_items,
-                      *, requested_arguments, steps=()):
+                      *, requested_arguments, steps=(), read_author_tool=None):
     retain_evidence_step(step, arguments, observed_at)
     attach_write_checks(progress, session_id, project_root, receipt, steps)
     attach_wardrobe_auto_checks(progress, session_id, project_root, receipt, step.get("harnessObservedAt") or observed_at,
-                                known_wardrobe_switch=_is_wardrobe_switch(receipt, steps))
+                                known_wardrobe_switch=_is_wardrobe_switch(receipt, steps), read_author_tool=read_author_tool)
     if not (session_id and receipt and receipt["kind"] in {"read", "skill"}
             and receipt["result"].get("ok") is not False
             and receipt["outcome"].get("status") in {"ok", "done"}):
