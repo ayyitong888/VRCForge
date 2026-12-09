@@ -2,11 +2,14 @@
 
 import math
 from collections.abc import Mapping
+from typing import get_args
 
 from backend.common.values import ensure_dict, ensure_list
+from unity_shared_input_schemas import BoneRegion
 
 _ARM_REGIONS = {"arm", "upper_arm", "forearm", "hand"}
 _LEG_REGIONS = {"leg", "thigh", "calf", "foot"}
+_BONE_REGIONS = get_args(BoneRegion)
 _COLLAPSED = "regional_vertices_collapsed"
 _TRIANGLES_REMOVED = "regional_triangles_removed"
 _ORPHANED = "regional_vertices_orphaned"
@@ -56,6 +59,12 @@ def _usable_sample(result):
             and result.get("regionFiniteVertexCount") == count
             and type(collapse) in (int, float) and 0 <= collapse <= 1
             and type(scale) in (int, float) and math.isfinite(scale) and scale >= 0)
+
+
+def regional_measurement_count(result):
+    if result.get("boneRegion") in _BONE_REGIONS and _usable_sample(result):
+        return result["regionMeasuredVertexCount"]
+    return 0
 
 
 def _has_measured_limb_cover(result):
@@ -258,6 +267,14 @@ def _layer_observations(result, target_layers, *, allow_covered_limb_advisory=Fa
 def geometry_allows_acceptance(result):
     return not (any(_body_observations(result).values())
                 or any(_layer_observations(result, set(), allow_covered_limb_advisory=True).values()))
+
+
+def deformation_allows_completion(receipt):
+    result = receipt["result"]
+    requested = receipt["arguments"].get("boneRegion")
+    return (regional_measurement_count(result) > 0
+            and (requested is None or requested == result["boneRegion"])
+            and geometry_allows_acceptance(result))
 
 
 def regional_geometry_evidence(newest_first, region, targets=()):

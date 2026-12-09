@@ -11,7 +11,7 @@ from agent_progress_evidence import accepted_receipt, step_refs
 from backend.common.values import ensure_dict
 from backend.context.engram_graph import IMPACT_TOOL
 from backend.tasks.todo_regional_geometry import (
-    geometry_allows_acceptance, matches_focus, matches_geometry_region, measured_layer_paths, regional_geometry_evidence,
+    deformation_allows_completion, matches_focus, matches_geometry_region, measured_layer_paths, regional_geometry_evidence,
 )
 from backend.tasks.todo_wardrobe_evidence import (
     ANIMATION_BINDINGS, FX_SCAN, PARAMETER_READ as _PARAMETER_READ, PARAMETER_WRITE as _PARAMETER_WRITE,
@@ -296,7 +296,7 @@ def is_evidence_observation(tool: str) -> bool:
 def eligible_completion_receipts(receipts, stale_ids, awaiting_visual_review):
     return [receipt for receipt in receipts if receipt["id"] not in stale_ids
             and not (awaiting_visual_review and receipt.get("visualAcceptance"))
-            and (receipt["tool"] != _DEFORMATION or geometry_allows_acceptance(receipt["result"]))]
+            and (receipt["tool"] != _DEFORMATION or deformation_allows_completion(receipt))]
 
 
 def _named_paths(source: Mapping[str, Any], *fields: str) -> set[str]:

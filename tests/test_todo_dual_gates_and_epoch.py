@@ -38,6 +38,42 @@ def apply(ref="write"):
     return step("vrcforge_apply_blendshapes", ref, {"appliedAdjustments": [CHANGE]}, write=True)
 
 
+@pytest.mark.parametrize("bad_read", [
+    {"vertexCount": 720, "bakedBounds": {"size": [1, 1, 1]}},
+    {"boneRegion": "forearm_left", "regionMeasuredVertexCount": 0},
+    {"boneRegion": "forearm_right"},
+])
+def test_generic_deformation_completion_requires_points_on_the_requested_region(progress, bad_read):
+    domain, _, _ = progress
+    tool = "vrcforge_inspect_skinned_mesh_deformation"
+    args = {"gameObjectPath": RENDERER, "boneRegion": "forearm_left"}
+    domain.update("a", {**SCOPE, "completionChecks": [{"tool": tool, "arguments": args}]}, ProgressEvidence())
+    metrics = {"ok": True, "regionVertexCount": 24, "regionFiniteVertexCount": 24, "regionMeasuredVertexCount": 23,
+               "collapsedVertexRatio": 0, "bakedToRestScaleRatio": 1}
+    domain.advance(SCOPE["sessionId"], SCOPE["projectRoot"], [
+        {"id": "unusable", "tool": tool, "arguments": args, "result": {**metrics, **bad_read}},
+    ])
+    assert not domain.find("a", SCOPE)["completionEvidence"]
+    domain.advance(SCOPE["sessionId"], SCOPE["projectRoot"], [
+        {"id": "measured", "tool": tool, "arguments": args, "result": {**metrics, "boneRegion": "forearm_left"}},
+    ])
+    assert domain.find("a", SCOPE)["completionEvidence"] == {"0": "measured"}
+
+
+def test_regional_readback_states_how_many_points_were_checked(monkeypatch):
+    from backend.unity import skinning
+    from vrchat_blendshape_agent import McpResult
+
+    facts = {"boneRegion": "forearm_left", "regionVertexCount": 24, "regionFiniteVertexCount": 24,
+             "regionMeasuredVertexCount": 23, "collapsedVertexRatio": 0, "bakedToRestScaleRatio": 1}
+    monkeypatch.setattr(skinning, "load_dashboard_settings", lambda _: None)
+    monkeypatch.setattr(skinning, "invoke_unity_mcp", lambda *args, **kwargs: McpResult(
+        exit_code=0, stdout="", stderr="", payload={"data": facts}))
+    receipt = skinning.inspect_skinned_mesh_deformation_sync(
+        {"projectPath": SCOPE["projectRoot"], "gameObjectPath": RENDERER, "boneRegion": "forearm_left"})
+    assert receipt["regionMeasurementSummary"] == "forearm_left 实测 23 个点，未发现异常"
+
+
 def read(ref="scan", **result):
     return step("vrcforge_scan_blendshapes", ref, {
         "blendshapes": [{**CHANGE, "currentWeight": CHANGE["targetWeight"]}], **result,
