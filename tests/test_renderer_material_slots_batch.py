@@ -37,13 +37,15 @@ def preview():
  before={"rendererPath":row["rendererPath"],"rendererComponentId":row["rendererComponentId"],"rendererComponentType":"UnityEngine.SkinnedMeshRenderer","rendererComponentIndex":0,"slots":["Assets/Old.mat|"+"b"*32+"|2100000","null","Assets/Keep.mat|"+"f"*32+"|2100000"]}
  after=deepcopy(before);after["slots"][0]="Assets/New.mat|"+"d"*32+"|2100001"
  plan={"scene":{"scenePath":"Assets/Main.unity","sceneGuid":"1"*32,"sceneHandle":1,"sceneFileVersion":"123:456:789:1024","sceneFileDigest":"7"*64,"sceneMetaDigest":"8"*64,"sceneMetaIdentity":"meta"},"beforeRenderers":[before],"afterRenderers":[after],"assignments":[{**row,"beforeMaterial":old,"newMaterial":new}]}
- return {"schema":"vrcforge.renderer_material_slot.v1","batch":True,"preview":True,"verified":True,"mutationStarted":False,"applied":False,"committed":False,"sceneSaved":False,"persistedReadback":False,"plan":plan}
+ return {"schema":"vrcforge.renderer_material_slot.v1","batch":True,"preview":True,"verified":True,"mutationStarted":False,"applied":False,"committed":False,"sceneSaved":False,"persistedReadback":False,"plan":plan,
+    "assetDependencyHashes": {"Assets/Old.mat": "1"*32, "Assets/New.mat": "2"*32, "Assets/SlotTexture.png": "3"*32}}
 
 
 def test_batch_preview_seals_exact_arrays_and_project_for_one_existing_apply():
  canonical, approval=bind_authoritative_preview(build_wrapper_arguments(request()),preview())
  assert canonical["arguments"]["expectedProjectPath"]=="D:/Unity"
  assert canonical["arguments"]["previewAssignments"]==preview()["plan"]["assignments"]
+ assert canonical["arguments"]["expectedAssetDependencyHashes"] == preview()["assetDependencyHashes"]
  assert approval["assignmentCount"]==1 and approval["rendererCount"]==1
 
 

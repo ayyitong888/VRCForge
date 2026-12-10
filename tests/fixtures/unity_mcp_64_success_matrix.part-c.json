@@ -534,7 +534,6 @@
         "expectedScenePath": "${SAVED_SCENE_PATH}",
         "expectedSceneGuid": "${SCENE_GUID}",
         "expectedSceneHandle": 1,
-        "expectedSceneFileDigest": "${SCENE_FILE_DIGEST}",
         "expectedRendererComponentType": "SkinnedMeshRenderer",
         "expectedRendererComponentIndex": 0,
         "expectedBeforeMaterialAssetPath": "${BEFORE_MATERIAL_PATH}",
@@ -543,11 +542,14 @@
         "expectedNewMaterialGuid": "${NEW_MATERIAL_GUID}",
         "expectedNewMaterialLocalId": 2100000
       },
+      "runtimeInjectedArguments": [
+        "expectedAssetDependencyHashes"
+      ],
       "requiredFixtures": [
         "saved scene with a uniquely resolved Renderer",
         "persistent replacement material in Assets",
         "previous exact renderer-slot preview evidence",
-        "stable RendererComponentIdentity and fresh scene/material digests"
+        "stable RendererComponentIdentity and approved AssetDatabase dependency hashes"
       ],
       "successFields": [
         "schema",
@@ -565,6 +567,7 @@
         "sceneGuid",
         "sceneHandle",
         "sceneFileDigest",
+        "assetDependencyHashes",
         "slotIndex",
         "beforeMaterial",
         "newMaterial",
@@ -573,7 +576,7 @@
         "newMaterialAssetLocalId",
         "preconditions"
       ],
-      "cleanup": "Restore the saved scene through the run-owned checkpoint/backup lane; never mutate the source material asset."
+      "cleanup": "Undo the in-memory slot assignment through the run-owned rollback lane; never mutate the source material asset."
     },
     {
       "tool": "vrc_set_play_mode",

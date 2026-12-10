@@ -104,6 +104,7 @@ namespace VRCForge.Tests.EditMode
             var singlePreview = RequireSuccess(RendererMaterialSlotTool.HandleCommand(single));
             Assert.IsFalse((bool)singlePreview["changed"]);
             single["rendererComponentId"] = singlePreview["rendererComponentId"];
+            single["expectedAssetDependencyHashes"] = singlePreview["assetDependencyHashes"];
             single["preview"] = false;
             var unchanged = RequireSuccess(RendererMaterialSlotTool.HandleCommand(single));
             Assert.AreEqual("no_change", (string)unchanged["commitState"]);
@@ -116,10 +117,12 @@ namespace VRCForge.Tests.EditMode
             JObject RunBatch()
             {
                 var batch = new JObject { ["assignments"] = assignments, ["preview"] = true };
-                var plan = RequireSuccess(RendererMaterialSlotTool.HandleCommand(batch))["plan"];
+                var preview = RequireSuccess(RendererMaterialSlotTool.HandleCommand(batch));
+                var plan = preview["plan"];
                 batch["preview"] = false;
                 batch["previewScene"] = plan["scene"];
                 batch["previewAssignments"] = plan["assignments"];
+                batch["expectedAssetDependencyHashes"] = preview["assetDependencyHashes"];
                 return RequireSuccess(RendererMaterialSlotTool.HandleCommand(batch));
             }
             var mixed = RunBatch();

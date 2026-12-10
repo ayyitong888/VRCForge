@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Newtonsoft.Json.Linq;
@@ -24,6 +25,7 @@ namespace VRCForge.Editor
             [VRCForgeInput("Optional 1..256 exact slot assignments in one saved scene; mutually exclusive with single-slot fields.", IsRequired = false)] public object[] assignments { get; set; }
             [VRCForgeInput("Renderer and material identities of the selected slots.", IsRequired = false)] public object previewAssignments { get; set; }
             [VRCForgeInput("Scene identity from preview.", IsRequired = false)] public object previewScene { get; set; }
+            [VRCForgeInput("Imported asset dependency versions from preview, required for apply.", IsRequired = false)] public object expectedAssetDependencyHashes { get; set; }
 
             [VRCForgeInput("Exact loaded-scene renderer hierarchy path; required when assignments is absent.", IsRequired = false)] public string rendererPath { get; set; } = "";
             [VRCForgeInput("Required stable RendererComponentIdentity id.", IsRequired = false)] public string rendererComponentId { get; set; } = "";
@@ -76,10 +78,14 @@ namespace VRCForge.Editor
                 var newMaterial = materialEvidence.Material;
                 var changed = beforeEvidence?.Identity != materialEvidence.Identity;
                 var preview = IsPreview(parameters);
+                var roots = RendererAssetRoots(target.Renderer)
+                    .Concat(new UnityEngine.Object[] { before, newMaterial }).ToArray();
                 if (preview)
                     return VRCForgeToolResult.Completed("Renderer material slot preconditions verified; no mutation performed.",
-                        Payload(target, slot, beforeEvidence, materialEvidence, true, changed));
+                        Payload(target, slot, beforeEvidence, materialEvidence, true, changed,
+                            dependencyHashes: AssetDependencyVersions.Capture(roots)));
                 RequireApplyFields(parameters, target, scene, componentId, slot, beforeEvidence, materialEvidence);
+                VerifyDependencies(parameters["expectedAssetDependencyHashes"], roots);
                 if (!changed)
                     return VRCForgeToolResult.Completed("The renderer slot already uses the requested material.",
                         Payload(target, slot, beforeEvidence, materialEvidence, false, false));
@@ -141,7 +147,8 @@ namespace VRCForge.Editor
             }
         }
 
-        private static object Payload(Target target, int slot, MaterialEvidence before, MaterialEvidence next, bool preview, bool changed, string journalEntryId = "")
+        private static object Payload(Target target, int slot, MaterialEvidence before, MaterialEvidence next,
+            bool preview, bool changed, string journalEntryId = "", JObject dependencyHashes = null)
         {
             var scene = target.Scene;
             var identity = target.Identity;
@@ -160,6 +167,7 @@ namespace VRCForge.Editor
                 projectPath = Directory.GetParent(Application.dataPath).FullName,
                 rendererPath = identity.rendererPath, rendererComponentId = identity.componentId,
                 rendererComponentType = identity.componentType, rendererComponentIndex = identity.componentIndex,
+                assetDependencyHashes = dependencyHashes,
                 scenePath = scene.Path, sceneGuid = scene.Guid, sceneHandle = scene.Handle,
                 sceneFileVersion = scene.FileVersion, sceneFileDigest = scene.FileDigest,
                 sceneMetaDigest = scene.MetaDigest, sceneMetaIdentity = scene.MetaIdentity,
@@ -176,6 +184,22 @@ namespace VRCForge.Editor
         {
             if (evidence == null) return null;
             return new { assetPath = evidence.Path, assetGuid = evidence.Guid, assetLocalId = evidence.LocalId };
+        }
+
+        internal static IEnumerable<UnityEngine.Object> RendererAssetRoots(Renderer renderer)
+        {
+            var source = PrefabUtility.GetCorrespondingObjectFromSource(renderer);
+            if (source != null) yield return source;
+            var meshFilter = renderer.GetComponent<MeshFilter>();
+            var mesh = renderer is SkinnedMeshRenderer skinned ? skinned.sharedMesh
+                : meshFilter != null ? meshFilter.sharedMesh : null;
+            if (mesh != null && EditorUtility.IsPersistent(mesh)) yield return mesh;
+        }
+
+        internal static void VerifyDependencies(JToken expected, UnityEngine.Object[] roots)
+        {
+            try { AssetDependencyVersions.Verify(expected, roots); }
+            catch (InvalidOperationException exception) { throw new VRCForgeTargetChangedException(exception.Message); }
         }
 
         private static bool IsPreview(JObject p) { return p?["preview"]?.Value<bool?>() ?? false; }

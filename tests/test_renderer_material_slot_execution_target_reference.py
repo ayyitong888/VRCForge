@@ -69,6 +69,7 @@ def _preview():
         "schema": "vrcforge.renderer_material_slot.v1", "batch": True, "preview": True,
         "verified": True, "mutationStarted": False, "applied": False, "committed": False,
         "sceneSaved": False, "persistedReadback": False, "plan": plan,
+        "assetDependencyHashes": {"Assets/Old.mat": "1" * 32, "Assets/New.mat": "2" * 32},
     }
 
 

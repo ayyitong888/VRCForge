@@ -609,6 +609,7 @@ namespace VRCForge.Tests.EditMode
                 ["expectedBeforeMaterialLocalId"] = beforeMatEvidence.Value<long>("assetLocalId"),
                 ["expectedNewMaterialGuid"] = newMatEvidence.Value<string>("assetGuid"),
                 ["expectedNewMaterialLocalId"] = newMatEvidence.Value<long>("assetLocalId"),
+                ["expectedAssetDependencyHashes"] = previewMat["assetDependencyHashes"],
                 ["preview"] = false
             });
             var rDesc = CallSuccess(WriteAvatarDescriptorTool.HandleCommand, new JObject
