@@ -744,6 +744,7 @@ DefaultImporter:
     foreach ($dndPackage in @("core", "sortable", "utilities", "accessibility")) {
         Copy-Item -LiteralPath (Join-Path $repoRoot "node_modules\@dnd-kit\$dndPackage\LICENSE") -Destination (Join-Path $payloadRoot "licenses\dnd-kit-$dndPackage-LICENSE-MIT.txt") -Force
     }
+    Copy-Item -LiteralPath (Join-Path $repoRoot "node_modules\react-virtuoso\LICENSE") -Destination (Join-Path $payloadRoot "licenses\react-virtuoso-LICENSE-MIT.txt") -Force
     Copy-Item -LiteralPath (Join-Path $repoRoot "node_modules\tslib\LICENSE.txt") -Destination (Join-Path $payloadRoot "licenses\tslib-LICENSE-0BSD.txt") -Force
     Copy-Item -LiteralPath (Join-Path $repoRoot "node_modules\tslib\CopyrightNotice.txt") -Destination (Join-Path $payloadRoot "licenses\tslib-CopyrightNotice.txt") -Force
 

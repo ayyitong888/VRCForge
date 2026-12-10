@@ -8,7 +8,7 @@ const output = ts.transpileModule(source, {
 }).outputText;
 const module = { exports: {} };
 new Function("exports", "module", output)(module.exports, module);
-const { applyGeneratedChatTitle, canRequestChatTitleAfterTurn, shouldGenerateChatTitle } = module.exports;
+const { applyGeneratedChatTitle, canRequestChatTitleAfterTurn, shouldGenerateChatTitle, sidebarChatTitle } = module.exports;
 
 const fresh = { title: "", titleSource: undefined };
 assert.equal(shouldGenerateChatTitle(fresh, 0, false), true);
@@ -39,5 +39,13 @@ assert.deepEqual(applyGeneratedChatTitle({ title: "First request", titleSource: 
   title: "First request", titleSource: "manual",
 });
 assert.deepEqual(applyGeneratedChatTitle(pending, "First request", ""), pending);
+
+const link = "vrcforge://chat/original-chat";
+const displayTitle = stored => sidebarChatTitle(stored, candidate => candidate === link ? "连接右侧设备或服务" : undefined,
+  title => title ? `继续「${title}」` : "继续关联对话");
+assert.equal(displayTitle(link), "继续「连接右侧设备或服务」");
+assert.equal(displayTitle("vrcforge://chat/original-c..."), "继续关联对话");
+assert.equal(displayTitle(`${link}?msg=reply-1 请接手本地构建`), "请接手本地构建");
+assert.equal(displayTitle("自定义名字"), "自定义名字");
 
 console.log("chat title behavior checks passed");

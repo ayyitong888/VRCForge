@@ -1,14 +1,12 @@
 """The question contract reaches both aliases and both planner transports."""
-from backend.context import prompt as legacy_prompt
+from backend.context import native as native_context, prompt as legacy_prompt
 import pytest
 
 from backend.host.composition import AGENT_GATEWAY
-from agent_output_truncation import OutputTruncation
 from backend.tools.schemas import planner_tool_input_schema
 from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
-from tests.native_planner_fixture import NativePlannerFixture
 from tests.test_agent_question_service import HANDOFF
-from tests.test_runtime_planner_service import NativeModel, service
+from tests.test_runtime_planner_service import service
 
 
 @pytest.mark.parametrize("tool", ["vrcforge_ask_user", "vrcforge_call_user"])
@@ -37,20 +35,18 @@ def test_question_and_choices_explain_the_human_task(tool):
 @pytest.mark.parametrize("native", [False, True])
 def test_actual_planner_request_guides_all_user_question_text(layer, native):
     if native:
-        model = NativeModel({"role": "assistant", "content": "No change made."})
-        turn = NativePlannerFixture([{"role": "user", "content": "Inspect the outfit"}])
-        turn.output_truncation = OutputTruncation()
-        service(model=model).plan_agent_turn(
-            "Inspect the outfit", {}, {}, exposure_layer=layer,
-            native_turn=turn,
+        request, _ = native_context.build_native_plan_request(
+            service().projection, [{"role": "user", "content": "Inspect the outfit"}],
+            observe={}, exposure_layer=layer, project_context_active=False, project_path="",
+            internal_tool_blocks=None, global_instructions="", project_instructions="",
         )
-        prompt = model.requests[0]["instructions"]
+        prompt = request["instructions"]
     else:
         prompt = legacy_prompt.build_llm_plan_prompt(service().projection, "Inspect the outfit", [], exposure_layer=layer)
     assert "Use plain language" in prompt
     assert "Use ask_user for a missing decision only the user can supply" in prompt
     assert "Set blocking=false and continue independent work" in prompt
-    assert "Wait before dependent actions" in prompt
+    assert "Leave only the dependent work pending" in prompt
     assert "do every step an available tool can perform" in prompt
     assert "If it needs approval, submit the tool request" in prompt
     assert "Use call_user only for the specific action or judgment that requires the user" in prompt
@@ -58,6 +54,10 @@ def test_actual_planner_request_guides_all_user_question_text(layer, native):
     assert "Reuse existing question and approval cards" in prompt
     assert "do not repeat the card's question or choices" in prompt
     assert "ask again only for a distinct new decision" in prompt
+    assert "Try an applicable authorized method before asking about a technical issue" in prompt
+    assert "你想办法" in prompt
+    assert "delegates similar technical decisions" in prompt
+    assert "new permission, missing input, or preference that only the user can provide" in prompt
 
 
 @pytest.mark.parametrize("tool", ["vrcforge_ask_user", "vrcforge_call_user"])
@@ -68,6 +68,8 @@ def test_registered_tool_description_carries_guidance_through_real_projection(to
     assert "already known decisions" in descriptor["whenNotToUse"] if tool == "vrcforge_ask_user" else "routine checks" in descriptor["whenNotToUse"]
     assert "without inspecting the current project" not in descriptor["description"]
     assert "reuse the existing confirmation card" in descriptor["description"]
+    assert "Try an applicable authorized method before asking about a technical issue" in descriptor["description"]
+    assert "delegates similar technical decisions" in descriptor["description"]
     if tool == "vrcforge_call_user":
         assert "exceptional human handoff" in descriptor["whenToUse"]
         assert "inspect the screenshot" in descriptor["whenToUse"]

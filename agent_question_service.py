@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import BinaryIO, Callable, Mapping, Protocol
 from agent_runtime_turn_identity import dispatch_turn_id
+from backend.tasks.question_guidance import QUESTION_TECHNICAL_DELEGATION_INSTRUCTION
 from ledger_archive import (
     LEDGER_ARCHIVE_RETENTION_DAYS,
     archive_jsonl_ledger,
@@ -42,6 +43,7 @@ RUNTIME_TOOL_LOOP_SOURCE = "runtime_tool_loop"
 ASK_USER_USAGE_INSTRUCTION = (
     "Use ask_user for a missing fact, preference, or decision only the user can supply and that changes the next step. "
     "Before asking, check the user's instructions and current evidence, and use the relevant tools to resolve factual uncertainty. "
+    + QUESTION_TECHNICAL_DELEGATION_INSTRUCTION +
     "If the user gives you a criterion, apply it yourself. For example, capture and inspect current screenshots to identify clipping "
     "before asking which outfit needs adjustment. Continue once the evidence resolves the choice. "
     "Ask only about what remains unresolved and requires the user's input, and keep doing independent work when possible. "
@@ -54,6 +56,7 @@ CALL_USER_USAGE_INSTRUCTION = (
     "Example: ask the user to inspect the screenshot and confirm whether the fitted outfit is acceptable. "
     "First inspect current evidence and relevant supported tools, "
     "and identify the specific capability or permission gap requiring a human action or judgment. "
+    + QUESTION_TECHNICAL_DELEGATION_INSTRUCTION +
     "A failed tool call alone does not establish this gap. Do not use call_user for routine technical checks, "
     "untested UI guesses, progress acknowledgments, or work the agent can complete. "
     "Before requesting clicks, confirm the requested control and action exist; do not invent UI instructions. "

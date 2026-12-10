@@ -207,6 +207,15 @@ try {
   });
   await page.locator('[data-review-owner]').getByText("catalog-only").waitFor();
   assert.equal(await review.count(), 0, "a catalog-only chat respects the persisted receipt ID");
+  for (const [lastViewedAt, expectedCount] of [[`runtime-reply-${viewedTimeout.clientTurnId}`, 0], ["2099-01-01T00:00:00Z", 1]]) {
+    await show("ready", 0, "unity", false, {
+      activeChatId: "catalog-only",
+      chats: [{ id: "catalog-only", sessionId: viewedTimeout.sessionId, items: [], lastViewedAt }],
+      runtimeAttention: [viewedTimeout],
+    });
+    await page.locator('[data-review-owner]').getByText("catalog-only").waitFor();
+    assert.equal(await review.count(), expectedCount, "the persisted reply ID, not a notification date, determines the review badge");
+  }
 
   blockedReply.response.plan.completionGate = { reason: "verification_required" };
   stale.chats[0].lastViewedAt = blockedReply.id;

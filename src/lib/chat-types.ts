@@ -244,7 +244,7 @@ export type ChatThread = {
   forkCheckpointId?: string;
   forkDraft?: string;
   revision?: number;
-  /** Last time this chat's completed output was viewed in the conversation. */
+  /** Last viewed reply ID. Older saves used this field for that receipt's timestamp. */
   lastViewedAt?: string;
   /** Successful compaction exhausted this conversation's input headroom. */
   compaction?: ChatCompactionState;

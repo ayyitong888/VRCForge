@@ -8,7 +8,6 @@ import json
 from collections import defaultdict
 
 from backend.common.values import ensure_dict, ensure_list
-from backend.context.engram_graph import regions_in
 from backend.tasks.todo_gates import ACTIVE_STATUSES, receipt_avatar_path
 from backend.tasks.wardrobe_chest_evidence import EVIDENCE_KIND, chest_review_enabled, source_chest_size_enabled
 
@@ -17,7 +16,11 @@ _OUTFIT_CHANGES = {
     "vrcforge_add_wardrobe_outfit", "vrcforge_manage_wardrobe", "vrcforge_add_outfit",
     "vrcforge_setup_outfit", "vrcforge_add_outfit_part",
 }
-_SHAPE_OBSERVATIONS = {"vrcforge_scan_blendshapes", "vrcforge_apply_blendshapes"}
+_SHAPE_OBSERVATION = "vrcforge_inspect_blendshape_impact"
+_WARDROBE_VIEW_COMPARISON = (
+    "衣柜先拍编辑模式的默认状态，再在 Play 用相同取景截图。"
+    "外观不同就先查实际动画绑定、Modular Avatar 和 VRCFury 的驱动。"
+)
 _LIMBS = {
     "upper_arm": "上臂", "forearm": "前臂", "thigh": "大腿", "calf": "小腿", "foot": "脚跟与足部",
 }
@@ -45,28 +48,18 @@ def _wardrobe_checks(avatar, observed_at):
     return checks
 
 
-def _suspected_chest_stack(result, avatar):
+def _active_chest_shapes_on_one_renderer(result, avatar):
     weights = defaultdict(dict)
-
-    def record(row, *, default_path=""):
-        path = row.get("rendererPath") or default_path
-        name = row.get("blendshapeName") or row.get("name")
-        weight = row.get("currentWeight", row.get("targetWeight"))
-        if (isinstance(path, str) and path.strip("/").startswith(avatar + "/") and "chest" in regions_in(name)
+    for row in map(ensure_dict, ensure_list(result.get("analyses"))):
+        path = row.get("rendererPath")
+        name = row.get("shapeName")
+        weight = row.get("currentWeight")
+        regions = map(ensure_dict, ensure_list(row.get("affectedRegions")))
+        if (isinstance(path, str) and path.strip("/").startswith(avatar + "/") and isinstance(name, str) and name
+                and any(region.get("region") == "chest" and type(region.get("vertexCount")) is int
+                        and region["vertexCount"] > 0 for region in regions)
                 and type(weight) in (int, float) and math.isfinite(weight) and weight != 0):
             weights[path.strip("/")][name] = weight
-
-    for field in ("blendshapes", "appliedAdjustments", "otherActiveBlendshapes"):
-        for row in map(ensure_dict, ensure_list(result.get(field))):
-            if field == "otherActiveBlendshapes":
-                for shape in map(ensure_dict, ensure_list(row.get("blendshapes"))):
-                    record(shape, default_path=row.get("rendererPath"))
-            else:
-                record(row)
-    for field, nested in (("nonZeroByRenderer", "nonZeroBlendshapes"), ("coActiveNonZeroOnTouchedRenderers", "blendshapes")):
-        for group in map(ensure_dict, ensure_list(result.get(field))):
-            for shape in map(ensure_dict, ensure_list(group.get(nested))):
-                record(shape, default_path=group.get("rendererPath"))
     return next(((path, active) for path, active in weights.items() if len(active) > 1), None)
 
 
@@ -89,6 +82,8 @@ def _chest_check(avatar, observed_at, renderer=None, names=None):
                        "（有异常 / 未见异常 / 看不清）。搭配和穿模读数由工具给出。", observed_at)
     if renderer:
         check.update(rendererPath=renderer, blendshapeNames=names)
+    else:
+        check["summaryOneLine"] = _WARDROBE_VIEW_COMPARISON + check["summaryOneLine"]
     return check
 
 
@@ -101,8 +96,8 @@ def attach_wardrobe_auto_checks(progress, session_id, project_root, receipt, obs
     tool, kind = receipt["tool"], receipt["kind"]
     outfit_change = kind == "write" and (tool in _OUTFIT_CHANGES or known_wardrobe_switch)
     wardrobe_checks = _wardrobe_checks(avatar, observed_at) if outfit_change and _enabled("VRCFORGE_WARDROBE_AUTO_CHECKS") else []
-    stack = (_suspected_chest_stack(result, avatar)
-             if tool in _SHAPE_OBSERVATIONS and _enabled("VRCFORGE_CHEST_STACK_AUTO_CHECK") else None)
+    stack = (_active_chest_shapes_on_one_renderer(result, avatar)
+             if tool == _SHAPE_OBSERVATION and _enabled("VRCFORGE_CHEST_STACK_AUTO_CHECK") else None)
     if not (wardrobe_checks or stack):
         return
     items = progress.scoped_todos(session_id, project_root)

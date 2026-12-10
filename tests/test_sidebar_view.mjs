@@ -27,14 +27,16 @@ assert.equal(chatSidebarActivity(chat({ ...baseResponse, plan: { nextStep: "comp
 assert.equal(chatSidebarActivity(chat(baseResponse), "chat-1"), undefined, "the currently viewed chat has no completion dot");
 assert.equal(chatSidebarActivity(chat(baseResponse, { lastViewedAt: "2026-09-24T00:00:10.000Z" })), undefined, "a viewed completion stays clear");
 assert.equal(chatSidebarActivity(chat(baseResponse, { lastViewedAt: "2026-09-24T00:00:09.000Z" })), "completed", "a newer background completion lights the dot again");
+assert.equal(chatSidebarActivity(chat(baseResponse, { lastViewedAt: "2099-01-01T00:00:00Z" })), "completed", "a notification's later timestamp cannot mark a message viewed");
+assert.equal(chatSidebarActivity(chat(baseResponse, { lastViewedAt: "agent-1" })), undefined, "the reply ID clears the dot even when the receipt contains a timestamp");
 const idFallbackChat = chat(baseResponse, { id: "id-only", lastViewedAt: "agent-id" });
 idFallbackChat.items[1] = { ...idFallbackChat.items[1], id: "agent-id", createdAt: undefined };
 assert.equal(chatSidebarActivity(idFallbackChat), undefined, "an id fallback marker equal to lastViewedAt stays read without a parseable timestamp");
 const sidebarChats = [chat(baseResponse)];
 assert.equal(buildChatSidebarView(sidebarChats, "en", (value) => value, 0, "chat-1").activityByChat.has("chat-1"), false, "the visible chat is read while chat view is active");
 assert.equal(buildChatSidebarView(sidebarChats, "en", (value) => value, 0, "").activityByChat.get("chat-1"), "completed", "leaving chat view does not silently clear a background completion");
-const persisted = filterPersistableChats([chat(baseResponse, { lastViewedAt: "2026-09-24T00:00:10.000Z" })])[0];
-assert.equal(persisted.lastViewedAt, "2026-09-24T00:00:10.000Z", "lastViewedAt survives the existing persistence projection");
+const persisted = filterPersistableChats([chat(baseResponse, { lastViewedAt: "agent-1" })])[0];
+assert.equal(persisted.lastViewedAt, "agent-1", "the reply ID survives the existing persistence projection");
 const testChat = chat(baseResponse, { id: "acceptance-chat", isTestChat: true, projectPath: "D:/Fixture" });
 const grouped = groupSidebarChats([testChat, chat(baseResponse)], (value) => value.toLowerCase());
 assert.deepEqual(grouped.testChats.map((item) => item.id), ["acceptance-chat"], "marked chats use the dedicated test group");

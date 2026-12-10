@@ -61,21 +61,23 @@ def collect_tool_images(
     observations: list[list[dict[str, Any]]] = []
     seen: set[tuple[str, str]] = set()
     for step in reversed(loop_state):
-        if not isinstance(step, Mapping) or not _step_succeeded(step):
+        if not isinstance(step, Mapping):
             continue
+        succeeded = _step_succeeded(step)
         tool_name = str(step.get("tool") or "").strip()
         result = step.get("result")
         if not isinstance(result, Mapping):
             continue
         raw_content = result.get("content")
-        candidates = [("image", item, None) for item in raw_content
-                      if isinstance(item, Mapping) and item.get("type") == "image"] if isinstance(raw_content, list) else []
-        preview = result.get("preview")
+        candidates = [("image", item, item.get("windowCapture")) for item in raw_content
+                      if isinstance(item, Mapping) and item.get("type") == "image"
+                      and (succeeded or isinstance(item.get("windowCapture"), Mapping))] if isinstance(raw_content, list) else []
+        preview = result.get("preview") if succeeded else None
         if tool_name == "vrcforge_get_asset_info" and isinstance(preview, Mapping):
             candidates.append(("vrcforge.texture_asset_preview.v1", preview, None))
         if tool_name == "vrcforge_capture_screenshot" and isinstance(preview, Mapping):
             candidates.append(("vrcforge.scene_capture_preview.v1", preview, result))
-        if tool_name == "vrcforge_capture_multi_screenshot" and isinstance(result.get("captures"), list):
+        if succeeded and tool_name == "vrcforge_capture_multi_screenshot" and isinstance(result.get("captures"), list):
             candidates.extend(("vrcforge.scene_capture_preview.v1", capture["preview"], capture)
                               for capture in result["captures"]
                               if isinstance(capture, Mapping) and isinstance(capture.get("preview"), Mapping))
@@ -96,7 +98,7 @@ def collect_tool_images(
             if kind == "image":
                 try:
                     data, mime, _dimensions = _decode_image_content(candidate)
-                    content = _provider_content(step, data, mime, uri)
+                    content = _provider_content(step, data, mime, uri, frame)
                 except ValueError as exc:
                     content = _unavailable_content(step, f"MCP ImageContent rejected: {exc}")
             else:
@@ -340,6 +342,10 @@ def _provider_content(
         ):
             if isinstance(value, str) and value.strip():
                 provenance[key] = value.strip()[:limit]
+        if type(frame.get("windowHandle")) is int:
+            provenance["windowHandle"] = frame["windowHandle"]
+            provenance["windowTitle"] = str(frame.get("title") or "")[:512]
+            provenance["windowClass"] = str(frame.get("className") or "")[:256]
     return [
         {"type": "text", "text": _MESSAGE_MARKER + " " + json.dumps(provenance, ensure_ascii=False, separators=(",", ":"))},
         {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"}},

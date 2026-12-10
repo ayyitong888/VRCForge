@@ -227,6 +227,8 @@ def _handoff_prompt_prefix(payload: Mapping[str, Any], *, author: str = "", sour
             return value
         if isinstance(value, list):
             return [neutralize(item) for item in value]
+        if isinstance(value, Mapping):
+            return {key: neutralize(item) for key, item in value.items()}
         return value
 
     bounded = json.dumps(
@@ -238,13 +240,17 @@ def _handoff_prompt_prefix(payload: Mapping[str, Any], *, author: str = "", sour
             "blockers": neutralize(payload.get("blockers")),
             "nextAction": neutralize(payload.get("nextAction")),
             "question": neutralize(payload.get("question")),
+            **({"unfinishedTodo": neutralize(payload["unfinishedTodo"])} if payload.get("unfinishedTodo") else {}),
         },
         ensure_ascii=False,
     )
     if len(bounded) > _HANDOFF_CONTEXT_BUDGET:
         # The complete payload stays in the handoff record. A bounded model
         # excerpt still has to be valid JSON, including escaped characters.
-        prefix = '{"truncated":true,"payloadExcerpt":'
+        fallback = {"truncated": True}
+        if payload.get("unfinishedTodo") and source_chat_id:
+            fallback.update(unfinishedTodoSourceChatId=source_chat_id)
+        prefix = json.dumps(fallback, ensure_ascii=False, separators=(",", ":"))[:-1] + ',"payloadExcerpt":'
         low, high = 0, _HANDOFF_CONTEXT_BUDGET - len(prefix) - 3
         while low < high:
             length = (low + high + 1) // 2
@@ -317,6 +323,7 @@ def _consume_handoff_context(chat_id: str, client_turn_id: str, *,
             return {
                 "contextId": delivered.get("contextId"),
                 "payloadDigest": delivered.get("payloadDigest"),
+                "initialHandoff": delivered.get("initialHandoff") is True,
                 "payload": payload,
                 "promptPrefix": _handoff_prompt_prefix(
                     payload, author=str(delivered.get("handoffSource") or ""), source_chat_id=str(delivered.get("sourceChatId") or ""),

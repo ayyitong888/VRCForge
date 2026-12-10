@@ -53,6 +53,7 @@ class HarnessTodoState(TypedDict, total=False):
 
 
 ACTIVE_STATUSES = frozenset({"in_progress", "running"})
+UNCHECKED_TODO_STATUSES = ACTIVE_STATUSES | {"pending", "blocked"}
 _TERMINAL_STATUSES = frozenset({"completed", "cancelled", "deleted"})
 _HARNESS_FIELDS = frozenset(HarnessTodoState.__annotations__)
 _CHECK_REQUIRED = frozenset({"checkId", "category", "summaryOneLine", "requiredEvidenceKind"})

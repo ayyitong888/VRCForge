@@ -1,5 +1,5 @@
 import { AlertTriangle, ArrowDown, ArrowUp, HelpCircle, ListEnd, Loader2, MoreHorizontal, Paperclip, Pause, Pencil, Play, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ComponentProps, type FormEvent, type Ref } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type FormEvent, type Ref, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { updateAgentGoal } from "../../lib/api";
 import type { AgentApproval, AgentGoal, AgentGoalBackgroundAcknowledgement, AgentGoalDelivery, AgentGoalProviderWarning, AgentGoalRenderedRecap, AgentMode, AgentQuestion, AgentRuntimeResponse, AgentRuntimeRun, PermissionState, SubAgentRoute } from "../../lib/api";
@@ -43,7 +43,7 @@ import { projectConversationTasks } from "../../lib/chat-task-projection";
 import { conversationItemStart, projectConversationLayoutBlocks, projectProcessRounds, type ChatProcessRound } from "../../lib/chat-process-rounds";
 import { projectQuestionVisualOwners } from "../../lib/chat-question-ownership";
 import { responseWithItemTimeline, capturePreviewsForQuestion, runtimePendingQuestionId } from "../../lib/chat-timeline-presentation";
-import { ChatViewportRow } from "./chat-viewport-row";
+import { ChatTranscriptViewport, type TranscriptViewportHandle } from "./chat-transcript-viewport";
 import { ChatPositionRail, type ChatPositionMarker } from "./chat-position-rail";
 import { isExternalRuntimeStream } from "../../lib/runtime-stream-owner";
 import { automaticTurnWaitStage, isActiveRuntimeRunStatus, runtimeTurnActivityStatus } from "../../lib/runtime-run-status";
@@ -283,6 +283,7 @@ export function ChatWorkspace({
   pendingReplyQuestionId = "",
   onStopQuestionContinuation,
   conversationEndRef,
+  conversationViewportRef,
   onConversationMouseUp,
   onConversationScroll,
   showScrollToBottom,
@@ -430,6 +431,7 @@ export function ChatWorkspace({
   pendingReplyQuestionId?: string;
   onStopQuestionContinuation?: (question: AgentQuestion) => void | Promise<void>;
   conversationEndRef: Ref<HTMLDivElement>;
+  conversationViewportRef?: RefObject<TranscriptViewportHandle>;
   onConversationMouseUp: () => void;
   onConversationScroll: (scrollElement: HTMLDivElement, edge?: "older" | "newer") => void;
   showScrollToBottom: boolean;
@@ -676,9 +678,15 @@ export function ChatWorkspace({
     }
     return { navigationMarkers: markers, steeringAnchorsByOwner };
   }, [conversationItems, conversationRenderScope, indexedNavigation, steeringProjection.initialUsersByTurnId, steeringProjection.messagesByTurn, steeringProjection.questionMessages, processRounds]);
-  const historyScrollRef = useRef<HTMLDivElement>(null);
+  const historyScrollRef = useRef<HTMLDivElement | null>(null);
+  const [historyScroller, setHistoryScroller] = useState<HTMLDivElement | null>(null);
+  const setHistoryScrollNode = useCallback((node: HTMLDivElement | null) => {
+    historyScrollRef.current = node;
+    setHistoryScroller(node);
+  }, []);
+  const localViewportRef = useRef<TranscriptViewportHandle>(null);
+  const viewportRef = conversationViewportRef ?? localViewportRef;
   const [deepLinkHighlight, setDeepLinkHighlight] = useState<{ chatId: string; messageId: string; sequence: number } | null>(null);
-  const highlightedSequence = useRef<number>();
   const deepLinkHighlightTimer = useRef<number | null>(null);
   const deepLinkHighlightTarget = useRef<HTMLElement | null>(null);
   const deepLinkHighlightOriginalClass = useRef<string | null>(null);
@@ -696,44 +704,50 @@ export function ChatWorkspace({
   };
   useEffect(() => {
     const anchor = deepLinkAnchor;
-    if (!anchor || anchor.chatId !== sessionHandoffSourceChatId || conversationPending) {
+    if (!anchor || anchor.chatId !== sessionHandoffSourceChatId || conversationPending || !historyScroller) {
       setDeepLinkHighlight(null);
       return;
     }
-    const target = Array.from(historyScrollRef.current?.querySelectorAll<HTMLElement>("[data-conversation-item-id]") || [])
-      .find((item) => item.dataset.conversationItemId === anchor.messageId);
-    if (!target) {
-      setDeepLinkHighlight(null);
-      deepLinkAnchorMissingCallback.current?.();
-      return;
-    }
-    const revealed = onRevealDeepLinkItem ? onRevealDeepLinkItem(anchor.messageId) : (target.scrollIntoView({ block: "center", behavior: "smooth" }), true);
-    if (!revealed) {
-      setDeepLinkHighlight(null);
-      deepLinkAnchorMissingCallback.current?.();
-      return;
-    }
-    clearDeepLinkHighlightTarget();
-    deepLinkHighlightTarget.current = target;
-    deepLinkHighlightOriginalClass.current = target.className;
-    deepLinkHighlightOriginalData.current = target.dataset.deepLinkHighlight ?? null;
-    target.dataset.deepLinkHighlight = "true";
-    target.classList.add("rounded-md", "ring-2", "ring-accent", "ring-offset-2", "ring-offset-background");
-    highlightedSequence.current = anchor.sequence;
-    setDeepLinkHighlight(anchor);
-    if (deepLinkHighlightTimer.current !== null) window.clearTimeout(deepLinkHighlightTimer.current);
-    deepLinkHighlightTimer.current = window.setTimeout(() => {
-      deepLinkHighlightTimer.current = null;
-      if (deepLinkHighlightTarget.current === target) clearDeepLinkHighlightTarget();
-      setDeepLinkHighlight(current => current?.sequence === anchor.sequence && current.chatId === anchor.chatId ? null : current);
-    }, 1800);
+    let frame = 0;
+    let attempts = 0;
+    let highlighted: HTMLElement | null = null;
+    const reveal = () => {
+      const target = historyScroller.querySelector<HTMLElement>(`[data-conversation-item-id="${CSS.escape(anchor.messageId)}"]`);
+      if (!target) {
+        const scrolling = attempts > 0 || viewportRef.current?.scrollToMessage(anchor.messageId);
+        if (scrolling && ++attempts <= 30) {
+          frame = requestAnimationFrame(reveal);
+          return;
+        }
+        setDeepLinkHighlight(null);
+        deepLinkAnchorMissingCallback.current?.();
+        return;
+      }
+      if (!onRevealDeepLinkItem?.(anchor.messageId)) target.scrollIntoView({ block: "center", behavior: "smooth" });
+      clearDeepLinkHighlightTarget();
+      highlighted = target;
+      deepLinkHighlightTarget.current = target;
+      deepLinkHighlightOriginalClass.current = target.className;
+      deepLinkHighlightOriginalData.current = target.dataset.deepLinkHighlight ?? null;
+      target.dataset.deepLinkHighlight = "true";
+      target.classList.add("rounded-md", "ring-2", "ring-accent", "ring-offset-2", "ring-offset-background");
+      setDeepLinkHighlight(anchor);
+      if (deepLinkHighlightTimer.current !== null) window.clearTimeout(deepLinkHighlightTimer.current);
+      deepLinkHighlightTimer.current = window.setTimeout(() => {
+        deepLinkHighlightTimer.current = null;
+        if (deepLinkHighlightTarget.current === target) clearDeepLinkHighlightTarget();
+        setDeepLinkHighlight(current => current?.sequence === anchor.sequence && current.chatId === anchor.chatId ? null : current);
+      }, 1800);
+    };
+    reveal();
     return () => {
+      cancelAnimationFrame(frame);
       if (deepLinkHighlightTimer.current !== null) window.clearTimeout(deepLinkHighlightTimer.current);
       deepLinkHighlightTimer.current = null;
-      if (deepLinkHighlightTarget.current === target) clearDeepLinkHighlightTarget();
+      if (deepLinkHighlightTarget.current === highlighted) clearDeepLinkHighlightTarget();
     };
   }, [conversationPending, deepLinkAnchor?.chatId, deepLinkAnchor?.messageId, deepLinkAnchor?.sequence,
-    sessionHandoffSourceChatId, onRevealDeepLinkItem]);
+    sessionHandoffSourceChatId, onRevealDeepLinkItem, historyScroller, viewportRef]);
   useEffect(() => () => {
     if (deepLinkHighlightTimer.current !== null) window.clearTimeout(deepLinkHighlightTimer.current);
     clearDeepLinkHighlightTarget();
@@ -1017,10 +1031,11 @@ export function ChatWorkspace({
         <ChatPositionRail
           markers={navigationMarkers} onLoadTurn={onLoadNavigationTurn} onPreviewTurn={onPreviewNavigationTurn}
           scrollContainerRef={historyScrollRef}
+          onRevealTurn={id => Boolean(viewportRef.current?.scrollToMessage(id, "start"))}
           scopeKey={conversationRenderScope}
         />
         <div
-          ref={historyScrollRef}
+          ref={setHistoryScrollNode}
           className="app-scrollbar h-full overflow-auto pl-7 pr-4 py-5 md:pl-8 md:pr-6 md:py-6"
           data-chat-history-scroll
           style={{ overflowAnchor: "none" }}
@@ -1112,7 +1127,7 @@ export function ChatWorkspace({
               const renderKey = conversationItemRenderKey(item, conversationRenderScope, conversationItemKeyOccurrences);
               if (item.type === "handoff_card") {
                 return (
-                  <ChatViewportRow key={renderKey} data-chat-nav-anchor={renderKey} data-conversation-item-id={item.id}
+                  <div key={renderKey} data-chat-nav-anchor={renderKey} data-conversation-item-id={item.id} data-chat-viewport-mounted
                     data-deep-link-highlight={deepLinkHighlight?.chatId === sessionHandoffSourceChatId && deepLinkHighlight.messageId === item.id || undefined} data-fork-inherited={item.forkInherited || undefined}
                     data-initial-handoff={item.initialHandoff || undefined}
                     className={deepLinkHighlight?.chatId === sessionHandoffSourceChatId && deepLinkHighlight.messageId === item.id ? "rounded-md ring-2 ring-accent ring-offset-2 ring-offset-background" : undefined}
@@ -1142,7 +1157,7 @@ export function ChatWorkspace({
                       onReply={(text) => onReplyHandoff?.(item.handoffId, text)}
                       busy={handoffBusyId === item.handoffId}
                     />
-                  </ChatViewportRow>
+                  </div>
                 );
               }
               const liveAgent = !item.forkInherited && item.type === "agent" && isLiveTurn(item);
@@ -1169,9 +1184,6 @@ export function ChatWorkspace({
                 && (runtimeActive === undefined || questionRuntime.runtimeContinuation?.status === "queued");
               const initialUser = !options?.suppressInitialUser && turnId ? steeringProjection.initialUsersByTurnId.get(turnId) : undefined;
               const initialNode = initialUser ? renderInitialUserNode(initialUser) : undefined;
-              const targeted = deepLinkAnchor?.chatId === sessionHandoffSourceChatId && (
-                item.id === deepLinkAnchor.messageId || initialUser?.id === deepLinkAnchor.messageId
-              );
               const capturedOperation = !item.forkInherited && item.type === "agent"
                 ? matchPathToSkillRuntimeOperation(item.response, runtimeRuns)
                 : null;
@@ -1183,9 +1195,8 @@ export function ChatWorkspace({
                 ))?.questionId
                 : undefined;
               return (
-                <ChatViewportRow key={renderKey}
-                  forceMount={targeted && highlightedSequence.current !== deepLinkAnchor?.sequence || steeringReveal?.ownerKey === renderKey}
-                  placeholder={initialNode ? <span data-chat-nav-anchor={initialNode.props["data-chat-nav-anchor"]} data-conversation-item-id={initialUser?.id} /> : undefined} data-chat-nav-anchor={renderKey} data-conversation-item-id={item.id}
+                <div key={renderKey} data-chat-viewport-mounted
+                  data-chat-nav-anchor={renderKey} data-conversation-item-id={item.id}
                   data-deep-link-highlight={deepLinkHighlight?.chatId === sessionHandoffSourceChatId && deepLinkHighlight.messageId === item.id || undefined}
                   data-fork-inherited={item.forkInherited || undefined}
                   {...historyInteraction}
@@ -1253,10 +1264,10 @@ export function ChatWorkspace({
                     saveOperationTool={capturedOperation?.tool}
                     onSaveOperationAsSkill={onSaveOperationAsSkill}
                   />
-                </ChatViewportRow>
+                </div>
               );
             };
-            return layoutBlocks.map((block) => {
+            const blockElements = layoutBlocks.map((block) => {
               if (block.type === "item") {
                 return renderConversationEntry(block.item, block.index);
               }
@@ -1290,6 +1301,23 @@ export function ChatWorkspace({
                 </section>
               );
             });
+            const rows = blockElements.flatMap((element, index) => {
+              if (!element) return [];
+              const block = layoutBlocks[index];
+              const items = block.type === "item" ? [block.item] : block.entries.map(({ item }) => item);
+              const messageIds = items.flatMap(item => {
+                if (item.type !== "agent" && item.type !== "streaming") return [item.id];
+                const turnId = item.type === "agent" ? item.response.clientTurnId : item.clientTurnId;
+                const initial = turnId && steeringProjection.initialUsersByTurnId.get(turnId);
+                const steering = steeringProjection.messagesByTurn.get(item) ?? [];
+                const questions = turnId ? steeringProjection.questionMessages.get(turnId) ?? [] : [];
+                return [item.id, ...(initial ? [initial.id] : []), ...steering.map(message => message.id),
+                  ...questions.filter(message => message.kind === "answer").map(message => message.answer.id)];
+              });
+              return [{ key: String(element.key), element, messageIds }];
+            });
+            return historyScroller ? <ChatTranscriptViewport key={conversationRenderScope} ref={viewportRef}
+              rows={rows} scroller={historyScroller} /> : null;
           })()}
             {firstOwnItem < 0 ? forkBoundary : null}
             <div ref={conversationEndRef} />

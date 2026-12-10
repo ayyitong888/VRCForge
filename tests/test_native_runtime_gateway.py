@@ -122,6 +122,35 @@ def run_planning_continuation(gateway, tmp_path):
         )
 
 
+@pytest.mark.parametrize("finished_work", [True, False])
+def test_full_permission_todo_advisory_follows_completed_work_without_replacing_reply(tmp_path, finished_work):
+    from backend.tasks.progress import ProgressEvidence
+
+    text = "The check is complete." if finished_work else "I can explain how the check works."
+    replies = [call("read", "vrcforge_read_text_file", {"path": "source.txt"})] if finished_work else []
+    gateway, model, invoked = setup_gateway(tmp_path, [*replies, {"role": "assistant", "content": text}])
+    config = gateway.external_config.ensure_config()
+    config.execution_mode = "roslyn_full_auto"
+    gateway.external_config.save_config(config)
+    scope = {"sessionId": "native-session", "projectRoot": str(tmp_path)}
+    gateway.progress.replace({**scope, "items": [
+        {"id": "first", "title": "Check all outfit layers", "status": "in_progress"},
+        {"id": "finished", "title": "Show default outfit", "status": "completed"},
+    ]}, ProgressEvidence())
+
+    result = run(gateway, tmp_path)
+
+    assert result["plan"]["nextStep"] == "done" and result["plan"]["reply"] == text
+    if finished_work:
+        assert result["plan"]["todoCompletionAdvisory"]["items"] == [
+            {"progressId": "first", "title": "Check all outfit layers", "status": "in_progress"},
+        ]
+    else:
+        assert "todoCompletionAdvisory" not in result["plan"]
+    assert len(model.requests) == len(replies) + 1 and len(invoked) == len(replies)
+    assert gateway.progress.find("first", scope)["status"] == "in_progress"
+
+
 @pytest.mark.parametrize("error_code, reject_retry", [
     ("context_length_exceeded", False),
     ("context_length_exceeded", True),

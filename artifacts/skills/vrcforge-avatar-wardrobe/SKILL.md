@@ -90,7 +90,9 @@ support-files:
 - 用户只问外观、默认穿搭或原因时，已有充分证据就直接解释。当前实例状态不明时，先做必要的只读取证。仅询问原因不更改未确认的默认穿搭、不启用替代套装、不保存场景。
 
 ## 观察、验收与提问时机
+- 先拍编辑模式的默认衣柜状态，再在 Play 里用相同取景复查。外观不同就先查实际动画绑定、Modular Avatar 和 VRCFury 的驱动，再判断差异来源。
 - 整套切换用修复前后同构图的全身图复验。局部细节用 `vrcforge_capture_screenshot(focusRegion=…)` 对准问题部位。衣袖等挡住身体时用 `vrcforge_inspect_skinned_mesh_deformation(boneRegion=…)`，保留带 MA Shape Changer 的物体及其父级启用。见[遮挡部位复核](references/workflow.md#occluded_body_verification)。
+- 几何回执有异常而当前图片看不清时，按 `locations.worldMeters` 或衣层交点的 `intersectionMeters` 把镜头对准实测位置，放大或转到侧面再看。
 - **核心验收**：左右上臂、前臂、大腿、小腿逐段核对。露出的身体表面须完整，启用衣物在同一肢段确有蒙皮权重并遮住的部分保留作者缩体，饰品不算遮盖。构建期永久删面须证实所有可达套装都遮住受影响表面。胸部按作者默认动画和已确认的键共存关系核对素体与启用衣物。脚留在鞋内且不穿地或悬空。核心通过后，已有服装控制调不掉的轻微局部版型穿出只提示并记录，禁止为消这些点克隆或改原衣网格。见[身体与衣服验收](references/workflow.md#wardrobe_fit_acceptance)。
 - 取景、验收和提问时机见[公共约定](references/common-avatar-rules.md#观察验收与提问时机)。
 - 需要用户手调位置时用 `vrcforge_select_scene_object` 选中目标并写明部位，交回后读回变换和绑定。

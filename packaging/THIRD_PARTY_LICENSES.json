@@ -65,6 +65,16 @@
       "releaseDistributionNotes": ""
     },
     {
+      "name": "React Virtuoso frontend virtualization",
+      "path": "node_modules/react-virtuoso",
+      "license": "MIT",
+      "requiredLicenseFile": "LICENSE",
+      "requiredLicenseText": ["MIT License", "Copyright (c) 2020 Petyo Ivanov"],
+      "requiredDistributionNotes": "",
+      "releaseLicenseFiles": ["licenses/react-virtuoso-LICENSE-MIT.txt"],
+      "releaseDistributionNotes": ""
+    },
+    {
       "name": "tslib frontend helpers",
       "path": "node_modules/tslib",
       "license": "0BSD",

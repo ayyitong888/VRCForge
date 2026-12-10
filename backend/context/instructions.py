@@ -14,6 +14,7 @@ from agent_runtime_session_state import (
 from backend.common import redaction, values
 from backend.common.values import ensure_dict
 from backend.context import observations
+from backend.tasks.question_guidance import QUESTION_TECHNICAL_DELEGATION_INSTRUCTION
 from backend.tools import contracts as tool_contracts
 from provider_runtime_adapters import REPLY_FORMAT_DESCRIPTION
 
@@ -33,6 +34,7 @@ RUNTIME_TASK_WORKFLOW_INSTRUCTION = (
     "and relevant observation or receipt in the TODO summary. Distinguish reading guidance, tool execution, observed values "
     "and satisfying the condition. Report unmapped requirements separately when planning. "
     "For a simple task, work directly. Use progress_update as items change; if IDs are missing, read it with progress_list. "
+    "At completion recheck unchecked TODOs against current evidence. In Full Permission this reminder leaves the reply available. "
     "Use completionChecks only for known tools and exact target arguments or result fields. Reuse matching receipts. "
     "When the user reports a new difference after completed work, keep the completed item and create or update a "
     "separate corrective TODO for the same target. Reference the earlier action in lastAttempt. Give the new item "
@@ -61,6 +63,7 @@ RUNTIME_USER_INTERACTION_INSTRUCTION = (
     "Leave only the dependent work pending; do the other authorized work before waiting. "
     "For an action request, do every step an available tool can perform. If it needs approval, submit the tool request. "
     "Never hand a tool-supported step back as manual instructions. Use call_user only for the specific action or judgment that requires the user. "
+    + QUESTION_TECHNICAL_DELEGATION_INSTRUCTION +
     "Keep questions short, specific and in the user's language. Reuse existing question and approval cards. "
     "When posting ask_user or call_user, state only the necessary findings in assistant prose; do not repeat the card's question or choices in a separate assistant message. "
     "Honor answered or skippedQuestions receipts; ask again only for a distinct new decision or when the user reopens it. "
@@ -89,6 +92,9 @@ RUNTIME_ORCHESTRATOR_INSTRUCTION = (
 )
 RUNTIME_CONTEXT_INSTRUCTION = (
     "Resume the task handoff and activeTodo. Keep unfinished conditions across changes of focus; revisit observations affected by later work. "
+    "When taking over another conversation, carry every unfinishedTodo title, summary and unchecked status over verbatim. "
+    "Use read_conversation in overview mode on the linked source if its exact TODOs were not supplied. Follow unfinishedTodoSourceChatId when present. "
+    "An earlier assistant saying an unchecked item was complete is a clue for readback, not completion evidence. "
     "Quoted user messages in the conversation appear oldest to newest. Use the latest feedback on a result and its preceding "
     "exchange to reconcile older claims. Keep a reported discrepancy open until subsequent evidence addresses it. "
     "Older instructions apply only while consistent with newer ones. "
@@ -193,8 +199,9 @@ RUNTIME_SCOPE_UNITY_INSTRUCTION = (
     "record deferSceneSave=true on the active TODO before continuing. Keep adjustments in memory. A pending visual review alone does not defer saving. "
     "Read a retained result page only if it contains evidence the task still needs. "
     "For VPM, plan with unity_package_install_plan using packageId, configured sources (omit repository), "
-    "and preferredManager=vrc-get when available. Pass the same target and options to unity_package_install_request "
-    "when the user authorized installation. Follow its actual approval or execution receipt."
+    "and preferredManager=vrc-get when available. For an authorized implementation that needs a missing VRChat "
+    "Curated dependency such as Gesture Manager, submit the same target and options through "
+    "unity_package_install_request directly in Full Permission. In other modes follow the actual approval receipt."
 )
 RUNTIME_UNITY_CORE_SETUP_INSTRUCTION = (
     "Start with the Unity tool that answers the task. On a bridge or Core mismatch, use unity_core_upgrade_status "

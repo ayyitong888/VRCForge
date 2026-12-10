@@ -15,7 +15,7 @@ const css = (await postcss([tailwindcss(resolve(root, "tailwind.config.ts"))]).p
   { from: resolve(root, "src/styles.css") },
 )).css;
 const bundled = await build({ stdin: { resolveDir: root, loader: "tsx", contents: `
-import React, {useState, useRef} from 'react';
+import React, {useCallback, useState, useRef} from 'react';
 import {createRoot} from 'react-dom/client';
 import {ChatWorkspace} from './src/components/chat/chat-workspace';
 import {useChatHistoryPages} from './src/hooks/use-chat-history-pages';
@@ -28,10 +28,12 @@ const answer=(i)=>({id:'answer-'+i,type:'agent',response:{ok:true,clientTurnId:'
 const history=Array.from({length:80},(_,i)=>[user(i),answer(i)]).flat();
 function Fixture(){
  const [chat,setChat]=useState('chat-a');const [items,setItems]=useState(history);const [draft,setDraft]=useState('');const [runs,setRuns]=useState([]);const endRef=useRef(null);
- const [paged,setPaged]=useState(false);
+ const [paged,setPaged]=useState(false);const [anchor,setAnchor]=useState();const viewportRef=useRef(null);
+ const scrollToMessage=useCallback(id=>Boolean(viewportRef.current?.scrollToMessage(id)),[]);
+ window.revealAnchor=messageId=>setAnchor(messageId?{chatId:chat,messageId,sequence:1}:undefined);
  const pages=useChatHistoryPages(location.origin,paged ? chat : '', '',null,'1',paged,true,console.error);
  window.paged=()=>{setChat('persisted');setPaged(true);};
- const scroll=useConversationScroll({chatKey:chat,endRef});
+ const scroll=useConversationScroll({chatKey:chat,endRef,scrollToMessage});
  window.switchChat=()=>{setChat('chat-b');setItems([user(100),answer(100),user(101),answer(101)]);};
  window.grow=()=>setItems(s=>s.map((item,i)=>i===s.length-1?{...item,response:{...item.response,plan:{...item.response.plan,...publicReply(item.id,item.response.plan.reply+'\\n\\nExtra streamed content.'.repeat(80))}}}:item));
  window.longAnswer=(i)=>setItems(s=>s.map(item=>item.id==='answer-'+i?{...item,response:{...item.response,plan:{...item.response.plan,...publicReply(i,('Answer '+i+'. Long preview text for independent scrolling. ').repeat(120))}}}:item));
@@ -66,7 +68,8 @@ function Fixture(){
  onLoadNavigationTurn={pages.loadAround} onPreviewNavigationTurn={pages.previewAround}
  queued={[]} agentQuestions={[]} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
  onBackgroundGoalCatchUpRendered={noop} onBackgroundGoalProviderWarningsRendered={noop} onBackgroundGoalCatchUpDismiss={noop} onAnswerQuestion={noop}
- conversationEndRef={endRef} onConversationMouseUp={noop} onConversationScroll={scroll.onScroll} showScrollToBottom={!scroll.pinned} onScrollToBottom={scroll.scrollToBottom}
+ conversationEndRef={endRef} conversationViewportRef={viewportRef} deepLinkAnchor={anchor} onRevealDeepLinkItem={scroll.revealItem}
+ onConversationMouseUp={noop} onConversationScroll={scroll.onScroll} showScrollToBottom={!scroll.pinned} onScrollToBottom={scroll.scrollToBottom}
  pendingApprovalForResponse={()=>null} approvalActions={{}} latestRetryableItemId='' latestEditableUserItemId='' editingItemId='' editingText='' editingAttachments={[]}
  onEditItemChangeText={noop} onEditItemRemoveAttachment={noop} onCopyItem={noop} onRetryItem={noop} onEditItem={noop} onEditItemSave={noop} onEditItemCancel={noop}
  scopedPendingApprovals={[]} onApprove={noop} onReject={noop} onModifyApproval={noop} onOpenDoctor={noop} runtimeRuns={runs} runtimeSessionId='fixture-session' onSaveOperationAsSkill={noop}
@@ -118,6 +121,17 @@ try {
     const node = document.querySelector("[data-chat-history-scroll]");
     return node.scrollHeight - node.clientHeight - node.scrollTop < 1;
   });
+  const deepTarget = scroller.locator('[data-conversation-item-id="answer-30"]');
+  assert.equal(await deepTarget.count(),0,"an offscreen reply is outside the Virtuoso DOM");
+  await page.evaluate(()=>window.revealAnchor('answer-30'));
+  await scroller.locator('[data-conversation-item-id="answer-30"][data-deep-link-highlight]').waitFor();
+  const targetBox = await deepTarget.boundingBox();
+  const panelBox = await scroller.boundingBox();
+  assert.ok(targetBox.y < panelBox.y + panelBox.height
+    && targetBox.y + targetBox.height > panelBox.y,"a deep link mounts and reveals the exact virtual row");
+  await page.evaluate(()=>window.revealAnchor());
+  await bottomButton.click();
+  await bottomButton.waitFor({state:"hidden"});
   const heightAtBottom = (await scrollPosition()).height;
   const scrollBox = await scroller.boundingBox();
   await page.mouse.move(scrollBox.x + scrollBox.width / 2, scrollBox.y + 24);
@@ -240,7 +254,8 @@ try {
   await steerMarker.waitFor({ timeout: 3000 });
   assert.equal(await rail.getByRole('button', { name: /Pending follow-up/ }).count(), 0, 'queued items never masquerade as sent steering markers');
   const steerTurn = page.locator('[data-conversation-item-id="outfit-reply"]');
-  await steerTurn.scrollIntoViewIfNeeded();
+  await rail.getByRole('button', { name: /Use the outfit/ }).click();
+  await steerTurn.waitFor();
   const steerFold = steerTurn.locator('[data-agent-turn-process-group] button').first();
   const steerBubble = steerTurn.locator('[data-chat-steering-message="texture-steer"]');
   assert.equal(await steerFold.getAttribute('aria-expanded'), 'false');

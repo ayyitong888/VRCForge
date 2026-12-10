@@ -957,7 +957,6 @@ class AvatarTuningPreparedService:
             "adjustmentCount": len(adjustments),
             "skippedAdjustments": state["skippedAdjustments"],
             "coActiveNonZeroOnTouchedRenderers": state["evidence"]["coActiveNonZeroOnTouchedRenderers"],
-            "coActiveOverlapWarnings": state["evidence"]["coActiveOverlapWarnings"],
             **({"playVerification": "Write in Edit Mode, enter Play to read back, then return to Edit Mode."} if repair else {}),
         }
 
@@ -1087,7 +1086,6 @@ class AvatarTuningPreparedService:
             "verifiedChanges": verified_changes,
             "undoDepth": undo_depth,
             "coActiveNonZeroOnTouchedRenderers": list(evidence.get("coActiveNonZeroOnTouchedRenderers") or []),
-            "coActiveOverlapWarnings": list(evidence.get("coActiveOverlapWarnings") or []),
         }
 
     @staticmethod

@@ -286,6 +286,7 @@ namespace VRCForge.Editor
                 return;
             }
             var handlerStarted = false;
+            var consoleCursor = 0L;
             VRCForgeToolDescriptor descriptor = null;
             JObject owner = null;
             executingWrite = writeLane;
@@ -303,6 +304,7 @@ namespace VRCForge.Editor
                 }
                 if (pending.AsyncWrite)
                     UnityAsyncJobRegistry.MarkRunning(pending.JobId);
+                consoleCursor = InvocationConsoleCapture.Begin();
                 handlerStarted = true;
                 var compiling = !writeLane && IsEditorCompiling();
                 owner = writeLane ? InvocationWriteOwner(pending) : RefreshWriteOwner();
@@ -331,6 +333,7 @@ namespace VRCForge.Editor
             }
             finally
             {
+                if (handlerStarted) AttachInvocationConsole(pending.Response, consoleCursor);
                 if (writeLane && owner != null && descriptor.HasActiveWrite?.Invoke() == true)
                 {
                     var jobId = pending.Response?["structuredContent"]?["data"]?["jobId"];
@@ -348,6 +351,19 @@ namespace VRCForge.Editor
             }
         }
 
+        private static void AttachInvocationConsole(JObject response, long cursor)
+        {
+            var structured = (JObject)response["structuredContent"];
+            var payload = structured["data"] as JObject ?? structured;
+            JObject console;
+            try { console = InvocationConsoleCapture.End(cursor); }
+            catch (Exception) { console = new JObject { ["available"] = false }; }
+            if (console["entries"] is JArray entries && entries.Count == 0 && console.Value<bool>("truncated") == false)
+                return;
+            payload["invocationConsole"] = console;
+            response["content"][0]["text"] = structured.ToString(Formatting.None);
+        }
+
         private static JObject RequestBuildTestStop(JObject parameters, VRCForgeMcpConnectionSession session)
         {
             var context = parameters?["_meta"]?[ApprovedExecutionMetaKey] as JObject;
@@ -360,6 +376,26 @@ namespace VRCForge.Editor
                     HasNonEmptyString(parameters, key) && JToken.DeepEquals(parameters[key], owner[key]))
                 && VrchatBuildTestTool.RequestStop(jobId);
             return new JObject { ["stopRequested"] = requested };
+        }
+
+        private static JObject WaitForBuildTest(JObject parameters, TcpClient client, VRCForgeMcpConnectionSession session)
+        {
+            var context = parameters?["_meta"]?[ApprovedExecutionMetaKey] as JObject;
+            var jobId = (string)parameters?["jobId"];
+            if (!IsSessionTokenAuthorized(session.SessionToken) || !ValidateManagedAppInstanceContext(context)
+                || !Guid.TryParseExact(jobId, "N", out _))
+                return new JObject { ["status"] = "unavailable" };
+            var completion = VrchatBuildTestTool.CompletionFor(jobId);
+            if (completion == null) return new JObject { ["status"] = "unavailable" };
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
+            while (!completion.Wait(100))
+            {
+                if (stopping || PeerDisconnected(client)) return new JObject { ["status"] = "unavailable" };
+                if (elapsed.Elapsed >= TimeSpan.FromMinutes(3)) return new JObject { ["status"] = "timed_out" };
+            }
+            var result = completion.Result;
+            return result == null ? new JObject { ["status"] = "unavailable" }
+                : new JObject { ["status"] = "completed", ["result"] = result.DeepClone() };
         }
 
         private static JObject QueueMcpWriteExecution(PendingInvocation pending)

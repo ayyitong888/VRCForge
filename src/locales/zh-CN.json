@@ -85,6 +85,8 @@
     "chats": "对话",
     "testChats": "测试对话",
     "newChat": "新对话",
+    "continueLinkedChat": "继续关联对话",
+    "continueNamedChat": "继续「{{title}}」",
     "moreChats": "更多对话 ({{count}})",
     "fewerChats": "收起对话",
     "moreProjects": "更多项目 ({{count}})",

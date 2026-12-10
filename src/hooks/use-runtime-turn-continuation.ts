@@ -2,6 +2,7 @@ import { activeTurn, changesTurnContext, publishRuntimeTurnDelta } from "../lib/
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { AgentQuestion, AgentRuntimeResponse, AgentRuntimeRun } from "../lib/api";
 import { steerConsumptionOwner, type ChatThread, type ConversationItem } from "../lib/chat-types";
+import { runtimeReplyItemId } from "../lib/chat-unread";
 import type { AgentRuntimeDeltaEvent } from "../lib/chat-streaming";
 import { applyAgentRuntimeDeltaToStreamingItem, elapsedSecondsFromTimeline, normalizeRuntimeOutputTruncation, normalizeRuntimePauseStatus } from "../lib/chat-streaming";
 import { chatTurnFields, materializeRuntimeTimeline, mergeRuntimeTimelines } from "../lib/chat-timeline-presentation";
@@ -730,7 +731,7 @@ export function useRuntimeTurnContinuationDelivery({
           if (!stream && chat.items.some((item) => item.type === "agent" && continuationMatchesResponse(event, item.response))) return chat;
           const timeline = mergeRuntimeTimelines(stream?.type === "streaming" ? stream.timeline || [] : [], materializeRuntimeTimeline(response));
           const receipt: ConversationItem = {
-            id: `runtime-reply-${continuationId}`, type: "agent", ...chatTurnFields(response, timeline),
+            id: runtimeReplyItemId(continuationId), type: "agent", ...chatTurnFields(response, timeline),
             ...(elapsedSeconds === undefined ? {} : { elapsedSeconds }),
             ...(completedAt ? { completedAt } : {}),
           };
@@ -741,7 +742,7 @@ export function useRuntimeTurnContinuationDelivery({
       appendToChatRef.current(ownerChat.id, {
         // Keep the app-owned identifier outside the bridge's secret-prefix
         // filter (the previous task- prefix contains sk-).
-        id: `runtime-reply-${continuationId}`,
+        id: runtimeReplyItemId(continuationId),
         type: "agent",
         ...chatTurnFields(response),
         ...(elapsedSeconds === undefined ? {} : { elapsedSeconds }),

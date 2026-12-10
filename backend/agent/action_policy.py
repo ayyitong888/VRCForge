@@ -256,7 +256,7 @@ def conflicting_write_receipts(plan: Mapping[str, Any], assessment: Mapping[str,
 def native_incomplete_reply_reason(
     plan: Mapping[str, Any], assessment: Mapping[str, Any],
     *, active_todo: object, zero_progress: bool, native_binding, child_read_only, task_loop,
-    native_incomplete_reply_continuations, native_incomplete_reply_limit, conflicting_writes=(),
+    native_incomplete_reply_continuations, native_incomplete_reply_limit, conflicting_writes=(), todo_advisory_only=False,
 ) -> str:
     """Return a bounded continuation reason for a premature native final."""
     if not native_binding or plan.get("outputTruncation"):
@@ -306,7 +306,7 @@ def native_incomplete_reply_reason(
             return ""
     if task_status in {"needs_user_action", "running"} or (task_status == "failed" and not explicit_incomplete):
         return ""
-    if not explicit_incomplete and not (zero_progress and todo_pending):
+    if not explicit_incomplete and not (zero_progress and todo_pending and not todo_advisory_only):
         return ""
     if native_incomplete_reply_continuations >= native_incomplete_reply_limit:
         return "native_incomplete_reply_limit"

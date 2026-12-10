@@ -48,6 +48,67 @@ namespace VRCForge.Tests.EditMode
             }
         }
 
+        [Test]
+        public void GeometryFindingsLocateCollapsedOrphanedAndRemovedSurfaceInWorldSpace()
+        {
+            WithChestSource(renderer =>
+            {
+                var mesh = renderer.sharedMesh;
+                var chest = renderer.GetComponent<Animator>().GetBoneTransform(HumanBodyBones.Chest);
+                var rest = new[]
+                {
+                    new Vector3(0.10f, 1.50f, 0.10f), new Vector3(0.14f, 1.50f, 0.10f), new Vector3(0.10f, 1.55f, 0.10f),
+                    new Vector3(0.20f, 1.50f, 0.10f), new Vector3(0.24f, 1.50f, 0.10f), new Vector3(0.20f, 1.55f, 0.10f),
+                };
+                mesh.Clear();
+                mesh.vertices = rest;
+                mesh.triangles = new[] { 0, 1, 2, 3, 4, 5 };
+                mesh.bindposes = new[] { chest.worldToLocalMatrix * renderer.localToWorldMatrix };
+                mesh.boneWeights = Enumerable.Repeat(new BoneWeight { weight0 = 1f }, rest.Length).ToArray();
+                renderer.bones = new[] { chest };
+                renderer.rootBone = chest;
+                var reference = UnityEngine.Object.Instantiate(renderer.gameObject);
+                reference.name = "GeometryLocationReference";
+                var referenceMesh = UnityEngine.Object.Instantiate(mesh);
+                reference.GetComponent<SkinnedMeshRenderer>().sharedMesh = referenceMesh;
+                try
+                {
+                    mesh.triangles = new[] { 0, 1, 2 };
+                    var baked = rest.ToArray();
+                    baked[0] = new Vector3(0f, 1.50f, 0f);
+                    renderer.transform.position = new Vector3(3f, 2f, -4f);
+                    var result = SkinnedMeshRegionInspection.Measure(renderer, 0,
+                        new InspectSkinnedMeshDeformationTool.InspectSkinnedMeshDeformationParameters
+                        {
+                            boneRegion = "chest", referenceGameObjectPath = reference.name, includeSuspectBlendshapes = false,
+                        }, rest, baked, null);
+                    Assert.That(result.IsSuccessful, Is.True, result.Message);
+                    var findings = (JArray)JObject.FromObject(result.Payload)["geometryFindings"];
+                    var collapsed = findings.Single(item => (string)item["code"] == "regional_vertices_collapsed")["locations"][0];
+                    Assert.That((int)collapsed["vertexIndex"], Is.EqualTo(0));
+                    AssertWorld(collapsed, renderer.localToWorldMatrix.MultiplyPoint3x4(baked[0]));
+                    var orphaned = findings.Single(item => (string)item["code"] == "regional_vertices_orphaned")["locations"][0];
+                    Assert.That((int)orphaned["vertexIndex"], Is.EqualTo(3));
+                    AssertWorld(orphaned, renderer.localToWorldMatrix.MultiplyPoint3x4(baked[3]));
+                    var removed = findings.Single(item => (string)item["code"] == "regional_triangles_removed")["locations"][0];
+                    Assert.That(removed["vertexIndices"].Values<int>(), Is.EqualTo(new[] { 3, 4, 5 }));
+                    AssertWorld(removed, renderer.localToWorldMatrix.MultiplyPoint3x4((baked[3] + baked[4] + baked[5]) / 3f));
+                }
+                finally
+                {
+                    UnityEngine.Object.DestroyImmediate(reference);
+                    UnityEngine.Object.DestroyImmediate(referenceMesh);
+                }
+            });
+        }
+
+        private static void AssertWorld(JToken location, Vector3 expected)
+        {
+            Assert.That((float)location["worldMeters"]["x"], Is.EqualTo(expected.x).Within(0.00001f));
+            Assert.That((float)location["worldMeters"]["y"], Is.EqualTo(expected.y).Within(0.00001f));
+            Assert.That((float)location["worldMeters"]["z"], Is.EqualTo(expected.z).Within(0.00001f));
+        }
+
         [TestCase("upper_arm_left", HumanBodyBones.LeftUpperArm, HumanBodyBones.LeftLowerArm)]
         [TestCase("forearm_left", HumanBodyBones.LeftLowerArm, HumanBodyBones.LeftHand)]
         [TestCase("thigh_left", HumanBodyBones.LeftUpperLeg, HumanBodyBones.LeftLowerLeg)]

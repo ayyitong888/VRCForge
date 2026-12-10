@@ -16,6 +16,7 @@ type ChatPositionRailProps = {
   markers: ChatPositionMarker[];
   onLoadTurn?: (id: string) => Promise<boolean>;
   onPreviewTurn?: (id: string, signal: AbortSignal) => Promise<string>;
+  onRevealTurn?: (id: string) => boolean;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
   scopeKey?: string;
 };
@@ -29,7 +30,7 @@ function clamp(value: number, minimum: number, maximum: number): number {
   return Math.min(Math.max(value, minimum), Math.max(minimum, maximum));
 }
 
-export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", onLoadTurn, onPreviewTurn }: ChatPositionRailProps) {
+export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", onLoadTurn, onPreviewTurn, onRevealTurn }: ChatPositionRailProps) {
   const { t } = useTranslation();
   const [currentKey, setCurrentKey] = useState<string | null>(null);
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
@@ -242,11 +243,11 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", o
         container.scrollTop = target;
         setCurrentKey(current.key);
       } else if (current && !current.offscreen && !revealed) {
+        onRevealTurn?.(current.id);
         releaseReveal.current = current.reveal?.();
         revealed = true;
       }
-      // New viewport rows replace estimated heights on intersection. Align the real
-      // target again until layout has settled across observation and React commits.
+      // Align again while the virtual list measures the newly revealed row.
       if (++frames < 45 && stable < 5) navigationFrameRef.current = requestAnimationFrame(align);
       else { stopNavigation(); navigationFrameRef.current = null; }
     };

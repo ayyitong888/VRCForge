@@ -72,6 +72,17 @@ def test_prefix_body_stays_bounded() -> None:
     assert json.loads(body)["truncated"] is True
 
 
+def test_truncated_handoff_names_the_source_for_exact_unchecked_todos() -> None:
+    prefix = _handoff_prompt_prefix({
+        "goal": "Verify the wardrobe", "summary": "prior observation " * 300,
+        "unfinishedTodo": [{"progressId": "unfinished", "title": "Verify Play Mode", "status": "blocked"}],
+    }, author="agent", source_chat_id="source-chat")
+
+    body = _prefix_body(prefix)
+    assert len(body) <= _HANDOFF_CONTEXT_BUDGET
+    assert json.loads(body)["unfinishedTodoSourceChatId"] == "source-chat"
+
+
 def test_consume_returns_the_prompt_prefix(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(project_index, "state_root", lambda: tmp_path)
     _enqueue_handoff_context("chat-1", {

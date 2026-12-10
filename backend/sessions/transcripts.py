@@ -26,7 +26,7 @@ from chat_transcript_archive import (
     encode_chats as encode_archived_chats,
     is_archived_item as is_archived_transcript_item,
     prune_unreferenced_blobs as prune_chat_archive_blobs,
-    read_archived_item,
+    read_transcript_item,
 )
 from dashboard_api_models import ChatTranscriptsRequest, SingleChatTranscriptRequest
 from memory_consolidation_sources import MemoryScope, project_scope_key
@@ -371,7 +371,7 @@ def _archived_display_item(chat_id: str, item_id: str, project_path: str, *, sou
             raise HTTPException(status_code=404, detail="Chat tool record was not found.")
         if CHAT_ARCHIVE_REF_FIELD in item:
             try:
-                item = read_archived_item(item[CHAT_ARCHIVE_REF_FIELD], store_path)
+                item = read_transcript_item(item, store_path)
             except (OSError, ValueError) as exc:
                 raise HTTPException(status_code=409, detail="Chat tool archive is unavailable.") from exc
         return item
@@ -665,7 +665,10 @@ def read_single_chat(
     try:
         # Owner CAS hashes the decoded record. Decode once and select the tail
         # locally; an ordinary display page only decodes the selected shards.
-        [raw], _ = decode_archived_chats_with_reuse([chat if owner else page], target.path, unavailable=unavailable)
+        [raw], _ = decode_archived_chats_with_reuse(
+            [chat if owner else page], target.path, unavailable=unavailable,
+            include_model_context=full or owner or context,
+        )
         if not is_valid_chat_record(raw):
             raise ValueError("Invalid archived chat")
         if owner and not full:

@@ -18,6 +18,8 @@ ARCHIVE_SCHEMA = "vrcforge.chat_transcript_archive.v1"
 ARCHIVE_REF_KEY = "__vrcforge_chat_transcript_archive__"
 ARCHIVE_INLINE_ITEM_MAX_BYTES = 64 * 1024
 REF_FIELD = ARCHIVE_REF_KEY
+MODEL_CONTEXT_FIELDS = frozenset({"detail", "blockHandoff", "summarizedItemIds", "lastPublicItemId", "compactionRecovery"})
+_MODEL_CONTEXT_INDEX = "modelContextStoredSeparately"
 ARCHIVE_MAX_UNCOMPRESSED_BYTES = 128 * 1024 * 1024
 DOCUMENT_VERSIONS = (1, 2)
 _DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -128,11 +130,14 @@ def is_archived_item(item: Any) -> bool:
         normalized = _validate_ref(ref) if isinstance(ref, Mapping) else None
     except ChatTranscriptArchiveError:
         return False
-    allowed = {"id", "type", "createdAt", REF_FIELD}
+    index_shape_ok = (
+        item.get("type") == "compact" and item.get(_MODEL_CONTEXT_INDEX) is True
+        and not (MODEL_CONTEXT_FIELDS & item.keys())
+    ) or set(item).issubset({"id", "type", "createdAt", REF_FIELD})
     created_at_ok = "createdAt" not in item or isinstance(item.get("createdAt"), str)
-    return (set(item).issubset(allowed) and item.get("type") == normalized["itemType"]
+    return (normalized is not None and index_shape_ok and item.get("type") == normalized["itemType"]
             and isinstance(item.get("id"), str) and bool(item["id"].strip())
-            and created_at_ok and normalized is not None and normalized["itemId"] == item["id"])
+            and created_at_ok and normalized["itemId"] == item["id"])
 
 
 def _reject_input_ref(item: Any) -> None:
@@ -176,10 +181,15 @@ def encode_chats(
                 packed_items.append(item)
                 continue
             item_copy = dict(item)
+            display = None
+            if item_copy["type"] == "compact" and MODEL_CONTEXT_FIELDS & item_copy.keys():
+                display = {key: value for key, value in item_copy.items() if key not in MODEL_CONTEXT_FIELDS}
+                item_copy = {key: value for key, value in item_copy.items()
+                             if key in MODEL_CONTEXT_FIELDS or key in {"id", "type", "createdAt"}}
             raw = _canonical_bytes(item_copy)
             # Recovery is cold data even when the surrounding item is small;
             # archive it so the save receipt can always return one locator.
-            if len(raw) <= ARCHIVE_INLINE_ITEM_MAX_BYTES and not _has_compaction_recovery(item_copy):
+            if display is None and len(raw) <= ARCHIVE_INLINE_ITEM_MAX_BYTES and not _has_compaction_recovery(item_copy):
                 packed_items.append(item_copy)
                 continue
             if len(raw) > ARCHIVE_MAX_UNCOMPRESSED_BYTES:
@@ -218,6 +228,8 @@ def encode_chats(
             ref_item: dict[str, Any] = {"id": item_id, "type": item_copy["type"], ARCHIVE_REF_KEY: metadata}
             if "createdAt" in item_copy:
                 ref_item["createdAt"] = item_copy["createdAt"]
+            if display is not None:
+                ref_item = {**display, **ref_item, _MODEL_CONTEXT_INDEX: True}
             packed_items.append(ref_item)
         chat["items"] = packed_items
         # Detach the packed record after replacing large items by references.
@@ -292,7 +304,7 @@ def _read_blob(store_path: str | Path, ref: Mapping[str, Any], *, use_cache: boo
 
 def decode_chats_with_reuse(
     chats: Sequence[Mapping[str, Any]], store_path: str | Path,
-    *, unavailable: dict[tuple[str, str], dict[str, Any]] | None = None,
+    *, unavailable: dict[tuple[str, str], dict[str, Any]] | None = None, include_model_context: bool = True,
 ) -> tuple[list[dict[str, Any]], _ValidatedArchiveReuse]:
     """Hydrate packed chats and capture verified refs for one storage transaction."""
     hydrated: list[dict[str, Any]] = []
@@ -310,11 +322,10 @@ def decode_chats_with_reuse(
             ref = item[ARCHIVE_REF_KEY]
             if not isinstance(ref, Mapping) or str(ref.get("chatId") or "") != chat_id:
                 raise ChatTranscriptArchiveError("archive reference chat scope mismatch")
-            allowed = {"id", "type", "createdAt", REF_FIELD}
-            if set(item) - allowed or not is_archived_item(item):
+            if not is_archived_item(item):
                 raise ChatTranscriptArchiveError("archive index placeholder is invalid")
             try:
-                full = _read_blob(store_path, ref)
+                full = read_transcript_item(item, store_path, include_model_context=include_model_context)
             except ChatTranscriptArchiveError:
                 if unavailable is None:
                     raise
@@ -330,7 +341,8 @@ def decode_chats_with_reuse(
             sentinel = object()
             if item.get("createdAt", sentinel) != full.get("createdAt", sentinel):
                 raise ChatTranscriptArchiveError("archive index createdAt mismatch")
-            reusable_refs[str(ref["digest"])] = _validate_ref(ref)
+            if include_model_context or not item.get(_MODEL_CONTEXT_INDEX):
+                reusable_refs[str(ref["digest"])] = _validate_ref(ref)
             result_items.append(full)
         chat["items"] = result_items; hydrated.append(chat)
     return hydrated, _ValidatedArchiveReuse(reusable_refs)
@@ -398,3 +410,17 @@ def decode_chats(chats: Sequence[Mapping[str, Any]], store_path: str | Path) -> 
 def read_archived_item(ref: Mapping[str, Any], store_path: str | Path) -> dict[str, Any]:
     """Read one validated archived item blob without hydrating its chat."""
     return _read_blob(store_path, ref)
+
+
+def read_transcript_item(
+    item: Mapping[str, Any], store_path: str | Path, *, include_model_context: bool = True,
+) -> dict[str, Any]:
+    if not item.get(_MODEL_CONTEXT_INDEX):
+        return read_archived_item(item[REF_FIELD], store_path)
+    display = {key: value for key, value in item.items() if key not in (REF_FIELD, _MODEL_CONTEXT_INDEX)}
+    if include_model_context:
+        model = read_archived_item(item[REF_FIELD], store_path)
+        if model.get("createdAt") != display.get("createdAt"):
+            raise ChatTranscriptArchiveError("model context createdAt does not match its display record")
+        display.update({key: model[key] for key in MODEL_CONTEXT_FIELDS if key in model})
+    return display

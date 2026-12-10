@@ -43,6 +43,7 @@ namespace VRCForge.Editor
             public float weight;
             public HashSet<int> vertices;
             public Dictionary<string, int> regions;
+            public Dictionary<Transform, int> bones;
             public string effectKind;
         }
 
@@ -131,6 +132,10 @@ namespace VRCForge.Editor
                             rendererPath = shape.rendererPath, shapeName = shape.name, index = shape.index,
                             currentWeight = shape.weight, movedVertexCount = shape.vertices.Count,
                             affectedRegions = shape.regions.Select(pair => new { region = pair.Key, vertexCount = pair.Value }).ToArray(),
+                            affectedBones = shape.bones.Select(pair => new
+                            {
+                                bonePath = ComponentCrudCore.GetHierarchyPath(pair.Key), vertexCount = pair.Value
+                            }).ToArray(),
                             effectKind = shape.effectKind, overlapGroups = Overlaps(shape, comparisons),
                             overlapChecksTruncated = candidates.Count > comparisons.Count
                         });
@@ -160,6 +165,7 @@ namespace VRCForge.Editor
             var frames = mesh.GetBlendShapeFrameCount(index);
             Array.Clear(data.frameDeltas, 0, data.frameDeltas.Length);
             var regions = new Dictionary<string, int>(StringComparer.Ordinal);
+            var bones = new Dictionary<Transform, int>();
             var affected = new HashSet<int>();
             var inward = 0f;
             var outward = 0f;
@@ -183,7 +189,10 @@ namespace VRCForge.Editor
             }
             foreach (var vertex in affected)
             {
-                var region = Region(data.bones[DominantBone(data.weights[vertex])], data.boneRegions);
+                var bone = data.bones[DominantBone(data.weights[vertex])];
+                bones.TryGetValue(bone, out var boneCount);
+                bones[bone] = boneCount + 1;
+                var region = Region(bone, data.boneRegions);
                 regions.TryGetValue(region, out var count);
                 regions[region] = count + 1;
             }
@@ -191,7 +200,7 @@ namespace VRCForge.Editor
             var effect = affected.Count < 3 || magnitude < 0.5f ? "micro_adjust"
                 : inward > outward * 1.25f ? "collapse_or_shrink"
                 : outward > inward * 1.25f ? "reshape_expand" : "micro_adjust";
-            return new ShapeData { renderer = data.renderer, rendererPath = data.path, index = index, name = name, weight = weight, vertices = affected, regions = regions, effectKind = effect };
+            return new ShapeData { renderer = data.renderer, rendererPath = data.path, index = index, name = name, weight = weight, vertices = affected, regions = regions, bones = bones, effectKind = effect };
         }
 
         private static object[] Overlaps(ShapeData source, List<ShapeData> candidates)

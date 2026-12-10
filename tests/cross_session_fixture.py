@@ -14,6 +14,7 @@ def bind_cross_session(monkeypatch, host, gateway):
     monkeypatch.setattr(delivery, "approvals", gateway.approval_transactions)
     monkeypatch.setattr(delivery, "checkpoints", gateway.checkpoint_recovery)
     monkeypatch.setattr(delivery, "read_session", gateway.continuations.get_runtime_session)
+    monkeypatch.setattr(delivery, "unfinished_handoff", gateway.progress_writes.unfinished_handoff)
     monkeypatch.setattr(delivery, "event_loop", host.EVENT_BUS.event_loop)
     monkeypatch.setattr(delivery, "broadcast", host.EVENT_BUS.broadcast_from_sync)
     monkeypatch.setattr(delivery, "execute", host.APP_TURNS.execute)

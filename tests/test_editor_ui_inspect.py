@@ -38,7 +38,7 @@ class EditorUiInspectTests(unittest.TestCase):
         self.assertEqual(result["surfaces"], [{"surfaceIndex": 0, "title": "Test panel", "windowHandle": None}])
 
     def test_contract_and_schema_wiring(self) -> None:
-        self.assertEqual(TOOL_CONTRACT_VERSION, "202")
+        self.assertEqual(TOOL_CONTRACT_VERSION, "203")
         self.assertIn("vrc_inspect_editor_ui", EXPECTED_TOOL_NAMES)
         self.assertIn("vrc_inspect_editor_ui", READ_ONLY_TOOL_NAMES)
         self.assertTrue(is_direct_read_call("vrc_inspect_editor_ui", {}))

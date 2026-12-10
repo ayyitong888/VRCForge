@@ -3,6 +3,7 @@ from collections import defaultdict, deque
 from datetime import datetime
 
 from chat_resource_image import public_capture_previews
+from chat_transcript_archive import MODEL_CONTEXT_FIELDS
 
 # Expanded history uses the existing timeline page size. Closed cards only need a preview.
 PREVIEW_EVENTS = 24
@@ -245,6 +246,8 @@ def project_response(response, *, source=None, outer=None, context=False):
         info["observe"] = pick(response["observe"], "ok")
     if "contextCompaction" in response:
         info["contextCompaction"] = pick(response["contextCompaction"], "schema applied trigger phase summary beforeTokens afterTokens contextLimit triggerTokens hardLimitTokens targetAfterTokens entryCount retainedEntryCount sourceDigest summaryDigest fidelity attempts latencyMs retainedSummaryCharacters failureClass suppressionReason blocked pressure target recoveryTurn")
+        if not context:
+            info["contextCompaction"].pop("summary", None)
     for field in ("shell", "skill", "write", "vision"):
         slot = response.get(field)
         if isinstance(slot, dict):
@@ -295,6 +298,8 @@ def display_chat_item(item, chat, *, context=False):
     if item.get("type") not in ("compact", "agent"):
         return item
     result = {k: v for k, v in item.items() if k != "compactionRecovery"}
+    if item.get("type") == "compact" and not context:
+        result = {key: value for key, value in result.items() if key not in MODEL_CONTEXT_FIELDS}
     source = {"chatId": chat["id"], "itemId": item["id"], "projectPath": chat.get("projectPath", "")}
     result["displaySource"] = {**source, "context": True} if context else source
     if item.get("type") == "agent":

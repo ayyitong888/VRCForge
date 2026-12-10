@@ -7,7 +7,7 @@ from typing import Any
 CORE_IDENTITY = "vrcforge.unity-core"
 HANDSHAKE_PROTOCOL = "vrcforge.core-handshake.v1"
 PRODUCT_VERSION = "1.12.0-next.5"
-TOOL_CONTRACT_VERSION = "202"
+TOOL_CONTRACT_VERSION = "203"
 PREVIOUS_CORE_TOOL_CONTRACT_VERSION = "194"
 CORE_UPDATE_REQUIRED_MESSAGE = "Unity 里的 VRCForge Core 版本旧了，需要更新"
 CORE_UPDATE_REQUIRED_CAUSE = "unity_core_upgrade_required"
@@ -50,7 +50,7 @@ EXPECTED_TOOL_COUNT = len(EXPECTED_TOOL_NAMES)
 # adds asset moves and active Scene View display controls. Revision 198 adds
 # read-only Unity Editor UI Toolkit inspection. Revision 199 requires both
 # BlendShape impact and driver reads. Revision 200 carries UnityPackage preview metadata.
-# Revision 202 reports the active Unity write owner and supports stopping its exact Build & Test.
+# Revision 203 adds event-based Build & Test completion, invocation Console receipts and pose evidence.
 # Older revisions remain identifiable for upgrades.
 PREVIOUS_CORE_UPGRADE_MISSING_TOOLS = BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
     {"vrc_scan_avatar_reference_diagnostics", "vrc_move_asset", "vrc_get_scene_view_display", "vrc_restore_scene_view_shaded", "vrc_inspect_editor_ui"}

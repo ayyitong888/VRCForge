@@ -38,6 +38,7 @@ import {
 } from "react";
 import { PendingApprovalsStrip } from "./components/approvals/pending-approvals-strip";
 import { ChatWorkspace } from "./components/chat/chat-workspace";
+import type { TranscriptViewportHandle } from "./components/chat/chat-transcript-viewport";
 import { ChatToolEndpoint } from "./components/chat/chat-tool-detail";
 import { readChatDialogueForCopy } from "./hooks/use-chat-history-timeline";
 const DoctorWorkspace = lazy(() =>
@@ -509,6 +510,8 @@ export default function App() {
   const [doctorMessageTone, setDoctorMessageTone] = useState<"ok" | "warn" | "danger">("ok");
   const [startupIssue, setStartupIssue] = useState("");
   const conversationEndRef = useRef<HTMLDivElement | null>(null);
+  const conversationViewportRef = useRef<TranscriptViewportHandle>(null);
+  const scrollToConversationMessage = useCallback((itemId: string) => Boolean(conversationViewportRef.current?.scrollToMessage(itemId)), []);
   const persistChatsNowRef = useRef<() => Promise<void>>(async () => undefined);
   const quitRequestedRef = useRef(false);
   const projectInitRef = useRef(false);
@@ -1127,6 +1130,7 @@ export default function App() {
     loadOlder: hasOlderChatMessages ? loadOlderChatMessages : undefined,
     loadNewer: hasNewerChatMessages ? loadNewerChatMessages : undefined,
     loadLatest: loadLatestChatMessages, rememberAnchor: rememberChatReadingAnchor,
+    scrollToMessage: scrollToConversationMessage,
   });
   const reviewTargetId = reviewTurnReveal && reviewTurnReveal.chatId === displayChat?.id
     ? runtimeTurnItemForChat(displayChat, reviewTurnReveal)?.id : undefined;
@@ -5408,6 +5412,7 @@ export default function App() {
               }}
               onStopQuestionContinuation={stopRuntimeQuestionContinuation}
               conversationEndRef={conversationEndRef}
+              conversationViewportRef={conversationViewportRef}
               onConversationMouseUp={handleConversationMouseUp}
               onConversationScroll={(scrollElement, edge) => {
                 conversationScroll.onScroll(scrollElement, edge);

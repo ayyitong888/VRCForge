@@ -9,7 +9,7 @@ from backend.common.values import ensure_dict_payload
 from backend.unity import job_status as unity_job_status
 from backend.workspace.connection import build_agent_connection_request
 from unity_mcp_core_client import APP_AVATAR_UPLOAD_POLL_LANE, UnityMcpCoreClient
-from unity_mcp_core_auth import UnityMcpCoreError
+from unity_mcp_core_auth import UnityMcpCoreConnectionError, UnityMcpCoreError
 from vrchat_blendshape_agent import Settings, invoke_unity_mcp
 
 load_dashboard_settings: Callable[[Any], Settings]
@@ -55,12 +55,19 @@ def build_test_avatar_sync(params: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-def get_build_test_status_sync(params: dict[str, Any]) -> dict[str, Any]:
+def _build_test_status_context(params: dict[str, Any]) -> tuple[Settings, str]:
     params = params or {}
     job_id = str(params.get("jobId") or params.get("job_id") or "").strip().lower()
     if len(job_id) != 32 or any(character not in "0123456789abcdef" for character in job_id):
         raise RuntimeError("jobId must be exactly 32 hexadecimal characters.")
-    settings = load_dashboard_settings(build_agent_connection_request(params))
+    return load_dashboard_settings(build_agent_connection_request(params)), job_id
+
+
+def get_build_test_status_sync(params: dict[str, Any]) -> dict[str, Any]:
+    return _read_build_test_status(*_build_test_status_context(params))
+
+
+def _read_build_test_status(settings: Settings, job_id: str) -> dict[str, Any]:
     payload = ensure_dict_payload(
         backend_values.extract_tool_result_payload(
             invoke_unity_mcp(
@@ -74,6 +81,30 @@ def get_build_test_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     )
     unity_job_status._require_unity_job_identity(payload, job_id, "vrc_build_test_avatar")
     return payload
+
+
+def wait_build_test_status_sync(params: dict[str, Any]) -> dict[str, Any]:
+    """Use the terminal event and read the retained job once after a disconnect or deadline."""
+    settings, job_id = _build_test_status_context(params)
+    try:
+        signal = UnityMcpCoreClient(settings.unity_project_path, timeout_seconds=182)._request(
+            "server/wait-build-test", {"jobId": job_id}, execution_context={"lane": "app_build_test_poll"},
+        )
+    except UnityMcpCoreConnectionError as error:
+        signal = getattr(error, "details", {})
+    signal = ensure_dict_payload(signal, "local Build & Test completion event")
+    if signal.get("status") == "completed":
+        payload = ensure_dict_payload(signal.get("result"), "local Build & Test result")
+        unity_job_status._require_unity_job_identity(payload, job_id, "vrc_build_test_avatar")
+        return payload
+    retained = _read_build_test_status(settings, job_id)
+    if observation := signal.get("newUnityWindows"):
+        if later := retained.get("newUnityWindows"):
+            observation = {**observation, **later, "windows": [*observation.get("windows", ()), *later.get("windows", ())]}
+        retained["newUnityWindows"] = observation
+        if initial_images := signal.get("content"):
+            retained["content"] = [*initial_images, *retained.get("content", ())]
+    return retained
 
 
 def stop_build_test(project_root: str, *, session_id: str, turn_id: str, client_turn_id: str) -> bool:

@@ -33,6 +33,7 @@ class CrossSessionDelivery:
     read_session: Callable[..., dict[str, Any]]
     event_loop: Callable[[], asyncio.AbstractEventLoop | None]
     broadcast: Callable[[str, Any], None]
+    unfinished_handoff: Callable[[str, str], list[dict[str, Any]]]
     execute: Callable[..., Any] = field(init=False)
     _service: CrossSessionConversationService | None = field(default=None, init=False)
     _lock: RLock = field(default_factory=RLock, init=False)
@@ -81,6 +82,7 @@ class CrossSessionDelivery:
                     list_chats=storage._list_handoff_chats,
                     create_chat=storage._create_handoff_chat,
                     create_with_handoff=storage._create_chat_with_initial_handoff,
+                    unfinished_handoff=self.unfinished_handoff,
                     fork_checkpoint_id=self.fork_project_checkpoint,
                     save_chat=storage._save_handoff_chat,
                     enqueue_followup=lambda params: self.queue.enqueue_runtime_followup(dict(params)),

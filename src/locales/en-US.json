@@ -85,6 +85,8 @@
     "chats": "Chats",
     "testChats": "Test chats",
     "newChat": "New Chat",
+    "continueLinkedChat": "Continue linked chat",
+    "continueNamedChat": "Continue “{{title}}”",
     "moreChats": "More conversations ({{count}})",
     "fewerChats": "Show fewer conversations",
     "moreProjects": "More projects ({{count}})",

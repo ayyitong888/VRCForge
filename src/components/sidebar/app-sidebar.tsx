@@ -18,10 +18,12 @@ import {
   SlidersHorizontal,
   Wrench,
 } from "lucide-react";
-import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
+import { useContext, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { TEMP_CHATS_COLLAPSE_KEY, type ActiveView, type SettingsSection } from "../../lib/app-view";
 import type { ChatThread } from "../../lib/chat-types";
+import { chatIdFromDeepLink, ChatLinkTitlesContext } from "../../lib/chat-deep-link";
+import { sidebarChatTitle } from "../../lib/chat-title";
 import type { SidebarChatGroupsWithTimes } from "../../lib/sidebar-view";
 import { normalizeProjectPathKey, projectKey } from "../../lib/project-path";
 import { groupSidebarProjects } from "../../lib/sidebar-project-order";
@@ -158,6 +160,10 @@ export function AppSidebar({
   onChatRenameCommit,
 }: AppSidebarProps) {
   const { t } = useTranslation();
+  const linkedTitles = useContext(ChatLinkTitlesContext);
+  const displayTitle = (title: string) => sidebarChatTitle(title,
+    link => linkedTitles?.get(chatIdFromDeepLink(link) || ""),
+    source => source ? t("sidebar.continueNamedChat", { title: source }) : t("sidebar.continueLinkedChat")) || t("sidebar.newChat");
   const { orderedGroups: chatSidebar, reorderChats, resetChatOrder, manualChatIds } = useSidebarChatOrder(unorderedChatSidebar);
   const projectGroups = groupSidebarProjects(projectItems);
   const hasUnreadChat = (chatId: string) => chatSidebar.activityByChat.get(chatId) === "completed"
@@ -308,7 +314,7 @@ export function AppSidebar({
                         key={chat.id}
                         chatId={chat.id}
                         dragHandle={dragHandle}
-                        title={chat.title || t("sidebar.newChat")}
+                        title={displayTitle(chat.title)}
                         meta={chatSidebar.times.get(chat.id) || ""}
                         activity={chatSidebar.activityByChat.get(chat.id)}
                         active={activeView === "chat" && chat.id === activeChatId}
@@ -390,7 +396,7 @@ export function AppSidebar({
                         key={chat.id}
                         chatId={chat.id}
                         dragHandle={dragHandle}
-                        title={chat.title || t("sidebar.newChat")}
+                        title={displayTitle(chat.title)}
                         meta={chatSidebar.times.get(chat.id) || ""}
                         activity={chatSidebar.activityByChat.get(chat.id)}
                         active={activeView === "chat" && chat.id === activeChatId}
@@ -429,7 +435,7 @@ export function AppSidebar({
                 key={chat.id}
                 chatId={chat.id}
                 dragHandle={dragHandle}
-                title={chat.title || t("sidebar.newChat")}
+                title={displayTitle(chat.title)}
                 meta={chatSidebar.times.get(chat.id) || ""}
                 activity={chatSidebar.activityByChat.get(chat.id)}
                 active={activeView === "chat" && chat.id === activeChatId}
@@ -462,7 +468,7 @@ export function AppSidebar({
               key={chat.id}
               chatId={chat.id}
               dragHandle={dragHandle}
-              title={chat.title || t("sidebar.newChat")}
+              title={displayTitle(chat.title)}
               meta={chatSidebar.times.get(chat.id) || ""}
               activity={chatSidebar.activityByChat.get(chat.id)}
               active={activeView === "chat" && chat.id === activeChatId}

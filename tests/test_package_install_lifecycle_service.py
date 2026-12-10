@@ -298,13 +298,33 @@ def test_preparer_freezes_version_argv_identity_and_bounded_probe_policy(
     }
     assert [call[0][1:] for call in probe_calls] == [
         ["--version"],
-        ["info", "package", "--no-update", "com.example.package"],
+        ["info", "package", "--no-update", "--json-format", "1", "com.example.package"],
     ]
     for _argv, kwargs in probe_calls:
         assert kwargs["max_output_bytes"] == 4194304
         assert kwargs["creationflags"] == 64
         assert kwargs["env"]["PATH"] == str(cli.parent.resolve())
         assert "UNRELATED_SECRET" not in kwargs["env"]
+
+
+def test_curated_gesture_manager_uses_the_default_source_without_a_repo_argument(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    cli = tmp_path / "vrc-get.exe"
+    cli.write_bytes(b"fixed-cli")
+    detection = _detection()
+    manager = {"name": "vrc-get", "path": str(cli), "supportsCommandInstall": True}
+    package_id = "vrchat.blackstartx.gesture-manager"
+    plan = _workflow(project, manager, detection).plan_install({"packageId": package_id})
+    assert plan["canCreateInstallRequest"] and plan["repository"] == ""
+    assert plan["defaultRepositories"][0]["id"] == "com.vrchat.repos.curated"
+    calls = []
+    preparer = _preparer(project, cli, detection, calls, versions=[
+        {"version": "3.9.9", "is_yanked": False},
+        {"version": "4.0.0", "is_yanked": True},
+    ])
+    prepared, _ = preparer.prepare({"projectPath": str(project), "packageId": package_id}, None)
+    assert prepared_call(prepared)[1]["argv"][-2:] == [package_id, "3.9.9"]
+    assert prepared_evidence(prepared)["repository"] == ""
 
 
 def test_locked_package_without_files_restores_only_this_exact_version(tmp_path: Path) -> None:

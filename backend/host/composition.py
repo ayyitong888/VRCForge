@@ -747,6 +747,7 @@ CROSS_SESSION = CrossSessionDelivery(
     questions=AGENT_GATEWAY.questions, checkpoints=AGENT_GATEWAY.checkpoint_recovery,
     queue=RUNTIME_QUEUE_PORT, read_session=AGENT_GATEWAY.continuations.get_runtime_session,
     event_loop=EVENT_BUS.event_loop, broadcast=EVENT_BUS.broadcast_from_sync,
+    unfinished_handoff=AGENT_GATEWAY.progress_writes.unfinished_handoff,
 )
 
 
@@ -779,6 +780,7 @@ APP_TURNS = AppTurns(
     runs=AGENT_GATEWAY.runtime_runs, queue=RUNTIME_QUEUE_PORT, configuration=PROVIDER_CONFIGURATION,
     goal_coordinator=BACKGROUND_GOAL_COORDINATOR, goals=BACKGROUND_GOALS, desktop=AGENT_GATEWAY.desktop,
     approvals=AGENT_GATEWAY.approval_transactions, events=EVENT_BUS, completion=TURN_COMPLETION,
+    seed_handoff_progress=AGENT_GATEWAY.progress_writes.seed_handoff,
 )
 CROSS_SESSION.execute = APP_TURNS.execute
 turn_routes.turns = APP_TURNS

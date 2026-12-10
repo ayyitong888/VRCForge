@@ -13,10 +13,11 @@ namespace VRCForge.Editor
     [VRCForgeCommand(
         toolId: "vrc_scan_blendshape_drivers",
         Access = VRCForgeCommandAccess.ReadOnly,
-        Summary = "when-to-use: inspect static, FX, and optional build-time blendshape drivers on one exact avatar. when-NOT-to-use: do not use this to change avatar assets or replace geometry impact inspection. Negative example: a question about which vertices overlap requires vrc_inspect_blendshape_impact.")]
+        Summary = "when-to-use: record non-zero blendshape weights on one exact avatar before entering Play Mode, then repeat the same scan in Play Mode to compare the retained edit sample with live weights and active animation bindings. Read author-declared sync alongside these facts. when-NOT-to-use: do not change assets or infer a mapping from names. Negative example: use vrc_inspect_blendshape_impact for bone and vertex evidence.")]
     public static class BlendshapeDriverScanner
     {
         public const string ToolName = "vrc_scan_blendshape_drivers";
+        private const string DefaultPoseKey = "VRCForge.BlendshapeDriverScanner.DefaultPose";
 
         public class Parameters
         {
@@ -44,6 +45,9 @@ namespace VRCForge.Editor
             public string[] blendshapeNames;
             public RendererResult[] renderers;
             public object[] staticNonZero;
+            public string observationMode;
+            public JObject defaultPose;
+            public JObject playPose;
             public object[] fxClipDrivers;
             public bool fxClipDriversTruncated;
             public int fxClipOffset;
@@ -94,6 +98,15 @@ namespace VRCForge.Editor
                     return VRCForgeToolResult.Failed("Every requested rendererPath must identify a SkinnedMeshRenderer with a shared mesh under the avatarPath.");
                 var unreadable = new List<object>();
                 var clipDrivers = ScanClips(root, renderers, shapeFilter, clipPaths, fxClipOffset, unreadable, out var clipsTruncated);
+                var isPlaying = EditorApplication.isPlaying;
+                var poseRows = ReadPoseWeights(renderers, shapeFilter);
+                var poseIdentity = new JObject
+                {
+                    ["avatarPath"] = avatarPath, ["scenePath"] = root.gameObject.scene.path,
+                    ["rendererPaths"] = new JArray(rendererFilter.OrderBy(path => path, StringComparer.Ordinal)),
+                    ["blendshapeNames"] = new JArray(shapeFilter.OrderBy(name => name, StringComparer.Ordinal)),
+                };
+                var defaultPose = isPlaying ? ReadDefaultPose(poseIdentity) : RecordDefaultPose(poseIdentity, poseRows);
                 var result = new ScanResult
                 {
                     avatarPath = avatarPath,
@@ -104,10 +117,14 @@ namespace VRCForge.Editor
                         meshName = item.Renderer.sharedMesh.name,
                         totalBlendshapeCount = item.Renderer.sharedMesh.blendShapeCount
                     }).ToArray(),
-                    staticNonZero = renderers.SelectMany(item => Enumerable.Range(0, item.Renderer.sharedMesh.blendShapeCount)
-                        .Select(index => new { item.Path, Index = index, Name = item.Renderer.sharedMesh.GetBlendShapeName(index), Weight = item.Renderer.GetBlendShapeWeight(index) }))
-                        .Where(item => item.Weight != 0f && Matches(shapeFilter, item.Name))
-                        .Select(item => (object)new { rendererPath = item.Path, blendshapeName = item.Name, currentWeight = item.Weight }).ToArray(),
+                    observationMode = isPlaying ? "play" : "edit",
+                    defaultPose = defaultPose,
+                    staticNonZero = (defaultPose["nonZero"] as JArray)?.Cast<object>().ToArray() ?? Array.Empty<object>(),
+                    playPose = isPlaying ? new JObject
+                    {
+                        ["observed"] = true, ["nonZero"] = poseRows,
+                        ["animationBindings"] = ObservePlayBindings(root, renderers, poseRows, unreadable),
+                    } : new JObject { ["observed"] = false },
                     fxClipDrivers = clipDrivers,
                     fxClipDriversTruncated = clipsTruncated,
                     fxClipOffset = fxClipOffset,
@@ -131,6 +148,94 @@ namespace VRCForge.Editor
 
         private sealed class SelectedRenderer { public SkinnedMeshRenderer Renderer; public string Path; }
         private sealed class ControllerSource { public RuntimeAnimatorController Controller; public string BindingBasePath; }
+
+        private static JArray ReadPoseWeights(IEnumerable<SelectedRenderer> renderers, HashSet<string> shapeFilter)
+        {
+            var rows = renderers.SelectMany(item => Enumerable.Range(0, item.Renderer.sharedMesh.blendShapeCount)
+                .Select(index => new { item.Path, Index = index, Name = item.Renderer.sharedMesh.GetBlendShapeName(index),
+                    Weight = item.Renderer.GetBlendShapeWeight(index) }))
+                .Where(item => item.Weight != 0f && Matches(shapeFilter, item.Name))
+                .Select(item => new { rendererPath = item.Path, blendshapeIndex = item.Index,
+                    blendshapeName = item.Name, currentWeight = item.Weight });
+            return JArray.FromObject(rows);
+        }
+
+        private static JObject RecordDefaultPose(JObject identity, JArray rows)
+        {
+            var snapshot = new JObject
+            {
+                ["identity"] = identity, ["observed"] = true, ["nonZero"] = rows,
+                ["capturedAt"] = DateTimeOffset.UtcNow.ToString("o"),
+            };
+            SessionState.SetString(DefaultPoseKey, snapshot.ToString(Newtonsoft.Json.Formatting.None));
+            return snapshot;
+        }
+
+        private static JObject ReadDefaultPose(JObject identity)
+        {
+            var prior = SessionState.GetString(DefaultPoseKey, "");
+            if (!string.IsNullOrEmpty(prior))
+            {
+                var snapshot = JObject.Parse(prior);
+                if (JToken.DeepEquals(snapshot["identity"], identity)) return snapshot;
+            }
+            return new JObject { ["observed"] = false, ["reason"] = "matching_edit_sample_unavailable" };
+        }
+
+        private static JArray ObservePlayBindings(Transform root, SelectedRenderer[] renderers, JArray pose, List<object> unreadable)
+        {
+            var targets = renderers.ToDictionary(item => item.Renderer, item => item.Path);
+            var active = new HashSet<(string path, string shape)>(pose.Select(row =>
+                ((string)row["rendererPath"], (string)row["blendshapeName"])));
+            var result = new JArray();
+            foreach (var animator in root.GetComponentsInChildren<Animator>(false))
+            {
+                if (!animator.isActiveAndEnabled || !animator.isInitialized) continue;
+                var animatorPath = ComponentCrudCore.GetHierarchyPath(animator.transform);
+                List<UnityEngine.Animations.AnimatorControllerPlayable> controllers;
+                try { controllers = RuntimeObservation.Controllers(animator); }
+                catch (InvalidOperationException) { controllers = null; }
+                if (controllers == null)
+                {
+                    for (var layer = 0; layer < animator.layerCount; layer++)
+                        AddPlayLayer(animator, animatorPath, null, animator.GetLayerName(layer), animator.GetLayerWeight(layer),
+                            animator.GetCurrentAnimatorClipInfo(layer), animator.GetNextAnimatorClipInfo(layer), targets, active, result);
+                    if (animator.layerCount == 0)
+                        Unreadable(unreadable, "playAnimator", animatorPath, "controller layers");
+                    continue;
+                }
+                for (var slot = 0; slot < controllers.Count; slot++)
+                {
+                    var controller = controllers[slot];
+                    for (var layer = 0; layer < controller.GetLayerCount(); layer++)
+                        AddPlayLayer(animator, animatorPath, slot, controller.GetLayerName(layer), controller.GetLayerWeight(layer),
+                            controller.GetCurrentAnimatorClipInfo(layer), controller.GetNextAnimatorClipInfo(layer), targets, active, result);
+                }
+            }
+            return result;
+        }
+
+        private static void AddPlayLayer(Animator animator, string animatorPath, int? controllerIndex,
+            string layerName, float layerWeight, AnimatorClipInfo[] current, AnimatorClipInfo[] next,
+            Dictionary<SkinnedMeshRenderer, string> targets, HashSet<(string path, string shape)> active, JArray result)
+        {
+            foreach (var sample in current.Select(value => (value, phase: "current"))
+                .Concat(next.Select(value => (value, phase: "transition"))))
+            {
+                var clip = sample.value.clip;
+                if (clip == null || sample.value.weight <= 0) continue;
+                foreach (var binding in AnimationUtility.GetCurveBindings(clip))
+                {
+                    if (binding.type != typeof(SkinnedMeshRenderer) || !binding.propertyName.StartsWith("blendShape.", StringComparison.Ordinal)) continue;
+                    var renderer = AnimationUtility.GetAnimatedObject(animator.gameObject, binding) as SkinnedMeshRenderer;
+                    var shape = binding.propertyName.Substring("blendShape.".Length);
+                    if (renderer == null || !targets.TryGetValue(renderer, out var path) || !active.Contains((path, shape))) continue;
+                    result.Add(JObject.FromObject(new { rendererPath = path, blendshapeName = shape, animatorPath,
+                        controllerIndex, layerName, layerWeight, sample.phase, clipName = clip.name,
+                        clipPath = AssetDatabase.GetAssetPath(clip), clipWeight = sample.value.weight }));
+                }
+            }
+        }
 
         private static object[] ScanClips(Transform root, IEnumerable<SelectedRenderer> selectedRenderers,
             HashSet<string> shapeFilter, HashSet<string> clipPaths, int offset, List<object> unreadable, out bool truncated)

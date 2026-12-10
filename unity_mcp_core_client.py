@@ -844,6 +844,10 @@ class UnityMcpCoreClient:
         execution_context: dict[str, Any] | None = None,
         request_id: int | None = None,
     ) -> Any:
+        if method in {"tools/call", "server/wait-build-test"} and os.name == "nt" and _RUNTIME_CORE_DISPATCH.get() is not None:
+            from backend.unity.window_captures import observe_invocation_windows
+            return observe_invocation_windows(self._connection.process_id, lambda: self._modern_request(
+                method, params, execution_context=execution_context, request_id=request_id), tool_result=method == "tools/call")
         return self._modern_request(method, params, execution_context=execution_context, request_id=request_id)
 
     def _modern_request(
@@ -1163,7 +1167,7 @@ class UnityMcpCoreClient:
         is_business_read: bool,
     ) -> Any:
         def receive(connection: socket.socket, call_id: int) -> Any:
-            if is_business_read:
+            if is_business_read or method == "server/wait-build-test":
                 return self._receive_business_read(connection, call_id)
             return self._receive_modern_response(connection, call_id)
 
@@ -1303,12 +1307,12 @@ class UnityMcpCoreClient:
             self._connection.discovery_token, request_id, method, request_params,
         )
         admit = _RUNTIME_CORE_DISPATCH.get()
-        if admit is not None and method == "tools/call":
+        if admit is not None and method in {"tools/call", "server/wait-build-test"}:
             lane = (execution_context or {}).get("lane")
             name = str(params.get("name") or "")
             arguments = params.get("arguments") or {}
             if lane != "app_safety_control":
-                read = is_direct_read_call(name, arguments) or is_readonly_job_poll(name, arguments, execution_context)
+                read = method == "server/wait-build-test" or is_direct_read_call(name, arguments) or is_readonly_job_poll(name, arguments, execution_context)
                 write = lane in {"approved_write", "external_mcp_write"} and not read
                 settlement = _RUNTIME_CORE_WRITE_SETTLEMENT.get()
                 settlement_read = bool(read and settlement and settlement.write_admitted)

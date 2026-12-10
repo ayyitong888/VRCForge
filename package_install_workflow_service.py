@@ -541,7 +541,7 @@ class PackageInstallWorkflowService:
                 message = f"The selected {preferred} manager was not detected. Check host tools for authorized setup of that manager."
         elif selected_cli:
             strategy = "command"
-            message = "Use vrc-get through the current permission policy and checkpoint flow. Package availability is checked while preparing the request."
+            message = "Use vrc-get with its configured sources, including VRChat Curated by default. The install request checks availability and follows the current approval policy."
         elif allow_agent:
             strategy = "agent_download"
             message = "Check for an authorized host tool to install vrc-get from its official distribution. After installing it, repeat this package plan."
@@ -561,6 +561,10 @@ class PackageInstallWorkflowService:
                 or ""
             ),
             "package": package_meta,
+            "defaultRepositories": [
+                {"id": "com.vrchat.repos.curated", "name": "VRChat Curated",
+                 "url": "https://vrchat-community.github.io/vpm-listing-curated/index.json"}
+            ] if strategy == "command" else [],
             "includePrerelease": bool(
                 params.get("includePrerelease")
                 or params.get("include_prerelease")
@@ -1272,7 +1276,7 @@ def select_sealed_vpm_version(
             value, yanked = item.strip(), False
         elif isinstance(item, dict):
             value = str(item.get("version") or item.get("Version") or "").strip()
-            yanked = bool(item.get("yanked") or item.get("isYanked"))
+            yanked = bool(item.get("is_yanked") or item.get("yanked") or item.get("isYanked"))
         else:
             continue
         precedence = _semver_precedence(value)
@@ -1443,7 +1447,7 @@ class VpmPackageInstallPreparer:
             self._ports.run_probe_process,
             self._ports.process_environment,
             self._ports.creationflags,
-            [cli_path, "info", "package", "--no-update", package_id],
+            [cli_path, "info", "package", "--no-update", "--json-format", "1", package_id],
             cwd=cwd,
             timeout_seconds=30,
         )

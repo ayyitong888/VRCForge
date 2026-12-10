@@ -97,7 +97,7 @@ def _target_terms(runtime_name):
 
 
 def _search_relevance(records, tokens, query):
-    """Select by whole-query topic relevance, then distinguish by names/actions."""
+    """Use exact query terms and expand incomplete topic terms in this catalog."""
     action_terms = tokens & (_WRITE_INTENT | _READ_INTENT)
     topic_terms = tokens - action_terms - _QUERY_FILLER_WORDS
     if not topic_terms:
@@ -119,22 +119,31 @@ def _search_relevance(records, tokens, query):
         for term in name | description | schema | block:
             frequencies[term] += 1
 
+    # Keep operation words exact: "read" must not imply "readiness".
+    prefixes = {
+        term: words for term in topic_terms - action_terms - _QUERY_FILLER_WORDS
+        if not frequencies.get(term) and len(term) >= 3 and term.isalpha()
+        if (words := {word for word in frequencies if word.startswith(term)})
+    }
+    terms_by_keyword = {term: prefixes.get(term, {term}) for term in topic_terms if frequencies.get(term) or term in prefixes}
     count = len(records)
     weights = {
-        term: min(2.5, 1.0 + math.log((count + 1) / (frequencies[term] + 1)))
-        for term in topic_terms if frequencies[term]
+        term: min(2.5, 1.0 + math.log((count + 1) / (max(frequencies[word] for word in words) + 1)))
+        for term, words in terms_by_keyword.items()
     }
     read_requested = bool(tokens & _READ_INTENT)
     ranked = {}
     for tool in records:
         name, description, schema, block = documents[tool.name]
+        subject_words = name | description | schema
         topic_score = 0.0
         coverage = 0
         for term, weight in weights.items():
             # Names, descriptions, and executable schemas carry equal topic
             # evidence. A block path is useful context, but by itself should
             # not make every tool in a generic leaf a strong match.
-            source_weight = 1.0 if term in (name | description | schema) else 0.25 if term in block else 0.0
+            words = terms_by_keyword[term]
+            source_weight = 1.0 if words & subject_words else 0.25 if words & block else 0.0
             if source_weight:
                 # A subject mentioned in a description or executable schema
                 # is still a strong topic match; name/action signals only
@@ -154,7 +163,7 @@ def _search_relevance(records, tokens, query):
                 operation = operation[1:]
             if operation and operation[0] in _READ_INTENT:
                 action_score += 1.5
-        name_score = sum(weight for term, weight in weights.items() if term in name)
+        name_score = sum(weight for term, weight in weights.items() if terms_by_keyword[term] & name)
         name_sequence = re.findall(
             r"[a-z]+|[0-9]+|[\u4e00-\u9fff]+",
             re.sub(r"(?<=[a-z])(?=[A-Z])", " ", tool.name + " " + tool.runtime_name).casefold(),
@@ -175,7 +184,7 @@ def _search_relevance(records, tokens, query):
             round(topic_score, 6), coverage,
             round(name_score, 6), round(action_score, 6),
         )
-    return ranked
+    return ranked, prefixes
 
 
 def _is_write_intent(tokens):
@@ -240,15 +249,6 @@ def search_tool_leaves(query, tools, selections, *, available_tool_names=None):
     topic_query = searchable_query[preview_command.end():] if preview_command else searchable_query
     tokens = _terms(topic_query)
     records = [t for t in tools if t.block != "core" and "/" in t.block]
-    scores = {}
-    for tool in records:
-        # Match keywords as complete tokens.  Substring matching makes a read
-        # query score ``readiness`` and other unrelated words, which can route
-        # broad inspection requests to the wrong leaf.
-        name_terms = _terms(tool.name + " " + tool.runtime_name)
-        name_hits = len(tokens & name_terms)
-        schema_hits = len((tokens - _WRITE_INTENT - _READ_INTENT) & _schema_terms(tool.input_schema))
-        scores[tool.name] = (name_hits, schema_hits)
     if preview_command:
         search_records = [tool for tool in records
                           if not tool.write and tool.runtime_name.startswith("vrcforge_preview_")]
@@ -256,7 +256,15 @@ def search_tool_leaves(query, tools, selections, *, available_tool_names=None):
         search_records = [tool for tool in records if not tool.write]
     else:
         search_records = records
-    relevance = _search_relevance(search_records, tokens, topic_query)
+    relevance, prefixes = _search_relevance(search_records, tokens, topic_query)
+    content_tokens = tokens - _WRITE_INTENT - _READ_INTENT
+    scores = {}
+    for tool in records:
+        name_terms = _terms(tool.name + " " + tool.runtime_name)
+        schema_terms = _schema_terms(tool.input_schema)
+        name_hits = len(tokens & name_terms) + sum(bool(words & name_terms) for words in prefixes.values())
+        schema_hits = len(content_tokens & schema_terms) + sum(bool(words & schema_terms) for words in prefixes.values())
+        scores[tool.name] = (name_hits, schema_hits)
     exact_leaf = query.strip().casefold()
     leaf_matches = [t for t in records if t.block.casefold() == exact_leaf]
     exact_tool_matches = [
@@ -268,7 +276,7 @@ def search_tool_leaves(query, tools, selections, *, available_tool_names=None):
     matched = direct_matches or [
         tool for tool in search_records
         if best_topic_score > 0
-        and relevance[tool.name][0] >= best_topic_score * 0.75
+        and (relevance[tool.name][0] >= best_topic_score * 0.75 or (prefixes and relevance[tool.name][0] > 0))
     ]
     write_intent = not preview_command and _is_write_intent(tokens)
     numeric_change = any(token.isdigit() for token in tokens)
@@ -282,12 +290,12 @@ def search_tool_leaves(query, tools, selections, *, available_tool_names=None):
         )
         write_intent = write_capability and ("preview" in tokens or numeric_change)
     if write_intent and not direct_matches:
-        content_tokens = tokens - _WRITE_INTENT - _READ_INTENT
         candidates = [
             tool for tool in records
             if tool.write and (
                 scores[tool.name][1] > 0
                 or bool(content_tokens & _terms(tool.name + " " + tool.runtime_name))
+                or (prefixes and relevance[tool.name][2] > 0)
             )
         ]
         if candidates:
@@ -341,8 +349,12 @@ def search_tool_leaves(query, tools, selections, *, available_tool_names=None):
     grouped = defaultdict(list)
     for tool in matched:
         grouped[tool.block].append(tool)
+    def rank(tool):
+        score = relevance.get(tool.name, (0, 0, 0, 0))
+        return (score[1], *score) if prefixes else score
+
     ordered = sorted(grouped, key=lambda block: (
-        tuple(-part for part in max(relevance.get(t.name, (0, 0, 0, 0)) for t in grouped[block])),
+        tuple(-part for part in max(rank(t) for t in grouped[block])),
         block,
     ))
     results = []
@@ -374,7 +386,10 @@ def search_tool_leaves(query, tools, selections, *, available_tool_names=None):
         missing = [n for n in bundle if n not in loaded]
         results.append({
             "leafPath": block,
-            "toolNames": sorted(t.name for t in matches),
+            "toolNames": [t.name for t in sorted(matches, key=lambda tool: (
+                -relevance.get(tool.name, (0, 0, 0, 0))[1] if prefixes and not direct_matches else 0,
+                tool.name,
+            ))],
             "requiredTools": required,
             "companionScope": "same-leaf exact preview/write pair with identical action arguments",
             "sameLeafToolNames": sorted(t.name for t in records if t.block == block),

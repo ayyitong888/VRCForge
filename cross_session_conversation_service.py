@@ -69,6 +69,7 @@ class CrossSessionConversationService:
         normalize_scope: Callable[[str], str],
         restore_dialogue_item: Callable[[Mapping[str, Any], str | None], Mapping[str, Any]] | None = None,
         read_runtime_result: Callable[[str, str], Mapping[str, Any]] | None = None,
+        unfinished_handoff: Callable[[str, str], list[dict[str, Any]]] | None = None,
         create_with_handoff: Callable[[Mapping[str, Any], str, Mapping[str, Any], Mapping[str, Any]], Mapping[str, Any]] | None = None,
         fork_checkpoint_id: Callable[[Mapping[str, Any], str], str | None] | None = None,
         make_id: Callable[[], str] | None = None,
@@ -93,6 +94,7 @@ class CrossSessionConversationService:
         self._notify_chat_changed = notify_chat_changed
         self._normalize_scope = normalize_scope
         self._read_runtime_result = read_runtime_result or (lambda _session_id, _client_turn_id: {})
+        self._unfinished_handoff = unfinished_handoff or (lambda _session_id, _scope: [])
         self._make_id = make_id or (lambda: uuid.uuid4().hex)
         self._now = now or (lambda: datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
         self._condition = threading.Condition()
@@ -260,7 +262,14 @@ class CrossSessionConversationService:
             "offset": offset,
             "nextOffset": next_offset,
             "total": total,
+            **(self._handoff_todos(target) if offset == 0 and text_offset is None else {}),
         }
+
+    def _handoff_todos(self, chat: Mapping[str, Any]) -> dict[str, Any]:
+        session_id = str(chat.get("sessionId") or "")
+        scope = str(chat.get("projectPath") or "")
+        items = self._unfinished_handoff(session_id, scope) if session_id else []
+        return {"unfinishedTodo": items} if items else {}
 
     def _overview(
         self, chat_id: str, target: Mapping[str, Any], items: list[Any], goal_input_ids: set[str], limit: int,
@@ -330,6 +339,7 @@ class CrossSessionConversationService:
             "total": public_offset,
             "nextOffset": next_offset,
             "nextRequest": {"chatId": chat_id, "offset": next_offset} if next_offset is not None else None,
+            **self._handoff_todos(target),
         }
 
     def _read_followup(
@@ -530,6 +540,8 @@ class CrossSessionConversationService:
         source = self._current_conversation(host, allow_unstored=True)
         payload = {**{key: handoff[key] for key in ("summary", "nextAction") if key in handoff}, "goal": goal,
                    "handoffSource": "user" if context.get("handoffSource") == "user" else "agent"}
+        if self._normalize_scope(scope) == self._normalize_scope(host["projectRoot"]):
+            payload.update(self._handoff_todos(source))
         saved = self._create_with_handoff(record, scope, payload, source)
         return {**self._created_conversation(record, saved), "handoffAttached": True}
 

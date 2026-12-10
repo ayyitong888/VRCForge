@@ -341,13 +341,15 @@ export function useChatHistoryPages(
     }
   }
 
-  async function loadLatest() {
+  async function loadLatest(pageCommit?: object) {
     if (pageScope.current !== scope) return false;
     rememberAnchor();
     if (local) {
-      return updateLocalRange(undefined);
+      if (!pageCommit || !owner?.items.length) return updateLocalRange(undefined);
+      return publishPage(pageCommit, () => updateLocalRange({ key, first: owner.items[Math.max(0, owner.items.length - PAGE_SIZE)].id,
+        reveal: revealItemId, pageCommit }));
     }
-    return replace();
+    return replace(undefined, pageCommit);
   }
 
   function forget(id: string) {

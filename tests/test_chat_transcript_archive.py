@@ -1,5 +1,7 @@
 from pathlib import Path
 import copy
+import gzip
+import json
 import pytest
 import chat_transcript_archive as archive
 from chat_snapshot_transport import chat_content_digest
@@ -53,6 +55,26 @@ def test_roundtrip_oversized_compact_recovery_item(tmp_path):
     assert is_archived_item(ref_item)
     write_pending(store, pending)
     assert decode_chats(packed, store) == chats
+
+
+def test_display_and_compacted_model_history_have_separate_durable_records(tmp_path, monkeypatch):
+    store = tmp_path / "chat-transcripts.json"
+    source = {"id": "public", "type": "user", "text": "Original user message"}
+    compact = {"id": "compact-1", "type": "compact", "text": "Compacted", "status": "completed",
+               "detail": "Model-only summary", "blockHandoff": True, "summarizedItemIds": ["public"]}
+    original = [{"id": "chat", "items": [source, compact]}]
+    packed, pending = encode_chats(original)
+    visible = packed[0]["items"][1]
+    model = json.loads(gzip.decompress(next(iter(pending.values()))["data"]))
+    assert packed[0]["items"][0] == source
+    assert visible["text"] == "Compacted" and "detail" not in visible
+    assert model["detail"] == "Model-only summary" and "text" not in model
+    write_pending(store, pending)
+    assert decode_chats(packed, store) == original
+
+    monkeypatch.setattr(archive, "_read_blob", lambda *_args, **_kwargs: pytest.fail("display loaded model data"))
+    [page], _ = archive.decode_chats_with_reuse(packed, store, include_model_context=False)
+    assert page["items"] == [source, {"id": "compact-1", "type": "compact", "text": "Compacted", "status": "completed"}]
 
 
 def test_transaction_reuse_skips_archive_recompression_and_blob_read(tmp_path, monkeypatch):

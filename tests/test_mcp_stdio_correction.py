@@ -84,6 +84,21 @@ def test_chinese_and_english_queries_use_the_same_material_route():
     assert chinese["matches"] == english["matches"] and chinese["matches"]
 
 
+@pytest.mark.parametrize("transport", ["2026", "standard"])
+def test_stdio_incomplete_keywords_rank_more_hits_before_load(monkeypatch, transport):
+    fixture = [{"name": name, "description": name, "inputSchema": {"type": "object"},
+                "_meta": {"toolBlock": LEAF, "permission": "read"}} for name in NAMES]
+    request, bridge = stdio_requester(monkeypatch, transport, "execution", fixture)
+
+    result = request("tools/call", name="vrcforge_list_tool_blocks", arguments={"query": "ani bind"})["result"]
+
+    assert result["isError"] is False
+    match = result["structuredContent"]["matches"][0]
+    assert match["toolNames"] == NAMES
+    assert match["loadCall"]["arguments"]["toolNames"] == NAMES
+    assert bridge.calls == []
+
+
 def test_modern_stdio_loading_keeps_the_default_catalogue_stable(monkeypatch):
     fixture = {"name": NAMES[0], "description": "Read fixture", "inputSchema": {"type": "object"},
                "_meta": {"toolBlock": LEAF, "permission": "read"}}

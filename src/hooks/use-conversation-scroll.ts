@@ -6,6 +6,8 @@ type ActiveScroll = {
   node: HTMLDivElement;
   pinned: boolean;
   top: number;
+  height: number;
+  viewport: number;
   order: string[];
 };
 type PageLoad = (commitToken: object) => Promise<boolean>;
@@ -22,6 +24,8 @@ function moveScroll(scroll: ActiveScroll, top: number) {
   if (Math.abs(target - node.scrollTop) >= 0.5) node.scrollTop = target;
   // The browser may clamp the assignment and deliver its scroll event later.
   scroll.top = node.scrollTop;
+  scroll.height = node.scrollHeight;
+  scroll.viewport = node.clientHeight;
 }
 
 function readerMovement(scroll: ActiveScroll, remaining: number) {
@@ -31,25 +35,29 @@ function readerMovement(scroll: ActiveScroll, remaining: number) {
 }
 
 /** Follow a growing transcript only while its reader is at the bottom. */
-export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, loadLatest, rememberAnchor, pageCommit }: {
+export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, loadLatest, rememberAnchor, pageCommit, scrollToMessage }: {
   chatKey: string;
   endRef: RefObject<HTMLDivElement>;
   loadOlder?: PageLoad;
   loadNewer?: PageLoad;
-  loadLatest?: () => Promise<boolean>;
+  loadLatest?: PageLoad;
   rememberAnchor?: (itemId?: string) => void;
   pageCommit?: object;
+  scrollToMessage?: (itemId: string) => boolean;
 }) {
   const positions = useRef(new Map<string, ReadingPosition>());
   const active = useRef<ActiveScroll>();
   const observer = useRef<ResizeObserver>();
   const resize = useRef<() => void>();
   const pending = useRef<object>();
+  const selectingLatest = useRef<object>();
   const [pinned, setPinned] = useState(true);
 
   const captureReadingPosition = useCallback((scroll: ActiveScroll) => {
     const { node } = scroll;
     scroll.top = node.scrollTop;
+    scroll.height = node.scrollHeight;
+    scroll.viewport = node.clientHeight;
     const entries = scroll.pinned ? [] : Array.from(node.querySelectorAll<HTMLElement>(itemSelector));
     scroll.order = entries.map(item => item.dataset.conversationItemId!);
     const top = node.getBoundingClientRect().top;
@@ -66,6 +74,12 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
   const onScroll = useCallback((node: HTMLDivElement, edge?: "older" | "newer") => {
     const scroll = active.current;
     if (!scroll || scroll.key !== chatKey || scroll.node !== node) return;
+    if (scroll.pinned && !edge && (selectingLatest.current || scroll.height !== node.scrollHeight || scroll.viewport !== node.clientHeight)) {
+      // Virtual row measurement can change both the range and the position
+      // before the browser sends its scroll event. Keep following the tail.
+      moveScroll(scroll, node.scrollHeight);
+      return;
+    }
     const remaining = Math.max(0, node.scrollHeight - node.clientHeight - node.scrollTop);
     const delta = readerMovement(scroll, remaining);
     const edgeLoad = edge === "older" ? loadOlder : edge === "newer" ? loadNewer : undefined;
@@ -132,14 +146,17 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
       observer.current?.disconnect();
       active.current = undefined;
       pending.current = undefined;
+      selectingLatest.current = undefined;
       return;
     }
     let scroll = active.current;
     if (scroll?.key !== chatKey || scroll.node !== node) {
       observer.current?.disconnect();
       pending.current = undefined;
+      selectingLatest.current = undefined;
       const saved = positions.current.get(chatKey);
-      scroll = { key: chatKey, node, pinned: saved?.pinned ?? true, top: node.scrollTop, order: [] };
+      scroll = { key: chatKey, node, pinned: saved?.pinned ?? true, top: node.scrollTop,
+        height: node.scrollHeight, viewport: node.clientHeight, order: [] };
       active.current = scroll;
       moveScroll(scroll, scroll.pinned ? node.scrollHeight : saved?.top ?? 0);
       setPinned(scroll.pinned);
@@ -159,6 +176,7 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     observer.current?.disconnect();
     active.current = undefined;
     pending.current = undefined;
+    selectingLatest.current = undefined;
     resize.current = undefined;
   }, []);
 
@@ -166,7 +184,12 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     const scroll = active.current;
     if (!scroll || scroll.key !== chatKey) return;
     pending.current = undefined;
-    if (loadNewer) void loadLatest?.();
+    if (loadNewer && loadLatest) {
+      const selection = {};
+      selectingLatest.current = selection;
+      const finish = () => { if (selectingLatest.current === selection) selectingLatest.current = undefined; };
+      void loadLatest(selection).then(finish, finish);
+    }
     scroll.pinned = true;
     moveScroll(scroll, scroll.node.scrollHeight);
     captureReadingPosition(scroll);
@@ -177,14 +200,14 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     const scroll = active.current;
     if (!scroll || scroll.key !== chatKey) return false;
     const target = findItem(scroll.node, itemId);
-    if (!target) return false;
+    if (!target && !scrollToMessage?.(itemId)) return false;
     scroll.pinned = false;
-    target.scrollIntoView({ block: "center" });
-    target.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "center" });
+    target?.focus({ preventScroll: true });
     captureReadingPosition(scroll);
     setPinned(false);
     return true;
-  }, [chatKey, captureReadingPosition]);
+  }, [chatKey, captureReadingPosition, scrollToMessage]);
 
   return { pinned, onScroll, scrollToBottom, revealItem };
 }

@@ -16,6 +16,7 @@ from agent_question_service import AgentQuestionServiceError
 from backend.common.values import ensure_dict
 from backend.providers.configuration_service import ProviderApiConfig
 from backend.tasks.progress import AgentProgressDomain, ProgressEvidence, _step_refs, cited_progress_refs, progress_investigation_uses
+from backend.tasks.todo_gates import UNCHECKED_TODO_STATUSES
 from execution_target import project_root_key
 
 
@@ -122,6 +123,26 @@ class ProgressWrites:
     def replace(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         with self._transaction(params) as evidence:
             return self.progress.replace(params, evidence)
+
+    def unfinished_handoff(self, session_id: str, project_root: str) -> list[dict[str, Any]]:
+        rows = self.progress.list(limit=None, session_id=session_id, project_root=project_root, exact_scope=True)["items"]
+        return [
+            {key: item[key] for key in ("progressId", "title", "summary", "status", "order") if key in item}
+            for item in rows if item.get("status") in UNCHECKED_TODO_STATUSES
+        ]
+
+    def seed_handoff(self, session_id: str, project_root: str, items: list[dict[str, Any]]) -> None:
+        unchecked = [item for item in items if isinstance(item, dict) and item.get("status") in UNCHECKED_TODO_STATUSES]
+        if not unchecked:
+            return
+        with self.state_lock:
+            # A cleared or completed receiving rail is also owned state. The
+            # one-time handoff must not reopen it after a retry or restart.
+            projected = self.progress.project(include_deleted=True, include_replacement_tombstones=True, include_retained=True)
+            if self.progress.scoped_todos(session_id, project_root, projected=list(projected.values())):
+                return
+            self.progress.replace({"sessionId": session_id, "projectRoot": project_root, "items": unchecked}, ProgressEvidence())
+        self.progress.publish(session_id, project_root)
 
     def create(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         with self._transaction(params) as evidence:

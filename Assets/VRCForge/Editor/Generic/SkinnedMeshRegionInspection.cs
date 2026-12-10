@@ -10,6 +10,7 @@ namespace VRCForge.Editor
     internal static class SkinnedMeshRegionInspection
     {
         private const float CollapsedRadiusRatio = 0.15f;
+        private const int LocationSampleLimit = 8;
 
         private static (HumanBodyBones bone, HumanBodyBones end)[] RegionAxes(string region)
         {
@@ -111,13 +112,15 @@ namespace VRCForge.Editor
             var scope = axes.SelectMany(axis => new[] { axis.bone, axis.end }).Distinct().ToArray();
             var regionMask = InfluencedVertices(renderer, animator, scope);
             var topologyVertexCount = regionMask.Count(inScope => inScope);
-            var orphans = Enumerable.Range(0, covered.Length).Count(index => regionMask[index] && !covered[index]);
+            var orphanedVertices = Enumerable.Range(0, covered.Length).Where(index => regionMask[index] && !covered[index]);
+            var orphans = orphanedVertices.Count();
             var selected = new List<int>();
             var restFinite = 0;
             var bakedFinite = 0;
             var surfaceFinite = 0;
             var measured = 0;
             var collapsed = 0;
+            var collapsedVertices = new List<int>(LocationSampleLimit);
             var restBounds = new Bounds();
             var bakedBounds = new Bounds();
             // A clothing request addresses one limb axis. Auxiliary skin bones
@@ -159,7 +162,11 @@ namespace VRCForge.Editor
                 if (structural)
                 {
                     measured++;
-                    if (isCollapsed) collapsed++;
+                    if (isCollapsed)
+                    {
+                        collapsed++;
+                        if (collapsedVertices.Count < LocationSampleLimit) collapsedVertices.Add(i);
+                    }
                     if (restRadii != null)
                     {
                         var toWorld = renderer.localToWorldMatrix;
@@ -183,14 +190,24 @@ namespace VRCForge.Editor
             var findings = new List<object>(CoverageFindings(measured, reference?.comparisonStatus));
             var abnormalOrphans = reference?.newlyOrphanedVertexCount ?? orphans;
             if (abnormalOrphans > 0)
-                findings.Add(new { code = "regional_vertices_orphaned", severity = "abnormal", orphanedVertexCount = abnormalOrphans });
+            {
+                var locations = reference?.newlyOrphanedLocations ?? SampleWorldVertices(renderer, baked, orphanedVertices);
+                findings.Add(new { code = "regional_vertices_orphaned", severity = "abnormal", orphanedVertexCount = abnormalOrphans,
+                    locations, locationCoverageComplete = locations.Length == abnormalOrphans });
+            }
             if (chest?.coActive == true)
                 findings.Add(new { code = "mutually_exclusive_blendshapes_active", severity = "abnormal",
                     chest.exclusiveBlendshapeNames, chest.activeBlendshapeNames });
             if (collapsed > 0)
-                findings.Add(new { code = "regional_vertices_collapsed", severity = "abnormal", collapsedVertexCount = collapsed });
+            {
+                var locations = SampleWorldVertices(renderer, baked, collapsedVertices);
+                findings.Add(new { code = "regional_vertices_collapsed", severity = "abnormal", collapsedVertexCount = collapsed,
+                    locations, locationCoverageComplete = locations.Length == collapsed });
+            }
             if (reference?.removedTriangleCount > 0)
-                findings.Add(new { code = "regional_triangles_removed", severity = "abnormal", removedTriangleCount = reference.removedTriangleCount });
+                findings.Add(new { code = "regional_triangles_removed", severity = "abnormal", removedTriangleCount = reference.removedTriangleCount,
+                    locations = reference.removedTriangleLocations,
+                    locationCoverageComplete = reference.removedTriangleLocations.Length == reference.removedTriangleCount });
 
             var fitSample = chest?.FitIndices.Length > 0 ? chest.FitIndices :
                 footRegion ? Enumerable.Range(0, regionMask.Length).Where(index => regionMask[index] && covered[index]).ToArray() :
@@ -242,6 +259,14 @@ namespace VRCForge.Editor
             return VRCForgeToolResult.Completed("Inspected current baked humanoid-region geometry without changing clothing or assets.", payload);
         }
 
+        private static object[] SampleWorldVertices(SkinnedMeshRenderer renderer, Vector3[] baked, IEnumerable<int> vertices)
+        {
+            var toWorld = renderer.localToWorldMatrix;
+            return vertices.Where(index => index < baked.Length && Finite(baked[index])).Take(LocationSampleLimit)
+                .Select(index => (object)new { vertexIndex = index, worldMeters = VectorPayload(toWorld.MultiplyPoint3x4(baked[index])) })
+                .ToArray();
+        }
+
         internal static IEnumerable<object> CoverageFindings(int measuredVertexCount, string referenceComparisonStatus)
         {
             if (measuredVertexCount == 0)
@@ -264,6 +289,8 @@ namespace VRCForge.Editor
             public int referenceOrphanedVertexCount { get; set; }
             public int currentOrphanedVertexCount { get; set; }
             public int? newlyOrphanedVertexCount { get; set; }
+            internal object[] newlyOrphanedLocations;
+            internal object[] removedTriangleLocations;
             public object displacement { get; set; }
             public string topologyScope { get; set; }
         }
@@ -310,13 +337,29 @@ namespace VRCForge.Editor
             result.comparisonStatus = "comparable";
             result.removedTriangleCount = CountMissingTriangles(referenceTriangles, currentTriangles);
             result.addedTriangleCount = CountMissingTriangles(currentTriangles, referenceTriangles);
-            result.newlyOrphanedVertexCount = Enumerable.Range(0, currentMask.Length)
-                .Count(index => currentMask[index] && referenceCovered[index] && !currentCovered[index]);
+            var newlyOrphaned = Enumerable.Range(0, currentMask.Length)
+                .Where(index => currentMask[index] && referenceCovered[index] && !currentCovered[index]);
+            result.newlyOrphanedVertexCount = newlyOrphaned.Count();
+            result.newlyOrphanedLocations = SampleWorldVertices(current, baked, newlyOrphaned);
+            result.removedTriangleLocations = ReferenceTriangleLocations(current, baked, referenceTriangles, currentTriangles);
             var referenceBaked = BakeVertices(reference);
             referencePose = (reference, referenceAvatar, referenceBaked);
             result.displacement = MeasureDisplacement(current, currentAvatar.transform, baked,
                 reference, referenceAvatar.transform, referenceBaked, selected.Where(index => currentCovered[index] && referenceCovered[index]).ToList());
             return result;
+        }
+
+        private static object[] ReferenceTriangleLocations(SkinnedMeshRenderer current, Vector3[] baked,
+            Dictionary<(int, int, int), int> reference, Dictionary<(int, int, int), int> remaining)
+        {
+            var toWorld = current.localToWorldMatrix;
+            return reference.Where(pair => !remaining.TryGetValue(pair.Key, out var count) || pair.Value > count)
+                .Select(pair => new[] { pair.Key.Item1, pair.Key.Item2, pair.Key.Item3 })
+                .Where(indices => indices.All(index => index < baked.Length && Finite(baked[index])))
+                .Take(LocationSampleLimit)
+                .Select(indices => (object)new { vertexIndices = indices,
+                    worldMeters = VectorPayload(toWorld.MultiplyPoint3x4((baked[indices[0]] + baked[indices[1]] + baked[indices[2]]) / 3f)) })
+                .ToArray();
         }
 
         internal static bool[] InfluencedVertices(SkinnedMeshRenderer renderer, Animator avatar, HumanBodyBones[] scope)

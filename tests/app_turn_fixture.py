@@ -9,6 +9,7 @@ def bind_app_turns(monkeypatch, host, gateway):
     monkeypatch.setattr(turns, "queue", gateway.turns.steering)
     monkeypatch.setattr(turns, "desktop", gateway.desktop)
     monkeypatch.setattr(turns, "approvals", gateway.approval_transactions)
+    monkeypatch.setattr(turns, "seed_handoff_progress", gateway.progress_writes.seed_handoff)
     monkeypatch.setattr(turns.completion, "runs", gateway.runtime_runs)
 
 

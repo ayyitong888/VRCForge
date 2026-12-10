@@ -16,6 +16,7 @@ const bundle = await build({
       import { initReactI18next } from "react-i18next";
       import en from "./src/locales/en-US.json";
       import { AppSidebar } from "./src/components/sidebar/app-sidebar";
+      import { ChatLinkTitlesContext } from "./src/lib/chat-deep-link";
       import { useProjectManagement } from "./src/hooks/use-project-management";
       import { sortSidebarProjects } from "./src/lib/sidebar-project-order";
       import { normalizeProjectPathKey } from "./src/lib/project-path";
@@ -38,6 +39,7 @@ const bundle = await build({
       }));
       const temporaryChats = makeChats("temporary",8);
       temporaryChats[0].pinned = true;
+      temporaryChats[2].title = "vrcforge://chat/source-chat?msg=reply-1";
       const projectChats = makeChats("project",6);
       const unityProjectChats = makeChats("unity-project",6);
       const testChats = makeChats("test",7).map(chat=>({...chat,isTestChat:true}));
@@ -99,7 +101,7 @@ const bundle = await build({
         <button onClick={()=>setActiveProjectPath(generalProjects.at(-1).path)}>Select older general fixture</button>
         <button onClick={()=>setActiveProjectPath(unityProjects.at(-1).path)}>Select older Unity fixture</button>
         <ProjectManagementProbe/>
-        <div data-testid="fold-sidebar">
+        <div data-testid="fold-sidebar"><ChatLinkTitlesContext.Provider value={new Map([["source-chat", "连接右侧设备或服务"]])}>
         <AppSidebar {...callbacks}
         collapsed={false} activeView="chat" activeSettingsSection="general" developerOptionsEnabled={false}
         temporaryChatActive={false} activeProjectPath={activeProjectPath} activeChatId="temporary-7"
@@ -113,7 +115,7 @@ const bundle = await build({
         }}
         pinnedProjectSet={new Set()} renamingProjectPath="" projectRenameDraft=""
         renamingChatId="" renameDraft="" projectDisplayName={item=>item.name}/>
-        </div>
+        </ChatLinkTitlesContext.Provider></div>
         </>;
       }
       createRoot(document.getElementById("root")).render(<Fixture/>);
@@ -192,6 +194,9 @@ try {
   assert.equal(await tempRows.count(), 6, "collapsing restores the preview and keeps the selected chat");
 
   const foldSidebar = page.getByTestId("fold-sidebar");
+  const linkedChat = foldSidebar.locator('[data-vrcforge-chat-id="temporary-2"]');
+  await linkedChat.getByRole("button", {name: "Continue “连接右侧设备或服务”", exact: true}).waitFor();
+  assert.doesNotMatch(await linkedChat.innerText(), /vrcforge:\/\//);
   const generalSection = foldSidebar.locator("section").filter({ has: page.getByText("General project", { exact: true }) });
   const unitySection = foldSidebar.locator("section").filter({ has: page.getByText("Unity project", { exact: true }) });
   const generalRows = generalSection.getByRole("button", { name: /^General fixture / });

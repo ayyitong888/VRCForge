@@ -112,6 +112,71 @@ def test_one_step_app_handoff_consumes_only_separate_runtime_context(app_workflo
     assert handoff_storage._load_handoff_chat(parent["id"], parent["projectPath"]) == parent
 
 
+def test_takeover_carries_exact_unchecked_todos_from_the_linked_source(app_workflow):
+    from backend.tasks.progress import ProgressEvidence
+
+    title = "Verify the default outfit and Play Mode results"
+    summary = "Default: keep the current outfit.\nPlay Mode: verify the same parameter bindings."
+
+    def reply(request):
+        context = "\n".join(str(row["content"]) for row in request["messages"] if row["role"] == "system")
+        assert "sessionHandoff" in context and "unfinishedTodo" in context and title in context
+        assert "checked-task" not in context and "unrelated-task" not in context
+        return {"role": "assistant", "content": "I received the unfinished checks."}
+
+    gateway, _, _, parent, _, client = app_workflow([reply])
+    config = gateway.external_config.ensure_config()
+    config.execution_mode = "roslyn_full_auto"
+    gateway.external_config.save_config(config)
+    project = parent["projectPath"]
+    scope = {"sessionId": parent["sessionId"], "projectRoot": project}
+    gateway.progress.replace({**scope, "items": [
+        {"id": "open-task", "title": title, "summary": summary, "status": "in_progress"},
+        {"id": "blocked-task", "title": "Inspect the clip", "status": "blocked"},
+        {"id": "checked-task", "title": "Set up the fixture", "status": "completed"},
+    ]}, ProgressEvidence())
+    gateway.progress.replace({**scope, "sessionId": "unrelated-session", "items": [
+        {"id": "unrelated-task", "title": "Different chat's task"},
+    ]}, ProgressEvidence())
+    before = gateway.progress.list(limit=None, session_id=parent["sessionId"], project_root=project, exact_scope=True)
+    expected = [{key: item[key] for key in ("progressId", "title", "summary", "status", "order")}
+                for item in before["items"] if item["status"] != "completed"]
+    linked = host.CROSS_SESSION.service().read_conversation({
+        "chatId": f"vrcforge://chat/{parent['id']}", "mode": "overview",
+        "_trustedConversationContext": {"chatId": "new-chat", "sessionId": "new-session", "clientTurnId": "new-turn",
+                                        "actionId": "read-link", "projectRoot": project},
+    })
+    assert linked["unfinishedTodo"] == expected
+    assert gateway.progress.list(session_id="new-session", project_root=project, exact_scope=True)["items"] == []
+
+    response = client.post("/api/app/session-handoff/send", json={
+        "sourceChatId": parent["id"], "projectPath": project,
+        "title": "Take over", "payload": {"summary": "Continue the unverified work."},
+    })
+    assert response.status_code == 200, response.text
+    created = response.json()
+    target = handoff_storage._load_handoff_chat(created["chatId"], project)
+    assert target["items"][0]["summary"]["unfinishedTodo"] == expected
+    assert gateway.progress_writes.unfinished_handoff(created["sessionId"], project) == []
+    result = asyncio.run(turn_routes.app_agent_runtime_message(AgentRuntimeMessageRequest(
+        message="Continue the unchecked tasks.", session_id=created["sessionId"], chatId=created["chatId"],
+        clientTurnId="takeover", projectPath=project, projectType="general",
+    )))
+    assert result["plan"]["reply"] == "I received the unfinished checks."
+    assert gateway.progress_writes.unfinished_handoff(created["sessionId"], project) == expected
+    seeded = gateway.progress.list(limit=None, session_id=created["sessionId"], project_root=project, exact_scope=True)
+    gateway.progress_writes.seed_handoff(created["sessionId"], project, expected)
+    assert gateway.progress.list(limit=None, session_id=created["sessionId"], project_root=project, exact_scope=True) == seeded
+    destination = {"sessionId": created["sessionId"], "projectRoot": project}
+    gateway.progress.update("open-task", {**destination, "status": "completed"}, ProgressEvidence())
+    gateway.progress_writes.seed_handoff(created["sessionId"], project, expected)
+    assert gateway.progress.find("open-task", destination)["status"] == "completed"
+    gateway.progress.replace({**destination, "items": []}, ProgressEvidence())
+    gateway.progress_writes.seed_handoff(created["sessionId"], project, expected)
+    assert gateway.progress_writes.unfinished_handoff(created["sessionId"], project) == []
+    assert gateway.progress.list(limit=None, session_id=parent["sessionId"], project_root=project, exact_scope=True) == before
+
+
 def test_app_forks_latest_and_both_message_roles_with_cold_lineage(app_workflow, monkeypatch):
     gateway, model, invoked, parent, draft, client = app_workflow([], project_type="unity")
     checkpoints = Mock(return_value={"checkpoints": [{"id": "saved-checkpoint"}]})

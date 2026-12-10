@@ -26,6 +26,11 @@ Bundled third-party components and notices:
   * License: MIT
   * The core, sortable, utilities and accessibility licenses are preserved in
     binary release payloads under `licenses/`.
+* React Virtuoso frontend list virtualization
+  * Upstream: https://github.com/petyosi/react-virtuoso
+  * License: MIT
+  * The upstream license is preserved in binary release payloads under `licenses/`.
+
 * tslib frontend helpers
   * Upstream: https://github.com/microsoft/tslib
   * License: 0BSD

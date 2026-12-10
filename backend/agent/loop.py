@@ -238,7 +238,7 @@ def run_turn_body(
     elif continuation_source or input_source.is_human:
         claimed_wake_chain = None
     wake_chain = cross_session_wake_chain(claimed_wake_chain, session_id)
-    general_write_roots, general_allowed_roots = workspace_roots(
+    general_write_roots, general_allowed_roots, full_permission = workspace_roots(
         sessions=self._runtime_session_state, approvals=self.approval_transactions, config=self.external_config,
         project_root=project_root, input_source=input_source, is_child=is_child, params=params,
         child_read_roots=child_read_roots, user_source=user_source, authenticated_answer=authenticated_answer,
@@ -1680,12 +1680,12 @@ def run_turn_body(
             native_incomplete_reply_limit=native_incomplete_reply_limit,
             active_todo=planner_observe.get("activeTodo"),
             zero_progress=final_candidate and not substantive_progress,
-            conflicting_writes=conflicting_writes,
+            conflicting_writes=conflicting_writes, todo_advisory_only=full_permission,
         )
-        if incomplete_reply_reason and not conflicting_writes:
-            if question_tasks.find_current_pending_question(steps, self.questions, session_id=session_id, project_root=project_root):
-                # The model finished the independent work. Settlement returns the pending card.
-                incomplete_reply_reason = ""
+        incomplete_reply_reason = todo_gate_hooks.final_reply_advice(
+            incomplete_reply_reason, conflicting_writes, plan, terminal_assessment, planner_observe.get("activeTodo"),
+            enabled=full_permission, substantive_progress=substantive_progress, native_turn=native_turn if native_binding else None,
+            steps=steps, questions=self.questions, session_id=session_id, project_root=project_root)
         completion_gate = ensure_dict(terminal_assessment.get("completionGate"))
         poll_target = completion_gate.get("pollTarget") if completion_gate.get("reason") == "tool_poll_required" else None
         # A model-marked successful reply is already an authored result;

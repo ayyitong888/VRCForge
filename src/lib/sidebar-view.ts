@@ -2,7 +2,7 @@ import type { TFunction } from "i18next";
 import type { AgentRuntimeRun } from "./api/types";
 import type { ChatThread, ConversationItem } from "./chat-types";
 import { releasedReply } from "./chat-types";
-import { chatReplyMarker } from "./chat-unread";
+import { chatHasViewedReply } from "./chat-unread";
 import { formatChatSidebarTime, groupSidebarChats, type ChatSidebarGroups } from "./chat-thread";
 import { isExternalRuntimeStream } from "./runtime-stream-owner";
 import { runtimeTurnActivityStatus } from "./runtime-run-status";
@@ -38,22 +38,6 @@ export function buildChatSidebarView(
   };
 }
 
-export function chatLatestAgentMarker(chat: ChatThread): string | undefined {
-  let latestUserIndex = -1;
-  for (let index = chat.items.length - 1; index >= 0; index -= 1) {
-    if (chat.items[index]?.type === "user") {
-      latestUserIndex = index;
-      break;
-    }
-  }
-  if (latestUserIndex < 0) return undefined;
-  for (let index = chat.items.length - 1; index > latestUserIndex; index -= 1) {
-    const item = chat.items[index];
-    if (item?.type === "agent") return chatReplyMarker(item);
-  }
-  return undefined;
-}
-
 export function chatSidebarActivity(chat: ChatThread, activeChatId = "", runs: AgentRuntimeRun[] = []): SidebarChatActivity | undefined {
   if (chat.items.some((item) => item.type === "streaming" && (
     !isExternalRuntimeStream(item)
@@ -72,7 +56,7 @@ export function chatSidebarActivity(chat: ChatThread, activeChatId = "", runs: A
   }
   if (latestUserIndex < 0) {
     const marker = chat[releasedReply]?.completed;
-    return marker && marker !== chat.lastViewedAt ? "completed" : undefined;
+    return marker && !chatHasViewedReply(chat, marker) ? "completed" : undefined;
   }
 
   let latestAgent: Extract<ConversationItem, { type: "agent" }> | undefined;
@@ -100,12 +84,7 @@ export function chatSidebarActivity(chat: ChatThread, activeChatId = "", runs: A
   if (pending || failed || response.ok === false || !completed) {
     return undefined;
   }
-  const marker = chatLatestAgentMarker(chat);
-  if (marker && marker === chat.lastViewedAt) return undefined;
-  const viewedAt = Date.parse(chat.lastViewedAt || "");
-  const markerAt = Date.parse(marker || "");
-  if (Number.isFinite(viewedAt) && Number.isFinite(markerAt) && markerAt <= viewedAt) return undefined;
-  return "completed";
+  return chatHasViewedReply(chat, latestAgent.id) ? undefined : "completed";
 }
 
 export function buildEmptyProjectState({

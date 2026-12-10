@@ -2,6 +2,21 @@ import type { ChatThread } from "./chat-types";
 
 type TitleChatState = Pick<ChatThread, "title" | "titleSource">;
 
+const titleLink = /vrcforge:\/\/[a-z\d._~%/?#=&+\-]*/gi;
+
+export function sidebarChatTitle(
+  title: string,
+  linkedTitle: (link: string) => string | undefined,
+  continuationTitle: (source?: string) => string,
+): string {
+  const links = Array.from(title.matchAll(titleLink));
+  if (!links.length) return title;
+  const readableText = title.replace(titleLink, "").replace(/\(\s*\)|<\s*>/g, "").trim();
+  if (readableText && /[\p{L}\p{N}]/u.test(readableText)) return readableText;
+  const source = links.map(([link]) => linkedTitle(link)).find(name => name && !/vrcforge:\/\//i.test(name));
+  return continuationTitle(source);
+}
+
 /** The independent title request is eligible only for an untouched first turn. */
 export function shouldGenerateChatTitle(
   chat: TitleChatState | undefined,

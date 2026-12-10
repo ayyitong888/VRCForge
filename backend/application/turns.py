@@ -92,6 +92,7 @@ class AppTurns:
     events: Any
     completion: TurnCompletion
     notify_foreground: Callable[[dict], None] | None = None
+    seed_handoff_progress: Callable[[str, str, list[dict[str, Any]]], None] | None = None
 
     async def execute(
         self,
@@ -155,15 +156,24 @@ class AppTurns:
         def take_session_handoff() -> str:
             if not (runtime_request.chat_id and runtime_request.session_id and runtime_request.client_turn_id):
                 return ""
+            project_root = str(runtime_params.get("projectRoot") or runtime_params.get("projectPath") or "").strip()
             try:
                 context = session_handoff_storage._consume_handoff_context(
                     runtime_request.chat_id, runtime_request.client_turn_id, session_id=runtime_request.session_id,
-                    project_root=str(runtime_params.get("projectRoot") or runtime_params.get("projectPath") or "").strip(),
+                    project_root=project_root,
                     initial_only=bool(wake_chain),
                 )
             except (OSError, ChatPortConflict):
                 # Leave the handoff pending when the local owner cannot be read.
                 return ""
+            if context and context.get("initialHandoff") and self.seed_handoff_progress:
+                items = ensure_dict(context.get("payload")).get("unfinishedTodo")
+                if isinstance(items, list) and items:
+                    try:
+                        self.seed_handoff_progress(runtime_request.session_id, project_root, items)
+                    except (AgentGatewayError, OSError):
+                        # Keep the exact handoff available in the prompt and card.
+                        pass
             return str((context or {}).get("promptPrefix") or "")
 
         wake_chain: tuple[str, ...] = ()

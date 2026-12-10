@@ -105,6 +105,23 @@ def test_search_no_match_returns_root_browse_fallback():
     assert result["fallbackCall"] == {"tools": []}
 
 
+def test_incomplete_keywords_rank_more_topic_hits_first_across_and_within_leaves():
+    original_block = "appearance/materials_shaders"
+    tools = (
+        _tool("inspect_blendshape_morph", "vrcforge_inspect_blendshape_morph", block=original_block),
+        _tool("inspect_blendshape_regions", "vrcforge_inspect_blendshape_regions"),
+        _tool("read_blendshape_weights", "vrcforge_read_blendshape_weights"),
+        _tool("set_blendshape_weights", "vrcforge_set_blendshape_weights", write=True),
+    )
+
+    result = search_tool_leaves("inspect blendsh wei", tools, {})
+
+    assert [match["leafPath"] for match in result["matches"]] == [BLOCK, original_block]
+    assert result["matches"][0]["toolNames"] == ["read_blendshape_weights", "inspect_blendshape_regions"]
+    assert result["matches"][1]["toolNames"] == ["inspect_blendshape_morph"]
+    assert all("set_blendshape_weights" not in row["loadCall"]["tools"] for row in result["matches"])
+
+
 def test_task_query_selects_fx_update_bundle_for_english_and_chinese_requests():
     queries = (
         "temporary controller Left Hand Fist speed 1 to 0.75",

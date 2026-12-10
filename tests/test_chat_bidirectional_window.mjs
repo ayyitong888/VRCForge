@@ -24,16 +24,18 @@ import { useChatHistoryPages } from "./src/hooks/use-chat-history-pages";
 import { useConversationScroll } from "./src/hooks/use-conversation-scroll";
 import { initializeI18n } from "./src/i18n";
 import { ConversationCard } from "./src/components/chat/conversation-card";
-import { ChatViewportRow } from "./src/components/chat/chat-viewport-row";
+import { ChatTranscriptViewport } from "./src/components/chat/chat-transcript-viewport";
 import { conversationItemText } from "./src/lib/conversation-utils";
 function LongMessages() {
+  const [scroller,setScroller]=useState(null);
   const user={type:"user",id:"source",text:${JSON.stringify(userBody)}};
   const body=${JSON.stringify(agentBody)};
   const agent={type:"agent",id:"answer",response:{plan:{publicMessages:[{id:"final",phase:"final_answer",text:body}],nextStep:"done"}}};
   const copy=async item=>{await navigator.clipboard.writeText(conversationItemText(item,k=>k));return true;};
-  return <main data-chat-history-scroll style={{height:280,overflow:"auto"}}>
-    {[user, agent].map(item=><ChatViewportRow key={item.id} id={item.id}><ConversationCard item={item} onCopyItem={copy}/></ChatViewportRow>)}
-    <div style={{height:2000}}/>
+  const rows=[user,agent].map(item=>({key:item.id,messageIds:[item.id],element:<div id={item.id}><ConversationCard item={item} onCopyItem={copy}/></div>}));
+  rows.push({key:"filler",messageIds:[],element:<div style={{height:2000}}/>});
+  return <main ref={setScroller} data-chat-history-scroll style={{height:280,overflow:"auto"}}>
+    {scroller && <ChatTranscriptViewport rows={rows} scroller={scroller}/>}
   </main>;
 }
 function Fixture() {
@@ -41,18 +43,22 @@ function Fixture() {
   const [version,revision] = useState(0);
   const page = useChatHistoryPages(location.origin, id, "", null, String(version), true, true, console.error);
   const endRef = useRef(null);
+  const [scroller,setScroller]=useState(null);
   const scroll = useConversationScroll({chatKey: id, endRef, loadOlder: page.hasOlder ? page.loadOlder : undefined,
-    loadNewer: page.hasNewer ? page.loadNewer : undefined, loadLatest: page.loadLatest, rememberAnchor:page.rememberAnchor});
+    loadNewer: page.hasNewer ? page.loadNewer : undefined, loadLatest: page.loadLatest, rememberAnchor:page.rememberAnchor,
+    pageCommit:page.pageCommit});
   const items = page.chat?.items ?? [];
   window.actions = page.visibleActionIds;
   window.read = () => items.map(item => Number(item.id));
   window.change = setId;
   window.refresh = () => revision(n=>n+1);
   window.latest = scroll.scrollToBottom;
-  return <main data-chat-history-scroll style={{height:250,overflow:"auto"}}
+  const rows=items.map(item=>({key:item.id,messageIds:[item.id],element:<div data-conversation-item-id={item.id}
+      style={{height:60+(Number(item.id)%4)*10}}>{item.text}</div>}));
+  return <main ref={setScroller} data-chat-history-scroll style={{height:250,overflow:"auto"}}
     onScroll={e=>scroll.onScroll(e.currentTarget)}><section>
-    {items.map(item=><div key={item.id} data-conversation-item-id={item.id}
-      style={{height:60+(Number(item.id)%4)*10}}>{item.text}</div>)}<div ref={endRef}/></section></main>;
+    {scroller && <ChatTranscriptViewport key={id} rows={rows} scroller={scroller}/>}
+    <div ref={endRef}/></section></main>;
 }
 void initializeI18n().then(()=>createRoot(document.getElementById("root")).render(location.search ? <LongMessages/> : <Fixture/>));
 ` },
@@ -113,6 +119,8 @@ try {
   const historical=await read();
   console.log(JSON.stringify({coldMs,olderMs:costs,retained:historical.length,start:historical[0],end:historical.at(-1)}));
   assert.ok(historical.length<=36 && historical.at(-1)<143,"the retained window moves away from the latest messages");
+  assert.ok(await history.locator("[data-conversation-item-id]").count() < historical.length,
+    "only the Virtuoso viewport renders message bodies from the bounded history window");
   assert.deepEqual(await page.evaluate(()=>window.actions),{editableUser:"143",retry:"143"},"edit/retry keep their true latest target while reading history");
   available.push({type:"user",id:"144",text:"new while reading"});
   await page.evaluate(()=>window.refresh());

@@ -807,6 +807,20 @@ def test_fork_of_context_projection_owns_full_source_step_and_recovery(chat_stor
     assert client.post("/api/app/agent/tool-detail", json=ref).json()["step"]["result"] == old["response"]["steps"][0]["result"]
 
 
+def test_display_page_does_not_load_compacted_model_history(chat_store):
+    client, path, _, _, _, archive_reads = chat_store
+    compact = {"id": "compact-1", "type": "compact", "text": "Compacted", "status": "completed",
+               "detail": "Model-only context", "blockHandoff": True, "summarizedItemIds": ["first"]}
+    write_store(path, [{"id": "separate", "title": "Separate", "items": [user("first"), compact]}])
+    page = client.get("/api/app/chats", params={"chatId": "separate"}).json()
+    assert [item["id"] for item in page["chats"][0]["items"]] == ["first", "compact-1"]
+    assert "Model-only context" not in json.dumps(page)
+    assert "compact-1" not in archive_reads
+    context = client.get("/api/app/chats", params={"chatId": "separate", "full": "1", "context": "1"}).json()
+    assert context["chats"][0]["items"][1]["detail"] == "Model-only context"
+    assert "compact-1" in archive_reads
+
+
 @pytest.mark.parametrize("resume_source", ["question_answered", "sub_agent_finished"])
 def test_linked_chat_restores_continuation_that_parked_for_a_child(chat_store, tmp_path, monkeypatch, resume_source):
     from dataclasses import replace

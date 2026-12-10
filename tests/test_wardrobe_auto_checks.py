@@ -13,9 +13,10 @@ def wardrobe_receipt():
             "result": {"avatarPath": AVATAR, "ok": True}}
 
 
-def shapes_receipt(rows):
-    return {"kind": "read", "tool": "vrcforge_scan_blendshapes", "arguments": {"avatarPath": AVATAR},
-            "result": {"avatarPath": AVATAR, "blendshapes": rows, "ok": True}}
+def shapes_receipt(rows, *, measured=True):
+    return {"kind": "read", "tool": "vrcforge_inspect_blendshape_impact" if measured else "vrcforge_scan_blendshapes",
+            "arguments": {"avatarPath": AVATAR},
+            "result": {"avatarPath": AVATAR, "analyses" if measured else "blendshapes": rows, "ok": True}}
 
 
 def attach(domain, receipt, observed_at=TIME):
@@ -23,8 +24,9 @@ def attach(domain, receipt, observed_at=TIME):
     return domain.find("a", SCOPE).get("harnessChecks", [])
 
 
-def active_shape(name, weight, renderer=None):
-    return {"name": name, "currentWeight": weight, "rendererPath": renderer or f"{AVATAR}/Body"}
+def active_shape(name, weight, renderer=None, region="chest"):
+    return {"shapeName": name, "currentWeight": weight, "rendererPath": renderer or f"{AVATAR}/Body",
+            "affectedRegions": [{"region": region, "vertexCount": 4}]}
 
 
 def test_outfit_write_attaches_chest_and_exact_sided_limb_checks(progress, monkeypatch):
@@ -36,6 +38,8 @@ def test_outfit_write_attaches_chest_and_exact_sided_limb_checks(progress, monke
     assert {row["region"] for row in checks if row["requiredEvidenceKind"] == "wardrobe_limb_geometry"} == {
         f"{region}_{side}" for region in ("upper_arm", "forearm", "thigh", "calf", "foot") for side in ("left", "right")}
     assert checks[0]["requiredEvidenceKind"] == EVIDENCE_KIND
+    assert "编辑模式" in checks[0]["summaryOneLine"] and "Play" in checks[0]["summaryOneLine"]
+    assert all(driver in checks[0]["summaryOneLine"] for driver in ("动画绑定", "Modular Avatar", "VRCFury"))
 
 
 def test_scoped_chest_suspicion_is_idempotent_and_does_not_assume_mutual_exclusion(progress, monkeypatch):
@@ -44,15 +48,17 @@ def test_scoped_chest_suspicion_is_idempotent_and_does_not_assume_mutual_exclusi
     monkeypatch.setenv("VRCFORGE_WARDROBE_CHEST_EVIDENCE", "1")
     domain, _, _ = progress
     assert not attach(domain, wardrobe_receipt())
+    assert not attach(domain, shapes_receipt([active_shape("Bust A", 1), active_shape("Bust B", 1)], measured=False))
+    assert not attach(domain, shapes_receipt([active_shape("Bust A", 1), active_shape("Bust B", 1, region="thigh_left")]))
     assert not attach(domain, shapes_receipt([active_shape("Bust A", 1), active_shape("Bust B", 0)]))
     assert not attach(domain, shapes_receipt([active_shape("Bust A", 1), active_shape("Bust B", 1, "Other/Body")]))
     assert not attach(domain, shapes_receipt([active_shape("Bust A", 1), active_shape("Bust B", 1, f"{AVATAR}/Top")]))
-    report = shapes_receipt([active_shape("Bust A", 1), active_shape("Bust B", -2)])
+    report = shapes_receipt([active_shape("k001", 1), active_shape("k002", -2)])
     checks = attach(domain, report)
     assert len(checks) == 1
     check = checks[0]
     assert check["requiredEvidenceKind"] == EVIDENCE_KIND
-    assert check["rendererPath"] == f"{AVATAR}/Body" and check["blendshapeNames"] == ["Bust A", "Bust B"]
+    assert check["rendererPath"] == f"{AVATAR}/Body" and check["blendshapeNames"] == ["k001", "k002"]
     assert "capture_screenshot" in check["summaryOneLine"] and "checkObservation" in check["summaryOneLine"]
     assert "互斥" not in check["summaryOneLine"]
     assert attach(domain, report, "2026-01-01T12:03:00+00:00") == checks

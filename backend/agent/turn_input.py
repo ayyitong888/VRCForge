@@ -48,11 +48,9 @@ def workspace_roots(
         for root in authorized_roots:
             workspace_roots.setdefault(os.path.normcase(root), root)
         general_allowed_roots = tuple(workspace_roots.values())
-    full_permission = approvals.permission_audit_context(
-        config.ensure_config()
-    )["fullPermission"]
-    if full_permission and not is_child:
+    full_permission = not is_child and approvals.permission_audit_context(config.ensure_config())["fullPermission"]
+    if full_permission:
         # Existing Full Access mode is evaluated only for the current
         # parent. The delegated worker inherits its read scope, not its mode.
         general_write_roots = general_allowed_roots = tuple(host_scope_roots())
-    return general_write_roots, general_allowed_roots
+    return general_write_roots, general_allowed_roots, full_permission

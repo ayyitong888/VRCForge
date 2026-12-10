@@ -37,7 +37,6 @@ namespace VRCForge.Editor
         private const string JobSessionPrefix = "VRCForge.VrchatBuildTest.Job.";
         private const string ActiveJobSessionKey = "VRCForge.VrchatBuildTest.ActiveJob.v1";
         private const string SdkPanelMenuPath = "VRChat SDK/Show Control Panel";
-        private const int ConsoleEntryLimit = 120;
         private const int EventLimit = 200;
         private static readonly object JobLock = new object();
         private static readonly Dictionary<string, BuildTestJob> Jobs =
@@ -73,12 +72,13 @@ namespace VRCForge.Editor
             internal DateTime CreatedUtc = DateTime.UtcNow;
             internal DateTime? StartedUtc;
             internal DateTime? CompletedUtc;
-            internal JObject ConsoleBefore = new JObject();
-            internal JObject CompileBefore = new JObject();
+            internal long ConsoleCursor;
             internal JObject Result;
             internal readonly JArray Events = new JArray();
             internal readonly TaskCompletionSource<string> StopRequest =
                 new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            internal readonly TaskCompletionSource<JObject> Completion =
+                new TaskCompletionSource<JObject>(TaskCreationOptions.RunContinuationsAsynchronously);
             internal string StopReason = string.Empty;
         }
 
@@ -90,6 +90,8 @@ namespace VRCForge.Editor
                     && Jobs.TryGetValue(jobId, out var job) && job.StopRequest.TrySetResult("build_test_job_stopped");
             }
         }
+
+        internal static Task<JObject> CompletionFor(string jobId) => FindLiveJob(jobId)?.Completion.Task;
 
         public sealed class Parameters
         {
@@ -190,8 +192,7 @@ namespace VRCForge.Editor
                 PipelineIdAfter = pipeline.blueprintId ?? string.Empty,
                 SceneDirtyBefore = descriptor.gameObject.scene.isDirty,
                 SceneDirtyAfter = descriptor.gameObject.scene.isDirty,
-                ConsoleBefore = UnityConsoleSnapshotReader.Capture(ConsoleEntryLimit),
-                CompileBefore = CompileErrorMonitor.ReadCoreInfoSnapshot(ConsoleEntryLimit),
+                ConsoleCursor = InvocationConsoleCapture.Begin(),
                 SdkVersion = ReadSdkVersion(),
             };
             RecordEvent(job, "job_created", "Local Build & Test job created.");
@@ -203,7 +204,7 @@ namespace VRCForge.Editor
             SessionState.SetString(ActiveJobSessionKey, job.JobId);
             PersistJob(job);
             RunJob(job.JobId);
-            return BuildCurrentPayload(job, null, null);
+            return BuildCurrentPayload(job, null);
         }
 
         private static async void RunJob(string jobId)
@@ -526,7 +527,7 @@ namespace VRCForge.Editor
                 {
                     return (JObject)live.Result.DeepClone();
                 }
-                return BuildCurrentPayload(live, null, null);
+                return BuildCurrentPayload(live, null);
             }
 
             var persisted = LoadPersistedJob(jobId);
@@ -545,7 +546,6 @@ namespace VRCForge.Editor
             }
 
             var mutationStarted = persisted.Value<bool?>("mutationStarted") ?? false;
-            var consoleAfter = UnityConsoleSnapshotReader.Capture(ConsoleEntryLimit);
             var interrupted = new JObject
             {
                 ["ok"] = false,
@@ -567,11 +567,8 @@ namespace VRCForge.Editor
                 ["requestMayHaveCommitted"] = mutationStarted,
                 ["checkpointRecoveryRequired"] = mutationStarted,
                 ["temporaryCleanupRequired"] = false,
-                ["consoleBefore"] = persisted["consoleBefore"]?.DeepClone() ?? new JObject(),
-                ["consoleAfter"] = consoleAfter,
-                ["consoleDelta"] = BuildConsoleDelta(persisted["consoleBefore"] as JObject, consoleAfter),
-                ["compileBefore"] = persisted["compileBefore"]?.DeepClone() ?? new JObject(),
-                ["compileAfter"] = CompileErrorMonitor.ReadCoreInfoSnapshot(ConsoleEntryLimit),
+                ["invocationConsole"] = persisted.Value<long?>("consoleCursor") is long cursor
+                    ? InvocationConsoleCapture.End(cursor) : new JObject { ["available"] = false },
             };
             persisted["status"] = "interrupted";
             persisted["result"] = interrupted;
@@ -582,7 +579,6 @@ namespace VRCForge.Editor
 
         private static JObject BuildPreflightFailure(Exception exception)
         {
-            var console = UnityConsoleSnapshotReader.Capture(ConsoleEntryLimit);
             return new JObject
             {
                 ["ok"] = false,
@@ -603,11 +599,6 @@ namespace VRCForge.Editor
                 ["requestMayHaveCommitted"] = false,
                 ["checkpointRecoveryRequired"] = false,
                 ["temporaryCleanupRequired"] = false,
-                ["consoleBefore"] = console.DeepClone(),
-                ["consoleAfter"] = console,
-                ["consoleDelta"] = BuildConsoleDelta(console, console),
-                ["compileBefore"] = CompileErrorMonitor.ReadCoreInfoSnapshot(ConsoleEntryLimit),
-                ["compileAfter"] = CompileErrorMonitor.ReadCoreInfoSnapshot(ConsoleEntryLimit),
                 ["exceptionType"] = exception.GetType().FullName ?? exception.GetType().Name,
                 ["exceptionMessage"] = exception.Message ?? string.Empty,
             };
@@ -619,14 +610,14 @@ namespace VRCForge.Editor
             string errorCode,
             string error)
         {
-            var consoleAfter = UnityConsoleSnapshotReader.Capture(ConsoleEntryLimit);
             var persistentSceneChange = !string.Equals(
                     job.PipelineIdBefore,
                     job.PipelineIdAfter,
                     StringComparison.Ordinal)
                 || (!job.SceneDirtyBefore && job.SceneDirtyAfter);
             var mutationStarted = job.MutationStarted || persistentSceneChange;
-            var payload = BuildCurrentPayload(job, consoleAfter, persistentSceneChange);
+            var payload = BuildCurrentPayload(job, persistentSceneChange);
+            payload["invocationConsole"] = InvocationConsoleCapture.End(job.ConsoleCursor);
             payload["ok"] = success;
             payload["status"] = success ? "completed" : "error";
             payload["mutationStarted"] = mutationStarted;
@@ -661,10 +652,8 @@ namespace VRCForge.Editor
 
         private static JObject BuildCurrentPayload(
             BuildTestJob job,
-            JObject consoleAfter,
             bool? persistentSceneChange)
         {
-            var after = consoleAfter ?? UnityConsoleSnapshotReader.Capture(ConsoleEntryLimit);
             return new JObject
             {
                 ["ok"] = true,
@@ -700,11 +689,6 @@ namespace VRCForge.Editor
                 ["startedAt"] = job.StartedUtc.HasValue ? job.StartedUtc.Value.ToString("o") : string.Empty,
                 ["completedAt"] = job.CompletedUtc.HasValue ? job.CompletedUtc.Value.ToString("o") : string.Empty,
                 ["events"] = job.Events.DeepClone(),
-                ["consoleBefore"] = job.ConsoleBefore.DeepClone(),
-                ["consoleAfter"] = after,
-                ["consoleDelta"] = BuildConsoleDelta(job.ConsoleBefore, after),
-                ["compileBefore"] = job.CompileBefore.DeepClone(),
-                ["compileAfter"] = CompileErrorMonitor.ReadCoreInfoSnapshot(ConsoleEntryLimit),
                 ["toolRoutingStarted"] = true,
                 ["mutationStarted"] = job.MutationStarted,
                 ["writeOccurred"] = job.MutationStarted,
@@ -721,7 +705,6 @@ namespace VRCForge.Editor
             string errorCode,
             string error)
         {
-            var console = UnityConsoleSnapshotReader.Capture(ConsoleEntryLimit);
             return new JObject
             {
                 ["ok"] = false,
@@ -742,11 +725,6 @@ namespace VRCForge.Editor
                 ["requestMayHaveCommitted"] = false,
                 ["checkpointRecoveryRequired"] = false,
                 ["temporaryCleanupRequired"] = false,
-                ["consoleBefore"] = console.DeepClone(),
-                ["consoleAfter"] = console,
-                ["consoleDelta"] = BuildConsoleDelta(console, console),
-                ["compileBefore"] = CompileErrorMonitor.ReadCoreInfoSnapshot(ConsoleEntryLimit),
-                ["compileAfter"] = CompileErrorMonitor.ReadCoreInfoSnapshot(ConsoleEntryLimit),
                 ["activeJob"] = new JObject
                 {
                     ["jobId"] = activeJob.JobId,
@@ -771,29 +749,6 @@ namespace VRCForge.Editor
             payload["error"] = error;
             payload["failurePhase"] = "job_poll";
             return payload;
-        }
-
-        private static JObject BuildConsoleDelta(JObject before, JObject after)
-        {
-            var beforeTotal = before?.Value<int?>("totalEntryCount") ?? 0;
-            var afterTotal = after?.Value<int?>("totalEntryCount") ?? 0;
-            var afterEntries = after?["entries"] as JArray ?? new JArray();
-            var reset = afterTotal < beforeTotal;
-            var deltaEntries = reset
-                ? new JArray(afterEntries.Select(item => item.DeepClone()))
-                : new JArray(afterEntries
-                    .OfType<JObject>()
-                    .Where(item => (item.Value<int?>("consoleIndex") ?? -1) >= beforeTotal)
-                    .Select(item => item.DeepClone()));
-            return new JObject
-            {
-                ["schema"] = "vrcforge.unity_console_delta.v1",
-                ["baselineTotalEntryCount"] = beforeTotal,
-                ["afterTotalEntryCount"] = afterTotal,
-                ["consoleWasCleared"] = reset,
-                ["newEntryCount"] = deltaEntries.Count,
-                ["entries"] = deltaEntries,
-            };
         }
 
         private static void UpdateBundleEvidence(BuildTestJob job, string bundlePath)
@@ -896,7 +851,11 @@ namespace VRCForge.Editor
                 job.Result["completedAt"] = job.CompletedUtc.Value.ToString("o");
             }
             try { PersistJob(job); }
-            finally { ClearActiveJob(job.JobId); }
+            finally
+            {
+                try { ClearActiveJob(job.JobId); }
+                finally { job.Completion.TrySetResult(job.Result); }
+            }
         }
 
         private static BuildTestJob FindLiveJob(string jobId)
@@ -926,8 +885,7 @@ namespace VRCForge.Editor
                 ["avatarPath"] = job.AvatarPath,
                 ["avatarGlobalObjectId"] = job.AvatarGlobalObjectId,
                 ["mutationStarted"] = job.MutationStarted,
-                ["consoleBefore"] = job.ConsoleBefore.DeepClone(),
-                ["compileBefore"] = job.CompileBefore.DeepClone(),
+                ["consoleCursor"] = job.ConsoleCursor,
                 ["result"] = job.Result == null ? JValue.CreateNull() : job.Result.DeepClone(),
             };
             SessionState.SetString(

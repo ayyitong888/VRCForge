@@ -9,8 +9,11 @@ from agent_progress_evidence import accepted_receipt, matched_checks
 from backend.agent.wardrobe_auto_checks import attach_wardrobe_auto_checks
 from backend.common.values import ensure_dict, ensure_list, utc_now_iso
 from backend.context.engram_graph import derive_suspicion_checks, measured_regions_for_write, objection_regions, regions_in
+from backend.tasks import questions as question_tasks
 from backend.tasks.progress import cited_progress_refs, progress_investigation_uses
-from backend.tasks.todo_gates import ACTIVE_STATUSES, WARDROBE_POINTER_ID, is_evidence_observation, pointer_stale, receipt_avatar_path
+from backend.tasks.todo_gates import (
+    ACTIVE_STATUSES, UNCHECKED_TODO_STATUSES, WARDROBE_POINTER_ID, is_evidence_observation, pointer_stale, receipt_avatar_path,
+)
 from backend.tasks.todo_wardrobe_evidence import ANIMATION_BINDINGS, FX_SCAN
 
 
@@ -112,6 +115,34 @@ def todo_gate_observe(observe, native_turn):
            for item in (observe.get("activeTodo") or ())):
         return {**observe, "compactionEpoch": native_turn.compaction_epoch()}
     return observe
+
+
+def _completion_advisory(plan, assessment, active_todo, *, substantive_progress: bool):
+    claim = ensure_dict(plan.get("completionClaim") or plan.get("completion_claim")).get("satisfied")
+    if (assessment.get("nextStep") != "done" or assessment.get("completionGate") or claim is False
+            or not (claim is True or substantive_progress and str(plan.get("reply") or "").strip())):
+        return None
+    items = [{key: item[key] for key in ("progressId", "title", "status") if key in item}
+             for item in ensure_list(active_todo) if isinstance(item, dict)
+             and item.get("status") in UNCHECKED_TODO_STATUSES]
+    return {"code": "unchecked_todo", "items": items,
+            "message": "These TODOs are still unchecked. Recheck their current state and receipts before reporting them complete."} if items else None
+
+
+def final_reply_advice(reason, conflicting_writes, plan, assessment, active_todo, *, enabled, substantive_progress,
+                       native_turn, steps, questions, session_id, project_root):
+    if reason and not conflicting_writes and question_tasks.find_current_pending_question(
+        steps, questions, session_id=session_id, project_root=project_root,
+    ):
+        # The model finished independent work. Settlement returns the pending card.
+        reason = ""
+    if enabled and not reason and (advisory := _completion_advisory(
+        plan, assessment, active_todo, substantive_progress=substantive_progress,
+    )):
+        plan["todoCompletionAdvisory"] = advisory
+        if native_turn is not None:
+            native_turn.append_hidden("Runtime TODO reminder (data): " + json.dumps(advisory, ensure_ascii=False))
+    return reason
 
 
 def progress_scope_steps(tool, params, task_loop, steps):

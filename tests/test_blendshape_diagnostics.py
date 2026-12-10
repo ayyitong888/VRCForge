@@ -76,7 +76,7 @@ def scan_fixture(monkeypatch):
     return invoke, export, calls
 
 
-def test_filtered_scan_surfaces_other_active_shapes_and_warnings_without_extra_export(scan_fixture):
+def test_filtered_scan_reports_active_siblings_without_pairing_names_or_exporting_twice(scan_fixture):
     invoke, _export, calls = scan_fixture
     result = invoke(avatarPath=AVATAR, scope="all", blendshapeNames=["(Wear bra)Chest_Full", "Chest_Full"])
 
@@ -96,11 +96,7 @@ def test_filtered_scan_surfaces_other_active_shapes_and_warnings_without_extra_e
         "Chest_Wide": 100.0,
         "Skirt_set": 100.0,
     }
-    warnings = result["siblingActiveWarnings"]
-    assert {(w["rendererPath"], w["queriedBlendshape"], w["otherActiveBlendshape"], tuple(w["sharedTokens"])) for w in warnings} == {
-        (f"{AVATAR}/BodyMesh", "(Wear bra)Chest_Full", "(Wear bra)Chest_Wide", ("bra", "chest")),
-        (f"{AVATAR}/DressMesh", "Chest_Full", "Chest_Wide", ("chest",)),
-    }
+    assert "siblingActiveWarnings" not in result
 
     no_match = invoke(avatarPath=AVATAR, scope="all", blendshapeNames=["NonExistent"])
     assert no_match["matchStatus"] == "no_matches"
@@ -167,7 +163,7 @@ def test_non_zero_only_groups_by_renderer_and_collapses_when_above_limit(monkeyp
         jsonschema.validate({"nonZeroOnly": "yes"}, UNITY_READ_TOOL_INPUT_SCHEMAS[TOOL])
 
 
-def test_preview_and_supervised_apply_surface_co_active_warnings_without_auto_zeroing(monkeypatch, tmp_path: Path):
+def test_preview_and_supervised_apply_report_co_active_weights_without_auto_zeroing(monkeypatch, tmp_path: Path):
     export = _make_export([
         _renderer("BodyMesh", [("(Wear bra)Chest_Wide", 100.0), ("(Wear bra)Chest_Full", 0.0), ("Shrink_Outer_on", 100.0)]),
         _renderer("DressMesh", [("Chest_Wide", 100.0), ("Chest_Full", 0.0)]),
@@ -186,10 +182,7 @@ def test_preview_and_supervised_apply_surface_co_active_warnings_without_auto_ze
         "projectPath": str(tmp_path), "avatarPath": AVATAR, "adjustments": adjustments,
     })
     assert len(preview["coActiveNonZeroOnTouchedRenderers"]) == 2
-    assert {(w["targetBlendshape"], w["coActiveBlendshape"], w["autoModified"]) for w in preview["coActiveOverlapWarnings"]} == {
-        ("(Wear bra)Chest_Full", "(Wear bra)Chest_Wide", False),
-        ("Chest_Full", "Chest_Wide", False),
-    }
+    assert "coActiveOverlapWarnings" not in preview
     assert preview["adjustmentCount"] == 2
     assert export["avatars"][0]["renderers"][0]["blendshapes"][0]["currentWeight"] == 100.0
 
@@ -221,11 +214,11 @@ def test_preview_and_supervised_apply_surface_co_active_warnings_without_auto_ze
         ),
     )
     prepared, prep_preview = prepared_service.prepare_manual_apply({"avatar": AVATAR, "adjustments": adjustments}, None)
-    assert len(prep_preview["coActiveOverlapWarnings"]) == 2
+    assert len(prep_preview["coActiveNonZeroOnTouchedRenderers"]) == 2
     receipt = prepared_service.execute_manual_apply(prepared)
     assert len(receipt["appliedAdjustments"]) == 2
     assert len(receipt["coActiveNonZeroOnTouchedRenderers"]) == 2
-    assert {w["coActiveBlendshape"] for w in receipt["coActiveOverlapWarnings"]} == {"(Wear bra)Chest_Wide", "Chest_Wide"}
+    assert receipt["coActiveNonZeroOnTouchedRenderers"] == preview["coActiveNonZeroOnTouchedRenderers"]
 
     # Manual mock-execute preview adapter also surfaces co-active diagnostics and updates cache
     from dashboard_api_models import ManualBlendshapeApplyRequest
@@ -234,14 +227,5 @@ def test_preview_and_supervised_apply_surface_co_active_warnings_without_auto_ze
         adjustments=[{"renderer_path": f"{AVATAR}/BodyMesh", "blendshape_name": "(Wear bra)Chest_Full", "target_weight": 80.0}],
     ))
     assert manual_result["ok"] is True
-    assert manual_result["coActiveOverlapWarnings"][0]["coActiveBlendshape"] == "(Wear bra)Chest_Wide"
-
-
-def test_generic_tokenization_avoids_modifier_false_positives_and_hardcoding():
-    assert diag.shared_domain_tokens("Option_Glasses_on", "Option_Ribbon_on") == []
-    assert diag.shared_domain_tokens("(Wear bra)Breasts_A", "Breasts_B") == ["breast"]
-    assert diag.shared_domain_tokens("胸囲_大", "胸囲_小") == ["胸囲"]
-
-    src = Path(diag.__file__).read_text(encoding="utf-8")
-    for forbidden in ("Milltina", "Breasts_Cow", "Breasts_Big", "Shrink_Clothes_on"):
-        assert forbidden not in src
+    siblings = manual_result["coActiveNonZeroOnTouchedRenderers"][0]["blendshapes"]
+    assert {row["name"] for row in siblings} == {"(Wear bra)Chest_Wide", "Shrink_Outer_on"}

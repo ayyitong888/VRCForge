@@ -85,6 +85,8 @@
     "chats": "對話",
     "testChats": "測試對話",
     "newChat": "新對話",
+    "continueLinkedChat": "繼續連結的對話",
+    "continueNamedChat": "繼續「{{title}}」",
     "moreChats": "更多對話 ({{count}})",
     "fewerChats": "收合對話",
     "moreProjects": "更多專案 ({{count}})",

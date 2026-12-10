@@ -48,6 +48,7 @@ namespace VRCForge.Editor
         {
             try
             {
+                InvocationConsoleCapture.RecordCompilationMessages(assemblyPath, messages);
                 var entries = LoadEntries();
                 foreach (var message in messages)
                 {
@@ -142,6 +143,100 @@ namespace VRCForge.Editor
             catch
             {
                 return new List<JObject>();
+            }
+        }
+    }
+
+    [InitializeOnLoad]
+    internal static class InvocationConsoleCapture
+    {
+        private const string SessionKey = "VRCForge.InvocationConsole.v1";
+        private const int EntryLimit = 200;
+        private const int ReceiptLimit = 32;
+        private const int TextLimit = 2048;
+        private static readonly object Gate = new object();
+        private static readonly Queue<JObject> Entries = new Queue<JObject>();
+        private static long sequence;
+        private static long persistedSequence;
+
+        static InvocationConsoleCapture()
+        {
+            foreach (var entry in JArray.Parse(SessionState.GetString(SessionKey, "[]")).OfType<JObject>())
+            {
+                Entries.Enqueue(entry);
+                sequence = entry.Value<long>("sequence");
+            }
+            persistedSequence = sequence;
+            Application.logMessageReceivedThreaded += ReceiveLog;
+            AssemblyReloadEvents.beforeAssemblyReload += Persist;
+        }
+
+        internal static long Begin()
+        {
+            lock (Gate) return sequence;
+        }
+
+        internal static JObject End(long cursor)
+        {
+            JObject[] retained;
+            long captured;
+            lock (Gate)
+            {
+                captured = sequence;
+                retained = Entries.ToArray();
+            }
+            // The logger may run on a worker. Only the editor thread touches SessionState.
+            if (captured != persistedSequence)
+            {
+                try
+                {
+                    SessionState.SetString(SessionKey, new JArray(retained.Select(entry => entry.DeepClone())).ToString(Formatting.None));
+                    persistedSequence = captured;
+                }
+                catch (InvalidOperationException)
+                {
+                    return new JObject { ["available"] = false };
+                }
+            }
+            var first = Array.FindIndex(retained, entry => entry.Value<long>("sequence") > cursor);
+            var start = first < 0 ? retained.Length : Math.Max(first, retained.Length - ReceiptLimit);
+            return new JObject
+            {
+                ["entries"] = new JArray(retained.Skip(start).Select(entry => entry.DeepClone())),
+                ["truncated"] = cursor < captured - retained.Length || (first >= 0 && start > first),
+            };
+        }
+
+        private static void Persist() => End(long.MaxValue);
+
+        private static void ReceiveLog(string message, string stack, LogType type) => Record(new JObject
+        {
+            ["source"] = "console", ["severity"] = type.ToString().ToLowerInvariant(),
+            ["message"] = Bounded(message), ["stackTrace"] = Bounded(stack),
+            ["messageTruncated"] = message?.Length > TextLimit, ["stackTraceTruncated"] = stack?.Length > TextLimit,
+        });
+
+        internal static void RecordCompilationMessages(string assembly, CompilerMessage[] messages)
+        {
+            foreach (var message in messages)
+                Record(new JObject
+                {
+                    ["source"] = "compilation", ["severity"] = message.type.ToString().ToLowerInvariant(),
+                    ["message"] = Bounded(message.message), ["assembly"] = assembly ?? string.Empty,
+                    ["file"] = message.file ?? string.Empty, ["line"] = message.line, ["column"] = message.column,
+                    ["messageTruncated"] = message.message?.Length > TextLimit,
+                });
+        }
+
+        private static string Bounded(string value) => value == null ? string.Empty : value.Substring(0, Math.Min(TextLimit, value.Length));
+
+        private static void Record(JObject entry)
+        {
+            lock (Gate)
+            {
+                entry["sequence"] = ++sequence;
+                Entries.Enqueue(entry);
+                if (Entries.Count > EntryLimit) Entries.Dequeue();
             }
         }
     }

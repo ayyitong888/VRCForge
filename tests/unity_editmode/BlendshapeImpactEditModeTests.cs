@@ -43,6 +43,8 @@ namespace VRCForge.Tests.EditMode
                 Assert.IsTrue(result.IsSuccessful, result.Message);
                 var receipt = JObject.FromObject(result.Payload);
                 Assert.AreEqual("micro_adjust", (string)receipt["analyses"][0]["effectKind"]);
+                Assert.AreEqual(avatar.name, (string)receipt["analyses"][0]["affectedBones"][0]["bonePath"]);
+                Assert.AreEqual(1, (int)receipt["analyses"][0]["affectedBones"][0]["vertexCount"]);
             }
             finally
             {
