@@ -161,17 +161,11 @@
       "runtimeInjectedArguments": [
         "expectedProjectPath",
         "expectedSceneHandle",
-        "expectedSceneName",
-        "expectedSceneWasDirty",
-        "expectedOpenSceneCount",
-        "expectedRootObjectCount",
-        "expectedSceneHierarchyDigest",
         "expectedSceneGuid",
         "expectedSceneFileDigestBefore",
-        "expectedSceneFileIdentityBefore",
-        "expectedSceneMetaDigestBefore",
-        "expectedSceneMetaIdentityBefore",
-        "expectedPreviewDigest"
+        "expectedSceneRevision",
+        "expectedSceneRevisionEpoch",
+        "expectedSceneLifetime"
       ],
       "requiredFixtures": [
         "disposable Unity project with exactly one active saved dirty scene",
@@ -186,8 +180,9 @@
         "scenePath",
         "sceneGuid",
         "sceneIsDirty",
+        "sceneFileDigestBefore",
         "sceneFileDigestAfter",
-        "sceneMetaDigestAfter"
+        "sceneRevision"
       ],
       "cleanup": "Close and discard the disposable acceptance project after evidence capture; this tool never auto-restores pre-save in-memory state."
     },

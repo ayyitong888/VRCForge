@@ -1098,7 +1098,7 @@ ENDCG } } }");
             var request = new JObject { ["scenePath"] = destination, ["preview"] = true };
             var preview = (VRCForgeToolResult)SaveNewSceneTool.HandleCommand(request);
             Assert.IsTrue(preview.IsSuccessful, preview.Message);
-            request["previewSceneHandle"] = JObject.FromObject(preview.Payload)["sceneHandle"];
+            BindSceneSavePreview(request, preview, current: false);
             Assert.AreEqual(first.handle, request.Value<int>("previewSceneHandle"));
             request["preview"] = false;
             var replacement = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -1126,15 +1126,15 @@ ENDCG } } }");
             var diskPath = Path.Combine(_projectRoot, materialPath);
             var before = File.ReadAllBytes(diskPath);
             var destination = _tempAssetDir + "/Approved.unity";
+            var root = new GameObject("ApprovedRoot");
+            EditorSceneManager.MarkSceneDirty(scene);
             var request = new JObject { ["scenePath"] = destination, ["preview"] = true };
             var preview = (VRCForgeToolResult)SaveNewSceneTool.HandleCommand(request);
             Assert.IsTrue(preview.IsSuccessful, preview.Message);
-            request["previewSceneHandle"] = JObject.FromObject(preview.Payload)["sceneHandle"];
+            BindSceneSavePreview(request, preview, current: false);
             request["preview"] = false;
             material.color = Color.magenta;
             EditorUtility.SetDirty(material);
-            var root = new GameObject("AfterPreview");
-            EditorSceneManager.MarkSceneDirty(scene);
 
             var result = (VRCForgeToolResult)SaveNewSceneTool.HandleCommand(request);
             Assert.IsTrue(result.IsSuccessful, result.Message);
@@ -1156,11 +1156,38 @@ ENDCG } } }");
             var row = System.Linq.Enumerable.Single(unsaved, item => (string)item["path"] == materialPath);
             Assert.AreEqual(AssetDatabase.AssetPathToGUID(materialPath), (string)row["guid"]);
             Assert.IsTrue(EditorUtility.IsDirty(material));
-            Assert.IsTrue(File.ReadAllText(Path.Combine(_projectRoot, destination)).Contains("AfterPreview"));
+            Assert.IsTrue(File.ReadAllText(Path.Combine(_projectRoot, destination)).Contains("ApprovedRoot"));
             Assert.IsTrue(File.Exists(Path.Combine(_projectRoot, destination + ".meta")));
             AssetDatabase.SaveAssets();
             CollectionAssert.AreNotEqual(before, File.ReadAllBytes(diskPath));
             Assert.IsFalse(EditorUtility.IsDirty(material));
+        }
+
+        private static void BindSceneSavePreview(JObject request, VRCForgeToolResult preview, bool current)
+        {
+            Assert.IsTrue(preview.IsSuccessful, preview.Message);
+            var facts = JObject.FromObject(preview.Payload);
+            request["preview"] = false;
+            request["expectedProjectPath"] = facts["projectPath"];
+            request["expectedSceneHandle"] = facts["sceneHandle"];
+            request["expectedSceneRevision"] = facts["sceneRevision"];
+            request["expectedSceneRevisionEpoch"] = facts["sceneRevisionEpoch"];
+            request["expectedSceneLifetime"] = facts["sceneLifetime"];
+            if (current)
+            {
+                request["expectedSceneGuid"] = facts["sceneGuid"];
+                request["expectedSceneFileDigestBefore"] = facts["sceneFileDigestBefore"];
+            }
+            else request["previewSceneHandle"] = facts["sceneHandle"];
+        }
+
+        private static void PrepareScopedSceneSave(string route, JObject request)
+        {
+            if (route != "first" && route != "current") return;
+            request["preview"] = true;
+            var preview = (VRCForgeToolResult)(route == "first" ? SaveNewSceneTool.HandleCommand(request)
+                : SaveCurrentSceneTool.HandleCommand(request));
+            BindSceneSavePreview(request, preview, current: route == "current");
         }
 
         [Test]
@@ -1184,8 +1211,7 @@ ENDCG } } }");
                 var dirtyAsset = System.Linq.Enumerable.Single((JArray)facts["dirtyAssets"], row =>
                     (string)row["path"] == builtInPath);
 
-                request["previewSceneHandle"] = facts["sceneHandle"];
-                request["preview"] = false;
+                BindSceneSavePreview(request, preview, current: false);
                 request["targetAssetGuids"] = new JArray(dirtyAsset["guid"]);
                 var result = (VRCForgeToolResult)SaveNewSceneTool.HandleCommand(request);
                 Assert.IsTrue(result.IsSuccessful, result.Message);
@@ -1244,6 +1270,7 @@ ENDCG } } }");
                 request["destinationScenePath"] = destination;
             }
             request["saveProjectAssets"] = projectSwitch;
+            PrepareScopedSceneSave(route, request);
             var source = (string)request["scenePath"];
             var sourceBytes = route == "save_as" || route == "clean" ? File.ReadAllBytes(source) : null;
             var sceneWrites = 0;
@@ -1305,6 +1332,7 @@ ENDCG } } }");
                 EditorSceneManager.MarkSceneDirty(written);
             }
             var args = new JObject { ["scenePath"] = destination, ["action"] = "save", ["previewSceneHandle"] = scene.handle };
+            PrepareScopedSceneSave(route, args);
             EditorSceneManager.sceneSaved += ChangeAfterSave;
             VRCForgeToolResult result;
             try
@@ -1342,9 +1370,11 @@ ENDCG } } }");
                 var guid = AssetDatabase.AssetPathToGUID(path);
                 mat.color = Color.magenta;
                 EditorUtility.SetDirty(mat);
-                var result = (VRCForgeToolResult)SaveNewSceneTool.HandleCommand(new JObject {
+                var request = new JObject {
                     ["scenePath"] = _tempAssetDir + "/PackageCase.unity",
-                    ["previewSceneHandle"] = scene.handle, ["targetAssetGuids"] = new JArray(guid) });
+                    ["previewSceneHandle"] = scene.handle, ["targetAssetGuids"] = new JArray(guid) };
+                PrepareScopedSceneSave("first", request);
+                var result = (VRCForgeToolResult)SaveNewSceneTool.HandleCommand(request);
                 Assert.IsTrue(result.IsSuccessful, result.Message);
                 CollectionAssert.AreEqual(before, File.ReadAllBytes(path));
                 Assert.IsTrue(EditorUtility.IsDirty(mat));
@@ -1376,9 +1406,11 @@ ENDCG } } }");
                     "^File " + System.Text.RegularExpressions.Regex.Escape(path) + " couldn't be written\\.");
                 UnityEngine.TestTools.LogAssert.Expect(LogType.Error, saveError);
                 UnityEngine.TestTools.LogAssert.Expect(LogType.Error, saveError);
-                var result = (VRCForgeToolResult)SaveNewSceneTool.HandleCommand(new JObject {
+                var request = new JObject {
                     ["scenePath"] = destination, ["previewSceneHandle"] = scene.handle,
-                    ["targetAssetGuids"] = new JArray(guid) });
+                    ["targetAssetGuids"] = new JArray(guid) };
+                PrepareScopedSceneSave("first", request);
+                var result = (VRCForgeToolResult)SaveNewSceneTool.HandleCommand(request);
                 var receipt = JObject.FromObject(result.Payload);
                 CollectionAssert.AreEqual(diskBefore, File.ReadAllBytes(path));
                 Assert.AreEqual("partial", (string)receipt["status"]);

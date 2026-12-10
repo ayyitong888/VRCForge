@@ -13,6 +13,188 @@ using VRCForge.Core.MCP;
 
 namespace VRCForge.Editor
 {
+    // Scene save approvals need an event-backed in-memory revision.  This is
+    // deliberately separate from ScanScopeJournal: scan observations compare
+    // content, while save approvals only freeze the open-scene lifetime and
+    // count of Unity object-change events.
+    [InitializeOnLoad]
+    internal static class SceneRevisionTracker
+    {
+        private sealed class Entry
+        {
+            internal string lifetime = Guid.NewGuid().ToString("N");
+            internal string path = string.Empty;
+            internal long revision;
+        }
+
+        private static readonly Dictionary<int, Entry> entries = new Dictionary<int, Entry>();
+        private static string epoch = Guid.NewGuid().ToString("N");
+
+        static SceneRevisionTracker()
+        {
+            ObjectChangeEvents.changesPublished += ChangesPublished;
+            Undo.postprocessModifications += PostprocessModifications;
+            Undo.undoRedoPerformed += UndoRedoPerformed;
+            EditorSceneManager.sceneOpened += SceneOpened;
+            EditorSceneManager.sceneClosed += SceneClosed;
+            EditorSceneManager.newSceneCreated += NewSceneCreated;
+            EditorApplication.playModeStateChanged += PlayModeStateChanged;
+            for (var index = 0; index < SceneManager.sceneCount; index++)
+                Ensure(SceneManager.GetSceneAt(index));
+        }
+
+        internal sealed class Snapshot
+        {
+            internal int Handle;
+            internal string Epoch = string.Empty;
+            internal string Lifetime = string.Empty;
+            internal long Revision;
+        }
+
+        internal static Snapshot Capture(Scene scene)
+        {
+            var entry = Ensure(scene);
+            return new Snapshot
+            {
+                Handle = scene.handle,
+                Epoch = epoch,
+                Lifetime = entry.lifetime,
+                Revision = entry.revision
+            };
+        }
+
+        internal static void Verify(Scene scene, string expectedEpoch, string expectedLifetime, long expectedRevision)
+        {
+            if (string.IsNullOrWhiteSpace(expectedEpoch) || string.IsNullOrWhiteSpace(expectedLifetime))
+                throw new SceneObjectCopyException("The scene revision approval is incomplete.", false, true);
+            if (!string.Equals(expectedEpoch, epoch, StringComparison.Ordinal))
+                throw new SceneObjectCopyException("The Unity scene observer epoch changed before saving.", false, true);
+            if (!entries.TryGetValue(scene.handle, out var entry)
+                || !string.Equals(entry.path, scene.path ?? string.Empty, StringComparison.Ordinal)
+                || !string.Equals(entry.lifetime, expectedLifetime, StringComparison.Ordinal))
+                throw new SceneObjectCopyException("The approved scene was closed or reopened before saving.", false, true);
+            if (entry.revision != expectedRevision)
+                throw new SceneObjectCopyException("The approved scene changed in memory before saving.", false, true);
+        }
+
+        private static Entry Ensure(Scene scene)
+        {
+            if (!scene.IsValid() || !scene.isLoaded)
+                throw new SceneObjectCopyException("The approved scene is no longer loaded.", false, true);
+            if (!entries.TryGetValue(scene.handle, out var entry)
+                || !string.Equals(entry.path, scene.path ?? string.Empty, StringComparison.Ordinal))
+            {
+                entry = new Entry { path = scene.path ?? string.Empty };
+                entries[scene.handle] = entry;
+            }
+            return entry;
+        }
+
+        private static void Touch(Scene scene)
+        {
+            if (!scene.IsValid() || !scene.isLoaded) return;
+            Ensure(scene).revision++;
+        }
+
+        private static void SceneOpened(Scene scene, OpenSceneMode mode)
+        {
+            if (scene.IsValid() && scene.isLoaded)
+                entries[scene.handle] = new Entry { path = scene.path ?? string.Empty };
+        }
+
+        private static void NewSceneCreated(Scene scene, NewSceneSetup setup, NewSceneMode mode)
+        {
+            if (scene.IsValid() && scene.isLoaded)
+                entries[scene.handle] = new Entry { path = scene.path ?? string.Empty };
+        }
+
+        private static void SceneClosed(Scene scene)
+        {
+            entries.Remove(scene.handle);
+        }
+
+        private static void PlayModeStateChanged(PlayModeStateChange change)
+        {
+            if (change == PlayModeStateChange.ExitingEditMode
+                || change == PlayModeStateChange.EnteredPlayMode
+                || change == PlayModeStateChange.ExitingPlayMode
+                || change == PlayModeStateChange.EnteredEditMode)
+            {
+                epoch = Guid.NewGuid().ToString("N");
+                entries.Clear();
+                for (var index = 0; index < SceneManager.sceneCount; index++)
+                    Ensure(SceneManager.GetSceneAt(index));
+            }
+        }
+
+        private static UndoPropertyModification[] PostprocessModifications(UndoPropertyModification[] modifications)
+        {
+            foreach (var modification in modifications)
+            {
+                var target = modification.currentValue?.target ?? modification.previousValue?.target;
+                var gameObject = target as GameObject ?? (target as Component)?.gameObject;
+                if (gameObject != null) Touch(gameObject.scene);
+            }
+            return modifications;
+        }
+
+        private static void UndoRedoPerformed()
+        {
+            // Unity does not provide scene ownership for this callback. The
+            // conservative all-open-scenes bump closes that gap for a
+            // non-active scene; an unrelated undo may therefore fail closed.
+            for (var index = 0; index < SceneManager.sceneCount; index++)
+                Touch(SceneManager.GetSceneAt(index));
+        }
+
+        private static void ChangesPublished(ref ObjectChangeEventStream stream)
+        {
+            for (var index = 0; index < stream.length; index++)
+            {
+                switch (stream.GetEventType(index))
+                {
+                    case ObjectChangeKind.ChangeScene:
+                        stream.GetChangeSceneEvent(index, out var sceneChange);
+                        Touch(sceneChange.scene);
+                        break;
+                    case ObjectChangeKind.ChangeGameObjectOrComponentProperties:
+                        stream.GetChangeGameObjectOrComponentPropertiesEvent(index, out var propertyChange);
+                        Touch(propertyChange.scene);
+                        break;
+                    case ObjectChangeKind.ChangeGameObjectStructure:
+                        stream.GetChangeGameObjectStructureEvent(index, out var structureChange);
+                        Touch(structureChange.scene);
+                        break;
+                    case ObjectChangeKind.ChangeGameObjectStructureHierarchy:
+                        stream.GetChangeGameObjectStructureHierarchyEvent(index, out var hierarchyChange);
+                        Touch(hierarchyChange.scene);
+                        break;
+                    case ObjectChangeKind.CreateGameObjectHierarchy:
+                        stream.GetCreateGameObjectHierarchyEvent(index, out var createChange);
+                        Touch(createChange.scene);
+                        break;
+                    case ObjectChangeKind.DestroyGameObjectHierarchy:
+                        stream.GetDestroyGameObjectHierarchyEvent(index, out var destroyChange);
+                        Touch(destroyChange.scene);
+                        break;
+                    case ObjectChangeKind.ChangeGameObjectParent:
+                        stream.GetChangeGameObjectParentEvent(index, out var parentChange);
+                        Touch(parentChange.previousScene);
+                        Touch(parentChange.newScene);
+                        break;
+                    case ObjectChangeKind.ChangeChildrenOrder:
+                        stream.GetChangeChildrenOrderEvent(index, out var childrenChange);
+                        Touch(childrenChange.scene);
+                        break;
+                    case ObjectChangeKind.UpdatePrefabInstances:
+                        stream.GetUpdatePrefabInstancesEvent(index, out var prefabChange);
+                        Touch(prefabChange.scene);
+                        break;
+                }
+            }
+        }
+    }
+
     internal class NewSceneSaveAssets : AssetModificationProcessor
     {
         [ThreadStatic] private static string targetPath;
@@ -113,7 +295,7 @@ namespace VRCForge.Editor
             evidence = null;
             try
             {
-                evidence = SceneObjectCopyCore.ReadStableAssetEvidence(path, "saved scene asset", includeContentDigests: false);
+                evidence = SceneObjectCopyCore.ReadStableAssetEvidence(path, "saved scene asset", includeContentDigests: true, includeMetaDigest: false);
                 if (loaded.IsValid() && loaded.isLoaded && !loaded.isDirty
                     && (targetGuid == null || evidence.Guid == targetGuid))
                     return null;
@@ -497,6 +679,11 @@ namespace VRCForge.Editor
             [VRCForgeInput("Asset GUIDs bound to the approved preview.", IsRequired = false)] public string[] targetAssetGuids { get; set; }
             [VRCForgeInput("Expected active Unity project root.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
             [VRCForgeInput("Expected existing scene GUID.", IsRequired = false)] public string expectedSceneGuid { get; set; } = "";
+            [VRCForgeInput("Expected active scene handle from the approved preview.", IsRequired = false)] public int? expectedSceneHandle { get; set; }
+            [VRCForgeInput("Expected event-backed in-memory scene revision.", IsRequired = false)] public long? expectedSceneRevision { get; set; }
+            [VRCForgeInput("Expected scene observer epoch from the approved preview.", IsRequired = false)] public string expectedSceneRevisionEpoch { get; set; } = "";
+            [VRCForgeInput("Expected open-scene lifetime token from the approved preview.", IsRequired = false)] public string expectedSceneLifetime { get; set; } = "";
+            [VRCForgeInput("Expected SHA-256 of the existing on-disk scene file.", IsRequired = false)] public string expectedSceneFileDigestBefore { get; set; } = "";
         }
 
         public static object HandleCommand(JObject @params)
@@ -551,6 +738,13 @@ namespace VRCForge.Editor
                         sceneIsDirty = loaded.isDirty,
                         openSceneCount = snapshot.OpenSceneCount,
                         rootObjectCount = loaded.rootCount,
+                        sceneRevision = snapshot.SceneRevision,
+                        sceneRevisionEpoch = snapshot.SceneRevisionEpoch,
+                        sceneLifetime = snapshot.SceneLifetime,
+                        sceneFileDigestBefore = snapshot.SceneFileDigestBefore,
+                        sceneFileIdentityBefore = snapshot.SceneFileIdentityBefore,
+                        sceneFileDigestAfter = evidence.File.Digest,
+                        sceneFileIdentityAfter = evidence.File.Identity,
                     });
             }
             catch (SceneObjectCopyException exception)
@@ -604,7 +798,7 @@ namespace VRCForge.Editor
                 throw new SceneObjectCopyException("The active scene has no unsaved changes to persist.");
             }
 
-            var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(scenePath, "current scene asset", includeContentDigests: false);
+            var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(scenePath, "current scene asset", includeContentDigests: true, includeMetaDigest: false);
             var snapshot = new CurrentSceneSaveSnapshot
             {
                 Scene = active,
@@ -616,6 +810,9 @@ namespace VRCForge.Editor
                 SceneWasDirty = active.isDirty,
                 OpenSceneCount = loaded.Count,
                 RootObjectCount = active.rootCount,
+                Revision = SceneRevisionTracker.Capture(active),
+                SceneFileDigestBefore = evidence.File.Digest,
+                SceneFileIdentityBefore = evidence.File.Identity,
             };
             return snapshot;
         }
@@ -629,11 +826,26 @@ namespace VRCForge.Editor
                 throw new SceneObjectCopyException("The active Unity project changed before saving.", false, true);
             }
             var expectedGuid = parameters["expectedSceneGuid"]?.ToString() ?? string.Empty;
+            var expectedRevision = parameters.Value<long?>("expectedSceneRevision");
+            if (!expectedRevision.HasValue)
+                throw new SceneObjectCopyException("The scene revision approval is missing.", false, true);
+            var expectedHandle = parameters.Value<int?>("expectedSceneHandle");
+            if (!expectedHandle.HasValue || expectedHandle.Value != snapshot.SceneHandle)
+                throw new SceneObjectCopyException("The target scene handle changed before saving.", false, true);
+            SceneRevisionTracker.Verify(
+                snapshot.Scene,
+                parameters["expectedSceneRevisionEpoch"]?.ToString() ?? string.Empty,
+                parameters["expectedSceneLifetime"]?.ToString() ?? string.Empty,
+                expectedRevision.Value);
             if (!string.IsNullOrWhiteSpace(expectedGuid)
                 && !string.Equals(expectedGuid, snapshot.SceneGuid, StringComparison.OrdinalIgnoreCase))
             {
                 throw new SceneObjectCopyException("The target scene GUID changed before saving.", false, true);
             }
+            var expectedFileDigest = parameters["expectedSceneFileDigestBefore"]?.ToString() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(expectedFileDigest)
+                || !string.Equals(expectedFileDigest, snapshot.SceneFileDigestBefore, StringComparison.OrdinalIgnoreCase))
+                throw new SceneObjectCopyException("The on-disk scene file changed before saving.", false, true);
         }
 
         private static object MutationFailure(string code, string message, bool mutationStarted, Exception exception = null)
@@ -678,6 +890,13 @@ namespace VRCForge.Editor
             internal bool SceneWasDirty;
             internal int OpenSceneCount;
             internal int RootObjectCount;
+            internal SceneRevisionTracker.Snapshot Revision;
+            internal string SceneFileDigestBefore = string.Empty;
+            internal string SceneFileIdentityBefore = string.Empty;
+
+            internal long SceneRevision => Revision?.Revision ?? 0;
+            internal string SceneRevisionEpoch => Revision?.Epoch ?? string.Empty;
+            internal string SceneLifetime => Revision?.Lifetime ?? string.Empty;
 
             internal object ToPreviewPayload()
             {
@@ -704,6 +923,11 @@ namespace VRCForge.Editor
                     sceneWasDirty = SceneWasDirty,
                     openSceneCount = OpenSceneCount,
                     rootObjectCount = RootObjectCount,
+                    sceneRevision = SceneRevision,
+                    sceneRevisionEpoch = SceneRevisionEpoch,
+                    sceneLifetime = SceneLifetime,
+                    sceneFileDigestBefore = SceneFileDigestBefore,
+                    sceneFileIdentityBefore = SceneFileIdentityBefore,
                 };
             }
         }

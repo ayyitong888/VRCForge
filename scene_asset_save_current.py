@@ -12,6 +12,7 @@ APPROVAL_SCHEMA = "vrcforge.current_scene_save_approval.v1"
 OPERATION = "save_current_scene"
 
 _GUID = re.compile(r"^[0-9a-f]{32}$")
+_DIGEST = re.compile(r"^[0-9a-f]{64}$")
 
 
 class CurrentSceneSaveError(ValueError):
@@ -63,6 +64,10 @@ def bind_authoritative_preview(
     scene_name = _text(result.get("sceneName"), "sceneName", allow_empty=True, maximum=512)
     root_count = _integer(result.get("rootObjectCount"), "rootObjectCount", 0, 1_000_000)
     scene_guid = _hex(result.get("sceneGuid"), "sceneGuid", _GUID)
+    scene_revision = _integer(result.get("sceneRevision"), "sceneRevision", 0, 9_223_372_036_854_775_807)
+    scene_revision_epoch = _text(result.get("sceneRevisionEpoch"), "sceneRevisionEpoch", maximum=128)
+    scene_lifetime = _text(result.get("sceneLifetime"), "sceneLifetime", maximum=128)
+    scene_file_digest = _hex(result.get("sceneFileDigestBefore"), "sceneFileDigestBefore", _DIGEST)
 
     prepared = deepcopy(wrapper_arguments)
     prepared.pop("params", None)
@@ -73,6 +78,11 @@ def bind_authoritative_preview(
         "preview": False,
         "expectedProjectPath": str(project_path),
         "expectedSceneGuid": scene_guid,
+        "expectedSceneHandle": scene_handle,
+        "expectedSceneRevision": scene_revision,
+        "expectedSceneRevisionEpoch": scene_revision_epoch,
+        "expectedSceneLifetime": scene_lifetime,
+        "expectedSceneFileDigestBefore": scene_file_digest,
     }
     approval = {
         "schema": APPROVAL_SCHEMA,
@@ -85,6 +95,10 @@ def bind_authoritative_preview(
         "openSceneCount": 1,
         "rootObjectCount": root_count,
         "sceneGuid": scene_guid,
+        "sceneRevision": scene_revision,
+        "sceneRevisionEpoch": scene_revision_epoch,
+        "sceneLifetime": scene_lifetime,
+        "sceneFileDigestBefore": scene_file_digest,
         "persistsExistingMemoryState": True,
         "dirtyAssets": result.get("dirtyAssets", []),
         "preSaveCheckpointAvailable": False,
@@ -115,8 +129,19 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
         raise CurrentSceneSaveError("Current scene apply mutationCount is invalid.")
     if _scene_path(result.get("scenePath")) != _scene_path(arguments.get("scenePath")):
         raise CurrentSceneSaveError("Current scene apply path does not match approval.")
+    if _integer(result.get("sceneHandle"), "sceneHandle", -2_147_483_648, 2_147_483_647) != arguments.get("expectedSceneHandle"):
+        raise CurrentSceneSaveError("Current scene apply handle changed.")
     if result.get("sceneGuid") != arguments.get("expectedSceneGuid"):
         raise CurrentSceneSaveError("Current scene apply GUID changed.")
+    if _integer(result.get("sceneRevision"), "sceneRevision", 0, 9_223_372_036_854_775_807) != arguments.get("expectedSceneRevision"):
+        raise CurrentSceneSaveError("Current scene apply revision changed.")
+    if _text(result.get("sceneRevisionEpoch"), "sceneRevisionEpoch", maximum=128) != arguments.get("expectedSceneRevisionEpoch"):
+        raise CurrentSceneSaveError("Current scene apply revision epoch changed.")
+    if _text(result.get("sceneLifetime"), "sceneLifetime", maximum=128) != arguments.get("expectedSceneLifetime"):
+        raise CurrentSceneSaveError("Current scene apply scene lifetime changed.")
+    if _hex(result.get("sceneFileDigestBefore"), "sceneFileDigestBefore", _DIGEST) != arguments.get("expectedSceneFileDigestBefore"):
+        raise CurrentSceneSaveError("Current scene apply file approval changed.")
+    _hex(result.get("sceneFileDigestAfter"), "sceneFileDigestAfter", _DIGEST)
     return result
 
 
