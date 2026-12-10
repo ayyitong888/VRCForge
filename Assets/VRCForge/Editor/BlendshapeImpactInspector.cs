@@ -111,7 +111,13 @@ namespace VRCForge.Editor
                     item.baseVertices = item.mesh.vertices;
                     item.weights = item.mesh.boneWeights;
                     item.bones = item.renderer.bones;
-                    item.bindCenters = item.mesh.bindposes.Select(pose => pose.inverse.MultiplyPoint3x4(Vector3.zero)).ToArray();
+                    if (item.weights.Length != item.baseVertices.Length || !item.weights.Any(weight => DominantBone(weight) >= 0))
+                        throw new InvalidOperationException($"Cannot measure BlendShape impact on '{item.path}': bone weights are missing.");
+                    var bindPoses = item.mesh.bindposes;
+                    if (bindPoses.Length == 0 || bindPoses.Length != item.bones.Length ||
+                        bindPoses.Any(pose => pose.determinant == 0f || float.IsNaN(pose.determinant) || float.IsInfinity(pose.determinant)))
+                        throw new InvalidOperationException($"Cannot measure BlendShape impact on '{item.path}': bind poses are missing or invalid.");
+                    item.bindCenters = bindPoses.Select(pose => pose.inverse.MultiplyPoint3x4(Vector3.zero)).ToArray();
                     item.boneRegions = BuildBoneRegions(item.renderer.GetComponentInParent<Animator>());
                     item.frameDeltas = new Vector3[item.mesh.vertexCount];
                     var candidates = pageGroup.Concat(selected.Where(shape => shape.renderer == item.renderer &&
@@ -165,8 +171,9 @@ namespace VRCForge.Editor
                     var delta = data.frameDeltas[vertex];
                     if (delta.sqrMagnitude <= DisplacementThreshold * DisplacementThreshold) continue;
                     affected.Add(vertex);
-                    var boneIndex = data.weights != null && vertex < data.weights.Length ? DominantBone(data.weights[vertex]) : -1;
-                    if (boneIndex < 0 || boneIndex >= data.bindCenters.Length) continue;
+                    var boneIndex = DominantBone(data.weights[vertex]);
+                    if (boneIndex < 0 || boneIndex >= data.bindCenters.Length || data.bones[boneIndex] == null)
+                        throw new InvalidOperationException($"Cannot measure BlendShape impact on '{data.path}': an affected vertex has no valid bone weight and bind pose.");
                     var center = data.bindCenters[boneIndex];
                     var radial = data.baseVertices[vertex] - center;
                     var projection = Vector3.Dot(delta.normalized, radial.normalized);
@@ -176,9 +183,7 @@ namespace VRCForge.Editor
             }
             foreach (var vertex in affected)
             {
-                var boneIndex = data.weights != null && vertex < data.weights.Length ? DominantBone(data.weights[vertex]) : -1;
-                var bone = boneIndex >= 0 && boneIndex < data.bones.Length ? data.bones[boneIndex] : null;
-                var region = Region(bone, data.boneRegions);
+                var region = Region(data.bones[DominantBone(data.weights[vertex])], data.boneRegions);
                 regions.TryGetValue(region, out var count);
                 regions[region] = count + 1;
             }
