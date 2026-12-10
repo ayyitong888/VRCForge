@@ -19,6 +19,7 @@ import vrcforge_runtime_paths as runtime_paths
 from backend.common.paths import path_is_reparse_or_link
 from backend.common.values import ensure_dict
 from backend.tools.contracts import AgentGatewayError
+from backend.unity.editor_compile_log import read_project_compile_errors
 from backend.workspace import processes as workspace_processes, projects as workspace_projects
 from core_upgrade_readiness import CORE_COMPILE_FAILURE_MESSAGE, core_compile_failure_guidance
 from unity_mcp_core_client import probe_unity_mcp_core_diagnostics
@@ -485,13 +486,15 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
         source_present = (
             Path(project_path) / "Assets" / "VRCForge" / "Editor" / "MCP" / "VRCForgeMcpCoreServer.cs"
         ).is_file()
-        startup_diagnostic = _latest_vrcforge_core_startup_diagnostic() if source_present else None
-        # Editor.log is shared between projects; its mtime does not date the matching line.
-        # Keep that line available to a health query, but it cannot settle this installation.
         install_boundary = str((params or {}).get("installedAt") or "").strip()
+        compile_failure = read_project_compile_errors(Path(project_path), after=install_boundary or refreshed_at) if source_present else None
+        startup_diagnostic = _latest_vrcforge_core_startup_diagnostic() if source_present and not compile_failure else None
+        # Shared Editor.log cannot settle this installation.
         unscoped_startup_failure = startup_diagnostic is not None and not install_boundary
         status = (
-            "core_start_failed"
+            "compile_failed"
+            if compile_failure
+            else "core_start_failed"
             if unscoped_startup_failure
             else "waiting_for_domain_reload"
             if source_present
@@ -502,7 +505,7 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
             "schema": "vrcforge.core_upgrade_status.v1",
             "projectPath": project_path,
             "status": status,
-            "toolExecutionStatus": "ok",
+            "toolExecutionStatus": "failed" if compile_failure else "ok",
             "ready": False,
             "coreConnected": False,
             "handshakeVerified": False,
@@ -511,21 +514,23 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
             "compileSnapshotAfterRefresh": None,
             "refreshedAt": refreshed_at,
             **(
-                _unity_core_startup_route(project_path, expected, params, startup_failed=unscoped_startup_failure)
+                {"errorCode": status, "error": CORE_COMPILE_FAILURE_MESSAGE, **core_compile_failure_guidance()}
+                if compile_failure
+                else _unity_core_startup_route(project_path, expected, params, startup_failed=unscoped_startup_failure)
                 if source_present
                 else {"recommendedAction": "install_missing_core"}
             ),
             "expectedCompiledIdentity": expected,
             "runtimeCoreInfo": None,
             "runtimeIdentityMatchesTarget": False,
-            "console": {
+            "console": compile_failure or {
                 "captureComplete": False,
                 "isCompiling": None,
                 "errorCount": None,
                 "warningCount": None,
                 "source": "unavailable_without_runtime_descriptor",
             },
-            "consoleErrorCount": None,
+            "consoleErrorCount": compile_failure["errorCount"] if compile_failure else None,
             "consoleCaptureComplete": False,
             "installedAt": install_boundary,
             "diagnostics": {

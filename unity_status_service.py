@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from backend.unity.editor_compile_log import read_project_compile_errors
 from core_upgrade_readiness import (
     CORE_COMPILE_BLOCKER, CORE_COMPILE_FAILURE_MESSAGE, compile_snapshot_is_fresh,
     core_compile_failure_guidance, core_update_action,
@@ -70,6 +71,8 @@ class UnityStatusService:
                 "The selected project does not contain the VRCForge MCP2 unitypackage.",
                 cause_code="unity_core_package_incomplete",
             )
+        elif read_project_compile_errors(selected_project_path):
+            return _with_compile_error_status(status)
         dependency_preflight = (
             self._ports.dependency_preflight(selected_project_path)
             if self._ports.dependency_preflight is not None
