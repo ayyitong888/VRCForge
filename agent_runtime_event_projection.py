@@ -247,6 +247,11 @@ def is_sub_agent_wait(plan: Mapping[str, Any]) -> bool:
     )
 
 
+def is_stopped_runtime_interruption(response: Mapping[str, Any] | None) -> bool:
+    return bool(response and response.get("dispatchStopped") is True
+                and response.get("status") == "interrupted")
+
+
 def runtime_user_action_summary(plan: Mapping[str, Any]) -> dict[str, str]:
     notice = plan.get("businessStatus")
     if (

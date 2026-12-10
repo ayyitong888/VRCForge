@@ -71,7 +71,7 @@ from backend.memory.instructions import UserConstraintsSnapshot
 from backend.approval.checkpoints import (
     CHECKPOINT_RECORD_SCHEMA, LOCAL_STATE_CHECKPOINT_SCOPE, LOCAL_STATE_CHECKPOINT_TARGETS,
     PROJECT_CHAT_CHECKPOINT_MEMBER, PROJECT_CHAT_CHECKPOINT_TARGET, ROLLBACK_COVERAGE_AUDIT_SCHEMA,
-    UNITY_PROJECT_CHECKPOINT_SCOPE, checkpoint_pathspecs, import_progress_writer, is_unity_project_root, run_git,
+    UNITY_PROJECT_CHECKPOINT_SCOPE, checkpoint_failure_result, checkpoint_pathspecs, import_progress_writer, is_unity_project_root, run_git,
 )
 from backend.approval.policy import AUTO_APPROVAL_MANUAL_WRITE_TOKENS, WRITE_PATH_KEY_MARKERS, extract_approval_id, saves_scene, write_handler_allows_future_category
 from backend.approval.recovery_values import APPLY_RECOVERY_ACTIVE_STATUSES, APPLY_RECOVERY_EXEMPT_WRITE_TARGETS, APPLY_RECOVERY_SCHEMA, ROLLBACK_POLICY_SCHEMA
@@ -628,19 +628,6 @@ def _gesture_manager_entry_is_pending(tool_name: str, outcome: Mapping[str, Any]
 PENDING_APPROVAL_SNAPSHOT_SCHEMA = "vrcforge.pending-approvals.v1"
 
 
-def _checkpoint_failure_result(checkpoint: Mapping[str, Any]) -> dict[str, Any]:
-    """Keep the preparer's actual rejection visible at either execution boundary."""
-    source = checkpoint.get("unityPrepare")
-    result = dict(source if isinstance(source, Mapping) else checkpoint)
-    result.update(ok=False, status="not_executed")
-    result.setdefault("code", "unity_checkpoint_prepare_failed")
-    result.setdefault("mutationStarted", False)
-    result.setdefault("committed", False)
-    result.setdefault("commitState", "not_started")
-    result.setdefault("checkpointRecoveryRequired", False)
-    return result
-
-
 def _checkpoint_scene_name(root: Path, approval: Mapping[str, Any], arguments: Mapping[str, Any]) -> str:
     avatar = ensure_dict(ensure_dict(arguments.get("executionTarget")).get("avatar"))
     avatar_path = str(arguments.get("avatarPath") or arguments.get("avatar_path") or "").strip("/")
@@ -752,7 +739,10 @@ def _write_failure_facts(
         # A pre-created recovery record is only the fallback for unknown facts;
         # it must not overwrite an exception's explicit no-mutation evidence.
         error_object["checkpointRecoveryRequired"] = bool(recovery)
-    return external_write_failure_view(error_object)
+    failure = external_write_failure_view(error_object)
+    if isinstance(result.get("writeOwner"), dict):
+        failure["writeOwner"] = result["writeOwner"]
+    return failure
 
 
 def _confirmed_no_write_failure(facts: Mapping[str, Any]) -> bool:
@@ -1147,6 +1137,8 @@ def _reconcile_failure_outcome(
     for key in ("what", "why", "next"):
         if not completion_outcome.get(key) and write_failure.get(key):
             completion_outcome[key] = write_failure[key]
+    if isinstance(write_failure.get("writeOwner"), dict):
+        completion_outcome["writeOwner"] = write_failure["writeOwner"]
     if final_status in {"not_executed", "denied", "awaiting_approval"} and not completion_outcome.get("reason"):
         completion_outcome["reason"] = str(
             write_failure.get("reason") or write_failure.get("errorCode") or final_status
@@ -3491,7 +3483,7 @@ class AgentApprovalTransactionService:
             if failure_result is None:
                 checkpoint_failure = ensure_dict(checkpoint)
                 if checkpoint_failure.get("ok") is False:
-                    failure_result = _checkpoint_failure_result(checkpoint_failure)
+                    failure_result = checkpoint_failure_result(checkpoint_failure)
                 elif isinstance(getattr(exc, "raw_result", None), Mapping):
                     failure_result = dict(exc.raw_result)
                 else:
@@ -4061,6 +4053,13 @@ class AgentApprovalTransactionService:
             "targetTool": str(target_tool),
             "projectRoot": project_root,
         }
+        for key, value in {
+            "chatId": task_context.get("parentChatId"),
+            "turnId": task_context.get("usageParentTurnId") or task_context.get("turnId"),
+            "clientTurnId": task_context.get("clientTurnId"),
+        }.items():
+            if value:
+                execution_context[key] = str(value)
         for key in ("taskId", "sessionId", "actionId"):
             value = str(task_context.get(key) or "").strip()
             if value:
@@ -6964,7 +6963,7 @@ class AgentApprovalTransactionService:
             legacy_exception_details = external_exception_details(exc)
             exception_raw_result = external_exception_raw_result(legacy_exception_details)
             if not handler_started and isinstance(checkpoint, Mapping) and checkpoint.get("ok") is False:
-                source_failure_result = _checkpoint_failure_result(checkpoint)
+                source_failure_result = checkpoint_failure_result(checkpoint)
                 failure_result = dict(source_failure_result)
             elif isinstance(source_tool_result, Mapping):
                 # Preserve the Unity Core result as the external Agent's

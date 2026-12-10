@@ -6,6 +6,7 @@ import copy
 import os
 import subprocess
 import tarfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,19 @@ ADJUSTMENT_CHECKPOINT_TARGETS = {
     "vrcforge_undo_blendshapes": "face", "vrcforge_apply_shader_tuning": "shader",
     "vrcforge_restore_shader_tuning": "shader",
 }
+
+
+def checkpoint_failure_result(checkpoint: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep the preparer's actual rejection visible at either execution boundary."""
+    source = checkpoint.get("unityPrepare")
+    result = dict(source if isinstance(source, Mapping) else checkpoint)
+    result.update(ok=False, status="not_executed")
+    result.setdefault("code", "unity_checkpoint_prepare_failed")
+    result.setdefault("mutationStarted", False)
+    result.setdefault("committed", False)
+    result.setdefault("commitState", "not_started")
+    result.setdefault("checkpointRecoveryRequired", False)
+    return result
 
 
 def capture_created_asset_post_state(project_root: Path, record: dict[str, Any]) -> dict[str, Any]:

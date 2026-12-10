@@ -454,7 +454,6 @@ def test_authoritative_preview_binds_target_without_digest_preconditions_and_kee
 ])
 def test_checkpoint_uses_original_rename_target(tmp_path, monkeypatch, request_data, field, key):
     from backend.host import composition
-    from backend.approval.transactions import _checkpoint_failure_result
     from external_tool_result_contract import build_external_tool_error
 
     (tmp_path / "Assets").mkdir()

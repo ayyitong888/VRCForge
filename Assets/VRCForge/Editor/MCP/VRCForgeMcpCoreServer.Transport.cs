@@ -845,6 +845,10 @@ namespace VRCForge.Editor
             {
                 return hasId ? Result(id, CancelMcpWriteOperation(parameters), true) : null;
             }
+            if (string.Equals(method, "server/stop-build-test", StringComparison.Ordinal))
+            {
+                return hasId ? Result(id, RequestBuildTestStop(parameters, session), true) : null;
+            }
             if (string.Equals(method, "resources/list", StringComparison.Ordinal))
             {
                 var resources = new JObject { ["resources"] = new JArray() };

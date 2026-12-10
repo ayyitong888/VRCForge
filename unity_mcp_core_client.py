@@ -769,13 +769,13 @@ class UnityMcpCoreClient:
             if catalog.get("full") is True and name not in catalog.get("available", ()):
                 raise _unavailable_tool_error(name)
         if isinstance(execution_context, dict) and execution_context.get("lane") == APP_SETUP_OUTFIT_POLL_LANE:
-            if name != "vrc_setup_outfit" or not _is_strict_setup_outfit_job_poll(arguments):
+            if name != "vrc_setup_outfit" or not _is_strict_job_id_poll(arguments):
                 raise ValueError("Setup Outfit job polling requires exact jobId arguments.")
         if isinstance(execution_context, dict) and execution_context.get("lane") == APP_UNITYPACKAGE_IMPORT_POLL_LANE:
-            if name != "vrc_import_unitypackage" or not _is_strict_unitypackage_import_job_poll(arguments):
+            if name != "vrc_import_unitypackage" or not _is_strict_job_id_poll(arguments):
                 raise ValueError("UnityPackage import job polling requires exact jobId arguments.")
         if isinstance(execution_context, dict) and execution_context.get("lane") == APP_BUILD_TEST_POLL_LANE:
-            if name != "vrc_build_test_avatar" or not _is_strict_build_test_job_poll(arguments):
+            if name != "vrc_build_test_avatar" or not _is_strict_job_id_poll(arguments):
                 raise ValueError("Build & Test job polling requires exact jobId arguments.")
         if isinstance(execution_context, dict) and execution_context.get("lane") == APP_AVATAR_UPLOAD_POLL_LANE:
             if not is_readonly_job_poll(name, arguments, execution_context):
@@ -902,6 +902,14 @@ class UnityMcpCoreClient:
             arguments["jobId"] = job_id
         method = "server/cancel-write-operation" if cancel else "server/write-operation"
         return reader._request(method, arguments)
+
+    def stop_build_test(self, *, session_id: str, turn_id: str, client_turn_id: str) -> bool:
+        result = self._request(
+            "server/stop-build-test",
+            {"sessionId": session_id, "turnId": turn_id, "clientTurnId": client_turn_id},
+            execution_context={"lane": "app_build_test_stop"},
+        )
+        return isinstance(result, dict) and result.get("stopRequested") is True
 
     def recover_write_operation(
         self, tool_name: str, *, execution_context: dict[str, Any],
@@ -1484,10 +1492,10 @@ def is_readonly_job_poll(name: str, arguments: Any, execution_context: Any) -> b
         APP_BUILD_TEST_POLL_LANE: "vrc_build_test_avatar",
         APP_AVATAR_UPLOAD_POLL_LANE: "vrc_build_and_upload_avatar",
     }.get(execution_context.get("lane"))
-    return tool is not None and name == tool and _is_strict_setup_outfit_job_poll(arguments)
+    return tool is not None and name == tool and _is_strict_job_id_poll(arguments)
 
 
-def _is_strict_setup_outfit_job_poll(arguments: Any) -> bool:
+def _is_strict_job_id_poll(arguments: Any) -> bool:
     return _is_strict_job_poll(arguments, "jobId")
 
 
@@ -1498,14 +1506,6 @@ def _is_strict_job_poll(arguments: Any, key: str) -> bool:
     if not isinstance(job_id, str) or len(job_id) != 32:
         return False
     return all(character in "0123456789abcdefABCDEF" for character in job_id)
-
-
-def _is_strict_unitypackage_import_job_poll(arguments: Any) -> bool:
-    return _is_strict_setup_outfit_job_poll(arguments)
-
-
-def _is_strict_build_test_job_poll(arguments: Any) -> bool:
-    return _is_strict_setup_outfit_job_poll(arguments)
 
 
 def _encode_payload(payload: dict[str, Any], direction: str) -> bytes:

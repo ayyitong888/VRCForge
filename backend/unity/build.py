@@ -8,7 +8,8 @@ from backend.common import values as backend_values
 from backend.common.values import ensure_dict_payload
 from backend.unity import job_status as unity_job_status
 from backend.workspace.connection import build_agent_connection_request
-from unity_mcp_core_client import APP_AVATAR_UPLOAD_POLL_LANE
+from unity_mcp_core_client import APP_AVATAR_UPLOAD_POLL_LANE, UnityMcpCoreClient
+from unity_mcp_core_auth import UnityMcpCoreError
 from vrchat_blendshape_agent import Settings, invoke_unity_mcp
 
 load_dashboard_settings: Callable[[Any], Settings]
@@ -73,6 +74,15 @@ def get_build_test_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     )
     unity_job_status._require_unity_job_identity(payload, job_id, "vrc_build_test_avatar")
     return payload
+
+
+def stop_build_test(project_root: str, *, session_id: str, turn_id: str, client_turn_id: str) -> bool:
+    try:
+        return UnityMcpCoreClient(project_root, timeout_seconds=5).stop_build_test(
+            session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
+        )
+    except (UnityMcpCoreError, OSError):
+        return False
 
 
 def avatar_upload_readiness_sync(params: dict[str, Any]) -> dict[str, Any]:

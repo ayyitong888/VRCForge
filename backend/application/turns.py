@@ -380,6 +380,8 @@ class AppTurns:
             )
         except AgentGatewayError as exc:
             raise TurnRequestError(exc.status_code, runtime_error_from_exception("agent_runtime_request_failed", exc, message=str(exc))) from exc
+        if isinstance(continuation := payload.get("continuationEvent"), dict):
+            await asyncio.to_thread(self.completion.publish, continuation)
         if payload.get("dispatchStopped") is True:
             self.events.broadcast_from_sync("agentRuntimeCancel", payload)
             return payload

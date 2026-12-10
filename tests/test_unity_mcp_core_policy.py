@@ -447,7 +447,7 @@ def test_build_test_selects_the_exact_avatar_before_calling_the_sdk() -> None:
         BUILD_TEST_TOOL.index("private static async Task<IVRCSdkAvatarBuilderApi> AcquireBuilderAsync")
     ]
     select = "builder.SelectAvatar(descriptor.gameObject);"
-    invoke = "await builder.BuildAndTest(descriptor.gameObject);"
+    invoke = "await WaitForSdkSettlement(builder.BuildAndTest(descriptor.gameObject),"
     assert select in run_job
     assert run_job.index(select) < run_job.index(invoke)
     assert 'RecordEvent(job, "sdk_avatar_selected", job.AvatarPath);' in run_job

@@ -15,7 +15,9 @@ from typing import Any, BinaryIO, Callable, NamedTuple
 from backend.common.values import public_runtime_payload
 from backend.tools.contracts import AgentGatewayError
 from background_goal_runtime import classify_runtime_plan_outcome, classify_runtime_step_failure, reported_read_action_ids
-from agent_runtime_event_projection import capture_timeline_from_steps, is_sub_agent_wait, project_runtime_turn_event
+from agent_runtime_event_projection import (
+    capture_timeline_from_steps, is_stopped_runtime_interruption, is_sub_agent_wait, project_runtime_turn_event,
+)
 from agent_tool_result_contract import SHELL_PREFLIGHT_REJECTION_CODES
 from provider_request_ledger import ProviderRequestLedger
 from ledger_archive import (
@@ -25,7 +27,7 @@ from ledger_archive import (
 )
 
 
-_COMPLETED_RUN_STATUSES = frozenset({"completed", "failed", "denied", "cancelled"})
+_COMPLETED_RUN_STATUSES = frozenset({"completed", "failed", "denied", "cancelled", "interrupted"})
 _RUN_BOUNDARIES = frozenset({"runtime_turn_completed", "runtime_turn_parked", "runtime_turn_waiting_user"})
 _RUN_NOTIFICATION_FIELDS = (
     "sessionId", "clientTurnId", "turnId", "status", "startedAt", "createdAt", "updatedAt",
@@ -857,7 +859,7 @@ class AgentRuntimeRunLedger:
         terminal_captures: dict[tuple[str, str], dict] = {}
         run_fields = ("sessionId", "turnId", "clientTurnId", "continuationSource", "parentTurnId", "parentClientTurnId",
                       "status", "provider", "providerLabel",
-                      "model", "projectRoot", "createdAt", "updatedAt", "startedAt", "completedAt")
+                      "model", "projectRoot", "createdAt", "updatedAt", "startedAt", "completedAt", *_RUN_NOTIFICATION_FLAGS)
         with self._ports.shared_state_lock:
             timeline_rows, _, _ = self._list_runs_events(
                 session_id=session_id,
@@ -895,7 +897,7 @@ class AgentRuntimeRunLedger:
                         terminal_captures[(str(row.get("turnId")), str(item.get("id")))] = item
             previous = run or {}
             # Requests made after completion cannot reopen an execution.
-            if not (previous.get("status") in _COMPLETED_RUN_STATUSES
+            if not is_stopped_runtime_interruption(previous) and not (previous.get("status") in _COMPLETED_RUN_STATUSES
                     and name not in {"runtime_turn_started", "runtime_turn_completed"}):
                 run = {**previous, **{key: row[key] for key in run_fields if key in row}}
                 if name == "runtime_turn_started":
@@ -1043,7 +1045,9 @@ class AgentRuntimeRunLedger:
             event_count += 1
             previous = run
             merged = {**previous, **event}
-            if event.get("event") == "runtime_turn_cancel_requested" and previous.get("event") in _RUN_BOUNDARIES:
+            if is_stopped_runtime_interruption(previous):
+                merged = dict(previous)
+            elif event.get("event") == "runtime_turn_cancel_requested" and previous.get("event") in _RUN_BOUNDARIES:
                 merged = dict(previous)
                 if previous.get("status") == "cancelled":
                     reason = event.get("cancellationReason") or event.get("reason")
@@ -1072,6 +1076,8 @@ class AgentRuntimeRunLedger:
         timeline = []
         for row in self._exact_run_events(session_id, client_turn_id):
             row_turn_id = str(row.get("turnId") or "").strip()
+            if current_turn_id == row_turn_id and is_stopped_runtime_interruption(terminal):
+                continue
             if select_latest_turn and row.get("event") == "runtime_turn_started":
                 # A newer invocation with a reused client ID owns recovery. Do
                 # not resurrect an earlier terminal if this turn is still live
@@ -1106,8 +1112,26 @@ class AgentRuntimeRunLedger:
             ):
                 if chat_boundary is not None:
                     plan = _ensure_dict(continuation.get("plan"))
+                    if is_stopped_runtime_interruption(continuation):
+                        from chat_display_projection import merged_events
+
+                        previous = terminal or {}
+                        messages = _ensure_dict(previous.get("plan")).get("publicMessages")
+                        if messages is not None and "publicMessages" not in plan:
+                            continuation["plan"] = {**plan, "publicMessages": messages}
+                        continuation["timeline"] = merged_events(previous.get("timeline"), continuation.get("timeline"))
+                        terminal = project_runtime_turn_event(
+                            self._ports.redact(_public_event(continuation)), bound_timeline=False,
+                        )
+                        continue
+                    if terminal is not None:
+                        continue
                     expected = _ensure_dict(chat_boundary.get("plan"))
-                    if (continuation.get("continuationSource") != chat_boundary.get("continuationSource")
+                    # The parked projection labels the current child wait. The chat
+                    # can still carry the trigger that started this exact turn.
+                    same_child_wait = is_sub_agent_wait(plan) and is_sub_agent_wait(expected)
+                    if ((not same_child_wait and continuation.get("continuationSource")
+                         != chat_boundary.get("continuationSource"))
                             or (plan.get("nextStep") or "done") != (expected.get("nextStep") or "done")
                             or _ensure_dict(plan.get("taskCompletion")).get("status", "")
                             != _ensure_dict(expected.get("taskCompletion")).get("status", "")):
@@ -1117,9 +1141,9 @@ class AgentRuntimeRunLedger:
 
                         continuation["timeline"] = merged_events(row.get("timeline") or timeline, continuation.get("timeline"))
                         continuation.pop("timelineTruncated", None)
-                    # Stop at the published boundary, before a later state of this invocation.
-                    return project_runtime_turn_event(self._ports.redact(_public_event(continuation)), bound_timeline=False)
-                terminal = project_runtime_turn_event(self._ports.redact(_public_event(continuation)))
+                terminal = project_runtime_turn_event(
+                    self._ports.redact(_public_event(continuation)), bound_timeline=chat_boundary is None,
+                )
         return terminal
 
     def record_queue_event(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1235,7 +1259,9 @@ class AgentRuntimeRunLedger:
             event_count_by_key[key] = event_count_by_key.get(key, 0) + 1
             previous = runs_by_key.get(key, {})
             merged = {**previous, **event}
-            if event.get("event") == "runtime_turn_cancel_requested":
+            if is_stopped_runtime_interruption(previous):
+                merged = dict(previous)
+            elif event.get("event") == "runtime_turn_cancel_requested":
                 # A cancellation request can arrive after execution has finished.
                 # Keep that request in events without reopening the completed run.
                 if previous.get("event") in {"runtime_turn_completed", "runtime_turn_waiting_user"}:
@@ -1459,6 +1485,8 @@ class AgentRuntimeRunLedger:
             # carrying its timestamp. Retain that same turn's terminal fact;
             # issuing a receipt or reconnecting must never move the clock.
             previous = by_key.get(key, {})
+            if previous.get("turnId") == turn_id and is_stopped_runtime_interruption(previous):
+                continue
             if (event.get("event") == "runtime_turn_journey_receipt_issued"
                     and not continuation.get("completedAt")
                     and previous.get("turnId") == turn_id
@@ -1484,7 +1512,7 @@ class AgentRuntimeRunLedger:
                 with self.log_path.open("rb") as source:
                     index = self._ensure_scope_index(source)
                     window_entries = index.continuation_entries[-continuation_window:]
-                    key_groups: dict[tuple[str, str], list[tuple[_RunRow, str]]] = {}
+                    key_groups: dict[tuple[str, str], list[tuple[_RunRow, str, tuple[str, str, str] | None]]] = {}
                     group_order: list[tuple[str, str]] = []
                     unkeyed_rows: list[_RunRow] = []
                     for row, session, turn_key, event_name in reversed(window_entries):
@@ -1497,16 +1525,20 @@ class AgentRuntimeRunLedger:
                         dedup_key = (session, turn_id_part)
                         group = key_groups.get(dedup_key)
                         if group is None:
-                            key_groups[dedup_key] = [(row, event_name)]
+                            key_groups[dedup_key] = [(row, event_name, turn_key)]
                             group_order.append(dedup_key)
                         else:
-                            latest_name = group[0][1]
-                            if (
+                            _, latest_name, latest_turn_key = group[0]
+                            # A completed row can carry the stop for this same
+                            # invocation even if a stale receipt arrived later.
+                            terminal_for_turn = (event_name == "runtime_turn_completed" and turn_key is not None
+                                                 and turn_key == latest_turn_key)
+                            if terminal_for_turn or (
                                 latest_name == "runtime_turn_journey_receipt_issued"
                                 and event_name != "runtime_turn_journey_receipt_issued"
                                 and len(group) == 1
                             ):
-                                group.append((row, event_name))
+                                group.append((row, event_name, turn_key))
 
                     # Decode the newest capped_limit key groups first; only expand if
                     # sub_agent_wait filtering drops any group.
@@ -1517,7 +1549,7 @@ class AgentRuntimeRunLedger:
                         if not target_groups and decoded_groups > 0:
                             break
                         for dedup_key in target_groups:
-                            for row, _ in key_groups[dedup_key]:
+                            for row, _, _ in key_groups[dedup_key]:
                                 selected_rows.append(row)
                         decoded_groups += len(target_groups)
                         selected_rows_sorted = sorted(selected_rows, key=lambda item: item.offset)

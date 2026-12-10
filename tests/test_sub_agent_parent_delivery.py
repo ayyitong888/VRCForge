@@ -327,6 +327,7 @@ def test_fastapi_stop_during_dispatching_suppresses_parent_resume(tmp_path, monk
         })
         assert response.status_code == 200, response.text
         assert response.json()["ok"] is True
+        assert response.json()["status"] == "interrupted"
 
         if stop_position == "waiting":
             with gateway._runtime_continuation_condition:
@@ -337,9 +338,17 @@ def test_fastapi_stop_during_dispatching_suppresses_parent_resume(tmp_path, monk
         admission_release.set()
         worker_thread.join(5)
         assert len(model.requests) == 1
-        assert results[0]["plan"]["nextStep"] == "cancelled"
-        assert results[0]["parentClientTurnId"] == parent["clientTurnId"]
-        assert results[0]["parentTurnId"] == parent["turnId"]
+        if stop_position != "after_admission":
+            assert results == [None]
+        else:
+            assert results[0]["plan"]["nextStep"] == "cancelled"
+            assert results[0]["parentClientTurnId"] == parent["clientTurnId"]
+            assert results[0]["parentTurnId"] == parent["turnId"]
+        run = gateway.runtime_runs.read_run_detail(
+            session_id=parent["sessionId"], turn_id=parent["turnId"], client_turn_id=parent["clientTurnId"],
+        )["run"]
+        assert run["status"] == "interrupted"
+        assert run["dispatchStopped"] is True
         assert "Durable child finding." in json.dumps(registry.get_task(task_id))
         other = gateway.turns.run_turn({
             "sessionId": "parent", "clientTurnId": "other", "message": "New turn.",

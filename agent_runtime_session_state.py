@@ -2593,6 +2593,14 @@ class AgentRuntimeSessionState:
                 self._admitted_core_writes.add(target)
             return True
 
+    def stop_child_continuations(self, parent: tuple[str, str, str], reason: str) -> None:
+        with self._ports.shared_state_lock:
+            for key, owner in self._subagent_parent_turns.items():
+                if owner != parent:
+                    continue
+                turn_id = self._active_turns.get(key) or self._waiting_turns.get(key, ("", None))[0]
+                self.mark_cancel_requested(session_id=key[0], turn_id=turn_id, client_turn_id=key[1], reason=reason)
+
     def core_write_admitted(self, *, session_id: str, turn_id: str, client_turn_id: str) -> bool:
         with self._ports.shared_state_lock:
             return (session_id, turn_id, client_turn_id) in self._admitted_core_writes

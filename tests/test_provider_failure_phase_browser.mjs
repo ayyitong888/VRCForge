@@ -128,9 +128,31 @@ const nativeTool = {
   timeline: [{ id: "tool-error", sequence: 0, kind: "tool_result",
     payload: { tool: "vrcforge_read_text_file", status: "failed", summary: toolError } }],
 };
+const pendingDispatchText = "The command was invoked; inspect its actual result without repeating the dispatch.";
+const linkedChatError = "409: {'code': 'chat_turn_source_unavailable', 'itemId': 'question-receipt'}";
+const fixtureTool = (id, tool, status, summary) => ({ id, kind: "tool_result", sequence: 0,
+  timestamp: "2026-12-10T19:00:00Z", payload: { actionId: id, label: tool, tool, status, summary } });
+const buildOwner = { source: "unity", tool: "vrcforge_build_test_avatar", chatId: "original-chat", turnId: "original-build-turn",
+  startedAt: "2026-12-10T19:00:00Z" };
+const replayRows = process.env.VRCFORGE_G_PRESENTATION_REPLAY
+  ? JSON.parse(await readFile(process.env.VRCFORGE_G_PRESENTATION_REPLAY, "utf8")) : [
+    { plan: { nextStep: "paused", businessStatus: { code: "write_readback_pending", message: pendingDispatchText,
+      next: { instruction: "Inspect the actual objects, assets or window." } } },
+      timeline: [fixtureTool("pending-dispatch", "vrcforge_build_test_avatar", "pending", pendingDispatchText)] },
+    { plan: { nextStep: "tool_failed", businessStatus: { code: "tool_failed", message: linkedChatError } },
+      timeline: [fixtureTool("linked-history", "vrcforge_read_conversation", "failed", linkedChatError)] },
+  ];
+const gPendingBuild = { ...response, ...replayRows[0], steps: [] };
+const gFailedHistory = { ...response, ...replayRows[1], timeline: [...replayRows[1].timeline,
+  { ...fixtureTool("tool-navigation", "vrcforge_load_internal_tool_block", "ok", "Directory result"), sequence: 10 },
+  { ...fixtureTool("blocked-build", "vrcforge_build_test_avatar", "not_executed", "The queued Unity request did not start."), sequence: 11 },
+], steps: [
+  { actionId: "tool-navigation", result: { loadCall: { name: "load_internal_tool_block" } } },
+  { actionId: "blocked-build", result: { code: "cancelled_before_dispatch", cause: { writeOwner: buildOwner } } },
+] };
 const bundle=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`
 import React from 'react';import {createRoot} from 'react-dom/client';
-import {ConversationCard} from './src/components/chat/conversation-card';
+import {ConversationCard, StreamingPhaseStatus} from './src/components/chat/conversation-card';
 import i18n,{initializeI18n,setLocale} from './src/i18n';
 import {conversationItemText} from './src/lib/conversation-utils';
 import {responseFromRuntimeTurnEvent} from './src/hooks/use-runtime-turn-continuation';
@@ -145,11 +167,15 @@ void initializeI18n().then(()=>setLocale('zh-CN')).then(()=>{
   createRoot(document.getElementById('card')).render(<ConversationCard item={{id:'old-failure',type:'agent',response:${JSON.stringify(polluted)}}}/>);
   createRoot(document.getElementById('partial')).render(<ConversationCard item={{id:'partial',type:'agent',response:${JSON.stringify(withoutFinal)}}}/>);
   createRoot(document.getElementById('legacy')).render(<ConversationCard item={{id:'legacy',type:'error',text:'Runtime stack trace sentinel'}}/>);
+  createRoot(document.getElementById('g-live-tool')).render(<StreamingPhaseStatus item={{type:'streaming', phase:'running_tool',
+    timeline:[{...${JSON.stringify(fixtureTool("active-control", "vrcforge_load_internal_tool_block", "started", ""))},kind:'tool_call'}]}} />);
   for (const [id, response, developerOptionsEnabled] of [
     ['legacy-tool', ${JSON.stringify(legacyTool)}, false],
     ['invalid-action', ${JSON.stringify(invalidAction)}, false],
     ['pending-shell', ${JSON.stringify(pendingShell)}, false],
     ['native-tool', ${JSON.stringify(nativeTool)}, true],
+    ['g-pending-build', ${JSON.stringify(gPendingBuild)}, false],
+    ['g-failed-history', ${JSON.stringify(gFailedHistory)}, false],
   ]) {
     createRoot(document.getElementById(id)).render(<ConversationCard item={{id,type:'agent',response}} developerOptionsEnabled={developerOptionsEnabled}/>);
   }
@@ -159,7 +185,7 @@ void initializeI18n().then(()=>setLocale('zh-CN')).then(()=>{
   }
 });
 `},bundle:true,write:false,format:'iife',jsx:'automatic',platform:'browser'});
-const server=createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end(`<div id="card"></div><div id="partial"></div><div id="legacy"></div><div id="legacy-tool"></div><div id="native-tool"></div><div id="invalid-action"></div><div id="pending-shell"></div>${[...identifiedFailures, ...isolatedStatuses].map(([id]) => `<section id="${id}"></section>`).join("")}<script>${bundle.outputFiles[0].text.replaceAll('</script','<\\/script')}</script>`)});
+const server=createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end(`<div id="card"></div><div id="partial"></div><div id="legacy"></div><div id="legacy-tool"></div><div id="native-tool"></div><div id="invalid-action"></div><div id="pending-shell"></div><div id="g-live-tool"></div><div id="g-pending-build"></div><div id="g-failed-history"></div>${[...identifiedFailures, ...isolatedStatuses].map(([id]) => `<section id="${id}"></section>`).join("")}<script>${bundle.outputFiles[0].text.replaceAll('</script','<\\/script')}</script>`)});
 let browser;
 try{
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));browser=await chromium.launch({headless:true,channel:'msedge'});
@@ -186,7 +212,14 @@ try{
  for (const [id, , channel, hard] of isolatedStatuses) {
    const section = page.locator(`#${id}`);
    const status = section.locator(`[data-vrcforge-terminal-status="${channel.code}"][role="${hard ? "alert" : "status"}"]`);
-   await status.getByText(channel.message).waitFor();
+   const presentText = hard ? ({
+     provider_rate_limited: messages.chat.runtimeTerminal.providerRateLimitedMessage,
+     provider_timeout: messages.chat.providerResponseTimedOut,
+     provider_connection_failed: messages.chat.runtimeTerminal.providerConnectionFailedMessage,
+     provider_auth_failed: messages.chat.runtimeTerminal.providerAuthFailedMessage,
+   }[channel.code] || messages.chat.runError)
+     : ["observation-wait", "write_readback_pending"].includes(id) ? messages.chat.runtimeTerminal.operationAwaitingResult : channel.message;
+   await status.getByText(presentText).waitFor();
    assert.doesNotMatch(await section.innerText(), /HOST FAILURE PLACEHOLDER/);
    const reply = section.locator("[data-chat-quote-content]");
    if (id === "observation-wait" || hard) {
@@ -198,9 +231,26 @@ try{
      assert.equal(await reply.count(), 0);
    }
  }
- const wait = page.locator("#observation-wait [data-vrcforge-status-readback]");
- await wait.getByText("vrcforge_get_runtime_observation").waitFor();
- await wait.getByText("jobId: existing-observation-job").waitFor();
+ assert.doesNotMatch(await page.locator("#observation-wait").innerText(), /vrcforge_get_runtime_observation|existing-observation-job/);
+ const liveTool = page.locator("#g-live-tool [data-chat-current-activity]");
+ await liveTool.getByText(messages.chat.toolDirectoryActivity).waitFor();
+ assert.doesNotMatch(await liveTool.innerText(), /load_internal_tool_block/);
+ for (const [id, terminal] of [["g-pending-build", messages.chat.runtimeTerminal.operationAwaitingResult],
+   ["g-failed-history", messages.chat.toolFailure.conversationHistory]]) {
+   const card = page.locator(`#${id}`);
+   await card.locator("[data-vrcforge-terminal-status]").getByText(terminal).waitFor({ timeout: 5000 });
+   await card.locator("[data-agent-turn-process-group] button").first().click();
+   await card.locator("[data-agent-tool-call-group] button").first().click();
+   const unopened = card.locator("[data-agent-tool-call-group] button[aria-expanded=false]");
+   const count = await unopened.count();
+   for (let index = 0; index < count; index++) await unopened.first().click();
+   assert.doesNotMatch(await card.innerText(), /The command was invoked|Inspect the actual objects|load_internal_tool_block|chat_turn_source_unavailable|409:/);
+ }
+ const owner = page.locator("#g-failed-history [data-unity-write-owner]");
+ await owner.getByText("original-chat").waitFor();
+ await owner.getByText("original-build-turn").waitFor();
+ await owner.getByText(messages.chat.localBuildTestActivity).waitFor();
+ await owner.getByText(messages.chat.unityWriteOwner.since).waitFor();
  assert.ok((await page.locator('#legacy').innerText()).includes(messages.chat.runError));
  assert.doesNotMatch(await page.locator('#legacy').innerText(),/stack trace sentinel/);
  await page.locator('#legacy-tool button[aria-expanded]').first().click();

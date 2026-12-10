@@ -129,6 +129,21 @@ try {
  const result=await page.evaluate(id=>window.chats.find(chat=>chat.id===id), original.id);
  assert.equal(result.items.filter(i=>i.type==='agent'&&i.response.clientTurnId===final.clientTurnId).length,1,'one durable reply survives replay');
  assert.equal(result.items.find(i=>i.type==='agent'&&i.response.clientTurnId===final.clientTurnId).timeline[0].id,event.id,'terminal delivery keeps accepted history');
+ if (mode === '?question-first') {
+   const stopped = { ...final, continuationSource: 'foreground_interrupted', status: 'interrupted', dispatchStopped: true,
+     plan: { nextStep: 'interrupted' } };
+   await page.evaluate(receipt => window.deliver(receipt, true), stopped);
+   await page.waitForFunction(id => window.chats[0].items.some(item => item.type === 'agent'
+     && item.response.clientTurnId === id && item.response.status === 'interrupted'), final.clientTurnId);
+   const lateChild = { ...final, continuationSource: 'sub_agent_finished', turnId: 'late-child-turn', clientTurnId: 'late-child',
+     parentTurnId: final.turnId, parentClientTurnId: final.clientTurnId, plan: { nextStep: 'done', reply: 'Late child result' } };
+   assert.equal(await page.evaluate(receipt => window.deliver(receipt, true), lateChild), false);
+   const saved = await page.evaluate(chatId => window.chats.find(chat => chat.id === chatId).items, original.id);
+   assert.equal(saved.some(item => item.type === 'agent' && item.response.clientTurnId === lateChild.clientTurnId), false);
+   const interrupted = saved.find(item => item.type === 'agent' && item.response.clientTurnId === final.clientTurnId);
+   assert.equal(interrupted.response.plan.nextStep, 'interrupted');
+   assert.equal(interrupted.timeline[0].id, event.id);
+ }
  if(mode==='?alias-first') assert.deepEqual(await page.evaluate(()=>window.chats[0].items),[], 'the alias receives neither deltas nor terminal receipts');
  assert.deepEqual(errors,[]);await page.close();
  }

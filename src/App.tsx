@@ -4047,7 +4047,7 @@ export default function App() {
     if (owner && clientTurnId) updateChat(owner.id, (chat) => markRuntimeStreamStopping(chat, clientTurnId, true));
     let result: Awaited<ReturnType<typeof requestAgentRunCancel>>;
     try {
-      result = await requestAgentRunCancel(endpoint, { ...target, reason });
+      result = await requestAgentRunCancel(endpoint, { sessionId, clientTurnId, turnId, reason });
       if (!result.ok) throw new Error(result.status || "Agent cancellation was not accepted.");
     } catch (cause) {
       if (owner && clientTurnId) updateChat(owner.id, (chat) => markRuntimeStreamStopping(chat, clientTurnId, false));
@@ -4065,7 +4065,7 @@ export default function App() {
           sessionId: resolvedSessionId,
           turnId: resolvedTurnId,
           clientTurnId: resolvedClientTurnId,
-          status: result.alreadyTerminal && result.status ? result.status : "cancel_requested",
+          status: result.status === "interrupted" || result.alreadyTerminal && result.status ? result.status : "cancel_requested",
           dispatchStopped: true,
           unityWriteMayHaveExecuted: writeExecuted,
         });
@@ -4100,7 +4100,16 @@ export default function App() {
               return item;
             }
             changed = true;
-            return { ...item, response: { ...item.response, dispatchStopped: true } };
+            const response = result.status === "interrupted" ? {
+              ...item.response,
+              status: "interrupted",
+              plan: { ...item.response.plan, nextStep: "interrupted", businessStatus: undefined,
+                completionGate: { status: "interrupted", reason: "interrupted" },
+                taskCompletion: { ...item.response.plan.taskCompletion, status: "interrupted" } },
+              unityWriteMayHaveExecuted: writeExecuted,
+              dispatchStopped: true,
+            } : { ...item.response, dispatchStopped: true };
+            return { ...item, response };
           });
           return changed ? { ...chat, items } : chat;
         });

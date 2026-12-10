@@ -34,6 +34,19 @@ const retriedTurn = { type: "agent", completedAt: "2026-12-07T10:03:00Z",
   response: { sessionId: "session", clientTurnId: "client", turnId: "retry-turn", status: "failed" } };
 assert.equal(runtimeContinuationDeliveryState({ ...event, completedAt: "2026-12-07T10:02:00Z" }, [retriedTurn]), "stale");
 assert.equal(runtimeContinuationDeliveryState({ ...event, completedAt: "2026-12-07T10:04:00Z" }, [retriedTurn]), "replace-failed");
+const parked = { sessionId: "session", clientTurnId: "client", turnId: "backend-turn", status: "parked",
+  continuationSource: "question_answered", plan: { nextStep: "waiting_for_tool" } };
+const stopped = { ...parked, continuationSource: "foreground_interrupted", status: "interrupted",
+  dispatchStopped: true, plan: { nextStep: "interrupted" } };
+assert.equal(runtimeContinuationDeliveryState(stopped, stored(parked)), "replace-stopped");
+assert.equal(runtimeContinuationDeliveryState(stopped, stored(stopped)), "stored");
+assert.equal(runtimeContinuationDeliveryState(parked, stored(stopped)), "stale");
+assert.equal(runtimeContinuationDeliveryState(event, stored(stopped)), "stale");
+assert.equal(runtimeContinuationDeliveryState(stopped, [retriedTurn]), "stale", "an older stop cannot replace a retry");
+const child = { ...event, clientTurnId: "child", turnId: "child-turn", continuationSource: "sub_agent_finished",
+  parentClientTurnId: "client", parentTurnId: "backend-turn" };
+assert.equal(runtimeContinuationDeliveryState(child, stored(stopped)), "stale");
+assert.equal(runtimeContinuationDeliveryState({ ...child, parentTurnId: "retry-turn" }, stored(stopped)), "append");
 assert.match(hook, /appendToChatRef\.current\(ownerChat\.id/);
 assert.match(hook, /completedAt\?: string;/);
 assert.match(hook, /const completedAt = event\.completedAt;/);

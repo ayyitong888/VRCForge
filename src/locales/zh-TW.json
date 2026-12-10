@@ -954,7 +954,19 @@
     "childStartFailed": "無法啟動子任務",
     "childCannotResume": "這個子任務無法從先前的記錄繼續。可以開啟子代理程式，重新執行為新任務。",
     "childDispatchHelp": "請到子代理程式清單查看任務狀態，再決定是否重新傳送。",
+    "toolDirectoryActivity": "尋找可用工具",
+    "conversationHistoryActivity": "讀取連結的對話",
+    "localBuildTestActivity": "本機 Build & Test",
+    "unityWriteOwner": {
+      "heading": "產生這筆回執時，Unity 正在處理以下寫入。",
+      "chat": "所屬對話",
+      "turn": "所屬輪次",
+      "operation": "執行中的操作",
+      "since": "開始時間",
+      "unknown": "未記錄"
+    },
     "toolFailure": {
+      "conversationHistory": "無法讀取連結的對話記錄。",
       "shell": "指令沒有成功完成。可展開的指令輸出會保留在這裡。",
       "vision": "圖片分析未成功，可以重新加入圖片再試。",
       "skill": "這項操作未能完成。請查看對話中已有的結果，再決定是否繼續。",
@@ -976,6 +988,8 @@
       "invalidResponseMessage": "助手傳回的內容無法用於繼續處理。你可以傳訊息讓它繼續。",
       "shellResultInterruptedMessage": "上一條指令已啟動，本輪在取得執行結果前中斷。你可以傳訊息讓助手繼續。",
       "shellStillRunningReceipt": "產生這筆紀錄時，指令仍在執行。",
+      "operationAwaitingResult": "正在等待這項操作的結果。",
+      "operationResultTimedOut": "等待操作結果逾時，操作是否完成仍待確認。",
       "invalidActionMessage": "助手未能修正下一步操作，這一步還沒完成。你可以傳訊息讓它繼續。",
       "invalidResponseStatus": "無法繼續處理",
       "questionContinuationInterruptedMessage": "你的回答已儲存。可以傳訊息繼續任務。",
@@ -2626,6 +2640,7 @@
   },
   "errors": {
     "runtime": {
+      "cancelled_before_dispatch": "請求在佇列中取消，操作尚未開始。",
       "chat_archive_unavailable": "無法讀取這則訊息的封存內容。",
       "runtime_unreachable": "暫時無法連上 VRCForge 服務。請開啟體檢檢查服務，再重新傳送。",
       "agent_runtime_request_failed": "這次對話未能繼續，請稍後再試。",

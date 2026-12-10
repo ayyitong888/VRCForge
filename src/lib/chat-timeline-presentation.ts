@@ -181,6 +181,17 @@ export function timelineInvocationDisplayLabel(label: string): string {
 
 type RuntimePresentationTranslator = (key: string) => string;
 
+export function isToolDirectoryInvocation(tool: string): boolean {
+  return /^(?:vrcforge_)?(?:list_internal_tool_blocks|(?:un)?load_internal_tool_block)$/.test(tool);
+}
+
+export function runtimeToolDisplayNameKey(tool: string): string | undefined {
+  if (isToolDirectoryInvocation(tool)) return "chat.toolDirectoryActivity";
+  if (tool === "vrcforge_read_conversation") return "chat.conversationHistoryActivity";
+  if (tool === "vrcforge_build_test_avatar") return "chat.localBuildTestActivity";
+  return undefined;
+}
+
 export function chatRunErrorKey(code: string | undefined, legacyText?: string): string {
   if (legacyText === "VRCForge runtime is still starting."
     || legacyText === "Could not connect to the VRCForge runtime.") return "errors.runtime.runtime_unreachable";
@@ -378,9 +389,8 @@ export type RuntimeTerminalNotice = {
   label?: string;
   text: string;
   hardError?: true;
-  next?: RuntimeBusinessStatus["next"];
-  pollTarget?: RuntimeBusinessStatus["pollTarget"];
   userActionSummary?: RuntimeBusinessStatus["userActionSummary"];
+  diagnostics?: RuntimeBusinessStatus;
 };
 export type RuntimeDisplayResponse = AgentRuntimeResponse & {
   terminalNotice?: RuntimeTerminalNotice;
@@ -392,6 +402,29 @@ export function runtimePendingQuestionId(response: AgentRuntimeResponse): string
   if (nextStep !== "needs_user_action" && completionGate?.status !== "needs_user_action") return undefined;
   if (businessStatus?.code === "question_pending" && businessStatus.questionId) return businessStatus.questionId;
   return completionGate?.reason === "question_pending" ? completionGate.questionId : undefined;
+}
+
+function runtimeBusinessNoticeText(
+  response: AgentRuntimeResponse,
+  status: RuntimeBusinessStatus,
+  translate: RuntimePresentationTranslator,
+): string {
+  switch (status.code) {
+    case "write_readback_pending":
+    case "tool_poll_required":
+    case "tool_observation_unavailable":
+      return translate("chat.runtimeTerminal.operationAwaitingResult");
+    case "tool_poll_timeout":
+      return translate("chat.runtimeTerminal.operationResultTimedOut");
+    case "tool_failed": {
+      const linkedHistoryFailed = response.timeline?.some(({ kind, payload }) => kind === "tool_result"
+        && payload?.status === "failed" && payload.tool === "vrcforge_read_conversation"
+        && payload.summary === status.message);
+      return translate(linkedHistoryFailed ? "chat.toolFailure.conversationHistory" : "chat.toolFailure.skill");
+    }
+    default:
+      return status.message || "";
+  }
 }
 
 /** Project app-owned terminal messages while preserving model dialogue and execution evidence. */
@@ -414,18 +447,24 @@ export function projectRuntimeResponseForDisplay(
   // The owning process renders this wait state and retires it when parent work resumes.
   const businessStatus = response.plan.businessStatus?.code === "sub_agent_pending" ? undefined : response.plan.businessStatus;
   const missingFinalAnswer = businessStatus?.code === "native_final_answer_missing";
-  if (hardError || businessStatus?.message || missingFinalAnswer) {
+  const businessText = businessStatus && runtimeBusinessNoticeText(response, businessStatus, translate);
+  if (hardError || businessText || missingFinalAnswer) {
     const businessNotice = missingFinalAnswer ? {
       code: businessStatus.code,
       label: translate("chat.runtimeTerminal.turnFailedStatus"),
       text: translate("chat.runtimeTerminal.missingFinalAnswerNotice"),
-    } : businessStatus?.message ? {
-      code: businessStatus.code, text: businessStatus.message, next: businessStatus.next, pollTarget: businessStatus.pollTarget,
+    } : businessStatus && businessText ? {
+      code: businessStatus.code, text: businessText,
       userActionSummary: businessStatus.userActionSummary,
+      ...(businessStatus.next || businessStatus.pollTarget || businessText !== businessStatus.message
+        ? { diagnostics: businessStatus } : {}),
     } : undefined;
-    const hardNotice: RuntimeTerminalNotice | undefined = hardError && {
-      code: hardError.code, text: hardError.message, hardError: true,
-    };
+    const hardNotice: RuntimeTerminalNotice | undefined = hardError && (() => {
+      const key = RUNTIME_FAILURE_MESSAGE_KEYS[hardError.code] || chatRunErrorKey(hardError.code);
+      const text = translate(key);
+      return { code: hardError.code, text: text === key ? translate("chat.runError") : text,
+        hardError: true, diagnostics: hardError };
+    })();
     return { ...response, terminalNotice: hardNotice || businessNotice, ...(hardNotice && businessNotice ? { businessNotice } : {}) };
   }
   const loopStop = runtimeToolLoopMessageKey(response, retiredLoopPause);

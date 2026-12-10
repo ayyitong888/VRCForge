@@ -13,10 +13,12 @@ import {
   isFinalAssistantPresentationEntry,
   isRuntimeAssistantEvent,
   isStepKindAnswer,
+  isToolDirectoryInvocation,
   legacyCancelledPlanPlaceholder,
   materializeRuntimeTimeline,
   pendingApprovalFromReceipt,
   publicFinalDialogue,
+  runtimeToolDisplayNameKey,
   subAgentTimelineTaskId,
   timelineInvocationDisplayLabel,
   type RuntimeDisplayResponse,
@@ -26,9 +28,10 @@ import {
   type TimelinePresentationEntry,
 } from "../../lib/chat-timeline-presentation";
 import type { ApprovalActionState, ChatTimelineEvent, ConversationItem } from "../../lib/chat-types";
+import { ChatLinkTitlesContext } from "../../lib/chat-deep-link";
 import { normalizeRuntimeOutputTruncation, normalizeRuntimePauseStatus } from "../../lib/chat-streaming";
 import { isCancelledRuntimeResponse } from "../../lib/conversation-utils";
-import { isAgentShellResult } from "../../lib/runtime-parsing";
+import { asRecord, isAgentShellResult } from "../../lib/runtime-parsing";
 import { automaticTurnWaitStage, isInterruptedRuntimeTurn, type AutomaticWaitStage } from "../../lib/runtime-run-status";
 import { formatLocalMessageTime } from "../../lib/message-time";
 import { displaySubAgentStatus, formatSubAgentRouteLabel, subAgentRoleLabel, subAgentStatusTone } from "../../lib/subagent-ui";
@@ -803,12 +806,6 @@ function renderRuntimeTerminalStatus(notice: RuntimeTerminalNotice, t: typeof i1
       <UserActionSummaryDetails summary={notice.userActionSummary} />
     </section>;
   }
-  const target = typeof notice.pollTarget === "object" ? notice.pollTarget : notice.next;
-  const lookup = typeof notice.pollTarget === "string" ? notice.pollTarget : target?.tool;
-  const ids = ["jobId", "resultRef", "messageId", "jsonPointer", "avatarPath"].flatMap(key => {
-    const value = target?.arguments?.[key];
-    return typeof value === "string" && value ? [`${key}: ${value}`] : [];
-  });
   return (
     <div
       key={notice.hardError ? "runtime-hard-error" : "runtime-terminal-status"}
@@ -822,11 +819,7 @@ function renderRuntimeTerminalStatus(notice: RuntimeTerminalNotice, t: typeof i1
         <span>{notice.label}</span>
       </div> : null}
       <p className="break-words">{notice.text}</p>
-      {notice.next?.instruction ? <p>{notice.next.instruction}</p> : null}
-      {lookup ? <div data-vrcforge-status-readback className="space-y-1 break-all text-xs">
-        <code>{lookup}</code>
-        {ids.map(id => <div key={id}><code>{id}</code></div>)}
-      </div> : null}
+      <ToolDiagnostics value={notice.diagnostics} />
     </div>
   );
 }
@@ -882,7 +875,8 @@ function renderDirectTimelineInvocation(
       icon={workBatchIcon(invocation.kind)}
       title={[invocationOperationTitle(invocation, i18n.t), invocationTarget(detail)].filter(Boolean).join(" · ")}
       statusTone={danger ? "danger" : halted ? "muted" : ["started", "running", "pending", "prepared", "awaiting_approval"].includes(invocation.status.toLowerCase()) ? "warn" : "ok"}
-      statusLabel={showToolFailure ? i18n.t("skillStatus.failed") : invocation.status}
+      statusLabel={showToolFailure ? i18n.t("skillStatus.failed") : invocation.status === "pending"
+        ? i18n.t("chat.runtimeTerminal.operationAwaitingResult") : invocation.status}
       showCompactStatus={showToolFailure}
       pagination={invocation.pagination}
       detailCard
@@ -942,8 +936,10 @@ function InvocationOutput({ invocation, detail, input, onOpenChatById }: {
 }) {
   const jumpChatId = onOpenChatById && CONVERSATION_JUMP_TOOLS.some(name => invocation.label.includes(name))
     ? conversationResultChatId(detail) : "";
+  const internalControl = isToolDirectoryInvocation(invocation.label);
   return <>
-    {input !== undefined && <pre className="overflow-auto whitespace-pre-wrap">{formatPayload(input)}</pre>}
+    {input !== undefined && (internalControl ? <ToolDiagnostics value={input} />
+      : <pre className="overflow-auto whitespace-pre-wrap">{formatPayload(input)}</pre>)}
     <InvocationDetailCard invocation={invocation} detail={detail} />
     {jumpChatId && <button type="button" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:underline"
       data-open-conversation={jumpChatId} onClick={() => onOpenChatById?.(jumpChatId)}>
@@ -962,6 +958,8 @@ function invocationTarget(detail: unknown): string {
 
 function invocationOperationTitle(invocation: TimelineInvocation, t: typeof i18n.t, compact = false): string {
   if (invocation.label === OUTFIT_INSPECTION_TOOL) return t("subagent.inspection.scanActivity");
+  const publicName = runtimeToolDisplayNameKey(invocation.label);
+  if (publicName) return t(publicName);
   const tool = timelineInvocationDisplayLabel(invocation.label);
   const normalizedStatus = invocation.status.toLowerCase();
   if (!compact && normalizedStatus === "prepared") return t("agent.timeline.preparedTool", { tool });
@@ -1068,6 +1066,9 @@ function InvocationDetailCard({ invocation, detail }: { invocation: TimelineInvo
   const succeeded = ["ok", "done", "empty", "truncated", "completed", "success", "succeeded", "applied", "executed"].includes(normalizedStatus);
   const shellOutput = danger ? asAgentShellResult(detail) : undefined;
   const detailValue = detail ?? invocation.summary;
+  const internalControl = isToolDirectoryInvocation(invocation.label);
+  const pendingResult = normalizedStatus === "pending" && invocation.kind === "tool";
+  const titleInPlainLanguage = runtimeToolDisplayNameKey(invocation.label);
   const inspection = invocation.label === OUTFIT_INSPECTION_TOOL
     ? asOutfitInspectionResult(detail) : null;
   const directory = invocation.label === "vrcforge_list_directory" || invocation.label === "list_directory"
@@ -1082,7 +1083,7 @@ function InvocationDetailCard({ invocation, detail }: { invocation: TimelineInvo
   const status = normalizedStatus === "prepared" ? i18n.t("chat.runtimePhase.preparing") : stoppedLabel || (danger
     ? i18n.t("skillStatus.failed")
     : running
-      ? invocation.status
+      ? pendingResult ? i18n.t("chat.runtimeTerminal.operationAwaitingResult") : invocation.status
       : succeeded ? i18n.t("step.done") : invocation.status);
   return (
     <div
@@ -1091,15 +1092,21 @@ function InvocationDetailCard({ invocation, detail }: { invocation: TimelineInvo
     >
       <div className="px-2 pb-1 pt-1.5 text-chat-detail leading-5 text-muted-foreground">{title}</div>
       <div className="app-scrollbar max-h-[208px] overflow-auto overscroll-contain px-2 py-2 font-mono text-chat-detail leading-5 text-muted-foreground select-text">
-        {!directory || danger ? <div className="whitespace-pre-wrap break-words">{invocation.label}</div> : null}
+        {(!directory || danger) && !titleInPlainLanguage
+          ? <div className="whitespace-pre-wrap break-words">{invocation.label}</div> : null}
         {danger ? (
           <>
             <ToolFailure kind={shellOutput || invocation.kind === "command" ? "shell" : invocation.kind === "file_edit" ? "write" : "skill"}
-              diagnostic={detailValue} />
+              diagnostic={detailValue} tool={invocation.label} />
             {shellOutput?.stdout ? <OutputBlock label={i18n.t("shell.output")} value={shellOutput.stdout} /> : null}
             {shellOutput?.stderr ? <OutputBlock label={i18n.t("shell.errorOutput")} value={shellOutput.stderr} danger /> : null}
           </>
-        ) : directory ? (
+        ) : pendingResult ? (
+          <>
+            <p className="whitespace-normal font-sans">{i18n.t("chat.runtimeTerminal.operationAwaitingResult")}</p>
+            <ToolDiagnostics value={detailValue} />
+          </>
+        ) : internalControl ? <ToolDiagnostics value={detailValue} /> : directory ? (
           <>
             <DirectoryToolResult result={invocation.pagination ? { ...directory, hasMore: false } : directory} />
             <ToolDiagnostics value={detail} />
@@ -1134,15 +1141,39 @@ function ToolDiagnostics({ value }: { value?: unknown }) {
   </details>;
 }
 
-function ToolFailure({ kind, diagnostic }: { kind: "shell" | "vision" | "skill" | "write"; diagnostic?: unknown }) {
+function ToolFailure({ kind, diagnostic, tool }: { kind: "shell" | "vision" | "skill" | "write"; diagnostic?: unknown; tool?: string }) {
   const record = diagnostic && typeof diagnostic === "object" ? diagnostic as { errorCode?: unknown; code?: unknown } : undefined;
   const code = record?.errorCode ?? record?.code;
-  const fallback = i18n.t(`chat.toolFailure.${kind}`);
+  const fallback = i18n.t(`chat.toolFailure.${tool === "vrcforge_read_conversation" ? "conversationHistory" : kind}`);
   const explanation = typeof code === "string" ? i18n.t(chatRunErrorKey(code), { defaultValue: fallback }) : fallback;
   return <>
     <p className="my-2 whitespace-normal font-sans">{explanation}</p>
+    <UnityWriteOwnerDetails receipt={diagnostic} />
     <ToolDiagnostics value={diagnostic} />
   </>;
+}
+
+function UnityWriteOwnerDetails({ receipt }: { receipt: unknown }) {
+  const titles = useContext(ChatLinkTitlesContext);
+  const result = asRecord(receipt);
+  const cause = asRecord(result?.cause);
+  const owner = asRecord(result?.writeOwner) ?? asRecord(asRecord(result?.editorState)?.writeOwner)
+    ?? asRecord(cause?.writeOwner) ?? asRecord(asRecord(cause?.editorState)?.writeOwner);
+  if (!owner) return null;
+  const t = i18n.t;
+  const unknown = t("chat.unityWriteOwner.unknown");
+  const value = (entry: unknown) => typeof entry === "string" && entry ? entry : undefined;
+  const chatId = value(owner.chatId);
+  const tool = value(owner.tool);
+  const displayKey = tool && runtimeToolDisplayNameKey(tool);
+  const label = displayKey ? t(displayKey) : tool?.replace(/^vrcforge_(?:unity_)?/, "").replace(/_/g, " ") || unknown;
+  return <div data-unity-write-owner className="space-y-1 font-sans">
+    <p>{t("chat.unityWriteOwner.heading")}</p>
+    <DataLine label={t("chat.unityWriteOwner.chat")} value={(chatId && (titles?.get(chatId) || chatId)) || value(owner.sessionId) || unknown} />
+    <DataLine label={t("chat.unityWriteOwner.turn")} value={value(owner.turnId) ?? unknown} />
+    <DataLine label={t("chat.unityWriteOwner.operation")} value={label} />
+    <DataLine label={t("chat.unityWriteOwner.since")} value={formatLocalMessageTime(value(owner.startedAt), i18n.resolvedLanguage) || unknown} />
+  </div>;
 }
 
 function workBatchIcon(kind: TimelineBatchKind): "shell" | "skill" | "plan" {
@@ -1194,13 +1225,14 @@ function buildAgentTimelineRowsFromSteps({
     const rawKind = (step.kind || "").toLowerCase();
     const normalizedKind = normalizeAgentStepKind(rawKind, step.tool || "");
     const rowKey = `${normalizedKind}-${sourceIndex}`;
-    if (step.detailRef && !["assistant", "approval", "plan"].includes(normalizedKind)) {
+    if ((step.detailRef && !["assistant", "approval", "plan"].includes(normalizedKind))
+      || isToolDirectoryInvocation(step.tool || "")) {
       const invocation: TimelineInvocation = {
         id: rowKey, kind: normalizedKind === "shell" ? "command" : normalizedKind === "write" ? "file_edit" : "tool",
         label: step.tool || step.kind || "Tool", status: step.status || "", summary: step.summary || "",
         startedAt: "", completedAt: "", detailRef: step.detailRef,
       };
-      rows.push(renderDirectTimelineInvocation(invocation, undefined, {}));
+      rows.push(renderDirectTimelineInvocation(invocation, step.result, {}));
       continue;
     }
     if (normalizedKind === "assistant") {

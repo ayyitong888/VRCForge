@@ -55,7 +55,7 @@ from backend.tools.results import ToolResults
 from backend.workspace.guard import WorkspaceGuard
 from backend.approval.audit import AuditService
 from backend.agent import loop, settlement, steering, todo_gate_hooks
-from backend.agent.cancellation import TurnCancellation, cancelled_runtime_plan
+from backend.agent.cancellation import TurnCancellation
 from backend.agent.steering import RuntimeSteering
 from backend.agent.turn_scope import TurnScope
 from typing import TYPE_CHECKING, Protocol
@@ -584,6 +584,7 @@ class TurnEngine:
     ) -> None:
         """Serialize native conversation owners while keeping each caller's response."""
         with self._runtime_continuation_condition:
+            self.cancellation.require_parent_continuation_open(subagent_parent_turn)
             waiting_cancelled = self._runtime_session_state.queue_turn(
                 session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
                 subagent_parent_turn=subagent_parent_turn,
@@ -596,16 +597,10 @@ class TurnEngine:
             try:
                 while True:
                     if waiting_cancelled.is_set():
-                        response = {"sessionId": session_id, "clientTurnId": client_turn_id, "turnId": turn_id,
-                                    "continuationSource": "foreground_completed", **(lineage or {}),
-                                    "status": "cancelled", "dispatchStopped": True, "unityWriteMayHaveExecuted": False,
-                                    "plan": cancelled_runtime_plan()}
-                        self._runtime_run_ledger.append({
-                            **response, "event": "runtime_turn_completed", "stepCount": 0,
-                            "continuationEvent": project_runtime_turn_event(response),
-                        })
-                        self._runtime_session_state.record_final_response(
-                            session_id=session_id, client_turn_id=client_turn_id, status="completed", response=response,
+                        self.cancellation.require_parent_continuation_open(subagent_parent_turn)
+                        self.cancellation.settle_cancelled_queue_entry(
+                            session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
+                            lineage=dict(lineage or {}),
                         )
                         raise AgentGatewayError("The runtime turn was stopped before execution.", status_code=409)
                     if not self._runtime_continuation_accepting:

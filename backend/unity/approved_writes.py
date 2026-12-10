@@ -85,6 +85,7 @@ def normalize_unity_checkpoint_result(
         )
         return {
             **data,
+            **({"writeOwner": structured["writeOwner"]} if isinstance(structured.get("writeOwner"), dict) else {}),
             "ok": False,
             "blocking": bool(data.get("blocking", True)),
             "code": code,

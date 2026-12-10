@@ -807,6 +807,77 @@ def test_fork_of_context_projection_owns_full_source_step_and_recovery(chat_stor
     assert client.post("/api/app/agent/tool-detail", json=ref).json()["step"]["result"] == old["response"]["steps"][0]["result"]
 
 
+@pytest.mark.parametrize("resume_source", ["question_answered", "sub_agent_finished"])
+def test_linked_chat_restores_continuation_that_parked_for_a_child(chat_store, tmp_path, monkeypatch, resume_source):
+    from dataclasses import replace
+
+    from backend.sessions import history
+    from tests.test_agent_runtime_run_ledger import make_ledger
+    from tests.test_cross_session_conversation_service import Harness, trusted_context
+
+    client, path, *_ = chat_store
+    harness = Harness()
+    ledger, _ = make_ledger(tmp_path)
+    monkeypatch.setattr(history, "_runtime_history", replace(history._runtime_history,
+                                                           read_terminal_continuation=ledger.read_terminal_continuation))
+    owner = {"sessionId": "offscreen-session", "clientTurnId": "resume", "turnId": "runtime-resume"}
+    plan = {"summary": "", "planner": "runtime", "shellNeeded": False,
+            "nextStep": "waiting_for_tool", "reason": "sub_agent_pending"}
+    public_messages = [{"id": "visible", "phase": "commentary", "text": "I asked a subtask to inspect the build."}]
+    original = {**owner, "continuationSource": resume_source, "plan": {**plan, "publicMessages": public_messages}}
+    parked = project_runtime_turn_event(original)
+    assert parked["continuationSource"] == "sub_agent_waiting"
+    ledger.append({**owner, "event": "runtime_turn_parked", "status": "parked", "continuationEvent": parked})
+    ledger.append({**owner, "event": "runtime_turn_completed", "status": "completed", "continuationEvent":
+                   project_runtime_turn_event({**original, "plan": {"nextStep": "done", "reply": "Later result"}})})
+
+    answer = {"id": "answer", "type": "question_answer", "questionId": "build-choice",
+              "question": "Which build?", "text": "Test build"}
+    preview = {"id": "reply", "type": "agent", "response": {**original, "timelineTruncated": True, "plan": plan}}
+    harness.chats["offscreen"]["items"] = [answer, preview]
+    write_store(path, [{**harness.chats["offscreen"], "projectPath": ""}])
+
+    service = harness.service(restore_dialogue_item=history._restore_public_chat_item)
+    linked = service.read_conversation({**trusted_context(), "chatId": "vrcforge://chat/offscreen"})
+    assert [message["text"] for message in linked["messages"]] == [
+        "Question: Which build?\nAnswer: Test build", public_messages[0]["text"],
+    ]
+    page = client.get("/api/app/chats", params={"chatId": "offscreen", "full": "1", "context": "1"})
+    assert page.status_code == 200, page.text
+    response = page.json()["chats"][0]["items"][1]["response"]
+    assert response["continuationSource"] == resume_source
+    assert response["plan"]["nextStep"] == "waiting_for_tool"
+    assert response["plan"]["publicMessages"] == public_messages
+
+    interrupted = {**owner, "continuationSource": "foreground_interrupted", "status": "interrupted",
+                   "dispatchStopped": True, "plan": {"nextStep": "interrupted"}}
+    ledger.append({**owner, "event": "runtime_turn_completed", "status": "interrupted",
+                   "dispatchStopped": True, "continuationEvent": interrupted})
+    ledger.append({**owner, "event": "runtime_turn_parked", "status": "parked", "continuationEvent": parked})
+
+    # A stale archive and a stale parked event can both outlive the stopped turn.
+    response = client.get("/api/app/chats", params={
+        "chatId": "offscreen", "full": "1", "context": "1",
+    }).json()["chats"][0]["items"][1]["response"]
+    assert response["status"] == "interrupted"
+    assert response["dispatchStopped"] is True
+    assert response["plan"]["nextStep"] == "interrupted"
+    assert response["plan"]["publicMessages"] == public_messages
+    assert ledger.read_terminal_continuation(session_id=owner["sessionId"], client_turn_id=owner["clientTurnId"],
+                                              turn_id=owner["turnId"], include_parked=True)["status"] == "interrupted"
+    assert ledger.list_runtime_continuations()[0]["status"] == "interrupted"
+    assert ledger.list_runs(session_id=owner["sessionId"])["runs"][0]["status"] == "interrupted"
+    assert ledger.read_run_detail(session_id=owner["sessionId"], client_turn_id=owner["clientTurnId"],
+                                  turn_id=owner["turnId"])["run"]["status"] == "interrupted"
+    assert ledger.read_timeline(session_id=owner["sessionId"], client_turn_id=owner["clientTurnId"],
+                                turn_id=owner["turnId"])["run"]["status"] == "interrupted"
+
+    untrimmed = {**preview, "response": original}
+    restored = history._restore_public_chat_item(untrimmed, owner["sessionId"])
+    assert restored["response"]["status"] == "interrupted"
+    assert restored["response"]["plan"]["publicMessages"] == public_messages
+
+
 def test_overview_and_background_projection_from_same_large_tools(chat_store, tmp_path, monkeypatch):
     from types import SimpleNamespace
     from backend.host import composition as server

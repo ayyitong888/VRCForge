@@ -74,7 +74,7 @@ export function runtimeActivityOwner(chats: ChatThread[], identity: Identity): C
   return exact.length === 1 ? exact[0] : runtimeParentOwner(exact.length ? exact : candidates, identity);
 }
 
-/** Return a cancel target only when one active, exact turn belongs to this chat. */
+/** Return a cancel target only when one exact turn still owns work in this chat. */
 export function runtimeActivityCancelTarget(
   chats: ChatThread[],
   chat: ChatThread | undefined,
@@ -84,6 +84,10 @@ export function runtimeActivityCancelTarget(
   if (!chat?.sessionId) return undefined;
   const candidates = new Map<string, Identity & { turnId: string }>();
   const waitingParents: Array<Identity & { turnId: string }> = [];
+  const latestReceipt = [...chat.items].reverse().find(item => {
+    if (item.type === "agent") return item.id !== `request-failed-${item.response.clientTurnId}`;
+    return item.type === "user" && !item.queueStatus && !item.composerQueued;
+  });
   for (const run of newestRunsByClientTurn(runs).values()) {
     const { sessionId, clientTurnId, turnId } = runIdentity(run);
     if (run.dispatchStopped || !sessionId || sessionId !== chat.sessionId || !clientTurnId || !turnId) continue;
@@ -92,6 +96,19 @@ export function runtimeActivityCancelTarget(
       if (tasks.some(task => task.parentSessionId === sessionId && (!task.parentChatId || task.parentChatId === chat.id)
         && matchesParentTurn(identity, task.parentClientTurnId, task.parentTurnId) && isParentDeliveryPending(task))
         && runtimeActivityOwner(chats, identity)?.id === chat.id) waitingParents.push(identity);
+      continue;
+    }
+    if (run.status === "blocked" || run.status === "parked") {
+      if (latestReceipt?.type !== "agent" || latestReceipt.forkInherited || latestReceipt.response.dispatchStopped
+        || latestReceipt.response.clientTurnId !== clientTurnId
+        || (latestReceipt.response.turnId || latestReceipt.response.turn_id) !== turnId
+        || runtimeActivityOwner(chats, identity)?.id !== chat.id) continue;
+      const { plan } = latestReceipt.response;
+      const reason = run.completionReason || run.reason || plan.completionGate?.reason;
+      if (["write_readback_pending", "tool_poll_required", "tool_observation_unavailable", "tool_poll_timeout"].includes(reason || "")
+        || ((run.nextStep || plan.nextStep) === "waiting_for_tool" && reason !== "question_pending" && reason !== "approval_pending")) {
+        waitingParents.push(identity);
+      }
       continue;
     }
     const questionOwnsStop = run.continuationSource ? run.continuationSource === "question_answered"

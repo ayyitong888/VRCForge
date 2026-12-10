@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -26,11 +27,12 @@ namespace VRCForge.Editor
         Category = "diagnostics",
         UsesContinuation = true,
         ContinuationAction = "status",
-        ContinuationTimeoutSeconds = 900
+        ContinuationTimeoutSeconds = VrchatBuildTestTool.BuildTimeoutSeconds
     )]
     public static class VrchatBuildTestTool
     {
         public const string ToolName = "vrc_build_test_avatar";
+        internal const int BuildTimeoutSeconds = 900;
         private const string Schema = "vrcforge.vrchat_build_test.v1";
         private const string JobSessionPrefix = "VRCForge.VrchatBuildTest.Job.";
         private const string ActiveJobSessionKey = "VRCForge.VrchatBuildTest.ActiveJob.v1";
@@ -75,6 +77,18 @@ namespace VRCForge.Editor
             internal JObject CompileBefore = new JObject();
             internal JObject Result;
             internal readonly JArray Events = new JArray();
+            internal readonly TaskCompletionSource<string> StopRequest =
+                new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            internal string StopReason = string.Empty;
+        }
+
+        internal static bool RequestStop(string jobId)
+        {
+            lock (JobLock)
+            {
+                return string.Equals(activeJobId, jobId, StringComparison.Ordinal)
+                    && Jobs.TryGetValue(jobId, out var job) && job.StopRequest.TrySetResult("build_test_job_stopped");
+            }
         }
 
         public sealed class Parameters
@@ -105,7 +119,7 @@ namespace VRCForge.Editor
             }
 
             var status = (payload.Value<string>("status") ?? string.Empty).Trim().ToLowerInvariant();
-            if (status == "pending" || status == "running" || status == "initializing_sdk")
+            if (IsPending(status))
             {
                 return VRCForgeToolResult.Waiting(
                     "VRChat SDK local Build & Test is still running.",
@@ -207,6 +221,11 @@ namespace VRCForge.Editor
             EventHandler<string> buildSuccess = null;
             EventHandler<string> buildError = null;
             EventHandler<SdkBuildState> stateChange = null;
+            SdkLocalTestDispatch dispatch = null;
+            var terminalStatus = "error";
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(BuildTimeoutSeconds));
+            using var deadlineRegistration = deadline.Token.Register(
+                () => job.StopRequest.TrySetResult("build_test_job_timeout"));
             try
             {
                 job.Status = "initializing_sdk";
@@ -221,6 +240,11 @@ namespace VRCForge.Editor
                 }
 
                 builder = await AcquireBuilderAsync(job);
+                if (job.StopRequest.Task.IsCompleted)
+                {
+                    job.StopReason = await job.StopRequest.Task;
+                    throw new OperationCanceledException();
+                }
                 builder.SelectAvatar(descriptor.gameObject);
                 RecordEvent(job, "sdk_avatar_selected", job.AvatarPath);
                 if (builder.BuildState != SdkBuildState.Idle)
@@ -251,6 +275,7 @@ namespace VRCForge.Editor
                 buildSuccess = (_, bundlePath) =>
                 {
                     UpdateBundleEvidence(job, bundlePath);
+                    job.LocalTestRegistered = !string.IsNullOrWhiteSpace(bundlePath);
                     RecordEvent(job, "build_succeeded", bundlePath ?? string.Empty);
                     PersistJob(job);
                 };
@@ -273,33 +298,44 @@ namespace VRCForge.Editor
                 builder.OnSdkBuildError += buildError;
                 builder.OnSdkBuildStateChange += stateChange;
 
+                dispatch = new SdkLocalTestDispatch(descriptor.gameObject);
                 RecordEvent(job, "build_invoked", "Invoking the public VRChat SDK local Build & Test API.");
-                await builder.BuildAndTest(descriptor.gameObject);
+                await WaitForSdkSettlement(builder.BuildAndTest(descriptor.gameObject), job.StopRequest.Task, reason =>
+                {
+                    job.StopReason = reason;
+                    job.Status = "stopping";
+                    dispatch.RequestStop(StopMessage(reason));
+                    RecordEvent(job, "build_stop_requested", reason);
+                    PersistJob(job);
+                });
                 job.BuildTaskCompleted = true;
-                job.LocalTestRegistered = true;
+                if (!job.LocalTestRegistered && string.IsNullOrEmpty(job.StopReason))
+                    throw new InvalidOperationException("The VRChat SDK returned without confirming local avatar registration.");
                 RefreshTargetEvidence(job);
-                job.Result = BuildTerminalPayload(job, true, string.Empty, string.Empty);
-                CompleteJob(job, "completed");
+                terminalStatus = string.IsNullOrEmpty(job.StopReason) ? "completed" : "interrupted";
+                job.Result = terminalStatus == "completed"
+                    ? BuildTerminalPayload(job, true, string.Empty, string.Empty) : BuildInterruptedPayload(job);
             }
             catch (Exception exception)
             {
+                if (exception is OperationCanceledException && job.StopRequest.Task.IsCompleted)
+                    job.StopReason = await job.StopRequest.Task;
+                var failure = dispatch?.DispatchException ?? exception;
                 job.SdkError = string.IsNullOrWhiteSpace(job.SdkError)
-                    ? exception.Message ?? string.Empty
+                    ? failure.Message ?? string.Empty
                     : job.SdkError;
-                RecordEvent(job, "job_failed", exception.GetType().FullName + ": " + exception.Message);
+                RecordEvent(job, "job_failed", failure.GetType().FullName + ": " + failure.Message);
                 RefreshTargetEvidence(job);
-                job.Result = BuildTerminalPayload(
-                    job,
-                    false,
-                    "vrchat_sdk_build_test_failed",
-                    exception.Message ?? "VRChat SDK local Build & Test failed.");
-                job.Result["exceptionType"] = exception.GetType().FullName ?? exception.GetType().Name;
-                job.Result["exceptionMessage"] = exception.Message ?? string.Empty;
-                job.Result["exceptionStack"] = exception.StackTrace ?? string.Empty;
-                CompleteJob(job, "error");
+                terminalStatus = string.IsNullOrEmpty(job.StopReason) ? "error" : "interrupted";
+                job.Result = terminalStatus == "interrupted" ? BuildInterruptedPayload(job) : BuildTerminalPayload(
+                    job, false, "vrchat_sdk_build_test_failed", failure.Message);
+                job.Result["exceptionType"] = failure.GetType().FullName ?? failure.GetType().Name;
+                job.Result["exceptionMessage"] = failure.Message ?? string.Empty;
+                job.Result["exceptionStack"] = failure.StackTrace ?? string.Empty;
             }
             finally
             {
+                dispatch?.Dispose();
                 if (builder != null)
                 {
                     if (buildStart != null) builder.OnSdkBuildStart -= buildStart;
@@ -312,7 +348,110 @@ namespace VRCForge.Editor
                 // VRChat SDK Build & Test may replace editor update callbacks
                 // while the Core listener remains alive. Restore the main-thread
                 // invocation pump after both terminal success and failure.
-                VRCForgeMcpCoreServer.ScheduleInvocationPumpRegistration();
+                try { CompleteJob(job, terminalStatus); }
+                finally { VRCForgeMcpCoreServer.ScheduleInvocationPumpRegistration(); }
+            }
+        }
+
+        private static string StopMessage(string reason) => reason == "build_test_job_timeout"
+            ? "The local avatar test did not finish before its deadline."
+            : "The local avatar test was interrupted by a stop request.";
+
+        internal static async Task WaitForSdkSettlement(Task sdkTask, Task<string> stopRequest, Action<string> onStop)
+        {
+            try
+            {
+                if (await Task.WhenAny(sdkTask, stopRequest) == stopRequest && !sdkTask.IsCompleted)
+                    onStop(await stopRequest);
+            }
+            // A stop requests settlement. The SDK still owns its cleanup.
+            finally { await sdkTask; }
+        }
+
+        internal sealed class SdkLocalTestDispatch : IDisposable
+        {
+            private readonly GameObject avatar;
+            private readonly ISDKAvatarBuilder exporter;
+            private readonly FieldInfo errorEvent;
+            private readonly Func<GameObject, bool> originalDispatch;
+            private readonly Func<GameObject, bool> scopedDispatch;
+            private bool dispatchActive;
+            private bool dispatchEnded;
+            private bool errorReported;
+            private string stopMessage;
+            internal Exception DispatchException { get; private set; }
+
+            internal SdkLocalTestDispatch(GameObject avatar)
+            {
+                this.avatar = avatar;
+                originalDispatch = VRC_SdkBuilder.RunExportAndTestAvatarBlueprint;
+                exporter = originalDispatch?.GetInvocationList().Select(handler => handler.Target)
+                    .OfType<ISDKAvatarBuilder>().Distinct().SingleOrDefault();
+                errorEvent = exporter?.GetType().GetField(nameof(ISDKBuilder.OnBuildError),
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                if (errorEvent?.FieldType != typeof(EventHandler<string>))
+                    throw new InvalidOperationException("The installed SDK did not expose the expected local-test build callback.");
+                scopedDispatch = Invoke;
+                VRC_SdkBuilder.RunExportAndTestAvatarBlueprint = scopedDispatch;
+            }
+
+            private bool Invoke(GameObject target)
+            {
+                if (target != avatar || dispatchActive)
+                    return originalDispatch(target);
+
+                dispatchActive = true;
+                exporter.OnBuildError += ObserveError;
+                var succeeded = false;
+                try
+                {
+                    if (stopMessage == null)
+                        succeeded = originalDispatch(target);
+                    return succeeded;
+                }
+                catch (Exception exception)
+                {
+                    DispatchException = exception;
+                    return false;
+                }
+                finally
+                {
+                    exporter.OnBuildError -= ObserveError;
+                    dispatchActive = false;
+                    dispatchEnded = true;
+                    Dispose();
+                    // The high-level SDK awaits the builder's callbacks and can
+                    // swallow a synchronous export exception without publishing one.
+                    if (!succeeded || stopMessage != null)
+                        PublishError(DispatchException?.Message ?? stopMessage ?? "The VRChat SDK did not finish the local test export.");
+                }
+            }
+
+            internal void RequestStop(string message)
+            {
+                stopMessage = message;
+                if (dispatchEnded)
+                    PublishError(message);
+            }
+
+            private void ObserveError(object sender, string message) => errorReported = true;
+
+            private void PublishError(string message)
+            {
+                if (errorReported || !(errorEvent.GetValue(exporter) is EventHandler<string> handlers))
+                    return;
+                errorReported = true;
+                foreach (EventHandler<string> handler in handlers.GetInvocationList())
+                {
+                    try { handler(exporter, message); }
+                    catch (Exception exception) { Debug.LogException(exception); }
+                }
+            }
+
+            public void Dispose()
+            {
+                if (ReferenceEquals(VRC_SdkBuilder.RunExportAndTestAvatarBlueprint, scopedDispatch))
+                    VRC_SdkBuilder.RunExportAndTestAvatarBlueprint = originalDispatch;
             }
         }
 
@@ -339,6 +478,12 @@ namespace VRCForge.Editor
             EditorApplication.CallbackFunction probe = null;
             probe = () =>
             {
+                if (job.StopRequest.Task.IsCompleted)
+                {
+                    EditorApplication.update -= probe;
+                    completion.TrySetCanceled();
+                    return;
+                }
                 if (EditorApplication.timeSinceStartup < nextProbe)
                 {
                     return;
@@ -500,6 +645,17 @@ namespace VRCForge.Editor
                 payload["errorCode"] = errorCode;
                 payload["error"] = string.IsNullOrWhiteSpace(job.SdkError) ? error : job.SdkError;
             }
+            return payload;
+        }
+
+        private static JObject BuildInterruptedPayload(BuildTestJob job)
+        {
+            var payload = BuildTerminalPayload(job, job.LocalTestRegistered, job.StopReason, StopMessage(job.StopReason));
+            payload["ok"] = false;
+            payload["failureLayer"] = "vrchat_sdk_build_test";
+            payload["failurePhase"] = "build_and_test";
+            payload["errorCode"] = job.StopReason;
+            payload["error"] = StopMessage(job.StopReason);
             return payload;
         }
 
@@ -739,8 +895,8 @@ namespace VRCForge.Editor
                 job.Result["status"] = status;
                 job.Result["completedAt"] = job.CompletedUtc.Value.ToString("o");
             }
-            PersistJob(job);
-            ClearActiveJob(job.JobId);
+            try { PersistJob(job); }
+            finally { ClearActiveJob(job.JobId); }
         }
 
         private static BuildTestJob FindLiveJob(string jobId)
@@ -756,7 +912,8 @@ namespace VRCForge.Editor
         {
             return string.Equals(status, "pending", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(status, "running", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(status, "initializing_sdk", StringComparison.OrdinalIgnoreCase);
+                || string.Equals(status, "initializing_sdk", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(status, "stopping", StringComparison.OrdinalIgnoreCase);
         }
 
         private static void PersistJob(BuildTestJob job)

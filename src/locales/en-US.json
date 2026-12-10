@@ -956,7 +956,19 @@
     "childStartFailed": "Couldn’t start the sub-agent task",
     "childCannotResume": "This sub-agent can’t continue from its previous conversation. Open it and run it as a new task.",
     "childDispatchHelp": "Check the task in the sub-agent list before sending it again.",
+    "toolDirectoryActivity": "Find available tools",
+    "conversationHistoryActivity": "Read linked conversation",
+    "localBuildTestActivity": "Local Build & Test",
+    "unityWriteOwner": {
+      "heading": "Unity was processing this write when the result was recorded.",
+      "chat": "Conversation",
+      "turn": "Turn",
+      "operation": "Operation",
+      "since": "Started at",
+      "unknown": "Unrecorded"
+    },
     "toolFailure": {
+      "conversationHistory": "Couldn’t read the history of the linked conversation.",
       "shell": "The command did not finish successfully. Any command output is shown below.",
       "vision": "Couldn’t analyze the image. Attach it again to retry.",
       "skill": "This action didn’t finish. Check the results so far before you continue.",
@@ -978,6 +990,8 @@
       "invalidResponseMessage": "The assistant returned a response that couldn't be used to continue. You can ask it to continue.",
       "shellResultInterruptedMessage": "The last command started, but this turn stopped before its result was retrieved. You can ask the assistant to continue.",
       "shellStillRunningReceipt": "The command was still running when this result was recorded.",
+      "operationAwaitingResult": "Waiting for the operation result.",
+      "operationResultTimedOut": "The wait timed out. The operation’s result is still unconfirmed.",
       "invalidActionMessage": "The assistant couldn't correct its next action, so that step is still unfinished. You can ask it to continue.",
       "invalidResponseStatus": "Couldn’t continue",
       "questionContinuationInterruptedMessage": "Your answer was saved. Send a message to continue the task.",
@@ -2629,6 +2643,7 @@
   },
   "errors": {
     "runtime": {
+      "cancelled_before_dispatch": "The request was cancelled in the queue. The operation did not start.",
       "chat_archive_unavailable": "The archived content of this message could not be read.",
       "runtime_unreachable": "VRCForge can’t connect to its local service. Check the service in Doctor, then send your message again.",
       "agent_runtime_request_failed": "The chat couldn’t continue. Try again in a moment.",

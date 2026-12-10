@@ -240,7 +240,6 @@ def test_authoritative_preview_failure_reports_exact_contract_reason(tmp_path: P
 
 
 def test_checkpoint_keeps_approved_scene_handle_and_reports_target_change(tmp_path: Path, monkeypatch) -> None:
-    from backend.approval.transactions import _checkpoint_failure_result
     from external_tool_result_contract import build_external_tool_error
 
     (tmp_path / "Assets").mkdir()

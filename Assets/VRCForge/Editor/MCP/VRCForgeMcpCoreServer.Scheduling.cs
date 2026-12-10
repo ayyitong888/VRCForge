@@ -26,6 +26,9 @@ namespace VRCForge.Editor
             new ConcurrentDictionary<string, PendingInvocation>(StringComparer.Ordinal);
         private static readonly object SubmissionGate = new object();
         private static bool executingWrite;
+        // The editor thread owns these records. Socket threads read an immutable snapshot.
+        private static readonly Dictionary<string, JObject> ActiveWriteOwners = new Dictionary<string, JObject>();
+        private static JObject publishedWriteOwner;
 
         private enum InvocationLane
         {
@@ -178,10 +181,23 @@ namespace VRCForge.Editor
                 if ((stopping || DateTime.UtcNow >= deadline || PeerDisconnected(client))
                     && Interlocked.CompareExchange(ref pending.State, 3, 0) == 0)
                 {
-                    return ToolError("cancelled_before_dispatch", "The queued Unity request did not start.", modern, true);
+                    return QueuedInvocationError(modern, lane);
                 }
             }
-            return pending.Response ?? ToolError("cancelled_before_dispatch", "The queued Unity request did not start.", modern, true);
+            return pending.Response ?? QueuedInvocationError(modern, lane);
+        }
+
+        private static JObject QueuedInvocationError(bool modern, InvocationLane lane)
+        {
+            var result = ToolError("cancelled_before_dispatch", "The queued Unity request did not start.", modern, true);
+            var owner = Volatile.Read(ref publishedWriteOwner);
+            if (owner != null && lane != InvocationLane.DirectRead && lane != InvocationLane.AppJobPoll)
+            {
+                var content = (JObject)result["structuredContent"];
+                content["writeOwner"] = owner.DeepClone();
+                result["content"][0]["text"] = content.ToString(Formatting.None);
+            }
+            return result;
         }
 
         private static bool PeerDisconnected(TcpClient client)
@@ -197,9 +213,40 @@ namespace VRCForge.Editor
             return SimulateIsCompilingForTesting || EditorApplication.isCompiling;
         }
 
-        private static bool HasActiveWrite()
+        private static JObject RefreshWriteOwner()
         {
-            return executingWrite || tools.Any(descriptor => descriptor.HasActiveWrite?.Invoke() == true);
+            JObject owner = null;
+            foreach (var descriptor in tools)
+            {
+                if (descriptor.HasActiveWrite == null) continue;
+                if (!descriptor.HasActiveWrite())
+                {
+                    ActiveWriteOwners.Remove(descriptor.Name);
+                    continue;
+                }
+                if (owner == null)
+                    owner = ActiveWriteOwners.TryGetValue(descriptor.Name, out var known)
+                        ? known
+                        : new JObject { ["source"] = "unity", ["tool"] = descriptor.Name };
+            }
+            Volatile.Write(ref publishedWriteOwner, owner);
+            return owner;
+        }
+
+        private static JObject InvocationWriteOwner(PendingInvocation pending)
+        {
+            var owner = new JObject
+            {
+                ["source"] = "unity",
+                ["tool"] = pending.ToolName,
+                ["startedAt"] = DateTimeOffset.UtcNow.ToString("o", CultureInfo.InvariantCulture),
+            };
+            foreach (var key in new[] { "chatId", "sessionId", "turnId", "clientTurnId" })
+            {
+                if (pending.ExecutionContext?[key]?.Type == JTokenType.String)
+                    owner[key] = pending.ExecutionContext[key].DeepClone();
+            }
+            return owner;
         }
 
         internal static int PendingInvocationCountForTesting => ReadInvocations.Count + WriteInvocations.Count;
@@ -213,12 +260,19 @@ namespace VRCForge.Editor
         private static void DrainInvocations()
         {
             if (executingWrite) return;
+            // Expired requests are no longer queued work, even while an async write owns Unity.
+            lock (SubmissionGate)
+            {
+                while (WriteInvocations.TryPeek(out var expired) && Volatile.Read(ref expired.State) == 3
+                    && WriteInvocations.TryDequeue(out var dropped))
+                    dropped.Completion.Set();
+            }
             // Bound the batch so sustained reads cannot starve the editor or
             // the next eligible write. Neither queued nor waiting writes own the read lane.
             for (var count = 0; count < 16 && ReadInvocations.TryDequeue(out var read); count++)
                 ExecuteInvocation(read, false);
             if (!WriteInvocations.TryPeek(out var next)
-                || IsEditorCompiling() || HasActiveWrite()
+                || IsEditorCompiling() || RefreshWriteOwner() != null
                 || (next.AsyncWrite && next.QueueEditorTick >= editorUpdateTick)
                 || !WriteInvocations.TryDequeue(out var write)) return;
             ExecuteInvocation(write, true);
@@ -232,10 +286,12 @@ namespace VRCForge.Editor
                 return;
             }
             var handlerStarted = false;
+            VRCForgeToolDescriptor descriptor = null;
+            JObject owner = null;
             executingWrite = writeLane;
             try
             {
-                var descriptor = FindTool(pending.ToolName);
+                descriptor = FindTool(pending.ToolName);
                 if (!IsInvocationStillAuthorized(pending, descriptor))
                 {
                     pending.Response = ToolError(
@@ -249,18 +305,20 @@ namespace VRCForge.Editor
                     UnityAsyncJobRegistry.MarkRunning(pending.JobId);
                 handlerStarted = true;
                 var compiling = !writeLane && IsEditorCompiling();
-                var writeInProgress = !writeLane && HasActiveWrite();
+                owner = writeLane ? InvocationWriteOwner(pending) : RefreshWriteOwner();
+                if (writeLane) Volatile.Write(ref publishedWriteOwner, owner);
                 var result = descriptor.Handler.Invoke(null, new object[] { pending.Arguments });
                 pending.Response = ToolResult(result, pending.Modern);
-                if (compiling || writeInProgress || (!writeLane && !WriteInvocations.IsEmpty))
+                if (!writeLane && (compiling || owner != null || !WriteInvocations.IsEmpty))
                 {
                     var content = (JObject)pending.Response["structuredContent"];
                     content["editorState"] = new JObject
                     {
                         ["isCompiling"] = compiling,
-                        ["writeInProgress"] = writeInProgress,
+                        ["writeInProgress"] = owner != null,
                         ["writeQueued"] = !WriteInvocations.IsEmpty,
                     };
+                    if (owner != null) content["editorState"]["writeOwner"] = owner.DeepClone();
                     pending.Response["content"][0]["text"] = content.ToString(Formatting.None);
                 }
             }
@@ -273,7 +331,14 @@ namespace VRCForge.Editor
             }
             finally
             {
+                if (writeLane && owner != null && descriptor.HasActiveWrite?.Invoke() == true)
+                {
+                    var jobId = pending.Response?["structuredContent"]?["data"]?["jobId"];
+                    if (jobId?.Type == JTokenType.String) owner = new JObject(owner) { ["jobId"] = jobId.DeepClone() };
+                    ActiveWriteOwners[descriptor.Name] = owner;
+                }
                 executingWrite = false;
+                if (writeLane) RefreshWriteOwner();
                 if (pending.AsyncWrite)
                     PersistQueuedWriteResult(pending);
                 else if (handlerStarted && (pending.Lane == InvocationLane.ApprovedWrite || pending.Lane == InvocationLane.ExternalMcpWrite))
@@ -281,6 +346,20 @@ namespace VRCForge.Editor
                 Volatile.Write(ref pending.State, 2);
                 pending.Completion.Set();
             }
+        }
+
+        private static JObject RequestBuildTestStop(JObject parameters, VRCForgeMcpConnectionSession session)
+        {
+            var context = parameters?["_meta"]?[ApprovedExecutionMetaKey] as JObject;
+            var owner = Volatile.Read(ref publishedWriteOwner);
+            var requested = IsSessionTokenAuthorized(session.SessionToken)
+                && ValidateManagedAppInstanceContext(context)
+                && (string)owner?["tool"] == VrchatBuildTestTool.ToolName
+                && (string)owner?["jobId"] is string jobId
+                && new[] { "sessionId", "turnId", "clientTurnId" }.All(key =>
+                    HasNonEmptyString(parameters, key) && JToken.DeepEquals(parameters[key], owner[key]))
+                && VrchatBuildTestTool.RequestStop(jobId);
+            return new JObject { ["stopRequested"] = requested };
         }
 
         private static JObject QueueMcpWriteExecution(PendingInvocation pending)

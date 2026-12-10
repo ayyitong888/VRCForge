@@ -38,6 +38,23 @@ assert.equal(stopWhileWaiting([{ ...child, parentChatId: "another" }]), undefine
 const successor = { ...run, turnId: "successor", clientTurnId: "handoff", continuationSource: "sub_agent_finished" };
 assert.equal(stopWhileWaiting([{ ...child, status: "paused", parentContinuationStatus: "dispatching" }], [waiting, successor])?.turnId,
   successor.turnId, "handoff moves Stop to the running continuation");
+const parkedBuild = { ...run, clientTurnId: "client:question:answered", status: "blocked", nextStep: "paused",
+  completionReason: "write_readback_pending" };
+const parkedBuildReply = { id: "build-receipt", type: "agent", response: { ...parkedBuild, plan: { nextStep: "paused" } } };
+const buildChat = { ...chat, items: [parkedBuildReply] };
+const stopParkedBuild = (owner, row = parkedBuild) => activity.runtimeActivityCancelTarget([owner], owner, [row]);
+assert.equal(stopParkedBuild(buildChat)?.clientTurnId, parkedBuild.clientTurnId, "Stop reaches the exact blocked Build & Test after a question was answered");
+assert.equal(stopParkedBuild(buildChat, { ...parkedBuild, turnId: "another-run" }), undefined);
+assert.equal(stopParkedBuild(buildChat, { ...parkedBuild, completionReason: "question_pending", nextStep: "needs_user_action" }), undefined);
+assert.equal(stopParkedBuild({ ...buildChat, items: [...buildChat.items, { type: "user", id: "new-message" }] }), undefined);
+assert.equal(stopParkedBuild({ ...buildChat, items: [...buildChat.items, { type: "user", id: "queued", queueStatus: "queued" }] })?.turnId,
+  parkedBuild.turnId, "a queued local input does not take ownership away from the parked operation");
+const failedInput = { id: "request-failed-new-input", type: "agent", response: { ...identity,
+  clientTurnId: "new-input", turnId: "new-input", status: "blocked", plan: { nextStep: "blocked" } } };
+assert.equal(stopParkedBuild({ ...buildChat, items: [...buildChat.items, failedInput] })?.turnId,
+  parkedBuild.turnId, "a locally blocked Send receipt does not replace the old runtime owner");
+assert.equal(stopParkedBuild({ ...buildChat, items: [{ ...parkedBuildReply, forkInherited: true }] }), undefined);
+assert.equal(stopParkedBuild(buildChat, { ...parkedBuild, dispatchStopped: true }), undefined);
 assert.equal(projected.items.length, 1);
 assert.equal(activity.projectRuntimeTurnActivity(projected, run), projected, "repeated discovery does not create another stream");
 assert.equal(activity.projectRuntimeTurnActivity(chat, { ...run, status: "failed" }), chat, "a terminal snapshot cannot resurrect activity");

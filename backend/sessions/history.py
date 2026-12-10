@@ -10,7 +10,9 @@ from typing import Any
 from fastapi import HTTPException
 
 from agent_native_history_store import project_native_binding
-from agent_runtime_event_projection import RUNTIME_TURN_EVENT_SCHEMA, is_sub_agent_wait, runtime_user_action_summary
+from agent_runtime_event_projection import (
+    RUNTIME_TURN_EVENT_SCHEMA, is_stopped_runtime_interruption, is_sub_agent_wait, runtime_user_action_summary,
+)
 from backend.common.values import ensure_dict
 from backend.sessions import project_index
 from backend.tools.contracts import AgentGatewayError
@@ -208,7 +210,11 @@ def _restore_public_chat_item(item: Mapping[str, Any], session_id: str | None) -
     if marked and response.get("schema") != RUNTIME_TURN_EVENT_SCHEMA:
         return item  # The regular HTTP response uses the full tool receipt below.
     # Older desktop continuations had lineage and a clipped timeline but no marker.
-    if not (marked or response.get("timelineTruncated")) or not response.get("continuationSource"):
+    needs_public_receipt = bool(response.get("continuationSource") and (marked or response.get("timelineTruncated")))
+    waiting = ensure_dict(response.get("plan")).get("nextStep") in {
+        "waiting_for_tool", "pending_approval", "needs_user_action",
+    }
+    if not (needs_public_receipt or waiting):
         return item
     owner = run_owner(response)
     boundary = None
@@ -219,7 +225,11 @@ def _restore_public_chat_item(item: Mapping[str, Any], session_id: str | None) -
                 include_parked=True, chat_boundary=response,
             )
         except AgentGatewayError as exc:
-            raise HTTPException(status_code=exc.status_code, detail={"code": "chat_turn_source_unavailable", "itemId": item["id"]}) from exc
+            if needs_public_receipt:
+                raise HTTPException(status_code=exc.status_code, detail={"code": "chat_turn_source_unavailable", "itemId": item["id"]}) from exc
+    stopped = is_stopped_runtime_interruption(boundary)
+    if not needs_public_receipt and not stopped:
+        return item
     if boundary is None:
         raise HTTPException(status_code=409, detail={"code": "chat_turn_source_unavailable", "itemId": item["id"]})
 
@@ -228,9 +238,15 @@ def _restore_public_chat_item(item: Mapping[str, Any], session_id: str | None) -
     restored = {key: val for key, val in response.items() if key not in ("timeline", "displayTurn", "timelineSource", "timelineTruncated")}
     if boundary.get("timelineTruncated"):
         restored["timelineTruncated"] = True
+    if stopped:
+        for key in ("continuationSource", "status", "dispatchStopped", "unityWriteMayHaveExecuted", "completedAt"):
+            if key in boundary:
+                restored[key] = boundary[key]
+        old_plan = {key: val for key, val in ensure_dict(response.get("plan")).items() if key != "reason"}
+        restored["plan"] = {**old_plan, **boundary["plan"]}
     messages = boundary["plan"].get("publicMessages")
     if messages is not None:
-        restored["plan"] = {**ensure_dict(response.get("plan")), "publicMessages": messages}
+        restored["plan"] = {**ensure_dict(restored.get("plan")), "publicMessages": messages}
     captured = boundary.get("timeline") or []
     preview = item.get("timeline") or response.get("timeline") or []
     if is_sub_agent_wait(boundary["plan"]) or runtime_user_action_summary(boundary["plan"]):

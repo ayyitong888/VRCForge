@@ -443,17 +443,30 @@ export function runtimeContinuationDeliveryState(
   event: RuntimeTurnEvent,
   items: ConversationItem[],
   liveReceipt = false,
-): "append" | "defer" | "stored" | "replace-failed" | "stale" {
+): "append" | "defer" | "stored" | "replace-failed" | "replace-stopped" | "stale" {
   const clientTurnId = event.clientTurnId?.trim();
   const matches = (item: ConversationItem) => item.type === "agent" && continuationMatchesResponse(event, item.response);
   const active = clientTurnId ? activeTurn(items, clientTurnId) : undefined;
   if (active?.turnId && active.turnId !== clientTurnId && active.turnId !== event.turnId) return "stale";
+  const stored = items.find(matches);
+  const exact = stored?.type === "agent" && (stored.response.turnId || stored.response.turn_id) === event.turnId;
+  if (event.dispatchStopped && event.continuationSource === "foreground_interrupted" && isInterruptedRuntimeTurn(event) && stored) {
+    if (!exact) return "stale";
+    return stored.response.dispatchStopped && stored.response.continuationSource === event.continuationSource
+      && isInterruptedRuntimeTurn(stored.response) ? "stored" : "replace-stopped";
+  }
+  if (items.some((item) => {
+    if (item.type !== "agent" || !item.response.dispatchStopped || !isInterruptedRuntimeTurn(item.response)
+      || (item.response.sessionId || item.response.session_id) !== event.sessionId) return false;
+    const ownerTurnId = item.response.turnId || item.response.turn_id;
+    return Boolean(ownerTurnId && ((ownerTurnId === event.turnId && item.response.clientTurnId === clientTurnId)
+      || (ownerTurnId === event.parentTurnId && item.response.clientTurnId === event.parentClientTurnId)));
+  })) return "stale";
   if ((event.continuationSource === "foreground_completed" || event.continuationSource === "sub_agent_waiting")
     && items.some((item) => item.type === "streaming" && clientTurnId && item.clientTurnId === clientTurnId
       && !isExternalRuntimeStream(item))) {
     return "defer";
   }
-  const stored = items.find(matches);
   if (!stored || stored.type !== "agent") return "append";
   const storedTime = Date.parse(stored.completedAt || stored.response.completedAt || "");
   const incomingTime = Date.parse(event.completedAt || "");
@@ -580,7 +593,8 @@ export function useRuntimeTurnContinuationDelivery({
     const invocationScoped = event.continuationSource === "foreground_completed" || event.continuationSource === "foreground_interrupted"
       || event.continuationSource === "sub_agent_waiting";
     const key = invocationScoped
-      ? JSON.stringify([event.sessionId, continuationId, event.turnId, event.continuationSource])
+      ? JSON.stringify([event.sessionId, continuationId, event.turnId, event.continuationSource,
+        event.continuationSource === "foreground_interrupted" && event.dispatchStopped === true])
       : runtimeContinuationKey(event.sessionId!, continuationId);
     if (delivery.delivered.has(key)) {
       return true;
@@ -675,7 +689,8 @@ export function useRuntimeTurnContinuationDelivery({
           : item),
       }));
     }
-    if (deliveryState === "replace-failed") {
+    const replaceStored = deliveryState === "replace-failed" || deliveryState === "replace-stopped";
+    if (replaceStored) {
       const response = responseFromRuntimeTurnEvent(event);
       const elapsedSeconds = elapsedSecondsFromTimeline(response.timeline);
       const completedAt = event.completedAt;
@@ -685,14 +700,25 @@ export function useRuntimeTurnContinuationDelivery({
         return { ...chat, items: chat.items.filter((item) => !streams.includes(item)).map((item) => {
           if (item.type !== "agent" || !continuationMatchesResponse(event, item.response)) return item;
           const previousTurnId = item.response.turnId || item.response.turn_id;
+          if (deliveryState === "replace-stopped" && previousTurnId !== event.turnId) return item;
           const sameRun = !previousTurnId || previousTurnId === event.turnId || previousTurnId === event.clientTurnId;
           const timeline = mergeRuntimeTimelines(sameRun ? item.timeline || [] : [], streamTimeline, materializeRuntimeTimeline(response));
-          return { ...item, ...chatTurnFields(response, timeline), completedAt, elapsedSeconds: elapsedSeconds ?? (sameRun ? item.elapsedSeconds : undefined) };
+          const nextResponse = deliveryState === "replace-stopped" ? {
+            ...item.response,
+            status: response.status,
+            continuationSource: response.continuationSource,
+            dispatchStopped: true,
+            unityWriteMayHaveExecuted: response.unityWriteMayHaveExecuted,
+            completedAt,
+            plan: { ...item.response.plan, ...response.plan,
+              publicMessages: response.plan.publicMessages ?? item.response.plan.publicMessages },
+          } : response;
+          return { ...item, ...chatTurnFields(nextResponse, timeline), completedAt, elapsedSeconds: elapsedSeconds ?? (sameRun ? item.elapsedSeconds : undefined) };
         }) };
       });
       if (replaced) return finish();
     }
-    if (deliveryState === "append" || deliveryState === "replace-failed") {
+    if (deliveryState === "append" || replaceStored) {
       const response = responseFromRuntimeTurnEvent(event);
       const elapsedSeconds = elapsedSecondsFromTimeline(response.timeline);
       const completedAt = event.completedAt;

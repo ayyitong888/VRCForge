@@ -18,7 +18,7 @@ import type { HistoryTimelinePage } from "../../hooks/use-chat-history-timeline"
 import i18n, { SUPPORTED_LOCALES } from "../../i18n";
 import type { AgentApproval, AgentQuestion, AgentRuntimeResponse, AgentRuntimeRun } from "../../lib/api";
 import { resolveAttachmentPayloadReferences, type AttachmentPayloadVault } from "../../lib/attachment-payloads";
-import { buildTimelinePresentation, responseWithItemTimeline, chatRunErrorKey, isFinalAssistantTimelineEvent, materializeRuntimeTimeline, projectRuntimeResponseForDisplay, publicFinalDialogue, runtimePendingQuestionId } from "../../lib/chat-timeline-presentation";
+import { buildTimelinePresentation, responseWithItemTimeline, chatRunErrorKey, isFinalAssistantTimelineEvent, materializeRuntimeTimeline, projectRuntimeResponseForDisplay, publicFinalDialogue, runtimePendingQuestionId, runtimeToolDisplayNameKey } from "../../lib/chat-timeline-presentation";
 import { agentRelaySource, displayedUserMessageText, goalTriggerFromLegacy } from "../../lib/chat-relay-presentation";
 import type { ApprovalActionState, ChatAttachment, ConversationItem } from "../../lib/chat-types";
 import { isSelectedTextAttachment } from "../../lib/chat-types";
@@ -1008,9 +1008,9 @@ export function StreamingPhaseStatus({ item: source, nowMs, runtimeActive, prepa
         ? t("chat.runtimePhase.thinking")
         : streamingPhaseLabel(item.phase, t);
   const activeOperation = item.phase === "running_tool" ? currentStreamingOperation(item.timeline || []) : undefined;
-  const label = activeOperation
-    ? t("chat.runtimePhase.callingTool", { tool: activeOperation })
-    : phaseLabel;
+  const operationNameKey = activeOperation && runtimeToolDisplayNameKey(activeOperation);
+  const label = operationNameKey ? t(operationNameKey)
+    : activeOperation ? t("chat.runtimePhase.callingTool", { tool: activeOperation }) : phaseLabel;
   const waiting = waitingWindow !== undefined;
   const reconnectDetail = item.providerRetry?.terminal === "NO_MORE_RETRY"
     ? t("chat.runtimePhase.reconnectingRetry")

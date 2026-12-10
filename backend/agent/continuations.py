@@ -1126,6 +1126,10 @@ class RuntimeContinuations:
                     )
         except DesktopActionBrokerError as exc:
             raise AgentGatewayError(str(exc), status_code=exc.status_code) from exc
+        except AgentGatewayError as exc:
+            if exc.cause_code == "runtime_parent_interrupted":
+                return None
+            raise
 
     def runtime_session_idle_guard(self, session_id: str, timeout_seconds: float | None = None):
         return session_admission.runtime_session_idle_guard(
