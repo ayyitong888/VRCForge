@@ -259,17 +259,32 @@ def test_abnormal_read_is_not_eligible_for_generic_todo_completion(progress, iss
     assert domain.find("a", SCOPE)["completionEvidence"] == {"0": "clean-read"}
 
 
-def sleeve_read(ref, *, unknown=49, protruding=9, depth=7.015, **overrides):
-    sleeve = f"{AVATAR}/Outfit/Sleeve"
+def sleeve_read(ref, *, unknown=49, protruding=9, depth=7.015, garment="Sleeve", **overrides):
+    sleeve = f"{AVATAR}/Outfit/{garment}"
     pair = {
         **layer_pair(RENDERER, sleeve, protruding=protruding, indeterminate=unknown),
         "candidateVertexCount": 253, "confirmedClearCount": 253 - unknown - protruding, "maximumConfirmedDepthMm": depth,
     }
-    fit = {"status": "protrusion", "declaredLayers": [{"path": path, "active": True} for path in (RENDERER, sleeve)],
+    fit = {"status": pair["status"], "declaredLayers": [{"path": path, "active": True} for path in (RENDERER, sleeve)],
            "activeLayerPairs": [pair], "unmeasuredDeclaredPairs": [], "comparesEachOuterToInner": True}
     return measurement(ref, **{"regionOrphanedVertexCount": 0, "bakedToRestScaleRatio": 1.0586617,
                                "regionVertexCount": 253, "regionFiniteVertexCount": 253, "regionMeasuredVertexCount": 253,
                                "limbCoveringRendererPaths": [sleeve], "limbRestDiameterMm": 56, "layerFit": fit, **overrides})
+
+
+def unmeasured_sleeve_read(case):
+    receipt = sleeve_read(f"{case}-fit", unknown=0, protruding=0, depth=None)
+    result = receipt["result"]
+    missing = result["limbCoveringRendererPaths"][0]
+    if case == "no_layer_fit":
+        del result["layerFit"]
+    elif case == "zero_candidates":
+        result["layerFit"]["activeLayerPairs"][0].update(candidateVertexCount=0, confirmedClearCount=0)
+    else:
+        missing = f"{AVATAR}/Outfit/Lining"
+        result["limbCoveringRendererPaths"].append(missing)
+        result["layerFit"]["declaredLayers"].append({"path": missing, "active": True})
+    return receipt, missing
 
 
 def test_local_sleeve_residual_allows_core_forearm_completion_and_keeps_raw_evidence(progress):
@@ -322,6 +337,25 @@ def test_generic_core_todo_can_bind_the_local_sleeve_receipt(progress):
         "tool": receipt["tool"], "id": receipt["actionId"], "arguments": {}, "result": receipt["result"],
     }])
     assert domain.find("a", SCOPE)["completionEvidence"] == {"0": "local-sleeve-core"}
+
+
+@pytest.mark.parametrize("case", ["zero_candidates", "no_layer_fit", "second_cover_unmeasured"])
+def test_generic_completion_requires_fit_samples_on_each_verified_cover(progress, case):
+    domain, owner, _ = progress
+    receipt, missing = unmeasured_sleeve_read(case)
+    tool = receipt["tool"]
+    domain.update("a", {**SCOPE, "completionChecks": [{"tool": tool, "result": {"ok": True}}]}, ProgressEvidence())
+    domain.advance(SCOPE["sessionId"], SCOPE["projectRoot"], [{
+        "tool": tool, "id": receipt["actionId"], "arguments": {}, "result": receipt["result"],
+    }])
+    assert domain.find("a", SCOPE)["status"] == "in_progress"
+    assert not domain.find("a", SCOPE)["completionEvidence"]
+    with pytest.raises(AgentGatewayError, match="accepted regional geometry measurement"):
+        attempt(domain, owner, [])
+    report, = [row for row in covered_limb_fit_readback(receipt["result"]) if row["outerPath"] == missing]
+    assert report["status"] == "indeterminate" and report["visibility"] == "看不清"
+    assert report["candidateVertexCount"] == 0
+    assert report["message"] == "没量到穿模样本，当前看不清。"
 
 
 def test_local_sleeve_residual_does_not_verify_an_explicit_outer_garment_check(progress):
@@ -443,8 +477,11 @@ def authored_shrink_read(ref, **overrides):
 def test_measured_author_shrink_passes_with_same_limb_currently_covered(progress, region, garment):
     domain, owner, _ = progress
     attach_local_check(domain, region)
-    covered = authored_shrink_read("author-default-covered", boneRegion=region,
-                                   limbCoveringRendererPaths=[f"{AVATAR}/Outfit/{garment}"])
+    covered = sleeve_read("author-default-covered", boneRegion=region, garment=garment,
+                          unknown=0, protruding=0, depth=None, collapsedVertexRatio=1.0,
+                          bakedToRestScaleRatio=0.08, geometryFindings=[
+                              {"code": "regional_vertices_collapsed", "severity": "abnormal"}
+                          ])
     assert geometry_allows_acceptance(covered["result"])
     assert attempt(domain, owner, [covered])["harnessChecks"][0]["evidenceRef"] == "author-default-covered"
     assert covered["result"]["collapsedVertexRatio"] == 1.0
@@ -486,6 +523,6 @@ def test_current_outfit_coverage_does_not_clear_previously_exposed_collapse(prog
     domain, owner, _ = progress
     attach_local_check(domain, "forearm_left")
     exposed = authored_shrink_read("previous-exposed-limb", limbCoveringRendererPaths=[])
-    covered = authored_shrink_read("now-covered", limbCoveringRendererPaths=[f"{AVATAR}/Outfit/Sleeve"])
+    covered = sleeve_read("now-covered", unknown=0, protruding=0, depth=None, collapsedVertexRatio=1.0)
     with pytest.raises(AgentGatewayError, match="previous-exposed-limb"):
         attempt(domain, owner, [exposed, covered])

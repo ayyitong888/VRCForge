@@ -175,50 +175,62 @@ def _layer_pairs(result, key):
             yield tuple(path.strip("/") for path in paths), row
 
 
+def _covered_limb_paths(result):
+    if _region_parts(result.get("boneRegion"))[0] in _CLOTHING_FIT_REGIONS and _has_measured_limb_cover(result):
+        return {path.strip("/") for path in result["limbCoveringRendererPaths"]}
+    return set()
+
+
 def measured_layer_paths(result):
-    return {path for key in ("activeLayerPairs", "unmeasuredDeclaredPairs")
-            for paths, _ in _layer_pairs(result, key) for path in paths}
+    """Return layer paths in scope, including covers with no fit sample."""
+    return _covered_limb_paths(result) | {path for key in ("activeLayerPairs", "unmeasuredDeclaredPairs")
+                                         for paths, _ in _layer_pairs(result, key) for path in paths}
 
 
 def covered_limb_fit_readback(result):
     """Classify measurements against active clothing with skin weights on this limb."""
-    part, side = _region_parts(result.get("boneRegion"))
-    if not side or part not in _CLOTHING_FIT_REGIONS or not _has_measured_limb_cover(result):
+    covers = _covered_limb_paths(result)
+    if not covers:
         return []
     body = result["gameObjectPath"].strip("/")
     fit = ensure_dict(result.get("layerFit"))
     active = {layer.get("path", "").strip("/") for layer in map(ensure_dict, ensure_list(fit.get("declaredLayers")))
               if layer.get("active") is True and isinstance(layer.get("path"), str)}
-    covers = {path.strip("/") for path in result["limbCoveringRendererPaths"]} & active
     diameter = result.get("limbRestDiameterMm")
     limit = (_EXTREME_DEPTH_DIAMETER_RATIO * diameter
              if type(diameter) in (int, float) and math.isfinite(diameter) and diameter > 0 else None)
     reports = []
     for paths, pair in _layer_pairs(result, "activeLayerPairs"):
-        if paths[0] != body or body not in active or paths[1] not in covers:
+        if paths[0] != body or body not in active or paths[1] not in covers or paths[1] not in active:
             continue
         candidate, clear, protruding, unknown = (pair.get(name) for name in (
             "candidateVertexCount", "confirmedClearCount", "confirmedProtrudingCount", "indeterminateCount"))
         if not (all(type(count) is int and count >= 0 for count in (candidate, clear, protruding, unknown))
-                and candidate == clear + protruding + unknown):
+                and candidate > 0 and candidate == clear + protruding + unknown):
             continue
         depth = pair.get("maximumConfirmedDepthMm")
         if not (type(depth) in (int, float) and math.isfinite(depth) and depth > 0):
             depth = None
-        ratio = unknown / candidate if candidate else None
-        unreadable = ratio is None or ratio > 0.5
+        ratio = unknown / candidate
+        unreadable = ratio > 0.5
         extreme = bool(protruding and limit is not None and depth is not None and depth > limit)
         finding = ("extreme_depth" if extreme else
                    "indeterminate" if unreadable or protruding and (depth is None or limit is None) else
                    "advisory" if protruding else "clear_in_measured_scope")
         depth_text = f"最深 {depth:.2f} mm" if depth is not None else "无确认深度"
-        visibility = "没有可判读的采样点" if ratio is None else f"{ratio:.1%} 的点看不清"
         reports.append({
             "innerPath": paths[0], "outerPath": paths[1], "status": finding,
             "candidateVertexCount": candidate, "confirmedClearCount": clear, "confirmedProtrudingCount": protruding,
             "indeterminateCount": unknown, "indeterminateRatio": ratio, "maximumConfirmedDepthMm": depth,
             "extremeDepthLimitMm": limit, "visibility": "看不清" if unreadable else "至少半数可判读",
-            "message": f"确认穿出 {protruding} 点，{depth_text}，{visibility}。",
+            "message": f"确认穿出 {protruding} 点，{depth_text}，{ratio:.1%} 的点看不清。",
+        })
+    for outer in sorted(covers - {report["outerPath"] for report in reports}):
+        reports.append({
+            "innerPath": body, "outerPath": outer, "status": "indeterminate",
+            "candidateVertexCount": 0, "confirmedClearCount": 0, "confirmedProtrudingCount": 0,
+            "indeterminateCount": 0, "indeterminateRatio": None, "maximumConfirmedDepthMm": None,
+            "extremeDepthLimitMm": limit, "visibility": "看不清", "message": "没量到穿模样本，当前看不清。",
         })
     return reports
 
@@ -226,14 +238,14 @@ def covered_limb_fit_readback(result):
 def _layer_observations(result, target_layers, *, allow_covered_limb_advisory=False):
     fit = ensure_dict(result.get("layerFit"))
     active_pairs = list(_layer_pairs(result, "activeLayerPairs"))
-    covered = {(report["innerPath"], report["outerPath"]): report
-               for report in covered_limb_fit_readback(result)} if allow_covered_limb_advisory and _usable_sample(result) else {}
+    covered = {(report["innerPath"], report["outerPath"]): report for report in covered_limb_fit_readback(result)}
+    use_advisory = allow_covered_limb_advisory and _usable_sample(result)
     observed = {}
     for paths, pair in active_pairs:
         if not target_layers.issubset(paths):
             continue
-        if paths in covered:
-            report = covered[paths]
+        report = covered.get(paths)
+        if use_advisory and report and report["candidateVertexCount"] > 0:
             observed["layer_indeterminate", paths] = (report["status"] == "indeterminate"
                                                       or report["visibility"] == "看不清")
             observed["layer_protrusion_extreme", paths] = report["status"] == "extreme_depth"
@@ -256,7 +268,10 @@ def _layer_observations(result, target_layers, *, allow_covered_limb_advisory=Fa
     for paths, _ in _layer_pairs(result, "unmeasuredDeclaredPairs"):
         if target_layers.issubset(paths):
             observed["layer_indeterminate", paths] = True
-    if not target_layers and not covered and not any(observed.values()):
+    for paths, report in covered.items():
+        if report["candidateVertexCount"] == 0 and target_layers.issubset(paths):
+            observed["layer_indeterminate", paths] = True
+    if not target_layers and not (use_advisory and covered) and not any(observed.values()):
         if fit.get("status") in {"protrusion", "indeterminate"}:
             observed["layer_indeterminate", ()] = True
         elif fit.get("status") == "clear_in_measured_scope" and active_pairs:

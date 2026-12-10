@@ -4,12 +4,13 @@ from backend.agent.todo_gate_hooks import check_pre_write_pointer_gate
 from backend.agent.wardrobe_auto_checks import attach_wardrobe_auto_checks
 from backend.common.values import utc_now_iso
 from backend.context.engram_graph import regions_in, resolve_warning_slice
+from backend.tasks.todo_regional_geometry import covered_limb_fit_readback
 from backend.tasks.wardrobe_chest_evidence import EVIDENCE_KIND
 from backend.tasks.progress import ProgressEvidence
 from backend.tasks.todo_gates import project_lean_active_todo
 from backend.tasks.todo_wardrobe_evidence import ANIMATION_BINDINGS, FX_SCAN
 from backend.tools.contracts import AgentGatewayError
-from tests.test_regional_geometry_settlement import layer_pair, measurement
+from tests.test_regional_geometry_settlement import layer_pair, measurement, sleeve_read, unmeasured_sleeve_read
 from tests.test_todo_dual_gates_and_epoch import AVATAR, RENDERER, SCOPE, attempt, capture, check, progress, step
 
 CHEST = "chest_author_default_then_closeup"
@@ -186,8 +187,21 @@ def test_wardrobe_limb_requires_own_side_and_explicit_current_coverage_even_when
     opposite = measurement("other-side", boneRegion="forearm_right", limbCoveringRendererPaths=[])
     with pytest.raises(AgentGatewayError, match=LIMB):
         attempt(domain, owner, [photo, unknown, opposite])
-    covered = measurement("covered", limbCoveringRendererPaths=[f"{AVATAR}/Outfit/Sleeve"], collapsedVertexRatio=1.0)
+    covered = sleeve_read("covered", unknown=0, protruding=0, depth=None, collapsedVertexRatio=1.0)
     assert attempt(domain, owner, [photo, unknown, opposite, covered])["harnessChecks"][0]["evidenceRef"] == "covered"
+
+
+@pytest.mark.parametrize("case", ["zero_candidates", "no_layer_fit", "second_cover_unmeasured"])
+def test_wardrobe_cannot_settle_covered_limb_with_no_fit_samples(progress, case):
+    domain, owner, _ = progress
+    attach(domain, LIMB, "forearm_left")
+    photo = capture("forearm-photo", framingKind="region_closeup", focusRegion="arm_left")
+    receipt, missing = unmeasured_sleeve_read(case)
+    with pytest.raises(AgentGatewayError, match=f"{receipt['actionId']}.*layer_indeterminate"):
+        attempt(domain, owner, [photo, receipt])
+    assert domain.find("a", SCOPE)["harnessChecks"][0]["status"] == "open"
+    report, = [row for row in covered_limb_fit_readback(receipt["result"]) if row["outerPath"] == missing]
+    assert report["message"] == "没量到穿模样本，当前看不清。"
 
 
 def test_wardrobe_footwear_requires_verified_same_foot_shoe_surface_and_ground(progress):
