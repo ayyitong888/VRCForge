@@ -298,8 +298,13 @@ class PreparedOutfitImportPreparer:
         self._ports = ports
 
     def _path_identity(self, path: Path, label: str) -> dict[str, Any]:
-        from prepared_file_imports import capture_file_identity
-        return {"path": capture_file_identity(path.expanduser(), label=label)["path"]}
+        try:
+            identity, digest = self._ports.capture_regular_file(
+                path.expanduser(), label
+            )
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
+        return {**identity, "sha256": digest}
 
     @staticmethod
     def _expected_asset_paths(plan_payload: dict[str, Any]) -> list[str]:
@@ -405,6 +410,8 @@ class PreparedOutfitImportPreparer:
                 materializations.append(materialization)
                 identity = {
                     "path": str(temp_parent / target_name),
+                    "sha256": selected["sha256"],
+                    "size": selected["size"],
                 }
             else:
                 raw_path = str(raw.get("actualPackagePath") or "").strip()
@@ -603,6 +610,8 @@ class PreparedOutfitImportPreparer:
                 {
                     "projectPath": project_identity["projectPath"],
                     "unityPackagePath": item["identity"]["path"],
+                    "expectedSha256": item["identity"]["sha256"],
+                    "expectedSize": item["identity"]["size"],
                     "expectedAssetPaths": item["expectedAssetPaths"],
                     "interactive": False,
                 },
@@ -761,6 +770,12 @@ class PreparedOutfitImportApprovedWriteService:
             != str(project_identity["projectPath"]).replace("\\", "/")
             or str(payload.get("unityPackagePath") or "").replace("\\", "/")
             != str(identity["path"]).replace("\\", "/")
+            or identity.get("sha256")
+            and (
+                str(payload.get("expectedSha256") or "").strip().casefold()
+                != str(identity.get("sha256") or "").strip().casefold()
+                or payload.get("expectedSize") != identity.get("size")
+            )
         ):
             raise RuntimeError(
                 "Unity Core import receipt project/path did not match the prepared call."
@@ -1152,8 +1167,23 @@ class PreparedOutfitImportApprovedWriteService:
                             raise RuntimeError(
                                 "Prepared nested UnityPackage receipt is invalid."
                             )
-                        if str(receipt_identity.get("path") or "") != str(identity.get("path") or ""):
-                            raise RuntimeError("The materialized package path differs from the approved queue.")
+                        if (
+                            str(receipt_identity.get("path") or "")
+                            != str(identity.get("path") or "")
+                            or receipt_identity.get("size") != identity.get("size")
+                            or str(receipt_identity.get("sha256") or "").strip().casefold()
+                            != str(identity.get("sha256") or "").strip().casefold()
+                        ):
+                            raise RuntimeError("Prepared nested UnityPackage receipt drifted from approval.")
+                        self._ports.verify_regular_file(
+                            {
+                                key: value
+                                for key, value in receipt_identity.items()
+                                if key != "sha256"
+                            },
+                            str(identity.get("sha256") or ""),
+                            "Prepared nested UnityPackage",
+                        )
                     else:
                         folder_identity = (
                             item.get("folderRootIdentity")
@@ -1176,6 +1206,8 @@ class PreparedOutfitImportApprovedWriteService:
                 expected = {
                     "projectPath": project_identity["projectPath"],
                     "unityPackagePath": identity["path"],
+                    "expectedSha256": identity.get("sha256"),
+                    "expectedSize": identity.get("size"),
                     "expectedAssetPaths": expected_asset_paths,
                     "interactive": False,
                 }
