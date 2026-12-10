@@ -39,6 +39,7 @@ namespace VRCForge.Editor
         [Serializable]
         private sealed class ScanResult
         {
+            public bool ok = true;
             public string avatarPath;
             public string[] blendshapeNames;
             public RendererResult[] renderers;

@@ -133,7 +133,7 @@ namespace VRCForge.Editor
                 var payload = new
                 {
                     schema = "vrcforge.blendshape_impact.v1", avatarPath = ComponentCrudCore.GetHierarchyPath(avatar.transform),
-                    readOnly = true, mutationStarted = false, totalShapeCount = selected.Count,
+                    ok = true, readOnly = true, mutationStarted = false, totalShapeCount = selected.Count,
                     analyzedShapeCount = page.Count, offset, limit, hasMore = more,
                     nextOffset = more ? (int?)(offset + page.Count) : null,
                     rendererCoverage = coverage, analyses,

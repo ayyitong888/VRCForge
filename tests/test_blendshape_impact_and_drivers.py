@@ -99,11 +99,21 @@ def test_registered_reader_uses_exact_core_contract(monkeypatch, tool, core, opt
 
     def read(settings, name, params, *, preserve_tool_error):
         calls.append((settings.project_path, name, params, preserve_tool_error))
-        return SimpleNamespace(payload={"structuredContent": {"success": True, "data": {"avatarPath": AVATAR}}})
+        return SimpleNamespace(payload={"structuredContent": {"success": True, "data": {"ok": True, "avatarPath": AVATAR}}})
 
     monkeypatch.setattr(inspection, "invoke_unity_mcp", read)
     assert definition.handler(arguments) == {"avatarPath": AVATAR, "ok": True}
     assert calls == [(arguments["projectPath"], core, {"avatarPath": AVATAR, **options}, True)]
+
+
+@pytest.mark.parametrize("core", ["vrc_inspect_blendshape_impact", "vrc_scan_blendshape_drivers"])
+@pytest.mark.parametrize("payload", [{}, {"avatarPath": AVATAR}, {"ok": "true"}])
+def test_fact_reader_requires_a_boolean_outcome(monkeypatch, core, payload):
+    monkeypatch.setattr(inspection, "load_dashboard_settings", lambda request: request)
+    monkeypatch.setattr(inspection, "invoke_unity_mcp", lambda *args, **kwargs: SimpleNamespace(
+        payload={"structuredContent": {"success": True, "data": payload}}))
+    receipt = inspection.read_blendshape_facts_sync(core, {"projectPath": "D:/UnityFixture", "avatarPath": AVATAR})
+    assert receipt["ok"] is False and receipt["errorCode"] == "blendshape_fact_receipt_incomplete"
 
 
 def impact(*, renderer=RENDERER, shape="Fit", region="forearm_left", complete=True):

@@ -332,7 +332,9 @@ def read_blendshape_facts_sync(command: str, params: dict[str, Any]) -> dict[str
     payload = ensure_dict_payload(backend_values.extract_tool_result_payload(
         invoke_unity_mcp(settings, command, request, preserve_tool_error=True)
     ), command)
-    payload.setdefault("ok", payload.get("success") is not False)
+    if type(payload.get("ok")) is not bool:
+        return {**payload, "ok": False, "errorCode": "blendshape_fact_receipt_incomplete",
+                "error": "Core did not provide an explicit outcome for this BlendShape read."}
     return payload
 
 
