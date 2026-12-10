@@ -87,11 +87,10 @@
       "runtimeInjectedArguments": [
         "expectedProjectPath",
         "expectedSceneHandle",
-        "expectedSceneName",
-        "expectedSceneWasDirty",
-        "expectedRootObjectCount",
-        "expectedSceneHierarchyDigest",
-        "expectedPreviewDigest"
+        "previewSceneHandle",
+        "expectedSceneRevision",
+        "expectedSceneRevisionEpoch",
+        "expectedSceneLifetime"
       ],
       "requiredFixtures": [
         "fresh disposable Unity project with exactly one active unsaved scene",
@@ -106,7 +105,8 @@
         "scenePath",
         "sceneGuid",
         "sceneFileDigest",
-        "sceneMetaDigest"
+        "sceneMetaIdentity",
+        "sceneRevision"
       ],
       "cleanup": "Restore the pre-write checkpoint only after explicit approval; verify the created scene and metadata are absent."
     },

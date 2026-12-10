@@ -457,6 +457,10 @@ namespace VRCForge.Editor
             [VRCForgeInput("Unity handle of the scene in the approved preview.", IsRequired = false)] public int? previewSceneHandle { get; set; }
             [VRCForgeInput("Asset GUIDs bound to the approved preview.", IsRequired = false)] public string[] targetAssetGuids { get; set; }
             [VRCForgeInput("Expected active Unity project root.", IsRequired = false)] public string expectedProjectPath { get; set; } = "";
+            [VRCForgeInput("Expected scene handle from the approved preview.", IsRequired = false)] public int? expectedSceneHandle { get; set; }
+            [VRCForgeInput("Expected event-backed in-memory scene revision.", IsRequired = false)] public long? expectedSceneRevision { get; set; }
+            [VRCForgeInput("Expected scene observer epoch from the approved preview.", IsRequired = false)] public string expectedSceneRevisionEpoch { get; set; } = "";
+            [VRCForgeInput("Expected open-scene lifetime token from the approved preview.", IsRequired = false)] public string expectedSceneLifetime { get; set; } = "";
         }
 
         public static object HandleCommand(JObject @params)
@@ -481,7 +485,7 @@ namespace VRCForge.Editor
                         snapshot.ToPayload(true));
                 }
 
-                VerifyExpected(parameters);
+                VerifyExpected(parameters, snapshot);
                 if (!NewSceneSaveAssets.SaveScene(snapshot.Scene, snapshot.ScenePath))
                 {
                     mutationStarted = SceneObjectCopyCore.AssetOrMetaExists(snapshot.ScenePath)
@@ -517,7 +521,11 @@ namespace VRCForge.Editor
                         sceneName = loaded.name ?? string.Empty,
                         sceneWasDirty = snapshot.SceneWasDirty,
                         rootObjectCount = loaded.rootCount,
+                        sceneRevision = snapshot.SceneRevision,
+                        sceneRevisionEpoch = snapshot.SceneRevisionEpoch,
+                        sceneLifetime = snapshot.SceneLifetime,
                         sceneFileIdentity = evidence.File.Identity,
+                        sceneFileDigest = evidence.File.Digest,
                         sceneMetaIdentity = evidence.Meta.Identity
                     });
             }
@@ -584,12 +592,13 @@ namespace VRCForge.Editor
                 SceneName = active.name ?? string.Empty,
                 SceneWasDirty = active.isDirty,
                 RootObjectCount = active.rootCount,
-                ProjectPath = ProjectRoot()
+                ProjectPath = ProjectRoot(),
+                Revision = SceneRevisionTracker.Capture(active)
             };
             return snapshot;
         }
 
-        private static void VerifyExpected(JObject parameters)
+        private static void VerifyExpected(JObject parameters, SceneSaveSnapshot snapshot)
         {
             var expectedProjectPath = parameters["expectedProjectPath"]?.ToString() ?? string.Empty;
             if (!string.IsNullOrWhiteSpace(expectedProjectPath)
@@ -597,6 +606,17 @@ namespace VRCForge.Editor
             {
                 throw new SceneObjectCopyException("The active Unity project changed before saving.", false, true);
             }
+            var expectedRevision = parameters.Value<long?>("expectedSceneRevision");
+            if (!expectedRevision.HasValue)
+                throw new SceneObjectCopyException("The scene revision approval is missing.", false, true);
+            var expectedHandle = parameters.Value<int?>("expectedSceneHandle");
+            if (!expectedHandle.HasValue || expectedHandle.Value != snapshot.SceneHandle)
+                throw new SceneObjectCopyException("The target scene handle changed before saving.", false, true);
+            SceneRevisionTracker.Verify(
+                snapshot.Scene,
+                parameters["expectedSceneRevisionEpoch"]?.ToString() ?? string.Empty,
+                parameters["expectedSceneLifetime"]?.ToString() ?? string.Empty,
+                expectedRevision.Value);
         }
 
         private static object MutationFailure(string code, string message, bool mutationStarted, Exception exception = null)
@@ -630,6 +650,11 @@ namespace VRCForge.Editor
             internal string SceneName = string.Empty;
             internal bool SceneWasDirty;
             internal int RootObjectCount;
+            internal SceneRevisionTracker.Snapshot Revision;
+
+            internal long SceneRevision => Revision?.Revision ?? 0;
+            internal string SceneRevisionEpoch => Revision?.Epoch ?? string.Empty;
+            internal string SceneLifetime => Revision?.Lifetime ?? string.Empty;
 
             internal object ToPayload(bool preview)
             {
@@ -652,6 +677,9 @@ namespace VRCForge.Editor
                     sceneName = SceneName,
                     sceneWasDirty = SceneWasDirty,
                     rootObjectCount = RootObjectCount,
+                    sceneRevision = SceneRevision,
+                    sceneRevisionEpoch = SceneRevisionEpoch,
+                    sceneLifetime = SceneLifetime,
                     saveScope = "scene_and_approved_assets",
                     dirtyAssets = NewSceneSaveAssets.RemainingDirtyAssets(),
                     targetExists = false,
