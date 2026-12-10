@@ -25,7 +25,7 @@
     "reviewEditor": "Unity に戻り、読み込み中か、確認を待つメッセージが出ていないか見てください。",
     "moreGuidance": "解決しないとき",
     "title": "Unity ツールを実行できません",
-    "compileErrors": "Unity プロジェクトにコンパイルエラーがあります。Unity Console を開き、最初の赤いコンパイルエラーを解決してください。コンパイルの完了後に接続を再確認してください。",
+    "compileErrors": "Unity プロジェクトにコンパイルエラーがあり、Core を起動できません。Unity Console を開き、最初の赤いコンパイルエラーを解決してください。コンパイルの完了後に接続を再確認してください。",
     "missingCore": "選択したプロジェクトの Core が未導入または不完全です。App と同じバージョンの GitHub Release から VRCForge.unitypackage を取得し、このプロジェクトで Import All を選択してコンパイルの完了を待ってください。",
     "connection": "左側で選んだプロジェクトを Unity で開き、読み込みが終わったら更新してください。",
     "busy": "Unity は別のリクエストを処理中です。現在の操作が終了してから接続を再確認してください。同じ操作を重複して開始しないでください。",

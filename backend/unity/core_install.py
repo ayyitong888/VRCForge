@@ -20,6 +20,7 @@ from backend.common.paths import path_is_reparse_or_link
 from backend.common.values import ensure_dict
 from backend.tools.contracts import AgentGatewayError
 from backend.workspace import processes as workspace_processes, projects as workspace_projects
+from core_upgrade_readiness import CORE_COMPILE_FAILURE_MESSAGE, core_compile_failure_guidance
 from unity_mcp_core_client import probe_unity_mcp_core_diagnostics
 from unity_mcp_tool_contract import CORE_UPDATE_REQUIRED_CAUSE, CORE_UPDATE_REQUIRED_MESSAGE, is_outdated_core_tool_contract
 
@@ -691,7 +692,8 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
         "processIdentityStatus": process_identity,
         "toolExecutionStatus": "failed" if status.startswith("compile_failed") else "ok",
         **({"errorCode": status,
-            "error": f"Unity compilation reported {error_count} error(s). See console.errors for diagnostics."}
+            "error": f"Unity compilation reported {error_count} error(s). See console.errors for diagnostics.",
+            **core_compile_failure_guidance()}
            if status.startswith("compile_failed") else {}),
         **startup_route,
         "expectedCompiledIdentity": expected,

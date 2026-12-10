@@ -32,6 +32,9 @@ from backend.unity import (
 )
 from backend.workspace.connection import build_agent_connection_request
 from backend.workspace import processes as workspace_processes, selection as workspace_selection
+from core_upgrade_readiness import (
+    CORE_COMPILE_BLOCKER, CORE_COMPILE_FAILURE_INSTRUCTION, CORE_COMPILE_FAILURE_MESSAGE, core_compile_failure_guidance,
+)
 from dashboard_api_models import ConnectionRequest, DiagnosticsConfigRequest, ShaderMaterialScanRequest, SupportBundleRequest, UnityMcpRepairRequest
 from diagnostic_safety import TRACE_REQUIRES_DEVELOPER_OPTIONS, available_log_levels, build_safety_posture
 from doctor_service import DoctorService, DoctorServiceError, PhaseLog
@@ -1128,6 +1131,8 @@ class Diagnostics:
         while time.monotonic() < deadline:
             status = self.unity_status.build_unity_status_snapshot(settings, project_root)
             latest = self._unity_repair_status_summary(status, project_root)
+            if latest.get("blockerCode") == CORE_COMPILE_BLOCKER:
+                return False, latest
             if workspace_processes.unity_repair_tools_ready(latest):
                 return True, latest
             if poll_interval_seconds > 0:
@@ -1170,6 +1175,13 @@ class Diagnostics:
             settings = self.load_settings(ConnectionRequest(settings_path=str(workspace_selection.DASHBOARD_STATE.settings_path)))
             status = self.unity_status.build_unity_status_snapshot(settings, project_root)
             summary = self._unity_repair_status_summary(status, project_root)
+            if summary["blockerCode"] == CORE_COMPILE_BLOCKER:
+                return {
+                    "ok": False, "schema": "vrcforge.unity_mcp_repair.v1", "status": "needs_user_action",
+                    "generatedAt": generated_at, "projectPath": str(project_root), "before": summary, "after": summary,
+                    "phases": [doctor_checks._repair_phase("unity_compile", "warning", CORE_COMPILE_FAILURE_MESSAGE + " " + CORE_COMPILE_FAILURE_INSTRUCTION)],
+                    **core_compile_failure_guidance(),
+                }
             if not status["connected"] and status.get("unityMcpPackageVersion") == "":
                 phases.append(
                     doctor_checks._repair_phase(
@@ -1209,16 +1221,19 @@ class Diagnostics:
                 "open_unity", "ok", "Started the matching Unity Editor." if changed else "The selected project is already open.",
             ))
             ready, after = self.wait_for_unity_tools_ready(settings, project_root, request.wait_seconds)
+            compilation_failed = after.get("blockerCode") == CORE_COMPILE_BLOCKER
             detail = after.get("error") or (after.get("readiness") or {}).get("blockerCode")
-            phases.append(doctor_checks._repair_phase(
-                "core_ready", "ok" if ready else "warning",
-                "The selected project's Core is ready." if ready else "The selected project's Core is not ready yet.",
-                detail,
-            ))
-            return {
+            phases.append(
+                doctor_checks._repair_phase("unity_compile", "warning", CORE_COMPILE_FAILURE_MESSAGE + " " + CORE_COMPILE_FAILURE_INSTRUCTION)
+                if compilation_failed else doctor_checks._repair_phase(
+                    "core_ready", "ok" if ready else "warning",
+                    "The selected project's Core is ready." if ready else "The selected project's Core is not ready yet.", detail,
+                )
+            )
+            result = {
                 "ok": ready,
                 "schema": "vrcforge.unity_mcp_repair.v1",
-                "status": "repaired" if ready else "failed",
+                "status": "repaired" if ready else "needs_user_action" if compilation_failed else "failed",
                 "changed": changed,
                 "generatedAt": generated_at,
                 "projectPath": str(project_root),
@@ -1226,6 +1241,9 @@ class Diagnostics:
                 "before": summary,
                 "after": after,
             }
+            if compilation_failed:
+                result.update(core_compile_failure_guidance())
+            return result
         except Exception as exc:  # noqa: BLE001 - Doctor repair should report actionable failure instead of crashing the UI.
             phases.append(doctor_checks._repair_phase("repair", "error", str(exc)))
             return {

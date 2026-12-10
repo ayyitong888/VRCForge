@@ -25,7 +25,7 @@
     "reviewEditor": "切回 Unity，看看项目是否还在加载，或有提示等你处理。",
     "moreGuidance": "更多排查方法",
     "title": "Unity 暂时无法执行工具",
-    "compileErrors": "Unity 项目有编译错误。请打开 Unity 的 Console，先处理第一条红色编译错误，等编译完成后再检查连接。",
+    "compileErrors": "工程里有编译错误，Core 起不来。请打开 Unity 的 Console，先处理第一条红色编译错误，等编译完成后再检查连接。",
     "missingCore": "所选项目中的 Core 文件不完整或尚未安装。请从与 App 同版本的 GitHub Release 下载 VRCForge.unitypackage，在这个项目中 Import All，并等待编译完成。",
     "connection": "请用 Unity 打开左侧选中的项目，等它加载完，再点「刷新」。",
     "busy": "Unity 正忙于另一个请求。请等待当前操作结束后再检查连接，不要重复启动操作。",

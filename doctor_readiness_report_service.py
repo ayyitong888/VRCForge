@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from core_upgrade_readiness import CORE_COMPILE_BLOCKER, CORE_COMPILE_FAILURE_INSTRUCTION, CORE_COMPILE_FAILURE_MESSAGE
 
 def _dependency_check(
     make_check: Callable[..., dict[str, Any]], components: dict[str, Any],
@@ -73,6 +74,11 @@ class DoctorReadinessReportService:
         permission = self._ports.safe_permission_state()
         selected_project_value = self._ports.selected_project_path_from_health(health) if project_path is None else project_path
         selected_project = Path(selected_project_value) if selected_project_value else None
+        component = components.get("vrcForgeUnityTools")
+        tools_status = component if isinstance(component, dict) else {}
+        tool_detail = tools_status.get("detail")
+        readiness = tool_detail.get("readiness") if isinstance(tool_detail, dict) else None
+        compile_failed = isinstance(readiness, dict) and readiness.get("blockerCode") == CORE_COMPILE_BLOCKER
 
         checks: list[dict[str, Any]] = [
             self._ports.doctor_check(
@@ -117,9 +123,10 @@ class DoctorReadinessReportService:
                 actions=["repair_unity_bridge", "retry", "open_logs", "copy_diagnostic_summary"], fixable=True,
             ),
             self._ports.doctor_check_from_component(
-                "unity.tools", "VRCForge Unity tools", components.get("vrcForgeUnityTools"),
+                "unity.tools", "VRCForge Unity tools",
+                {**tools_status, "status": "error", "message": CORE_COMPILE_FAILURE_MESSAGE} if compile_failed else component,
                 "VRCForge uses predefined Unity tools for live editor access; Doctor only checks that the tool surface is registered.",
-                "Repair the VRCForge plugin and wait for Unity compile to finish.",
+                CORE_COMPILE_FAILURE_INSTRUCTION if compile_failed else "Repair the VRCForge plugin and wait for Unity compile to finish.",
             ),
             _dependency_check(
                 self._ports.doctor_check, components, "vrchatSdk", "package.vrchat_sdk", "VRChat Avatar SDK",

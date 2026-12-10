@@ -5,6 +5,24 @@ from os.path import normcase, normpath
 from time import monotonic
 
 from agent_tool_wait import await_tool_observation
+from tool_failure_guidance import instruction
+
+
+CORE_COMPILE_BLOCKER = "unity_compile_errors"
+CORE_COMPILE_FAILURE_MESSAGE = "The Unity project has compilation errors. Core cannot load until they are resolved."
+CORE_COMPILE_FAILURE_INSTRUCTION = (
+    "Open the selected project's Unity Console and fix its first compiler error, then check Core again. "
+    "To roll back an upgrade, request the approved Core restore with the original install receipt."
+)
+
+
+def core_compile_failure_guidance() -> dict:
+    return {
+        "recommendedAction": "fix_unity_compile_errors",
+        "what": "Unity Core did not finish loading for this project.",
+        "why": CORE_COMPILE_FAILURE_MESSAGE,
+        "next": instruction(CORE_COMPILE_FAILURE_INSTRUCTION),
+    }
 
 
 def core_update_action(project_path: str) -> dict:

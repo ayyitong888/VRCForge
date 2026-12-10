@@ -25,7 +25,7 @@
     "reviewEditor": "Switch to Unity and check whether the project is still loading or waiting for you to respond.",
     "moreGuidance": "More ways to fix this",
     "title": "Unity tools are not ready",
-    "compileErrors": "The Unity project has compilation errors. Open Unity Console, resolve the first red compilation error, then wait for compilation to finish before checking the connection again.",
+    "compileErrors": "Unity Core cannot start because the project has compilation errors. Open Unity Console, resolve the first red compilation error, then check the connection again after compilation finishes.",
     "missingCore": "Core is missing or incomplete in the selected project. Download VRCForge.unitypackage from the same GitHub Release as the App, choose Import All in this project, and wait for compilation to finish.",
     "connection": "Open the project selected on the left in Unity. Once it finishes loading, refresh the connection.",
     "busy": "Unity is busy with another request. Wait for the current operation to finish before checking the connection again; do not start duplicate operations.",

@@ -4,7 +4,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from core_upgrade_readiness import compile_snapshot_is_fresh, core_update_action
+from core_upgrade_readiness import (
+    CORE_COMPILE_BLOCKER, CORE_COMPILE_FAILURE_MESSAGE, compile_snapshot_is_fresh,
+    core_compile_failure_guidance, core_update_action,
+)
 from unity_mcp_core_client import UnityMcpCoreClient, UnityMcpCoreError
 from unity_editor_window_probe import probe_unity_reload_dialog
 from unity_mcp_tool_contract import (
@@ -172,7 +175,7 @@ class UnityStatusService:
         settings = settings or self._ports.load_settings()
         status = self.build_unity_status_snapshot(settings)
         result = dict(status["tools"])
-        if not status.get("connected") or status.get("causeCode") in {
+        if not status.get("connected") or status.get("blockerCode") == CORE_COMPILE_BLOCKER or status.get("causeCode") in {
             CORE_UPDATE_REQUIRED_CAUSE, CORE_CONTRACT_UNKNOWN_CAUSE,
         }:
             return result
@@ -270,8 +273,7 @@ class UnityStatusService:
                     or compile_snapshot.get("errorCount", 0) > 0
                 )
             ):
-                status["executionReady"] = False
-                status["blockerCode"] = "unity_compile_errors"
+                return _with_compile_error_status(status)
             revision = core_info.get("toolContractVersion")
             blocker = core_tool_contract_blocker(revision)
             unknown_revision = blocker is not None and blocker[0] == CORE_CONTRACT_UNKNOWN_CAUSE
@@ -328,6 +330,15 @@ class UnityStatusService:
             }
             status["readiness"] = self.readiness(status)
             return status
+
+
+def _with_compile_error_status(status: dict[str, Any]) -> dict[str, Any]:
+    status.update(executionReady=False, blockerCode=CORE_COMPILE_BLOCKER, causeCode=CORE_COMPILE_BLOCKER,
+                  error=CORE_COMPILE_FAILURE_MESSAGE, **core_compile_failure_guidance())
+    status["tools"].update(ok=False, causeCode=CORE_COMPILE_BLOCKER, error=CORE_COMPILE_FAILURE_MESSAGE)
+    status["readiness"] = UnityStatusService.readiness(status)
+    return status
+
 
 def _core_update_tool_status(project_path: str, cause: str, message: str) -> dict[str, Any]:
     return {"ok": False, "error": message, "causeCode": cause,
