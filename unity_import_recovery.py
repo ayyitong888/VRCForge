@@ -143,7 +143,7 @@ def _verify_operation_sources(journal: dict, package: str) -> list[dict]:
     member, owned = selected[0], receipt["ownedFiles"][0]
     _require(_same_path(parent / member["targetName"], package) and _same_path(owned.get("path"), package),
              "Owned source differs from its selected archive member.")
-    verify_regular_file({k: v for k, v in owned.items() if k != "sha256"}, owned["sha256"], label="Recovery owned package", require_digest=True)
+    verify_regular_file({k: v for k, v in owned.items() if k != "sha256"}, member["sha256"], label="Recovery owned package", require_digest=True)
     return receipts
 
 
@@ -411,6 +411,8 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
                                                         {**identity, "path": status["unityPackagePath"]}, paths)
     assets = PreparedOutfitImportApprovedWriteService._asset_receipts(status, paths)
     before, digest = capture_regular_file(Path(package), label="Recovery import source")
+    approved_digest = calls[0].arguments.get("expectedSha256")
+    _require(approved_digest is None or digest == approved_digest, "Recovery import source differs from the approved SHA-256.")
     # Verify receipt GUIDs against both the package and the persisted metadata.
     source_guids = {}
     try:

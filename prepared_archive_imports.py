@@ -363,6 +363,7 @@ def _owned_file_record(path: Path, handle: Any, digest: str | None) -> dict[str,
     metadata = os.fstat(handle.fileno())
     return {
         "path": str(path.resolve()), "device": int(metadata.st_dev), "inode": int(metadata.st_ino),
+        "attributes": int(getattr(metadata, "st_file_attributes", 0) or 0),
         "size": int(metadata.st_size), "mtimeNs": int(metadata.st_mtime_ns),
         "sha256": digest,
     }
