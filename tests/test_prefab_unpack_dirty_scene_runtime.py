@@ -135,11 +135,12 @@ def test_unpack_handler_checks_identity_before_resolver_then_consumes_receipt_an
     block = source[source.index("public static class UnpackPrefabTool"):]
     handler = _method(block, r"public static object HandleCommand\(JObject @params\)")
     resolver = handler.index("ComponentCrudCore.ResolveSavedSceneFor(go)")
-    assert "expectedAssetDependencyHash" not in Path("Assets/VRCForge/Editor/Generic/UnityAssetPrefabCrud.cs").read_text(encoding="utf-8")
+    assert "expectedAssetDependencyHashes" in Path("Assets/VRCForge/Editor/Generic/UnityAssetPrefabCrud.cs").read_text(encoding="utf-8")
     for guard in ("expectedGlobalObjectId", "expectedPrefabGuid", "expectedScenePath", "IsOutermostPrefabInstanceRoot(go)"):
         assert handler.index(guard) < resolver, f"{guard} must precede scene resolver"
     identity_check = handler.index("VRCForgeApprovedObjectReceipt.Matches(p.targetGlobalObjectId, go)")
-    assert resolver < identity_check < handler.index("PrefabUtility.UnpackPrefabInstance(")
+    dependency_check = handler.index("AssetDependencyVersions.Verify(")
+    assert resolver < identity_check < dependency_check < handler.index("PrefabUtility.UnpackPrefabInstance(")
     assert handler.index("PrefabUtility.UnpackPrefabInstance(") < handler.index("ComponentCrudCore.MarkSceneDirtyAndResolve(beforeScene)")
     assert 'Undo.SetCurrentGroupName("VRCForge: Unpack Prefab");' in handler
     assert "EditorSceneManager.SaveScene" not in handler

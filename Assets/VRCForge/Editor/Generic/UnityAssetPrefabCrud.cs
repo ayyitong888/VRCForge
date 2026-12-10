@@ -476,6 +476,7 @@ namespace VRCForge.Editor
 
                 var prefabAssetType = PrefabUtility.GetPrefabAssetType(asset);
                 var isPrefab = prefabAssetType != PrefabAssetType.NotAPrefab && asset is GameObject;
+                var assetDependencyHashes = isPrefab ? AssetDependencyVersions.Capture(asset) : null;
                 TryBuildOpenEditorState(
                     path,
                     p.includeLiveInspection,
@@ -512,6 +513,7 @@ namespace VRCForge.Editor
                     prefabRootName,
                     prefabChildCount,
                     prefabComponentCount,
+                    assetDependencyHashes,
                     isOpenInEditor,
                     isOpenDirtyInEditor
                 };
@@ -1418,6 +1420,9 @@ namespace VRCForge.Editor
             [VRCForgeInput("Optional exact prefab asset GUID expected before unpacking.", IsRequired = false)]
             public string expectedPrefabGuid { get; set; } = "";
 
+            [VRCForgeInput("Exact recursive dependency path-to-hash map returned by the authoritative preview.", IsRequired = false)]
+            public JObject expectedAssetDependencyHashes { get; set; }
+
             [VRCForgeInput("Optional exact scene path expected before unpacking.", IsRequired = false)]
             public string expectedScenePath { get; set; } = "";
 
@@ -1452,6 +1457,11 @@ namespace VRCForge.Editor
                 var prefabGuid = string.IsNullOrEmpty(prefabPath) ? "" : AssetDatabase.AssetPathToGUID(prefabPath);
                 if (!string.IsNullOrWhiteSpace(p.expectedPrefabGuid) && !string.Equals(prefabGuid, p.expectedPrefabGuid.Trim(), StringComparison.OrdinalIgnoreCase))
                     return VRCForgeToolResult.Failed("Prefab asset GUID drifted from the approved expectation.");
+                UnityEngine.Object prefabAsset = string.IsNullOrEmpty(prefabPath)
+                    ? null
+                    : AssetDatabase.LoadMainAssetAtPath(prefabPath);
+                if (!string.IsNullOrEmpty(prefabPath) && prefabAsset == null)
+                    return VRCForgeToolResult.Failed("The prefab asset could not be loaded for dependency verification.");
                 var scenePath = go.scene.path;
                 if (!string.IsNullOrWhiteSpace(p.expectedScenePath)
                     && !string.Equals(scenePath, p.expectedScenePath.Trim(), StringComparison.Ordinal))
@@ -1480,6 +1490,7 @@ namespace VRCForge.Editor
                         unpackMode = modeLabel
                         , globalObjectId
                         , prefabGuid
+                        , assetDependencyHashes = AssetDependencyVersions.Capture(prefabAsset)
                         , scenePath
                     };
                     return VRCForgeToolResult.Completed(
@@ -1490,6 +1501,16 @@ namespace VRCForge.Editor
                 beforeScene = ComponentCrudCore.ResolveSavedSceneFor(go);
                 if (!VRCForgeApprovedObjectReceipt.Matches(p.targetGlobalObjectId, go))
                     return VRCForgeToolResult.TargetChanged("The outfit instance changed before unpacking.");
+                if (p.expectedAssetDependencyHashes == null)
+                    return VRCForgeToolResult.TargetChanged("The approved prefab dependency hashes are missing.");
+                try
+                {
+                    AssetDependencyVersions.Verify(p.expectedAssetDependencyHashes, prefabAsset);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    return VRCForgeToolResult.TargetChanged(ex.Message);
+                }
 
                 var before = new
                 {
@@ -1575,6 +1596,7 @@ namespace VRCForge.Editor
                         , previousGlobalObjectId = globalObjectId
                         , globalObjectId = readbackGlobalObjectId
                         , prefabGuid
+                        , assetDependencyHashes = p.expectedAssetDependencyHashes
                         , scenePath
                         , sceneMutationJournalId = journalEntryId
                         , coreInstanceId = SceneMutationJournal.EffectiveInstanceId

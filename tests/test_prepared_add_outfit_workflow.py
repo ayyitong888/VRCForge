@@ -29,6 +29,10 @@ from tests.external_mcp_approval_support import review_external_proposal
 
 GUID = "a" * 32
 DEPENDENCY_HASH = "b" * 32
+DEPENDENCY_HASHES = {
+    "Assets/Outfits/Hoodie.prefab": DEPENDENCY_HASH,
+    "Assets/Outfits/Hoodie.mat": "c" * 32,
+}
 WARDROBE_FINGERPRINT = "c" * 64
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -63,6 +67,7 @@ def _read_mock(project: Path, state: dict[str, bool], write_calls: list[tuple[st
                 "assetPath": "Assets/Outfits/Hoodie.prefab",
                 "guid": GUID,
                 "dependencyHash": DEPENDENCY_HASH,
+                "assetDependencyHashes": DEPENDENCY_HASHES,
                 "name": "Hoodie",
                 "assetType": "UnityEngine.GameObject",
                 "prefabAssetType": "Regular",
@@ -643,6 +648,25 @@ def test_add_outfit_optional_unpack_freezes_one_nonce_and_exact_order(tmp_path: 
     result = composition.PREPARED_ADD_OUTFIT_APPROVED_WRITE.execute(prepared)
     assert result["ok"] is True
     assert [tool for tool, _arguments in write_calls] == [tool for tool, _arguments in calls]
+
+
+def test_add_outfit_unpack_uses_authoritative_asset_dependency_map_not_caller_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _project(tmp_path)
+    state = {"created": False, "wardrobe_added": False, "target_drift": False}
+    _patch_outfit_core(monkeypatch, _read_mock(project, state, []))
+    prepared, _preview = composition.PREPARED_ADD_OUTFIT_PREPARER.prepare({
+        "projectPath": str(project),
+        "avatarPath": "Avatar",
+        "assetPath": "Assets/Outfits/Hoodie.prefab",
+        "outfitName": "Hoodie",
+        "unpackPrefab": True,
+        "assetDependencyHashes": {"Assets/forged.prefab": "d" * 32},
+    }, None)
+    unpack = next(arguments for tool, arguments in build_prepared_execution_plan(prepared)
+                  if tool == "vrc_unpack_prefab")
+    assert unpack["expectedAssetDependencyHashes"] == DEPENDENCY_HASHES
 
 
 def test_setup_continuation_rejection_stops_wardrobe_and_requires_recovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

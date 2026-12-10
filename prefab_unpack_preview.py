@@ -7,6 +7,7 @@ import re
 from typing import Any, Callable
 
 from agent_tool_result_contract import normalize_agent_tool_result
+from backend.unity.asset_dependency_versions import normalize_asset_dependency_hashes
 from unity_execution_plans_scene import build_unpack_prefab_request
 
 
@@ -84,10 +85,29 @@ def prepare_unpack_prefab(
         raise PrefabUnpackPreviewError("Core prefab preview is missing a stable prefab identity.", payload)
     if expected_object.get("globalObjectId") and global_id != expected_object["globalObjectId"]:
         raise PrefabUnpackPreviewError("Core prefab object identity differs from the bound target.", payload)
+    try:
+        dependency_hashes = normalize_asset_dependency_hashes(payload.get("assetDependencyHashes"))
+    except ValueError as exc:
+        raise PrefabUnpackPreviewError(
+            "Core prefab preview is missing a complete asset dependency hash map.", payload
+        ) from exc
+    if not dependency_hashes:
+        raise PrefabUnpackPreviewError("Core prefab preview has no asset dependency hashes.", payload)
     guards = {"expectedGlobalObjectId": global_id, "expectedPrefabGuid": guid,
-              "expectedScenePath": resolved_scene_path}
+              "expectedScenePath": resolved_scene_path,
+              "expectedAssetDependencyHashes": dependency_hashes}
     for key, value in guards.items():
-        if key in arguments and arguments[key] != value:
+        if key not in arguments:
+            continue
+        if key == "expectedAssetDependencyHashes":
+            try:
+                existing = normalize_asset_dependency_hashes(arguments[key])
+            except ValueError as exc:
+                raise PrefabUnpackPreviewError(f"Prefab preview drifted from {key}.", payload) from exc
+            if existing != value:
+                raise PrefabUnpackPreviewError(f"Prefab preview drifted from {key}.", payload)
+            continue
+        if arguments[key] != value:
             raise PrefabUnpackPreviewError(f"Prefab preview drifted from {key}.", payload)
     arguments.update(guards)
     arguments.update({"gameObjectPath": path, "mode": request["mode"], "preview": False})

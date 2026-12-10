@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from approved_unity_execution import current_approved_unity_execution
+from backend.unity.asset_dependency_versions import normalize_asset_dependency_hashes
 
 import copy
 from dataclasses import dataclass
@@ -79,13 +80,21 @@ def canonical_add_outfit_asset(payload: dict[str, Any]) -> dict[str, Any]:
         or any(character not in "0123456789abcdef" for character in guid)
     ):
         raise RuntimeError("Add Outfit prefab asset identity is incomplete or invalid.")
-    return {
+    result = {
         "assetPath": asset_path,
         "guid": guid,
         "name": str(payload.get("name") or payload.get("prefabRootName") or "").strip(),
         "assetType": str(payload.get("assetType") or "").strip(),
         "prefabAssetType": str(payload.get("prefabAssetType") or "").strip(),
     }
+    if payload.get("assetDependencyHashes") is not None:
+        try:
+            result["assetDependencyHashes"] = normalize_asset_dependency_hashes(
+                payload.get("assetDependencyHashes")
+            )
+        except ValueError as exc:
+            raise RuntimeError("Add Outfit prefab dependency evidence is invalid.") from exc
+    return result
 
 
 def canonical_add_outfit_gameobject(
@@ -384,6 +393,12 @@ class PreparedAddOutfitStateBuilder:
                 "mode": mode,
                 "preview": False,
             }
+            dependency_hashes = asset.get("assetDependencyHashes")
+            if not isinstance(dependency_hashes, dict) or not dependency_hashes:
+                raise RuntimeError(
+                    "Add Outfit unpack requires authoritative prefab dependency evidence."
+                )
+            unpack_arguments["expectedAssetDependencyHashes"] = copy.deepcopy(dependency_hashes)
             unpack_arguments["targetGlobalObjectId"] = ""
             calls.append(("vrc_unpack_prefab", unpack_arguments))
         if setup_outfit:

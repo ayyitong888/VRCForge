@@ -709,9 +709,11 @@
         "preview": false,
         "expectedGlobalObjectId": "${PREVIEW_GLOBAL_OBJECT_ID}",
         "expectedPrefabGuid": "${PREVIEW_PREFAB_GUID}",
-        "expectedAssetDependencyHash": "${PREVIEW_DEPENDENCY_HASH}",
         "expectedScenePath": "${SAVED_SCENE_PATH}"
       },
+      "runtimeInjectedArguments": [
+        "expectedAssetDependencyHashes"
+      ],
       "requiredFixtures": [
         "saved scene with outermost prefab instance",
         "previous preview evidence"
@@ -721,7 +723,7 @@
         "previousGlobalObjectId",
         "globalObjectId",
         "prefabGuid",
-        "dependencyHash",
+        "assetDependencyHashes",
         "scenePath"
       ],
       "cleanup": "Restore the fixture scene through checkpoint/backup."

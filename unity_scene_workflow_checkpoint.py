@@ -133,10 +133,13 @@ def prepare_add_outfit_checkpoint(project_root: Path, arguments: dict[str, Any],
         if unpack:
             unpack_tool, unpack_request = calls[1]
             unpack_request = dict(unpack_request)
-            unpack_request.pop("expectedAssetDependencyHash", None)
+            expected_dependency_hashes = asset.get("assetDependencyHashes")
+            if not isinstance(expected_dependency_hashes, dict) or not expected_dependency_hashes:
+                raise ValueError("The sealed unpack call has no authoritative prefab dependency evidence.")
             if unpack_tool != "vrc_unpack_prefab" or unpack_request != {
                 "projectPath": project, "gameObjectPath": facts["outfitPath"],
                 "expectedPrefabGuid": asset["guid"],
+                "expectedAssetDependencyHashes": expected_dependency_hashes,
                 "expectedScenePath": scene["assetPath"],
                 "mode": unpack_request.get("mode"), "preview": False,
                 "targetGlobalObjectId": "",

@@ -2,6 +2,10 @@
   "schema": "vrcforge.unitypackage-guid-manifest.v1",
   "entries": [
     {
+      "path": "Assets/VRCForge/Editor/AssetDependencyVersions.cs",
+      "guid": "7f35e5e4d48c4639a0a26aa9a8ec6c1a"
+    },
+    {
       "path": "Assets/VRCForge/Editor/CheckpointScenePersistence.cs",
       "guid": "e27bf88e097bcd98a06c67eb60af9a77"
     },
