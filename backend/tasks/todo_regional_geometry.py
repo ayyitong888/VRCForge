@@ -19,6 +19,7 @@ _EXCLUSIVE = "mutually_exclusive_blendshapes_active"
 _UNKNOWN_WEIGHTS = "exclusive_blendshape_weights_unmeasured"
 _SOLE_PLANE_CLEARANCE = "footwear_sole_reference_plane_clearance"
 _CLOTHING_FIT_REGIONS = {"upper_arm", "forearm", "thigh", "calf"}
+# 看过 C 场读数后定的经验线，待多模型和人工目视校准。
 _EXTREME_DEPTH_DIAMETER_RATIO = 0.25
 
 
