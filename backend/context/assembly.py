@@ -51,6 +51,8 @@ def complete_model_information(
         step = observations.planner_result_read_step(inputs, step)
     result = step.get("result")
     fields: list[str] = []
+    if native_fields is None and (receipt := observations.tool_diagnostic_receipt(result)):
+        fields.append("toolReceipt=" + json.dumps(receipt, ensure_ascii=False, separators=(",", ":")))
     for view in _views(result):
         receipt = ensure_dict(view.get("preview")) or view
         if receipt.get("schema") not in (BIT_PACKING_APPROVAL_SCHEMA, BIT_PACKING_RESULT_SCHEMA):

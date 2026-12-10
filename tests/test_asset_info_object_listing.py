@@ -106,6 +106,9 @@ def test_production_asset_info_listing(tmp_path):
 '''
     seam = r'''
 namespace UnityEngine {
+ public enum LogType { Log, Warning, Error }
+ public static class Application {public delegate void LogCallback(string text,string stack,LogType type); public static event LogCallback logMessageReceived;}
+
  [Flags] public enum HideFlags {None=0,HideInHierarchy=1}
      public class Object {public string name="material"; public HideFlags hideFlags; public int id;public bool persistent=true;public string path=""; public int GetInstanceID()=>id;}
      public class Shader:Object {} public class Material:Object {public Shader shader;}
@@ -174,11 +177,14 @@ namespace UnityEditor.Compilation {
 namespace UnityEditor.AssetImporters {public sealed class ImportLog:UnityEngine.Object {}}
 namespace VRCForge.Core.MCP {
  [AttributeUsage(AttributeTargets.Property)] public class VRCForgeInput:Attribute {public bool IsRequired{get;set;}public VRCForgeInput(string text){}}
- public static class VRCForgeToolResult { public static object FailedWithException(string code,string message,System.Exception exception,object payload=null)=>Failed(message); public static object FailedWithException(string message,System.Exception exception,object payload=null)=>Failed(message); public static object Completed(string message,object data)=>JObject.FromObject(data);public static object Failed(string message)=>new JObject{["ok"]=false,["error"]=message};}
+ public static class VRCForgeToolResult { public static object FailedWithException(string code,string message,System.Exception exception,object payload=null)=>Failed(message); public static object FailedWithException(string message,System.Exception exception,object payload=null)=>Failed(message); public static object Completed(string message,object data)=>JObject.FromObject(data);public static object FailedWithCode(string code,string message,object payload)=>JObject.FromObject(payload);public static object Failed(string message)=>new JObject{["ok"]=false,["error"]=message};}
 }
 namespace VRCForge.Editor {
+ public static class CheckpointPrepareTool { public static string ProjectRoot()=>Environment.CurrentDirectory; }
+ public static class UnityPackageImporterTool { public static string ImportAbsolutePath(string path)=>Path.GetFullPath(path); }
  public static class ComponentCrudCore {public static string GetHierarchyPath(Transform t)=>t.parent==null?t.name:GetHierarchyPath(t.parent)+"/"+t.name;}
  public static class SceneObjectCopyCore {
+  internal static void ValidateRecoveryDiskPath(string path,string root,bool allowAbsent=false)=>throw new NotSupportedException();
   internal static string ToAbsoluteAssetPath(string path)=>Path.GetFullPath(path);
   internal static StableAssetEvidence ReadStableAssetEvidence(string path,string label,bool forRecoveryReadback)
    =>throw new NotSupportedException("Recovery evidence is outside the listing fixture.");
@@ -207,6 +213,10 @@ namespace VRCForge.Editor {
    script=Run(new JObject{["assetPath"]="Assets/a.cs"});Check(script["monoScriptCompilation"]!=null&&!script["monoScriptCompilation"]["assemblyFound"].Value<bool>()&&!script["monoScriptCompilation"]["definesComplete"].Value<bool>(),"unmatched assembly does not borrow another assembly defines");
    UnityEditor.Compilation.CompilationPipeline.Assemblies=new[]{new UnityEditor.Compilation.Assembly{name="Example.Editor",defines=Enumerable.Repeat(new string('x',1000),128).ToArray()}};
    Check(Run(new JObject{["assetPath"]="Assets/a.cs"})["ok"]?.Value<bool>()==false,"script compilation response bound rejects oversized defines");
+   AssetDatabase.Main=null;var absent=Run(new JObject{["assetPath"]="Assets/Absent.asset"});
+   Check((bool?)absent["facts"]["diskExists"]==false&&(string)absent["decision"]["code"]=="asset_file_missing","asset not on disk");
+   var fixture="Assets/Unreadable.asset";Directory.CreateDirectory("Assets");File.WriteAllText(fixture,"%YAML 1.1\nMonoBehaviour:\n  m_Script: {fileID: 11500000, guid: 44c4987a40f7ec94f8e64e20854be1c7, type: 3}\n");
+   var unload=Run(new JObject{["assetPath"]=fixture});Check((bool?)unload["facts"]["diskExists"]==true&&(long?)unload["facts"]["sizeBytes"]==new FileInfo(fixture).Length&&(string)unload["facts"]["unresolvedScriptGuids"][0]=="44c4987a40f7ec94f8e64e20854be1c7","on-disk, unresolved script");
    AssetDatabase.Main=new Material{id=1};
    var extra=new Material{id=2,name="hidden",hideFlags=HideFlags.HideInHierarchy,persistent=false};
    AssetDatabase.Objects=new UnityEngine.Object[]{AssetDatabase.Main,extra,extra,null};
@@ -289,13 +299,17 @@ namespace VRCForge.Editor {
         'internal class SceneObjectCopyException',
     ))
     folder_helpers = 'internal static bool IsWithinFolder(string path,string folder)=>path.StartsWith(folder+"/"); internal static string PackageAssetDiskPath(string path)=>null;'
-    program = preamble + seam + '\nnamespace VRCForge.Editor {\n' + recovery_types + '\ninternal static class AssetPrefabCore {\n' + method(code, 'internal static string NormalizeAssetPath(') + '\n' + method(code, 'internal static string ResolveAssetPath(') + '\n' + folder_helpers + '\n}\n' + method(code, 'public static class GetAssetInfoTool') + '\npublic static class DuplicateProjectAssetTool {\n' + helper + '\n}}'
+    asset_info = method(code, 'public static class GetAssetInfoTool')
+    # Recovery-mode scene lookup uses editor state outside this object-listing fixture.
+    asset_info = asset_info.replace(method(asset_info, 'private static VRCForgeToolResult ReadRecoverySceneState('),
+                                    'private static object ReadRecoverySceneState(string path) => throw new NotSupportedException();')
+    program = preamble + seam + '\nnamespace VRCForge.Editor {\n' + recovery_types + '\ninternal static class AssetPrefabCore {\n' + method(code, 'internal static string NormalizeAssetPath(') + '\n' + method(code, 'internal static string ResolveAssetPath(') + '\n' + folder_helpers + '\n}\n' + asset_info + '\npublic static class DuplicateProjectAssetTool {\n' + helper + '\n}}'
     cs=tmp_path/'Probe.cs'; cs.write_text(program,encoding='utf-8');dll=tmp_path/'Probe.dll'
-    command=[dotnet,str(compiler),'-nologo','-target:exe','-nostdlib+','-langversion:8.0',f'-out:{dll}']+[f'-r:{p}' for p in refs[-1].glob('*.dll')]+[f'-r:{newtonsoft}',str(cs)]
+    command=[dotnet,str(compiler),'-nologo','-target:exe','-nostdlib+','-langversion:8.0',f'-out:{dll}']+[f'-r:{p}' for p in refs[-1].glob('*.dll')]+[f'-r:{newtonsoft}',str(cs),str(ROOT/'Assets/VRCForge/Editor/AssetReadbackEvidence.cs')]
     compiled=subprocess.run(command,capture_output=True,text=True,timeout=60)
     assert compiled.returncode==0,compiled.stdout+compiled.stderr
     shutil.copy2(newtonsoft,tmp_path/'Newtonsoft.Json.dll')
     (tmp_path/'Probe.runtimeconfig.json').write_text(json.dumps({'runtimeOptions':{'tfm':'net8.0','framework':{'name':'Microsoft.NETCore.App','version':'8.0.0'}}}),encoding='utf-8')
     result=subprocess.run([dotnet,str(dll)],cwd=tmp_path,capture_output=True,text=True,timeout=30)
     assert result.returncode==0,result.stdout+result.stderr
-    assert result.stdout.count('PASS ')==49
+    assert result.stdout.count('PASS ')==51

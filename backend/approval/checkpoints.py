@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import subprocess
+import tarfile
 from pathlib import Path
 from typing import Any
 
 from backend.unity.footprint import created_asset_hashes, validate_asset_footprint
+from backend.common.atomic_io import atomic_write_durable_json
+from backend.unity.package_inventory import approved_member_hashes
 from unity_asset_move import verify_move_checkpoint_after_state
 
 CHECKPOINT_ARCHIVE_BYTES_PER_MB = 1024 * 1024
@@ -35,6 +39,61 @@ def capture_created_asset_post_state(project_root: Path, record: dict[str, Any])
     if (record.get("assetFootprint") or {}).get("assetMove"):
         verify_move_checkpoint_after_state(project_root, record)
     return {**record, "createdAssetPostState": created_asset_hashes(project_root, scope["archiveAbsentFiles"])}
+
+
+def partial_import_ownership(checkpoint, journal):
+    """A completed import may fail to load. Only its approved, byte-matching additions are owned."""
+    from approved_unity_execution import validate_approved_unity_execution_plan
+    from unity_import_recovery import completed_import_readback_job
+
+    if not ((checkpoint or {}).get("assetFootprint") or {}).get("embeddedPackageRoots"):
+        return None
+    result = journal.get("handlerResult") or {}
+    job = completed_import_readback_job(result)
+    if not job:
+        return None
+    state = result.get("unityJobState") or {}
+    initial = journal.get("jobReceipt") or {}
+    try:
+        if (state.get("jobId") != job or initial.get("jobId") != job or state.get("startedForThisJob") is not True
+                or state.get("importCompletedObserved") is not True
+                or state.get("importCompletionEvidence") != "matched_import_package_completed_event"
+                or journal.get("activeImportIndex") != 0 or journal.get("importDispatched") is not True):
+            raise ValueError("The approved import job has no matching completion callback.")
+        calls = validate_approved_unity_execution_plan(journal["approvedUnityExecutionPlan"])
+        if [call.tool_name for call in calls] != ["vrc_import_unitypackage", "vrc_refresh_asset_database"]:
+            raise ValueError("The partial import is not a single approved package.")
+        args = calls[0].arguments
+        project = Path(checkpoint["projectRoot"])
+        package = Path(args["unityPackagePath"])
+        expected = args["expectedAssetPaths"]
+        if (Path(initial["unityPackagePath"]) != package or Path(initial["projectPath"]) != project
+                or Path(args["projectPath"]) != project or initial.get("expectedAssetPaths") != expected
+                or state.get("readbackFailurePath") not in expected):
+            raise ValueError("The observed job targets differ from the approved import.")
+        source_hashes = approved_member_hashes(package, args["expectedSha256"], expected)
+        scope = validate_asset_footprint(project, checkpoint)
+        actual = created_asset_hashes(project, scope["archiveAbsentFiles"])
+        for name, digest in actual.items():
+            if digest is not None and source_hashes.get(name) != digest:
+                raise ValueError(f"Persisted bytes do not match an approved archive member: {name}")
+        return {"createdAssetPostState": actual, "partialImportOwnership": {"verified": True, "jobId": job}}
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, EOFError, tarfile.TarError) as exc:
+        return {"partialImportOwnership": {"verified": False, "jobId": job, "error": str(exc)}}
+
+
+def import_progress_writer(journal_path, journal, checkpoint, recovery, append_checkpoint):
+    def record_progress(progress):
+        updated = {**journal, **copy.deepcopy(progress)}
+        atomic_write_durable_json(journal_path, updated)
+        journal.update(updated)
+        if "handlerResult" in progress:
+            ownership = partial_import_ownership(checkpoint, journal)
+            if ownership:
+                checkpoint.update(ownership)
+                append_checkpoint(checkpoint)
+                recovery["checkpoint"] = checkpoint
+    return record_progress
 
 
 def checkpoint_record_state(payload: Any) -> str:

@@ -467,6 +467,127 @@ def test_process_and_encoded_command_receipts_name_the_policy_and_recovery(
     assert approvals.requests == [] and processes.spawn_calls == []
 
 
+@pytest.mark.parametrize("target,rule", [
+    ("$backupDir", "shell_write_target_unresolved"),
+    ("$stage", "shell_write_target_unresolved"),
+    ("../VRCForgeStaging", "shell_write_target_outside_checkpoint"),
+])
+def test_checkpoint_rejection_preserves_exact_target_and_command(tmp_path, target, rule):
+    from backend.agent.tool_actions import record_shell_observation
+    from backend.context import assembly, observations
+
+    project = tmp_path / "project"
+    for marker in ("Assets", "Packages", "ProjectSettings"):
+        (project / marker).mkdir(parents=True)
+    shell, approvals, processes, _ = service(project)
+    command = f"New-Item -ItemType Directory -Path {target} -Force"
+    result = shell.execute({"command": command, "cwd": str(project)}, bound_project_root=project)
+    assert result["status"] == "rejected"
+    assert result["facts"]["target"] == target
+    assert result["facts"]["checkpointRoot"] == str(project)
+    assert result["facts"]["command"] == command
+    assert result["decision"]["rule"] == rule
+    assert "literal" in result["decision"]["next"].lower()
+    assert not approvals.requests and not processes.spawn_calls
+    history = []
+    record_shell_observation(history, result, command=command, shell_cwd=str(project))
+    message = observations.native_result_observation(assembly.complete_model_information, None, history[-1])
+    assert message["toolReceipt"]["decision"]["rule"] == rule
+    assert message["toolReceipt"]["facts"]["target"] == target
+
+
+def test_long_shell_refusal_keeps_original_command_and_archive_path_in_model_observation(tmp_path, monkeypatch):
+    from backend.agent.tool_actions import record_shell_observation
+    from backend.context import assembly, observations
+    import vrcforge_runtime_paths
+
+    monkeypatch.setattr(vrcforge_runtime_paths, "DATA_DIR", tmp_path / "diagnostics-data")
+    shell, approvals, processes, _ = service(tmp_path)
+    command = "Get-Item .\n# " + "x" * 10000
+    cwd = str(tmp_path / "missing")
+    result = shell.execute({"command": command, "cwd": cwd})
+    history = []
+    record_shell_observation(history, result, command=command, shell_cwd=cwd)
+    history[-1].update(modelInformation={"retainedBy": "agent_tool_result_reader", "payload": {"text": "complete"}},
+                       modelInformationRead={"source": "owner_model", "page": {"ok": True, "hasMore": True}})
+    message = observations.native_result_observation(assembly.complete_model_information, None, history[-1])
+    receipt = message["toolReceipt"]
+    assert receipt["facts"]["command"]["head"].startswith("Get-Item")
+    assert receipt["facts"]["command"]["tail"].endswith("x")
+    assert receipt["facts"]["exception"]["message"] == result["facts"]["exception"]["message"]
+    assert receipt["decision"]["rule"] == "shell_working_directory_unavailable"
+    archived = json.loads(Path(receipt["fullOutputPath"]).read_text(encoding="utf-8"))
+    assert archived["facts"]["command"] == command and archived["facts"]["cwd"] == cwd
+    assert not approvals.requests and not processes.spawn_calls
+
+
+def test_missing_parser_workdir_retains_os_error_and_rewrite(tmp_path):
+    shell, approvals, processes, _ = service(tmp_path)
+    cwd = tmp_path / "missing"
+    result = shell.execute({"command": "$path = 'local'\nGet-Item $path", "cwd": str(cwd)})
+    assert result["status"] == "rejected"
+    assert result["decision"]["rule"] == "shell_working_directory_unavailable"
+    assert result["facts"]["cwd"] == str(cwd)
+    assert result["facts"]["cwdIsDirectory"] is False
+    assert result["facts"]["exception"]["message"]
+    assert "existing" in result["decision"]["next"].lower()
+    assert not approvals.requests and not processes.spawn_calls
+
+
+@pytest.mark.parametrize("scenario, rule", [
+    ("variable_backup", "shell_write_target_unresolved"),
+    ("missing_stage_cwd", "shell_working_directory_unavailable"),
+    ("variable_external_stage", "shell_write_target_unresolved"),
+])
+def test_shell_denial_rewrite_executes_under_checkpoint(tmp_path, scenario, rule):
+    # The two staging requests in the replay used the same script and different cwd.
+    project = tmp_path / "UnityProject"
+    for marker in ("Assets", "Packages", "ProjectSettings"):
+        (project / marker).mkdir(parents=True)
+    (project / "ProjectSettings/ProjectVersion.txt").write_text("m_EditorVersion: 2022.3", encoding="utf-8")
+    (project / "Packages/manifest.json").write_text("{}", encoding="utf-8")
+    source = project / "Assets" / "Patcher.cs"
+    source.write_text("original-path", encoding="utf-8")
+    external = tmp_path / "MissingStage"
+    backup = scenario == "variable_backup"
+    variable = "$backupDir" if backup else "$stage"
+    original_target = project / "Backup" if backup else external
+    requested_cwd = external if scenario == "missing_stage_cwd" else project if backup else tmp_path
+    script = (f"{variable} = '{original_target}'\nNew-Item -ItemType Directory -Path {variable} -Force\n"
+              f"$dest = Join-Path {variable} 'Patcher.cs'\n"
+              f"[IO.File]::WriteAllText($dest, [IO.File]::ReadAllText('{source}').Replace('original','corrected'))")
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    config = gateway.external_config.ensure_config()
+    config.enabled = True
+    config.execution_mode = "approval"
+    gateway.external_config.save_config(config)
+
+    def submit(command, cwd):
+        return gateway.shell.execute({"command": command, "cwd": str(cwd), "projectRoot": str(project)},
+                                     unity_project_access=True, bound_project_root=project)
+
+    denied = submit(script, requested_cwd)
+    assert denied["status"] == "rejected"
+    assert denied["decision"]["rule"] == rule
+    assert denied["facts"]["executionStarted"] is False and denied["facts"]["command"] == script
+    if scenario == "missing_stage_cwd":
+        assert denied["facts"]["cwdIsDirectory"] is False and denied["facts"]["exception"]["message"]
+    else:
+        assert denied["facts"]["target"] == variable
+    assert not gateway.approval_transactions.list_approvals() and not original_target.exists()
+    destination = project / ("Backup" if backup else "Staging")
+    corrected = (f"New-Item -ItemType Directory -Path '{destination}' -Force | Out-Null\n"
+                 f"[IO.File]::WriteAllText('{destination / 'Patcher.cs'}', "
+                 f"[IO.File]::ReadAllText('{source}').Replace('original','corrected'))")
+    pending = submit(corrected, project)
+    assert pending["status"] == "pending_approval" and not destination.exists()
+    assert gateway.approval_transactions.approve(pending["approval_id"])["ok"]
+    applied = gateway.shell.execute_approved({"approval_id": pending["approval_id"]})
+    assert applied["ok"] and applied["checkpoint"]["id"]
+    assert (destination / "Patcher.cs").read_text(encoding="utf-8") == "corrected-path"
+    assert source.read_text(encoding="utf-8") == "original-path" and not external.exists()
+
+
 def test_stored_approval_does_not_bypass_shell_denial(tmp_path: Path) -> None:
     shell, _approvals, processes, _audits = service(tmp_path)
     payload = approved_payload(tmp_path, command="Remove-Item -Recurse -Force .")

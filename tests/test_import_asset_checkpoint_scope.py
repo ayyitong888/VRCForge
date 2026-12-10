@@ -328,7 +328,7 @@ def test_package_overwrite_only_archives_existing_asset_and_meta(tmp_path: Path)
 @pytest.mark.parametrize(
     "asset_paths,error_text",
     [
-        (["Packages/com.example/file.asset"], "canonical Assets/ destinations"),
+        (["Packages/com.example/file.asset"], "outside approved asset roots"),
         (["Assets/Outfits/Dress.prefab", "Assets/outfits/dress.prefab"], "duplicate asset paths"),
     ],
 )

@@ -2,6 +2,7 @@
 from copy import deepcopy
 from pathlib import Path
 import zipfile
+import tarfile
 
 from backend.host.gateway import AgentGateway
 from execution_target import canonical_namespace
@@ -10,6 +11,118 @@ from prepared_loose_outfit_import import execute_loose_outfit_import
 from prepared_unity_execution import prepared_evidence
 from test_import_asset_checkpoint_scope import _loose_fixture
 from unity_import_checkpoint import prepare_import_asset_checkpoint
+import pytest
+
+
+@pytest.mark.parametrize("observed", ["matching", "different_bytes", "different_job", "no_callback"])
+def test_completed_unloadable_package_rollback_checks_source_and_job(tmp_path, observed):
+    from approved_unity_execution import build_approved_unity_execution_plan
+    from backend.approval.checkpoints import import_progress_writer
+    from outfit_import_planner import build_outfit_import_plan
+    from prepared_unity_execution import build_prepared_execution_plan
+    from test_prepared_outfit_import_writes import _embedded_package_fixture, _prepare, _project
+
+    project = _project(tmp_path)
+    bad_path = "Packages/com.example.expressions/Unresolved.asset"
+    package, _, _ = _embedded_package_fixture(tmp_path, bad_path)
+    plan = build_outfit_import_plan(package, project_path=project, dependency_mode="selected_only")
+    sealed, _ = _prepare(tmp_path, plan, {"projectPath": str(project), "packagePath": str(package)})
+    calls = build_prepared_execution_plan(sealed)
+    prepared = prepare_import_asset_checkpoint(project, sealed, verify_project=lambda x: Path(x["projectPath"]))
+    scope = prepared["assetFootprint"]
+    record = {"id": "unloadable", "createdAt": "2026-01-01T00:00:00Z", "targetTool": "vrcforge_import_outfit_package",
+              "projectRoot": str(project), "assetFootprint": scope,
+              **{key: scope[key] for key in ("archiveFiles", "archiveAbsentFiles", "archiveAbsentDirectories")}}
+    recovery = AgentGateway(tmp_path/"app/config.json", tmp_path/"app/audit").checkpoint_recovery
+    checkpoint = recovery._create_archive_checkpoint(project, record)
+    assert checkpoint["ok"]
+    with tarfile.open(package) as archive:
+        for path in [m for m in archive.getmembers() if m.name.endswith("/pathname")]:
+            name = archive.extractfile(path).read().decode()
+            for leaf, suffix in (("asset", ""), ("asset.meta", ".meta")):
+                member_name = path.name.removesuffix("pathname") + leaf
+                if member_name in archive.getnames():
+                    dest = project / (name + suffix)
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(archive.extractfile(member_name).read())
+    job = "a" * 32
+    if observed == "different_bytes":
+        (project / bad_path).write_bytes(b"different writer")
+    journal = {"approvedUnityExecutionPlan": build_approved_unity_execution_plan(calls), "activeImportIndex": 0,
+               "importDispatched": True, "jobReceipt": {**calls[0][1], "jobId": job}}
+    state = {"jobId": "b" * 32 if observed == "different_job" else job, "startedForThisJob": True,
+             "importCompletedObserved": observed != "no_callback", "readbackFailurePath": bad_path,
+             "importCompletionEvidence": "matched_import_package_completed_event"}
+    writer = import_progress_writer(tmp_path / "import.json", journal, checkpoint, {}, recovery._append_checkpoint)
+    writer({"handlerResult": {"error": "unitypackage_completed_readback_failed", "failureLayer": "unity_core_job_polling",
+                             "mutationStarted": True, "commitState": "unknown", "jobId": job, "unityJobState": state}})
+    persisted = recovery._load_checkpoint(checkpoint["id"])
+    assert persisted["partialImportOwnership"]["verified"] is (observed == "matching")
+    if observed == "matching":
+        original = (project / bad_path).read_bytes()
+        (project / bad_path).write_bytes(b"later edit")
+        assert not recovery._restore_archive_checkpoint(persisted)["ok"]
+        (project / bad_path).write_bytes(original)
+        assert recovery._restore_archive_checkpoint(persisted)["ok"]
+        assert not (project / bad_path).exists()
+    else:
+        assert "createdAssetPostState" not in persisted
+        assert not recovery._restore_archive_checkpoint(persisted)["ok"]
+        assert (project / bad_path).exists()
+
+
+def test_embedded_package_rollback_only_removes_this_imports_verified_additions(tmp_path):
+    from backend.approval.checkpoints import capture_created_asset_post_state
+    from backend.unity.footprint import validate_asset_footprint
+    from outfit_import_planner import build_outfit_import_plan
+    from test_prepared_outfit_import_writes import _embedded_package_fixture, _prepare, _project
+
+    project = _project(tmp_path)
+    package, root, payloads = _embedded_package_fixture(tmp_path)
+    sibling = project / "Packages/manifest.json"
+    sibling.write_bytes(b"initial dependencies")
+    plan = build_outfit_import_plan(package, project_path=project, dependency_mode="selected_only")
+    arguments = {"packagePath": str(package), "projectPath": str(project)}
+    sealed, _ = _prepare(tmp_path, plan, arguments)
+    prepared = prepare_import_asset_checkpoint(project, sealed, verify_project=lambda x: Path(x["projectPath"]))
+    scope = prepared["assetFootprint"]
+    record = {"projectRoot": str(project), "id": "embedded", "targetTool": "vrcforge_import_outfit_package",
+              "assetFootprint": scope, **{key: scope[key] for key in ("archiveFiles", "archiveAbsentFiles", "archiveAbsentDirectories")}}
+    for forbidden in ("Packages/manifest.json", "Packages/packages-lock.json", root + "/../other.txt"):
+        corrupt = deepcopy(record)
+        corrupt["archiveAbsentFiles"].append(forbidden)
+        with pytest.raises(ValueError):
+            validate_asset_footprint(project, corrupt, preparing=True)
+    overwrite = deepcopy(record)
+    overwrite["archiveFiles"].append(root + "/existing.txt")
+    with pytest.raises(ValueError, match="pre-existing files"):
+        validate_asset_footprint(project, overwrite)
+
+    gateway = AgentGateway(tmp_path/"app/config.json", tmp_path/"app/audit")
+    recovery = gateway.checkpoint_recovery
+    checkpoint = recovery._create_archive_checkpoint(project, record)
+    assert checkpoint["ok"] and checkpoint["pathspecs"] == ["Packages"]
+    for name in scope["archiveAbsentFiles"]:
+        target = project / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(payloads.get(name) or b"generated metadata")
+    checkpoint = capture_created_asset_post_state(project, checkpoint)
+    sibling.write_bytes(b"updated dependencies")
+    later = project / root / "user.txt"
+    later.write_bytes(b"user addition")
+    script = project / root / "Editor/Bindings.cs"
+    original = script.read_bytes()
+    script.write_bytes(b"user edit")
+    assert not recovery._restore_archive_checkpoint(checkpoint)["ok"]
+    assert script.read_bytes() == b"user edit"
+    script.write_bytes(original)
+    assert not build_outfit_import_plan(package, project_path=project)["plan"]["readyToApply"]
+    result = recovery._restore_archive_checkpoint(checkpoint)
+    assert result["ok"], result
+    assert sorted(result["deletedFiles"]) == sorted(scope["archiveAbsentFiles"])
+    assert not (project / root / "Editor").exists()
+    assert later.read_bytes() == b"user addition"
+    assert sibling.read_bytes() == b"updated dependencies"
 
 
 def test_approved_import_persists_created_file_witness_and_restores_exact_scope(tmp_path):

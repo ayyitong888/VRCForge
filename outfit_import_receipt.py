@@ -140,6 +140,7 @@ def package_preview_receipt(result: dict[str, Any]) -> dict[str, Any]:
         receipt["nextAction"] = "Read /archives for paths and listing status. Join the chosen ZIP path to the original folder packagePath and inspect that ZIP before planning its import."
     elif schema == INSPECTION_SCHEMA and result.get("ok") is True:
         receipt["nextTool"] = "vrcforge_plan_outfit_import"
+    receipt.update({key: result[key] for key in ("facts", "decision", "fullOutputPath", "archiveError") if key in result})
     return receipt
 
 

@@ -183,6 +183,91 @@ def _prepare(tmp_path: Path, plan: dict, arguments: dict) -> tuple[dict, object]
     return _preparer(tmp_path, plan).prepare(arguments, None)
 
 
+def _embedded_package_fixture(tmp_path, extra_member=None):
+    package = tmp_path / "expressions.unitypackage"
+    root = "Packages/com.example.expressions"
+    payloads = {root: None, root + "/package.json": b'{"name":"com.example.expressions"}',
+                root + "/Editor/Bindings.cs": b"class Bindings {}"}
+    extra_paths = (extra_member,) if isinstance(extra_member, str) else extra_member or ()
+    for name in extra_paths:
+        payloads[name] = None if name == "Assets/Missing.asset" else b"{}"
+    with tarfile.open(package, "w:gz") as archive:
+        for index, (pathname, payload) in enumerate(payloads.items(), 1):
+            group = f"{index:032x}"
+            members = {"pathname": pathname.encode()}
+            if payload is not None:
+                members.update({"asset": payload, "asset.meta": f"guid: {group}\n".encode()})
+            for leaf, data in members.items():
+                member = tarfile.TarInfo(f"./{group}/{leaf}")
+                member.size = len(data)
+                archive.addfile(member, io.BytesIO(data))
+    return package, root, payloads
+
+
+@pytest.mark.parametrize("extra_member", [
+    None, ("Packages/manifest.json", "Packages/packages-lock.json"), "Packages/../injected.asset", "Assets/Missing.asset",
+    "Assets/Separate.asset",
+])
+def test_unmarked_embedded_package_root_preflight_and_approved_inventory(tmp_path, extra_member):
+    from outfit_package_inspector import ArchiveInspectionIndex
+    from outfit_import_receipt import package_preview_receipt
+    from unity_import_checkpoint import prepare_import_asset_checkpoint
+
+    project = _project(tmp_path)
+    package, root, payloads = _embedded_package_fixture(tmp_path, extra_member)
+
+    index = ArchiveInspectionIndex(tmp_path / "index.sqlite", "fixture")
+    plan = build_outfit_import_plan(package, project_path=project, dependency_mode="selected_only",
+                                    archive_index=index)
+    assert plan["plan"]["readyToApply"] is (extra_member is None)
+    receipt = package_preview_receipt(plan)
+    assert receipt["decision"]["inferredPackageRoots"] == [root]
+    assert {"pathname": root, "archiveGroup": "1".zfill(32), "hasAsset": False, "hasAssetMeta": False,
+            "folderAsset": False} == {k: v for k, v in receipt["facts"]["exceptionItems"][0].items()
+                                      if k != "packagePath"}
+    arguments = {"packagePath": str(package), "projectPath": str(project)}
+    if extra_member:
+        if extra_member == "Assets/Missing.asset":
+            assert receipt["facts"]["exceptionItems"][1]["pathname"] == extra_member
+        with pytest.raises(RuntimeError) as error:
+            _prepare(tmp_path, plan, arguments)
+        details = error.value.external_error["details"]
+        assert details["decision"]["readyToApply"] is False
+        exceptions = details["facts"]["exceptionItems"]
+        if isinstance(extra_member, tuple):
+            assert {row["pathname"] for row in exceptions if row["pathname"] != root} == set(extra_member)
+        elif ".." in extra_member:
+            assert {"archiveGroup": "4".zfill(32), "pathname": extra_member,
+                    "packagePath": package.name} in exceptions
+        elif extra_member == "Assets/Separate.asset":
+            assert {"pathname": extra_member} in exceptions
+        return
+
+    assert index.completed(package)["sourceRead"]["status"] == "complete"
+    assert set(plan["plan"]["expectedAssetPaths"]) == set(payloads)
+    prepared, _ = _prepare(tmp_path, plan, arguments)
+    call, args = build_prepared_execution_plan(prepared)[0]
+    assert call == "vrc_import_unitypackage"
+    assert set(args["expectedAssetPaths"]) == set(payloads)
+    checkpoint = prepare_import_asset_checkpoint(
+        project, prepared, verify_project=import_jobs._verify_prepared_import_project_identity,
+    )
+    assert checkpoint["assetFootprint"]["archiveFiles"] == []
+    assert checkpoint["assetFootprint"]["embeddedPackageRoots"] == [root]
+    for pathname, payload in payloads.items():
+        if payload is not None:
+            target = project / pathname
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(payload)
+    content = verify_unitypackage_asset_content(
+        package, project, args["expectedAssetPaths"],
+        lambda path, label: capture_regular_file(path, label=label),
+        lambda path, label: capture_directory(path, label=label),
+    )
+    assert content["verified"] and content["checked"] == len(payloads)
+    assert {"assetPath": root, "kind": "folder"} in content["assets"]
+
+
 def test_preparer_reports_blocking_dependency_reason(tmp_path: Path) -> None:
     plan = {
         "plan": {
@@ -1049,7 +1134,6 @@ def test_unitypackage_core_restores_active_job_across_domain_reload() -> None:
     assert "!job.mutationStarted" in restored_readback
     assert "job.expectedAssetPaths.Count == 0" not in source
     assert "expected asset path inventory is empty" in source
-    assert "expectedAssetPaths must include at least one exact Assets path" in source
     assert "EditorApplication.isCompiling" in source
     assert "EditorApplication.isUpdating" in source
     assert '"restored_expected_asset_readback"' in source

@@ -18,6 +18,9 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from backend.unity.package_inventory import (embedded_package_roots, import_diagnostics,
+                                             is_safe_unitypackage_pathname, unitypackage_member_parts)
+
 
 INSPECTION_SCHEMA = "vrcforge.outfit_package_inspection.v1"
 LOOSE_PREFAB_EXTENSIONS = {".prefab"}
@@ -29,22 +32,6 @@ MAX_UNITYPACKAGE_SCAN_INPUT_BYTES = 1024 * 1024 * 1024
 MAX_UNITYPACKAGE_MEMBERS = 200_000
 ASSET_META_GUID = re.compile(rb"(?m)^guid:[ \t]*([0-9a-f]{32})[ \t]*\r?$", re.IGNORECASE)
 UNITY_GUID = re.compile(r"[0-9a-f]{32}", re.IGNORECASE)
-
-
-def unitypackage_member_parts(member_name: str) -> tuple[str, str] | None:
-    """Return the GUID and leaf name for a UnityPackage file member.
-
-    Unity's exporter prefixes tar members with ``./``. Remove only that one
-    leading current-directory component; retain and reject any remaining dot,
-    parent, empty, or nested components instead of normalizing traversal.
-    """
-    normalized = str(member_name).replace("\\", "/")
-    if normalized.startswith("./"):
-        normalized = normalized[2:]
-    parts = normalized.split("/")
-    if len(parts) != 2 or any(part in {"", ".", ".."} for part in parts):
-        return None
-    return parts[0], parts[1]
 
 
 def is_single_fbx_folder(source_type: str, models: list[dict[str, Any]], *, model_count: int, truncated: bool) -> bool:
@@ -390,6 +377,13 @@ def inspect_outfit_package(
     path_value: str | Path | None, max_entries: int = 5000, *,
     archive_index: ArchiveInspectionIndex | None = None, archive_cursor: str | None = None,
 ) -> dict[str, Any]:
+    result = _inspect_outfit_package(path_value, max_entries, archive_index, archive_cursor)
+    if result.get("warnings") or result.get("error"):
+        result.update(import_diagnostics(result, {"inspectionSucceeded": result.get("ok") is True}))
+    return result
+
+
+def _inspect_outfit_package(path_value, max_entries, archive_index, archive_cursor) -> dict[str, Any]:
     source_path = Path(path_value).expanduser().resolve() if path_value else None
     if archive_cursor:
         return archive_index.resume(archive_cursor, source_path) if archive_index else _archive_cursor_error()
@@ -837,7 +831,7 @@ def _unitypackage_record(package_path: str, size: int, parsed: dict[str, Any]) -
         "pathnamesEvidence": pathnames,
         "pathnamesEvidenceCount": len(pathnames),
         "pathnamesEvidenceComplete": (
-            not parsed["truncated"] and parsed["missingAssetPayloadCount"] == 0
+            not parsed["truncated"] and parsed["missingAssetPayloadCount"] == len(parsed["inferredPackageRoots"])
         ),
         "pathnamesReturnedCount": min(len(pathnames), 200),
         "pathnamesReturnedTruncated": len(pathnames) > 200,
@@ -845,6 +839,9 @@ def _unitypackage_record(package_path: str, size: int, parsed: dict[str, Any]) -
         "folderPathnameCount": parsed["folderPathnameCount"],
         "folderPathnamesEvidence": parsed["folderPathnamesEvidence"],
         "missingAssetPayloadCount": parsed["missingAssetPayloadCount"],
+        "missingPayloadEntries": parsed["missingPayloadEntries"],
+        "invalidPathnames": parsed["invalidPathnames"],
+        "inferredPackageRoots": parsed["inferredPackageRoots"],
     }
 
 
@@ -899,6 +896,7 @@ def _page_unitypackage_members(
                 record["hasAsset"] = True
                 continue
             if parts[1] == "asset.meta":
+                record["hasAssetMeta"] = True
                 extracted = archive.extractfile(member)
                 if extracted is not None:
                     metadata = extracted.read(65536)
@@ -919,14 +917,18 @@ def _page_unitypackage_members(
                 continue
             raw = extracted.read(16385)
             if len(raw) > 16384:
+                record.setdefault("invalidPathnames", []).append({"archiveGroup": parts[0], "pathnameBytes": member.size,
+                    "sampleBytesRead": len(raw), "sample": raw.decode("utf-8", errors="backslashreplace")})
                 unsafe_pathname_count += 1
                 continue
             name = raw.decode("utf-8", errors="replace").strip().replace("\\", "/")
             if name:
                 if not is_safe_unitypackage_pathname(name):
+                    record.setdefault("invalidPathnames", []).append({"archiveGroup": parts[0], "pathname": raw.decode("utf-8", errors="backslashreplace")})
                     unsafe_pathname_count += 1
                     continue
                 if record["path"] is not None:
+                    record.setdefault("invalidPathnames", []).append({"archiveGroup": parts[0], "pathname": name, "previousPathname": record["path"]})
                     record["duplicatePathname"] = True
                     unsafe_pathname_count += 1
                 else:
@@ -945,7 +947,9 @@ def _summarize_unitypackage_members(
     truncated = scan_limit is not None
     pathnames: list[dict[str, Any]] = []
     folder_pathnames: list[str] = []
-    missing_asset_payload_count = 0
+    missing_entries = []
+    roots = embedded_package_roots(r["path"] for r in records.values() if r["hasAsset"])
+    inferred_roots = []
     for group, record in records.items():
         pathname = record["path"]
         if not pathname:
@@ -960,15 +964,22 @@ def _summarize_unitypackage_members(
         elif record["folderAsset"]:
             folder_pathnames.append(pathname)
         else:
-            missing_asset_payload_count += 1
+            missing_entries.append({"archiveGroup": group, "pathname": pathname, "hasAsset": False,
+                                    "hasAssetMeta": bool(record.get("hasAssetMeta")), "folderAsset": False})
+            if pathname in roots and not record.get("hasAssetMeta") and not truncated:
+                inferred_roots.append(pathname)
 
     warnings: list[str] = []
     if unsafe_pathname_count:
         warnings.append(f"Skipped {unsafe_pathname_count} unsafe or oversized UnityPackage pathname(s).")
     if folder_pathnames:
         warnings.append(f"Preserved {len(folder_pathnames)} UnityPackage folder pathname(s) separately from the imported file inventory.")
-    if missing_asset_payload_count:
-        warnings.append(f"UnityPackage has {missing_asset_payload_count} pathname(s) without an asset payload or folder marker; exact file inventory is incomplete.")
+    if missing_entries:
+        warnings.append(f"UnityPackage has {len(missing_entries)} pathname(s) without an asset payload or folder marker.")
+    if len(missing_entries) > len(inferred_roots):
+        warnings.append("The exact file inventory is incomplete.")
+    if inferred_roots:
+        warnings.append("A child package.json payload identifies an unmarked embedded package root directory.")
     if truncated:
         warnings.append("UnityPackage pathname inspection reached a configured member, byte, or entry limit.")
     if scan_limit == "input_bytes":
@@ -978,22 +989,16 @@ def _summarize_unitypackage_members(
         "archiveMemberCount": member_count,
         "processedPathnameCount": pathname_count,
         "unsafePathnameCount": unsafe_pathname_count,
-        "folderPathnameCount": len(folder_pathnames),
-        "folderPathnamesEvidence": folder_pathnames,
-        "missingAssetPayloadCount": missing_asset_payload_count,
+        "folderPathnameCount": len(folder_pathnames) + len(inferred_roots),
+        "folderPathnamesEvidence": folder_pathnames + inferred_roots,
+        "missingAssetPayloadCount": len(missing_entries),
+        "missingPayloadEntries": missing_entries,
+        "invalidPathnames": [entry for record in records.values() for entry in record.get("invalidPathnames", [])],
+        "inferredPackageRoots": inferred_roots,
         "truncated": truncated,
         "scanLimit": scan_limit,
         "warnings": warnings,
     }
-
-
-def is_safe_unitypackage_pathname(name: str) -> bool:
-    normalized = name.replace("\\", "/").strip()
-    if not normalized or "\x00" in normalized or normalized.startswith("/"):
-        return False
-    if len(normalized) >= 2 and normalized[1] == ":":
-        return False
-    return all(part not in {".", ".."} for part in normalized.split("/"))
 
 
 def build_container_result(

@@ -828,6 +828,14 @@ RECURSIVE_SENSITIVE_FIELDS = frozenset(
 )
 
 
+def tool_diagnostic_receipt(result: object) -> dict:
+    for view in _views(result):
+        if isinstance(view.get("facts"), Mapping) and isinstance(view.get("decision"), Mapping):
+            receipt = {key: view[key] for key in ("facts", "decision", "fullOutputPath", "archiveError") if key in view}
+            return _sanitize_complete_planner_value(redaction.copy_planner_value(receipt))
+    return {}
+
+
 def native_result_observation(render_information, inputs, step: Mapping[str, object], *, project_context_active: bool = False, retained_tool_definitions: Mapping[str, Mapping[str, object]] | None = None) -> dict[str, object]:
     """Use the established bounded, trust-labelled observation/readback projection."""
     from agent_handoff_operations import native_handoff_receipt_fields
@@ -850,6 +858,8 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
                         for key in ("status", "persistenceState", "reason") if key in outcome},
             "observation": message,
             **structured_fields}
+    if receipt := tool_diagnostic_receipt(result):
+        observation["toolReceipt"] = receipt
     observation.update(redaction.copy_planner_value(native_success_receipt(step)))
     if task := ensure_dict(step.get("taskCompletion")):
         observation["taskCompletion"] = {key: task[key] for key in ("taskId", "status") if key in task}
@@ -1024,6 +1034,8 @@ def llm_loop_step_observation(render_information, inputs, step: dict[str, object
         }
         control_step["tool"] = "model_information_control"
         control = render_information(inputs, control_step, native_contract=native_contract)
+        if native_fields is None and (receipt := tool_diagnostic_receipt(step.get("result"))):
+            control += "; toolReceipt=" + json.dumps(receipt, ensure_ascii=False, separators=(",", ":"))
         if not native_contract:
             from agent_handoff_operations import archive_source_read_for_step
 

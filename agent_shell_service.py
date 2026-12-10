@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -22,10 +23,12 @@ from agent_command_safety import (
     strip_quotes,
     tokenize_command,
 )
-from agent_shell_deny import destructive_shell_reason, irreversible_shell_reason
+from agent_shell_deny import destructive_shell_denial, irreversible_shell_reason
 from agent_shell_powershell import parse_powershell
 from agent_unity_path_guard import normalize_path, path_is_within as lexical_path_is_within
 from backend.approval.review import ShellAutoReview
+from backend.desktop.shell_policy_receipts import ShellDenial, parser_failure, receipt_text, requested_policy_denial
+from backend.diagnostics.tool_receipt import diagnostic_receipt
 from tool_failure_guidance import instruction as next_instruction
 from backend.desktop.agent_shell_process_supervisor import (
     ManagedShellProcess,
@@ -317,13 +320,21 @@ class AgentShellService:
         workspace_root = self._resolve_workspace_root(params)
         cwd = self._resolve_cwd(params, workspace_root)
 
-        policy_error = self._requested_policy_error(params)
-        if policy_error:
-            return self._classification(command, cwd, workspace_root, "reject", [policy_error])
+        def rejected(denial: ShellDenial) -> dict[str, Any]:
+            receipt = denial.receipt(command, cwd)
+            result = self._classification(receipt_text(receipt["facts"]["command"]), cwd, workspace_root, "reject",
+                                          [receipt_text(receipt["decision"]["reason"])],
+                                          instruction=receipt_text(receipt["decision"]["next"]))
+            result.update(receipt)
+            return result
+
+        policy_denial = requested_policy_denial(params)
+        if policy_denial:
+            return rejected(policy_denial)
 
         if not command:
-            return self._classification(command, cwd, workspace_root, "reject", ["Command is empty."],
-                                        instruction="Supply a nonempty command for the requested operation.")
+            return rejected(ShellDenial("shell_empty_command", "Command is empty.",
+                                        "Supply a nonempty command for the requested operation."))
 
         tokens = tokenize_command(command)
         # shlex extracts simple argv; it does not define the PowerShell grammar.
@@ -336,15 +347,11 @@ class AgentShellService:
             try:
                 syntax = parse_powershell(resolve_powershell_executable(), command, cwd)
             except (OSError, subprocess.SubprocessError, ValueError) as exc:
-                return self._classification(
-                    command, cwd, workspace_root, "reject", [f"PowerShell syntax inspection failed: {exc}"],
-                    instruction="Restore the local PowerShell parser and retry the same scoped request.",
-                )
+                return rejected(parser_failure(exc, cwd))
             if syntax.error:
-                return self._classification(
-                    command, cwd, workspace_root, "reject", [f"PowerShell syntax error: {syntax.error}"],
-                    instruction="Correct the syntax reported by the local PowerShell parser and retry.",
-                )
+                return rejected(ShellDenial("shell_syntax_error", f"PowerShell syntax error: {syntax.error}",
+                                            "Correct the reported PowerShell syntax and retry.",
+                                            {"parserError": syntax.error}))
             native_segments = syntax.commands
             read_pipeline = syntax.read_pipeline
         command_segments = native_segments if native_segments is not None else [tokens]
@@ -360,18 +367,21 @@ class AgentShellService:
             try:
                 guard = self._project_path_guard()
             except Exception as exc:  # noqa: BLE001 - path policy errors fail closed.
-                return self._classification(
-                    command, cwd, workspace_root, "reject", [f"Registered Unity project path guard failed: {exc}"],
-                )
+                return rejected(ShellDenial("shell_project_guard_unavailable", f"Registered Unity project path guard failed: {exc}",
+                                            "Restore the selected project's path guard and retry.",
+                                            {"exception": {"type": type(exc).__name__, "message": str(exc)}}))
         project_value = bound_project_root or (guard.current_root if unity_project_access and guard is not None else "")
         if guard is None and not project_value:
             project_value = requested_project_value
         try:
             project = Path(project_value).expanduser().resolve() if project_value else None
-        except (OSError, RuntimeError, ValueError):
-            return self._classification(command, cwd, workspace_root, "reject", ["The active Unity project root is invalid."])
+        except (OSError, RuntimeError, ValueError) as exc:
+            return rejected(ShellDenial("shell_project_root_invalid", "The active Unity project root is invalid.",
+                                        "Select an existing Unity project root.", {"projectRoot": str(project_value),
+                                        "exception": {"type": type(exc).__name__, "message": str(exc)}}))
         if project is not None and not self._ports.is_unity_project_root(project):
-            return self._classification(command, cwd, workspace_root, "reject", ["The active Unity project root is not valid."])
+            return rejected(ShellDenial("shell_project_root_invalid", "The active Unity project root is not valid.",
+                                        "Select an existing Unity project root.", {"projectRoot": str(project)}))
         environment = self._environment_overrides(params)
         discovered = self._referenced_unity_projects(cwd, command_segments, command, environment)
         referenced = set(discovered) if project is not None or guard is None else set()
@@ -391,24 +401,29 @@ class AgentShellService:
                 causes.append("The effective Shell cwd is inside a Unity project outside the current scope.")
             else:
                 causes.append("The command references a Unity project outside the current scope.")
-            result = self._classification(command, cwd, workspace_root, "reject", causes, instruction=instruction)
+            result = rejected(ShellDenial("shell_project_scope_mismatch", causes[0], instruction,
+                                          {"boundProjectRoot": str(project or ""), "requestedProjectRoot": requested_project_value,
+                                           "referencedProjectRoots": sorted(referenced), "linkedWorkingDirectory": linked_cwd}))
             result["recovery"] = {"likelyCauses": causes, "nextActions": [instruction]}
             return result
+        if not cwd.is_dir():
+            return rejected(ShellDenial("shell_working_directory_unavailable", f"Working directory is unavailable: {cwd}",
+                                        "Choose an existing accessible working directory.", {"cwdIsDirectory": False}))
         protected_project = project if current in referenced or (guard is None and project is not None) else None
         if guard is None and project is None and len(discovered) == 1:
             protected_project = next(iter(discovered.values()))
-        warnings: list[str] = []
-        denial = destructive_shell_reason(
+        warning_items: list[dict] = []
+        denial = destructive_shell_denial(
             command, cwd, workspace_root, guard.registered_roots if guard is not None else (),
             self._find_unity_project_root, segments=native_segments, transaction_root=protected_project,
-            environment=environment, meta_warnings=warnings,
+            environment=environment, meta_warnings=warning_items,
         )
+        warnings = [item["message"] for item in warning_items]
         if denial:
-            classification = self._classification(
-                command, cwd, workspace_root, "reject", [denial],
-                instruction=denial + " " + _STAGED_IMPORT,
-            )
-            classification["why"] = f"Shell's destructive-command policy blocked this operation. {denial}"
+            if warning_items:
+                denial.facts["exceptionItems"] = warning_items
+            classification = rejected(denial)
+            classification["why"] = f"Shell's destructive-command policy blocked this operation. {classification['why']}"
             classification["errorCode"] = "shell_destructive_command_blocked"
             if warnings:
                 classification["metaWarnings"] = warnings
@@ -452,6 +467,8 @@ class AgentShellService:
             result["requiresExplicitApproval"] = not user_requested
         if warnings:
             result["metaWarnings"] = warnings
+            result.update(diagnostic_receipt(facts={"exceptionItems": warning_items},
+                                             decision={"status": "warning", "rule": "shell_asset_meta_warning"}))
         if git_argv:
             result["gitReadOnlyArgv"] = git_argv
         return result
@@ -487,7 +504,8 @@ class AgentShellService:
                     "status": "rejected",
                     "classification": classification,
                     "error": "; ".join(classification["reasons"]),
-                    **{key: classification[key] for key in ("what", "why", "next")},
+                    **{key: classification[key] for key in ("what", "why", "next", "facts", "decision", "fullOutputPath", "archiveError")
+                       if key in classification},
                 }
                 if classification.get("errorCode"):
                     response["errorCode"] = classification["errorCode"]
@@ -551,7 +569,14 @@ class AgentShellService:
                             "before requesting Shell again. Restore the independent reviewer before requesting automatic approval."
                         )
                     )
+                    code = "shell_auto_review_denied" if denied else "shell_auto_review_unavailable"
+                    receipt = ShellDenial(
+                        code, error, next_step["instruction"],
+                        {"reviewerDecision": review.decision, "reviewerReason": review.reason},
+                    ).receipt(command, Path(classification["cwd"]))
+                    error = receipt_text(receipt["decision"]["reason"])
                     return {
+                        **receipt,
                         "ok": False,
                         "status": "rejected",
                         "classification": classification,
@@ -563,7 +588,7 @@ class AgentShellService:
                         "errorDetails": {
                             "error": {
                                 "type": "permission",
-                                "code": "shell_auto_review_denied" if denied else "shell_auto_review_unavailable",
+                                "code": code,
                                 "likelyCauses": [error],
                                 "nextActions": [next_step["instruction"]],
                                 "retryable": False,
@@ -674,10 +699,9 @@ class AgentShellService:
             params, unity_project_access=bool(project_root), bound_project_root=project_root or None,
         )
         if classification.get("risk") == "reject":
-            self._raise(
-                "Approved shell command is no longer executable: "
-                + "; ".join(classification.get("reasons") or [])
-            )
+            receipt = {key: classification[key] for key in ("facts", "decision", "fullOutputPath", "archiveError")
+                       if key in classification}
+            self._raise("Approved shell command is no longer executable: " + json.dumps(receipt, ensure_ascii=False))
         if classification.get("projectRoot") != project_root:
             self._raise("Reclassified shell Unity project root does not match approval.")
         if not project_root and not classification["readOnly"] and not classification.get("irreversible"):
@@ -1027,26 +1051,6 @@ class AgentShellService:
         if value < 0 or value > 86_400:
             self._raise("timeout must be between 0 and 86400 seconds.")
         return value
-
-    @staticmethod
-    def _requested_policy_error(params: dict[str, Any]) -> str:
-        host = str(params.get("host") or "").strip().lower()
-        if host and host not in {"local", "host"}:
-            return "This VRCForge Shell supports only the local host."
-        if str(params.get("node") or "").strip():
-            return "Remote Shell nodes are not supported."
-        elevated = params.get("elevated")
-        if elevated not in (None, False, 0, "", "false", "False"):
-            return "Per-command elevation is not supported; start VRCForge with the required user authority."
-        security = str(params.get("security") or "").strip().lower()
-        if security:
-            if security == "deny":
-                return "Shell execution was denied by the requested security policy."
-            return "Shell security is selected in VRCForge permission settings, not per command."
-        ask = str(params.get("ask") or "").strip().lower()
-        if ask:
-            return "Shell approval behavior is selected in VRCForge permission settings, not per command."
-        return ""
 
     def _environment_overrides(self, params: dict[str, Any]) -> dict[str, str]:
         try:

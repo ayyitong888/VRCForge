@@ -8,7 +8,8 @@ import zipfile
 
 from execution_target import is_lexical_path_within, same_lexical_path
 from prepared_archive_imports import _entry_manifest
-from outfit_package_inspector import _BoundedArchiveReader, MAX_UNITYPACKAGE_SCAN_INPUT_BYTES
+from backend.unity.package_inventory import embedded_package_roots, is_import_destination
+from outfit_package_inspector import MAX_UNITYPACKAGE_SCAN_INPUT_BYTES, _BoundedArchiveReader
 from prepared_file_imports import capture_file_identity, verify_directory
 from prepared_unity_execution import build_prepared_execution_plan, prepared_evidence
 from outfit_import_planner import UNITY_IMPORT_CODE_PAYLOAD_SUFFIXES
@@ -33,16 +34,15 @@ def prepare_import_asset_checkpoint(project_root: Path, arguments: dict, *, veri
         destinations = set()
         directories = set()
         code_bearing_paths = []
+        package_roots = set()
+        imports_embedded_package = False
 
         def canonical(name):
-            if (not isinstance(name, str) or not name.startswith("Assets/")
-                    or "\\" in name or ":" in name or "\x00" in name
-                    or PurePosixPath(name).as_posix() != name
-                    or any(x in {"", ".", ".."} for x in name.split("/"))):
-                raise ValueError("Import rollback requires canonical Assets/ destinations.")
+            if not is_import_destination(name, package_roots):
+                raise ValueError(f"Import rollback destination is outside approved asset roots: {name!r}")
             target = project_root / name
-            if not is_lexical_path_within(target, project_root):
-                raise ValueError("Import rollback destination escapes project.")
+            if not is_lexical_path_within(target, project_root) or target.resolve() != target:
+                raise ValueError(f"Import rollback destination escapes project: {name!r}")
             return target
 
         def include(name, *, folder=False):
@@ -56,14 +56,16 @@ def prepare_import_asset_checkpoint(project_root: Path, arguments: dict, *, veri
                 if target.exists() and not target.is_file():
                     raise ValueError("An imported file conflicts with an existing directory.")
                 destinations.add(name)
-            destinations.add(name + ".meta" if not name.endswith(".meta") else name)
+            if name not in package_roots:
+                destinations.add(name + ".meta" if not name.endswith(".meta") else name)
             parent = PurePosixPath(name).parent
-            while parent.as_posix() != "Assets":
+            while len(parent.parts) > 1:
                 parent_name = parent.as_posix()
                 parent_path = canonical(parent_name)
                 if not parent_path.exists():
                     directories.add(parent_name)
-                    destinations.add(parent_name + ".meta")
+                    if parent_name not in package_roots:
+                        destinations.add(parent_name + ".meta")
                 elif not parent_path.is_dir():
                     raise ValueError("An import parent conflicts with an existing file.")
                 parent = parent.parent
@@ -108,6 +110,8 @@ def prepare_import_asset_checkpoint(project_root: Path, arguments: dict, *, veri
                 if (tool != "vrc_import_unitypackage" or request.get("unityPackagePath") != str(package)
                         or request.get("projectPath") != refresh[1]["projectPath"]):
                     raise ValueError("A sealed package call differs from its approved source.")
+                package_roots = embedded_package_roots(item.get("expectedAssetPaths") or [])
+                imports_embedded_package |= bool(package_roots)
                 if item.get("packageSource"):
                     folders = set(item["folderAssetPaths"])
                     for name in item["expectedAssetPaths"]:
@@ -188,9 +192,12 @@ def prepare_import_asset_checkpoint(project_root: Path, arguments: dict, *, veri
                         if PurePosixPath(name).suffix.casefold() in UNITY_IMPORT_CODE_PAYLOAD_SUFFIXES:
                             code_bearing_paths.append(name)
                         prefix = member.name.rsplit("/", 1)[0]
-                        meta = archive.getmember(prefix + "/asset.meta")
-                        with archive.extractfile(meta) as source:
-                            folder = b"folderAsset: yes" in source.read(32768)
+                        if name in package_roots:
+                            folder = True
+                        else:
+                            meta = archive.getmember(prefix + "/asset.meta")
+                            with archive.extractfile(meta) as source:
+                                folder = b"folderAsset: yes" in source.read(32768)
                         if not folder:
                             payload = archive.getmember(prefix + "/asset")
                             if not payload.isfile():
@@ -202,6 +209,21 @@ def prepare_import_asset_checkpoint(project_root: Path, arguments: dict, *, veri
             raise ValueError("This import kind has no proven asset footprint.")
         if not destinations or len(destinations) > 4096:
             raise ValueError("The import has no bounded file footprint.")
+        if imports_embedded_package:
+            if (plan.get("riskFacts", {}).get("checkpointScope") != "embedded_package_additions"
+                    or any(not path.startswith("Packages/") for path in destinations)):
+                raise ValueError("Embedded package additions need a separate exact-scope import plan.")
+            for name in destinations:
+                target = project_root / name
+                if target.resolve() != target or target.exists():
+                    raise ValueError(f"Embedded package import would overwrite a file or traverse a link: {name}")
+            inspected = prepare(project_root, checkpoint_files=sorted(destinations)) if prepare else {"ok": True}
+            if inspected.get("ok") is not True:
+                return inspected
+            return {**inspected, "ok": True, "archiveScopeReason": "embedded_package_additions", "assetFootprint": {
+                "schema": "vrcforge.asset_checkpoint_footprint.v1", "embeddedPackageRoots": sorted(embedded_package_roots(destinations)),
+                "archiveFiles": [], "archiveAbsentFiles": sorted(destinations), "archiveAbsentDirectories": sorted(directories),
+            }}
         if code_bearing_paths:
             risk_facts = plan.get("riskFacts") if isinstance(plan, dict) else None
             sealed_code_scope = (
@@ -212,8 +234,7 @@ def prepare_import_asset_checkpoint(project_root: Path, arguments: dict, *, veri
                 and risk_facts.get("recommendedRiskLevel") == "high"
                 and risk_facts.get("mediumEligible") is False
                 and isinstance(risk_facts.get("reasonCodes"), list)
-                and "code_bearing_package_requires_full_project_checkpoint"
-                in (risk_facts.get("reasonCodes") or [])
+                and "code_bearing_package_requires_full_project_checkpoint" in risk_facts["reasonCodes"]
             )
             if not sealed_code_scope:
                 raise ValueError(

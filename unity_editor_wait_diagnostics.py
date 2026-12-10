@@ -87,6 +87,7 @@ def diagnose_unity_editor_wait(
     if type(expected_pid) is int and pid != expected_pid:
         pid = None
     dialogs = snapshot.get("dialogs", []) if pid is not None else []
+    menus = snapshot.get("menus", []) if pid is not None else []
     native = [d for d in dialogs if d.get("className") == "#32770"]
     progress = next((d for d in dialogs if
         any(c.get("className", "").casefold() == "msctls_progress32" for c in d["controls"])
@@ -117,6 +118,10 @@ def diagnose_unity_editor_wait(
         state = "editor_not_responding"
         reason = "Windows reports that the selected Unity Editor window is not responding."
         instruction = "If the Editor stays unresponsive, ask the user before considering a restart."
+    elif menus:
+        state = "native_popup_menu"
+        reason = "An open native popup menu was observed; the cause of the Core wait is unconfirmed."
+        instruction = "Read the menu items and capture evidence in checks.menus."
     else:
         state = "unknown"
         reason = (
@@ -132,6 +137,7 @@ def diagnose_unity_editor_wait(
         "checks": {
             "nativeDialogs": "observed" if pid is not None and snapshot.get("available") else "unavailable",
             "nativeDialogProbeError": snapshot.get("probeError"),
+            "menus": menus,
             "editorResponding": response,
             "editorLog": editor_log,
         },

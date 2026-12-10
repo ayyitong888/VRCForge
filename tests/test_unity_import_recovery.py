@@ -156,6 +156,34 @@ def test_exact_receipt_and_persisted_content_prove_only_partial_import(receipt):
     assert receipt.package.exists()
 
 
+def test_interrupted_embedded_import_requires_original_root_group_guid(receipt):
+    from test_prepared_outfit_import_writes import _embedded_package_fixture
+
+    package, root, payloads = _embedded_package_fixture(receipt.root)
+    expected = []
+    for index, (name, payload) in enumerate(payloads.items(), 1):
+        target = receipt.project / name
+        guid = f"{index:032x}"
+        if payload is not None:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(payload)
+            Path(str(target) + ".meta").write_text(f"guid: {guid}\n")
+        expected.append({"assetPath": name, "guid": guid, "assetType": "UnityEditor.DefaultAsset"})
+    call = {"projectPath": str(receipt.project), "unityPackagePath": str(package), "interactive": False,
+            "expectedAssetPaths": list(payloads), "expectedSize": package.stat().st_size,
+            "expectedSha256": hashlib.sha256(package.read_bytes()).hexdigest()}
+    receipt.status.update(call, expectedAssets=expected)
+    receipt.approval["approvedUnityExecutionPlan"] = build_approved_unity_execution_plan([
+        ("vrc_import_unitypackage", call),
+        ("vrc_refresh_asset_database", {"projectPath": str(receipt.project), "resolvePackages": False, "packageResolveTimeoutSeconds": 120}),
+    ])
+    assert verify(receipt)["assetCount"] == len(payloads)
+    assert expected[0]["assetPath"] == root
+    expected[0]["guid"] = "9" * 32
+    with pytest.raises(ValueError, match="Package root GUID"):
+        verify(receipt)
+
+
 @pytest.mark.parametrize("failure", ["project", "job", "operation", "session", "action", "tool", "duplicate", "pending", "commit", "plan_calls", "multi_import", "content", "guid", "source", "job_time", "restore_attempt", "missing_job_witness"])
 def test_incomplete_or_conflicting_evidence_keeps_recovery_blocked(receipt, failure):
     if failure == "project": receipt.status["projectPath"] = str(receipt.root / "Other")
@@ -494,6 +522,8 @@ def test_partial_import_readback_failure_sets_agent_facts_without_attention_bann
                 "importCompletedObserved": True,
                 "readbackFailurePath": "Assets/Missing.asset",
                 "readbackFailureReason": "assetType=missing",
+                "facts": {"diskExists": True, "sizeBytes": 40723724, "unresolvedScriptGuids": ["44c4987a40f7ec94f8e64e20854be1c7"]},
+                "decision": {"code": "unity_asset_unloadable", "summary": "Unity could not load Assets/Missing.asset; file exists."},
             },
         }
 
@@ -532,6 +562,9 @@ def test_partial_import_readback_failure_sets_agent_facts_without_attention_bann
     assert result["outcome"]["jobId"] == job_id
     assert result["outcome"]["jobQueryAvailable"] is True
     assert result["outcome"]["unverifiedTargets"] == ["Assets/Missing.asset"]
+    assert result["outcome"]["facts"]["sizeBytes"] == 40723724
+    assert result["outcome"]["decision"]["code"] == "unity_asset_unloadable"
+    assert result["outcome"]["decision"]["summary"] in result["outcome"]["summary"]
     assert result["failedStep"] == "import_asset_readback"
     assert result["planProgress"]["remainingSteps"] == ["vrc_refresh_asset_database"]
     assert result["outcome"]["workflowComplete"] is False
@@ -550,11 +583,15 @@ def test_completed_import_readback_failure_leads_from_original_job_to_failed_ass
     terminal = {**request, "ok": False, "pending": False, "status": "error",
                 "reason": "unitypackage_completed_readback_failed", "importCompletedObserved": True,
                 "readbackFailurePath": "Assets/Missing.asset", "readbackFailureReason": "assetType=missing",
+                "facts": {"assetPath": "Assets/Missing.asset", "diskExists": True, "sizeBytes": 40723724},
+                "decision": {"code": "unity_asset_unloadable", "summary": "AssetDatabase could not load an existing file."},
                 "committed": None, "commitState": "unknown"}
     service = _approved(poll_seconds=0.0)
     service._ports = replace(service._ports, poll_import=lambda settings, job: terminal)
     receipt = service._wait_for_job(SimpleNamespace(), initial)
     assert service._unity_job_state(receipt)["importCompletedObserved"] is True
+    assert service._unity_job_state(receipt)["facts"] == terminal["facts"]
+    assert receipt["what"] == terminal["decision"]["summary"]
     assert receipt["safeToRetry"] is False and receipt["committed"] is None
     assert receipt["next"] == {"action": "call_tool", "tool": "vrcforge_get_unitypackage_import_status", "arguments": request}
 

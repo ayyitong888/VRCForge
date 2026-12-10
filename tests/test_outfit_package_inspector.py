@@ -281,6 +281,7 @@ def test_nested_unitypackage_pathname_traversal_is_rejected(tmp_path: Path) -> N
     result = inspect_outfit_package(package)
 
     assert result["summary"]["unsafePathnameCount"] == 2
+    assert [row["pathname"] for row in result["facts"]["exceptionItems"]] == ["../../outside.prefab", "/Assets/absolute.prefab"]
     assert result["summary"]["prefabCandidateCount"] == 1
     assert result["prefabCandidates"][0]["path"].endswith("!/Assets/Outfits/Valid.prefab")
     assert all("outside.prefab" not in item["path"] for item in result["unityPackages"][0]["pathnamesEvidence"])

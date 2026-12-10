@@ -15,7 +15,7 @@ import stat
 import tarfile
 import zipfile
 from datetime import datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 from approved_unity_execution import build_approved_unity_execution_plan, validate_approved_unity_execution_plan
@@ -24,6 +24,9 @@ from prepared_unity_execution import PREPARED_UNITY_EXECUTION_ARGUMENT_KEY, buil
 from prepared_outfit_import_workflow_service import (
     COMPLETED_IMPORT_READBACK_FAILED, PreparedOutfitImportApprovedWriteService, verify_unitypackage_asset_content,
 )
+
+
+from backend.unity.package_inventory import embedded_package_roots, is_import_destination
 
 
 IMPORT_OPERATION_SCHEMA = "vrcforge.import-operation.v1"
@@ -357,10 +360,9 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
              "Recovery requires exactly one import and its known refresh tail.")
     paths = status.get("expectedAssetPaths")
     _require(isinstance(paths, list) and 0 < len(paths) <= 4096 and len(set(paths)) == len(paths), "Expected asset scope is incomplete.")
+    roots = embedded_package_roots(paths)
     for name in paths:
-        _require(isinstance(name, str) and name.startswith("Assets/") and "\\" not in name and ":" not in name
-                 and "\x00" not in name and all(part not in {"", ".", ".."} for part in name.split("/"))
-                 and PurePosixPath(name).as_posix() == name, "Asset scope escaped canonical Assets paths.")
+        _require(is_import_destination(name, roots), "Asset scope escaped canonical import paths.")
     project = str(Path(status["projectPath"]))
     package = str(Path(status["unityPackagePath"]))
     call = {"projectPath": project, "unityPackagePath": package,
@@ -415,6 +417,7 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
     _require(approved_digest is None or digest == approved_digest, "Recovery import source differs from the approved SHA-256.")
     # Verify receipt GUIDs against both the package and the persisted metadata.
     source_guids = {}
+    unmarked_roots = set()
     try:
         content = verify_unitypackage_asset_content(package, project, paths,
             lambda path, label: capture_regular_file(path, label=label),
@@ -423,17 +426,29 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
     except tarfile.TarError as exc:
         raise ValueError(f"Import recovery could not read the UnityPackage: {exc}") from exc
     with source_archive as archive:
+        member_names = set(archive.getnames())
         for member in archive.getmembers():
             if member.isfile() and member.name.endswith("/pathname"):
                 name = archive.extractfile(member).read(32769).decode("utf-8").strip()
                 _require(name not in source_guids, "Duplicate package asset paths.")
-                meta = archive.extractfile(member.name.rsplit("/", 1)[0] + "/asset.meta").read(32769)
+                prefix = member.name.rsplit("/", 1)[0]
+                meta_name = prefix + "/asset.meta"
+                if name in roots and meta_name not in member_names and prefix + "/asset" not in member_names:
+                    group = prefix.rsplit("/", 1)[-1]
+                    _require(re.fullmatch(r"[0-9a-f]{32}", group), "Unmarked package root has no archive GUID.")
+                    source_guids[name] = group
+                    unmarked_roots.add(name)
+                    continue
+                meta = archive.extractfile(meta_name).read(32769)
                 match = re.search(rb"(?m)^guid: ([0-9a-f]{32})\s*$", meta)
                 _require(match is not None, "Source asset GUID is missing.")
                 source_guids[name] = match.group(1).decode("ascii")
     _require(set(source_guids) == set(paths), "The expected paths do not cover the complete imported package.")
     for asset in assets:
         meta_path = Path(project) / (asset["assetPath"] + ".meta")
+        if asset["assetPath"] in unmarked_roots and not meta_path.exists():
+            _require(source_guids[asset["assetPath"]] == asset["guid"], "Package root GUID differs from its Core receipt.")
+            continue
         capture_regular_file(meta_path, label="Recovery asset metadata")
         match = re.search(rb"(?m)^guid: ([0-9a-f]{32})\s*$", meta_path.read_bytes())
         _require(match is not None and match.group(1).decode("ascii") == asset["guid"] == source_guids.get(asset["assetPath"]),

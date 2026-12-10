@@ -450,10 +450,14 @@ namespace VRCForge.Editor
                 {
                     return ReadFolder(path, p.objectOffset, p.objectLimit);
                 }
-                var asset = AssetDatabase.LoadMainAssetAtPath(path);
+                var asset = AssetReadbackEvidence.Load(path, out var loadObservation);
                 if (asset == null)
                 {
-                    return VRCForgeToolResult.Failed($"No asset found at '{path}'.");
+                    var diagnostic = AssetReadbackEvidence.Failure(path, () => path.StartsWith("Packages/", StringComparison.Ordinal)
+                        ? AssetPrefabCore.PackageAssetDiskPath(path) ?? UnityPackageImporterTool.ImportAbsolutePath(path)
+                        : SceneObjectCopyCore.ToAbsoluteAssetPath(path), loadObservation);
+                    return VRCForgeToolResult.FailedWithCode((string)diagnostic["decision"]["code"],
+                        (string)diagnostic["decision"]["summary"], diagnostic);
                 }
                 var type = AssetDatabase.GetMainAssetTypeAtPath(path);
                 var resolvedGuid = AssetDatabase.AssetPathToGUID(path);
@@ -519,10 +523,14 @@ namespace VRCForge.Editor
                     throw new InvalidOperationException("importedTextSearch requires an exact localFileId.");
                 if (p.importedTextSearch == null && !string.IsNullOrWhiteSpace(p.localFileId))
                     throw new InvalidOperationException("localFileId requires importedTextSearch.");
-                if (p.includeObjects || p.includeRendererMaterials || p.includeRecoveryEvidence
+                bool loadWarnings = loadObservation["messages"]?.HasValues == true;
+                if (loadWarnings || p.includeObjects || p.includeRendererMaterials || p.includeRecoveryEvidence
                     || p.importedTextSearch != null || (p.includeLiveInspection && liveInspection != null))
                 {
                     var expanded = JObject.FromObject(payload);
+                    if (loadWarnings) expanded.Merge(AssetReadbackEvidence.Record(
+                        new JObject { ["assetPath"] = path, ["unityReadback"] = loadObservation },
+                        "asset_loaded_with_messages", "Unity returned the asset and emitted diagnostics during loading."));
                     if (p.includeRecoveryEvidence)
                         expanded["recoveryEvidence"] = ReadRecoveryEvidence(path, asset, importer, isOpenDirtyInEditor);
                     if (p.includeLiveInspection && liveInspection != null)
@@ -570,7 +578,11 @@ namespace VRCForge.Editor
             }
             catch (Exception ex)
             {
-                return VRCForgeToolResult.FailedWithException($"Get asset info failed: {ex.Message}", ex);
+                var diagnostic = AssetReadbackEvidence.Record(
+                    new JObject { ["assetPath"] = @params?["assetPath"], ["guid"] = @params?["guid"], ["exception"] = ex.ToString() },
+                    "asset_info_failed", ex.Message);
+                return VRCForgeToolResult.FailedWithException("asset_info_failed",
+                    (string)diagnostic["decision"]["summary"], ex, diagnostic);
             }
         }
 

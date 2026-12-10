@@ -11,6 +11,17 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "Assets/VRCForge/Editor/OutfitPackageImporter.cs"
 
 STUBS = r'''
+namespace UnityEngine {
+ public class Object {}
+ public enum LogType { Log, Warning, Error }
+ public enum RuntimePlatform { WindowsEditor }
+ public static class Application {
+  public static RuntimePlatform platform=>RuntimePlatform.WindowsEditor;
+  public delegate void LogCallback(string text,string stack,LogType type);
+  public static event LogCallback logMessageReceived;
+  public static void Emit(string text)=>logMessageReceived?.Invoke(text,"fixture stack",LogType.Error);
+ }
+}
 namespace UnityEditor {
  public class InitializeOnLoadAttribute:System.Attribute {}
  [System.Flags] public enum ImportAssetOptions {ForceSynchronousImport=1,ForceUpdate=2}
@@ -31,6 +42,12 @@ namespace UnityEditor {
   public static void Refresh(ImportAssetOptions o) {Refreshes++;RefreshOptions=o;RefreshAction?.Invoke();}
   public static bool IsValidFolder(string p)=>RegisteredFolders.Contains(p);
   public static System.Type GetMainAssetTypeAtPath(string p) {Reads++;return Available?(IsValidFolder(p)?typeof(UnityEditor.DefaultAsset):typeof(string)):null;}
+  public static string LoadMessage="Unity could not load serialized script type.";
+  public static string GUIDToAssetPath(string guid)=>"";
+  public static UnityEngine.Object LoadMainAssetAtPath(string p){
+   if(Available)return new UnityEngine.Object();
+   UnityEngine.Application.Emit(LoadMessage);return null;
+  }
   public static string AssetPathToGUID(string p)=>Available?new string('a',32):"";
   public static void ImportPackage(string p,bool i) {Imports++;}
  }
@@ -42,7 +59,10 @@ namespace VRCForge.Core.MCP {
 
 }
 namespace VRCForge.Editor {
+ using UnityEngine;
+ public class SceneObjectCopyException : InvalidOperationException { public SceneObjectCopyException(string message):base(message){} }
  public static class SceneObjectCopyCore {
+  // PRODUCTION_VALIDATE_DISK_PATH
   public static string ToAbsoluteAssetPath(string path)=>System.IO.Path.GetFullPath(System.IO.Path.Combine(CheckpointPrepareTool.ProjectRoot(),path));
  }
  public static class CheckpointPrepareTool {
@@ -164,12 +184,44 @@ class Runner {
    Put(j,"expectedAssetPaths",new System.Collections.Generic.List<string>{"Assets/Fixture.png"});System.IO.File.WriteAllBytes(System.IO.Path.Combine(UnityEditorProjectRoot(),"Assets","Fixture.png.meta"),new byte[]{1});UnityEditor.AssetDatabase.Available=true;Call("OnImportCompleted","fixture");Exhaust(j);var missingFile=(Newtonsoft.Json.Linq.JObject)Get(j,"result");
    Check(missingFile!=null&&!(bool)missingFile["ok"]&&(string)missingFile["commitState"]=="unknown"&&(bool)missingFile["checkpointRecoveryRequired"],"AssetDatabase metadata without an imported file must not report success");
    Check(((string)missingFile["readbackFailureReason"]).Contains("assetExists=false")&&((string)missingFile["readbackFailureReason"]).Contains("Assets/Fixture.png")&&UnityEditor.AssetDatabase.Reads==0,"missing texture file must return the exact path and stop before accepting metadata alone");break;
+  case "script_guid_readback":
+   var yaml="%YAML 1.1\n--- !u!114 &11400000\nMonoBehaviour:\n  m_Script: {fileID: 11500000, guid: 44c4987a40f7ec94f8e64e20854be1c7, type: 3}\n";
+   var largePath=System.IO.Path.Combine(UnityEditorProjectRoot(),"Assets/Fixture.asset");
+   System.IO.File.WriteAllText(largePath,yaml);
+   using(var large=System.IO.File.OpenWrite(largePath)){
+    large.Position=40723600;
+    var trailing=System.Text.Encoding.UTF8.GetBytes("\n  m_Script: {fileID: 11500000, guid: 11111111111111111111111111111111, type: 3}\n");
+    large.Write(trailing,0,trailing.Length);
+   }
+   Call("OnImportCompleted","fixture");Exhaust(j);
+   var unloaded=(Newtonsoft.Json.Linq.JObject)Get(j,"result");
+   Check((bool?)unloaded["facts"]?["diskExists"]==true && (long?)unloaded["facts"]?["sizeBytes"]==new System.IO.FileInfo(largePath).Length,"import failure must preserve on-disk identity");
+   Check((string)unloaded["facts"]["unityReadback"]["messages"][0]["message"]=="Unity could not load serialized script type.","Unity load error verbatim");
+   Check((string)unloaded["facts"]["unresolvedScriptGuids"][0]=="44c4987a40f7ec94f8e64e20854be1c7" && (string)unloaded["decision"]["code"]=="unity_asset_unloadable","missing script reference must survive terminal import receipt");
+   var head=unloaded["facts"]["scriptInspection"];
+   Check((int?)head?["bytesRead"]==65536 && (bool?)head?["entireFileRead"]==false && ((Newtonsoft.Json.Linq.JArray)unloaded["facts"]["unresolvedScriptGuids"]).Count==1,"only the first 64 KiB of a 40 MB YAML file may be inspected; tail GUID outside coverage");
+   break;
+  case "long_unity_load_output":
+   WriteFixtureAsset();UnityEditor.AssetDatabase.LoadMessage="unity-original-head "+new string('x',10000)+" unity-original-tail";
+   Put(j,"expectedAssetPaths",new System.Collections.Generic.List<string>{"Assets/Fixture.asset","Assets/Absent.asset"});
+   Call("OnImportCompleted","fixture");Exhaust(j);
+   var failedBatch=(Newtonsoft.Json.Linq.JObject)Get(j,"result");
+   var problems=(Newtonsoft.Json.Linq.JArray)failedBatch["facts"]["exceptionItems"];
+   Check(problems.Count==2 && (string)problems[1]["decision"]["code"]=="asset_file_missing","report every failed exact asset");
+   var longLoad=problems[0];
+   var logged=(string)longLoad["facts"]["unityReadback"]["messages"][0]["message"];
+   Check((bool?)longLoad["facts"]["scriptInspection"]?["unityYaml"]==false && (int?)longLoad["facts"]["scriptInspection"]?["bytesRead"]==1,"binary content skipped after signature check");
+   var expectedDirectory=System.Environment.GetEnvironmentVariable("VRCFORGE_TEST_DIAGNOSTIC_FALLBACK")??"Library";
+   Check(System.IO.Path.GetFullPath((string)longLoad["fullOutputPath"]).StartsWith(System.IO.Path.Combine(UnityEditorProjectRoot(),expectedDirectory,"VRCForge","Diagnostics")+System.IO.Path.DirectorySeparatorChar),"archive belongs in the private runtime diagnostics directory");
+   var raw=Newtonsoft.Json.Linq.JObject.Parse(System.IO.File.ReadAllText((string)longLoad["fullOutputPath"]));
+   Check(logged.Contains("unity-original-head")&&logged.Contains("unity-original-tail")&&logged.Length<2000,"oversize Unity messages retain head and tail");
+   Check((string)raw["facts"]["unityReadback"]["messages"][0]["message"]==UnityEditor.AssetDatabase.LoadMessage,"archive must preserve full Unity output");break;
   case "texture_file_exists":
    Put(j,"expectedAssetPaths",new System.Collections.Generic.List<string>{"Assets/Fixture.png"});WriteProjectAsset("Assets/Fixture.png");UnityEditor.AssetDatabase.Available=true;Call("OnImportCompleted","fixture");var textureReadback=(Newtonsoft.Json.Linq.JObject)Get(j,"result");
    Check(textureReadback!=null&&(bool)textureReadback["ok"]&&((Newtonsoft.Json.Linq.JArray)textureReadback["expectedAssets"]).Count==1&&(string)textureReadback["expectedAssets"][0]["assetPath"]=="Assets/Fixture.png","an imported texture file plus AssetDatabase identity should complete");break;
   case "directory_without_asset_file":
    Put(j,"expectedAssetPaths",new System.Collections.Generic.List<string>{"Assets/Fixture.png"});UnityEditor.AssetDatabase.Available=true;var directoryPath=System.IO.Path.Combine(UnityEditorProjectRoot(),"Assets","Fixture.png");System.IO.Directory.CreateDirectory(directoryPath);Call("OnImportCompleted","fixture");Exhaust(j);var directoryReadback=(Newtonsoft.Json.Linq.JObject)Get(j,"result");
-   Check(directoryReadback!=null&&!(bool)directoryReadback["ok"]&&((string)directoryReadback["readbackFailureReason"]).Contains("assetExists=false")&&(bool)directoryReadback["checkpointRecoveryRequired"]&&UnityEditor.AssetDatabase.Reads==0,"a directory unregistered in Unity must fail readback and preserve checkpoint recovery");break;
+   Check(directoryReadback!=null&&!(bool)directoryReadback["ok"]&&(string)directoryReadback["facts"]["diskKind"]=="directory" && (bool?)directoryReadback["facts"]["unityReadback"]["isValidFolder"]==false&&(bool)directoryReadback["checkpointRecoveryRequired"]&&UnityEditor.AssetDatabase.Reads==0,"a directory unregistered in Unity must fail readback and preserve checkpoint recovery");break;
   case "registered_directory_and_file_exist":
    const string folder="Assets/FixtureFolder";
    const string child="Assets/FixtureFolder/Fixture.png";
@@ -229,9 +281,12 @@ def importer_probe(tmp_path_factory):
     assert len(first_class) == 3
     production = first_class[0] + "    [InitializeOnLoad]" + first_class[1] + "}\n"
     cs = output / "Probe.cs"
-    cs.write_text(production + STUBS + RUNNER, encoding="utf-8")
+    copy_core = (SOURCE.parent / "SceneObjectCopyCore.cs").read_text(encoding="utf-8")
+    validation = copy_core.split("        internal static void ValidateRecoveryDiskPath", 1)[1].split("\n        }", 1)[0]
+    stubs = STUBS.replace("// PRODUCTION_VALIDATE_DISK_PATH", "internal static void ValidateRecoveryDiskPath" + validation + "\n}")
+    cs.write_text(production + stubs + RUNNER, encoding="utf-8")
     dll = output / "Probe.dll"
-    command = [str(base / "dotnet.exe"), str(compiler), "-nologo", "-target:exe", "-langversion:8.0", f"-out:{dll}", *[f"-r:{p}" for p in references[-1].glob("*.dll")], f"-r:{newtonsoft}", str(cs), str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeCommandAttribute.cs"), str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs")]
+    command = [str(base / "dotnet.exe"), str(compiler), "-nologo", "-target:exe", "-langversion:8.0", f"-out:{dll}", *[f"-r:{p}" for p in references[-1].glob("*.dll")], f"-r:{newtonsoft}", str(cs), str(ROOT / "Assets/VRCForge/Editor/AssetReadbackEvidence.cs"), str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeCommandAttribute.cs"), str(ROOT / "Assets/VRCForge/Core/MCP/VRCForgeToolResult.cs")]
     result = subprocess.run(command, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     shutil.copy2(newtonsoft, output / newtonsoft.name)
@@ -240,11 +295,27 @@ def importer_probe(tmp_path_factory):
     return base / "dotnet.exe", dll
 
 
-@pytest.mark.parametrize("case", ["permanent", "transient", "running", "busy", "reload_budget", "legacy_completed", "legacy_ambiguous", "wrong_job", "completed_before_refresh", "completed_no_global_save", "completed_without_expected_assets", "completed_without_expected_assets_null", "restored_without_expected_assets", "asset_database_entry_without_file", "texture_file_exists", "directory_without_asset_file", "registered_directory_and_file_exist", "empty_inventory_rejected", "running_reload", "event_failure", "event_cancel", "selected_unobserved", "selected_empty", "selected_raw_reload", "selected_not_started_or_terminal"])
+@pytest.mark.parametrize("case", ["permanent", "transient", "running", "busy", "reload_budget", "legacy_completed", "legacy_ambiguous", "wrong_job", "completed_before_refresh", "completed_no_global_save", "completed_without_expected_assets", "completed_without_expected_assets_null", "restored_without_expected_assets", "asset_database_entry_without_file", "texture_file_exists", "script_guid_readback", "long_unity_load_output", "directory_without_asset_file", "registered_directory_and_file_exist", "empty_inventory_rejected", "running_reload", "event_failure", "event_cancel", "selected_unobserved", "selected_empty", "selected_raw_reload", "selected_not_started_or_terminal"])
 def test_import_readback_lifecycle(importer_probe, case):
     dotnet, dll = importer_probe
     result = subprocess.run([str(dotnet), str(dll), case], capture_output=True, text=True, timeout=30, env=os.environ.copy())
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_diagnostic_directory_redirect_to_packages(importer_probe, tmp_path):
+    project = tmp_path / "Project"
+    packages = project / "Packages"
+    packages.mkdir(parents=True)
+    library = project / "Library"
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(library), str(packages)], check=True, capture_output=True)
+    else:
+        library.symlink_to(packages, target_is_directory=True)
+    env = {**os.environ, "VRCFORGE_TEST_PROJECT_ROOT": str(project), "VRCFORGE_TEST_DIAGNOSTIC_FALLBACK": "Logs"}
+    dotnet, dll = importer_probe
+    result = subprocess.run([str(dotnet), str(dll), "long_unity_load_output"], env=env, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert list(packages.iterdir()) == []
 
 
 @pytest.fixture(scope="module")

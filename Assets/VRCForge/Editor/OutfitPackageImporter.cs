@@ -58,6 +58,7 @@ namespace VRCForge.Editor
             public string readbackFailurePath { get; set; } = "";
             public string readbackFailureCode { get; set; } = "";
             public string readbackFailureReason { get; set; } = "";
+            public JObject readbackDiagnostic { get; set; }
             public DateTime? readbackAttemptedUtc { get; set; }
             public bool importCompletedObserved { get; set; }
             public DateTime? importCompletedObservedUtc { get; set; }
@@ -220,13 +221,18 @@ namespace VRCForge.Editor
             }
             catch (Exception exception)
             {
-                return VRCForgeToolResult.FailedWithException(failureCode, exception.Message, exception);
+                var diagnostics = AssetReadbackEvidence.Record(new JObject
+                {
+                    ["unityPackagePath"] = parameters.unityPackagePath, ["exception"] = exception.ToString()
+                }, failureCode, exception.Message);
+                return VRCForgeToolResult.FailedWithException(failureCode, (string)diagnostics["decision"]["summary"],
+                    exception, diagnostics);
             }
         }
 
         private static JObject BuildPendingPayload(ImportJob job)
         {
-            return new JObject
+            var payload = new JObject
             {
                 ["ok"] = true,
                 ["pending"] = true,
@@ -250,6 +256,8 @@ namespace VRCForge.Editor
                 ["selectedItemsEvidence"] = BuildSelectedItemsEvidence(job),
                 ["createdUtc"] = job.createdUtc.ToString("O"),
             };
+            if (job.readbackDiagnostic != null) payload.Merge(job.readbackDiagnostic);
+            return payload;
         }
 
         private static JObject PollJob(string rawJobId)
@@ -470,6 +478,9 @@ namespace VRCForge.Editor
                 ["checkpointRecoveryRequired"] = job.mutationStarted,
             };
             if (archiveCleanupError != null) result["temporaryArchiveCleanupError"] = archiveCleanupError;
+            result.Merge(AssetReadbackEvidence.Record(new JObject { ["jobId"] = job.jobId,
+                ["unityMessage"] = message, ["temporaryArchiveCleanupError"] = archiveCleanupError },
+                reason, message));
             CompleteJob(job, "error", result);
         }
 
@@ -640,6 +651,8 @@ namespace VRCForge.Editor
                 job.readbackFailureCode = code ?? "unitypackage_readback_pending";
                 job.readbackFailureReason = exception?.Message ?? "UnityPackage asset readback is incomplete.";
                 job.readbackFailurePath = (exception as AssetReadbackException)?.AssetPath ?? "";
+                job.readbackDiagnostic = (exception as AssetReadbackException)?.Receipt ?? AssetReadbackEvidence.Record(
+                    new JObject { ["exception"] = exception?.ToString() }, job.readbackFailureCode, job.readbackFailureReason);
                 if (job.importCompletedObserved
                     && !EditorApplication.isCompiling && !EditorApplication.isUpdating)
                 {
@@ -674,6 +687,7 @@ namespace VRCForge.Editor
                 ["projectPath"] = job.projectPath,
                 ["unityPackagePath"] = job.unityPackagePath,
                 ["ownsImportArchive"] = job.ownsImportArchive,
+                ["readbackDiagnostic"] = job.readbackDiagnostic,
                 ["expectedAssetPaths"] = JArray.FromObject(job.expectedAssetPaths ?? new List<string>()),
                 ["expectedEventPackageName"] = job.expectedEventPackageName,
                 ["mutationStarted"] = job.mutationStarted,
@@ -837,10 +851,9 @@ namespace VRCForge.Editor
                                     {
                                         input.CopyTo(value);
                                         var path = new UTF8Encoding(false, true).GetString(value.ToArray()).TrimEnd('\r', '\n');
-                                        if (!SafeArchivePath(path) || !path.StartsWith("Assets/", StringComparison.Ordinal)
-                                            || !approved.Contains(path) || !assets.Add(path))
+                                        if (!SafeArchivePath(path) || !approved.Contains(path) || !assets.Add(path))
                                             throw new InvalidDataException($"UnityPackage asset targets changed since approval: {name} => {path}.");
-                                        SceneObjectCopyCore.ToAbsoluteAssetPath(path);
+                                        ImportAbsolutePath(path);
                                         value.Position = 0;
                                         putEntry.Invoke(output, new[] { clean });
                                         value.CopyTo(output);
@@ -869,6 +882,19 @@ namespace VRCForge.Editor
             }
         }
 
+        internal static string ImportAbsolutePath(string path)
+        {
+            if (path.StartsWith("Assets/", StringComparison.Ordinal))
+                return SceneObjectCopyCore.ToAbsoluteAssetPath(path);
+            if (!path.StartsWith("Packages/", StringComparison.Ordinal) || !SafeArchivePath(path))
+                throw new InvalidDataException($"Invalid embedded package destination: {path}");
+            var project = CheckpointPrepareTool.ProjectRoot();
+            var absolute = Path.GetFullPath(Path.Combine(project, path));
+            SceneObjectCopyCore.ValidateRecoveryDiskPath(absolute, project, allowAbsent: true);
+            SceneObjectCopyCore.ValidateRecoveryDiskPath(absolute + ".meta", project, allowAbsent: true);
+            return absolute;
+        }
+
         private static List<string> ValidateExpectedAssetPaths(IEnumerable<string> expectedPaths)
         {
             var paths = new List<string>();
@@ -876,17 +902,31 @@ namespace VRCForge.Editor
             foreach (var rawPath in expectedPaths ?? Array.Empty<string>())
             {
                 var assetPath = (rawPath ?? string.Empty).Replace("\\", "/").Trim();
-                if (assetPath.Length == 0 || !assetPath.StartsWith("Assets/", StringComparison.Ordinal)
-                    || assetPath.Contains("../") || assetPath.Contains("//") || !seen.Add(assetPath))
+                if (!SafeArchivePath(assetPath) || !seen.Add(assetPath))
                 {
-                    throw new InvalidOperationException("expectedAssetPaths contains an invalid or duplicate Assets path.");
+                    throw new InvalidOperationException($"expectedAssetPaths contains an invalid or duplicate path: {assetPath}");
                 }
                 paths.Add(assetPath);
+            }
+            var packagePaths = paths.Where(p => !p.StartsWith("Assets/", StringComparison.Ordinal)).ToList();
+            if (packagePaths.Count > 0 && packagePaths.Count != paths.Count)
+                throw new InvalidOperationException("Embedded package additions require a separate import from Assets writes.");
+            foreach (var path in packagePaths)
+            {
+                var parts = path.Split('/');
+                if (parts.Length < 2 || parts[0] != "Packages"
+                    || !System.Text.RegularExpressions.Regex.IsMatch(parts[1], @"^[a-z0-9][a-z0-9._-]*$")
+                    || parts[1].EndsWith(".json", StringComparison.Ordinal)
+                    || !seen.Contains($"Packages/{parts[1]}/package.json"))
+                    throw new InvalidOperationException($"Unapproved package destination without an embedded manifest: {path}");
+                var target = ImportAbsolutePath(path);
+                if (File.Exists(target) || File.Exists(target + ".meta"))
+                    throw new InvalidOperationException($"Embedded package import would overwrite an existing file or metadata: {path}");
             }
             if (paths.Count == 0)
             {
                 throw new InvalidOperationException(
-                    "expectedAssetPaths must include at least one exact Assets path so UnityPackage import can be verified.");
+                    "expectedAssetPaths must include at least one approved asset path so UnityPackage import can be verified.");
             }
             return paths;
         }
@@ -894,11 +934,13 @@ namespace VRCForge.Editor
         private sealed class AssetReadbackException : InvalidOperationException
         {
             internal string AssetPath { get; }
+            internal JObject Receipt { get; }
 
-            internal AssetReadbackException(string assetPath, string evidence)
-                : base($"Expected imported asset readback failed for '{assetPath}': {evidence}")
+            internal AssetReadbackException(string assetPath, JObject receipt)
+                : base((string)receipt["decision"]["summary"])
             {
                 AssetPath = assetPath;
+                Receipt = receipt;
             }
         }
 
@@ -911,26 +953,58 @@ namespace VRCForge.Editor
                     "expected asset path inventory is empty; UnityPackage import completion cannot be verified.");
             }
             var receipts = new List<object>();
+            var failures = new List<JObject>();
             foreach (var assetPath in paths)
             {
-                var absoluteAssetPath = SceneObjectCopyCore.ToAbsoluteAssetPath(assetPath);
-                if (!File.Exists(absoluteAssetPath)
-                    && !(Directory.Exists(absoluteAssetPath) && AssetDatabase.IsValidFolder(assetPath)))
+                try { receipts.Add(ReadExpectedAsset(assetPath)); }
+                catch (AssetReadbackException ex) { failures.Add(ex.Receipt); }
+                catch (Exception ex)
                 {
-                    throw new AssetReadbackException(assetPath, "assetExists=false, assetType=not_checked, guidLength=0.");
+                    failures.Add(AssetReadbackEvidence.Failure(assetPath, () => ImportAbsolutePath(assetPath),
+                        new JObject { ["exception"] = ex.ToString() }, "asset_readback_error"));
                 }
-                var assetType = AssetDatabase.GetMainAssetTypeAtPath(assetPath);
-                var guid = (AssetDatabase.AssetPathToGUID(assetPath) ?? string.Empty).Trim().ToLowerInvariant();
-                if (assetType == null || guid.Length != 32 || !IsLowerHex(guid))
+            }
+            if (failures.Count > 0)
+            {
+                var first = failures[0];
+                if (failures.Count > 1)
                 {
-                    throw new AssetReadbackException(assetPath,
-                        $"assetType={(assetType == null ? "missing" : assetType.FullName ?? assetType.Name)}, "
-                        + $"guidLength={guid.Length}.");
+                    var facts = (JObject)first["facts"].DeepClone();
+                    facts["exceptionItems"] = JArray.FromObject(failures);
+                    first = AssetReadbackEvidence.Record(facts, (string)first["decision"]["code"],
+                        $"{failures.Count} failed asset checks. First: {first["decision"]["summary"]}");
                 }
-                receipts.Add(new { assetPath, guid, assetType = assetType.FullName ?? assetType.Name });
+                throw new AssetReadbackException((string)first["facts"]["assetPath"], first);
             }
             return receipts;
         }
+
+        private static object ReadExpectedAsset(string assetPath)
+        {
+            var diskPath = ImportAbsolutePath(assetPath);
+            if (!File.Exists(diskPath) && !(Directory.Exists(diskPath) && AssetDatabase.IsValidFolder(assetPath)))
+                throw new AssetReadbackException(assetPath, AssetReadbackEvidence.Failure(assetPath, () => diskPath,
+                    new JObject { ["loadAttempted"] = false, ["isValidFolder"] = AssetDatabase.IsValidFolder(assetPath) },
+                    "asset_inventory_mismatch"));
+
+            var assetType = AssetDatabase.GetMainAssetTypeAtPath(assetPath);
+            var guid = (AssetDatabase.AssetPathToGUID(assetPath) ?? string.Empty).Trim().ToLowerInvariant();
+            var asset = AssetReadbackEvidence.Load(assetPath, out var observation);
+            if (asset == null || assetType == null || guid.Length != 32 || !IsLowerHex(guid))
+            {
+                observation["assetType"] = assetType?.FullName;
+                observation["guid"] = guid;
+                throw new AssetReadbackException(assetPath, AssetReadbackEvidence.Failure(assetPath, () => diskPath,
+                    observation, asset == null ? "unity_asset_unloadable" : "asset_identity_incomplete"));
+            }
+            var row = new JObject { ["assetPath"] = assetPath, ["guid"] = guid,
+                ["assetType"] = assetType.FullName ?? assetType.Name };
+            if (observation["messages"]?.HasValues == true)
+                row.Merge(AssetReadbackEvidence.Record(new JObject { ["assetPath"] = assetPath, ["unityReadback"] = observation },
+                    "asset_loaded_with_messages", "Unity returned the asset and emitted diagnostics during loading."));
+            return row;
+        }
+
     }
 
     [InitializeOnLoad]

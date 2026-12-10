@@ -67,6 +67,74 @@ def test_inspection_never_clicks_or_requests_approval(context):
     lookup.assert_not_called()
 
 
+def test_visible_native_menu_with_no_buttons_is_reported_as_menu(context, monkeypatch):
+    from unity_editor_wait_diagnostics import diagnose_unity_editor_wait
+
+    project, windows, click, _, _ = context
+    windows[:] = [{"className": "#32768", "windowHandle": 9112010, "ownerWindow": 9374000,
+                   "title": "", "visible": True, "enabled": True, "controls": []}]
+    result = tools.inspect_unity_editor_dialogs(project)
+    assert result["dialogs"] == []
+    menu, = result["menus"]
+    assert menu["facts"]["className"] == "#32768"
+    assert menu["facts"]["ownerWindow"] == 9374000
+    assert menu["decision"]["kind"] == "native_popup_menu"
+    assert menu["decision"]["state"] == "open"
+    monkeypatch.setattr("unity_editor_wait_diagnostics._editor_log_tail", lambda pid: {})
+    monkeypatch.setattr("unity_editor_wait_diagnostics.read_editor_window_response", lambda pid: True)
+    wait = diagnose_unity_editor_wait(project, {"processId": 4242})
+    assert wait["state"] == "native_popup_menu"
+    assert wait["checks"]["menus"] == [menu]
+    assert diagnose_unity_editor_wait(project, {"processId": 4242}, modal_only=True) is None
+    click.assert_not_called()
+
+
+@pytest.mark.parametrize("caption", ["Import Package", ""])
+def test_popup_reads_text_or_ocr_from_the_popup_itself(context, monkeypatch, caption):
+    project, windows, click, _, _ = context
+    windows[:] = [{"className": "#32768", "windowHandle": 9112010, "ownerWindow": 9374000,
+                   "title": "", "visible": True, "enabled": True, "controls": []}]
+    monkeypatch.setattr(tools.native_menu, "read_items", lambda hwnd, pid: [{"text": caption}])
+    image = Mock(return_value={"screenshot": {"windowHandle": 9112010, "width": 176, "height": 81},
+                               "ocr": {"items": [{"text": "Import Package"}], "total": 1}})
+    monkeypatch.setattr(tools, "_read_menu_image", image)
+    snapshot = tools.inspect_unity_editor_dialogs(project)
+    menu, = snapshot["menus"]
+    if caption:
+        image.assert_not_called()
+        assert menu["facts"]["items"][0]["text"] == caption
+    else:
+        image.assert_called_once_with(9112010, 4242)
+        assert menu["facts"]["screenshot"]["windowHandle"] == 9112010
+        assert menu["facts"]["ocr"]["items"][0]["text"] == "Import Package"
+    assert menu["decision"]["textSource"] == ("win32" if caption else "ocr")
+    assert snapshot["facts"]["menus"] == [menu]
+    click.assert_not_called()
+
+
+def test_main_window_state_captures_its_owned_native_menu_separately(monkeypatch):
+    from desktop_executor import WindowsDesktopController
+
+    main = {"windowHandle": 9374000, "className": "UnityContainerWndClass", "processId": 4242,
+            "processPath": "Unity.exe"}
+    popup = {**main, "windowHandle": 9112010, "className": "#32768",
+             "ownerWindowHandle": 9374000, "rootOwnerWindowHandle": 9374000}
+    controller = object.__new__(WindowsDesktopController)
+    monkeypatch.setattr(controller, "_resolve_read_window",
+                        lambda params: popup if params.get("windowHandle") == popup["windowHandle"] else main)
+    monkeypatch.setattr(controller, "_enumerate_windows", lambda **kw: [popup, {**popup, "processId": 99}])
+    capture = Mock(side_effect=lambda params, *args: {"windowHandle": params["windowHandle"],
+                   "artifactPath": str(params["windowHandle"]) + ".png", "width": 200, "height": 80})
+    monkeypatch.setattr(controller, "_screenshot", capture)
+    ocr = Mock(return_value={"items": [{"text": "Import Package"}]})
+    monkeypatch.setattr(controller, "_run_ocr_on_artifact", ocr)
+    monkeypatch.setattr(tools.native_menu, "read_items", lambda *_: [{"text": ""}])
+    state = controller._window_state({"_requiredUnityProcessId": 4242}, {}, lambda: False)
+    assert [call.args[0]["windowHandle"] for call in capture.call_args_list] == [9374000, 9112010]
+    assert ocr.call_args.args[0].name == "9112010.png"
+    assert state["facts"]["menus"][0]["facts"]["ocr"]["items"][0]["text"] == "Import Package"
+
+
 @pytest.mark.parametrize("change", ["text", "button", "window", "hidden", "disabled", "parent", "truncated"])
 def test_dialog_drift_or_unsupported_control_rejected_before_click(context, change):
     project, windows, click, _source, lookup = context

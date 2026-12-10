@@ -11,13 +11,16 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
+from backend.tools.contracts import AgentGatewayError
+from backend.diagnostics.tool_receipt import diagnostic_receipt
 from prepared_unity_execution import (
     PREPARED_UNITY_EXECUTION_ARGUMENT_KEY,
     install_prepared_calls,
     prepared_call,
     prepared_evidence,
 )
-from outfit_package_inspector import TEXTURE_EXTENSIONS, unitypackage_member_parts
+from backend.unity.package_inventory import embedded_package_roots, is_import_destination, unitypackage_member_parts
+from outfit_package_inspector import TEXTURE_EXTENSIONS
 from outfit_import_planner import loose_outfit_inventory, select_loose_avatar_texture_assets
 from prepared_loose_outfit_import import loose_outfit_file_receipt
 from tool_failure_guidance import failure_guidance, instruction
@@ -111,6 +114,7 @@ def verify_unitypackage_asset_content(
     expected = {str(path).replace("\\", "/").strip(): None for path in expected_asset_paths}
     if not expected:
         return {"verified": True, "checked": 0, "assets": []}
+    roots = embedded_package_roots(expected)
     package_assets: dict[str, tuple[str, str | None]] = {}
     guid_assets: dict[str, dict[str, Any]] = {}
     pathname_order = 0
@@ -162,7 +166,7 @@ def verify_unitypackage_asset_content(
             if record["assetSha256"] is None:
                 raise RuntimeError(f"UnityPackage asset payload is missing for {asset_path}.")
             package_assets[asset_path] = ("file", record["assetSha256"])
-        elif record["folderAsset"]:
+        elif record["folderAsset"] or asset_path in roots:
             package_assets[asset_path] = ("folder", None)
         else:
             raise RuntimeError(f"UnityPackage asset payload is missing for file {asset_path}.")
@@ -172,11 +176,11 @@ def verify_unitypackage_asset_content(
     project_root = Path(project_path).expanduser().resolve()
     checked: list[dict[str, Any]] = []
     for asset_path, (asset_kind, package_sha256) in package_assets.items():
-        target = (project_root / Path(*PurePosixPath(asset_path).parts)).resolve()
-        try:
-            target.relative_to(project_root / "Assets")
-        except ValueError as exc:
-            raise RuntimeError(f"UnityPackage content readback target escaped Assets/: {asset_path}") from exc
+        if not is_import_destination(asset_path, roots):
+            raise RuntimeError(f"UnityPackage content readback target escaped approved asset roots: {asset_path}")
+        target = project_root / asset_path
+        if target.resolve() != target:
+            raise RuntimeError(f"UnityPackage content readback target crossed a filesystem link: {asset_path}")
         if asset_kind == "folder":
             if capture_directory is None:
                 raise RuntimeError(f"Folder readback helper is unavailable for {asset_path}.")
@@ -318,15 +322,11 @@ class PreparedOutfitImportPreparer:
     def _expected_asset_paths(plan_payload: dict[str, Any]) -> list[str]:
         paths: list[str] = []
         seen: set[str] = set()
-        for raw_path in plan_payload.get("expectedAssetPaths") or []:
+        inventory = plan_payload.get("expectedAssetPaths") or []
+        roots = embedded_package_roots(inventory)
+        for raw_path in inventory:
             asset_path = str(raw_path or "").replace("\\", "/").strip()
-            parts = PurePosixPath(asset_path).parts
-            if (
-                len(parts) < 2
-                or parts[0] != "Assets"
-                or any(part in {"", ".", ".."} for part in parts)
-                or "//" in asset_path
-            ):
+            if not is_import_destination(asset_path, roots):
                 raise RuntimeError("Prepared outfit expected asset path is invalid.")
             folded = asset_path.casefold()
             if folded in seen:
@@ -535,9 +535,14 @@ class PreparedOutfitImportPreparer:
                     "Resolve the plan details above, then rerun vrcforge_plan_outfit_import."
                 )
             detail = "; ".join(details) or "The plan did not provide ready-to-apply evidence."
-            raise RuntimeError(
-                f"Outfit import plan is not ready to apply. Details: {detail} "
-                f"Next: {' '.join(corrections)}"
+            receipt = {key: plan[key] for key in ("facts", "decision", "fullOutputPath", "archiveError") if key in plan}
+            if not receipt:
+                receipt = diagnostic_receipt({"messages": details}, {"readyToApply": False})
+            raise AgentGatewayError(
+                f"Outfit import plan is not ready to apply. Details: {detail} Next: {' '.join(corrections)}",
+                tool="vrcforge_import_outfit_package", operation_kind="write",
+                failure_phase="request_preparer", failure_layer="write_request_preparation",
+                mutation_started=False, committed=False, commit_state="not_started", details=receipt,
             )
         kind = str(plan_payload.get("kind") or "")
         project_root = self._ports.resolve_project_root(arguments, plan_payload)
@@ -808,6 +813,10 @@ class PreparedOutfitImportApprovedWriteService:
                 "readbackFailurePath",
                 "readbackFailureCode",
                 "readbackFailureReason",
+                "facts",
+                "decision",
+                "fullOutputPath",
+                "archiveError",
                 "readbackAttemptedUtc",
                 "selectedItemsEvidence",
             )
@@ -931,7 +940,8 @@ class PreparedOutfitImportApprovedWriteService:
             return {
                 **payload,
                 "errorCode": payload["reason"],
-                "what": "Unity completed the package import callback, but asset verification failed.",
+                "what": (payload.get("decision") or {}).get("summary") or
+                        payload.get("readbackFailureReason") or "Unity completed the package import callback, but asset verification failed.",
                 "why": payload.get("readbackFailureReason") or COMPLETED_IMPORT_READBACK_FAILED,
                 "nextAction": next_read,
                 "next": {"action": "call_tool", **next_read},
@@ -1240,7 +1250,8 @@ class PreparedOutfitImportApprovedWriteService:
                         "jobId": payload.get("jobId"),
                         "status": payload.get("status"),
                         "errorCode": error_code,
-                        **{key: payload[key] for key in ("what", "why", "next", "rootCause", "diagnostics") if key in payload},
+                        **{key: payload[key] for key in ("what", "why", "next", "rootCause", "diagnostics",
+                                                         "facts", "decision", "fullOutputPath", "archiveError") if key in payload},
                         "nextAction": payload.get("nextAction"),
                         "requestMayHaveCommitted": payload.get(
                             "requestMayHaveCommitted"
@@ -1278,7 +1289,8 @@ class PreparedOutfitImportApprovedWriteService:
                         "jobId": payload.get("jobId"),
                         "status": payload.get("status"),
                         "errorCode": payload.get("errorCode"),
-                        **{key: payload[key] for key in ("what", "why", "next", "failurePhase", "diagnostics") if key in payload},
+                        **{key: payload[key] for key in ("what", "why", "next", "failurePhase", "diagnostics",
+                                                         "facts", "decision", "fullOutputPath", "archiveError") if key in payload},
                         "nextAction": payload.get("nextAction"),
                         "requestMayHaveCommitted": payload.get(
                             "requestMayHaveCommitted"

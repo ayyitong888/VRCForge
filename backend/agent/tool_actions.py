@@ -679,6 +679,10 @@ def record_shell_observation(loop_state, step_payload, *, command, shell_cwd):
             **({"pollTarget": step_payload["pollTarget"]} if step_payload.get("pollTarget") else {}),
         }
     )
+    receipt = step_payload if "decision" in step_payload else ensure_dict(step_payload.get("classification"))
+    if "decision" in receipt and "facts" in receipt:
+        shell_observation.update({key: receipt[key] for key in ("facts", "decision", "fullOutputPath", "archiveError")
+                                  if key in receipt})
     if isinstance(step_payload.get("result"), dict):
         shell_observation["readEvidence"] = planner_observations.planner_read_output_evidence("shell", step_payload["result"])
     loop_state.append(

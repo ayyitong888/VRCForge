@@ -572,6 +572,9 @@ class WindowsDesktopController:
             "wait": self._wait,
         }
         result = handlers[operation](params, action, cancel_check)
+        if operation == "inspect_window":
+            self._observe_owned_menus(result, params, action, cancel_check,
+                                     capture_allowed=params.get("includeScreenshot", params.get("include_screenshot")) is not False)
         if resolved_window is None and callable(progress) and isinstance(result.get("window"), dict):
             self._report_desktop_step(progress, operation, params, action, result["window"])
         if callable(authorize) and operation in DESKTOP_INTERACTIVE_OPERATIONS and params.get("windowHandle"):
@@ -838,6 +841,8 @@ class WindowsDesktopController:
             "id": int(hwnd),
             "title": self._window_title(hwnd),
             "className": class_buffer.value,
+            **({"windowKind": "native_popup_menu", "menuState": "open"}
+               if class_buffer.value == self.NATIVE_MENU_CLASS and self.user32.IsWindowVisible(hwnd) else {}),
             "processId": int(process_id.value),
             "threadId": thread_id,
             "ownerWindowHandle": owner or None,
@@ -1125,6 +1130,24 @@ class WindowsDesktopController:
         window = self._resolve_window(params)
         return {"operation": "get_window", "window": window, "summary": f"Resolved window: {window['title'] or window['windowHandle']}."}
 
+    def read_menu_image(self, hwnd: int, pid: int, action: dict, cancel_check: CancelCheck, *, capture=None) -> dict:
+        params = {"windowHandle": hwnd, "processId": pid}
+        window = self._resolve_read_window(params)
+        if window["className"] != self.NATIVE_MENU_CLASS:
+            raise DesktopExecutorError("The observed popup was closed or replaced before capture.")
+        if capture is None:
+            capture = self._screenshot(params, action, cancel_check)
+        facts = {"screenshot": capture}
+        try:
+            facts["ocr"] = self._run_ocr_on_artifact(
+                Path(capture["artifactPath"]), capture_width=capture["width"], capture_height=capture["height"],
+                params={}, search_key="ocrSearch", cancel_check=cancel_check)
+        except DesktopActionCancelled:
+            raise
+        except DesktopExecutorError as exc:
+            facts["ocrError"] = str(exc)
+        return facts
+
     def _window_state(self, params: dict[str, Any], action: dict[str, Any], cancel_check: CancelCheck) -> dict[str, Any]:
         self._raise_if_cancelled(cancel_check)
         include_screenshot = params.get("includeScreenshot", params.get("include_screenshot", True)) is not False
@@ -1190,7 +1213,34 @@ class WindowsDesktopController:
         }
         if ocr_result is not None:
             result["ocr"] = ocr_result
+        if include_screenshot or include_text:
+            self._observe_owned_menus(result, params, action, cancel_check, capture_allowed=include_screenshot)
         return result
+
+    def _observe_owned_menus(self, result, params, action, cancel_check, *, capture_allowed):
+        from backend.desktop import native_menu
+        from backend.diagnostics.tool_receipt import diagnostic_receipt
+
+        window = result.get("window") or {}
+        if not self._is_bound_unity_window(window, params):
+            return
+        related = [window] if window["className"] == self.NATIVE_MENU_CLASS else [
+            w for w in self._enumerate_windows(include_untitled=True)
+            if w["className"] == self.NATIVE_MENU_CLASS and w["processId"] == window["processId"]
+            and window["windowHandle"] in (w["ownerWindowHandle"], w["rootOwnerWindowHandle"])]
+        if not related:
+            return
+
+        def read_popup(hwnd, pid):
+            frame = result.get("screenshot") if hwnd == window["windowHandle"] else None
+            if frame and result.get("ocr") is not None:
+                return {"screenshot": frame, "ocr": result["ocr"]}
+            return self.read_menu_image(hwnd, pid, action, cancel_check, capture=frame)
+
+        result["menus"] = [native_menu.inspect(w, w["processId"], read_popup if capture_allowed else None)
+                           for w in related]
+        result.update(diagnostic_receipt({"menus": result["menus"]}, {"nativePopupMenuOpen": True}))
+        self._raise_if_cancelled(cancel_check)
 
     @staticmethod
     def _format_accessibility_element(element: dict[str, Any]) -> str:

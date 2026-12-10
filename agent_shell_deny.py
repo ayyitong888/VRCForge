@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
 from agent_command_safety import is_path_within, strip_quotes
+from backend.desktop.shell_policy_receipts import ShellDenial
 
 
 _SEPARATORS = ";|&{}\r\n"
@@ -133,57 +134,75 @@ def _literal_path(raw: str, cwd: Path, environment: dict[str, str]) -> Path | No
         return None
 
 
-def _transaction_covers(path: Path, root: Path) -> bool:
+def _checkpoint_path_issue(path: Path, root: Path) -> tuple[str, str] | None:
     try:
         lexical = Path(os.path.abspath(path))
+        if not lexical.is_relative_to(root) or lexical == root:
+            return "shell_write_target_outside_checkpoint", f"{lexical} is outside the Unity Shell checkpoint child paths."
         relative = lexical.relative_to(root)
-        if not relative.parts or lexical.resolve() != lexical:
-            return False
+        resolved = lexical.resolve()
+        if resolved != lexical:
+            return "shell_write_target_link", f"The lexical path {lexical} resolves to {resolved}."
         folded = [part.casefold() for part in relative.parts]
-        return folded[0] not in PROJECT_SHELL_EXCLUDED_DIRS and ".git" not in folded
-    except (OSError, RuntimeError, ValueError):
-        return False
+        if folded[0] in PROJECT_SHELL_EXCLUDED_DIRS or ".git" in folded:
+            return "shell_write_target_excluded", f"The path {lexical} contains an excluded checkpoint directory."
+    except (OSError, RuntimeError, ValueError) as exc:
+        return "shell_write_target_inspection_failed", f"{type(exc).__name__}: {exc}"
+    return None
 
 
-def _directory_has_untracked_members(path: Path) -> bool:
+def _unrestorable_member(path: Path) -> dict | None:
     if not path.is_dir():
-        return False
+        return None
     pending = [path]
     try:
         while pending:
             with os.scandir(pending.pop()) as entries:
                 for entry in entries:
                     if entry.name.casefold() == ".git" or entry.is_symlink():
-                        return True
+                        return {"path": entry.path, "entryType": "git metadata" if entry.name.casefold() == ".git" else "symbolic link"}
                     if entry.is_dir(follow_symlinks=False):
                         attrs = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
                         if attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                            return True
+                            return {"path": entry.path, "entryType": "reparse point"}
                         pending.append(entry.path)
-    except OSError:
-        return True
-    return False
+    except OSError as exc:
+        return {"path": str(exc.filename or path), "exception": {"type": type(exc).__name__, "message": str(exc)}}
+    return None
 
 
-def _meta_warning(source: Path, destination: Path, root: Path) -> str:
+def _meta_warning(source: Path, destination: Path, root: Path) -> dict | None:
     if (not is_path_within(source, root) and is_path_within(destination, root / "Assets")
             and source.name and not source.name.casefold().endswith(".meta")
             and not destination.with_name(destination.name + ".meta").is_file()):
-        if source.with_name(source.name + ".meta").is_file():
-            return f"Include {source.name}.meta next to the imported asset to preserve its Unity GUID."
-        return f"{source.name} has no matching .meta file. Unity can assign a new GUID on import, which may break existing references."
-    return ""
+        source_meta_exists = source.with_name(source.name + ".meta").is_file()
+        if source_meta_exists:
+            message = f"Include {source.name}.meta next to the imported asset to preserve its Unity GUID."
+        else:
+            message = f"{source.name} has no matching .meta file. Unity can assign a new GUID on import, which may break existing references."
+        return {"source": str(source), "sourceMetaExists": source_meta_exists,
+                "destination": str(destination), "destinationMetaExists": False, "message": message}
+    return None
 
 
-def destructive_shell_reason(
+def destructive_shell_denial(
     command: str, cwd: Path, workspace_root: Path, registered_roots: tuple[str, ...],
     find_project: Callable[[Path], Path | None], *, segments: Iterable[list[str]] | None = None,
     transaction_root: Path | None = None, environment: dict[str, str] | None = None,
-    meta_warnings: list[str] | None = None,
+    meta_warnings: list[dict] | None = None,
     _depth: int = 0,
-) -> str:
+) -> ShellDenial | None:
     roots = (workspace_root, *(Path(root) for root in registered_roots))
     environment = environment or {}
+
+    def reject(rule: str, reason: str, instruction: str, target: str = "", **details: object) -> ShellDenial:
+        facts = {"segmentTokens": list(words), "segmentCwd": str(cwd), **details}
+        if target:
+            facts["target"] = target
+        if transaction_root:
+            facts["checkpointRoot"] = str(transaction_root)
+        return ShellDenial(rule, reason, instruction, facts)
+
     for words in segments if segments is not None else _segments(command):
         if not words:
             continue
@@ -192,14 +211,16 @@ def destructive_shell_reason(
         flags = {strip_quotes(word).casefold() for word in args}
         if head in {"cmd", "pwsh", "powershell", "bash", "sh"}:
             if head in {"pwsh", "powershell"} and flags & {"-encodedcommand", "-enc", "-ec", "-e"}:
-                return "Encoded PowerShell (-EncodedCommand) cannot be inspected before execution. Submit the command as plain text."
+                return reject("shell_encoded_command", "Encoded PowerShell (-EncodedCommand) cannot be inspected before execution.",
+                              "Submit the command as plain text.")
             for index, arg in enumerate(args[:-1]):
                 if arg.casefold() in {"-command", "-c", "/c", "/k"}:
                     if _depth >= 3:
-                        return "Too many nested shell commands. Pass the command directly."
+                        return reject("shell_nesting_limit", "Too many nested shell commands.",
+                                      "Pass the intended operation directly.")
                     tail = args[index + 1:]
                     script = strip_quotes(tail[0]) if len(tail) == 1 else " ".join(tail)
-                    reason = destructive_shell_reason(
+                    reason = destructive_shell_denial(
                         script, cwd, workspace_root, registered_roots, find_project, _depth=_depth + 1,
                         transaction_root=transaction_root, environment=environment, meta_warnings=meta_warnings,
                     )
@@ -207,15 +228,19 @@ def destructive_shell_reason(
                         return reason
                     break
         if head in _STOP:
-            return f"Direct process termination ({head}) is blocked because the process may be outside the Agent's ownership. Stop an Agent-owned process through Shell Process, or ask the user to close the application normally."
+            return reject("shell_process_ownership", f"Direct process termination ({head}) is blocked because the process may be outside the Agent's ownership.",
+                          "Use Shell Process to stop an Agent-owned process.")
         if head in _DISK or head in _SHUTDOWN:
-            return "Disk and computer shutdown commands are blocked in Agent Shell."
+            return reject("shell_disk_or_shutdown", "Disk and computer shutdown commands are blocked in Agent Shell.",
+                          "Use read-only disk or process inspection.")
         if transaction_root and (head in {"mklink", "ln"} or (head in {"new-item", "mkdir", "md"}
                 and (flags & {"symboliclink", "junction", "hardlink"}
                      or any(flag.endswith((":symboliclink", ":junction", ":hardlink")) for flag in flags)))):
-            return "Shell cannot create links in a Unity project checkpoint."
+            return reject("shell_checkpoint_link", "Shell cannot create links in a Unity project checkpoint.",
+                          "Use a regular file inside the checkpoint.")
         if head == "robocopy" and flags & {"/mir", "/purge"}:
-            return "Destructive directory mirroring is blocked. Copy the exact files you need."
+            return reject("shell_destructive_mirror", "Destructive directory mirroring is blocked.",
+                          "Copy the exact files without mirroring or purging.")
         write_paths = [words[i + 1] for i, word in enumerate(words[:-1]) if word in {">", ">>"}]
         if head == "git":
             for index, raw in enumerate(args):
@@ -232,10 +257,12 @@ def destructive_shell_reason(
             paths = list(_targets(args))
             if transaction_root:
                 sources = paths if head in _REMOVE else paths[:1]
-                if any((target := _literal_path(path, cwd, environment)) is not None
-                       and _transaction_covers(target, transaction_root) and _directory_has_untracked_members(target)
-                       for path in sources):
-                    return "This directory contains links or Git metadata that Unity Shell cannot restore."
+                for path in sources:
+                    target = _literal_path(path, cwd, environment)
+                    if target is not None and not _checkpoint_path_issue(target, transaction_root):
+                        if member := _unrestorable_member(target):
+                            return reject("shell_directory_not_restorable", "The checkpoint requires an inspectable directory without links or Git metadata.",
+                                          "Select only the exact regular files covered by the checkpoint.", path, member=member)
                 if head in _MOVE and len(paths) >= 2:
                     source = _literal_path(paths[0], cwd, environment)
                     destination = _literal_path(paths[1], cwd, environment)
@@ -246,14 +273,16 @@ def destructive_shell_reason(
                             warning = _meta_warning(source, destination, transaction_root)
                             if warning and warning not in meta_warnings:
                                 meta_warnings.append(warning)
-                        return "Moving or renaming the source would remove it outside the Unity Shell checkpoint. Copy it into Assets first."
+                        return reject("shell_move_source_outside_checkpoint", "Moving or renaming the source would remove it outside the Unity Shell checkpoint.",
+                                      "Copy the exact source into Assets first.", paths[0])
                     if source is not None and (head in {"rename-item", "ren", "rename"}):
                         paths[1] = str(source.parent / strip_quotes(paths[1]))
                     elif source is not None and destination is not None and destination.is_dir():
                         paths[1] = str(destination / source.name)
                 write_paths.extend(paths)
             elif any(_protected_path(path, cwd, roots, find_project, tree=tree) for path in paths):
-                return "This command would remove or move a protected project directory or file. Use the dedicated VRCForge tool for an exact asset."
+                return reject("shell_protected_removal", "This command would remove or move a protected project directory or file.",
+                              "Use the dedicated VRCForge tool for an exact asset.")
         if head in _CONTENT and "-whatif" not in flags:
             paths = list(_option_paths(args, "-path", "-literalpath", "-filepath")) or list(_targets(args))[:1]
             if head in {"mkdir", "md", "new-item"} and (name := next(_option_paths(args, "-name"), "")):
@@ -270,25 +299,35 @@ def destructive_shell_reason(
                 if dest_path is not None and source_path is not None and dest_path.is_dir():
                     dest_path /= source_path.name
                 if transaction_root and (dest_path is None or source_path is None):
-                    return "Use an exact Copy-Item source and destination so the Unity Shell checkpoint can cover the write."
-                if transaction_root and source_path is not None and _directory_has_untracked_members(source_path):
-                    return "This copied directory contains links or Git metadata that Unity Shell cannot restore."
+                    return reject("shell_copy_target_unresolved", "Use an exact Copy-Item source and destination so the Unity Shell checkpoint can cover the write.",
+                                  "Use literal source and destination paths with the destination inside the checkpoint.",
+                                  source if source_path is None else destination)
+                if transaction_root and source_path is not None and (member := _unrestorable_member(source_path)):
+                    return reject("shell_copy_tree_not_restorable", "The checkpoint requires an inspectable source without links or Git metadata.",
+                                  "Copy only regular files to literal destinations inside the checkpoint.", source, member=member)
                 if meta_warnings is not None and transaction_root and dest_path is not None and source_path is not None:
                     warning = _meta_warning(source_path, dest_path, transaction_root)
                     if warning and warning not in meta_warnings:
                         meta_warnings.append(warning)
                 write_paths.append(str(dest_path) if dest_path is not None else destination)
         if transaction_root:
-            if any((target := _literal_path(path, cwd, environment)) is None
-                   or not _transaction_covers(target, transaction_root) for path in write_paths):
-                return "The write target is outside the Unity Shell checkpoint or uses an excluded path or link."
+            for path in write_paths:
+                target = _literal_path(path, cwd, environment)
+                if target is None:
+                    return reject("shell_write_target_unresolved",
+                                  f"The write target {path!r} is not statically resolvable for the Unity Shell checkpoint.",
+                                  f"Use a literal write target inside {transaction_root} and keep checkpoint approval enabled.", path)
+                if issue := _checkpoint_path_issue(target, transaction_root):
+                    return reject(issue[0], issue[1],
+                                  f"Use a literal path to a regular file or directory beneath {transaction_root}.", path)
         elif any(_protected_path(path, cwd, roots, find_project, tree=False) for path in write_paths):
-            return "Shell cannot overwrite or clear a protected project or application file."
+            return reject("shell_protected_write", "Shell cannot overwrite or clear a protected project or application file.",
+                          "Use the dedicated VRCForge tool for the exact asset.")
         if head in _LOCATION:
             paths = list(_targets([word for word in args if word.casefold() != "/d"]))
             if len(paths) == 1 and not any(ch in paths[0] for ch in "$%*?"):
                 cwd = cwd / strip_quotes(paths[0]).replace("\\", os.sep)
-    return ""
+    return None
 
 
 def irreversible_shell_reason(

@@ -71,7 +71,7 @@ from backend.memory.instructions import UserConstraintsSnapshot
 from backend.approval.checkpoints import (
     CHECKPOINT_RECORD_SCHEMA, LOCAL_STATE_CHECKPOINT_SCOPE, LOCAL_STATE_CHECKPOINT_TARGETS,
     PROJECT_CHAT_CHECKPOINT_MEMBER, PROJECT_CHAT_CHECKPOINT_TARGET, ROLLBACK_COVERAGE_AUDIT_SCHEMA,
-    UNITY_PROJECT_CHECKPOINT_SCOPE, checkpoint_pathspecs, is_unity_project_root, run_git,
+    UNITY_PROJECT_CHECKPOINT_SCOPE, checkpoint_pathspecs, import_progress_writer, is_unity_project_root, run_git,
 )
 from backend.approval.policy import AUTO_APPROVAL_MANUAL_WRITE_TOKENS, WRITE_PATH_KEY_MARKERS, extract_approval_id, saves_scene, write_handler_allows_future_category
 from backend.approval.recovery_values import APPLY_RECOVERY_ACTIVE_STATUSES, APPLY_RECOVERY_EXEMPT_WRITE_TARGETS, APPLY_RECOVERY_SCHEMA, ROLLBACK_POLICY_SCHEMA
@@ -2647,10 +2647,6 @@ class AgentApprovalTransactionService:
             + (f" ({failed_step})" if failed_step else "")
             + f" after completing {completed_count} step(s)."
         )
-        if readback_job:
-            summary = f"Unity completed the import callback for job {readback_job}. Asset readback failed."
-            if remaining_steps:
-                summary += f" The next step ({remaining_steps[0]}) was not started."
         redacted_result = redact_sensitive(
             dict(raw_result) if isinstance(raw_result, Mapping) else {"error": reason_text}
         )
@@ -2679,14 +2675,25 @@ class AgentApprovalTransactionService:
             job_state.get("readbackFailureReason") or redacted_result.get("why") or reason_text
         ).strip()
         if readback_job:
+            detail = ensure_dict(job_state.get("decision")).get("summary") or failed_reason
+            summary = f"Unity completed the import callback for job {readback_job}. Readback: {detail}"
+            if remaining_steps:
+                summary += f" The next step ({remaining_steps[0]}) was not started."
+            outcome.update({key: job_state[key] for key in ("facts", "decision", "fullOutputPath", "archiveError")
+                            if key in job_state})
+            items = ensure_dict(job_state.get("facts")).get("exceptionItems") or []
+            failed_paths = [path for item in items
+                            if (path := ensure_dict(ensure_dict(item).get("facts")).get("assetPath"))]
             outcome.update(
+                summary=summary,
+                what=summary,
                 resumable=False,
                 mutationStarted=bool(redacted_result.get("mutationStarted", True)),
                 importCompletedObserved=bool(job_state.get("importCompletedObserved", True)),
                 jobId=readback_job,
                 jobQueryAvailable=True,
                 workflowComplete=False,
-                unverifiedTargets=[failed_path] if failed_path else [],
+                unverifiedTargets=failed_paths or ([failed_path] if failed_path else []),
                 readbackFailureReason=failed_reason,
                 why=failed_reason,
                 next={"action": "call_tool", "tool": "vrcforge_get_unitypackage_import_status",
@@ -4074,7 +4081,7 @@ class AgentApprovalTransactionService:
             journal_writer = self._prepare_import_operation_journal(
                 recovery, {"id": approval_id, "targetTool": target_tool,
                            "taskContext": task_context, "approvedUnityExecutionPlan": frozen_execution_plan},
-                handler_arguments,
+                handler_arguments, checkpoint=checkpoint,
             )
             with self._ports.resource_context_for_approval(approval or {}):
                 with bind_approved_unity_execution(execution_plan), bind_import_operation_journal(journal_writer):
@@ -4735,7 +4742,7 @@ class AgentApprovalTransactionService:
             self._settled_recovery_notices = remaining
         return matched
 
-    def _prepare_import_operation_journal(self, recovery, owner, arguments):
+    def _prepare_import_operation_journal(self, recovery, owner, arguments, *, checkpoint):
         """Persist one import's existing host-owned seal before either lane dispatches."""
         from unity_import_recovery import make_import_operation_journal, import_operation_journal_path
         if not isinstance(recovery, dict):
@@ -4749,12 +4756,7 @@ class AgentApprovalTransactionService:
             "schema": journal["schema"], "journalFile": journal_path.name,
         }
         recovery.update(self._ports.checkpoint.append_apply_recovery_entry(recovery))
-        def journal_writer(progress):
-            updated = {**journal, **copy.deepcopy(progress)}
-            atomic_write_json(journal_path, updated)
-            journal.clear()
-            journal.update(updated)
-        return journal_writer
+        return import_progress_writer(journal_path, journal, checkpoint, recovery, self._ports.checkpoint.append_checkpoint)
 
     def _start_apply_recovery(
         self,
@@ -6498,7 +6500,7 @@ class AgentApprovalTransactionService:
             recovery, {"id": operation_id, "targetTool": target_tool,
                        "approvedUnityExecutionPlan": frozen_execution_plan,
                        "executionLane": "external_mcp_write", "authorizedAt": utc_now_iso()},
-            handler_arguments,
+            handler_arguments, checkpoint=(recovery or {}).get("checkpoint"),
         )
         with bind_approved_unity_execution(execution_plan), bind_import_operation_journal(journal_writer):
             with bind_operation_context(operation_id, execution_target if isinstance(execution_target, Mapping) else None):
@@ -6736,6 +6738,8 @@ class AgentApprovalTransactionService:
                     frozen_execution_plan,
                     recovery=recovery,
                 )
+            if (recovery or {}).get("checkpoint", {}).get("partialImportOwnership"):
+                checkpoint = recovery["checkpoint"]
             source_tool_result = result
             # Runtime observation owns a finite Unity sampling job.  Its start
             # call has already verified the target and trigger readback; keep

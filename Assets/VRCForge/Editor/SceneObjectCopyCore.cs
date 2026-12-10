@@ -623,17 +623,22 @@ namespace VRCForge.Editor
             return packageAssetPath;
         }
 
-        private static void ValidateRecoveryDiskPath(string fullPath, string trustedRoot)
+        internal static void ValidateRecoveryDiskPath(string fullPath, string trustedRoot, bool allowAbsent = false)
         {
-            var root = trustedRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var root = Path.GetFullPath(trustedRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             var comparison = Application.platform == RuntimePlatform.WindowsEditor
                 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             if (!fullPath.StartsWith(root + Path.DirectorySeparatorChar, comparison))
                 throw new SceneObjectCopyException("The recovery target escaped its resolved asset root.");
             for (var candidate = fullPath; ; candidate = Path.GetDirectoryName(candidate))
             {
-                if ((File.GetAttributes(candidate) & FileAttributes.ReparsePoint) != 0)
-                    throw new SceneObjectCopyException("The recovery target travels through a filesystem link.");
+                try
+                {
+                    if ((File.GetAttributes(candidate) & FileAttributes.ReparsePoint) != 0)
+                        throw new SceneObjectCopyException($"The asset target travels through a filesystem link: {candidate}");
+                }
+                catch (FileNotFoundException) when (allowAbsent) { }
+                catch (DirectoryNotFoundException) when (allowAbsent) { }
                 if (string.Equals(candidate, root, comparison)) return;
             }
         }

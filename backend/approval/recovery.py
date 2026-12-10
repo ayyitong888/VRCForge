@@ -3403,7 +3403,7 @@ class AgentCheckpointRecoveryService:
         if requested_files and not archive_files and not footprint:
             record.pop("archiveFiles", None)
             record["archiveScopeFallbackReason"] = "target_or_metadata_unavailable"
-        pathspecs = ["Assets"] if footprint else [name for name in ("Assets", "Packages", "ProjectSettings") if (project_root / name).is_dir()]
+        pathspecs = footprint_scope["pathspecs"] if footprint else [name for name in UNITY_PROJECT_CHECKPOINT_SCOPE if (project_root / name).is_dir()]
         checkpoint_scope = footprint_scope or {
             "kind": "unity_project_files" if archive_files else "unity_project_top_level",
             "pathspecs": pathspecs,
@@ -5314,7 +5314,7 @@ class AgentCheckpointRecoveryService:
                     next_action="Create a new checkpoint before attempting this restore.")
         pathspecs = ensure_string_list(checkpoint.get("pathspecs"))
         archive_files = ensure_string_list(checkpoint.get("archiveFiles"))
-        if archive_files and any(
+        if archive_files and not is_asset_footprint(checkpoint) and any(
             not name.startswith("Assets/")
             or "\\" in name
             or ".." in PurePosixPath(name).parts

@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 import unity_editor_window_probe as native
+from backend.desktop import native_menu
+from backend.diagnostics.tool_receipt import diagnostic_receipt
 
 
 class UnityEditorDialogError(ValueError):
@@ -45,31 +47,56 @@ def _digest(value: Any) -> str:
                                      separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
+def _read_menu_image(hwnd: int, pid: int) -> dict:
+    from backend.unity import capture
+    from desktop_executor import WindowsDesktopController
+    from backend.diagnostics.tool_receipt import runtime_diagnostic_directory
+
+    ports = getattr(capture, "APPROVED_CAPTURE_PORTS", None)
+    if ports is None:
+        raise UnityEditorDialogError("The desktop capture lease is unavailable.")
+    controller = WindowsDesktopController(runtime_diagnostic_directory("menu-captures"))
+    image = controller.read_menu_image(hwnd, pid, {"_captureGuard": ports.desktop_capture_lease}, lambda: False)
+    image["screenshot"].pop("artifactRelativePath", None)  # This capture belongs to private diagnostics.
+    return image
+
+
 def inspect_unity_editor_dialogs(params: dict[str, Any] | str | Path) -> dict[str, Any]:
     """Read native dialog text/buttons for exactly the selected project's PID."""
     project = _project_path(params.get("projectPath") if isinstance(params, dict) else params)
     result: dict[str, Any] = {
         "schema": "vrcforge.unity_editor_dialogs.v1", "projectPath": str(project),
-        "available": False, "unityProcessId": None, "dialogs": [], "probeError": None,
+        "available": False, "unityProcessId": None, "dialogs": [], "menus": [], "probeError": None,
     }
     try:
         if os.name != "nt":
+            result.update(diagnostic_receipt({"platform": os.name}, {"status": "unsupported_platform"}))
             return result
         pid = native.resolve_unity_project_process_id(project)
         result["unityProcessId"] = pid
         if pid is None:
+            result.update(diagnostic_receipt({"projectPath": str(project), "unityProcessId": None},
+                                             {"status": "no_matching_editor"}))
             return result
         windows = native._enumerate_process_windows(pid)
     except Exception as exc:  # This bounded read-only boundary reports failures explicitly.
-        result["probeError"] = {"code": "unity_editor_dialog_probe_failed", "message": str(exc)[:512]}
+        result.update(diagnostic_receipt(
+            {"projectPath": str(project), "exceptionType": type(exc).__name__, "exception": str(exc)},
+            {"status": "failed", "reason": "unity_editor_dialog_probe_failed"}))
+        result["probeError"] = {"code": "unity_editor_dialog_probe_failed", "message": str(exc)[:512],
+                                **{k: result[k] for k in ("facts", "decision", "fullOutputPath") if k in result}}
         return result
 
     result["available"] = True
     incomplete = native.incomplete_window_reads(windows)
     if incomplete:
         result["incompleteWindows"] = incomplete
+        result.update(diagnostic_receipt({"exceptionItems": incomplete}, {"status": "partial_window_read"}))
     for window in windows:
         if not isinstance(window, dict) or window.get("visible") is not True:
+            continue
+        if window.get("className") == "#32768":
+            result["menus"].append(native_menu.inspect(window, pid, _read_menu_image))
             continue
         # Unity utility windows may also be owned. Report candidates honestly;
         # only exact readable native Button controls are actionable below.
@@ -107,6 +134,16 @@ def inspect_unity_editor_dialogs(params: dict[str, Any] | str | Path) -> dict[st
             "limitation": "" if any(b["nativeClickable"] for b in buttons) else
                 "No complete readable, enabled native button is available; custom-drawn controls are unsupported.",
         })
+        dialog = result["dialogs"][-1]
+        if dialog["limitation"] or truncated or window.get("controlReadError"):
+            dialog.update(diagnostic_receipt(dict(window), {
+                "kind": "dialog_candidate", "nativeButtonActionAvailable": dialog["supported"],
+                "limitation": dialog["limitation"],
+            }))
+    if result["menus"]:
+        facts = {**result.get("facts", {}), "menus": result["menus"]}
+        result.update(diagnostic_receipt(facts, {"status": "partial_window_read" if incomplete else "observed",
+                                                "nativePopupMenuOpen": True}))
     return result
 
 

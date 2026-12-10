@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import stat
 from typing import Any
+from backend.unity.package_inventory import embedded_package_roots
 
 KIND = "unity_project_asset_footprint"
 MAX_PATHS = 16384
@@ -22,19 +23,21 @@ def is_asset_footprint(record: dict[str, Any]) -> bool:
             or isinstance(record.get("checkpointScope"), dict) and record["checkpointScope"].get("kind") == KIND)
 
 
-def _paths(value: Any, label: str, *, nonempty: bool = False) -> list[str]:
+def _paths(value: Any, label: str, *, nonempty: bool = False, package_roots=None) -> list[str]:
     if not isinstance(value, list) or len(value) > MAX_PATHS or (nonempty and not value):
         raise ValueError(f"{label} must be an explicit bounded path list.")
     seen: set[str] = set()
     for name in value:
-        if (not isinstance(name, str) or not name.startswith("Assets/") or "\\" in name
+        if (not isinstance(name, str)
+                or not ("/".join(name.split("/")[:2]) in package_roots if package_roots else name.startswith("Assets/"))
+                or "\\" in name
                 or ":" in name or any(part in {"", ".", ".."} for part in name.split("/"))
                 or str(PurePosixPath(name)) != name
                 or any(part.endswith((".", " ")) or _is_reserved(part)
                        or any(ord(char) < 32 or char in '<>"|?*' for char in part)
                        for part in name.split("/"))
                 or name.casefold() in seen):
-            raise ValueError(f"{label} contains a noncanonical or duplicate Assets path.")
+            raise ValueError(f"{label} contains a noncanonical or duplicate asset path: {name!r}")
         seen.add(name.casefold())
     return list(value)
 
@@ -44,6 +47,8 @@ def _regular_path(project: Path, name: str, *, directory: bool = False) -> Path:
     project_norm = os.path.normcase(project_abs)
     project_path = Path(project_abs)
     target = project_path.joinpath(*PurePosixPath(name).parts)
+    if name.startswith("Packages/") and target.resolve() != target:
+        raise ValueError(f"Embedded package checkpoint target crosses a filesystem link: {name}")
     target_norm = os.path.normcase(os.path.abspath(target))
     try:
         within = os.path.commonpath([project_norm, target_norm]) == project_norm
@@ -69,9 +74,18 @@ def validate_asset_footprint(project_root: Path, record: dict[str, Any], *, prep
     if not ((isinstance(marker, dict) and marker.get("schema") == "vrcforge.asset_checkpoint_footprint.v1")
             or isinstance(stored, dict) and stored.get("kind") == KIND):
         raise ValueError("Asset footprint requires its explicit trusted schema.")
-    existing = _paths(record.get("archiveFiles"), "archiveFiles")
-    absent = _paths(record.get("archiveAbsentFiles"), "archiveAbsentFiles")
-    directories = _paths(record.get("archiveAbsentDirectories", []), "archiveAbsentDirectories")
+    package_roots = None
+    if isinstance(marker, dict) and "embeddedPackageRoots" in marker:
+        package_roots = embedded_package_roots([*(record.get("archiveFiles") or []), *(record.get("archiveAbsentFiles") or [])])
+        if not package_roots or marker["embeddedPackageRoots"] != sorted(package_roots):
+            raise ValueError("Embedded package checkpoint roots differ from the exact package manifests.")
+    existing = _paths(record.get("archiveFiles"), "archiveFiles", package_roots=package_roots)
+    absent = _paths(record.get("archiveAbsentFiles"), "archiveAbsentFiles", package_roots=package_roots)
+    directories = _paths(record.get("archiveAbsentDirectories", []), "archiveAbsentDirectories", package_roots=package_roots)
+    if package_roots and package_roots.intersection([*existing, *absent]):
+        raise ValueError("An embedded package root cannot be a checkpoint file.")
+    if package_roots and existing and not record.get("safetyBackupForCheckpointId"):
+        raise ValueError(f"Embedded package additions cannot restore pre-existing files: {existing}")
     if not existing and not absent:
         raise ValueError("Asset footprint must identify at least one existing or absent file.")
     if len(existing) + len(absent) + len(directories) > MAX_PATHS:
@@ -94,7 +108,7 @@ def validate_asset_footprint(project_root: Path, record: dict[str, Any], *, prep
         target = _regular_path(project, name, directory=True)
         if preparing and os.path.lexists(target):
             raise ValueError(f"Checkpoint absent directory already exists: {name}")
-    scope = {"kind": KIND, "pathspecs": ["Assets"], "archiveFiles": existing,
+    scope = {"kind": KIND, "pathspecs": ["Packages" if package_roots else "Assets"], "archiveFiles": existing,
              "archiveAbsentFiles": absent, "archiveAbsentDirectories": directories}
     if isinstance(marker, dict) and any(key in marker and marker[key] != scope[key]
                                        for key in ("archiveFiles", "archiveAbsentFiles", "archiveAbsentDirectories")):
@@ -126,7 +140,7 @@ def has_valid_checkpoint_file_scope(checkpoint: dict[str, Any]) -> bool:
         files = checkpoint_restore_file_scope(checkpoint)
         if not files:
             return False
-        return bool(_paths(files, "restore files", nonempty=True))
+        return is_asset_footprint(checkpoint) or bool(_paths(files, "restore files", nonempty=True))
     except (OSError, ValueError, TypeError):
         return False
 
@@ -184,5 +198,8 @@ def asset_footprint_safety_record(project_root: Path, checkpoint: dict[str, Any]
     absent = [name for name in all_files if name not in existing]
     directories = [name for name in scope["archiveAbsentDirectories"]
                    if not _regular_path(project_root, name, directory=True).exists()]
-    return {**record, "assetFootprint": {"schema": "vrcforge.asset_checkpoint_footprint.v1"},
+    marker = {"schema": "vrcforge.asset_checkpoint_footprint.v1"}
+    if "embeddedPackageRoots" in (checkpoint.get("assetFootprint") or {}):
+        marker["embeddedPackageRoots"] = checkpoint["assetFootprint"]["embeddedPackageRoots"]
+    return {**record, "assetFootprint": marker,
             "archiveFiles": existing, "archiveAbsentFiles": absent, "archiveAbsentDirectories": directories}

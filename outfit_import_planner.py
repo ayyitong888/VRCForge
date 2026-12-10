@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from outfit_material_dependencies import installed_material_guids, prefab_material_references
+from backend.unity.package_inventory import embedded_package_roots, import_diagnostics, is_import_destination
 from outfit_package_inspector import ArchiveInspectionIndex, inspect_outfit_package, is_single_fbx_folder
 from prepared_loose_outfit_import import loose_outfit_files, loose_outfit_target_folder
 
@@ -246,7 +247,8 @@ def build_outfit_import_plan(
         raise ValueError("dependency_mode must be 'auto' or 'selected_only'.")
     inspection = archive_index.completed(Path(package_path).expanduser().resolve()) if archive_index else None
     if inspection and any(
-        package.get("pathnamesEvidenceComplete") and "packageSource" not in package
+        (package.get("pathnamesEvidenceComplete") and "packageSource" not in package)
+        or (package.get("missingAssetPayloadCount") and "missingPayloadEntries" not in package)
         for package in inspection.get("unityPackages", [])
     ):
         inspection = None
@@ -261,6 +263,7 @@ def build_outfit_import_plan(
             "schema": IMPORT_PLAN_SCHEMA,
             "preview": True,
             "error": inspection.get("error") or "Package inspection failed.",
+            **import_diagnostics(inspection, {"readyToApply": False}),
             "inspection": inspection,
             "privacy": privacy_policy(),
         }
@@ -431,6 +434,8 @@ def build_outfit_import_plan(
 
     return {
         "ok": bool(plan.get("ok")),
+        **(import_diagnostics(inspection, {"readyToApply": plan["readyToApply"]}, plan=plan)
+           if warnings or plan.get("warnings") or not plan["readyToApply"] else {}),
         "schema": IMPORT_PLAN_SCHEMA,
         "preview": True,
         "plannedAt": utc_now(),
@@ -476,16 +481,23 @@ def build_unitypackage_plan(
     import_queue = [dict(item) for item in import_queue if isinstance(item, dict)]
     expected_assets_complete = inspection_complete and bool(import_queue)
     expected_assets: list[str] = []
+    unsupported_targets = []
     for item in import_queue:
         package = (package_cache or {}).get(_package_cache_key(item, source_path))
         if package is None:
             package = _inspection_for_import_queue_item(item, inspection, source_path)
         paths = expected_asset_paths_from_package(package) if package else []
+        approved_paths = set(paths)
+        if package:
+            unsupported_targets.extend({"packagePath": package["path"], "pathname": row["path"]}
+                                       for row in package_pathname_evidence(package) if row.get("path") not in approved_paths)
         complete = bool(
             package
             and package.get("pathnamesEvidenceComplete") is True
             and int(package.get("unsafePathnameCount") or 0) == 0
             and paths
+            and all(row.get("path") in approved_paths for row in package_pathname_evidence(package))
+            and all(path in approved_paths for path in package.get("folderPathnamesEvidence", []))
         )
         item["expectedAssetPaths"] = paths
         item["expectedAssetPathsComplete"] = complete
@@ -519,11 +531,11 @@ def build_unitypackage_plan(
         )
     if not expected_assets_complete:
         plan_warnings.append(
-            "Import blocked: every queued UnityPackage needs a complete, safe, non-empty exact Assets path inventory; inspect the selected and support packages, including nested packages, before approval."
+            "Import blocked: every queued UnityPackage needs a complete, safe, non-empty exact import path inventory (Assets/ or embedded package); inspect the selected and support packages, including nested packages, before approval."
         )
     elif not expected_assets:
         plan_warnings.append(
-            "The selected UnityPackage has no verifiable Assets paths; import is blocked because created files could not be confirmed."
+            "The selected UnityPackage has no verifiable import paths; import is blocked because created files could not be confirmed."
         )
     if selected_prefab_path and selected_prefab_path not in expected_assets:
         plan_warnings.append("The container prefab is not a proven destination of the UnityPackage; find the imported prefab after refresh.")
@@ -542,6 +554,14 @@ def build_unitypackage_plan(
         plan_kind=plan_kind,
         import_queue_count=len(import_queue),
     )
+    if embedded_package_roots(expected_assets):
+        if not all(path.startswith("Packages/") for path in expected_assets):
+            ready = False
+            unsupported_targets.extend({"pathname": path} for path in expected_assets if not path.startswith("Packages/"))
+            plan_warnings.append("Import embedded package additions separately from Assets writes.")
+        if risk_facts["existingTargetPathCount"]:
+            ready = False
+            plan_warnings.append(f"Embedded package import would overwrite these files or metadata: {risk_facts['existingTargetPaths']}")
     return {
         "id": f"outfit_import_{stable_slug(source_path.stem)}_{timestamp_compact()}",
         "kind": plan_kind,
@@ -565,6 +585,7 @@ def build_unitypackage_plan(
         },
         "selectedPrefab": selected_prefab_path or first_prefab_path(inspection),
         "expectedAssetPaths": expected_assets,
+        "unsupportedImportTargets": unsupported_targets,
         "expectedAssetPathCount": len(expected_assets),
         "expectedAssetPathsComplete": expected_assets_complete,
         "riskFacts": risk_facts,
@@ -700,10 +721,12 @@ def build_unitypackage_import_risk_facts(
     ]
 
     existing_target_paths: list[str] = []
+    embedded_only = bool(embedded_package_roots(expected_asset_paths)) and all(
+        path.startswith("Packages/") for path in expected_asset_paths)
     if project_root is not None:
         for asset_path in expected_asset_paths:
             target = project_root.joinpath(*asset_path.split("/"))
-            if os.path.lexists(target) or os.path.lexists(f"{target}.meta"):
+            if (os.path.lexists(target) and (not embedded_only or not target.is_dir())) or os.path.lexists(f"{target}.meta"):
                 existing_target_paths.append(asset_path)
 
     reason_codes: list[str] = []
@@ -724,7 +747,7 @@ def build_unitypackage_import_risk_facts(
         # A pathname list cannot prove the write footprint of import callbacks
         # or compilation side effects. The checkpoint dispatcher must select
         # the established full-project snapshot path for this package.
-        reason_codes.append("code_bearing_package_requires_full_project_checkpoint")
+        reason_codes.append("embedded_package_additions" if embedded_only else "code_bearing_package_requires_full_project_checkpoint")
     if project_root is None:
         reason_codes.append("target_absence_unverified")
     if plan_kind != "unitypackage_import" or import_queue_count != 1:
@@ -739,15 +762,15 @@ def build_unitypackage_import_risk_facts(
         "codePayloadCount": len(code_payload_paths),
         "codePayloadPaths": code_payload_paths[:32],
         "codeBearingPackage": code_bearing_package,
-        "fullProjectCheckpointRequired": code_bearing_package,
-        "checkpointScope": "full_project" if code_bearing_package else "exact_assets",
+        "fullProjectCheckpointRequired": code_bearing_package and not embedded_only,
+        "checkpointScope": "embedded_package_additions" if embedded_only else "full_project" if code_bearing_package else "exact_assets",
         "automaticCodeExecutionPlanned": False,
         "projectSettingsPathCount": len(project_settings_paths),
         "packagesPathCount": len(packages_paths),
         "unsupportedProjectPathCount": len(unsupported_paths),
         "targetAbsenceChecked": project_root is not None,
         "existingTargetPathCount": len(existing_target_paths),
-        "existingTargetPaths": existing_target_paths[:32],
+        "existingTargetPaths": existing_target_paths if embedded_only else existing_target_paths[:32],
         "deleteRequested": False,
         "importQueueCount": import_queue_count,
         "mediumEligible": medium_eligible,
@@ -1715,15 +1738,11 @@ def _inspection_for_import_queue_item(
 def expected_asset_paths_from_package(package: dict[str, Any] | None) -> list[str]:
     if not isinstance(package, dict):
         return []
-    paths: list[str] = []
-    for item in package_pathname_evidence(package):
-        if isinstance(item, dict):
-            path = str(item.get("path") or "").replace("\\", "/").strip("/")
-            if path.startswith("Assets/"):
-                paths.append(path)
-    folders = package.get("folderPathnamesEvidence")
-    if isinstance(folders, list):
-        paths.extend(path for path in folders if isinstance(path, str) and path.startswith("Assets/"))
+    files = [item["path"] for item in package_pathname_evidence(package)
+             if isinstance(item, dict) and isinstance(item.get("path"), str)]
+    roots = embedded_package_roots(files)
+    inventory = files + list(package.get("folderPathnamesEvidence") or [])
+    paths = [path for path in inventory if is_import_destination(path, roots)]
     return sorted(dict.fromkeys(paths), key=str.casefold)
 
 
