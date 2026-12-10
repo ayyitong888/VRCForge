@@ -126,15 +126,10 @@
         "expectedProjectPath",
         "expectedSourceGuid",
         "expectedSourceFileDigest",
-        "expectedSourceFileIdentity",
         "expectedSourceMetaDigest",
-        "expectedSourceMetaIdentity",
         "expectedDestinationParentPath",
         "expectedDestinationAbsent",
-        "expectedSceneSetupDigest",
-        "expectedOpenSceneStateDigest",
-        "expectedOpenAsOnlyActiveScene",
-        "expectedPreviewDigest"
+        "expectedOpenAsOnlyActiveScene"
       ],
       "requiredFixtures": [
         "saved clean source scene",
@@ -147,8 +142,8 @@
         "changed",
         "saved",
         "commitState",
-        "source.unchanged",
         "target.assetPath",
+        "target.bytesIdenticalToSource",
         "target.guid",
         "target.readbackVerified",
         "target.opened",

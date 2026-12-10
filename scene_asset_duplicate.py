@@ -12,6 +12,7 @@ APPROVAL_SCHEMA = "vrcforge.scene_asset_duplicate_approval.v1"
 OPERATION = "duplicate_scene_asset"
 
 _HEX_32 = re.compile(r"^[0-9a-f]{32}$")
+_HEX_64 = re.compile(r"^[0-9a-f]{64}$")
 _REQUEST_KEYS = (
     "sourceScenePath",
     "destinationScenePath",
@@ -90,7 +91,12 @@ def bind_authoritative_preview(
     if _int(result.get("mutationCount"), "mutationCount", 0, 0) != 0:
         raise SceneAssetDuplicateError("Scene duplicate preview mutationCount is invalid.")
 
-    source = _source(result.get("source"))
+    raw_source = _dict(result.get("source"), "scene duplicate source")
+    source = {
+        **_source(raw_source),
+        "fileDigest": _hex(raw_source.get("fileDigest"), "source.fileDigest", _HEX_64),
+        "metaDigest": _hex(raw_source.get("metaDigest"), "source.metaDigest", _HEX_64),
+    }
     target = _preview_target(result.get("target"))
     if source["assetPath"] != requested_source or target["assetPath"] != requested_destination:
         raise SceneAssetDuplicateError("The preview changed the requested scene paths.")
@@ -105,6 +111,8 @@ def bind_authoritative_preview(
         "overwrite": False,
         "expectedProjectPath": project_path,
         "expectedSourceGuid": source["guid"],
+        "expectedSourceFileDigest": source["fileDigest"],
+        "expectedSourceMetaDigest": source["metaDigest"],
         "expectedDestinationParentPath": target["parentPath"],
         "expectedDestinationAbsent": True,
         "expectedOpenAsOnlyActiveScene": requested_open,
@@ -278,7 +286,7 @@ def _dict(value: Any, label: str) -> dict[str, Any]:
 
 
 def _hex(value: Any, label: str, pattern: re.Pattern[str]) -> str:
-    text = str(value or "").strip().lower()
+    text = value.strip().lower() if isinstance(value, str) else ""
     if pattern.fullmatch(text) is None:
         raise SceneAssetDuplicateError(f"{label} is invalid.")
     return text

@@ -45,6 +45,8 @@ def preview_payload(*, open_copy: bool = True) -> dict:
             "guid": "1" * 32,
             "mainAssetType": "UnityEditor.SceneAsset",
             "loaded": True,
+            "fileDigest": "a" * 64,
+            "metaDigest": "b" * 64,
         },
         "target": {
             "assetPath": "Assets/3.unity",
@@ -141,9 +143,12 @@ def test_preview_forces_create_new_and_discards_caller_preconditions() -> None:
 
 @pytest.mark.parametrize("open_copy", [False, True])
 def test_preview_binds_source_destination_setup_and_open_behavior(open_copy: bool) -> None:
+    payload = preview_payload(open_copy=open_copy)
+    request = wrapper(open_copy=open_copy)
+    request["arguments"]["expectedSourceFileDigest"] = "c" * 64
     canonical, approval = bind_authoritative_preview(
-        wrapper(open_copy=open_copy),
-        preview_payload(open_copy=open_copy),
+        request,
+        payload,
     )
     args = canonical["arguments"]
 
@@ -153,10 +158,25 @@ def test_preview_binds_source_destination_setup_and_open_behavior(open_copy: boo
     assert args["expectedDestinationAbsent"] is True
     assert args["expectedDestinationParentPath"] == "Assets"
     assert args["expectedOpenAsOnlyActiveScene"] is open_copy
+    assert args["expectedSourceFileDigest"] == approval["source"]["fileDigest"] == payload["source"]["fileDigest"]
+    assert args["expectedSourceMetaDigest"] == approval["source"]["metaDigest"] == payload["source"]["metaDigest"]
     assert approval["schema"] == APPROVAL_SCHEMA
     assert approval["mutationCount"] == (2 if open_copy else 1)
     assert approval["createNew"] is True
     assert approval["overwrite"] is False
+
+
+@pytest.mark.parametrize("field", ["fileDigest", "metaDigest"])
+@pytest.mark.parametrize("incomplete", [None, "", "not a SHA-256", int("7" * 64)])
+def test_preview_requires_both_source_fingerprints(field, incomplete) -> None:
+    payload = preview_payload()
+    if incomplete is None:
+        payload["source"].pop(field)
+    else:
+        payload["source"][field] = incomplete
+
+    with pytest.raises(SceneAssetDuplicateError, match=field):
+        bind_authoritative_preview(wrapper(), payload)
 
 
 @pytest.mark.parametrize(
