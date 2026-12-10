@@ -122,8 +122,17 @@ def impact(*, renderer=RENDERER, shape="Fit", region="forearm_left", complete=Tr
             "rendererCoverage": [{"rendererPath": renderer, "activeSiblingsComplete": complete}]}
 
 
+def driver_scan(**changes):
+    return {"ok": True, "avatarPath": AVATAR,
+            "renderers": [{"rendererPath": RENDERER, "totalBlendshapeCount": 4}],
+            "staticNonZero": [], "fxClipDrivers": [], "maShapeChangers": [], "maBlendshapeSyncs": [],
+            "aaoMeshRemovers": [], "blendshapeNames": [], "clipPaths": [], "fxClipOffset": 0,
+            "fxClipDriversTruncated": False, "nextFxClipOffset": None, "driverScanComplete": True,
+            "unreadableDriverSources": [], **changes}
+
+
 @pytest.mark.parametrize("tool,result", [
-    (DRIVERS, {"renderers": [{"rendererPath": RENDERER, "totalBlendshapeCount": 4}], "blendshapeNames": []}),
+    (DRIVERS, driver_scan()),
     (IMPACT, impact()),
 ])
 def test_new_readers_satisfy_the_exact_post_write_diagnosis(progress, tool, result):
@@ -137,8 +146,8 @@ def test_new_readers_satisfy_the_exact_post_write_diagnosis(progress, tool, resu
 
 
 @pytest.mark.parametrize("tool,result", [
-    (DRIVERS, {"renderers": [{"rendererPath": RENDERER, "totalBlendshapeCount": 4}], "blendshapeNames": ["Fit"]}),
-    (DRIVERS, {"renderers": [{"rendererPath": RENDERER, "totalBlendshapeCount": 4}], "fxClipOffset": 2000}),
+    (DRIVERS, driver_scan(blendshapeNames=["Fit"])),
+    (DRIVERS, driver_scan(fxClipOffset=2000)),
     (IMPACT, impact(renderer="Avatar/OtherMesh")),
     (IMPACT, impact(shape="Sibling")),
     (IMPACT, impact(complete=False)),
@@ -148,6 +157,31 @@ def test_selective_or_wrong_mesh_receipt_does_not_complete_diagnosis(progress, t
     attach(domain, KIND)
     with pytest.raises(AgentGatewayError, match=KIND):
         attempt(domain, owner, [apply(), step(tool, "insufficient", result)])
+
+
+@pytest.mark.parametrize("field", ["fxClipDrivers", "maShapeChangers", "maBlendshapeSyncs", "aaoMeshRemovers",
+                                   "fxClipOffset", "fxClipDriversTruncated", "nextFxClipOffset", "driverScanComplete"])
+def test_missing_driver_evidence_keeps_harness_check_open(progress, field):
+    domain, owner, _ = progress
+    attach(domain, KIND)
+    receipt = driver_scan()
+    del receipt[field]
+    with pytest.raises(AgentGatewayError, match=KIND):
+        attempt(domain, owner, [apply(), step(DRIVERS, "missing-evidence", receipt)])
+
+
+@pytest.mark.parametrize("invalid", [
+    {"renderers": [{"rendererPath": RENDERER, "totalBlendshapeCount": "4"}]},
+    {"fxClipDrivers": [{}]},
+    {"fxClipOffset": False},
+    {"fxClipDriversTruncated": True, "nextFxClipOffset": 2000},
+    {"driverScanComplete": False, "unreadableDriverSources": [{"source": "MA", "field": "Value"}]},
+])
+def test_invalid_or_partial_driver_evidence_keeps_harness_check_open(progress, invalid):
+    domain, owner, _ = progress
+    attach(domain, KIND)
+    with pytest.raises(AgentGatewayError, match=KIND):
+        attempt(domain, owner, [apply(), step(DRIVERS, "partial-evidence", driver_scan(**invalid))])
 
 
 def test_measured_shape_region_overrides_name_when_attaching_checks(progress):

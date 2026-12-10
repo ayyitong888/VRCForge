@@ -296,7 +296,26 @@ def is_evidence_observation(tool: str) -> bool:
 def eligible_completion_receipts(receipts, stale_ids, awaiting_visual_review):
     return [receipt for receipt in receipts if receipt["id"] not in stale_ids
             and not (awaiting_visual_review and receipt.get("visualAcceptance"))
-            and (receipt["tool"] != _DEFORMATION or deformation_allows_completion(receipt))]
+            and (receipt["tool"] != _DEFORMATION or deformation_allows_completion(receipt))
+            and (receipt["tool"] != _DRIVER_SCAN or _complete_driver_scan(receipt.get("result")))]
+
+
+def _complete_driver_scan(result):
+    row_identity = (("renderers", "rendererPath"), ("staticNonZero", "rendererPath"),
+                    ("fxClipDrivers", "rendererPath"), ("maShapeChangers", "componentPath"),
+                    ("maBlendshapeSyncs", "componentPath"), ("aaoMeshRemovers", "componentPath"))
+    return (isinstance(result, Mapping) and result.get("ok") is True and result.get("driverScanComplete") is True
+            and _nonempty_text(result.get("avatarPath"))
+            and result.get("unreadableDriverSources") == []
+            and result.get("fxClipDriversTruncated") is False
+            and type(result.get("fxClipOffset")) is int and result["fxClipOffset"] == 0
+            and "nextFxClipOffset" in result and result["nextFxClipOffset"] is None
+            and all(isinstance(result.get(key), list) and all(_nonempty_text(item) for item in result[key])
+                    for key in ("blendshapeNames", "clipPaths"))
+            and all(isinstance(result.get(key), list) and all(isinstance(row, dict) and _nonempty_text(row.get(identity))
+                                                            for row in result[key]) for key, identity in row_identity)
+            and all(type(row.get("totalBlendshapeCount")) is int and row["totalBlendshapeCount"] >= 0
+                    for row in result["renderers"]))
 
 
 def _named_paths(source: Mapping[str, Any], *fields: str) -> set[str]:
@@ -317,7 +336,11 @@ def _targets(receipt: Mapping[str, Any]) -> set[str]:
     tool = receipt["tool"]
     if tool == IMPACT_TOOL:
         return {path for row in _rows(result, "analyses") for path in _named_paths(row, "rendererPath")}
-    if tool in {_BLENDSHAPE_SCAN, _DRIVER_SCAN}:
+    if tool == _DRIVER_SCAN:
+        return {path for row in _rows(result, "renderers")
+                if type(row.get("totalBlendshapeCount")) is int and row["totalBlendshapeCount"] > 0
+                for path in _named_paths(row, "rendererPath")}
+    if tool == _BLENDSHAPE_SCAN:
         # A requested path alone does not prove it was found or inspected.
         return {path for row in _rows(result, "blendshapes", "otherActiveBlendshapes", "nonZeroByRenderer", "drivers", "renderers")
                 if "totalBlendshapeCount" not in row or row["totalBlendshapeCount"] > 0
@@ -450,7 +473,7 @@ def _closeup(receipt, check, avatar, targets, *, require_region_framing=False) -
 def _diagnoses_siblings(receipt, write, targets):
     result = receipt["result"]
     if receipt["tool"] == _DRIVER_SCAN:
-        return not any(result.get(field) for field in ("blendshapeNames", "clipPaths", "fxClipOffset", "fxClipDriversTruncated"))
+        return _complete_driver_scan(result) and not (result["blendshapeNames"] or result["clipPaths"])
     if receipt["tool"] == IMPACT_TOOL:
         complete = {path for row in _rows(result, "rendererCoverage") if row.get("activeSiblingsComplete") is True
                     for path in _named_paths(row, "rendererPath")}
