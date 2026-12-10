@@ -23,7 +23,14 @@ if str(ROOT) not in sys.path:
 from unity_mcp_tool_contract import EXPECTED_TOOL_COUNT, EXPECTED_TOOL_NAMES
 
 CATALOG_TOOL_NAMES = EXPECTED_TOOL_NAMES
-PARAMETERLESS_TOOLS = frozenset({"vrc_get_scene_view_display", "vrc_restore_scene_view_shaded"})
+PARAMETERLESS_TOOLS = frozenset(
+    {
+        "vrc_get_ndmf_errors",
+        "vrc_get_scene_view_display",
+        "vrc_list_user_tools",
+        "vrc_restore_scene_view_shaded",
+    }
+)
 
 
 SCHEMA = "vrcforge.unity_mcp_80_success_matrix.part.v1"

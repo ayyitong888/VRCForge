@@ -11,7 +11,6 @@
         "assetPaths": [
           "${RESTORABLE_ASSET_PATH}"
         ],
-        "confirmRestore": true,
         "allowProjectMismatch": false,
         "allowOverwriteChanged": false,
         "refreshAssets": true
@@ -663,9 +662,7 @@
       "minimalArguments": {
         "avatarPath": "${AVATAR_PATH}",
         "outfitPath": "${OUTFIT_PATH}",
-        "confirmSetup": true,
-        "saveScene": true,
-        "approvedObjectReceiptNonce": "${OPTIONAL_INSTANTIATE_RECEIPT_NONCE}"
+        "saveScene": true
       },
       "requiredFixtures": [
         "VRChat SDK avatar",
@@ -1240,10 +1237,9 @@
       "tool": "vrc_get_runtime_observation",
       "mode": "read_only",
       "minimalArguments": {
-        "projectPath": "${PROJECT_PATH}",
         "avatarPath": "${AVATAR}",
         "jobId": "00000000000000000000000000000001",
-        "stateDetail": "resource"
+        "detailPage": 0
       },
       "requiredFixtures": [
         "existing finite runtime observation job owned by the bound Avatar",
@@ -1264,7 +1260,6 @@
       "tool": "vrc_start_runtime_observation",
       "mode": "approved_write",
       "minimalArguments": {
-        "projectPath": "${PROJECT_PATH}",
         "avatarPath": "${AVATAR}",
         "parameterName": "${EXISTING_PARAMETER}",
         "value": 0,
