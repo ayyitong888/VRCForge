@@ -1175,7 +1175,6 @@
       "tool": "vrc_relocate_generated_assets",
       "mode": "approved_write",
       "minimalArguments": {
-        "projectPath": "${PROJECT_PATH}",
         "entries": [
           {
             "sourceAssetPath": "Assets/VRCForge/Generated/MatrixGenerated.asset",

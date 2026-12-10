@@ -13,11 +13,17 @@ RESULT_SCHEMA = "vrcforge.generated_asset_relocation.v1"
 OPERATION = "relocate_generated_assets"
 _SOURCE_ROOT = "Assets/VRCForge/Generated/"
 _DESTINATION_ROOT = "Assets/VRCForgeGenerated/"
+_DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _GUID = re.compile(r"^[0-9a-f]{32}$")
-_ENTRY_KEYS = {
+_REQUIRED_ENTRY_KEYS = {
     "sourceAssetPath",
     "destinationAssetPath",
     "expectedGuid",
+}
+_ENTRY_KEYS = {
+    *_REQUIRED_ENTRY_KEYS,
+    "expectedAssetSha256",
+    "expectedMetaSha256",
 }
 
 
@@ -78,25 +84,31 @@ def bind_authoritative_preview(
             raise GeneratedAssetRelocationError(f"Generated asset relocation preview {key} is invalid.")
     if result.get("mutationCount") != 0 or result.get("commitState") != "not_started":
         raise GeneratedAssetRelocationError("Generated asset relocation preview mutationCount is invalid.")
-    _assert_result_binding(result, requested, project)
+    preview_entries = _normalize_preview_entries(result.get("entries"), project)
+    preview_result = {**result, "entries": preview_entries}
+    _assert_result_binding(preview_result, requested, project)
     canonical = deepcopy(wrapper)
     canonical["projectPath"] = project
     canonical["toolName"] = TOOL_NAME
-    canonical["arguments"] = {**requested, "expectedProjectPath": project, "preview": False}
+    canonical["arguments"] = {
+        "entries": preview_entries,
+        "expectedProjectPath": project,
+        "preview": False,
+    }
     approval = {
         "schema": f"{RESULT_SCHEMA}.approval",
         "toolName": TOOL_NAME,
         "operation": OPERATION,
         "projectPath": project,
-        "entries": deepcopy(requested["entries"]),
-        "mutationCount": len(requested["entries"]),
+        "entries": deepcopy(preview_entries),
+        "mutationCount": len(preview_entries),
         "rollbackRequired": True,
     }
     return canonical, approval
 
 
 def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, Any]:
-    expected = normalize_arguments(arguments)
+    expected = normalize_arguments(arguments, require_digests=True)
     result = _dict(payload, "generated asset relocation apply result")
     if result.get("schema") != RESULT_SCHEMA or result.get("operation") != OPERATION:
         raise GeneratedAssetRelocationError("Generated asset relocation apply schema is invalid.")
@@ -122,8 +134,18 @@ def _assert_result_binding(result: dict[str, Any], expected: dict[str, Any], pro
     if not isinstance(reported, str) or Path(reported) != Path(project):
         raise GeneratedAssetRelocationError("Generated asset relocation project binding changed.")
     returned = result.get("entries")
-    if returned != expected["entries"]:
+    if not isinstance(returned, list):
         raise GeneratedAssetRelocationError("Generated asset relocation entries changed.")
+    expected_entries = expected["entries"]
+    if len(returned) != len(expected_entries):
+        raise GeneratedAssetRelocationError("Generated asset relocation entries changed.")
+    public_keys = tuple(_REQUIRED_ENTRY_KEYS)
+    for actual, requested in zip(returned, expected_entries):
+        if not isinstance(actual, dict) or any(actual.get(key) != requested.get(key) for key in public_keys):
+            raise GeneratedAssetRelocationError("Generated asset relocation entries changed.")
+        if "expectedAssetSha256" in requested or "expectedMetaSha256" in requested:
+            if actual != requested:
+                raise GeneratedAssetRelocationError("Generated asset relocation entries changed.")
 
 
 def _dict(value: Any, label: str) -> dict[str, Any]:
@@ -132,7 +154,7 @@ def _dict(value: Any, label: str) -> dict[str, Any]:
     return value
 
 
-def normalize_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
+def normalize_arguments(arguments: dict[str, Any], *, require_digests: bool = False) -> dict[str, Any]:
     if not isinstance(arguments, dict):
         raise GeneratedAssetRelocationError("Relocation arguments are required.")
     entries = arguments.get("entries")
@@ -142,8 +164,10 @@ def normalize_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
     seen_sources: set[str] = set()
     seen_destinations: set[str] = set()
     for raw in entries:
-        if not isinstance(raw, dict) or set(raw) != _ENTRY_KEYS:
-            raise GeneratedAssetRelocationError("Each relocation row must contain the source path, destination path and GUID.")
+        if not isinstance(raw, dict) or set(raw) not in (_REQUIRED_ENTRY_KEYS, _ENTRY_KEYS):
+            raise GeneratedAssetRelocationError("Each relocation row must contain source, destination and GUID, plus both digests together when supplied.")
+        if require_digests and set(raw) != _ENTRY_KEYS:
+            raise GeneratedAssetRelocationError("Approved relocation rows must contain both asset and metadata digests.")
         source = _asset_path(raw["sourceAssetPath"], _SOURCE_ROOT, "sourceAssetPath")
         destination = _asset_path(raw["destinationAssetPath"], _DESTINATION_ROOT, "destinationAssetPath")
         if PurePosixPath(source).name != PurePosixPath(destination).name:
@@ -154,13 +178,15 @@ def normalize_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
             raise GeneratedAssetRelocationError("Relocation rows must have unique source and destination paths.")
         seen_sources.add(source_key)
         seen_destinations.add(destination_key)
-        normalized.append(
-            {
-                "sourceAssetPath": source,
-                "destinationAssetPath": destination,
-                "expectedGuid": _match(raw["expectedGuid"], _GUID, "expectedGuid"),
-            }
-        )
+        entry = {
+            "sourceAssetPath": source,
+            "destinationAssetPath": destination,
+            "expectedGuid": _match(raw["expectedGuid"], _GUID, "expectedGuid"),
+        }
+        if set(raw) == _ENTRY_KEYS:
+            entry["expectedAssetSha256"] = _match(raw["expectedAssetSha256"], _DIGEST, "expectedAssetSha256")
+            entry["expectedMetaSha256"] = _match(raw["expectedMetaSha256"], _DIGEST, "expectedMetaSha256")
+        normalized.append(entry)
     project = arguments.get("expectedProjectPath")
     if not isinstance(project, str) or not project.strip():
         raise GeneratedAssetRelocationError("expectedProjectPath is required.")
@@ -174,9 +200,17 @@ def build_execution_plan(params: dict[str, Any]) -> list[tuple[str, dict[str, An
     """Freeze the approved rows and force the apply phase at the Core boundary."""
 
     wrapper = build_wrapper_arguments(params)
-    arguments = deepcopy(wrapper["arguments"])
+    arguments = normalize_arguments(wrapper["arguments"], require_digests=True)
     arguments["preview"] = False
     return [(TOOL_NAME, arguments)]
+
+
+def _normalize_preview_entries(value: Any, project: str) -> list[dict[str, str]]:
+    normalized = normalize_arguments(
+        {"entries": value, "expectedProjectPath": project, "preview": True},
+        require_digests=True,
+    )
+    return normalized["entries"]
 
 
 def _asset_path(value: Any, root: str, label: str) -> str:

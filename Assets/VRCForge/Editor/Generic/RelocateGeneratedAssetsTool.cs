@@ -23,6 +23,7 @@ namespace VRCForge.Editor
         private const string DestinationRoot = "Assets/VRCForgeGenerated/";
         private const int MaxFiles = 500;
         private static readonly Regex Hex32 = new Regex("^[0-9a-fA-F]{32}$", RegexOptions.Compiled);
+        private static readonly Regex Hex64 = new Regex("^[0-9a-fA-F]{64}$", RegexOptions.Compiled);
 
         public sealed class Parameters
         {
@@ -36,6 +37,8 @@ namespace VRCForge.Editor
             public string sourceAssetPath { get; set; } = "";
             public string destinationAssetPath { get; set; } = "";
             public string expectedGuid { get; set; } = "";
+            public string expectedAssetSha256 { get; set; } = "";
+            public string expectedMetaSha256 { get; set; } = "";
         }
 
         private sealed class Binding
@@ -67,28 +70,32 @@ namespace VRCForge.Editor
                 var projectPath = ResolveProjectPath();
                 if (!string.Equals(NormalizeAbsolute(projectPath), NormalizeAbsolute(p.expectedProjectPath), StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("expectedProjectPath does not match the current Unity project.");
+                var preview = p.preview ?? true;
                 var inputs = p.entries ?? new Entry[0];
                 if (inputs.Length < 1 || inputs.Length > MaxFiles) throw new InvalidOperationException("entries must contain between 1 and 500 files.");
                 var sourceSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var destinationSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var input in inputs)
                 {
-                    var b = ValidateAndPreflight(input, projectPath, sourceSet, destinationSet);
+                    var b = ValidateAndPreflight(input, projectPath, sourceSet, destinationSet, preview);
                     bindings.Add(b);
                 }
                 foreach (var binding in bindings)
                     ValidateDestinationAncestors(binding.Input.destinationAssetPath, destinationSet);
-                var preview = p.preview ?? true;
                 var payload = BuildPayload(projectPath, bindings, preview, false, false, "not_started", "not_started", "not_started", "not_applicable", false, false, true);
                 if (preview) return VRCForgeToolResult.Completed("Generated asset relocation preflight verified; no files were changed.", payload);
 
                 foreach (var binding in bindings)
                 {
-                    var current = SceneObjectCopyCore.ReadStableAssetEvidence(binding.Input.sourceAssetPath, "generated source revalidation", includeContentDigests: false);
-                    if (!MatchesExpected(binding.Input, current) || SceneObjectCopyCore.AssetOrMetaExists(binding.Input.destinationAssetPath))
-                        throw new VRCForgeTargetChangedException("The source or destination changed after preview.");
                     EnsureDestinationFolders(binding.Input.destinationAssetPath, createdFolders, ref mutationStarted);
                     if (SceneObjectCopyCore.AssetOrMetaExists(binding.Input.destinationAssetPath)) throw new InvalidOperationException("destination appeared before move.");
+                    // Folder creation and Unity callbacks can re-enter AssetDatabase between
+                    // the batch check and this move. Recheck the owned source immediately
+                    // before MoveAsset; rollback remains the boundary if that reentrant work
+                    // changes a later entry after the batch check.
+                    var current = SceneObjectCopyCore.ReadStableAssetEvidence(binding.Input.sourceAssetPath, "generated source move revalidation");
+                    if (!MatchesExpected(binding.Input, current))
+                        throw new VRCForgeTargetChangedException("The source content or metadata changed before move.");
                     mutationStarted = true;
                     binding.Attempted = true;
                     var error = AssetDatabase.MoveAsset(binding.Input.sourceAssetPath, binding.Input.destinationAssetPath);
@@ -117,18 +124,18 @@ namespace VRCForge.Editor
                         {
                             if (SceneObjectCopyCore.AssetOrMetaExists(binding.Input.sourceAssetPath))
                             {
-                                var unchanged = SceneObjectCopyCore.ReadStableAssetEvidence(binding.Input.sourceAssetPath, "relocation unchanged source", includeContentDigests: false);
+                                var unchanged = SceneObjectCopyCore.ReadStableAssetEvidence(binding.Input.sourceAssetPath, "relocation unchanged source");
                                 if (!MatchesExpected(binding.Input, unchanged) || SceneObjectCopyCore.AssetOrMetaExists(binding.Input.destinationAssetPath))
                                     throw new InvalidOperationException("source or destination changed during the failed move");
                                 binding.RollbackState = "unchanged";
                                 continue;
                             }
-                            var current = SceneObjectCopyCore.ReadStableAssetEvidence(binding.Input.destinationAssetPath, "relocation rollback asset", includeContentDigests: false);
+                            var current = SceneObjectCopyCore.ReadStableAssetEvidence(binding.Input.destinationAssetPath, "relocation rollback asset");
                             if (!MatchesExpected(binding.Input, current)) throw new InvalidOperationException("destination evidence changed before rollback");
                             var error = AssetDatabase.MoveAsset(binding.Input.destinationAssetPath, binding.Input.sourceAssetPath);
                             if (!string.IsNullOrEmpty(error)) throw new InvalidOperationException(error);
                             AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
-                            var restored = SceneObjectCopyCore.ReadStableAssetEvidence(binding.Input.sourceAssetPath, "relocation restored source", includeContentDigests: false);
+                            var restored = SceneObjectCopyCore.ReadStableAssetEvidence(binding.Input.sourceAssetPath, "relocation restored source");
                             if (!MatchesExpected(binding.Input, restored) || SceneObjectCopyCore.AssetOrMetaExists(binding.Input.destinationAssetPath)) throw new InvalidOperationException("restored source readback did not prove exact recovery");
                             binding.RollbackState = "rolled_back";
                         }
@@ -173,7 +180,7 @@ namespace VRCForge.Editor
             }
         }
 
-        private static Binding ValidateAndPreflight(Entry input, string projectPath, ISet<string> sources, ISet<string> destinations)
+        private static Binding ValidateAndPreflight(Entry input, string projectPath, ISet<string> sources, ISet<string> destinations, bool preview)
         {
             if (input == null) throw new InvalidOperationException("entries cannot contain null items.");
             var source = NormalizeAssetPath(input.sourceAssetPath);
@@ -183,18 +190,28 @@ namespace VRCForge.Editor
             if (Path.GetFileName(source) != Path.GetFileName(destination)) throw new InvalidOperationException("source and destination must retain the same filename and extension.");
             if (!sources.Add(source) || !destinations.Add(destination)) throw new InvalidOperationException("duplicate source or destination entries are not allowed.");
             if (!Hex32.IsMatch(input.expectedGuid ?? "")) throw new InvalidOperationException("Invalid source GUID.");
+            var hasAssetDigest = !string.IsNullOrEmpty(input.expectedAssetSha256);
+            var hasMetaDigest = !string.IsNullOrEmpty(input.expectedMetaSha256);
+            if (hasAssetDigest != hasMetaDigest || (hasAssetDigest && (!Hex64.IsMatch(input.expectedAssetSha256) || !Hex64.IsMatch(input.expectedMetaSha256))))
+                throw new InvalidOperationException("Both source asset and metadata SHA-256 values must be supplied together and be valid.");
+            if (!preview && !hasAssetDigest)
+                throw new InvalidOperationException("Approved relocation rows must contain both source asset and metadata SHA-256 values.");
             SceneObjectCopyCore.ToAbsoluteAssetPath(source);
             SceneObjectCopyCore.ToAbsoluteAssetPath(destination);
             if (SceneObjectCopyCore.AssetOrMetaExists(destination)) throw new InvalidOperationException("destination asset or metadata already exists; overwrite is refused.");
-            var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(source, "generated source asset", includeContentDigests: false);
-            if (!MatchesExpected(input, evidence)) throw new VRCForgeTargetChangedException("The generated source asset GUID changed after preview.");
-            return new Binding { Input = new Entry { sourceAssetPath = source, destinationAssetPath = destination, expectedGuid = input.expectedGuid.ToLowerInvariant() } };
+            var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(source, "generated source asset");
+            if (!string.Equals(evidence.Guid, input.expectedGuid, StringComparison.OrdinalIgnoreCase))
+                throw new VRCForgeTargetChangedException("The generated source asset GUID changed after preview.");
+            if (hasAssetDigest && !MatchesExpected(input, evidence))
+                throw new VRCForgeTargetChangedException("The generated source asset or metadata changed after preview.");
+            return new Binding { Input = new Entry { sourceAssetPath = source, destinationAssetPath = destination, expectedGuid = input.expectedGuid.ToLowerInvariant(), expectedAssetSha256 = evidence.File.Digest.ToLowerInvariant(), expectedMetaSha256 = evidence.Meta.Digest.ToLowerInvariant() } };
         }
 
         private static bool MatchesExpected(Entry input, StableAssetEvidence evidence)
         {
             return evidence != null && string.Equals(evidence.Guid, input.expectedGuid, StringComparison.OrdinalIgnoreCase)
-;
+                && evidence.File != null && string.Equals(evidence.File.Digest, input.expectedAssetSha256, StringComparison.OrdinalIgnoreCase)
+                && evidence.Meta != null && string.Equals(evidence.Meta.Digest, input.expectedMetaSha256, StringComparison.OrdinalIgnoreCase);
         }
 
         private static void ValidateDestinationAncestors(string assetPath, ISet<string> destinations)
@@ -215,7 +232,7 @@ namespace VRCForge.Editor
             foreach (var binding in bindings)
             {
                 if (SceneObjectCopyCore.AssetOrMetaExists(binding.Input.sourceAssetPath)) throw new InvalidOperationException("source path remains after relocation.");
-                var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(binding.Input.destinationAssetPath, "relocated asset readback", includeContentDigests: false);
+                var evidence = SceneObjectCopyCore.ReadStableAssetEvidence(binding.Input.destinationAssetPath, "relocated asset readback");
                 if (!MatchesExpected(binding.Input, evidence)) throw new InvalidOperationException("relocated asset readback does not match exact expected evidence.");
                 binding.VerificationState = "verified";
             }
@@ -250,7 +267,7 @@ namespace VRCForge.Editor
         private static object BuildPayload(string projectPath, IEnumerable<Binding> bindings, bool preview, bool mutationStarted, bool committed, string commitState, string persistenceState, string readbackState, string cleanupState, bool recovery, bool changed, bool success)
         {
             return new { schema = Schema, operation = "relocate_generated_assets", ok = success, verified = success, expectedProjectPath = projectPath, preview, changed, mutationCount = bindings.Count(item => item.Moved), mutationStarted, committed, commitState, persistenceState, readbackState, cleanupState, checkpointRecoveryRequired = recovery,
-                entries = bindings.Select(item => new { item.Input.sourceAssetPath, item.Input.destinationAssetPath, item.Input.expectedGuid }).ToArray(),
+                entries = bindings.Select(item => new { item.Input.sourceAssetPath, item.Input.destinationAssetPath, item.Input.expectedGuid, item.Input.expectedAssetSha256, item.Input.expectedMetaSha256 }).ToArray(),
                 items = bindings.Select(item => new { item.Input.sourceAssetPath, item.Input.destinationAssetPath, moved = item.Moved, rollbackState = item.RollbackState, verificationState = item.VerificationState, error = item.Error }).ToArray() };
         }
 
