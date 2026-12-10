@@ -1,0 +1,414 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using Newtonsoft.Json.Linq;
+using UnityEditor;
+using UnityEngine;
+using UnityEditor.Animations;
+using VRCForge.Core.MCP;
+
+namespace VRCForge.Editor
+{
+    [VRCForgeCommand(
+        toolId: "vrc_scan_blendshape_drivers",
+        Access = VRCForgeCommandAccess.ReadOnly,
+        Summary = "when-to-use: inspect static, FX, and optional build-time blendshape drivers on one exact avatar. when-NOT-to-use: do not use this to change avatar assets or replace geometry impact inspection. Negative example: a question about which vertices overlap requires vrc_inspect_blendshape_impact.")]
+    public static class BlendshapeDriverScanner
+    {
+        public const string ToolName = "vrc_scan_blendshape_drivers";
+
+        public class Parameters
+        {
+            [VRCForgeInput("Exact hierarchy path of the avatar root.", IsRequired = true)]
+            public string avatarPath { get; set; }
+
+            [VRCForgeInput("Optional exact renderer hierarchy paths to include.", IsRequired = false)]
+            public string[] rendererPaths { get; set; }
+
+            [VRCForgeInput("Optional exact blendshape names to include. Omit to inspect all names.", IsRequired = false)]
+            public string[] blendshapeNames { get; set; }
+
+            [VRCForgeInput("Optional exact project-relative AnimationClip asset paths. Other driver sources are still scanned.", IsRequired = false)]
+            public string[] clipPaths { get; set; }
+
+            [VRCForgeInput("Offset from nextFxClipOffset for the same query.", IsRequired = false)]
+            public int? fxClipOffset { get; set; }
+        }
+
+        [Serializable]
+        private sealed class ScanResult
+        {
+            public string avatarPath;
+            public string[] blendshapeNames;
+            public RendererResult[] renderers;
+            public object[] staticNonZero;
+            public object[] fxClipDrivers;
+            public bool fxClipDriversTruncated;
+            public int fxClipOffset;
+            public int? nextFxClipOffset;
+            public string[] clipPaths;
+            public object[] maShapeChangers;
+            public object[] maBlendshapeSyncs;
+            public object[] aaoMeshRemovers;
+        }
+
+        [Serializable]
+        private sealed class RendererResult
+        {
+            public string rendererPath;
+            public string meshName;
+            public int totalBlendshapeCount;
+        }
+
+        public static object HandleCommand(JObject args)
+        {
+            try
+            {
+                var parameters = (args ?? new JObject()).ToObject<Parameters>();
+                var avatarPath = ComponentCrudCore.NormalizePath(parameters?.avatarPath);
+                if (string.IsNullOrWhiteSpace(avatarPath))
+                    return VRCForgeToolResult.Failed("An exact avatarPath hierarchy path is required.");
+                var roots = Resources.FindObjectsOfTypeAll<Transform>()
+                    .Where(item => item != null && item.gameObject.scene.IsValid()
+                        && string.Equals(ComponentCrudCore.GetHierarchyPath(item), avatarPath, StringComparison.Ordinal))
+                    .ToArray();
+                if (roots.Length != 1)
+                    return VRCForgeToolResult.Failed($"Expected exactly one scene avatar root at '{avatarPath}', found {roots.Length}.");
+
+                var rendererFilter = new HashSet<string>((parameters.rendererPaths ?? Array.Empty<string>())
+                    .Where(value => !string.IsNullOrWhiteSpace(value)).Select(ComponentCrudCore.NormalizePath), StringComparer.Ordinal);
+                var shapeFilter = new HashSet<string>((parameters.blendshapeNames ?? Array.Empty<string>())
+                    .Where(value => !string.IsNullOrWhiteSpace(value)), StringComparer.Ordinal);
+                var clipPaths = new HashSet<string>(parameters.clipPaths ?? Array.Empty<string>(), StringComparer.Ordinal);
+                var fxClipOffset = Math.Max(0, parameters.fxClipOffset ?? 0);
+                var root = roots[0];
+                var renderers = root.GetComponentsInChildren<SkinnedMeshRenderer>(true)
+                    .Where(item => item != null && item.sharedMesh != null)
+                    .Select(item => new SelectedRenderer { Renderer = item, Path = ComponentCrudCore.GetHierarchyPath(item.transform) })
+                    .Where(item => rendererFilter.Count == 0 || rendererFilter.Contains(item.Path)).ToArray();
+                if (rendererFilter.Count > 0 && renderers.Length != rendererFilter.Count)
+                    return VRCForgeToolResult.Failed("Every requested rendererPath must identify a SkinnedMeshRenderer with a shared mesh under the avatarPath.");
+                var clipDrivers = ScanClips(root, renderers, shapeFilter, clipPaths, fxClipOffset, out var clipsTruncated);
+                var result = new ScanResult
+                {
+                    avatarPath = avatarPath,
+                    blendshapeNames = shapeFilter.OrderBy(value => value, StringComparer.Ordinal).ToArray(),
+                    renderers = renderers.Select(item => new RendererResult
+                    {
+                        rendererPath = item.Path,
+                        meshName = item.Renderer.sharedMesh.name,
+                        totalBlendshapeCount = item.Renderer.sharedMesh.blendShapeCount
+                    }).ToArray(),
+                    staticNonZero = renderers.SelectMany(item => Enumerable.Range(0, item.Renderer.sharedMesh.blendShapeCount)
+                        .Select(index => new { item.Path, Index = index, Name = item.Renderer.sharedMesh.GetBlendShapeName(index), Weight = item.Renderer.GetBlendShapeWeight(index) }))
+                        .Where(item => item.Weight != 0f && Matches(shapeFilter, item.Name))
+                        .Select(item => (object)new { rendererPath = item.Path, blendshapeName = item.Name, currentWeight = item.Weight }).ToArray(),
+                    fxClipDrivers = clipDrivers,
+                    fxClipDriversTruncated = clipsTruncated,
+                    fxClipOffset = fxClipOffset,
+                    nextFxClipOffset = clipsTruncated ? (int?)(fxClipOffset + clipDrivers.Length) : null,
+                    clipPaths = clipPaths.OrderBy(value => value, StringComparer.Ordinal).ToArray(),
+                    maShapeChangers = ScanComponents(root, "ModularAvatarShapeChanger", shapeFilter, renderers),
+                    maBlendshapeSyncs = ScanComponents(root, "ModularAvatarBlendshapeSync", shapeFilter, renderers),
+                    aaoMeshRemovers = ScanComponents(root, "RemoveMesh", shapeFilter, renderers)
+                };
+                return VRCForgeToolResult.Completed("Scanned blendshape drivers without modifying assets.", result);
+            }
+            catch (Exception exception)
+            {
+                return VRCForgeToolResult.FailedWithException("Blendshape driver scan failed: " + exception.Message, exception);
+            }
+        }
+
+        private sealed class SelectedRenderer { public SkinnedMeshRenderer Renderer; public string Path; }
+        private sealed class ControllerSource { public RuntimeAnimatorController Controller; public string BindingBasePath; }
+
+        private static object[] ScanClips(Transform root, IEnumerable<SelectedRenderer> selectedRenderers,
+            HashSet<string> shapeFilter, HashSet<string> clipPaths, int offset, out bool truncated)
+        {
+            var rendererPaths = new HashSet<string>(selectedRenderers.Select(item => item.Path), StringComparer.Ordinal);
+            var controllers = new List<ControllerSource>();
+            var hasAvatarDescriptor = false;
+            foreach (var descriptor in ComponentsByName(root, "VRCAvatarDescriptor"))
+            {
+                hasAvatarDescriptor = true;
+                var serialized = new SerializedObject(descriptor);
+                var layers = serialized.FindProperty("baseAnimationLayers");
+                for (var i = 0; layers != null && i < layers.arraySize; i++)
+                {
+                    var layer = layers.GetArrayElementAtIndex(i);
+                    var type = layer.FindPropertyRelative("type");
+                    var controller = layer.FindPropertyRelative("animatorController")?.objectReferenceValue as RuntimeAnimatorController;
+                    if (controller != null && (type == null || type.enumNames == null || type.enumValueIndex >= type.enumNames.Length
+                        || string.Equals(type.enumNames[type.enumValueIndex], "FX", StringComparison.OrdinalIgnoreCase)))
+                        controllers.Add(new ControllerSource { Controller = controller, BindingBasePath = "" });
+                }
+            }
+            if (!hasAvatarDescriptor)
+                foreach (var animator in root.GetComponentsInChildren<Animator>(true))
+                    if (animator.runtimeAnimatorController != null)
+                        controllers.Add(new ControllerSource { Controller = animator.runtimeAnimatorController,
+                            BindingBasePath = RelativePath(root, animator.transform) });
+            foreach (var component in ComponentsByName(root, "ModularAvatarMergeAnimator"))
+            {
+                var serialized = new SerializedObject(component);
+                var property = serialized.FindProperty("animator");
+                var layer = serialized.FindProperty("layerType");
+                var pathMode = serialized.FindProperty("pathMode");
+                var relativeRoot = serialized.FindProperty("relativePathRoot.referencePath")?.stringValue ?? "";
+                var modeName = pathMode?.enumNames != null && pathMode.enumValueIndex < pathMode.enumNames.Length
+                    ? pathMode.enumNames[pathMode.enumValueIndex] : "Relative";
+                var bindingBasePath = string.Equals(modeName, "Absolute", StringComparison.OrdinalIgnoreCase)
+                    ? "" : (string.IsNullOrEmpty(relativeRoot) ? RelativePath(root, component.transform)
+                        : relativeRoot == "$$$AVATAR_ROOT$$$" ? "" : relativeRoot);
+                if (property?.objectReferenceValue is RuntimeAnimatorController controller
+                    && (layer == null || layer.enumNames == null || layer.enumValueIndex >= layer.enumNames.Length
+                        || string.Equals(layer.enumNames[layer.enumValueIndex], "FX", StringComparison.OrdinalIgnoreCase)))
+                    controllers.Add(new ControllerSource { Controller = controller, BindingBasePath = bindingBasePath });
+            }
+
+            var output = new List<object>();
+            var matched = 0;
+            foreach (var source in controllers.GroupBy(item => item.Controller.GetInstanceID() + ":" + item.BindingBasePath, StringComparer.Ordinal)
+                .Select(group => group.First()))
+            foreach (var layer in ControllerLayers(source.Controller))
+            foreach (var state in States(layer.stateMachine))
+            foreach (var clip in Clips(state.motion))
+            {
+                var effectiveClip = EffectiveClip(source.Controller, clip);
+                if (effectiveClip == null) continue;
+                var clipPath = AssetDatabase.GetAssetPath(effectiveClip);
+                if (!Matches(clipPaths, clipPath)) continue;
+                foreach (var binding in AnimationUtility.GetCurveBindings(effectiveClip))
+                {
+                    if (binding.type != typeof(SkinnedMeshRenderer) || !binding.propertyName.StartsWith("blendShape.", StringComparison.OrdinalIgnoreCase)) continue;
+                    var rendererPath = JoinPath(root, CombineRelativePath(source.BindingBasePath, binding.path));
+                    var name = binding.propertyName.Substring("blendShape.".Length);
+                    if (!rendererPaths.Contains(rendererPath) || !Matches(shapeFilter, name)) continue;
+                    var curve = AnimationUtility.GetEditorCurve(effectiveClip, binding);
+                    var keys = curve != null ? curve.keys : Array.Empty<Keyframe>();
+                    if (keys.Length == 0) continue;
+                    if (matched++ < offset) continue;
+                    if (output.Count == 2000) { truncated = true; return output.ToArray(); }
+                    var values = SampleCurve(curve);
+                    output.Add(new { layerName = layer.name, stateName = state.name, motionTimeParameter = TimeParameter(state),
+                        clipPath, clipName = effectiveClip.name, rendererPath, blendshapeName = name,
+                        minValue = values.Min(), maxValue = values.Max(), rangeBasis = "sampled_curve_at_key_times_and_16_subdivisions_per_segment" });
+                }
+            }
+            truncated = false;
+            return output.ToArray();
+        }
+
+        private static AnimationClip EffectiveClip(RuntimeAnimatorController controller, AnimationClip clip)
+        {
+            var chain = new List<AnimatorOverrideController>();
+            while (controller is AnimatorOverrideController overrides)
+            {
+                chain.Add(overrides);
+                controller = overrides.runtimeAnimatorController;
+            }
+            var effective = clip;
+            for (var i = chain.Count - 1; i >= 0; i--)
+            {
+                var replacements = new List<KeyValuePair<AnimationClip, AnimationClip>>();
+                chain[i].GetOverrides(replacements);
+                var replacement = replacements.FirstOrDefault(pair => pair.Key == effective);
+                if (replacement.Key != null && replacement.Value != null) effective = replacement.Value;
+            }
+            return effective;
+        }
+
+        private static float[] SampleCurve(AnimationCurve curve)
+        {
+            var values = new List<float>();
+            var keys = curve.keys;
+            values.AddRange(keys.Select(key => key.value));
+            for (var segment = 0; segment + 1 < keys.Length; segment++)
+                for (var step = 1; step < 16; step++)
+                    values.Add(curve.Evaluate(Mathf.Lerp(keys[segment].time, keys[segment + 1].time, step / 16f)));
+            return values.ToArray();
+        }
+
+        private static IEnumerable<AnimatorControllerLayer> ControllerLayers(RuntimeAnimatorController controller)
+        {
+            if (controller is AnimatorController animatorController) return animatorController.layers;
+            if (controller is AnimatorOverrideController overrides) return ControllerLayers(overrides.runtimeAnimatorController);
+            return Array.Empty<AnimatorControllerLayer>();
+        }
+
+        private static IEnumerable<AnimatorState> States(AnimatorStateMachine machine)
+        {
+            if (machine == null) yield break;
+            foreach (var child in machine.states) yield return child.state;
+            foreach (var child in machine.stateMachines)
+                foreach (var state in States(child.stateMachine)) yield return state;
+        }
+
+        private static IEnumerable<AnimationClip> Clips(Motion motion)
+        {
+            if (motion is AnimationClip clip) { yield return clip; yield break; }
+            if (!(motion is BlendTree tree)) yield break;
+            foreach (var child in tree.children)
+                foreach (var nested in Clips(child.motion)) yield return nested;
+        }
+
+        private static string TimeParameter(AnimatorState state)
+        {
+            var property = state.GetType().GetProperty("timeParameter", BindingFlags.Instance | BindingFlags.Public);
+            var active = state.GetType().GetProperty("timeParameterActive", BindingFlags.Instance | BindingFlags.Public);
+            return active?.GetValue(state, null) is bool enabled && enabled ? property?.GetValue(state, null) as string : "";
+        }
+
+        private static object[] ScanComponents(Transform root, string typeNamePart, HashSet<string> shapeFilter, IEnumerable<SelectedRenderer> selectedRenderers)
+        {
+            var validPaths = new HashSet<string>(selectedRenderers.Select(item => item.Path), StringComparer.Ordinal);
+            var rows = new List<object>();
+            foreach (var component in ComponentsByName(root, typeNamePart))
+            {
+                var serialized = new SerializedObject(component);
+                var componentPath = ComponentCrudCore.GetHierarchyPath(component.transform);
+                if (typeNamePart == "ModularAvatarShapeChanger")
+                {
+                    var shapes = serialized.FindProperty("m_shapes");
+                    for (var i = 0; shapes != null && i < shapes.arraySize; i++)
+                    {
+                        var shape = shapes.GetArrayElementAtIndex(i);
+                        var name = shape.FindPropertyRelative("ShapeName")?.stringValue ?? "";
+                        if (!Matches(shapeFilter, name)) continue;
+                        var objectReference = shape.FindPropertyRelative("Object");
+                        var reference = objectReference?.FindPropertyRelative("referencePath")?.stringValue ?? "";
+                        var targetObject = ResolveObject(root, objectReference);
+                        var target = targetObject != null ? ComponentCrudCore.GetHierarchyPath(targetObject.transform) : JoinPath(root, reference);
+                        var targetRenderer = targetObject != null ? targetObject.GetComponent<SkinnedMeshRenderer>() : null;
+                        if (targetRenderer == null || targetRenderer.sharedMesh == null
+                            || targetRenderer.sharedMesh.GetBlendShapeIndex(name) < 0)
+                        {
+                            rows.Add(new { componentPath, unresolved = true, reason = "target_renderer_or_blendshape_not_found",
+                                requestedRendererPath = target, blendshapeName = name, activeInHierarchy = component.gameObject.activeInHierarchy });
+                            continue;
+                        }
+                        if (validPaths.Count > 0 && !validPaths.Contains(target)) continue;
+                        var change = shape.FindPropertyRelative("ChangeType")?.enumNames;
+                        var changeIndex = shape.FindPropertyRelative("ChangeType")?.enumValueIndex ?? 0;
+                        rows.Add(new { componentPath, activeInHierarchy = component.gameObject.activeInHierarchy, rendererPath = target,
+                            blendshapeName = name, changeAction = change != null && changeIndex >= 0 && changeIndex < change.Length ? change[changeIndex] : "unknown",
+                            targetWeight = shape.FindPropertyRelative("Value")?.floatValue ?? 0f, disablesWhenGameObjectInactive = true });
+                    }
+                }
+                else if (typeNamePart == "ModularAvatarBlendshapeSync")
+                {
+                    var bindings = serialized.FindProperty("Bindings");
+                    for (var i = 0; bindings != null && i < bindings.arraySize; i++)
+                    {
+                        var binding = bindings.GetArrayElementAtIndex(i);
+                        var local = binding.FindPropertyRelative("LocalBlendshape");
+                        var sourceName = binding.FindPropertyRelative("Blendshape")?.stringValue ?? "";
+                        var targetName = string.IsNullOrWhiteSpace(local?.stringValue) ? sourceName : local.stringValue;
+                        if (!Matches(shapeFilter, sourceName) && !Matches(shapeFilter, targetName)) continue;
+                        var referenceMesh = binding.FindPropertyRelative("ReferenceMesh");
+                        var reference = referenceMesh?.FindPropertyRelative("referencePath")?.stringValue ?? "";
+                        var sourceObject = ResolveObject(root, referenceMesh);
+                        var sourcePath = sourceObject != null ? ComponentCrudCore.GetHierarchyPath(sourceObject.transform) : JoinPath(root, reference);
+                        var sourceRenderer = sourceObject != null ? sourceObject.GetComponent<SkinnedMeshRenderer>() : null;
+                        var targetRenderer = component.GetComponent<SkinnedMeshRenderer>();
+                        if (!validPaths.Contains(componentPath) && !validPaths.Contains(sourcePath)) continue;
+                        if (targetRenderer == null || targetRenderer.sharedMesh == null || targetRenderer.sharedMesh.GetBlendShapeIndex(targetName) < 0
+                            || sourceRenderer == null || sourceRenderer.sharedMesh == null || sourceRenderer.sharedMesh.GetBlendShapeIndex(sourceName) < 0)
+                        {
+                            rows.Add(new { componentPath, unresolved = true, reason = "sync_source_or_target_renderer_blendshape_not_found",
+                                sourceRendererPath = sourcePath, targetRendererPath = componentPath,
+                                sourceBlendshapeName = sourceName, targetBlendshapeName = targetName,
+                                activeInHierarchy = component.gameObject.activeInHierarchy });
+                            continue;
+                        }
+                        rows.Add(new { componentPath, activeInHierarchy = component.gameObject.activeInHierarchy,
+                            sourceRendererPath = sourcePath, targetRendererPath = componentPath,
+                            sourceBlendshapeName = sourceName, targetBlendshapeName = targetName });
+                    }
+                }
+                else
+                {
+                    var rendererPath = componentPath;
+                    if (validPaths.Count > 0 && !validPaths.Contains(rendererPath)) continue;
+                    var selectedShapes = new List<string>();
+                    var keys = serialized.FindProperty("shapeKeysSet");
+                    var keyIterator = keys?.Copy();
+                    while (keyIterator != null && keyIterator.Next(true))
+                    {
+                        if (keyIterator.propertyType == SerializedPropertyType.String
+                            && keyIterator.propertyPath.StartsWith("shapeKeysSet.", StringComparison.Ordinal)
+                            && Matches(shapeFilter, keyIterator.stringValue)) selectedShapes.Add(keyIterator.stringValue);
+                    }
+                    var componentKind = component.GetType().Name;
+                    if (componentKind == "RemoveMeshByBlendShape")
+                    {
+                        if (selectedShapes.Count == 0 && shapeFilter.Count > 0) continue;
+                        rows.Add(new { componentPath, activeInHierarchy = component.gameObject.activeInHierarchy, rendererPath,
+                            blendshapeNames = selectedShapes.Distinct().ToArray(),
+                            tolerance = serialized.FindProperty("tolerance")?.doubleValue ?? 0d,
+                            invertSelection = serialized.FindProperty("invertSelection")?.boolValue ?? false,
+                            unresolved = selectedShapes.Count == 0, componentKind });
+                    }
+                    else
+                    {
+                        var boxes = serialized.FindProperty("boxes");
+                        var boxRows = new List<object>();
+                        for (var i = 0; boxes != null && i < boxes.arraySize; i++)
+                        {
+                            var box = boxes.GetArrayElementAtIndex(i);
+                            var center = box.FindPropertyRelative("center").vector3Value;
+                            var size = box.FindPropertyRelative("size").vector3Value;
+                            var rotation = box.FindPropertyRelative("rotation").quaternionValue;
+                            boxRows.Add(new
+                            {
+                                center = new { center.x, center.y, center.z },
+                                size = new { size.x, size.y, size.z },
+                                rotation = new { rotation.x, rotation.y, rotation.z, rotation.w }
+                            });
+                        }
+                        rows.Add(new { componentPath, activeInHierarchy = component.gameObject.activeInHierarchy, rendererPath,
+                            removeInBox = serialized.FindProperty("removeInBox")?.boolValue ?? false, boxes = boxRows.ToArray(), componentKind });
+                    }
+                }
+            }
+            return rows.ToArray();
+        }
+
+        private static IEnumerable<Component> ComponentsByName(Transform root, string typeNamePart) => root.GetComponentsInChildren<Component>(true)
+            .Where(component => component != null && (typeNamePart == "RemoveMesh"
+                ? component.GetType().FullName == "Anatawa12.AvatarOptimizer.RemoveMeshByBlendShape"
+                    || component.GetType().FullName == "Anatawa12.AvatarOptimizer.RemoveMeshInBox"
+                : component.GetType().Name == typeNamePart));
+
+        private static string JoinPath(Transform root, string relative) => string.IsNullOrEmpty(relative)
+            ? ComponentCrudCore.GetHierarchyPath(root) : ComponentCrudCore.GetHierarchyPath(root) + "/" + relative.Replace("\\", "/").Trim('/');
+
+        private static GameObject ResolveObject(Transform root, SerializedProperty reference)
+        {
+            if (reference == null) return null;
+            var direct = reference.FindPropertyRelative("targetObject")?.objectReferenceValue as GameObject;
+            if (direct != null && direct.transform.IsChildOf(root)) return direct;
+            var path = reference.FindPropertyRelative("referencePath")?.stringValue ?? "";
+            if (path == "$$$AVATAR_ROOT$$$") return root.gameObject;
+            return string.IsNullOrEmpty(path) ? null : root.Find(path)?.gameObject;
+        }
+
+        private static string RelativePath(Transform root, Transform target)
+        {
+            if (target == root) return "";
+            return target != null && target.IsChildOf(root) ? AnimationUtility.CalculateTransformPath(target, root) : "";
+        }
+
+        private static string CombineRelativePath(string basePath, string bindingPath)
+        {
+            var baseValue = (basePath ?? "").Replace("\\", "/").Trim('/');
+            var bindingValue = (bindingPath ?? "").Replace("\\", "/").Trim('/');
+            return string.IsNullOrEmpty(baseValue) ? bindingValue
+                : string.IsNullOrEmpty(bindingValue) ? baseValue : baseValue + "/" + bindingValue;
+        }
+
+        private static bool Matches(HashSet<string> filter, string name) => filter.Count == 0 || filter.Contains(name);
+    }
+}

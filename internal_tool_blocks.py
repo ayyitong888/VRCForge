@@ -162,6 +162,8 @@ for _runtime_name, _owner in {
     "vrcforge_apply_diagnostic_fix": "diagnostics_build/build_runtime",
     "vrcforge_execute_unity_editor_menu": "project_environment/assets_packages",
     "vrcforge_inspect_material_properties": "appearance/materials_shaders",
+    "vrcforge_inspect_blendshape_impact": "avatar_structure/mesh_shape_data",
+    "vrcforge_scan_blendshape_drivers": "avatar_structure/mesh_shape_data",
     "vrcforge_avatar_upload_readiness": "diagnostics_build/build_runtime",
     "vrcforge_get_avatar_upload_status": "diagnostics_build/build_runtime",
     "vrcforge_build_and_upload_avatar": "diagnostics_build/build_runtime",

@@ -81,6 +81,22 @@ def register_avatar_workflows(
         write=False,
     )
     registry.register_tool("vrcforge_scan_materials", "When to use: read actual material slots, shader names, and null slots for specific renderers. For a face/body or other named object, first discover its exact path with vrcforge_get_gameobject, then pass rendererPaths for only those objects. Use indexOnly for whole-avatar material inventory or tuning. When NOT to use: do not use inventory pages to infer whether a specific slot is empty, or use the scan to assign materials. Negative example: a missing inventory row does not prove a null material slot.", "read/debug", lambda params: shader_vision_protection.scan_shader_materials(ShaderMaterialScanRequest(**params)), write=False)
+    registry.register_tool(
+        "vrcforge_inspect_blendshape_impact",
+        "When to use: measure affected humanoid regions, inward or outward deltas, and exact vertex overlap "
+        "for active shape keys and any explicitly selected keys on the same mesh. Follow the page offsets. "
+        "When NOT to use: do not infer exclusivity, built avatar appearance, or edit weights. "
+        "Negative example: an overlapping pair does not authorize resetting either shape.",
+        "read/debug", partial(unity_inspection.read_blendshape_facts_sync, "vrc_inspect_blendshape_impact"), write=False,
+    )
+    registry.register_tool(
+        "vrcforge_scan_blendshape_drivers",
+        "When to use: inventory static nonzero weights, FX and Merge Animator curves, MA Shape Changer and Sync, "
+        "and Avatar Optimizer mesh removal on an exact avatar. Scope rendererPaths or clipPaths and follow nextFxClipOffset. "
+        "When NOT to use: do not assume authored drivers are evaluating live, switch wardrobe settings, or edit assets. "
+        "Negative example: an inactive Shape Changer's authored Delete is not a live deletion.",
+        "read/debug", partial(unity_inspection.read_blendshape_facts_sync, "vrc_scan_blendshape_drivers"), write=False,
+    )
     for name, reader, collection in (
         ("vrcforge_list_shader_tuning_history", shader_vision_protection.read_shader_tuning_history, "records"),
         ("vrcforge_list_shader_tuning_presets", shader_vision_protection.read_shader_tuning_presets, "presets"),

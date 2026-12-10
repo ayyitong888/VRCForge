@@ -97,6 +97,8 @@ EXTERNAL_MCP_READ_TOOL_BLOCKS: dict[str, frozenset[str]] = {
             "vrcforge_scan_avatar_items",
             "vrcforge_scan_avatar_performance",
             "vrcforge_scan_blendshapes",
+            "vrcforge_inspect_blendshape_impact",
+            "vrcforge_scan_blendshape_drivers",
             "vrcforge_preview_atomic_reference_rename",
             "vrcforge_preview_constraint_sources",
             "vrcforge_preview_ensure_animator_state",

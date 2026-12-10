@@ -324,6 +324,18 @@ def scan_animation_bindings_sync(params: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def read_blendshape_facts_sync(command: str, params: dict[str, Any]) -> dict[str, Any]:
+    tool = command.replace("vrc_", "vrcforge_", 1)
+    request = {name: params[name] for name in UNITY_READ_TOOL_INPUT_SCHEMAS[tool]["properties"]
+               if name != "projectPath" and name in params}
+    settings = load_dashboard_settings(build_agent_connection_request(params))
+    payload = ensure_dict_payload(backend_values.extract_tool_result_payload(
+        invoke_unity_mcp(settings, command, request, preserve_tool_error=True)
+    ), command)
+    payload.setdefault("ok", payload.get("success") is not False)
+    return payload
+
+
 def _coerce_gateway_bool(value: Any, default: bool) -> bool:
     if value is None:
         return default

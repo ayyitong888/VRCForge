@@ -10,7 +10,9 @@ PRODUCT_VERSION = "1.12.0-next.2"
 TOOL_CONTRACT_VERSION = "198"
 PREVIOUS_CORE_TOOL_CONTRACT_VERSION = "194"
 
-EXPECTED_TOOL_NAMES = frozenset(
+BLENDSHAPE_FACT_TOOL_NAMES = frozenset({"vrc_inspect_blendshape_impact", "vrc_scan_blendshape_drivers"})
+
+EXPECTED_TOOL_NAMES = BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
     {
         "vrc_inspect_editor_capabilities", "vrc_inspect_editor_ui", "vrc_inspect_material_properties", "vrc_execute_unity_editor_menu", "vrc_apply_diagnostic_fix",
         "vrc_start_runtime_observation", "vrc_get_runtime_observation",
@@ -42,15 +44,16 @@ EXPECTED_TOOL_COUNT = len(EXPECTED_TOOL_NAMES)
 # adds read-only avatar reference diagnostics to revision 194. Revision 196
 # exposes MA field shapes and complete curve property readback. Revision 197
 # adds asset moves and active Scene View display controls. Revision 198 adds
-# read-only Unity Editor UI Toolkit inspection.
-PREVIOUS_CORE_UPGRADE_MISSING_TOOLS = frozenset(
+# read-only Unity Editor UI Toolkit inspection. The two additive BlendShape
+# reads also use 198. Their presence is determined by the live tool catalogue.
+PREVIOUS_CORE_UPGRADE_MISSING_TOOLS = BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
     {"vrc_scan_avatar_reference_diagnostics", "vrc_move_asset", "vrc_get_scene_view_display", "vrc_restore_scene_view_shaded", "vrc_inspect_editor_ui"}
 )
 PREVIOUS_CORE_TOOL_NAMES = EXPECTED_TOOL_NAMES - PREVIOUS_CORE_UPGRADE_MISSING_TOOLS
 PREVIOUS_CORE_TOOL_COUNT = len(PREVIOUS_CORE_TOOL_NAMES)
 
 # These tools are direct reads with no effect controls to inspect.
-READ_ONLY_TOOL_NAMES = frozenset(
+READ_ONLY_TOOL_NAMES = BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
     {
         "vrc_inspect_editor_capabilities", "vrc_inspect_editor_ui", "vrc_inspect_material_properties",
         "vrc_get_runtime_observation",

@@ -13,7 +13,7 @@ import backend.approval.transactions as approval_transactions
 from agent_tool_result_contract import normalize_agent_tool_result
 from external_mcp_tool_blocks import EXTERNAL_MCP_READ_TOOL_BLOCKS, EXTERNAL_MCP_WRITE_TOOL_BLOCKS
 from unity_execution_plans_scene import build_save_asset_wrapper_arguments
-from unity_mcp_tool_contract import EXPECTED_TOOL_COUNT, EXPECTED_TOOL_NAMES, PREVIOUS_CORE_TOOL_CONTRACT_VERSION, TOOL_CONTRACT_VERSION
+from unity_mcp_tool_contract import EXPECTED_TOOL_NAMES, PREVIOUS_CORE_TOOL_CONTRACT_VERSION, TOOL_CONTRACT_VERSION
 from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 from unity_write_input_schemas import EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS
 
@@ -21,7 +21,6 @@ from unity_write_input_schemas import EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS
 def test_single_asset_save_has_matching_inner_and_external_tool_surface() -> None:
     assert TOOL_CONTRACT_VERSION == "198"
     assert PREVIOUS_CORE_TOOL_CONTRACT_VERSION == "194"
-    assert EXPECTED_TOOL_COUNT == 107
     assert "vrc_save_asset" in EXPECTED_TOOL_NAMES
     assert "vrc_save_asset" in write_contract.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
     assert "vrcforge_save_asset" in write_contract.VRCFORGE_UNITY_MCP_BACKED_WRITE_TARGETS

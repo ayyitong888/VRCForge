@@ -178,8 +178,16 @@
       "guid": "5a231b6ae5e1486aa849c75b64a56561"
     },
     {
+      "path": "Assets/VRCForge/Editor/BlendshapeDriverScanner.cs",
+      "guid": "ae0f4e22a2bf4edfa65173844051422f"
+    },
+    {
       "path": "Assets/VRCForge/Editor/BlendshapeExporter.cs",
       "guid": "90c10f2d2d6143fc8d0a86f9cf63b0c8"
+    },
+    {
+      "path": "Assets/VRCForge/Editor/BlendshapeImpactInspector.cs",
+      "guid": "7a3312346f2b4d92971e1dc73b308ab1"
     },
     {
       "path": "Assets/VRCForge/Editor/BlendshapeRepairObservation.cs",

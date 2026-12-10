@@ -79,7 +79,31 @@ INVESTIGATION_SCHEMA = {
 }
 
 
+_BLENDSHAPE_DRIVER_INPUT_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["projectPath", "avatarPath"],
+    "properties": {
+        "projectPath": _PROJECT_PATH_PROPERTY, "avatarPath": {**_AVATAR_PATH_PROPERTY, "minLength": 1},
+        "rendererPaths": {"type": "array", "items": {**_GAME_OBJECT_PATH_PROPERTY, "minLength": 1},
+                          "description": "Exact renderer hierarchy paths inside the avatar."},
+        "blendshapeNames": {"type": "array", "items": {"type": "string", "minLength": 1},
+                            "description": "Limit the scan to exact case-sensitive shape names."},
+    },
+}
+
 UNITY_READ_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
+    "vrcforge_scan_blendshape_drivers": {**_BLENDSHAPE_DRIVER_INPUT_SCHEMA, "properties": {
+        **_BLENDSHAPE_DRIVER_INPUT_SCHEMA["properties"],
+        "clipPaths": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Exact AnimationClip asset paths for FX curves only."},
+        "fxClipOffset": {"type": "integer", "minimum": 0, "description": "Use nextFxClipOffset with the same selectors."},
+    }},
+    "vrcforge_inspect_blendshape_impact": {**_BLENDSHAPE_DRIVER_INPUT_SCHEMA, "properties": {
+        **_BLENDSHAPE_DRIVER_INPUT_SCHEMA["properties"],
+        "blendshapeNames": {**_BLENDSHAPE_DRIVER_INPUT_SCHEMA["properties"]["blendshapeNames"],
+                            "description": "Exact case-sensitive keys to compare alongside active shapes."},
+        "includeZeroShapes": {"type": "boolean", "description": "Include zero-weight keys in the paged geometry analysis."},
+        "offset": {"type": "integer", "minimum": 0},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 32},
+    }},
     "vrcforge_get_ndmf_errors": {
         "type": "object", "additionalProperties": False,
         "required": ["projectPath"],

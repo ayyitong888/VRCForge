@@ -196,6 +196,8 @@ namespace VRCForge.Editor
                 for (var index = 0; index < renderer.sharedMesh.blendShapeCount; index++)
                 {
                     var weight = renderer.GetBlendShapeWeight(index);
+                    if (weight != 0f)
+                        rendererExport.nonZeroCount++;
                     rendererExport.blendshapes.Add(new BlendshapeExport
                     {
                         index = index,
@@ -415,6 +417,7 @@ namespace VRCForge.Editor
             public string relativeRendererPath;
             public string meshName;
             public int blendshapeCount;
+            public int nonZeroCount;
             public List<BlendshapeExport> blendshapes;
         }
 
