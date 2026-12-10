@@ -14,9 +14,7 @@ def test_prefab_tools_support_exact_approval_receipts_without_renaming_tools():
     assert 'toolId: "vrc_unpack_prefab"' in CRUD
     for field in ("expectedPrefabGuid", "expectedScenePath", "expectedGlobalObjectId", "globalObjectId", "prefabGuid"):
         assert field in CRUD
-    assert "expectedAssetDependencyHashes" in CRUD
-    assert "assetDependencyHashes = p.expectedAssetDependencyHashes" in CRUD
-    assert "var assetDependencyHashes = isPrefab ? AssetDependencyVersions.Capture(asset) : null;" in CRUD
+    assert "expectedAssetDependencyHash" not in CRUD
     for field in ("expectedParentGlobalObjectId", "expectedResultPath", "unpacked"):
         assert field in CRUD
     for field in ("approvedObjectReceiptNonce", "approvedContinuationTools", "continuationRegistered", "continuationConsumed"):

@@ -74,9 +74,6 @@ def bind_authoritative_preview(
     if not isinstance(scene_was_dirty, bool):
         raise SceneAssetSaveError("New scene preview sceneWasDirty is invalid.")
     root_count = _integer(result.get("rootObjectCount"), "rootObjectCount", 0, 1_000_000)
-    scene_revision = _integer(result.get("sceneRevision"), "sceneRevision", 0, 9_223_372_036_854_775_807)
-    scene_revision_epoch = _text(result.get("sceneRevisionEpoch"), "sceneRevisionEpoch", maximum=128)
-    scene_lifetime = _text(result.get("sceneLifetime"), "sceneLifetime", maximum=128)
     prepared = deepcopy(wrapper_arguments)
     prepared.pop("params", None)
     prepared["projectPath"] = str(project_path)
@@ -86,10 +83,6 @@ def bind_authoritative_preview(
         "preview": False,
         "previewSceneHandle": scene_handle,
         "expectedProjectPath": str(project_path),
-        "expectedSceneHandle": scene_handle,
-        "expectedSceneRevision": scene_revision,
-        "expectedSceneRevisionEpoch": scene_revision_epoch,
-        "expectedSceneLifetime": scene_lifetime,
     }
     approval = {
         "schema": APPROVAL_SCHEMA,
@@ -97,9 +90,6 @@ def bind_authoritative_preview(
         "projectPath": str(project_path),
         "scenePath": requested_path,
         "sceneHandle": scene_handle,
-        "sceneRevision": scene_revision,
-        "sceneRevisionEpoch": scene_revision_epoch,
-        "sceneLifetime": scene_lifetime,
         "sceneName": scene_name,
         "sceneWasDirty": scene_was_dirty,
         "rootObjectCount": root_count,
@@ -131,27 +121,18 @@ def validate_apply_result(arguments: dict[str, Any], payload: Any) -> dict[str, 
         raise SceneAssetSaveError("New scene apply mutationCount is invalid.")
     if _scene_path(result.get("scenePath")) != _scene_path(arguments.get("scenePath")):
         raise SceneAssetSaveError("New scene apply destination does not match approval.")
-    scene_handle = _integer(
+    _integer(
         result.get("sceneHandle"),
         "sceneHandle",
         -2_147_483_648,
         2_147_483_647,
     )
-    if scene_handle != arguments.get("expectedSceneHandle"):
-        raise SceneAssetSaveError("New scene apply handle changed.")
-    if _integer(result.get("sceneRevision"), "sceneRevision", 0, 9_223_372_036_854_775_807) != arguments.get("expectedSceneRevision"):
-        raise SceneAssetSaveError("New scene apply revision changed.")
-    if _text(result.get("sceneRevisionEpoch"), "sceneRevisionEpoch", maximum=128) != arguments.get("expectedSceneRevisionEpoch"):
-        raise SceneAssetSaveError("New scene apply revision epoch changed.")
-    if _text(result.get("sceneLifetime"), "sceneLifetime", maximum=128) != arguments.get("expectedSceneLifetime"):
-        raise SceneAssetSaveError("New scene apply scene lifetime changed.")
     if result.get("saveScope") != "scene_and_approved_assets":
         raise SceneAssetSaveError("New scene apply saveScope is invalid.")
     _hex(result.get("sceneGuid"), "sceneGuid", _GUID)
     for name in (
         "sceneFileIdentity",
         "sceneMetaIdentity",
-        "sceneFileDigest",
     ):
         val = result.get(name)
         if val:

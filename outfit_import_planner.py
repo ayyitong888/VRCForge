@@ -245,6 +245,11 @@ def build_outfit_import_plan(
     if dependency_mode not in {"auto", "selected_only"}:
         raise ValueError("dependency_mode must be 'auto' or 'selected_only'.")
     inspection = archive_index.completed(Path(package_path).expanduser().resolve()) if archive_index else None
+    if inspection and any(
+        package.get("pathnamesEvidenceComplete") and "packageSource" not in package
+        for package in inspection.get("unityPackages", [])
+    ):
+        inspection = None
     if inspection is None:
         inspection = (
             inspect_outfit_package(package_path, max_entries=max_entries, archive_index=archive_index)
@@ -484,6 +489,9 @@ def build_unitypackage_plan(
         )
         item["expectedAssetPaths"] = paths
         item["expectedAssetPathsComplete"] = complete
+        if package and package.get("packageSource"):
+            item["packageSource"] = package["packageSource"]
+            item["folderAssetPaths"] = package.get("folderPathnamesEvidence", [])
         item["unsafePathnameCount"] = int(package.get("unsafePathnameCount") or 0) if package else 0
         if package and package.get("scanLimit"):
             item["scanLimit"] = package["scanLimit"]

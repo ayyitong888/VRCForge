@@ -18,7 +18,7 @@ namespace VRCForge.Editor
 
         internal static JArray ValidateEnvelope(JObject request)
         {
-            var allowed = new HashSet<string>(new[] { "assignments", "expectedProjectPath", "preview", "previewScene", "previewAssignments", "expectedAssetDependencyHashes" }, StringComparer.Ordinal);
+            var allowed = new HashSet<string>(new[] { "assignments", "expectedProjectPath", "preview", "previewScene", "previewAssignments" }, StringComparer.Ordinal);
             if (request.Properties().Any(p => !allowed.Contains(p.Name))) throw new InvalidOperationException("assignments cannot be combined with single-slot or unknown fields.");
             if (Encoding.UTF8.GetByteCount(request.ToString(Formatting.None)) > MaxBytes) throw new InvalidOperationException("Renderer assignments exceed 512 KiB.");
             var rows = request["assignments"] as JArray;
@@ -79,7 +79,6 @@ namespace VRCForge.Editor
             internal SavedSceneSnapshot Scene;
             internal readonly List<RendererMaterialSlotTool.Target> Targets = new List<RendererMaterialSlotTool.Target>();
             internal readonly Dictionary<string, RendererMaterialSlotTool.MaterialEvidence> Materials = new Dictionary<string, RendererMaterialSlotTool.MaterialEvidence>(StringComparer.Ordinal);
-            internal readonly HashSet<Material> BeforeMaterials = new HashSet<Material>();
             internal JObject Evidence;
         }
 
@@ -125,7 +124,6 @@ namespace VRCForge.Editor
                 var slots = target.Renderer.sharedMaterials;
                 if (slot >= slots.Length) throw new InvalidOperationException("slotIndex is outside sharedMaterials.");
                 var old = slots[slot] == null ? null : RendererMaterialSlotTool.ReadMaterialAsset(slots[slot], "before batch material");
-                if (old != null) plan.BeforeMaterials.Add(old.Material);
                 rows.Add(JObject.FromObject(new { rendererPath = target.Identity.rendererPath, rendererComponentId = target.Identity.componentId,
                     slotIndex = slot, newMaterialAssetPath = path, changed = old?.Identity != next.Identity,
                     beforeMaterial = RendererMaterialSlotTool.MaterialPayload(old), newMaterial = RendererMaterialSlotTool.MaterialPayload(next) }));
@@ -150,18 +148,13 @@ namespace VRCForge.Editor
                 RendererMaterialSlotTool.RequireProject(request);
                 var approvedScene = request["preview"]?.Value<bool>() == true ? null : request["previewScene"] as JObject;
                 plan = Build(rows, approvedScene);
-                var roots = plan.Targets.SelectMany(target => RendererMaterialSlotTool.RendererAssetRoots(target.Renderer))
-                    .Concat(plan.BeforeMaterials)
-                    .Concat(plan.Materials.Values.Select(material => material.Material))
-                    .ToArray();
                 var current = (JArray)plan.Evidence["assignments"];
                 var changes = current.OfType<JObject>().Where(row => (bool)row["changed"])
                     .ToLookup(row => (string)row["rendererComponentId"], StringComparer.Ordinal);
                 if (request["preview"]?.Value<bool>() == true)
                     return VRCForgeToolResult.Completed("Renderer assignments fully preflighted; no mutation.", new { schema = Schema, batch = true, preview = true, verified = true,
                         changed = changes.Count != 0,
-                        mutationStarted = false, applied = false, committed = false, saved = false, sceneSaved = false, inMemoryReadback = false, readbackVerified = false, persistedReadback = false, persistenceState = "preview", plan = plan.Evidence,
-                        assetDependencyHashes = AssetDependencyVersions.Capture(roots) });
+                        mutationStarted = false, applied = false, committed = false, saved = false, sceneSaved = false, inMemoryReadback = false, readbackVerified = false, persistedReadback = false, persistenceState = "preview", plan = plan.Evidence });
                 var bindings = request["previewAssignments"] as JArray;
                 for (var i = 0; i < current.Count; i++)
                 {
@@ -173,7 +166,6 @@ namespace VRCForge.Editor
                         || !SameMaterial(bound["newMaterial"], row["newMaterial"]))
                         return VRCForgeToolResult.TargetChanged("The renderer slot or its material changed before execution.");
                 }
-                RendererMaterialSlotTool.VerifyDependencies(request["expectedAssetDependencyHashes"], roots);
                 if (changes.Count == 0)
                     return VRCForgeToolResult.Completed("All renderer slots already use the requested materials.",
                         new { schema = Schema, batch = true, preview = false, verified = true, changed = false,

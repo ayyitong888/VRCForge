@@ -11,6 +11,7 @@
         "assetPaths": [
           "${RESTORABLE_ASSET_PATH}"
         ],
+        "confirmRestore": true,
         "allowProjectMismatch": false,
         "allowOverwriteChanged": false,
         "refreshAssets": true
@@ -87,10 +88,11 @@
       "runtimeInjectedArguments": [
         "expectedProjectPath",
         "expectedSceneHandle",
-        "previewSceneHandle",
-        "expectedSceneRevision",
-        "expectedSceneRevisionEpoch",
-        "expectedSceneLifetime"
+        "expectedSceneName",
+        "expectedSceneWasDirty",
+        "expectedRootObjectCount",
+        "expectedSceneHierarchyDigest",
+        "expectedPreviewDigest"
       ],
       "requiredFixtures": [
         "fresh disposable Unity project with exactly one active unsaved scene",
@@ -105,8 +107,7 @@
         "scenePath",
         "sceneGuid",
         "sceneFileDigest",
-        "sceneMetaIdentity",
-        "sceneRevision"
+        "sceneMetaDigest"
       ],
       "cleanup": "Restore the pre-write checkpoint only after explicit approval; verify the created scene and metadata are absent."
     },
@@ -161,11 +162,17 @@
       "runtimeInjectedArguments": [
         "expectedProjectPath",
         "expectedSceneHandle",
+        "expectedSceneName",
+        "expectedSceneWasDirty",
+        "expectedOpenSceneCount",
+        "expectedRootObjectCount",
+        "expectedSceneHierarchyDigest",
         "expectedSceneGuid",
         "expectedSceneFileDigestBefore",
-        "expectedSceneRevision",
-        "expectedSceneRevisionEpoch",
-        "expectedSceneLifetime"
+        "expectedSceneFileIdentityBefore",
+        "expectedSceneMetaDigestBefore",
+        "expectedSceneMetaIdentityBefore",
+        "expectedPreviewDigest"
       ],
       "requiredFixtures": [
         "disposable Unity project with exactly one active saved dirty scene",
@@ -180,9 +187,8 @@
         "scenePath",
         "sceneGuid",
         "sceneIsDirty",
-        "sceneFileDigestBefore",
         "sceneFileDigestAfter",
-        "sceneRevision"
+        "sceneMetaDigestAfter"
       ],
       "cleanup": "Close and discard the disposable acceptance project after evidence capture; this tool never auto-restores pre-save in-memory state."
     },
@@ -529,6 +535,7 @@
         "expectedScenePath": "${SAVED_SCENE_PATH}",
         "expectedSceneGuid": "${SCENE_GUID}",
         "expectedSceneHandle": 1,
+        "expectedSceneFileDigest": "${SCENE_FILE_DIGEST}",
         "expectedRendererComponentType": "SkinnedMeshRenderer",
         "expectedRendererComponentIndex": 0,
         "expectedBeforeMaterialAssetPath": "${BEFORE_MATERIAL_PATH}",
@@ -537,14 +544,11 @@
         "expectedNewMaterialGuid": "${NEW_MATERIAL_GUID}",
         "expectedNewMaterialLocalId": 2100000
       },
-      "runtimeInjectedArguments": [
-        "expectedAssetDependencyHashes"
-      ],
       "requiredFixtures": [
         "saved scene with a uniquely resolved Renderer",
         "persistent replacement material in Assets",
         "previous exact renderer-slot preview evidence",
-        "stable RendererComponentIdentity and approved AssetDatabase dependency hashes"
+        "stable RendererComponentIdentity and fresh scene/material digests"
       ],
       "successFields": [
         "schema",
@@ -562,7 +566,6 @@
         "sceneGuid",
         "sceneHandle",
         "sceneFileDigest",
-        "assetDependencyHashes",
         "slotIndex",
         "beforeMaterial",
         "newMaterial",
@@ -571,7 +574,7 @@
         "newMaterialAssetLocalId",
         "preconditions"
       ],
-      "cleanup": "Undo the in-memory slot assignment through the run-owned rollback lane; never mutate the source material asset."
+      "cleanup": "Restore the saved scene through the run-owned checkpoint/backup lane; never mutate the source material asset."
     },
     {
       "tool": "vrc_set_play_mode",
@@ -660,7 +663,9 @@
       "minimalArguments": {
         "avatarPath": "${AVATAR_PATH}",
         "outfitPath": "${OUTFIT_PATH}",
-        "saveScene": true
+        "confirmSetup": true,
+        "saveScene": true,
+        "approvedObjectReceiptNonce": "${OPTIONAL_INSTANTIATE_RECEIPT_NONCE}"
       },
       "requiredFixtures": [
         "VRChat SDK avatar",
@@ -707,14 +712,9 @@
         "preview": false,
         "expectedGlobalObjectId": "${PREVIEW_GLOBAL_OBJECT_ID}",
         "expectedPrefabGuid": "${PREVIEW_PREFAB_GUID}",
+        "expectedAssetDependencyHash": "${PREVIEW_DEPENDENCY_HASH}",
         "expectedScenePath": "${SAVED_SCENE_PATH}"
       },
-      "runtimeInjectedArguments": [
-        "expectedAssetDependencyHashes",
-        "expectedSceneRevision",
-        "expectedSceneRevisionEpoch",
-        "expectedSceneLifetime"
-      ],
       "requiredFixtures": [
         "saved scene with outermost prefab instance",
         "previous preview evidence"
@@ -724,7 +724,7 @@
         "previousGlobalObjectId",
         "globalObjectId",
         "prefabGuid",
-        "assetDependencyHashes",
+        "dependencyHash",
         "scenePath"
       ],
       "cleanup": "Restore the fixture scene through checkpoint/backup."
@@ -1175,6 +1175,7 @@
       "tool": "vrc_relocate_generated_assets",
       "mode": "approved_write",
       "minimalArguments": {
+        "projectPath": "${PROJECT_PATH}",
         "entries": [
           {
             "sourceAssetPath": "Assets/VRCForge/Generated/MatrixGenerated.asset",
@@ -1213,6 +1214,7 @@
       "tool": "vrc_flatten_material_variant",
       "mode": "preview",
       "minimalArguments": {
+        "projectPath": "${PROJECT_PATH}",
         "assetPath": "${MATERIAL_VARIANT_PATH}",
         "preview": true
       },
@@ -1224,7 +1226,7 @@
         "schema",
         "assetPath",
         "guid",
-        "assetDependencyHashes",
+        "dependencyHash",
         "fileDigest",
         "state",
         "preview",
@@ -1239,9 +1241,10 @@
       "tool": "vrc_get_runtime_observation",
       "mode": "read_only",
       "minimalArguments": {
+        "projectPath": "${PROJECT_PATH}",
         "avatarPath": "${AVATAR}",
         "jobId": "00000000000000000000000000000001",
-        "detailPage": 0
+        "stateDetail": "resource"
       },
       "requiredFixtures": [
         "existing finite runtime observation job owned by the bound Avatar",
@@ -1262,6 +1265,7 @@
       "tool": "vrc_start_runtime_observation",
       "mode": "approved_write",
       "minimalArguments": {
+        "projectPath": "${PROJECT_PATH}",
         "avatarPath": "${AVATAR}",
         "parameterName": "${EXISTING_PARAMETER}",
         "value": 0,

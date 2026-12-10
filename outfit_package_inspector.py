@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
+import os
 import re
 import sqlite3
 import time
@@ -75,6 +77,34 @@ class _BoundedArchiveReader:
 
     def tell(self) -> int:
         return self.bytes_read
+
+
+class _UnityPackagePreviewReader(_BoundedArchiveReader):
+    def __init__(self, reader: Any, source_stat: os.stat_result) -> None:
+        super().__init__(reader, MAX_UNITYPACKAGE_SCAN_INPUT_BYTES)
+        self._source_stat = source_stat
+        self._digest = hashlib.sha256()
+
+    def read(self, size: int = -1) -> bytes:
+        data = super().read(size)
+        self._digest.update(data)
+        return data
+
+    def finish(self, parsed: dict[str, Any]) -> None:
+        if parsed["scanLimit"]:
+            return
+        try:
+            # The tar reader can reach its end marker before consuming the gzip tail.
+            while self.read(1024 * 1024):
+                pass
+        except _ScanByteLimit:
+            parsed.update(scanLimit="input_bytes", truncated=True)
+            return
+        parsed["packageSource"] = {
+            "mtimeNs": self._source_stat.st_mtime_ns,
+            "size": self._source_stat.st_size,
+            "sha256": self._digest.hexdigest(),
+        }
 
 
 ARCHIVE_CURSOR_PATTERN = r"archive_[0-9a-f]{32}_[1-9][0-9]*"
@@ -337,10 +367,12 @@ def _archive_cursor_error():
 
 def _page_unitypackage(path, max_entries, *, page_size=None):
     with path.open("rb") as package_file:
-        bounded = _BoundedArchiveReader(package_file, MAX_UNITYPACKAGE_SCAN_INPUT_BYTES)
+        source_stat = os.fstat(package_file.fileno())
+        bounded = _UnityPackagePreviewReader(package_file, source_stat)
         with tarfile.open(fileobj=bounded, mode="r|*") as archive:
             with closing(_page_unitypackage_members(archive, archive, max_entries, path.name, page_size=page_size)) as pages:
                 for parsed in pages:
+                    bounded.finish(parsed)
                     reason = parsed["scanLimit"]
                     processed = parsed["processedPathnameCount"]
                     reconciled = processed == (
@@ -634,7 +666,8 @@ def _page_zip(path: Path, max_entries: int, *, page_size: int | None = None) -> 
             remaining_at_least=remaining + int(has_unread_pathnames),
         )
 
-    with zipfile.ZipFile(path) as archive:
+    with path.open("rb") as package_file, zipfile.ZipFile(package_file) as archive:
+        source_stat = os.fstat(package_file.fileno())
         outer_entries = sorted(archive.infolist(), key=lambda item: item.filename.lower())
         total_outer_entries = len(outer_entries)
         next_outer_stop = max_entries
@@ -669,7 +702,7 @@ def _page_zip(path: Path, max_entries: int, *, page_size: int | None = None) -> 
             ))
             try:
                 with archive.open(info, "r") as nested_file:
-                    bounded = _BoundedArchiveReader(nested_file, MAX_UNITYPACKAGE_SCAN_INPUT_BYTES)
+                    bounded = _UnityPackagePreviewReader(nested_file, source_stat)
                     with tarfile.open(fileobj=bounded, mode="r|*") as nested_archive:
                         with closing(_page_unitypackage_members(
                             nested_archive, nested_archive, remaining, normalized, page_size=pathname_page_size,
@@ -678,6 +711,7 @@ def _page_zip(path: Path, max_entries: int, *, page_size: int | None = None) -> 
                             # entries are cumulative even when a GUID crosses pages.
                             nested_package_results.append({})
                             for parsed in nested_pages:
+                                bounded.finish(parsed)
                                 nested_package_results[-1] = _unitypackage_record(normalized, info.file_size, parsed)
                                 if parsed["scanLimit"] == "pathname_entries":
                                     receipt, coverage = snapshot(index + 1, total_outer_entries, "pathname_entries", True)
@@ -763,11 +797,13 @@ def _build_zip_result(
 
 def inspect_unitypackage(path: Path, max_entries: int) -> dict[str, Any]:
     with path.open("rb") as package_file:
+        bounded = _UnityPackagePreviewReader(package_file, os.fstat(package_file.fileno()))
         parsed = inspect_unitypackage_stream(
-            _BoundedArchiveReader(package_file, MAX_UNITYPACKAGE_SCAN_INPUT_BYTES),
+            bounded,
             max_entries=max_entries,
             package_path=path.name,
         )
+        bounded.finish(parsed)
     return _build_unitypackage_result(path, parsed)
 
 
@@ -777,7 +813,8 @@ def _build_unitypackage_result(path: Path, parsed: dict[str, Any]) -> dict[str, 
     unsafe_pathname_count = parsed["unsafePathnameCount"]
     entries = [file_entry(item["path"], 0) for item in pathnames]
     result = build_container_result(path, "unitypackage", entries, truncated, can_parse_unitypackage=True)
-    result["unityPackages"] = [_unitypackage_record(path.name, path.stat().st_size, parsed)]
+    source = parsed.get("packageSource")
+    result["unityPackages"] = [_unitypackage_record(path.name, source["size"] if source else path.stat().st_size, parsed)]
     result["summary"]["unityPackageCount"] = 1
     result["summary"]["entryCount"] = len(pathnames)
     result["summary"]["importPlanKind"] = "unitypackage_import"
@@ -791,6 +828,7 @@ def _unitypackage_record(package_path: str, size: int, parsed: dict[str, Any]) -
     return {
         "path": package_path,
         "size": int(size),
+        **({"packageSource": parsed["packageSource"]} if "packageSource" in parsed else {}),
         "parsedPathnameCount": len(pathnames),
         "archiveMemberCount": parsed["archiveMemberCount"],
         "processedPathnameCount": parsed["processedPathnameCount"],

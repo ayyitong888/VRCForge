@@ -95,7 +95,9 @@ class ProgressWrites:
         uses = progress_investigation_uses(params)
         refs = cited_progress_refs(uses)
         evidence = ProgressEvidence()
-        if any(str(row.get("status") or "").strip().lower() == "completed" for row in rows):
+        if params.get("checkObservation") is not None or any(
+            str(row.get("status") or "").strip().lower() == "completed" for row in rows
+        ):
             evidence.harness = cache(lambda: self._harness_receipts(*self._scope(params, progress_id)))
         if refs:
             evidence.steps = self._cited_steps(refs, *self._scope(params, progress_id))

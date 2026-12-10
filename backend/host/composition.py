@@ -2299,9 +2299,7 @@ AVATAR_TUNING_APPROVED_WRITES = AvatarTuningApprovedWriteHandlers(
 
 
 unity_shaders.capture_material_scan_result = AGENT_GATEWAY.tool_results.capture_material_scan_result
-avatar_tuning.BLENDSHAPE_FACT_CACHE = avatar_tuning.blendshape_diagnostics.BlendshapeFactCache()
-avatar_tuning.current_session_id = lambda: str(AGENT_GATEWAY.resources.context.get() or "")
-AGENT_GATEWAY.tool_results.on_scan_invalidation = avatar_tuning.BLENDSHAPE_FACT_CACHE.handle_write_invalidation
+
 protection_preview = with_unity_http_errors(unity_protection.preview_avatar_encryption_sync)
 SHADER_VISION_PROTECTION = ShaderVisionProtectionService(
     ShaderWorkflowPorts(

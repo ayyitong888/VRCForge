@@ -62,8 +62,6 @@ def _pending_import(arguments: dict, job_id: str = JOB_ID) -> backend_values.Mcp
         "commitStateKnown": False,
         "projectPath": arguments["projectPath"],
         "unityPackagePath": arguments["unityPackagePath"],
-        "expectedSha256": arguments["expectedSha256"],
-        "expectedSize": arguments["expectedSize"],
         "expectedAssetPaths": arguments["expectedAssetPaths"],
         "startedForThisJob": False,
         "restoredAfterDomainReload": True,
@@ -90,8 +88,6 @@ def _completed_import(arguments: dict, job_id: str = JOB_ID, overrides: dict | N
         "checkpointRecoveryRequired": False,
         "projectPath": arguments["projectPath"],
         "unityPackagePath": arguments["unityPackagePath"],
-        "expectedSha256": arguments["expectedSha256"],
-        "expectedSize": arguments["expectedSize"],
         "expectedAssetPaths": arguments["expectedAssetPaths"],
         "expectedAssets": [
             {"assetPath": path, "guid": "a" * 32, "assetType": "UnityEngine.GameObject"}
@@ -474,8 +470,6 @@ def test_preparer_seals_direct_unitypackage_and_refresh(tmp_path: Path, monkeypa
         {
             "projectPath": str(project.resolve()),
             "unityPackagePath": str(package.resolve()),
-            "expectedSha256": hashlib.sha256(package.read_bytes()).hexdigest(),
-            "expectedSize": package.stat().st_size,
             "expectedAssetPaths": ["Assets/Outfits/Dress.prefab"],
             "interactive": False,
         },
@@ -1207,8 +1201,7 @@ def test_nested_zip_and_loose_branches_are_prepared_and_execute_exactly(tmp_path
     nested_call = build_prepared_execution_plan(prepared)[0]
     assert nested_call[0] == "vrc_import_unitypackage"
     assert nested_call[1]["expectedAssetPaths"] == [asset_path]
-    assert nested_call[1]["expectedSha256"] == hashlib.sha256(nested_package).hexdigest()
-    assert nested_call[1]["expectedSize"] == len(nested_package)
+    assert "expectedSha256" not in nested_call[1]
     assert nested_call[1]["expectedAssetPaths"]
     temporary_package = Path(nested_call[1]["unityPackagePath"])
     assert not temporary_package.exists()
@@ -1583,11 +1576,7 @@ def test_preparer_rejects_reserved_and_handler_is_bound() -> None:
 
 def test_unitypackage_core_source_holds_read_handle_and_echoes_bound_identity() -> None:
     source = (runtime_paths.ROOT_DIR / "Assets" / "VRCForge" / "Editor" / "OutfitPackageImporter.cs").read_text(encoding="utf-8")
-    assert "expectedSha256" in source and "expectedSize" in source
     assert "new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read)" in source
-    assert "PrepareImportArchive(" in source and "expectedSha256, parameters.expectedSize" in source
-    assert "sourceLease = PrepareImportArchive" in source
-    assert "EnsureSourceLeaseBound(job)" in source
     assert "AssetDatabase.ImportPackage(staged" in source
     assert "expectedAssetPaths" in source
     assert "AssetDatabase.GetMainAssetTypeAtPath(assetPath)" in source

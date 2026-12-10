@@ -101,11 +101,6 @@ def _preview():
         "sceneFileDigest": "7" * 64,
         "sceneMetaDigest": "8" * 64,
         "sceneMetaIdentity": "meta",
-        "assetDependencyHashes": {
-            "Assets/VRCForge/Generated/OpaqueGenerated.mat": "1" * 32,
-            "Assets/Voidcat/Sapphy/Materials/liltoon/Expressions.mat": "2" * 32,
-            "Assets/ReferencedTexture.png": "3" * 32,
-        },
         "slotIndex": 0,
         "beforeMaterial": {
             "name": "OpaqueGenerated",
@@ -141,22 +136,9 @@ def test_gateway_binds_authoritative_preview_to_exact_apply_fields():
     canonical, approval = bind_authoritative_preview(wrapper, _preview())
     arguments = canonical["arguments"]
     assert arguments["rendererComponentId"] == "a" * 64
-    assert "expectedSceneFileDigest" not in arguments
-    assert arguments["expectedAssetDependencyHashes"] == _preview()["assetDependencyHashes"]
-    assert approval["assetDependencyHashes"] == arguments["expectedAssetDependencyHashes"]
     assert arguments["expectedBeforeMaterialLocalId"] == 2100000
     assert arguments["expectedNewMaterialLocalId"] == 2100001
     assert approval["freshReadbackRequired"] is True
-
-
-@pytest.mark.parametrize("versions", [None, {}, {"Assets/ReferencedTexture.png": "1" * 32}, {"Assets/ReferencedTexture.png": True}])
-def test_gateway_refuses_unbound_material_dependencies(versions):
-    preview = _preview()
-    wrapper = build_wrapper_arguments({"projectPath": "D:/UnityProject", "rendererPath": preview["rendererPath"],
-        "slotIndex": 0, "newMaterialAssetPath": preview["newMaterialAssetPath"]})
-    preview["assetDependencyHashes"] = versions
-    with pytest.raises(RendererMaterialSlotError, match="dependency version"):
-        bind_authoritative_preview(wrapper, preview)
 
 
 def test_gateway_accepts_verified_noop_and_rejects_forged_change_facts():

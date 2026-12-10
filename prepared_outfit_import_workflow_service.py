@@ -291,6 +291,19 @@ class PreparedOutfitImportPreparerPorts:
     temp_parent: Path
 
 
+def _direct_package_preview(item: dict[str, Any]) -> dict[str, Any]:
+    if item.get("materializationIndex") is not None:
+        return {}
+    source = item.get("packageSource")
+    if not source:
+        return {}
+    return {
+        "expectedSize": source["size"],
+        "expectedMtimeUnixTicks": source["mtimeNs"] // 100,
+        "expectedSha256": source["sha256"],
+    }
+
+
 class PreparedOutfitImportPreparer:
     """Seal one outfit-import plan without owning any live Unity capability."""
 
@@ -298,13 +311,8 @@ class PreparedOutfitImportPreparer:
         self._ports = ports
 
     def _path_identity(self, path: Path, label: str) -> dict[str, Any]:
-        try:
-            identity, digest = self._ports.capture_regular_file(
-                path.expanduser(), label
-            )
-        except ValueError as exc:
-            raise RuntimeError(str(exc)) from exc
-        return {**identity, "sha256": digest}
+        from prepared_file_imports import capture_file_identity
+        return {"path": capture_file_identity(path.expanduser(), label=label)["path"]}
 
     @staticmethod
     def _expected_asset_paths(plan_payload: dict[str, Any]) -> list[str]:
@@ -399,6 +407,7 @@ class PreparedOutfitImportPreparer:
                         selected_members=[
                             {"path": entry_path, "targetName": target_name}
                         ],
+                        package_source=raw.get("packageSource"),
                     )
                 except ValueError as exc:
                     raise RuntimeError(str(exc)) from exc
@@ -410,8 +419,6 @@ class PreparedOutfitImportPreparer:
                 materializations.append(materialization)
                 identity = {
                     "path": str(temp_parent / target_name),
-                    "sha256": selected["sha256"],
-                    "size": selected["size"],
                 }
             else:
                 raw_path = str(raw.get("actualPackagePath") or "").strip()
@@ -457,6 +464,8 @@ class PreparedOutfitImportPreparer:
                     "identity": identity,
                     "expectedAssetPaths": raw.get("expectedAssetPaths"),
                     "expectedAssetPathsComplete": raw.get("expectedAssetPathsComplete") is True,
+                    "packageSource": raw.get("packageSource"),
+                    "folderAssetPaths": raw.get("folderAssetPaths"),
                     "materializationIndex": materialization_index,
                     "folderRootIdentity": folder_root_identity,
                 }
@@ -610,10 +619,9 @@ class PreparedOutfitImportPreparer:
                 {
                     "projectPath": project_identity["projectPath"],
                     "unityPackagePath": item["identity"]["path"],
-                    "expectedSha256": item["identity"]["sha256"],
-                    "expectedSize": item["identity"]["size"],
                     "expectedAssetPaths": item["expectedAssetPaths"],
                     "interactive": False,
+                    **_direct_package_preview(item),
                 },
             )
             for index, item in enumerate(queue)
@@ -770,12 +778,6 @@ class PreparedOutfitImportApprovedWriteService:
             != str(project_identity["projectPath"]).replace("\\", "/")
             or str(payload.get("unityPackagePath") or "").replace("\\", "/")
             != str(identity["path"]).replace("\\", "/")
-            or identity.get("sha256")
-            and (
-                str(payload.get("expectedSha256") or "").strip().casefold()
-                != str(identity.get("sha256") or "").strip().casefold()
-                or payload.get("expectedSize") != identity.get("size")
-            )
         ):
             raise RuntimeError(
                 "Unity Core import receipt project/path did not match the prepared call."
@@ -1167,23 +1169,8 @@ class PreparedOutfitImportApprovedWriteService:
                             raise RuntimeError(
                                 "Prepared nested UnityPackage receipt is invalid."
                             )
-                        if (
-                            str(receipt_identity.get("path") or "")
-                            != str(identity.get("path") or "")
-                            or receipt_identity.get("size") != identity.get("size")
-                            or str(receipt_identity.get("sha256") or "").strip().casefold()
-                            != str(identity.get("sha256") or "").strip().casefold()
-                        ):
-                            raise RuntimeError("Prepared nested UnityPackage receipt drifted from approval.")
-                        self._ports.verify_regular_file(
-                            {
-                                key: value
-                                for key, value in receipt_identity.items()
-                                if key != "sha256"
-                            },
-                            str(identity.get("sha256") or ""),
-                            "Prepared nested UnityPackage",
-                        )
+                        if str(receipt_identity.get("path") or "") != str(identity.get("path") or ""):
+                            raise RuntimeError("The materialized package path differs from the approved queue.")
                     else:
                         folder_identity = (
                             item.get("folderRootIdentity")
@@ -1206,10 +1193,9 @@ class PreparedOutfitImportApprovedWriteService:
                 expected = {
                     "projectPath": project_identity["projectPath"],
                     "unityPackagePath": identity["path"],
-                    "expectedSha256": identity.get("sha256"),
-                    "expectedSize": identity.get("size"),
                     "expectedAssetPaths": expected_asset_paths,
                     "interactive": False,
+                    **_direct_package_preview(item),
                 }
                 if tool_name != "vrc_import_unitypackage":
                     raise RuntimeError(

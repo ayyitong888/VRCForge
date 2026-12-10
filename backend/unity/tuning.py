@@ -74,8 +74,6 @@ class DashboardRuntimeState:
 DASHBOARD_RUNTIME = DashboardRuntimeState()
 TUNING_STORE_LOCK = Lock()
 AVATAR_TUNING_UNDO = AvatarTuningUndoStore(DASHBOARD_RUNTIME.manual_undo_stack, BLENDSHAPE_UNDO_LOCK)
-BLENDSHAPE_FACT_CACHE: blendshape_diagnostics.BlendshapeFactCache
-current_session_id: Callable[[], str]
 
 # Bound by the host to the active workspace, logs and persistent stores.
 load_dashboard_settings: Callable[[DashboardRequest], Settings]
@@ -154,11 +152,6 @@ def _read_avatar_blendshapes_tuning_adapter(request: AvatarBlendshapeListRequest
         export_payload, export_source, using_mock_execute = unity_results.load_dashboard_export_payload(settings, request)
         selected_avatar = resolve_avatar_selection(export_payload, request.avatar)
         remember_loaded_avatar(selected_avatar.avatar_name, selected_avatar.avatar_path)
-        if request.source_mode == "unity_live_export" and not using_mock_execute:
-            BLENDSHAPE_FACT_CACHE.observe_export(
-                export_payload, session_id=current_session_id(), project_root=getattr(settings, "unity_project_path", ""),
-                avatar_path=selected_avatar.avatar_path,
-            )
         filter_scope = "all" if request.non_zero_only else resolve_blendshape_filter_scope(request)
         scoped_export = export_payload
         if request.renderer_paths is not None:
@@ -379,13 +372,7 @@ def _preview_manual_blendshapes_adapter(request: ManualBlendshapeApplyRequest) -
             apply_payload = render_manual_blendshape_payload_json(selected_avatar.avatar_path, validated_adjustments)
             result = mock_execute_payload(apply_payload, selected_avatar, export_source)
         else:
-            try:
-                result = apply_blendshapes_direct(settings, selected_avatar.avatar_path, validated_adjustments)
-            finally:
-                BLENDSHAPE_FACT_CACHE.invalidate_for_write(
-                    project_root=getattr(settings, "unity_project_path", ""), avatar_path=selected_avatar.avatar_path,
-                    renderer_paths=(item["rendererPath"] for item in validated_adjustments),
-                )
+            result = apply_blendshapes_direct(settings, selected_avatar.avatar_path, validated_adjustments)
 
         undo_depth = AVATAR_TUNING_UNDO.push(selected_avatar.avatar_path, undo_items)
         emit_log(

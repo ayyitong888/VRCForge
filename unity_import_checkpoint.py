@@ -108,6 +108,13 @@ def prepare_import_asset_checkpoint(project_root: Path, arguments: dict, *, veri
                 if (tool != "vrc_import_unitypackage" or request.get("unityPackagePath") != str(package)
                         or request.get("projectPath") != refresh[1]["projectPath"]):
                     raise ValueError("A sealed package call differs from its approved source.")
+                if item.get("packageSource"):
+                    folders = set(item["folderAssetPaths"])
+                    for name in item["expectedAssetPaths"]:
+                        if PurePosixPath(name).suffix.casefold() in UNITY_IMPORT_CODE_PAYLOAD_SUFFIXES:
+                            code_bearing_paths.append(name)
+                        include(name, folder=name in folders)
+                    continue
                 seen = set()
                 with ExitStack() as resources:
                     materialization_index = item.get("materializationIndex")

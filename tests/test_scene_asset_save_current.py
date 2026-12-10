@@ -44,10 +44,6 @@ def preview_payload(project: Path) -> dict[str, object]:
         "sceneWasDirty": True,
         "openSceneCount": 1,
         "rootObjectCount": 3,
-        "sceneRevision": 3,
-        "sceneRevisionEpoch": "e" * 32,
-        "sceneLifetime": "l" * 32,
-        "sceneFileDigestBefore": "d" * 64,
     }
     return payload
 
@@ -66,10 +62,6 @@ def test_preview_binds_dirty_saved_scene_and_warns_checkpoint_is_unavailable(tmp
     assert prepared["toolName"] == TOOL_NAME
     assert prepared["arguments"]["expectedProjectPath"] == str(project_path := tmp_path.resolve())
     assert prepared["arguments"]["expectedSceneGuid"] == "1" * 32
-    assert prepared["arguments"]["expectedSceneRevision"] == 3
-    assert prepared["arguments"]["expectedSceneRevisionEpoch"] == "e" * 32
-    assert prepared["arguments"]["expectedSceneLifetime"] == "l" * 32
-    assert prepared["arguments"]["expectedSceneFileDigestBefore"] == "d" * 64
     assert approval["schema"] == APPROVAL_SCHEMA
     assert approval["persistsExistingMemoryState"] is True
     assert approval["preSaveCheckpointAvailable"] is False
@@ -88,18 +80,6 @@ def test_preview_rejects_clean_multiple_or_wrong_scene(
     )
     payload = preview_payload(tmp_path)
     payload[field] = value
-    with pytest.raises(CurrentSceneSaveError):
-        bind_authoritative_preview(wrapper, payload)
-
-
-@pytest.mark.parametrize("field", ["sceneRevision", "sceneRevisionEpoch", "sceneLifetime", "sceneFileDigestBefore"])
-def test_preview_requires_event_revision_and_disk_file_binding(tmp_path: Path, field: str) -> None:
-    (tmp_path / "Assets").mkdir()
-    wrapper = build_wrapper_arguments(
-        {"projectPath": str(tmp_path), "scenePath": "Assets/AvatarAssembly.unity"}
-    )
-    payload = preview_payload(tmp_path)
-    payload[field] = None
     with pytest.raises(CurrentSceneSaveError):
         bind_authoritative_preview(wrapper, payload)
 
@@ -266,12 +246,6 @@ def test_apply_receipt_requires_committed_clean_scene_and_unchanged_metadata(tmp
         "sceneIsDirty": False,
         "scenePath": arguments["scenePath"],
         "sceneGuid": arguments["expectedSceneGuid"],
-        "sceneHandle": arguments["expectedSceneHandle"],
-        "sceneRevision": arguments["expectedSceneRevision"],
-        "sceneRevisionEpoch": arguments["expectedSceneRevisionEpoch"],
-        "sceneLifetime": arguments["expectedSceneLifetime"],
-        "sceneFileDigestBefore": arguments["expectedSceneFileDigestBefore"],
-        "sceneFileDigestAfter": "e" * 64,
     }
     assert validate_apply_result(arguments, payload) == payload
 
@@ -336,7 +310,3 @@ def test_unity_source_has_distinct_current_scene_save_without_loosening_create_n
     assert "The active scene is already saved" in create_new
     assert "AssetDatabase.DeleteAsset" not in source
     assert "manualRecoveryRequired" in source[current_start:]
-    assert "ObjectChangeEvents.changesPublished" in source
-    assert "Undo.postprocessModifications" in source
-    assert "Undo.undoRedoPerformed" in source
-    assert "sceneDirtied" not in source

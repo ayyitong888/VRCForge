@@ -14,8 +14,8 @@ SOURCE = (ROOT / "Assets/VRCForge/Editor/Generic/UnityMaterialVariantFlattenTool
 def test_flatten_tool_is_single_asset_approval_bound_primitive():
     assert 'toolId: "vrc_flatten_material_variant"' in SOURCE
     assert "Access = VRCForgeCommandAccess.RequiresApproval" in SOURCE
-    for field in ("assetPath", "expectedGuid", "previewParentGuid", "expectedAssetDependencyHashes", "preview"):
-        assert f"public string {field}" in SOURCE or f"public bool? {field}" in SOURCE or f"public JObject {field}" in SOURCE
+    for field in ("assetPath", "expectedGuid", "previewParentGuid", "preview"):
+        assert f"public string {field}" in SOURCE or f"public bool? {field}" in SOURCE
     assert 'path.StartsWith("Assets/"' in SOURCE
     assert "target.parent = null" in SOURCE
 
@@ -87,20 +87,13 @@ namespace UnityEditor {
   public static T LoadAssetAtPath<T>(string p) where T:class=>(p==TargetPath?Target:p==ParentPath?Parent:null) as T;
   public static string GetAssetPath(Object o)=>o==Target?TargetPath:o==Parent?ParentPath:o==Shader?"Assets/Generic.shader":"";
   public static string AssetPathToGUID(string p)=>p==TargetPath?TargetGuid:"guid-"+p;
-   public static string[] GetDependencies(string p,bool recursive)=>p==TargetPath?new[]{TargetPath,ParentPath}:new[]{p};
-   public static Hash128 GetAssetDependencyHash(string p)=>new Hash128{Text=Convert.ToHexString(MD5.HashData(System.IO.File.ReadAllBytes(p))).ToLowerInvariant()};
+  public static Hash128 GetAssetDependencyHash(string p)=>new Hash128{Text=Convert.ToHexString(MD5.HashData(System.IO.File.ReadAllBytes(p))).ToLowerInvariant()};
   public static void SaveAssetIfDirty(Object o){TargetSaves++;System.IO.File.WriteAllText(TargetPath,"flat");o.Dirty=false;}
   public static void SaveAssets(){GlobalSaves++;Unrelated.Dirty=false;}
   public static void ImportAsset(string p,ImportAssetOptions opts){
    Imports++;Target.parent=System.IO.File.ReadAllText(p)=="variant"?Parent:null;Target.renderQueue=2000;Target.Dirty=false;
    if(Imports==1){if(Fault=="guid")TargetGuid="changed-guid";if(Fault=="meta")System.IO.File.WriteAllText(p+".meta","changed-meta");if(Fault=="effective")Target.renderQueue=2222;}
   }
- }
-}
-namespace VRCForge.Editor {
- internal static class AssetDependencyVersions {
-  internal static JObject Capture(params UnityEngine.Object[] roots){var o=new JObject();foreach(var root in roots??new UnityEngine.Object[0])foreach(var p in UnityEditor.AssetDatabase.GetDependencies(UnityEditor.AssetDatabase.GetAssetPath(root),true))o[p]=UnityEditor.AssetDatabase.GetAssetDependencyHash(p).ToString();return o;}
-  internal static void Verify(JToken expected,params UnityEngine.Object[] roots){if(expected==null||!JToken.DeepEquals(expected,Capture(roots)))throw new InvalidOperationException("asset dependencies changed");}
  }
 }
 namespace VRCForge.Editor {
@@ -120,10 +113,10 @@ public static class Probe {
   UnityEditor.AssetDatabase.Unrelated=new UnityEngine.Material{name="unrelated",Dirty=true};
   System.IO.File.WriteAllText("Assets/Target.mat","variant");System.IO.File.WriteAllText("Assets/Target.mat.meta","original-meta");
   System.IO.File.WriteAllText("Assets/Parent.mat","parent");System.IO.File.WriteAllText("Assets/Parent.mat.meta","parent-meta");
-   var request=new JObject{["assetPath"]="Assets/Target.mat",["preview"]=true};
+  var request=new JObject{["assetPath"]="Assets/Target.mat",["preview"]=true};
   var preview=(VRCForge.Core.MCP.VRCForgeToolResult)VRCForge.Editor.UnityMaterialVariantFlattenTool.HandleCommand(request);
-   var plan=JObject.FromObject(preview.Payload);request["preview"]=false;request["expectedGuid"]=plan["guid"];request["previewParentGuid"]=plan["previewParentGuid"];request["expectedAssetDependencyHashes"]=plan["assetDependencyHashes"];
-   UnityEditor.AssetDatabase.Fault=args[0];if(args[0]=="stale"){UnityEditor.AssetDatabase.Target.parent=null;request["expectedGuid"]="stale";}if(args[0]=="dependency")System.IO.File.WriteAllText("Assets/Parent.mat","changed-parent");
+  var plan=JObject.FromObject(preview.Payload);request["preview"]=false;request["expectedGuid"]=plan["guid"];request["previewParentGuid"]=plan["previewParentGuid"];
+  UnityEditor.AssetDatabase.Fault=args[0];if(args[0]=="stale"){UnityEditor.AssetDatabase.Target.parent=null;request["expectedGuid"]="stale";}
   var r=(VRCForge.Core.MCP.VRCForgeToolResult)VRCForge.Editor.UnityMaterialVariantFlattenTool.HandleCommand(request);
   var again=(VRCForge.Core.MCP.VRCForgeToolResult)VRCForge.Editor.UnityMaterialVariantFlattenTool.HandleCommand(new JObject{["assetPath"]="Assets/Target.mat",["preview"]=true});
   Console.WriteLine(new JObject{["ok"]=r.Ok,["message"]=r.Message,["previewPayload"]=plan,["repeatPreviewPayload"]=JObject.FromObject(again.Payload),["payload"]=JObject.FromObject(r.Payload),["globalSaves"]=UnityEditor.AssetDatabase.GlobalSaves,["targetSaves"]=UnityEditor.AssetDatabase.TargetSaves,["unrelatedDirty"]=UnityEditor.AssetDatabase.Unrelated.Dirty,["file"]=System.IO.File.ReadAllText("Assets/Target.mat"),["meta"]=System.IO.File.ReadAllText("Assets/Target.mat.meta")}.ToString(Newtonsoft.Json.Formatting.None));return 0;
@@ -167,7 +160,7 @@ def compiled_flatten(tmp_path_factory):
     return dotnet, dll
 
 
-@pytest.mark.parametrize("case", ["success", "receipt", "guid", "meta", "effective", "stale", "dependency"])
+@pytest.mark.parametrize("case", ["success", "receipt", "guid", "meta", "effective", "stale"])
 def test_actual_command_save_readback_and_restore(compiled_flatten, tmp_path, case):
     dotnet, dll = compiled_flatten
     result = subprocess.run([str(dotnet), str(dll), case], cwd=tmp_path, stdin=subprocess.DEVNULL,
@@ -184,7 +177,6 @@ def test_actual_command_save_readback_and_restore(compiled_flatten, tmp_path, ca
         assert payload["readback"]["verified"] is True
         assert payload["readback"]["parent"] == "" and payload["readback"]["isVariant"] is False
         assert payload["readback"]["guid"] == "a" * 32
-        assert set(payload["assetDependencyHashes"]) == {"Assets/Target.mat", "Assets/Parent.mat"}
         assert payload["committed"] is True and payload["persistedReadback"] is True
     elif case in {"guid", "meta"}:
         assert result["ok"] is False
@@ -194,9 +186,6 @@ def test_actual_command_save_readback_and_restore(compiled_flatten, tmp_path, ca
         assert result["ok"] is False and result["file"] == "variant"
         assert result["meta"] == "original-meta" and payload["restored"] is True
         assert payload["commitState"] == "rolled_back" and payload["checkpointRecoveryRequired"] is False
-    elif case == "dependency":
-        assert result["ok"] is False and result["targetSaves"] == 0
-        assert result["payload"]["mutationStarted"] is False
     else:
         assert result["ok"] is False and result["targetSaves"] == 0
         assert payload["mutationStarted"] is False

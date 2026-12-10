@@ -96,8 +96,7 @@ def _installation(root, *, unpack=False):
     target = _target(root)
     owner = {"globalObjectId":"avatar-id", "gameObjectPath":"Avatar",
              "scenePath":"Assets/Main.unity", "children":[]}
-    asset = {"assetPath":"Assets/Outfit.prefab", "guid":"b"*32, "dependencyHash":"c"*32,
-             "assetDependencyHashes":{"Assets/Outfit.prefab":"c"*32}}
+    asset = {"assetPath":"Assets/Outfit.prefab", "guid":"b"*32, "dependencyHash":"c"*32}
     nonce = "d"*64
     calls = [
         ("vrc_instantiate_prefab", {
@@ -111,7 +110,7 @@ def _installation(root, *, unpack=False):
     if unpack:
         calls.append(("vrc_unpack_prefab", {
             "projectPath":str(root), "gameObjectPath":"Avatar/Outfit",
-            "expectedPrefabGuid":asset["guid"], "expectedAssetDependencyHashes":asset["assetDependencyHashes"],
+            "expectedPrefabGuid":asset["guid"], "expectedAssetDependencyHash":asset["dependencyHash"],
             "expectedScenePath":"Assets/Main.unity", "mode":"completely", "preview":False,
             "targetGlobalObjectId":"",
         }))
@@ -182,15 +181,13 @@ def test_original_failed_add_outfit_preview_plan_now_prepares_checkpoint(scene_c
     asset_path = "Assets/Outfits/Sample Outfit/Prefab/Avatar/Variant)Body/Color 1.prefab"
     asset_guid = "11111111111111111111111111111111"
     dependency_hash = "22222222222222222222222222222222"
-    dependency_hashes = {asset_path: dependency_hash}
     target["avatar"]["exactHierarchyPath"] = avatar_path
     owner = evidence["readFacts"]["avatar"]
     owner.update(gameObjectPath=avatar_path, exactHierarchyPath=avatar_path)
     parent = evidence["readFacts"]["parent"]
     parent.update(gameObjectPath=avatar_path, globalObjectId=owner["globalObjectId"], scenePath="Assets/Main.unity")
     facts = evidence["readFacts"]
-    facts["asset"].update(assetPath=asset_path, guid=asset_guid, dependencyHash=dependency_hash,
-                           assetDependencyHashes=dependency_hashes)
+    facts["asset"].update(assetPath=asset_path, guid=asset_guid, dependencyHash=dependency_hash)
     facts["outfitPath"] = outfit_path
     evidence["outfitName"] = "Sample_Outfit"
     instantiate,unpack_call,setup = (call[1] for call in calls)
@@ -198,7 +195,7 @@ def test_original_failed_add_outfit_preview_plan_now_prepares_checkpoint(scene_c
         expectedAssetDependencyHash=dependency_hash, parentPath=avatar_path, name="Sample_Outfit",
         expectedParentGlobalObjectId=owner["globalObjectId"], expectedResultPath=outfit_path)
     unpack_call.update(gameObjectPath=outfit_path, expectedPrefabGuid=asset_guid,
-        expectedAssetDependencyHashes=dependency_hashes)
+        expectedAssetDependencyHash=dependency_hash)
     setup.update(avatarPath=avatar_path, outfitPath=outfit_path)
     args = install_prepared_calls({"executionTarget":target,"_checkpointTargetTool":"vrcforge_add_outfit"},calls,evidence)
     observed = []

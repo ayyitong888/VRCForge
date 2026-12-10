@@ -42,12 +42,8 @@ namespace VRCForge.Editor
             public string jobId { get; set; } = "";
             public string projectPath { get; set; } = "";
             public string unityPackagePath { get; set; } = "";
-            public string expectedSha256 { get; set; } = "";
-            public long expectedSize { get; set; }
             public bool ownsImportArchive { get; set; }
             internal FileStream archiveLease;
-            internal FileStream sourceLease;
-            public bool sourceArchiveVerified { get; set; }
             public List<string> expectedAssetPaths { get; set; } = new List<string>();
             public string expectedEventPackageName { get; set; } = "";
             public bool mutationStarted { get; set; }
@@ -90,11 +86,14 @@ namespace VRCForge.Editor
             [VRCForgeInput("Expected active Unity project root.", IsRequired = false)]
             public string projectPath { get; set; } = "";
 
-            [VRCForgeInput("Approval-bound SHA-256 of the exact UnityPackage source bytes.", IsRequired = true)]
-            public string expectedSha256 { get; set; } = "";
+            [VRCForgeInput("Size in bytes of the direct UnityPackage at preview.", IsRequired = false)]
+            public long expectedSize { get; set; }
 
-            [VRCForgeInput("Approval-bound byte length of the exact UnityPackage source bytes.", IsRequired = true)]
-            public long expectedSize { get; set; } = -1;
+            [VRCForgeInput("Last write time of the direct UnityPackage at preview, in 100ns intervals since Unix epoch.", IsRequired = false)]
+            public long? expectedMtimeUnixTicks { get; set; }
+
+            [VRCForgeInput("SHA-256 calculated while reading the direct UnityPackage preview.", IsRequired = false)]
+            public string expectedSha256 { get; set; } = "";
 
             [VRCForgeInput("Required, non-empty exact Assets paths expected after this import and refresh; Unity verifies each path before reporting completion.", IsRequired = true)]
             public List<string> expectedAssetPaths { get; set; } = new List<string>();
@@ -133,15 +132,6 @@ namespace VRCForge.Editor
                 {
                     throw new InvalidOperationException("Only .unitypackage files can be imported by this tool.");
                 }
-                var expectedSha256 = (parameters.expectedSha256 ?? "").Trim().ToLowerInvariant();
-                if (expectedSha256.Length != 64 || !IsLowerHex(expectedSha256))
-                {
-                    throw new InvalidOperationException("expectedSha256 must be exactly 64 hexadecimal characters.");
-                }
-                if (parameters.expectedSize < 0)
-                {
-                    throw new InvalidOperationException("expectedSize must be non-negative.");
-                }
                 var expectedAssetPaths = ValidateExpectedAssetPaths(parameters.expectedAssetPaths);
                 {
                     var job = new ImportJob
@@ -149,8 +139,6 @@ namespace VRCForge.Editor
                         jobId = Guid.NewGuid().ToString("N"),
                         projectPath = CheckpointPrepareTool.ProjectRoot(),
                         unityPackagePath = packagePath.Replace("\\", "/"),
-                        expectedSha256 = expectedSha256,
-                        expectedSize = parameters.expectedSize,
                         expectedAssetPaths = expectedAssetPaths,
                         expectedEventPackageName = Path.GetFileNameWithoutExtension(packagePath),
                     };
@@ -170,12 +158,7 @@ namespace VRCForge.Editor
                     {
                         var staged = ImportArchivePath(job);
                         Directory.CreateDirectory(Path.GetDirectoryName(staged));
-                        try
-                        {
-                            job.sourceLease = PrepareImportArchive(
-                                packagePath, staged, expectedAssetPaths, expectedSha256, parameters.expectedSize);
-                            job.sourceArchiveVerified = true;
-                        }
+                        try { PrepareImportArchive(packagePath, staged, expectedAssetPaths, parameters); }
                         catch (Exception exception)
                         {
                             var cleanupError = exception.Data["temporaryArchiveCleanupError"] as string;
@@ -197,26 +180,17 @@ namespace VRCForge.Editor
                         }
                         job.ownsImportArchive = true;
                         job.archiveLease = new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read);
-                        // The source binding is the last pre-mutation guard. Keep
-                        // the verified source handle open while Unity accepts the
-                        // staged archive, so the staged bytes cannot be rebased.
-                        EnsureSourceLeaseBound(job);
+                        job.mutationStarted = true;
+                        PersistJob(job);
                         lock (JobLock)
                         {
                             importInvocationJobId = job.jobId;
                         }
-                        job.mutationStarted = true;
-                        PersistJob(job);
                         AssetDatabase.ImportPackage(staged, parameters.interactive ?? false);
                     }
                     catch (Exception exception)
                     {
-                        CompleteFailedJob(
-                            job,
-                            job.sourceArchiveVerified && !job.mutationStarted
-                                ? "unitypackage_source_identity_changed"
-                                : "unitypackage_import_start_failed",
-                            exception.Message);
+                        CompleteFailedJob(job, "unitypackage_import_start_failed", exception.Message);
                         throw;
                     }
                     finally
@@ -260,9 +234,6 @@ namespace VRCForge.Editor
                 ["jobId"] = job.jobId,
                 ["projectPath"] = job.projectPath,
                 ["unityPackagePath"] = job.unityPackagePath,
-                ["expectedSha256"] = job.expectedSha256,
-                ["expectedSize"] = job.expectedSize,
-                ["sourceArchiveVerified"] = job.sourceArchiveVerified,
                 ["expectedAssetPaths"] = JArray.FromObject(job.expectedAssetPaths ?? new List<string>()),
                 ["mutationStarted"] = job.mutationStarted,
                 ["startedForThisJob"] = job.startedForThisJob,
@@ -535,8 +506,6 @@ namespace VRCForge.Editor
                 catch (IOException ex) { result["temporaryArchiveCleanupError"] = ex.Message; }
                 catch (UnauthorizedAccessException ex) { result["temporaryArchiveCleanupError"] = ex.Message; }
             }
-            job.sourceLease?.Dispose();
-            job.sourceLease = null;
             PersistJob(job);
         }
 
@@ -550,9 +519,6 @@ namespace VRCForge.Editor
                 ["jobId"] = job.jobId,
                 ["projectPath"] = job.projectPath,
                 ["unityPackagePath"] = job.unityPackagePath,
-                ["expectedSha256"] = job.expectedSha256,
-                ["expectedSize"] = job.expectedSize,
-                ["sourceArchiveVerified"] = job.sourceArchiveVerified,
                 ["expectedAssetPaths"] = JArray.FromObject(job.expectedAssetPaths ?? new List<string>()),
                 ["expectedAssets"] = JArray.FromObject(ReadExpectedAssets(job.expectedAssetPaths)),
                 ["mutationStarted"] = true,
@@ -707,9 +673,6 @@ namespace VRCForge.Editor
                 ["jobId"] = job.jobId,
                 ["projectPath"] = job.projectPath,
                 ["unityPackagePath"] = job.unityPackagePath,
-                ["expectedSha256"] = job.expectedSha256,
-                ["expectedSize"] = job.expectedSize,
-                ["sourceArchiveVerified"] = job.sourceArchiveVerified,
                 ["ownsImportArchive"] = job.ownsImportArchive,
                 ["expectedAssetPaths"] = JArray.FromObject(job.expectedAssetPaths ?? new List<string>()),
                 ["expectedEventPackageName"] = job.expectedEventPackageName,
@@ -785,18 +748,8 @@ namespace VRCForge.Editor
                     @"^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])$", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
         }
 
-        private static void EnsureSourceLeaseBound(ImportJob job)
-        {
-            if (!job.sourceArchiveVerified || job.sourceLease == null || !job.sourceLease.CanRead
-                || job.sourceLease.Length != job.expectedSize)
-            {
-                throw new InvalidOperationException("UnityPackage source bytes are no longer bound to approval.");
-            }
-        }
-
-        private static FileStream PrepareImportArchive(
-            string source, string destination, IEnumerable<string> approvedPaths,
-            string expectedSha256, long expectedSize)
+        private static void PrepareImportArchive(
+            string source, string destination, IEnumerable<string> approvedPaths, ImportUnityPackageParameters parameters)
         {
             var library = Assembly.LoadFrom(Path.Combine(EditorApplication.applicationContentsPath,
                 "Resources/PackageManager/Server/bin/ICSharpCode.SharpZipLib.dll"));
@@ -816,7 +769,6 @@ namespace VRCForge.Editor
             var assets = new HashSet<string>(StringComparer.Ordinal);
             var buffer = new byte[65536];
             var created = false;
-            var sourceLease = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read);
             ExceptionDispatchInfo failure = null;
             // Exception filters run before using scopes dispose their streams.
             bool RememberFailure(Exception exception)
@@ -828,19 +780,23 @@ namespace VRCForge.Editor
 
             try
             {
+                using (var sourceFile = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
                 using (var decoded = new FileStream(destination + ".tar", FileMode.CreateNew, FileAccess.ReadWrite,
                     FileShare.None, buffer.Length, FileOptions.DeleteOnClose))
                 {
-                    if (sourceLease.Length != expectedSize)
-                        throw new InvalidOperationException("UnityPackage size changed after approval.");
-                    using (var sha = SHA256.Create())
+                    if (parameters.expectedMtimeUnixTicks is long previewTime &&
+                        (sourceFile.Length != parameters.expectedSize ||
+                         File.GetLastWriteTimeUtc(source).Ticks - new DateTime(1970, 1, 1).Ticks != previewTime))
                     {
-                        var actual = BitConverter.ToString(sha.ComputeHash(sourceLease)).Replace("-", string.Empty).ToLowerInvariant();
-                        if (!string.Equals(actual, expectedSha256, StringComparison.Ordinal))
-                            throw new InvalidOperationException("UnityPackage SHA-256 changed after approval.");
+                        using (var sha = SHA256.Create())
+                        {
+                            var actual = BitConverter.ToString(sha.ComputeHash(sourceFile)).Replace("-", "");
+                            if (!string.Equals(actual, parameters.expectedSha256, StringComparison.OrdinalIgnoreCase))
+                                throw new InvalidDataException("包在预览后被换过");
+                        }
+                        sourceFile.Position = 0;
                     }
-                    sourceLease.Position = 0;
-                    using (var gzip = new GZipStream(sourceLease, CompressionMode.Decompress, true))
+                    using (var gzip = new GZipStream(sourceFile, CompressionMode.Decompress))
                     {
                         int read;
                         while ((read = gzip.Read(buffer, 0, buffer.Length)) != 0)
@@ -904,7 +860,6 @@ namespace VRCForge.Editor
             }
             catch (Exception exception) when (RememberFailure(exception))
             {
-                sourceLease.Dispose();
                 try { if (created) File.Delete(destination); }
                 catch (Exception cleanup) when (cleanup is IOException || cleanup is UnauthorizedAccessException)
                 {
@@ -912,7 +867,6 @@ namespace VRCForge.Editor
                 }
                 failure.Throw();
             }
-            return sourceLease;
         }
 
         private static List<string> ValidateExpectedAssetPaths(IEnumerable<string> expectedPaths)

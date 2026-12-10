@@ -26,7 +26,6 @@ namespace VRCForge.Editor
             [VRCForgeInput("Exact project-relative Material asset path.", IsRequired = true)] public string assetPath { get; set; } = "";
             [VRCForgeInput("Optional current Material GUID.", IsRequired = false)] public string expectedGuid { get; set; } = "";
             [VRCForgeInput("Parent Material GUID at preview.", IsRequired = false)] public string previewParentGuid { get; set; }
-            [VRCForgeInput("Complete recursive asset dependency hashes captured by preview.", IsRequired = false)] public JObject expectedAssetDependencyHashes { get; set; }
             [VRCForgeInput("Return the verified plan without mutation.", IsRequired = false)] public bool? preview { get; set; } = true;
         }
 
@@ -44,7 +43,6 @@ namespace VRCForge.Editor
             var undoGroup = -1;
             string dirtyMaterial = null;
             MaterialSnapshot before = null;
-            JObject assetDependencyHashes = null;
             try
             {
                 if (string.IsNullOrWhiteSpace(path) || !path.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase) || !path.EndsWith(".mat", StringComparison.OrdinalIgnoreCase))
@@ -56,7 +54,6 @@ namespace VRCForge.Editor
                 evidence = SceneObjectCopyCore.ReadStableAssetEvidence(path, "material variant flatten");
                 originalBytes = System.IO.File.ReadAllBytes(SceneObjectCopyCore.ToAbsoluteAssetPath(path));
                 before = Snapshot(target);
-                assetDependencyHashes = AssetDependencyVersions.Capture(target);
                 var parent = target.parent;
                 for (var chain = target; chain != null; chain = chain.parent)
                 {
@@ -71,21 +68,12 @@ namespace VRCForge.Editor
                 if (!preview && p.previewParentGuid != null && p.previewParentGuid != before.ParentGuid)
                     return VRCForgeToolResult.TargetChanged("The parent material changed after preview.");
                 if (!isVariant && parent == null)
-                {
-                    if (!preview)
-                    {
-                        try { AssetDependencyVersions.Verify(p.expectedAssetDependencyHashes, target); }
-                        catch (InvalidOperationException ex) { return VRCForgeToolResult.TargetChanged(ex.Message); }
-                    }
                     return VRCForgeToolResult.Completed("Material is already independent; no change was required.",
-                        Payload(path, guid, evidence.File.Digest, before, false, false, "not_started", "not_applicable", "not_required", "no_change", assetDependencyHashes));
-                }
+                        Payload(path, guid, evidence.File.Digest, before, false, false, "not_started", "not_applicable", "not_required", "no_change"));
                 if (preview)
                     return VRCForgeToolResult.Completed("Material Variant flatten preview verified; no files were changed.",
-                        Payload(path, guid, evidence.File.Digest, before, true, false, "not_started", "not_applicable", "not_required", "preview", assetDependencyHashes));
+                        Payload(path, guid, evidence.File.Digest, before, true, false, "not_started", "not_applicable", "not_required", "preview"));
 
-                try { AssetDependencyVersions.Verify(p.expectedAssetDependencyHashes, target); }
-                catch (InvalidOperationException ex) { return VRCForgeToolResult.TargetChanged(ex.Message); }
                 dirtyMaterial = MaterialShaderTool.CaptureDirtyMaterial(target);
                 Undo.IncrementCurrentGroup();
                 undoGroup = Undo.GetCurrentGroup();
@@ -108,10 +96,9 @@ namespace VRCForge.Editor
                 if (!string.Equals(savedEvidence.Guid, guid, StringComparison.OrdinalIgnoreCase)
                     || !string.Equals(savedEvidence.Meta.Digest, evidence.Meta.Digest, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("Material identity or meta changed during flatten.");
-                var savedDependencyHashes = AssetDependencyVersions.Capture(readback);
                 Undo.CollapseUndoOperations(undoGroup);
                 return VRCForgeToolResult.Completed("Material Variant flattened and verified.",
-                    Payload(path, readbackGuid, savedEvidence.File.Digest, before, after, false, true, "committed", "persisted", "verified", "flattened", savedDependencyHashes));
+                    Payload(path, readbackGuid, savedEvidence.File.Digest, before, after, false, true, "committed", "persisted", "verified", "flattened"));
             }
             catch (Exception ex)
             {
@@ -143,11 +130,6 @@ namespace VRCForge.Editor
                         && string.Equals(restoredEvidence.Guid, evidence.Guid, StringComparison.OrdinalIgnoreCase)
                         && string.Equals(restoredEvidence.Meta.Digest, evidence.Meta.Digest, StringComparison.OrdinalIgnoreCase)
                         && string.Equals(restoredEvidence.File.Digest, evidence.File.Digest, StringComparison.OrdinalIgnoreCase);
-                    if (restored)
-                    {
-                        try { AssetDependencyVersions.Verify(assetDependencyHashes, readback); }
-                        catch (InvalidOperationException) { restored = false; }
-                    }
                     if (System.IO.File.Exists(tempPath)) System.IO.File.Delete(tempPath);
                 }
                 catch { restored = false; }
@@ -163,15 +145,14 @@ namespace VRCForge.Editor
         }
 
 
-        private static JObject Payload(string path, string guid, string fileDigest, MaterialSnapshot before, bool preview, bool committed, string commitState, string persistenceState, string readbackState, string state, JObject assetDependencyHashes)
-        { return Payload(path, guid, fileDigest, before, before, preview, committed, commitState, persistenceState, readbackState, state, assetDependencyHashes); }
+        private static JObject Payload(string path, string guid, string fileDigest, MaterialSnapshot before, bool preview, bool committed, string commitState, string persistenceState, string readbackState, string state)
+        { return Payload(path, guid, fileDigest, before, before, preview, committed, commitState, persistenceState, readbackState, state); }
 
-        private static JObject Payload(string path, string guid, string fileDigest, MaterialSnapshot before, MaterialSnapshot after, bool preview, bool committed, string commitState, string persistenceState, string readbackState, string state, JObject assetDependencyHashes)
+        private static JObject Payload(string path, string guid, string fileDigest, MaterialSnapshot before, MaterialSnapshot after, bool preview, bool committed, string commitState, string persistenceState, string readbackState, string state)
         {
             return new JObject { ["schema"] = "vrcforge.material_variant_flatten.v1", ["assetPath"] = path, ["guid"] = guid, ["fileDigest"] = fileDigest,
                 ["state"] = state, ["preview"] = preview, ["before"] = before.Data, ["after"] = after.Data,
                 ["beforeParent"] = before.Parent, ["previewParentGuid"] = before.ParentGuid, ["parent"] = after.Parent, ["isVariant"] = after.IsVariant,
-                ["assetDependencyHashes"] = assetDependencyHashes,
                 ["readback"] = readbackState == "verified" ? new JObject {
                     ["schema"] = "vrcforge.material_variant_flatten.readback.v1", ["verified"] = true,
                     ["assetPath"] = path, ["guid"] = guid, ["fileDigest"] = fileDigest,

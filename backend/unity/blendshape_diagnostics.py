@@ -1,15 +1,10 @@
-"""Pure-Python BlendShape diagnostics, non-zero grouping, and session fact cache."""
+"""Pure-Python BlendShape diagnostics, and non-zero grouping."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
-import hashlib
-import json
 import math
-import os
 import re
-from threading import Lock
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 DEFAULT_NON_ZERO_INLINE_LIMIT = 60
 STATIC_SCOPE_NOTICE = (
@@ -66,12 +61,6 @@ def tokenize_blendshape_name(name: str) -> frozenset[str]:
 def shared_domain_tokens(name_a: str, name_b: str) -> list[str]:
     """Return sorted shared non-modifier tokens between two blendshape names."""
     return sorted(tokenize_blendshape_name(name_a) & tokenize_blendshape_name(name_b))
-
-
-def compute_blendshape_name_list_fingerprint(names: Sequence[str]) -> str:
-    """Compute a stable SHA-256 fingerprint over an ordered list of blendshape names."""
-    payload = json.dumps([str(name) for name in names], ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _avatar_renderers(export_payload: Mapping[str, Any] | None, avatar_path: str) -> list[Mapping[str, Any]]:
@@ -218,124 +207,3 @@ def build_co_active_diagnostics_from_targets(allowed_targets: Mapping[tuple[str,
         if rpath and bname and isinstance(info, Mapping):
             by_renderer.setdefault(rpath, []).append((bname, _safe_weight(info.get("currentWeight"))))
     return _build_co_active_from_renderer_map(by_renderer, adjustments)
-
-
-@dataclass(frozen=True, slots=True)
-class RendererBlendshapeFact:
-    session_id: str
-    project_root: str
-    avatar_path: str
-    renderer_path: str
-    name_list_fingerprint: str
-    total_blendshape_count: int
-    non_zero_weights: tuple[tuple[str, float], ...]
-
-    def non_zero_dict(self) -> dict[str, float]:
-        return dict(self.non_zero_weights)
-
-
-def _norm_project_root(project_root: str) -> str:
-    raw = str(project_root or "").strip()
-    return (os.path.normpath(raw).casefold() if os.name == "nt" else os.path.normpath(raw)) if raw else ""
-
-
-class BlendshapeFactCache:
-    """Session-scoped blendshape fact cache with diff updates and name-list fingerprints."""
-
-    def __init__(self) -> None:
-        self._lock = Lock()
-        self._entries: dict[tuple[str, str, str, str], RendererBlendshapeFact] = {}
-
-    def observe_export(self, export_payload: Mapping[str, Any], *, session_id: str, project_root: str, avatar_path: str) -> None:
-        """Replace the session's facts with the latest full avatar export."""
-        norm_root, sess = _norm_project_root(project_root), str(session_id or "")
-        if not norm_root or not sess:
-            return
-        renderers = _avatar_renderers(export_payload, avatar_path)
-        with self._lock:
-            scope = (sess, norm_root, avatar_path)
-            for key in tuple(self._entries):
-                if key[:3] == scope:
-                    del self._entries[key]
-            for renderer in renderers:
-                rpath = str(renderer.get("rendererPath") or "")
-                if not rpath:
-                    continue
-                shapes = [s for s in (renderer.get("blendshapes") or ()) if isinstance(s, Mapping)]
-                names = [str(s.get("name") or s.get("blendshapeName") or "") for s in shapes]
-                fingerprint = compute_blendshape_name_list_fingerprint(names)
-                non_zero = tuple((n, _safe_weight(s.get("currentWeight"))) for n, s in zip(names, shapes) if n and is_non_zero_weight(s.get("currentWeight")))
-                self._entries[(*scope, rpath)] = RendererBlendshapeFact(
-                    session_id=sess, project_root=norm_root, avatar_path=avatar_path, renderer_path=rpath,
-                    name_list_fingerprint=fingerprint, total_blendshape_count=len(shapes), non_zero_weights=non_zero,
-                )
-
-    def get_verified(self, *, session_id: str, project_root: str, avatar_path: str, renderer_path: str, current_blendshape_names: Sequence[str]) -> RendererBlendshapeFact | None:
-        """Return cached renderer facts; evict and return None if name-list fingerprint drifted."""
-        key = (str(session_id or ""), _norm_project_root(project_root), avatar_path, renderer_path)
-        with self._lock:
-            entry = self._entries.get(key)
-            if entry is None:
-                return None
-            if compute_blendshape_name_list_fingerprint(current_blendshape_names) != entry.name_list_fingerprint:
-                self._entries.pop(key, None)
-                return None
-            return entry
-
-    def apply_write_diff(self, adjustments: Sequence[Mapping[str, Any]], *, project_root: str, avatar_path: str) -> None:
-        """Update cached weights on touched renderers from post-write diff or evict unverified ones."""
-        norm_root = _norm_project_root(project_root)
-        by_renderer: dict[str, list[Mapping[str, Any]]] = {}
-        for item in adjustments:
-            if isinstance(item, Mapping) and (rp := str(item.get("rendererPath") or item.get("renderer_path") or "").strip()):
-                by_renderer.setdefault(rp, []).append(item)
-        with self._lock:
-            for rpath, items in by_renderer.items():
-                unverified = any(
-                    item.get("verified") is not True or item.get("actualWeight") is None for item in items
-                )
-                for key in [k for k in self._entries if k[1:] == (norm_root, avatar_path, rpath)]:
-                    if unverified:
-                        del self._entries[key]
-                        continue
-                    prev = self._entries[key]
-                    weights = prev.non_zero_dict()
-                    for item in items:
-                        if not (bname := str(item.get("blendshapeName") or item.get("blendshape_name") or "").strip()):
-                            continue
-                        raw_w = item["actualWeight"]
-                        if is_non_zero_weight(raw_w):
-                            weights[bname] = float(raw_w)
-                        else:
-                            weights.pop(bname, None)
-                    self._entries[key] = replace(prev, non_zero_weights=tuple(weights.items()))
-
-    def invalidate_for_write(self, *, project_root: str, avatar_path: str = "", renderer_paths: Iterable[str] | None = None) -> None:
-        """Invalidate matching cached entries after a non-diff write mutation."""
-        norm_root = _norm_project_root(project_root)
-        renderer_set = set(renderer_paths) if renderer_paths is not None else None
-        with self._lock:
-            for key in tuple(self._entries):
-                if ((not norm_root or key[1] == norm_root) and (not avatar_path or key[2] == avatar_path)
-                        and (renderer_set is None or key[3] in renderer_set)):
-                    del self._entries[key]
-
-    def handle_write_invalidation(self, project_root: str, _reason: str, outcome: Any = None) -> None:
-        """Route completed write outcomes to diff refresh for blendshape edits or invalidation otherwise."""
-        if (isinstance(outcome, Mapping) and outcome.get("schema") == "vrcforge.blendshape.write.receipt.v1"
-                and outcome.get("ok") is True and outcome.get("verified") is True):
-            selected = outcome.get("selectedAvatar")
-            avatar_path = str(selected.get("avatarPath") or "") if isinstance(selected, Mapping) else ""
-            changes = outcome.get("verifiedChanges")
-            if project_root and avatar_path and isinstance(changes, list) and changes:
-                self.apply_write_diff(changes, project_root=project_root, avatar_path=avatar_path)
-                return
-        self.invalidate_for_write(project_root=project_root)
-
-    def clear(self) -> None:
-        with self._lock:
-            self._entries.clear()
-
-    def size(self) -> int:
-        with self._lock:
-            return len(self._entries)

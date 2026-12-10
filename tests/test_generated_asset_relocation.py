@@ -23,14 +23,7 @@ def _row(name: str = "Generated.asset") -> dict[str, str]:
         "sourceAssetPath": f"Assets/VRCForge/Generated/{name}",
         "destinationAssetPath": f"Assets/VRCForgeGenerated/{name}",
         "expectedGuid": "a" * 32,
-        "expectedAssetSha256": "b" * 64,
-        "expectedMetaSha256": "c" * 64,
     }
-
-
-def _public_row(name: str = "Generated.asset") -> dict[str, str]:
-    row = _row(name)
-    return {key: row[key] for key in ("sourceAssetPath", "destinationAssetPath", "expectedGuid")}
 
 
 def test_registered_relocation_handler_is_high_risk_and_supervised() -> None:
@@ -49,17 +42,16 @@ def test_registered_relocation_handler_is_high_risk_and_supervised() -> None:
 
 
 def test_wrapper_binds_exact_rows_and_defaults_to_preview() -> None:
-    row = _public_row()
     wrapper = build_wrapper_arguments(
         {
             "projectPath": "C:/Projects/Avatar",
-            "entries": [row],
+            "entries": [_row()],
         }
     )
     assert wrapper["toolName"] == "vrc_relocate_generated_assets"
     assert wrapper["projectPath"] == "C:/Projects/Avatar"
     assert wrapper["arguments"]["preview"] is True
-    assert wrapper["arguments"]["entries"] == [row]
+    assert wrapper["arguments"]["entries"] == [_row()]
 
 
 def test_registered_relocation_write_dispatches_through_static_allowlist() -> None:
@@ -148,70 +140,6 @@ def test_authoritative_preview_binds_exact_inventory_to_apply() -> None:
     assert approval["mutationCount"] == 1
     with pytest.raises(GeneratedAssetRelocationError, match="project binding changed"):
         bind_authoritative_preview(wrapper, {**preview, "expectedProjectPath": "C:/Projects/Other"})
-
-
-def test_authoritative_preview_binds_asset_and_metadata_content_per_entry() -> None:
-    project = "C:/Projects/Avatar"
-    row = _row()
-    wrapper = build_wrapper_arguments(
-        {"projectPath": project, "expectedProjectPath": project, "entries": [row]}
-    )
-    preview = {
-        "schema": RESULT_SCHEMA,
-        "operation": OPERATION,
-        "ok": True,
-        "verified": True,
-        "preview": True,
-        "changed": False,
-        "mutationStarted": False,
-        "committed": False,
-        "commitState": "not_started",
-        "mutationCount": 0,
-        "expectedProjectPath": project,
-        "entries": [row],
-    }
-    canonical, approval = bind_authoritative_preview(wrapper, preview)
-    assert canonical["arguments"]["entries"] == [row]
-    assert approval["entries"] == [row]
-    assert approval["entries"][0]["expectedAssetSha256"] == "b" * 64
-    assert approval["entries"][0]["expectedMetaSha256"] == "c" * 64
-
-    changed = {**preview, "entries": [{**row, "expectedAssetSha256": "d" * 64}]}
-    with pytest.raises(GeneratedAssetRelocationError, match="entries changed"):
-        bind_authoritative_preview(wrapper, changed)
-
-
-def test_three_field_public_row_is_sealed_from_trusted_preview_and_forgery_fails_closed() -> None:
-    project = "C:/Projects/Avatar"
-    public_row = _public_row()
-    sealed_row = _row()
-    wrapper = build_wrapper_arguments(
-        {"projectPath": project, "expectedProjectPath": project, "entries": [public_row]}
-    )
-    preview = {
-        "schema": RESULT_SCHEMA,
-        "operation": OPERATION,
-        "ok": True,
-        "verified": True,
-        "preview": True,
-        "changed": False,
-        "mutationStarted": False,
-        "committed": False,
-        "commitState": "not_started",
-        "mutationCount": 0,
-        "expectedProjectPath": project,
-        "entries": [sealed_row],
-    }
-    canonical, approval = bind_authoritative_preview(wrapper, preview)
-    assert canonical["arguments"]["entries"] == [sealed_row]
-    assert approval["entries"] == [sealed_row]
-
-    with pytest.raises(GeneratedAssetRelocationError):
-        bind_authoritative_preview(wrapper, {**preview, "entries": [public_row]})
-    with pytest.raises(GeneratedAssetRelocationError):
-        build_wrapper_arguments(
-            {"projectPath": project, "entries": [{**public_row, "expectedAssetSha256": "b" * 64}]}
-        )
 
 
 def test_apply_result_requires_persisted_verified_core_receipt() -> None:

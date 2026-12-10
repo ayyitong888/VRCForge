@@ -46,9 +46,6 @@ def preview_payload(project: Path) -> dict[str, object]:
         "sceneName": "Untitled",
         "sceneWasDirty": True,
         "rootObjectCount": 2,
-        "sceneRevision": 3,
-        "sceneRevisionEpoch": "e" * 32,
-        "sceneLifetime": "l" * 32,
         "saveScope": "scene_and_approved_assets",
         "targetExists": False,
         "targetMetaExists": False,
@@ -83,12 +80,8 @@ def apply_payload(prepared: dict) -> dict[str, object]:
         "scenePath": arguments["scenePath"],
         "sceneGuid": "b" * 32,
         "sceneHandle": 7,
-        "sceneRevision": arguments["expectedSceneRevision"],
-        "sceneRevisionEpoch": arguments["expectedSceneRevisionEpoch"],
-        "sceneLifetime": arguments["expectedSceneLifetime"],
         "saveScope": "scene_and_approved_assets",
         "sceneFileIdentity": "d" * 64,
-        "sceneFileDigest": "e" * 64,
         "sceneMetaIdentity": "f" * 64,
     }
 
@@ -103,10 +96,6 @@ def test_preview_binds_exact_unsaved_scene_and_create_new_destination(tmp_path: 
         "preview": False,
         "previewSceneHandle": 7,
         "expectedProjectPath": str(tmp_path.resolve()),
-        "expectedSceneHandle": 7,
-        "expectedSceneRevision": 3,
-        "expectedSceneRevisionEpoch": "e" * 32,
-        "expectedSceneLifetime": "l" * 32,
     }
     assert approval["schema"] == APPROVAL_SCHEMA
     assert "previewDigest" not in approval and "dirtyAssetPaths" not in approval
@@ -174,18 +163,6 @@ def test_preview_accepts_unity_owned_signed_scene_handle(tmp_path: Path) -> None
     _prepared, approval = bind_authoritative_preview(wrapper, payload)
 
     assert approval["sceneHandle"] == -1
-
-
-@pytest.mark.parametrize("field", ["sceneRevision", "sceneRevisionEpoch", "sceneLifetime"])
-def test_new_scene_preview_requires_event_revision_binding(tmp_path: Path, field: str) -> None:
-    (tmp_path / "Assets").mkdir()
-    wrapper = build_wrapper_arguments(
-        {"projectPath": str(tmp_path), "scenePath": "Assets/AvatarAssembly.unity"}
-    )
-    payload = preview_payload(tmp_path)
-    payload[field] = None
-    with pytest.raises(SceneAssetSaveError):
-        bind_authoritative_preview(wrapper, payload)
 
 
 @pytest.mark.parametrize("legacy", [False, True])
@@ -359,10 +336,6 @@ def test_unity_source_saves_existing_unsaved_scene_without_replacing_it() -> Non
     assert "AssetOrMetaExists" in source
     assert "Exactly one active project scene" in source
     assert "checkpointRestoreRequired" in source
-    assert "ObjectChangeEvents.changesPublished" in source
-    assert "Undo.postprocessModifications" in source
-    assert "Undo.undoRedoPerformed" in source
-    assert "sceneDirtied" not in source
 
 
 def test_scene_save_as_rejects_missing_parent_before_mutation_and_rechecks_apply() -> None:

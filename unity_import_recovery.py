@@ -119,9 +119,7 @@ def _load_import_operation_journal(recovery: dict, audit_path: Path) -> tuple[di
     return journal, evidence
 
 
-def _verify_operation_sources(
-    journal: dict, package: str, *, require_source_binding: bool = True,
-) -> list[dict]:
+def _verify_operation_sources(journal: dict, package: str) -> list[dict]:
     """Revalidate original container identity/manifest and exact owned inputs."""
     evidence = import_operation_evidence({PREPARED_UNITY_EXECUTION_ARGUMENT_KEY: journal["preparedSeal"]})
     queue = evidence["queue"]
@@ -134,14 +132,6 @@ def _verify_operation_sources(
         _require(not facts and not receipts, "Direct import unexpectedly owns temporary sources.")
         if item.get("folderRootIdentity") is not None:
             verify_directory(item["folderRootIdentity"], label="Recovery source folder")
-        if require_source_binding:
-            identity = item.get("identity")
-            _require(isinstance(identity, dict)
-                     and re.fullmatch(r"[0-9a-f]{64}", str(identity.get("sha256") or "")) is not None
-                     and type(identity.get("size")) is int and identity["size"] >= 0,
-                     "Recovery source bytes are not bound to approval.")
-            # The package is hashed by verify_interrupted_package_import below;
-            # avoid a second full read here before the content/GUID checks.
         return []
     _require(type(index) is int and index == 0 and len(facts) == len(receipts) == 1, "Materialization ownership is incomplete.")
     fact, receipt = facts[0], receipts[0]
@@ -151,16 +141,7 @@ def _verify_operation_sources(
     _require(len(selected) == 1 and receipt.get("schema") == "vrcforge.zip-materialization-receipt.v1"
              and len(receipt.get("ownedFiles", [])) == 1, "Materialization receipt is incomplete.")
     member, owned = selected[0], receipt["ownedFiles"][0]
-    identity = item.get("identity")
-    _require(isinstance(identity, dict)
-             and (not require_source_binding
-                  or (member.get("sha256") == identity.get("sha256")
-                      and member.get("size") == identity.get("size")))
-             and _same_path(parent / member["targetName"], package)
-             and _same_path(owned.get("path"), package)
-             and (not require_source_binding
-                  or (owned.get("sha256") == identity.get("sha256")
-                      and owned.get("size") == identity.get("size"))),
+    _require(_same_path(parent / member["targetName"], package) and _same_path(owned.get("path"), package),
              "Owned source differs from its selected archive member.")
     verify_regular_file({k: v for k, v in owned.items() if k != "sha256"}, owned["sha256"], label="Recovery owned package", require_digest=True)
     return receipts
@@ -382,29 +363,8 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
                  and PurePosixPath(name).as_posix() == name, "Asset scope escaped canonical Assets paths.")
     project = str(Path(status["projectPath"]))
     package = str(Path(status["unityPackagePath"]))
-    expected_sha256 = str(status.get("expectedSha256") or "").strip().lower()
-    raw_expected_size = status.get("expectedSize")
-    try:
-        expected_size = int(raw_expected_size) if raw_expected_size is not None else -1
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError("Import source byte size is not bound to approval.") from exc
-    approved_call = calls[0].arguments
-    approved_sha256 = str(approved_call.get("expectedSha256") or "").strip().lower()
-    approved_size = approved_call.get("expectedSize")
-    approved_has_binding = bool(approved_sha256) or approved_size not in (None, 0)
-    # The frozen approved call determines whether this is a legacy recovery;
-    # status evidence must never upgrade or downgrade that decision.
-    legacy_source_binding = not approved_has_binding
-    if legacy_source_binding:
-        _require(not expected_sha256 and expected_size in {-1, 0},
-                 "Approved import source binding differs from the persisted job.")
-    else:
-        _require(re.fullmatch(r"[0-9a-f]{64}", expected_sha256) is not None and expected_size >= 0,
-                 "Import source bytes are not bound to approval.")
     call = {"projectPath": project, "unityPackagePath": package,
             "expectedAssetPaths": paths, "interactive": False}
-    if not legacy_source_binding:
-        call.update({"expectedSha256": expected_sha256, "expectedSize": expected_size})
     refresh = {"projectPath": project, "resolvePackages": False, "packageResolveTimeoutSeconds": 120}
     _require(all(calls[0].arguments.get(key) == value for key, value in call.items())
              and calls[1].arguments == refresh, "Terminal receipt differs from the approved targets.")
@@ -442,11 +402,11 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
                      and _time(initial.get("createdUtc")) == _time(status.get("createdUtc")),
                      "The recovered receipt does not match the journaled import.")
         PreparedOutfitImportApprovedWriteService._job_receipt(initial, {"projectPath": status["projectPath"]},
-            {"path": status["unityPackagePath"], "sha256": expected_sha256, "size": expected_size}, paths)
-        _verify_operation_sources(journal, package, require_source_binding=not legacy_source_binding)
+            {"path": status["unityPackagePath"]}, paths)
+        _verify_operation_sources(journal, package)
     _require(_time(authorized_at) <= _time(status["createdUtc"]) <= _time(failed_at)
              and _time(status["createdUtc"]) <= _time(status["completedUtc"]), "Import job time does not belong to this approval.")
-    identity = {"path": package, "sha256": expected_sha256, "size": expected_size}
+    identity = {"path": package}
     PreparedOutfitImportApprovedWriteService._job_receipt(status, {"projectPath": status["projectPath"]},
                                                         {**identity, "path": status["unityPackagePath"]}, paths)
     assets = PreparedOutfitImportApprovedWriteService._asset_receipts(status, paths)
@@ -477,11 +437,7 @@ def verify_interrupted_package_import(recovery: dict, status: dict, *, audit_pat
         _require(match is not None and match.group(1).decode("ascii") == asset["guid"] == source_guids.get(asset["assetPath"]),
                  "Persisted asset GUID differs from its source or Core receipt.")
     after, final_digest = capture_regular_file(Path(package), label="Recovery import source")
-    _require(before == after and digest == final_digest
-             and (legacy_source_binding
-                  or (digest == expected_sha256 and before.get("size") == expected_size))
-             and content.get("verified") is True,
-             "Source changed during recovery verification.")
+    _require(before == after and digest == final_digest and content.get("verified") is True, "Source changed during recovery verification.")
     return {"schema": "vrcforge.verified_partial_import.v1", "jobId": job_id, "operationId": approval_id,
             "approvalId": approval_id, "sessionId": context.get("sessionId", ""), "turnId": context.get("turnId", ""), "actionId": context.get("actionId", ""),
             "verified": True, "workflowComplete": False,

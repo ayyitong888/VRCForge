@@ -8,9 +8,6 @@ from pathlib import PurePosixPath
 import os
 from typing import Any
 
-from backend.unity.asset_dependency_versions import normalize_asset_dependency_hashes
-
-
 TOOL_NAME = "vrc_set_renderer_material_slot"
 GATEWAY_TOOL_NAME = "vrcforge_set_renderer_material_slot"
 RESULT_SCHEMA = "vrcforge.renderer_material_slot.v1"
@@ -102,7 +99,6 @@ def bind_authoritative_preview(
     new_local_id = _local_id(result.get("newMaterialAssetLocalId"), "newMaterialAssetLocalId")
     if new_path != requested_new_path or new_material["assetPath"] != new_path or new_material["assetGuid"] != new_guid or new_material["assetLocalId"] != new_local_id:
         raise RendererMaterialSlotError("Preview changed the requested new material.")
-    dependency_hashes = _material_dependency_hashes(result, (before, new_material))
     changed = before != new_material
     if result.get("changed", changed) is not changed:
         raise RendererMaterialSlotError("Preview change flag conflicts with material identity evidence.")
@@ -125,7 +121,6 @@ def bind_authoritative_preview(
             "expectedScenePath": scene_path,
             "expectedSceneGuid": scene_guid,
             "expectedSceneHandle": scene_handle,
-            "expectedAssetDependencyHashes": dependency_hashes,
             "expectedRendererComponentType": component_type,
             "expectedRendererComponentIndex": component_index,
             "expectedNewMaterialGuid": new_guid,
@@ -151,7 +146,6 @@ def bind_authoritative_preview(
             "slotIndex": requested_slot,
         },
         "change": {"beforeMaterial": before, "newMaterial": new_material},
-        "assetDependencyHashes": dependency_hashes,
         "changed": changed,
         "rollbackRequired": changed,
         "freshReadbackRequired": True,
@@ -261,13 +255,6 @@ def _local_id(value: Any, label: str) -> int:
 
 def _material_identity(material: dict[str, Any]) -> str:
     return f'{material["assetPath"]}|{material["assetGuid"]}|{material["assetLocalId"]}'
-
-
-def _material_dependency_hashes(preview, materials):
-    versions = normalize_asset_dependency_hashes(preview.get("assetDependencyHashes"), RendererMaterialSlotError)
-    if any(material is not None and material["assetPath"] not in versions for material in materials):
-        raise RendererMaterialSlotError("Preview omitted the dependency version of a slot material.")
-    return versions
 
 
 def _object(value: Any, label: str) -> dict[str, Any]:
@@ -400,9 +387,6 @@ def _bind_batch(wrapper: dict[str, Any], payload: Any) -> tuple[dict[str, Any], 
     if any(result.get(key) is not False for key in ("mutationStarted", "applied", "committed", "sceneSaved", "persistedReadback")):
         raise RendererMaterialSlotError("Batch preview reported a mutation.")
     plan = _validate_batch_plan(rows, result.get("plan"))
-    dependency_hashes = _material_dependency_hashes(
-        result, (row.get(key) for row in plan["assignments"] for key in ("beforeMaterial", "newMaterial")),
-    )
     changed = plan["beforeRenderers"] != plan["afterRenderers"]
     if result.get("changed", changed) is not changed:
         raise RendererMaterialSlotError("Batch change flag conflicts with the preview renderer arrays.")
@@ -426,13 +410,11 @@ def _bind_batch(wrapper: dict[str, Any], payload: Any) -> tuple[dict[str, Any], 
     canonical = deepcopy(wrapper)
     canonical["arguments"] = {"assignments": deepcopy(rows), "preview": False, "previewAssignments": plan["assignments"],
         "previewScene": {key: plan["scene"][key] for key in ("scenePath", "sceneGuid", "sceneHandle")},
-        "expectedAssetDependencyHashes": dependency_hashes,
         "expectedProjectPath": nested.get("expectedProjectPath") or wrapper.get("projectPath")}
     if len(json.dumps(canonical["arguments"], ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 512 * 1024:
         raise RendererMaterialSlotError("Sealed renderer batch exceeds 512 KiB.")
     return canonical, {"schema": "vrcforge.renderer_material_slot_approval.v1", "toolName": TOOL_NAME, "batch": True,
         "assignmentCount": len(rows), "rendererCount": len(plan["beforeRenderers"]), "plan": plan,
-        "assetDependencyHashes": dependency_hashes,
         "changed": changed, "rollbackRequired": changed, "freshReadbackRequired": True}
 
 

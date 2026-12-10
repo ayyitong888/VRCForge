@@ -26,20 +26,6 @@ namespace VRCForge.Editor
             new ConcurrentDictionary<string, PendingInvocation>(StringComparer.Ordinal);
         private static readonly object SubmissionGate = new object();
         private static bool executingWrite;
-        internal static string AddOutfitInvocationOwner
-        {
-            get
-            {
-                var pending = PendingInvocation.Current;
-                var context = pending?.ExecutionContext;
-                if (!string.Equals((string)context?["gatewayTargetTool"], "vrcforge_add_outfit", StringComparison.Ordinal)
-                    || (pending.ToolName != InstantiatePrefabTool.ToolName && pending.ToolName != UnpackPrefabTool.ToolName))
-                    return null;
-                if (pending.Lane == InvocationLane.ApprovedWrite) return "approval:" + (string)context["approvalId"];
-                if (pending.Lane == InvocationLane.ExternalMcpWrite) return "operation:" + (string)context["operationId"];
-                return null;
-            }
-        }
 
         private enum InvocationLane
         {
@@ -53,7 +39,6 @@ namespace VRCForge.Editor
 
         private sealed class PendingInvocation
         {
-            [ThreadStatic] public static PendingInvocation Current;
             public string ToolName;
             public JObject Arguments;
             public JObject ExecutionContext;
@@ -265,7 +250,6 @@ namespace VRCForge.Editor
                 handlerStarted = true;
                 var compiling = !writeLane && IsEditorCompiling();
                 var writeInProgress = !writeLane && HasActiveWrite();
-                PendingInvocation.Current = pending;
                 var result = descriptor.Handler.Invoke(null, new object[] { pending.Arguments });
                 pending.Response = ToolResult(result, pending.Modern);
                 if (compiling || writeInProgress || (!writeLane && !WriteInvocations.IsEmpty))
@@ -289,7 +273,6 @@ namespace VRCForge.Editor
             }
             finally
             {
-                PendingInvocation.Current = null;
                 executingWrite = false;
                 if (pending.AsyncWrite)
                     PersistQueuedWriteResult(pending);

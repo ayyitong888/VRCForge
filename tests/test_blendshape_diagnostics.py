@@ -8,7 +8,6 @@ import pytest
 
 from avatar_tuning_workflow_service import AvatarTuningPreparedService, AvatarTuningUndoStore
 from backend.host import composition as server
-from backend.tools.results import ToolResults
 from backend.unity import blendshape_diagnostics as diag, tuning
 from test_avatar_tuning_state_service import _stores
 from avatar_tuning_workflow_service import AvatarTuningLiveContext, AvatarTuningPreparedPorts
@@ -69,7 +68,6 @@ def scan_fixture(monkeypatch):
     monkeypatch.setattr(tuning.unity_results, "load_dashboard_export_payload", load_export)
     monkeypatch.setattr(tuning, "resolve_avatar_selection", lambda payload, avatar: selected)
     monkeypatch.setattr(tuning, "remember_loaded_avatar", lambda *args: None)
-    tuning.BLENDSHAPE_FACT_CACHE.clear()
 
     def invoke(**params):
         jsonschema.validate(params, UNITY_READ_TOOL_INPUT_SCHEMAS[TOOL])
@@ -237,73 +235,6 @@ def test_preview_and_supervised_apply_surface_co_active_warnings_without_auto_ze
     ))
     assert manual_result["ok"] is True
     assert manual_result["coActiveOverlapWarnings"][0]["coActiveBlendshape"] == "(Wear bra)Chest_Wide"
-
-
-def test_fact_cache_diff_refresh_write_invalidation_and_fingerprint_eviction(tmp_path: Path):
-    cache = diag.BlendshapeFactCache()
-    tool_results = ToolResults(SimpleNamespace(end_mutation=lambda *_args, **_kw: None, invalidate=lambda *_args, **_kw: None))
-    tool_results.on_scan_invalidation = cache.handle_write_invalidation
-    project = str(tmp_path / "UnityProj")
-    rpath = f"{AVATAR}/BodyMesh"
-    export = _make_export([_renderer("BodyMesh", [("Chest_Wide", 100.0), ("Chest_Full", 0.0), ("Shrink_Outer_on", 100.0)])])
-
-    cache.observe_export(export, session_id="s1", project_root=project, avatar_path=AVATAR)
-    cache.observe_export(export, session_id="s2", project_root=project, avatar_path=AVATAR)
-    def read_fact(session_id="s1", names=("Chest_Wide", "Chest_Full", "Shrink_Outer_on")):
-        return cache.get_verified(
-            session_id=session_id, project_root=project, avatar_path=AVATAR,
-            renderer_path=rpath, current_blendshape_names=names,
-        )
-
-    fact = read_fact()
-    assert fact is not None and fact.non_zero_dict() == {"Chest_Wide": 100.0, "Shrink_Outer_on": 100.0}
-
-    # Blendshape write diff refreshes weights and removes zeroed keys
-    tool_results.complete_scan_mutation(
-        project,
-        "vrcforge_apply_blendshapes",
-        outcome={
-            "ok": True,
-            "verified": True,
-            "schema": "vrcforge.blendshape.write.receipt.v1",
-            "selectedAvatar": {"avatarPath": AVATAR},
-            "verifiedChanges": [
-                {"rendererPath": rpath, "blendshapeName": "Chest_Full", "actualWeight": 80.0, "verified": True},
-                {"rendererPath": rpath, "blendshapeName": "Chest_Wide", "actualWeight": 0.0, "verified": True},
-            ],
-        },
-    )
-    updated = read_fact()
-    assert updated is not None and updated.non_zero_dict() == {"Chest_Full": 80.0, "Shrink_Outer_on": 100.0}
-
-    # Requested weights without independent readback cannot refresh either session.
-    tool_results.complete_scan_mutation(
-        project, "vrcforge_apply_blendshapes", outcome={
-            "ok": True, "selectedAvatar": {"avatarPath": AVATAR}, "appliedAdjustments": [
-                {"rendererPath": rpath, "blendshapeName": "Chest_Full", "targetWeight": 40.0},
-            ],
-        },
-    )
-    assert read_fact() is None
-    assert read_fact("s2") is None
-
-    # Fingerprint mismatch evicts the whole entry
-    cache.observe_export(export, session_id="s1", project_root=project, avatar_path=AVATAR)
-    assert read_fact(names=["Chest_Wide", "Chest_Full_Renamed", "Shrink_Outer_on"]) is None
-    assert read_fact() is None
-
-    # Non-blendshape writes invalidate cached facts
-    cache.observe_export(export, session_id="s1", project_root=project, avatar_path=AVATAR)
-    tool_results.complete_scan_mutation(project, "vrcforge_write_animation_curve", outcome={"ok": True})
-    assert cache.size() == 0
-
-    cache.observe_export(export, session_id="s1", project_root=project, avatar_path=AVATAR)
-    tool_results.invalidate_scan_results(project, "vrcforge_restore_checkpoint:finished")
-    assert cache.size() == 0
-
-    cache.observe_export(export, session_id="s1", project_root=project, avatar_path=AVATAR)
-    tool_results.invalidate_scan_results("", "shell:finished")
-    assert cache.size() == 0
 
 
 def test_generic_tokenization_avoids_modifier_false_positives_and_hardcoding():

@@ -282,6 +282,7 @@ def prepare_zip_member_materialization(
     source: Path,
     temp_parent: Path,
     selected_members: list[dict[str, str]],
+    package_source: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Seal exact ZIP members for a later, create-new temp-file materialization.
 
@@ -290,7 +291,10 @@ def prepare_zip_member_materialization(
     The raw central-directory name is carried from the manifest, rather than
     trusted again from the caller at execution time.
     """
-    source_identity, source_sha256 = capture_regular_file(source, label="Archive source")
+    if package_source is None:
+        source_identity, source_sha256 = capture_regular_file(source, label="Archive source")
+    else:
+        source_identity = capture_file_identity(source, label="Archive source")
     parent_identity = capture_directory(temp_parent, label="Materialization temp parent")
     if not isinstance(selected_members, list) or not selected_members:
         raise ValueError("At least one archive member must be selected.")
@@ -311,12 +315,14 @@ def prepare_zip_member_materialization(
         used_targets.add(target_key)
         requested.append({"path": normalized, "targetName": target_name})
     with source.open("rb") as source_handle:
-        _opened_source_matches(source_handle, source_identity, source_sha256)
+        if package_source is None:
+            _opened_source_matches(source_handle, source_identity, source_sha256)
         with zipfile.ZipFile(source_handle) as archive:
             manifest = _entry_manifest(
                 archive,
                 selected_paths=used_paths,
                 max_uncompressed_bytes=None,
+                hash_contents=package_source is None,
             )
     by_path = {str(entry["path"]): entry for entry in manifest}
     selected: list[dict[str, Any]] = []
@@ -332,19 +338,20 @@ def prepare_zip_member_materialization(
             "crc": entry["crc"],
             "compressedSize": entry["compressedSize"],
             "size": entry["size"],
-            "sha256": entry["sha256"],
+            "sha256": package_source["sha256"] if package_source is not None else entry["sha256"],
             "compressionRatio": entry["compressionRatio"],
             "targetName": target_name,
         })
     selected_total_size = sum(int(item["size"]) for item in selected)
     if selected_total_size > shutil.disk_usage(temp_parent).free:
         raise ValueError("Insufficient free space for selected archive members in the temporary materialization folder.")
-    verify_regular_file(source_identity, source_sha256, label="Archive source")
+    if package_source is None:
+        verify_regular_file(source_identity, source_sha256, label="Archive source")
     verify_directory(parent_identity, label="Materialization temp parent")
     return {
         "schema": "vrcforge.prepared-zip-materialization.v1",
         "sourceIdentity": source_identity,
-        "sourceSha256": source_sha256,
+        **({"packageSource": package_source} if package_source is not None else {"sourceSha256": source_sha256}),
         "tempParent": parent_identity,
         "manifest": manifest,
         "selected": selected,
@@ -400,6 +407,7 @@ def execute_zip_member_materialization(facts: dict[str, Any]) -> dict[str, Any]:
     parent = verify_directory(facts["tempParent"], label="Materialization temp parent")
     manifest = facts.get("manifest")
     selected = facts.get("selected")
+    package_source = facts.get("packageSource")
     if not isinstance(manifest, list) or not isinstance(selected, list) or not selected:
         raise ValueError("Prepared ZIP materialization facts are invalid.")
     selected_paths: set[str] = set()
@@ -418,6 +426,9 @@ def execute_zip_member_materialization(facts: dict[str, Any]) -> dict[str, Any]:
             opened = os.fstat(source_handle.fileno())
             if (opened.st_dev, opened.st_ino) != (current_source["device"], current_source["inode"]):
                 raise ValueError("Archive path changed while opening it.")
+            changed = package_source is not None and (
+                opened.st_mtime_ns != package_source["mtimeNs"] or opened.st_size != package_source["size"]
+            )
             with zipfile.ZipFile(source_handle) as archive:
                 current = _entry_manifest(archive, selected_paths=selected_paths,
                                           max_uncompressed_bytes=shutil.disk_usage(parent).free, hash_contents=False)
@@ -443,7 +454,7 @@ def execute_zip_member_materialization(facts: dict[str, Any]) -> dict[str, Any]:
                     target = parent / _single_target_name(str(expected.get("targetName") or ""))
                     if target.exists() or target.is_symlink():
                         raise ValueError("Approval-bound materialization target appeared after approval.")
-                    digest = hashlib.sha256()
+                    digest = hashlib.sha256() if package_source is None or changed else None
                     output_handle = target.open("xb")
                     record: dict[str, Any] | None = None
                     try:
@@ -456,16 +467,22 @@ def execute_zip_member_materialization(facts: dict[str, Any]) -> dict[str, Any]:
                                         if written > int(expected["size"]):
                                             raise ValueError("Archive member exceeded its approved size.")
                                         output_handle.write(chunk)
-                                        digest.update(chunk)
+                                        if digest is not None:
+                                            digest.update(chunk)
                             except Exception:
                                 record = _owned_file_record(target, output_handle, None)
                                 owned.append(record)
                                 raise
-                            opened_record = _owned_file_record(target, output_handle, digest.hexdigest())
-                        identity, readback = capture_regular_file(target, label="Materialized archive member")
-                        if identity.get("device") != opened_record["device"] or identity.get("inode") != opened_record["inode"]:
-                            raise ValueError("Materialized archive member changed before readback.")
-                        record = {**identity, "sha256": readback}
+                            output_handle.flush()
+                            sha256 = digest.hexdigest() if digest is not None else request["sha256"]
+                            opened_record = _owned_file_record(target, output_handle, sha256)
+                        if package_source is None:
+                            identity, readback = capture_regular_file(target, label="Materialized archive member")
+                            if identity.get("device") != opened_record["device"] or identity.get("inode") != opened_record["inode"]:
+                                raise ValueError("Materialized archive member changed before readback.")
+                            record = {**identity, "sha256": readback}
+                        else:
+                            record = opened_record
                         owned.append(record)
                     except Exception:
                         raise
@@ -473,6 +490,8 @@ def execute_zip_member_materialization(facts: dict[str, Any]) -> dict[str, Any]:
                         raise ValueError("Materialized member length differs from the archive.")
                     if record is None or record["sha256"] != opened_record["sha256"]:
                         raise ValueError("Materialized archive member changed before readback.")
+                    if changed and opened_record["sha256"] != request["sha256"]:
+                        raise ValueError("包在预览后被换过")
         return {**receipt, "ok": True, "files": [item["path"] for item in owned]}
     except Exception as exc:
         cleanup_error = cleanup_owned_zip_materialization(receipt)

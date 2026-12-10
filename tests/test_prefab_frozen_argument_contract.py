@@ -12,8 +12,7 @@ from approved_unity_execution import ApprovedUnityExecutionClaimError, create_ap
 
 UNPACK_GUARDS = {
     "expectedGlobalObjectId": "object-before", "expectedPrefabGuid": "a" * 32,
-    "expectedAssetDependencyHashes": {"Assets/Clothing.prefab": "b" * 32}, "expectedScenePath": "Assets/Main.unity",
-    "expectedSceneRevision": 0, "expectedSceneRevisionEpoch": "d" * 32, "expectedSceneLifetime": "e" * 32,
+    "expectedAssetDependencyHash": "b" * 32, "expectedScenePath": "Assets/Main.unity",
     "approvedObjectReceiptNonce": "c" * 64, "targetGlobalObjectId": "instance-from-previous-step",
 }
 INSTANTIATE_GUARDS = {
@@ -55,7 +54,7 @@ def test_registered_unpack_freezes_every_guard_forwarded_by_its_callback(tmp_pat
     request = {"gameObjectPath": "Avatar/Clothing", **guards}
     sent = bound_call(tmp_path, monkeypatch, "vrcforge_unpack_prefab", request)
     for key, value in guards.items():
-        if key in {"approvedObjectReceiptNonce", "approvedContinuationTools"}:
+        if key in {"expectedAssetDependencyHash", "approvedObjectReceiptNonce", "approvedContinuationTools"}:
             assert key not in sent
         else:
             assert sent[key] == value

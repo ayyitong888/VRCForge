@@ -476,7 +476,6 @@ namespace VRCForge.Editor
 
                 var prefabAssetType = PrefabUtility.GetPrefabAssetType(asset);
                 var isPrefab = prefabAssetType != PrefabAssetType.NotAPrefab && asset is GameObject;
-                var assetDependencyHashes = isPrefab ? AssetDependencyVersions.Capture(asset) : null;
                 TryBuildOpenEditorState(
                     path,
                     p.includeLiveInspection,
@@ -513,7 +512,6 @@ namespace VRCForge.Editor
                     prefabRootName,
                     prefabChildCount,
                     prefabComponentCount,
-                    assetDependencyHashes,
                     isOpenInEditor,
                     isOpenDirtyInEditor
                 };
@@ -1271,12 +1269,6 @@ namespace VRCForge.Editor
                     "Instantiate Prefab",
                     afterScene.Scene,
                     persistedInstance);
-                var continuationOwner = VRCForgeMcpCoreServer.AddOutfitInvocationOwner;
-                if (!string.IsNullOrEmpty(continuationOwner))
-                {
-                    Undo.FlushUndoRecordObjects();
-                    SceneMutationJournal.BindPrefabContinuation(journalEntryId, continuationOwner, persistedInstance);
-                }
                 var payload = new
                 {
                     schema = "vrcforge.instantiate_prefab_receipt.v1",
@@ -1427,18 +1419,6 @@ namespace VRCForge.Editor
             [VRCForgeInput("Optional exact prefab asset GUID expected before unpacking.", IsRequired = false)]
             public string expectedPrefabGuid { get; set; } = "";
 
-            [VRCForgeInput("Exact recursive dependency path-to-hash map returned by the authoritative preview.", IsRequired = false)]
-            public JObject expectedAssetDependencyHashes { get; set; }
-
-            [VRCForgeInput("In-memory scene revision returned by the approved preview.", IsRequired = false)]
-            public long? expectedSceneRevision { get; set; }
-
-            [VRCForgeInput("Scene observer epoch returned by the approved preview.", IsRequired = false)]
-            public string expectedSceneRevisionEpoch { get; set; } = "";
-
-            [VRCForgeInput("Open-scene lifetime returned by the approved preview.", IsRequired = false)]
-            public string expectedSceneLifetime { get; set; } = "";
-
             [VRCForgeInput("Optional exact scene path expected before unpacking.", IsRequired = false)]
             public string expectedScenePath { get; set; } = "";
 
@@ -1473,11 +1453,6 @@ namespace VRCForge.Editor
                 var prefabGuid = string.IsNullOrEmpty(prefabPath) ? "" : AssetDatabase.AssetPathToGUID(prefabPath);
                 if (!string.IsNullOrWhiteSpace(p.expectedPrefabGuid) && !string.Equals(prefabGuid, p.expectedPrefabGuid.Trim(), StringComparison.OrdinalIgnoreCase))
                     return VRCForgeToolResult.Failed("Prefab asset GUID drifted from the approved expectation.");
-                UnityEngine.Object prefabAsset = string.IsNullOrEmpty(prefabPath)
-                    ? null
-                    : AssetDatabase.LoadMainAssetAtPath(prefabPath);
-                if (!string.IsNullOrEmpty(prefabPath) && prefabAsset == null)
-                    return VRCForgeToolResult.Failed("The prefab asset could not be loaded for dependency verification.");
                 var scenePath = go.scene.path;
                 if (!string.IsNullOrWhiteSpace(p.expectedScenePath)
                     && !string.Equals(scenePath, p.expectedScenePath.Trim(), StringComparison.Ordinal))
@@ -1498,8 +1473,6 @@ namespace VRCForge.Editor
 
                 if (p.preview ?? false)
                 {
-                    Undo.FlushUndoRecordObjects();
-                    var revision = SceneRevisionTracker.Capture(go.scene);
                     var previewPayload = new
                     {
                         action = "unpack_prefab",
@@ -1508,11 +1481,7 @@ namespace VRCForge.Editor
                         unpackMode = modeLabel
                         , globalObjectId
                         , prefabGuid
-                        , assetDependencyHashes = AssetDependencyVersions.Capture(prefabAsset)
                         , scenePath
-                        , sceneRevision = revision.Revision
-                        , sceneRevisionEpoch = revision.Epoch
-                        , sceneLifetime = revision.Lifetime
                     };
                     return VRCForgeToolResult.Completed(
                         $"Preview: would unpack prefab instance '{goPath}' ({modeLabel}).",
@@ -1522,34 +1491,6 @@ namespace VRCForge.Editor
                 beforeScene = ComponentCrudCore.ResolveSavedSceneFor(go);
                 if (!VRCForgeApprovedObjectReceipt.Matches(p.targetGlobalObjectId, go))
                     return VRCForgeToolResult.TargetChanged("The outfit instance changed before unpacking.");
-                if (p.expectedAssetDependencyHashes == null)
-                    return VRCForgeToolResult.TargetChanged("The approved prefab dependency hashes are missing.");
-                try
-                {
-                    AssetDependencyVersions.Verify(p.expectedAssetDependencyHashes, prefabAsset);
-                    Undo.FlushUndoRecordObjects();
-                    var continuationOwner = VRCForgeMcpCoreServer.AddOutfitInvocationOwner;
-                    if (!string.IsNullOrEmpty(continuationOwner))
-                    {
-                        // This instance did not exist at approval. The previous authorized write
-                        // created it and may still publish creation events on a later Editor tick.
-                        if (string.IsNullOrEmpty(p.targetGlobalObjectId)
-                            || !SceneMutationJournal.VerifyPrefabContinuation(continuationOwner, go))
-                            return VRCForgeToolResult.TargetChanged("The instance changed after the approved Add Outfit creation.");
-                    }
-                    else
-                    {
-                        if (@params?["expectedSceneRevision"]?.Type != JTokenType.Integer
-                            || !p.expectedSceneRevision.HasValue || p.expectedSceneRevision.Value < 0)
-                            return VRCForgeToolResult.TargetChanged("The approved scene revision is missing or invalid.");
-                        SceneRevisionTracker.Verify(go.scene, p.expectedSceneRevisionEpoch,
-                            p.expectedSceneLifetime, p.expectedSceneRevision.Value);
-                    }
-                }
-                catch (InvalidOperationException ex)
-                {
-                    return VRCForgeToolResult.TargetChanged(ex.Message);
-                }
 
                 var before = new
                 {
@@ -1635,7 +1576,6 @@ namespace VRCForge.Editor
                         , previousGlobalObjectId = globalObjectId
                         , globalObjectId = readbackGlobalObjectId
                         , prefabGuid
-                        , assetDependencyHashes = p.expectedAssetDependencyHashes
                         , scenePath
                         , sceneMutationJournalId = journalEntryId
                         , coreInstanceId = SceneMutationJournal.EffectiveInstanceId
