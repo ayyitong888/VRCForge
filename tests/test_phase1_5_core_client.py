@@ -154,6 +154,7 @@ def test_product_release_difference_keeps_core_tool_and_status_ready(core_files)
             return {
                 "resultType": "complete", "schema": "vrcforge.core_info.v1",
                 "coreVersion": version, "versionSource": "compiled_constant",
+                "toolContractVersion": descriptor["toolContractVersion"],
                 "coreIdentity": descriptor["coreIdentity"],
                 "instanceId": descriptor["instanceId"], "projectId": descriptor["projectId"],
             }

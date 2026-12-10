@@ -27,6 +27,7 @@ from unity_mcp_core_client import (
     probe_unity_mcp_core_diagnostics,
 )
 from unity_mcp_tool_contract import (
+    CORE_CONTRACT_UNKNOWN_CAUSE,
     CORE_IDENTITY,
     CORE_UPDATE_REQUIRED_CAUSE,
     EXPECTED_TOOL_COUNT,
@@ -879,6 +880,57 @@ def test_previous_core_contract_exposes_compiled_identity_but_does_not_execute(c
             client.call_tool("vrc_get_property", {})
         assert stopped.value.cause_code == CORE_UPDATE_REQUIRED_CAUSE
         assert stopped.value.status == "not_executed" and stopped.value.request_sent is False
+    finally:
+        server.close()
+    assert server.seen == ["server/discover", "server/core-info"]
+
+
+@pytest.mark.parametrize(("reported", "described", "cause"), [
+    (None, None, CORE_CONTRACT_UNKNOWN_CAUSE),
+    ("", "", CORE_CONTRACT_UNKNOWN_CAUSE),
+    ("not-a-revision", TOOL_CONTRACT_VERSION, CORE_CONTRACT_UNKNOWN_CAUSE),
+    (True, TOOL_CONTRACT_VERSION, CORE_CONTRACT_UNKNOWN_CAUSE),
+    (False, TOOL_CONTRACT_VERSION, CORE_CONTRACT_UNKNOWN_CAUSE),
+    ("", "198", CORE_UPDATE_REQUIRED_CAUSE),
+])
+def test_unverified_core_contract_keeps_diagnostics_but_blocks_business(core_files, reported, described, cause):
+    project, descriptor_path, descriptor = core_files
+    descriptor.pop("toolContractVersion")
+    if described is not None:
+        descriptor["toolContractVersion"] = described
+
+    def handler(connection, seen):
+        discover = _read_line(connection)
+        seen.append(discover["message"]["method"])
+        discovery = _discovery_result(discover)
+        discovery.pop("toolContractVersion")
+        if reported is not None:
+            discovery["toolContractVersion"] = reported
+        _write_line(connection, {"schema": TRANSPORT_SCHEMA, "message": {
+            "jsonrpc": "2.0", "id": discover["message"]["id"], "result": discovery,
+        }})
+        request = _read_line(connection)["message"]
+        seen.append(request["method"])
+        _write_line(connection, {"schema": TRANSPORT_SCHEMA, "message": {
+            "jsonrpc": "2.0", "id": request["id"], "result": {
+                "schema": "vrcforge.core_info.v1", "resultType": "complete",
+                "coreIdentity": CORE_IDENTITY, "versionSource": "compiled_constant", "coreVersion": PRODUCT_VERSION,
+                "toolContractVersion": reported, "projectId": descriptor["projectId"],
+                "instanceId": descriptor["instanceId"], "projectPath": str(project),
+            },
+        }})
+        with pytest.raises(RuntimeError, match="connection closed"):
+            _read_line(connection)
+
+    server = FakeCore(handler)
+    _write_descriptor(descriptor_path, descriptor, server.port)
+    try:
+        client = UnityMcpCoreClient(project)
+        assert client.core_info()["versionSource"] == "compiled_constant"
+        with pytest.raises(UnityMcpCoreError) as stopped:
+            client.call_tool("vrc_get_property", {})
+        assert stopped.value.cause_code == cause
+        assert stopped.value.request_sent is False
     finally:
         server.close()
     assert server.seen == ["server/discover", "server/core-info"]

@@ -14,7 +14,7 @@ from backend.transport.errors import to_http_exception
 import pytest
 import unity_status_service
 from unity_mcp_core_client import UnityMcpCoreError
-from unity_mcp_tool_contract import CORE_UPDATE_REQUIRED_CAUSE, TOOL_CONTRACT_VERSION
+from unity_mcp_tool_contract import CORE_CONTRACT_UNKNOWN_CAUSE, CORE_UPDATE_REQUIRED_CAUSE, TOOL_CONTRACT_VERSION
 from unity_status_service import UnityStatusPorts, UnityStatusService
 
 
@@ -129,7 +129,7 @@ def test_scoped_readiness_uses_connected_core_without_source_or_dependency_probe
 
         def core_info(self):
             calls.append("core_info")
-            return {"coreVersion": "1.8.8"}
+            return {"coreVersion": "1.8.8", "toolContractVersion": TOOL_CONTRACT_VERSION}
 
     def unexpected_probe(_project):
         pytest.fail("Live Core already established project identity and package availability")
@@ -395,6 +395,7 @@ def test_unity_status_service_projects_existing_core_schema_with_fake_client(mon
                 "schema": "vrcforge.core_info.v1",
                 "coreIdentity": "vrcforge.unity-core",
                 "coreVersion": "1.7.10",
+                "toolContractVersion": TOOL_CONTRACT_VERSION,
                 "instanceId": "instance-a",
                 "projectId": "project-a",
             }
@@ -459,6 +460,7 @@ def test_unity_status_service_projects_existing_core_schema_with_fake_client(mon
         },
         "unityMcpPackageVersion": "vrcforge-core-2026-07-28",
         "coreVersion": "1.7.10",
+        "toolContractVersion": TOOL_CONTRACT_VERSION,
         "coreVersionMatched": "1.7.10" == unity_status_service.PRODUCT_VERSION,
         "vrcForgeToolsRegistered": True,
         "missingRequiredVrcForgeTools": [],
@@ -491,6 +493,7 @@ def test_unity_status_binds_core_version_without_listing_tools(
                 "schema": "vrcforge.core_info.v1",
                 "coreIdentity": "vrcforge.unity-core",
                 "coreVersion": "1.7.10",
+                "toolContractVersion": TOOL_CONTRACT_VERSION,
                 "instanceId": "instance-version-only",
                 "projectId": "project-version-only",
             }
@@ -628,7 +631,8 @@ def test_unity_status_keeps_warnings_and_unknown_compile_snapshot_semantics(
             pass
 
         def core_info(self) -> dict[str, object]:
-            return {"coreVersion": "1.8.0", "compileSnapshot": compile_snapshot}
+            return {"coreVersion": "1.8.0", "toolContractVersion": TOOL_CONTRACT_VERSION,
+                    "compileSnapshot": compile_snapshot}
 
     monkeypatch.setattr(unity_status_service, "UnityMcpCoreClient", FakeCoreClient)
     status = make_service().build_unity_status_snapshot(
@@ -706,7 +710,7 @@ def test_unity_status_keeps_connection_but_blocks_execution_for_exact_reload_dia
             pass
 
         def core_info(self) -> dict[str, str]:
-            return {"coreVersion": "1.7.10"}
+            return {"coreVersion": "1.7.10", "toolContractVersion": TOOL_CONTRACT_VERSION}
 
     monkeypatch.setattr(unity_status_service, "UnityMcpCoreClient", FakeCoreClient)
     monkeypatch.setattr(
@@ -726,6 +730,25 @@ def test_unity_status_keeps_connection_but_blocks_execution_for_exact_reload_dia
     assert status["executionReady"] is False
     assert status["blockerCode"] == "unity_editor_reload_dialog"
     assert status["editorBlocker"]["projectPath"].endswith("Project")
+
+
+@pytest.mark.parametrize("reported", [{}, {"toolContractVersion": ""}, {"toolContractVersion": "garbage"},
+                                     {"toolContractVersion": True}, {"toolContractVersion": False}])
+def test_unknown_core_contract_does_not_report_readiness(monkeypatch, tmp_path, reported):
+    class FakeCoreClient:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def core_info(self):
+            return {"coreVersion": unity_status_service.PRODUCT_VERSION, **reported}
+
+    monkeypatch.setattr(unity_status_service, "UnityMcpCoreClient", FakeCoreClient)
+    status = make_service().build_unity_status_snapshot(SimpleNamespace(unity_mcp_timeout_seconds=5), tmp_path)
+    assert status["connected"] is True
+    assert status["readiness"]["ready"] is False
+    assert status["causeCode"] == CORE_CONTRACT_UNKNOWN_CAUSE
+    assert status["versionMismatch"]["relation"] == "unknown"
+    assert status["nextAction"]["tool"] == "unity_install_unity_core"
 
 
 def test_gateway_status_and_tools_handlers_forward_the_requested_project(

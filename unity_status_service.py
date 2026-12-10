@@ -8,8 +8,8 @@ from core_upgrade_readiness import compile_snapshot_is_fresh, core_update_action
 from unity_mcp_core_client import UnityMcpCoreClient, UnityMcpCoreError
 from unity_editor_window_probe import probe_unity_reload_dialog
 from unity_mcp_tool_contract import (
-    CORE_UPDATE_REQUIRED_CAUSE, CORE_UPDATE_REQUIRED_MESSAGE, PRODUCT_VERSION,
-    TOOL_CONTRACT_VERSION, is_outdated_core_tool_contract,
+    CORE_CONTRACT_UNKNOWN_CAUSE, CORE_UPDATE_REQUIRED_CAUSE, PRODUCT_VERSION,
+    TOOL_CONTRACT_VERSION, core_tool_contract_blocker,
 )
 
 
@@ -172,7 +172,9 @@ class UnityStatusService:
         settings = settings or self._ports.load_settings()
         status = self.build_unity_status_snapshot(settings)
         result = dict(status["tools"])
-        if not status.get("connected") or status.get("causeCode") == CORE_UPDATE_REQUIRED_CAUSE:
+        if not status.get("connected") or status.get("causeCode") in {
+            CORE_UPDATE_REQUIRED_CAUSE, CORE_CONTRACT_UNKNOWN_CAUSE,
+        }:
             return result
         try:
             tools = UnityMcpCoreClient(
@@ -180,8 +182,8 @@ class UnityStatusService:
                 timeout_seconds=max(1, min(int(settings.unity_mcp_timeout_seconds or 10), 10)),
             ).list_tools(exposure_layer="execution")
         except UnityMcpCoreError as exc:
-            if getattr(exc, "cause_code", None) == CORE_UPDATE_REQUIRED_CAUSE:
-                return {**result, **_core_update_tool_status(status["projectPath"])}
+            if getattr(exc, "cause_code", None) in {CORE_UPDATE_REQUIRED_CAUSE, CORE_CONTRACT_UNKNOWN_CAUSE}:
+                return {**result, **_core_update_tool_status(status["projectPath"], exc.cause_code, str(exc))}
             return {**result, "ok": False, "inspectionMode": "tools_list",
                     "inspectionSkipped": False, "error": str(exc)}
         names = [tool["name"] for tool in tools]
@@ -271,16 +273,19 @@ class UnityStatusService:
                 status["executionReady"] = False
                 status["blockerCode"] = "unity_compile_errors"
             revision = core_info.get("toolContractVersion")
-            if revision is not None:
+            blocker = core_tool_contract_blocker(revision)
+            unknown_revision = blocker is not None and blocker[0] == CORE_CONTRACT_UNKNOWN_CAUSE
+            if not unknown_revision:
                 status["toolContractVersion"] = str(revision)
-            if is_outdated_core_tool_contract(revision):
-                tools.update(_core_update_tool_status(status["projectPath"]))
+            if blocker:
+                cause, message = blocker
+                tools.update(_core_update_tool_status(status["projectPath"], cause, message))
                 status.update(executionReady=False, blockerCode="unity_core_version_mismatch",
-                              error=CORE_UPDATE_REQUIRED_MESSAGE, causeCode=CORE_UPDATE_REQUIRED_CAUSE,
+                              error=message, causeCode=cause,
                               nextAction=tools["nextAction"], versionMismatch={
                                   "appVersion": PRODUCT_VERSION, "coreVersion": core_version,
-                                  "relation": "core_older", "action": "update_core",
-                                  "toolContractVersion": str(revision),
+                                  "relation": "unknown" if unknown_revision else "core_older", "action": "update_core",
+                                  "toolContractVersion": "" if unknown_revision else str(revision),
                                   "requiredToolContractVersion": TOOL_CONTRACT_VERSION,
                               })
             else:
@@ -324,8 +329,8 @@ class UnityStatusService:
             status["readiness"] = self.readiness(status)
             return status
 
-def _core_update_tool_status(project_path: str) -> dict[str, Any]:
-    return {"ok": False, "error": CORE_UPDATE_REQUIRED_MESSAGE, "causeCode": CORE_UPDATE_REQUIRED_CAUSE,
+def _core_update_tool_status(project_path: str, cause: str, message: str) -> dict[str, Any]:
+    return {"ok": False, "error": message, "causeCode": cause,
             "missingRequiredVrcForgeTools": [], "nextAction": core_update_action(project_path)}
 
 

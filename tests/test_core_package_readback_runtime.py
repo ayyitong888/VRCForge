@@ -6,6 +6,7 @@ from backend.host import composition as d
 import unity_status_service as s
 import unity_editor_window_probe as w
 from unity_mcp_core_client import UnityMcpCoreError
+from unity_mcp_tool_contract import TOOL_CONTRACT_VERSION
 
 
 class _FakeWin32Function:
@@ -185,7 +186,7 @@ def test_reload_postclick_timeout_preserves_dispatched_unknown_outcome(tmp_path,
 def test_registered_unity_tools_enumerates_or_preserves_failure(tmp_path,monkeypatch,failure):
  settings=SimpleNamespace(unity_mcp_timeout_seconds=3,unity_project_path=str(tmp_path))
  svc=s.UnityStatusService(s.UnityStatusPorts(lambda:settings,lambda:str(tmp_path),str,lambda p:True,('vrc_a',)))
- client=Mock();client.core_info.return_value={'coreVersion':'current'}
+ client=Mock();client.core_info.return_value={'coreVersion':'current','toolContractVersion':TOOL_CONTRACT_VERSION}
  client.list_tools.return_value=[{'name':'vrc_a'},{'name':'vrc_b'}]
  if failure: client.list_tools.side_effect=UnityMcpCoreError('actual list unavailable')
  monkeypatch.setattr(s,'UnityMcpCoreClient',lambda *a,**k:client);monkeypatch.setattr(s,'probe_unity_reload_dialog',lambda p:{'blocked':False});monkeypatch.setattr(d,'UNITY_STATUS',svc);monkeypatch.setattr(d,'load_dashboard_settings',lambda p:settings)

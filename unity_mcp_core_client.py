@@ -28,7 +28,6 @@ from operation_context import current_operation_context
 from unity_mcp_tool_contract import (
     CORE_IDENTITY,
     CORE_UPDATE_REQUIRED_CAUSE,
-    CORE_UPDATE_REQUIRED_MESSAGE,
     EXPECTED_TOOL_NAMES,
     HANDSHAKE_PROTOCOL,
     PLANNING_TOOL_NAMES,
@@ -37,7 +36,7 @@ from unity_mcp_tool_contract import (
     SCAN_SCOPE_TOOL_NAMES,
     TOOL_CONTRACT_VERSION,
     is_direct_read_call,
-    is_outdated_core_tool_contract,
+    core_tool_contract_blocker,
 )
 
 
@@ -109,19 +108,19 @@ class UnityMcpRuntimeStopped(UnityMcpCoreError):
 class UnityMcpCoreUpgradeRequired(UnityMcpCoreError):
     """A project-bound older Core can be diagnosed but cannot run tools."""
 
-    cause_code = CORE_UPDATE_REQUIRED_CAUSE
     status = "not_executed"
-    reason = CORE_UPDATE_REQUIRED_CAUSE
     request_sent = False
     tool_routing_started = False
     mutation_started = False
     committed = False
     commit_state = "not_started"
 
-    def __init__(self, revision: str) -> None:
-        super().__init__(CORE_UPDATE_REQUIRED_MESSAGE)
+    def __init__(self, revision: str, blocker: tuple[str, str]) -> None:
+        self.cause_code, message = blocker
+        self.reason = self.cause_code
+        super().__init__(message)
         self.details = {
-            "toolContractVersion": revision,
+            "toolContractVersion": revision if self.cause_code == CORE_UPDATE_REQUIRED_CAUSE else None,
             "requiredToolContractVersion": TOOL_CONTRACT_VERSION,
             "requestSent": False,
         }
@@ -1245,10 +1244,10 @@ class UnityMcpCoreClient:
             with _PROJECT_TOOL_CATALOG_LOCK:
                 catalog = _PROJECT_TOOL_CATALOGS.get(binding, {})
                 revision = catalog.get("toolContractVersion")
-            if revision is None:
+            if revision is None or revision == "":
                 revision = getattr(self._connection, "tool_contract_version", "")
-            if is_outdated_core_tool_contract(revision):
-                raise UnityMcpCoreUpgradeRequired(str(revision))
+            if blocker := core_tool_contract_blocker(revision):
+                raise UnityMcpCoreUpgradeRequired(str(revision), blocker)
         request_params = dict(params)
         tool_arguments = params.get("arguments")
         editor_path = self._connection.descriptor_project_path

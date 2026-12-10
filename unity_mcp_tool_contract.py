@@ -11,6 +11,8 @@ TOOL_CONTRACT_VERSION = "199"
 PREVIOUS_CORE_TOOL_CONTRACT_VERSION = "194"
 CORE_UPDATE_REQUIRED_MESSAGE = "Unity 里的 VRCForge Core 版本旧了，需要更新"
 CORE_UPDATE_REQUIRED_CAUSE = "unity_core_upgrade_required"
+CORE_CONTRACT_UNKNOWN_CAUSE = "unity_core_contract_unknown"
+CORE_CONTRACT_UNKNOWN_MESSAGE = "无法确认 Unity Core 的工具合同版本，请检查或升级 Core。"
 
 BLENDSHAPE_FACT_TOOL_NAMES = frozenset({"vrc_inspect_blendshape_impact", "vrc_scan_blendshape_drivers"})
 
@@ -55,12 +57,26 @@ PREVIOUS_CORE_TOOL_NAMES = EXPECTED_TOOL_NAMES - PREVIOUS_CORE_UPGRADE_MISSING_T
 PREVIOUS_CORE_TOOL_COUNT = len(PREVIOUS_CORE_TOOL_NAMES)
 
 
-def is_outdated_core_tool_contract(value: Any) -> bool:
+def parse_core_tool_contract(value: Any) -> int | None:
     revision = str(value) if type(value) in (int, str) else ""
     try:
-        return revision.isascii() and revision.isdecimal() and int(revision) < int(TOOL_CONTRACT_VERSION)
+        return int(revision) if revision.isascii() and revision.isdecimal() else None
     except ValueError:
-        return False
+        return None
+
+
+def is_outdated_core_tool_contract(value: Any) -> bool:
+    revision = parse_core_tool_contract(value)
+    return revision is not None and revision < int(TOOL_CONTRACT_VERSION)
+
+
+def core_tool_contract_blocker(value: Any) -> tuple[str, str] | None:
+    revision = parse_core_tool_contract(value)
+    if revision is None:
+        return CORE_CONTRACT_UNKNOWN_CAUSE, CORE_CONTRACT_UNKNOWN_MESSAGE
+    if revision < int(TOOL_CONTRACT_VERSION):
+        return CORE_UPDATE_REQUIRED_CAUSE, CORE_UPDATE_REQUIRED_MESSAGE
+    return None
 
 # These tools are direct reads with no effect controls to inspect.
 READ_ONLY_TOOL_NAMES = BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
