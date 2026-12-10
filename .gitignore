@@ -8,6 +8,7 @@ pycache/
 *.zip
 .pytest_cache/
 .mypy_cache/
+/%SystemDrive%/
 .gemini/
 /.codex-attachments/
 /tests/.tmp-chat-runtime-streaming/

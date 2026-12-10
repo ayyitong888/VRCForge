@@ -3,6 +3,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -24,6 +25,22 @@ def _load_test_font(size: int) -> ImageFont.ImageFont:
 
 
 class DesktopOcrTests(unittest.TestCase):
+    def test_ocr_child_keeps_windows_root_and_drive_with_a_minimal_environment(self) -> None:
+        parent = {"WINDIR": r"E:\Windows", "VRCFORGE_FIXTURE_SECRET": "private"}
+        with (
+            patch.dict("desktop_ocr.os.environ", parent, clear=True),
+            patch("desktop_ocr.sys.platform", "win32"),
+            patch("desktop_ocr.subprocess.Popen") as launch,
+        ):
+            launch.return_value.returncode = 0
+            launch.return_value.communicate.return_value = ('{"ok":true}', "")
+            WindowsMediaOcrAdapter()._run_powershell_ocr(Path("fixture.png"), language="", cancel_check=None)
+
+        child = launch.call_args.kwargs["env"]
+        self.assertEqual(child.get("SystemRoot"), r"E:\Windows")
+        self.assertEqual(child.get("SystemDrive"), "E:")
+        self.assertNotIn("VRCFORGE_FIXTURE_SECRET", child)
+
     def test_windows_media_ocr_on_dark_unity_frame_and_click_backmap(self) -> None:
         font = _load_test_font(22)
         labels = {

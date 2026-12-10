@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Callable
 
 from PIL import Image
@@ -266,11 +266,13 @@ class WindowsMediaOcrAdapter:
             separators=(",", ":"),
         )
         environment: dict[str, str] = {}
-        for key in ("SystemRoot", "WINDIR", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "APPDATA"):
+        for key in ("SystemRoot", "SystemDrive", "WINDIR", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "APPDATA"):
             value = str(os.environ.get(key) or "").strip()
             if value:
                 environment[key] = value
         system_root = environment.get("SystemRoot") or environment.get("WINDIR") or r"C:\Windows"
+        environment.setdefault("SystemRoot", system_root)
+        environment.setdefault("SystemDrive", PureWindowsPath(system_root).drive)
         environment["PATH"] = os.pathsep.join([str(Path(system_root) / "System32"), str(system_root)])
         environment["VRCFORGE_OCR_REQUEST"] = payload
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
