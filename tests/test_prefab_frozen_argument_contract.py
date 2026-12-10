@@ -13,6 +13,7 @@ from approved_unity_execution import ApprovedUnityExecutionClaimError, create_ap
 UNPACK_GUARDS = {
     "expectedGlobalObjectId": "object-before", "expectedPrefabGuid": "a" * 32,
     "expectedAssetDependencyHashes": {"Assets/Clothing.prefab": "b" * 32}, "expectedScenePath": "Assets/Main.unity",
+    "expectedSceneRevision": 0, "expectedSceneRevisionEpoch": "d" * 32, "expectedSceneLifetime": "e" * 32,
     "approvedObjectReceiptNonce": "c" * 64, "targetGlobalObjectId": "instance-from-previous-step",
 }
 INSTANTIATE_GUARDS = {

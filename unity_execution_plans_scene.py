@@ -146,6 +146,10 @@ def build_unpack_prefab_request(params: dict[str, Any], *, preview: bool | None 
                 "expectedScenePath", "expectedAssetDependencyHashes", "targetGlobalObjectId"):
         if key in params:
             request[key] = params[key]
+    if not request["preview"]:
+        for key in ("expectedSceneRevision", "expectedSceneRevisionEpoch", "expectedSceneLifetime"):
+            if key in params:
+                request[key] = params[key]
     return request
 
 

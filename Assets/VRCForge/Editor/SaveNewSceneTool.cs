@@ -13,9 +13,9 @@ using VRCForge.Core.MCP;
 
 namespace VRCForge.Editor
 {
-    // Scene save approvals need an event-backed in-memory revision.  This is
+    // Scene write approvals use an event-backed in-memory revision. This is
     // deliberately separate from ScanScopeJournal: scan observations compare
-    // content, while save approvals only freeze the open-scene lifetime and
+    // content, while write approvals only freeze the open-scene lifetime and
     // count of Unity object-change events.
     [InitializeOnLoad]
     internal static class SceneRevisionTracker
@@ -68,13 +68,13 @@ namespace VRCForge.Editor
             if (string.IsNullOrWhiteSpace(expectedEpoch) || string.IsNullOrWhiteSpace(expectedLifetime))
                 throw new SceneObjectCopyException("The scene revision approval is incomplete.", false, true);
             if (!string.Equals(expectedEpoch, epoch, StringComparison.Ordinal))
-                throw new SceneObjectCopyException("The Unity scene observer epoch changed before saving.", false, true);
+                throw new SceneObjectCopyException("The Unity scene observer epoch changed after approval.", false, true);
             if (!entries.TryGetValue(scene.handle, out var entry)
                 || !string.Equals(entry.path, scene.path ?? string.Empty, StringComparison.Ordinal)
                 || !string.Equals(entry.lifetime, expectedLifetime, StringComparison.Ordinal))
-                throw new SceneObjectCopyException("The approved scene was closed or reopened before saving.", false, true);
+                throw new SceneObjectCopyException("The approved scene was closed or reopened after approval.", false, true);
             if (entry.revision != expectedRevision)
-                throw new SceneObjectCopyException("The approved scene changed in memory before saving.", false, true);
+                throw new SceneObjectCopyException("The approved scene changed in memory after approval.", false, true);
         }
 
         private static Entry Ensure(Scene scene)

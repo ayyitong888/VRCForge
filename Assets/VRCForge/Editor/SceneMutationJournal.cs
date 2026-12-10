@@ -543,6 +543,50 @@ namespace VRCForge.Editor
             return CommitSingleRecord(toolId, operationName, scene, record);
         }
 
+        internal static void BindPrefabContinuation(string journalId, string owner, GameObject instance)
+        {
+            lock (JournalGate)
+            {
+                if (!EntryById.TryGetValue(journalId, out var entry))
+                    return;
+                entry.PrefabContinuationScene = SceneRevisionTracker.Capture(instance.scene);
+                entry.PrefabContinuationOverrides = ReadPrefabOverrides(instance);
+                entry.PrefabContinuationOwner = owner;
+            }
+        }
+
+        internal static bool VerifyPrefabContinuation(string owner, GameObject instance)
+        {
+            lock (JournalGate)
+            {
+                var entry = Entries.LastOrDefault(item => !item.Consumed && !item.SnapshotDisposedBySceneClose
+                    && item.ToolId == InstantiatePrefabTool.ToolName
+                    && string.Equals(item.PrefabContinuationOwner, owner, StringComparison.Ordinal));
+                if (entry == null) return false;
+                entry.PrefabContinuationOwner = null;
+                var created = entry.PrefabContinuationScene;
+                var live = SceneRevisionTracker.Capture(instance.scene);
+                return created.Handle == live.Handle && created.Epoch == live.Epoch && created.Lifetime == live.Lifetime
+                    && entry.Records.Count == 1 && entry.Records[0] is CreatedGameObjectRecord record
+                    && record.MatchesCreatedTarget(instance)
+                    && JToken.DeepEquals(entry.PrefabContinuationOverrides, ReadPrefabOverrides(instance));
+            }
+        }
+
+        private static JArray ReadPrefabOverrides(GameObject instance)
+        {
+            return new JArray((PrefabUtility.GetPropertyModifications(instance) ?? Array.Empty<PropertyModification>())
+                .Select(edit => new
+                {
+                    target = edit.target != null ? edit.target.GetInstanceID() : 0,
+                    edit.propertyPath,
+                    edit.value,
+                    reference = edit.objectReference != null ? edit.objectReference.GetInstanceID() : 0
+                })
+                .OrderBy(edit => edit.target).ThenBy(edit => edit.propertyPath, StringComparer.Ordinal)
+                .Select(edit => JObject.FromObject(edit)));
+        }
+
         public static string RecordDeletedGameObject(
             string toolId,
             string operationName,
@@ -1432,6 +1476,9 @@ namespace VRCForge.Editor
             public DateTime CreatedAtUtc;
             public bool Consumed;
             public bool SnapshotDisposedBySceneClose;
+            public string PrefabContinuationOwner;
+            public SceneRevisionTracker.Snapshot PrefabContinuationScene;
+            public JArray PrefabContinuationOverrides;
             public readonly List<MutationRecord> Records = new List<MutationRecord>();
 
             public void DisposeSnapshots()
@@ -2445,6 +2492,10 @@ namespace VRCForge.Editor
                 obj["targetId"]?.Value<int>() ?? 0,
                 obj["targetPath"]?.Value<string>() ?? string.Empty,
                 SubtreeBaseline.FromJson(obj["baseline"] as JObject));
+
+            public bool MatchesCreatedTarget(GameObject target) =>
+                target.GetInstanceID() == _targetId && _baseline != null
+                && JToken.DeepEquals(_baseline.ToJson(), SubtreeBaseline.Capture(target).ToJson());
 
             public override void ApplyRollback(RollbackExecutionContext context)
             {

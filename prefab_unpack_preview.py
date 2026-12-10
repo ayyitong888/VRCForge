@@ -11,6 +11,9 @@ from backend.unity.asset_dependency_versions import normalize_asset_dependency_h
 from unity_execution_plans_scene import build_unpack_prefab_request
 
 
+_SCENE_TOKEN = re.compile(r"[0-9a-f]{32}")
+
+
 class PrefabUnpackPreviewError(ValueError):
     def __init__(self, message: str, payload: Any = None) -> None:
         super().__init__(message)
@@ -93,9 +96,19 @@ def prepare_unpack_prefab(
         ) from exc
     if not dependency_hashes:
         raise PrefabUnpackPreviewError("Core prefab preview has no asset dependency hashes.", payload)
+    scene_revision = payload.get("sceneRevision")
+    scene_epoch = payload.get("sceneRevisionEpoch")
+    scene_lifetime = payload.get("sceneLifetime")
+    if (type(scene_revision) is not int or not 0 <= scene_revision <= 9_223_372_036_854_775_807
+            or not all(isinstance(token, str) and _SCENE_TOKEN.fullmatch(token)
+                       for token in (scene_epoch, scene_lifetime))):
+        raise PrefabUnpackPreviewError("Core prefab preview is missing a valid scene revision.", payload)
     guards = {"expectedGlobalObjectId": global_id, "expectedPrefabGuid": guid,
               "expectedScenePath": resolved_scene_path,
-              "expectedAssetDependencyHashes": dependency_hashes}
+              "expectedAssetDependencyHashes": dependency_hashes,
+              "expectedSceneRevision": scene_revision,
+              "expectedSceneRevisionEpoch": scene_epoch,
+              "expectedSceneLifetime": scene_lifetime}
     for key, value in guards.items():
         if key not in arguments:
             continue
@@ -107,7 +120,7 @@ def prepare_unpack_prefab(
             if existing != value:
                 raise PrefabUnpackPreviewError(f"Prefab preview drifted from {key}.", payload)
             continue
-        if arguments[key] != value:
+        if type(arguments[key]) is not type(value) or arguments[key] != value:
             raise PrefabUnpackPreviewError(f"Prefab preview drifted from {key}.", payload)
     arguments.update(guards)
     arguments.update({"gameObjectPath": path, "mode": request["mode"], "preview": False})

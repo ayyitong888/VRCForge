@@ -24,7 +24,8 @@ def values(tmp_path):
                  "gameObjectPath": "Avatar/Outfit", "mode": "completely"}
     payload = {"action": "unpack_prefab", "preview": True, "gameObjectPath": "Avatar/Outfit",
                "unpackMode": "completely", "globalObjectId": "outfit-id", "prefabGuid": "1" * 32,
-               "scenePath": "Assets/Main.unity",
+               "scenePath": "Assets/Main.unity", "sceneRevision": 0,
+               "sceneRevisionEpoch": "d" * 32, "sceneLifetime": "e" * 32,
                "assetDependencyHashes": {"Assets/Outfit.prefab": "a" * 32,
                                           "Assets/Materials/Outfit.mat": "b" * 32}}
     return arguments, payload
@@ -47,6 +48,10 @@ def test_static_read_preview_and_write_preparer_are_exposed():
 
 def test_actual_core_preview_is_readonly_and_all_guards_are_sealed(tmp_path):
     arguments, payload = values(tmp_path)
+    revision_guards = {"expectedSceneRevision": payload["sceneRevision"],
+                       "expectedSceneRevisionEpoch": payload["sceneRevisionEpoch"],
+                       "expectedSceneLifetime": payload["sceneLifetime"]}
+    arguments.update(revision_guards)
     before = deepcopy(arguments)
     calls = []
     prepared, preview = prepare_unpack_prefab(arguments, lambda request: calls.append(request) or payload)
@@ -57,7 +62,7 @@ def test_actual_core_preview_is_readonly_and_all_guards_are_sealed(tmp_path):
     assert prepared["preview"] is False
     expected = {"expectedGlobalObjectId": "outfit-id", "expectedPrefabGuid": "1" * 32,
                 "expectedScenePath": "Assets/Main.unity",
-                "expectedAssetDependencyHashes": payload["assetDependencyHashes"]}
+                "expectedAssetDependencyHashes": payload["assetDependencyHashes"], **revision_guards}
     assert all(prepared[key] == value for key, value in expected.items())
     plan = build_scene_execution_plan("vrcforge_unpack_prefab", prepared)
     assert plan == [("vrc_unpack_prefab", {"gameObjectPath": "Avatar/Outfit", "mode": "completely", "preview": False, **expected})]
@@ -93,11 +98,37 @@ def test_malformed_or_drifted_preview_cannot_prepare_write(tmp_path, key, value)
         prepare_unpack_prefab(arguments, lambda _: payload)
 
 
-@pytest.mark.parametrize("key", ["expectedGlobalObjectId", "expectedPrefabGuid", "expectedAssetDependencyHashes", "expectedScenePath"])
+@pytest.mark.parametrize("key", ["expectedGlobalObjectId", "expectedPrefabGuid", "expectedAssetDependencyHashes", "expectedScenePath",
+                                 "expectedSceneRevision", "expectedSceneRevisionEpoch", "expectedSceneLifetime"])
 def test_explicit_guard_drift_is_not_overwritten(tmp_path, key):
     arguments, payload = values(tmp_path)
-    arguments[key] = {"Assets/Outfit.prefab": "c" * 32} if key == "expectedAssetDependencyHashes" else "previous identity"
+    arguments[key] = {"expectedAssetDependencyHashes": {"Assets/Outfit.prefab": "c" * 32},
+                      "expectedSceneRevision": False, "expectedSceneRevisionEpoch": "f" * 32,
+                      "expectedSceneLifetime": "f" * 32}.get(key, "previous identity")
     with pytest.raises(PrefabUnpackPreviewError, match="drifted"):
+        prepare_unpack_prefab(arguments, lambda _: payload)
+
+
+@pytest.mark.parametrize("key", ["sceneRevision", "sceneRevisionEpoch", "sceneLifetime"])
+def test_prefab_preview_requires_every_scene_revision_field(tmp_path, key):
+    arguments, payload = values(tmp_path)
+    payload.pop(key)
+    with pytest.raises(PrefabUnpackPreviewError, match="valid scene revision"):
+        prepare_unpack_prefab(arguments, lambda _: payload)
+
+
+@pytest.mark.parametrize("key,value", [
+    ("sceneRevision", True),
+    ("sceneRevision", -1),
+    ("sceneRevision", "0"),
+    ("sceneRevision", 2 ** 63),
+    ("sceneRevisionEpoch", "not-a-token"),
+    ("sceneLifetime", "g" * 32),
+])
+def test_prefab_preview_requires_valid_scene_revision_evidence(tmp_path, key, value):
+    arguments, payload = values(tmp_path)
+    payload[key] = value
+    with pytest.raises(PrefabUnpackPreviewError, match="valid scene revision"):
         prepare_unpack_prefab(arguments, lambda _: payload)
 
 

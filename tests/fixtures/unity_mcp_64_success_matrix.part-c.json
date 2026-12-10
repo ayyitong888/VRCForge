@@ -710,7 +710,10 @@
         "expectedScenePath": "${SAVED_SCENE_PATH}"
       },
       "runtimeInjectedArguments": [
-        "expectedAssetDependencyHashes"
+        "expectedAssetDependencyHashes",
+        "expectedSceneRevision",
+        "expectedSceneRevisionEpoch",
+        "expectedSceneLifetime"
       ],
       "requiredFixtures": [
         "saved scene with outermost prefab instance",
