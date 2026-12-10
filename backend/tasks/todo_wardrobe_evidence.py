@@ -1,10 +1,11 @@
-"""Read scoped wardrobe activation, author clip, and limb receipts."""
+"""Read scoped close-ups, wardrobe activation, author clips, and limb receipts."""
 
 import math
 from collections.abc import Mapping
 
 from backend.common.values import ensure_dict, ensure_list
 from backend.context.engram_graph import regions_in
+from backend.tasks.todo_regional_geometry import matches_focus
 
 FX_SCAN = "vrcforge_scan_fx_animator"
 ANIMATION_BINDINGS = "vrcforge_scan_animation_bindings"
@@ -15,9 +16,79 @@ _LIMB_PARTS = {"upper_arm", "forearm", "thigh", "calf", "foot"}
 
 def rows(result, *fields):
     for field in fields:
-        for row in result.get(field) or ():
-            if isinstance(row, Mapping):
-                yield row
+        values = result.get(field)
+        if isinstance(values, (list, tuple)):
+            yield from (row for row in values if isinstance(row, Mapping))
+
+
+def has_verified_capture(result):
+    return result.get("readbackVerified") is True and any(
+        isinstance(value, str) and value.strip()
+        for row in (result, *rows(result, "captures"))
+        for field in ("captureId", "captureEvidenceId", "imagePath", "imageUrl")
+        if (value := row.get(field))
+    )
+
+
+def named_paths(source: Mapping, *fields: str) -> set[str]:
+    return {value.strip("/") for key in fields if isinstance(value := source.get(key), str) and value.strip()}
+
+
+def _camera_point(value):
+    if isinstance(value, Mapping):
+        value = tuple(value.get(axis) for axis in "xyz")
+    return isinstance(value, (list, tuple)) and len(value) == 3 and all(
+        type(axis) is int or type(axis) is float and math.isfinite(axis) for axis in value
+    )
+
+
+def matches_closeup_capture(result, check, avatar, targets, *, avatar_matches, receipt_paths, require_region_framing):
+    for row in [result, *rows(result, "captures")]:
+        capture = ensure_dict(row.get("capture"))
+        camera = ensure_dict(row.get("cameraEvidence") or capture.get("cameraEvidence"))
+        if not (avatar_matches or avatar and any(path == avatar or path.startswith(avatar + "/")
+                                                  for path in named_paths(camera, "targetPath"))):
+            continue
+        focus = row.get("focusRegion") or capture.get("focusRegion")
+        framing = row.get("framingKind") or capture.get("framingKind")
+        if require_region_framing and framing != "region_closeup":
+            continue
+        scope = row.get("captureScope") or capture.get("captureScope")
+        region = check.get("region")
+        renderer_focus = named_paths(row, "focusRendererPath") | named_paths(capture, "focusRendererPath")
+        focus_paths = renderer_focus | named_paths(row, "rendererPath") | named_paths(camera, "targetPath")
+        if (target := check.get("targetPath")) and not any(
+            path == target or path.startswith(target + "/") for path in focus_paths | receipt_paths
+        ):
+            continue
+        mode = row.get("cameraMode") or capture.get("cameraMode")
+        if framing == "region_closeup":
+            if renderer_focus and (renderer := check.get("rendererPath")) and renderer not in renderer_focus:
+                continue
+            if (region and focus and matches_focus(region, focus)
+                    or not region and (focus or renderer_focus and (not targets or renderer_focus.intersection(targets)))):
+                return True
+            continue
+        if framing == "face_closeup" and region in {"face", "head_face"}:
+            return True
+        if framing or focus and region and focus != region:
+            continue
+        if scope == "avatar" and mode != "free" and not focus:
+            continue
+        if focus or set(targets).intersection(focus_paths - {avatar}):
+            return True
+        if (scope == "face" and region in (None, "", "face", "head_face")
+                or region and scope == region):
+            return True
+        # Older Core reports captureScope=avatar for free camera even when
+        # the actual verified camera pose frames a region.
+        if mode == "free" and _camera_point(camera.get("position")) and _camera_point(camera.get("target")):
+            return True
+    return False
+
+
+def _parameter_number(value):
+    return type(value) is int or type(value) is float and math.isfinite(value)
 
 
 def _parameter_value(receipt, avatar, parameter, manager):
@@ -40,7 +111,7 @@ def wardrobe_roundtrip(receipts, avatar, rejected, check, *, avatar_path, compat
         parameter, manager = result.get("parameterName"), result.get("managerPath")
         initial, away = result.get("beforeValue"), result.get("afterValue")
         if (not parameter or expected_parameter and parameter != expected_parameter
-                or not manager or initial is None or away is None or initial == away
+                or not manager or not _parameter_number(initial) or not _parameter_number(away) or initial == away
                 or result.get("readbackVerified") is not True):
             continue
         away_observed = restored = False
@@ -51,7 +122,8 @@ def wardrobe_roundtrip(receipts, avatar, rejected, check, *, avatar_path, compat
             if receipt["tool"] == PARAMETER_WRITE:
                 row = receipt["result"]
                 if row.get("parameterName") == parameter and row.get("managerPath") == manager:
-                    if restored or row.get("beforeValue") != away or row.get("readbackVerified") is not True:
+                    if (restored or not _parameter_number(row.get("beforeValue")) or row["beforeValue"] != away
+                            or not _parameter_number(row.get("afterValue")) or row.get("readbackVerified") is not True):
                         break
                     away = row.get("afterValue")
                     restored = away == initial
@@ -60,13 +132,15 @@ def wardrobe_roundtrip(receipts, avatar, rejected, check, *, avatar_path, compat
             elif not rejected.intersection(receipt["refs"]):
                 if receipt["tool"] == PARAMETER_READ:
                     value = _parameter_value(receipt, avatar, parameter, manager)
+                    if not _parameter_number(value):
+                        continue
                     if restored and value == initial and saw_default:
                         return receipt["id"]
                     if not restored and value == away:
                         away_observed = True
                         saw_default |= value == default
                 elif (receipt["tool"] in capture_tools and compatible_avatar(avatar, receipt)
-                      and receipt["result"].get("readbackVerified") is True):
+                      and has_verified_capture(receipt["result"])):
                     if restored and saw_default:
                         return receipt["id"]
                     if not restored:

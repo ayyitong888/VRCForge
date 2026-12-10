@@ -11,11 +11,12 @@ from agent_progress_evidence import accepted_receipt, step_refs
 from backend.common.values import ensure_dict
 from backend.context.engram_graph import IMPACT_TOOL
 from backend.tasks.todo_regional_geometry import (
-    deformation_allows_completion, matches_focus, matches_geometry_region, measured_layer_paths, regional_geometry_evidence,
+    deformation_allows_completion, matches_geometry_region, measured_layer_paths, regional_geometry_evidence,
 )
 from backend.tasks.todo_wardrobe_evidence import (
     ANIMATION_BINDINGS, FX_SCAN, PARAMETER_READ as _PARAMETER_READ, PARAMETER_WRITE as _PARAMETER_WRITE,
-    chest_default_then_closeup, rows as _rows, scoped_limb_read_is_complete, wardrobe_roundtrip,
+    chest_default_then_closeup, has_verified_capture, matches_closeup_capture, named_paths as _named_paths,
+    rows as _rows, scoped_limb_read_is_complete, wardrobe_roundtrip,
 )
 from backend.tasks.wardrobe_chest_evidence import EVIDENCE_KIND, chest_review_enabled, submit_chest_observation
 from backend.tools.contracts import AgentGatewayError
@@ -318,10 +319,6 @@ def _complete_driver_scan(result):
                     for row in result["renderers"]))
 
 
-def _named_paths(source: Mapping[str, Any], *fields: str) -> set[str]:
-    return {value.strip("/") for key in fields if _nonempty_text(value := source.get(key))}
-
-
 def receipt_avatar_path(receipt: Mapping[str, Any]) -> str:
     result, args = receipt["result"], receipt["arguments"]
     selected = result.get("selectedAvatar")
@@ -423,51 +420,13 @@ def _matches_region_geometry(receipt, check, avatar, targets):
 
 def _closeup(receipt, check, avatar, targets, *, require_region_framing=False) -> bool:
     result = receipt["result"]
-    if receipt["tool"] not in CAPTURE_TOOLS or result.get("readbackVerified") is not True:
+    if receipt["tool"] not in CAPTURE_TOOLS or not has_verified_capture(result):
         return False
-    for row in [result, *_rows(result, "captures")]:
-        capture = ensure_dict(row.get("capture"))
-        camera = ensure_dict(row.get("cameraEvidence") or capture.get("cameraEvidence"))
-        if not (_compatible_avatar(avatar, receipt)
-                or avatar and any(path == avatar or path.startswith(avatar + "/")
-                                  for path in _named_paths(camera, "targetPath"))):
-            continue
-        focus = row.get("focusRegion") or capture.get("focusRegion")
-        framing = row.get("framingKind") or capture.get("framingKind")
-        if require_region_framing and framing != "region_closeup":
-            continue
-        scope = row.get("captureScope") or capture.get("captureScope")
-        region = check.get("region")
-        renderer_focus = _named_paths(row, "focusRendererPath") | _named_paths(capture, "focusRendererPath")
-        focus_paths = renderer_focus | _named_paths(row, "rendererPath") | _named_paths(camera, "targetPath")
-        if (target := check.get("targetPath")) and not any(
-            path == target or path.startswith(target + "/")
-            for path in focus_paths | _targets(receipt) | {receipt_avatar_path(receipt)}
-        ):
-            continue
-        mode = row.get("cameraMode") or capture.get("cameraMode")
-        if framing == "region_closeup":
-            if renderer_focus and (renderer := check.get("rendererPath")) and renderer not in renderer_focus:
-                continue
-            if (region and focus and matches_focus(region, focus)
-                    or not region and (focus or renderer_focus and (not targets or renderer_focus.intersection(targets)))):
-                return True
-            continue
-        if framing == "face_closeup" and region in {"face", "head_face"}:
-            return True
-        if framing or focus and region and focus != region:
-            continue
-        if scope == "avatar" and mode != "free" and not focus:
-            continue
-        if focus or set(targets).intersection(focus_paths - {avatar}):
-            return True
-        if scope and scope != "avatar" and (not region or scope == region):
-            return True
-        # Older Core reports captureScope=avatar for free camera even when
-        # the actual verified camera pose frames a region.
-        if mode == "free" and camera.get("position") and camera.get("target"):
-            return True
-    return False
+    return matches_closeup_capture(
+        result, check, avatar, targets, avatar_matches=_compatible_avatar(avatar, receipt),
+        receipt_paths=_targets(receipt) | {receipt_avatar_path(receipt)} if check.get("targetPath") else set(),
+        require_region_framing=require_region_framing,
+    )
 
 
 def _diagnoses_siblings(receipt, write, targets):

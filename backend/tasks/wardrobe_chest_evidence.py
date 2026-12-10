@@ -328,10 +328,18 @@ def submit_chest_observation(checks, submitted, receipts):
     for receipt in receipts(check):
         result = receipt["result"]
         facts = ensure_dict(result.get("wardrobeChestEvidence"))
-        if (submitted["evidenceRef"] in receipt["refs"] and result.get("imagePath")
+        names = facts.get("blendshapeNames")
+        fit = facts.get("layerFit")
+        outfit_status = ensure_dict(facts.get("outfitFinding")).get("status")
+        if (submitted["evidenceRef"] in receipt["refs"]
+                and isinstance(image := result.get("imagePath"), str) and image.strip()
                 and facts.get("avatarPath") == check["avatarPath"]
                 and check.get("rendererPath", facts.get("rendererPath")) == facts.get("rendererPath")
-                and set(check.get("blendshapeNames", ())) <= set(facts.get("blendshapeNames", ()))):
+                and isinstance(names, list) and all(isinstance(name, str) and name for name in names)
+                and set(check.get("blendshapeNames", ())) <= set(names)
+                and isinstance(fit, dict)
+                and isinstance(outfit_status, str) and outfit_status
+                and facts.get("layerFinding") in ("clear_in_measured_scope", "indeterminate", "protrusion")):
             observation = make_chest_observation(facts, receipt["id"], submitted["visualFinding"])
             return [{**row, "observation": observation} if row is check else row for row in checks]
     raise AgentGatewayError("Submit the picture receipt of the scoped wardrobe chest capture while the TODO is active.",
