@@ -64,8 +64,9 @@ namespace VRCForge.Editor
             var animator = renderer.GetComponentInParent<Animator>(true);
             if (animator == null || !animator.isHuman)
                 return VRCForgeToolResult.Failed("boneRegion requires a Humanoid Animator above the SkinnedMeshRenderer.");
+            var limbBones = options.clothingRendererPaths == null ? null : LimbSegmentBones(animator, axes[0].bone);
             var limbCovers = options.clothingRendererPaths == null ? null
-                : FindLimbCoveringClothing(renderer, animator, axes[0].bone, options.clothingRendererPaths);
+                : FindLimbCoveringClothing(renderer, animator, limbBones, options.clothingRendererPaths);
             var fitVertices = limbCovers?.Length > 0 ? new List<int>() : null;
             var restRadii = fitVertices != null ? new List<float>() : null;
             var shoePaths = options.footwearRendererPaths ?? Array.Empty<string>();
@@ -119,20 +120,33 @@ namespace VRCForge.Editor
             var collapsed = 0;
             var restBounds = new Bounds();
             var bakedBounds = new Bounds();
+            // A clothing request addresses one limb axis. Auxiliary skin bones
+            // share that axis for the fit mask without redefining the structural measurements.
+            var fitFrame = fitVertices == null ? default : frames.Values.FirstOrDefault();
             for (var i = 0; i < rest.Length && i < weights.Length; i++)
             {
-                if (!frames.TryGetValue(DominantBone(weights[i]), out var frame)) continue;
-                selected.Add(i);
+                var dominant = DominantBone(weights[i]);
+                var structural = frames.TryGetValue(dominant, out var frame);
+                if (!structural)
+                {
+                    if (fitVertices == null || dominant < 0 || dominant >= bones.Length || !limbBones.Contains(bones[dominant]))
+                        continue;
+                    frame = fitFrame;
+                }
                 var haveBaked = i < baked.Length && Finite(baked[i]);
-                if (haveBaked) bakedFinite++;
+                if (structural)
+                {
+                    selected.Add(i);
+                    if (haveBaked) bakedFinite++;
+                }
                 if (!covered[i]) continue;
                 var haveRest = Finite(rest[i]);
-                if (haveRest)
+                if (structural && haveRest)
                 {
                     if (restFinite++ == 0) restBounds = new Bounds(rest[i], Vector3.zero);
                     else restBounds.Encapsulate(rest[i]);
                 }
-                if (haveBaked)
+                if (structural && haveBaked)
                 {
                     if (surfaceFinite++ == 0) bakedBounds = new Bounds(baked[i], Vector3.zero);
                     else bakedBounds.Encapsulate(baked[i]);
@@ -141,15 +155,20 @@ namespace VRCForge.Editor
                 var restRadius = Vector3.Cross(rest[i] - frame.restCenter, frame.restAxis).magnitude;
                 if (restRadius <= 0.00001f) continue;
                 var bakedRadius = Vector3.Cross(baked[i] - frame.bakedCenter, frame.bakedAxis).magnitude;
-                measured++;
                 var isCollapsed = bakedRadius < restRadius * CollapsedRadiusRatio;
-                if (isCollapsed) collapsed++;
-                if (fitVertices == null) continue;
-                var toWorld = renderer.localToWorldMatrix;
-                var worldAxis = toWorld.MultiplyVector(frame.restAxis).normalized;
-                var worldRadius = Vector3.Cross(toWorld.MultiplyVector(rest[i] - frame.restCenter), worldAxis).magnitude;
-                if (Finite(worldRadius) && worldRadius > 0f) restRadii.Add(worldRadius);
-                if (!isCollapsed) fitVertices.Add(i);
+                if (structural)
+                {
+                    measured++;
+                    if (isCollapsed) collapsed++;
+                    if (restRadii != null)
+                    {
+                        var toWorld = renderer.localToWorldMatrix;
+                        var worldAxis = toWorld.MultiplyVector(frame.restAxis).normalized;
+                        var worldRadius = Vector3.Cross(toWorld.MultiplyVector(rest[i] - frame.restCenter), worldAxis).magnitude;
+                        if (Finite(worldRadius) && worldRadius > 0f) restRadii.Add(worldRadius);
+                    }
+                }
+                if (!isCollapsed) fitVertices?.Add(i);
             }
 
             (SkinnedMeshRenderer renderer, Animator avatar, Vector3[] baked) referencePose = default;
@@ -196,6 +215,8 @@ namespace VRCForge.Editor
                 regionReferencedFiniteVertexCount = surfaceFinite,
                 limbCoveringRendererPaths = limbCovers?.Select(cover => ComponentCrudCore.GetHierarchyPath(cover.transform)).ToArray(),
                 limbRestDiameterMm = restRadii == null ? null : LimbRestDiameterMm(restRadii),
+                limbFitSampleScope = fitVertices == null ? null :
+                    "Finite, triangle-referenced, non-collapsed vertices dominated by the Humanoid limb bone or its non-Humanoid descendants before the next mapped bone.",
                 regionRestAabb = restFinite > 0 ? BoundsPayload(restBounds) : null,
                 regionBakedAabb = surfaceFinite > 0 ? BoundsPayload(bakedBounds) : null,
                 bakedToRestScaleRatio = surfaceFinite > 0 && restBounds.size.magnitude > 0f
@@ -333,8 +354,7 @@ namespace VRCForge.Editor
             return (worldRadii[(worldRadii.Count - 1) / 2] + worldRadii[worldRadii.Count / 2]) * 1000f;
         }
 
-        private static SkinnedMeshRenderer[] FindLimbCoveringClothing(SkinnedMeshRenderer body, Animator avatar,
-            HumanBodyBones segment, string[] clothingPaths)
+        private static HashSet<Transform> LimbSegmentBones(Animator avatar, HumanBodyBones segment)
         {
             if (segment is not (HumanBodyBones.LeftUpperArm or HumanBodyBones.RightUpperArm
                 or HumanBodyBones.LeftLowerArm or HumanBodyBones.RightLowerArm
@@ -345,6 +365,25 @@ namespace VRCForge.Editor
             if (segmentBone == null) throw new ArgumentException("The requested Humanoid limb bone is missing.");
             var humanoidBones = new HashSet<Transform>(Enumerable.Range(0, (int)HumanBodyBones.LastBone)
                 .Select(index => avatar.GetBoneTransform((HumanBodyBones)index)).Where(bone => bone != null));
+            var bones = new HashSet<Transform>();
+            var pending = new Stack<Transform>();
+            pending.Push(segmentBone);
+            while (pending.Count > 0)
+            {
+                var bone = pending.Pop();
+                bones.Add(bone);
+                for (var i = 0; i < bone.childCount; i++)
+                {
+                    var child = bone.GetChild(i);
+                    if (!humanoidBones.Contains(child)) pending.Push(child);
+                }
+            }
+            return bones;
+        }
+
+        private static SkinnedMeshRenderer[] FindLimbCoveringClothing(SkinnedMeshRenderer body, Animator avatar,
+            HashSet<Transform> limbBones, string[] clothingPaths)
+        {
             var garments = new HashSet<SkinnedMeshRenderer>();
             var covering = new List<SkinnedMeshRenderer>();
             foreach (var path in clothingPaths)
@@ -358,11 +397,7 @@ namespace VRCForge.Editor
                 if (!garment.enabled || !garment.gameObject.activeInHierarchy || garment.forceRenderingOff) continue;
                 if (garment.sharedMesh == null || !garment.sharedMesh.isReadable)
                     throw new ArgumentException($"Active clothing mesh is missing or unreadable: '{path}'.");
-                var weighted = InfluencedVertices(garment, bone =>
-                {
-                    for (; bone != null && !humanoidBones.Contains(bone); bone = bone.parent) { }
-                    return bone == segmentBone;
-                });
+                var weighted = InfluencedVertices(garment, limbBones.Contains);
                 var surface = TriangleVertexCoverage(garment.sharedMesh);
                 if (Enumerable.Range(0, surface.Length).Any(index => surface[index] && weighted[index]))
                     covering.Add(garment);

@@ -48,6 +48,83 @@ namespace VRCForge.Tests.EditMode
             }
         }
 
+        [TestCase("upper_arm_left", HumanBodyBones.LeftUpperArm, HumanBodyBones.LeftLowerArm)]
+        [TestCase("forearm_left", HumanBodyBones.LeftLowerArm, HumanBodyBones.LeftHand)]
+        [TestCase("thigh_left", HumanBodyBones.LeftUpperLeg, HumanBodyBones.LeftLowerLeg)]
+        [TestCase("calf_left", HumanBodyBones.LeftLowerLeg, HumanBodyBones.LeftFoot)]
+        public void LimbFitIncludesAuxiliaryBonesUntilTheNextMappedBone(string region, HumanBodyBones start, HumanBodyBones end)
+        {
+            var garmentMesh = new Mesh();
+            try
+            {
+                WithChestSource(renderer =>
+                {
+                    var animator = renderer.GetComponent<Animator>();
+                    var proximal = animator.GetBoneTransform(start);
+                    var distal = animator.GetBoneTransform(end);
+                    var auxiliary = new GameObject("Joint A").transform;
+                    var nested = new GameObject("Joint B").transform;
+                    var pastBoundary = new GameObject("LooksLikeTwist").transform;
+                    auxiliary.SetParent(proximal, false);
+                    nested.SetParent(auxiliary, false);
+                    pastBoundary.SetParent(distal, false);
+
+                    // One triangle per skin bone gives every candidate a distinct vertex index.
+                    var bones = new[] { proximal, auxiliary, nested, distal, pastBoundary };
+                    var axis = (distal.position - proximal.position).normalized;
+                    var across = Vector3.Cross(axis, Vector3.forward).normalized;
+                    var vertices = new List<Vector3>();
+                    for (var i = 0; i < bones.Length; i++)
+                    {
+                        var corner = proximal.position + axis * (0.03f * (i + 1)) + across * 0.035f + Vector3.forward * 0.04f;
+                        vertices.Add(corner);
+                        vertices.Add(corner + axis * 0.008f);
+                        vertices.Add(corner + across * 0.008f);
+                    }
+                    var mesh = renderer.sharedMesh;
+                    mesh.Clear();
+                    mesh.SetVertices(vertices);
+                    mesh.triangles = Enumerable.Range(0, vertices.Count).ToArray();
+                    mesh.bindposes = bones.Select(bone => bone.worldToLocalMatrix * renderer.localToWorldMatrix).ToArray();
+                    mesh.boneWeights = Enumerable.Range(0, vertices.Count)
+                        .Select(i => new BoneWeight { boneIndex0 = i / 3, weight0 = 1f }).ToArray();
+                    mesh.RecalculateNormals();
+                    renderer.bones = bones;
+                    renderer.rootBone = proximal;
+
+                    var cover = new GameObject("Cover").AddComponent<SkinnedMeshRenderer>();
+                    cover.transform.SetParent(renderer.transform, false);
+                    cover.bones = new[] { nested };
+                    cover.rootBone = nested;
+                    // No projections can reach this cloth, so each candidate is retained by ID in the unknown samples.
+                    garmentMesh.vertices = vertices.Take(3).Select(point => point + 0.25f * Vector3.forward).ToArray();
+                    garmentMesh.triangles = new[] { 0, 1, 2 };
+                    garmentMesh.bindposes = new[] { nested.worldToLocalMatrix * cover.localToWorldMatrix };
+                    garmentMesh.boneWeights = Enumerable.Repeat(new BoneWeight { weight0 = 1f }, 3).ToArray();
+                    garmentMesh.RecalculateNormals();
+                    cover.sharedMesh = garmentMesh;
+                    var coverPath = ComponentCrudCore.GetHierarchyPath(cover.transform);
+
+                    var result = SkinnedMeshRegionInspection.Measure(renderer, 0,
+                        new InspectSkinnedMeshDeformationTool.InspectSkinnedMeshDeformationParameters
+                        {
+                            boneRegion = region, clothingRendererPaths = new[] { coverPath }, includeSuspectBlendshapes = false
+                        }, mesh.vertices, mesh.vertices, mesh.normals);
+
+                    Assert.That(result.IsSuccessful, Is.True, result.Message);
+                    var payload = JObject.FromObject(result.Payload);
+                    Assert.That((int)payload["regionMeasuredVertexCount"], Is.EqualTo(3));
+                    Assert.That(payload["limbCoveringRendererPaths"].Values<string>(), Is.EqualTo(new[] { coverPath }));
+                    var pair = payload["layerFit"]["activeLayerPairs"].Single();
+                    Assert.That((int)pair["candidateVertexCount"], Is.EqualTo(9));
+                    Assert.That(pair["indeterminateVertexSamples"]["no_oriented_cover"].Values<int>(),
+                        Is.EqualTo(Enumerable.Range(0, 9)));
+                    Assert.That((string)payload["limbFitSampleScope"], Does.Contain("before the next mapped bone"));
+                });
+            }
+            finally { UnityEngine.Object.DestroyImmediate(garmentMesh); }
+        }
+
         [Test]
         public void SignedFootRangePreservesBothSidesAndDistinguishesContact()
         {
