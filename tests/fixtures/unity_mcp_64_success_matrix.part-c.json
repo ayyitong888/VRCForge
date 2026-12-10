@@ -1212,7 +1212,6 @@
       "tool": "vrc_flatten_material_variant",
       "mode": "preview",
       "minimalArguments": {
-        "projectPath": "${PROJECT_PATH}",
         "assetPath": "${MATERIAL_VARIANT_PATH}",
         "preview": true
       },
@@ -1224,7 +1223,7 @@
         "schema",
         "assetPath",
         "guid",
-        "dependencyHash",
+        "assetDependencyHashes",
         "fileDigest",
         "state",
         "preview",

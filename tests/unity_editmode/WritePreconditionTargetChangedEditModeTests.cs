@@ -629,6 +629,7 @@ ENDCG } } }");
             Assert.IsTrue(preview.IsSuccessful, preview.Message);
             args["previewParentGuid"] = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(parent));
             args["expectedGuid"] = AssetDatabase.AssetPathToGUID(path);
+            args["expectedAssetDependencyHashes"] = JObject.FromObject(preview.Payload)["assetDependencyHashes"];
             if (replaceParent)
             {
                 var other = new Material(parent.shader);
