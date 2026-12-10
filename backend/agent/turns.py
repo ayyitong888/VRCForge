@@ -54,7 +54,7 @@ from backend.external.resources import ExternalResources
 from backend.tools.results import ToolResults
 from backend.workspace.guard import WorkspaceGuard
 from backend.approval.audit import AuditService
-from backend.agent import loop, settlement, steering
+from backend.agent import loop, settlement, steering, todo_gate_hooks
 from backend.agent.cancellation import TurnCancellation, cancelled_runtime_plan
 from backend.agent.steering import RuntimeSteering
 from backend.agent.turn_scope import TurnScope
@@ -118,6 +118,28 @@ class TurnPlannerPort(Protocol):
 class TurnMemoryPort(Protocol):
     def preferences(self) -> dict[str, bool]: ...
     def admit_verified_project_memory(self, project_root: str, candidates, evidence) -> None: ...
+
+
+class _TurnObjections:
+    """Queue distinct feedback sources until the next planner snapshot."""
+
+    def __init__(self, turn_id):
+        self._turn_id = turn_id
+        self._seen = set()
+        self._pending = []
+
+    def queue(self, feedback):
+        if not feedback:
+            return
+        source = feedback.get("questionId") or feedback.get("inputId") or feedback.get("clientTurnId") or self._turn_id
+        if source not in self._seen:
+            self._seen.add(source)
+            self._pending.append(feedback)
+
+    def attach(self, progress, session_id, project_root, visual_feedback):
+        for feedback in self._pending:
+            todo_gate_hooks.attach_objection_checks(progress, session_id, project_root, feedback, visual_feedback)
+        self._pending.clear()
 
 
 @dataclass(kw_only=True)
@@ -641,12 +663,15 @@ class TurnEngine:
                 context["_nativeConversation"] = adopted
         return binding
 
+    def _turn_objections(self, turn_id):
+        return _TurnObjections(turn_id)
+
     def _runtime_related_knowledge(self, service, intent, investigation, steps, prior, previous_blocker):
-        objects, _, blocker, _ = knowledge.knowledge_step_evidence(steps, previous_blocker)
+        fresh_objects, tool_name, blocker, _ = knowledge.knowledge_step_evidence(steps, previous_blocker)
         # The installed directory and its reader are already in the planner catalog.
         # Only the main agent chooses a file. Site observations can suggest a
         # historical check but never open a Skill or change its permissions.
-        objects = objects or prior.get("objects", [])
+        objects = fresh_objects or prior.get("objects", [])
         result = {"objects": objects} if objects else {}
         sources = list(prior.get("sources", ()))
         for step in steps:
@@ -663,13 +688,14 @@ class TurnEngine:
             result["sources"] = sources
             result["diagnostics"] = [{"stage": "current_sources", "status": "unknown", "message": type(exc).__name__}]
         try:
-            clues = service.clue_snapshot()
-            if clues and (investigation or blocker):
-                query = "\n".join(filter(None, (intent, (blocker or {}).get("reason"),
-                                                  *(investigation_query(row) for row in investigation))))
-                result = service.resolve(knowledge.SkillSelection(result), user_intent=query, entities=objects,
-                                         selection={"query": query}, clues=clues, expand=True,
-                                         method_details_only=True)
+            reason = (blocker or {}).get("reason", "")
+            query = "\n".join(filter(None, (intent, reason, *(investigation_query(row) for row in investigation))))
+            result = service.resolve(
+                knowledge.SkillSelection(result), user_intent=query, entities=objects, selection={"query": query},
+                clues=None if investigation or blocker else {}, expand=True, method_details_only=True,
+                mechanism_context={"observed_entities": fresh_objects, "tool_name": (blocker or {}).get("tool") or tool_name,
+                                   "tool_error": reason, "user_objection": intent},
+            )
         except (OSError, ValueError, RuntimeError) as exc:
             result.setdefault("diagnostics", []).append({"stage": "lookup", "status": "failed", "message": type(exc).__name__})
         return result, blocker or previous_blocker

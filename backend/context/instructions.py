@@ -8,6 +8,7 @@ from agent_runtime_session_state import (
     model_handoff_payload,
     native_model_history,
     native_runtime_observation,
+    native_runtime_state_content,
     quote_tool_history_without_reasoning,
 )
 from backend.common import redaction, values
@@ -547,17 +548,23 @@ def _legacy_activation_pages(steps):
 
 def _project_final_knowledge(messages, related):
     """Refill the selected page after all history/receipt projections, including compaction."""
-    if not related or not (related.get("deliveries") or related.get("historicalClues")):
+    if not related or not (related.get("deliveries") or related.get("historicalClues") or related.get("mechanismWarnings")):
         return
-    for pos in reversed(range(len(messages))):
+    start = 0
+    if related.get("mechanismWarnings"):
+        # Anchor fresh warnings after the activity that produced them.
+        start = next((index + 1 for index in reversed(range(len(messages)))
+                      if messages[index].get("role") != "system"), 0)
+    for pos in reversed(range(start, len(messages))):
         context = _owned_runtime_context(messages[pos])
         if ("relatedContext" in context
                 and ensure_dict(context["relatedContext"]).get("sources") == related.get("sources")):
             break
     else:
         view = _knowledge_for_messages(related, messages)
-        if view.get("deliveries") or view.get("historicalClues"):
-            messages.insert(len(messages) - 1, native_runtime_observation(
+        if view.get("deliveries") or view.get("historicalClues") or view.get("mechanismWarnings"):
+            position = -1 if messages and native_runtime_state_content(messages[-1]) else len(messages)
+            messages.insert(position, native_runtime_observation(
                 NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({"relatedContext": view}, ensure_ascii=False, separators=(",", ":"))))
         return
     view = _knowledge_for_messages(related, [*messages[:pos], *messages[pos + 1:]])

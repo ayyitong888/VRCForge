@@ -475,6 +475,7 @@ def run_turn_body(
     visual_feedback = self._runtime_visual_feedback(session_id, project_root) if project_context_active else []
     approved_execution = ensure_dict(ensure_dict(task_continuation).get("execution"))
     approved_result = approved_execution.get("result")
+    resumed_write_id = ""
     if (continuation_completion.get("status") == "completed"
             and continuation_context.get("kind") == "write"
             and isinstance(approved_result, dict)):
@@ -482,6 +483,7 @@ def run_turn_body(
         completed_step = next((item for item in steps if item.get("actionId") == action_id), None)
         completed_observation = next((item for item in loop_state if item.get("actionId") == action_id), None)
         if completed_step is not None and completed_observation is not None:
+            resumed_write_id = action_id
             if continuation_context.get("tool") == "vrcforge_restore_checkpoint":
                 approved_result = {key: approved_result[key] for key in
                                    ("ok", "status", "checkpointId", "restored", "restoredFileCount", "deletedFileCount")
@@ -955,6 +957,8 @@ def run_turn_body(
         latest_feedback = feedback_source(native_question_answer["text"], questionId=native_question_answer["id"])
     elif authenticated_app_input and input_source.is_human:
         latest_feedback = feedback_source(str(user_source.get("message") or message), clientTurnId=client_turn_id)
+    objections = self._turn_objections(turn_id)
+    objections.queue(latest_feedback)
     memory_user_texts = [
         *([memory_request_text] if memory_request_text else []),
         *(str(item.get("text") or item.get("message") or "") for item in history if item.get("role") == "user"),
@@ -984,6 +988,7 @@ def run_turn_body(
                 if answer and input_id.startswith("question-answer:"):
                     source_ids["questionId"] = input_id.removeprefix("question-answer:")
                 latest_feedback = feedback_source(str(answer or item.get("message") or ""), **source_ids)
+                objections.queue(latest_feedback)
             steer_attachments = ensure_list(item.get("attachments"))
             if not steer_attachments:
                 continue
@@ -1405,6 +1410,7 @@ def run_turn_body(
                 session_id=session_id, project_root=project_root, binding=native_binding,
             )
         if session_id and not queued_native_action:
+            objections.attach(self.progress, session_id, project_root, visual_feedback)
             planner_observe["activeTodo"] = self.progress.list(
                 limit=None, session_id=session_id, project_root=project_root, exact_scope=True,
             )["items"]
@@ -1413,7 +1419,7 @@ def run_turn_body(
             )
             planner_observe["investigationContext"] = investigation
             intent = focus[0]
-            fresh_steps = steps[knowledge_step_count:]
+            fresh_steps = knowledge.fresh_knowledge_steps(steps[knowledge_step_count:], resumed_write_id)
             if intent or current_questions or fresh_steps or related_knowledge:
                 target = [focus[1], [view.get("targetRefs", []) for view in current_questions]]
                 prior = related_knowledge if focus == knowledge_focus else {}
