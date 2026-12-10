@@ -14,6 +14,7 @@ from backend.transport.errors import to_http_exception
 import pytest
 import unity_status_service
 from unity_mcp_core_client import UnityMcpCoreError
+from unity_mcp_tool_contract import CORE_UPDATE_REQUIRED_CAUSE, TOOL_CONTRACT_VERSION
 from unity_status_service import UnityStatusPorts, UnityStatusService
 
 
@@ -512,6 +513,57 @@ def test_unity_status_binds_core_version_without_listing_tools(
     assert status["tools"]["inspectionMode"] == "core_version_only"
     assert status["tools"]["inspectionSkipped"] is True
     assert status["missingRequiredVrcForgeTools"] == []
+
+
+def test_old_tool_contract_offers_existing_project_upgrade_without_listing_tools(monkeypatch, tmp_path):
+    class OldCoreClient:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def core_info(self):
+            return {"coreVersion": unity_status_service.PRODUCT_VERSION, "toolContractVersion": "198", "toolCount": 109}
+
+        def list_tools(self, **_kwargs):
+            pytest.fail("An outdated contract must not be diagnosed by enumerating tools")
+
+    monkeypatch.setattr(unity_status_service, "UnityMcpCoreClient", OldCoreClient)
+    service = make_service(selected_project=str(tmp_path))
+    status = service.build_unity_status_snapshot()
+    tools = service.build_unity_tools_snapshot()
+    action = {"tool": "unity_install_unity_core", "arguments": {"projectPath": tmp_path.as_posix()}}
+
+    assert status["connected"] is True
+    assert status["readiness"]["ready"] is False
+    assert status["readiness"]["blockerCode"] == "unity_core_version_mismatch"
+    assert status["readiness"]["versionMismatch"]["toolContractVersion"] == "198"
+    assert status["readiness"]["versionMismatch"]["requiredToolContractVersion"] == TOOL_CONTRACT_VERSION
+    assert not tools["ok"] and tools["inspectionSkipped"]
+    for receipt in (status, tools):
+        assert receipt["causeCode"] == CORE_UPDATE_REQUIRED_CAUSE
+        assert receipt["error"] == "Unity 里的 VRCForge Core 版本旧了，需要更新"
+        assert receipt["nextAction"] == action
+        assert receipt["missingRequiredVrcForgeTools"] == []
+
+
+@pytest.mark.parametrize("missing", [[], ["vrc_beta"]])
+def test_current_tool_inventory_reports_only_genuinely_missing_tools(monkeypatch, tmp_path, missing):
+    class CurrentCoreClient:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def core_info(self):
+            return {"coreVersion": unity_status_service.PRODUCT_VERSION, "toolContractVersion": TOOL_CONTRACT_VERSION}
+
+        def list_tools(self, *, exposure_layer):
+            assert exposure_layer == "execution"
+            return [{"name": name} for name in ("vrc_alpha", "vrc_beta") if name not in missing]
+
+    monkeypatch.setattr(unity_status_service, "UnityMcpCoreClient", CurrentCoreClient)
+    tools = make_service(selected_project=str(tmp_path)).build_unity_tools_snapshot()
+    assert tools["ok"] is (not missing)
+    assert tools["missingRequiredVrcForgeTools"] == missing
+    assert tools["error"] == ("Missing required VRCForge Unity tools: vrc_beta" if missing else "")
+    assert "nextAction" not in tools
 
 
 def test_unity_status_blocks_execution_when_core_reports_compile_errors(

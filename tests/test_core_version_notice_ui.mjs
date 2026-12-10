@@ -72,5 +72,15 @@ for (const locale of ["zh-CN", "zh-TW", "en-US", "ja-JP"]) {
     const expected = renderToStaticMarkup(React.createElement("p", null, t(`coreVersion.${key}`, { version: "1.8.8" })));
     assert.ok(markup.includes(expected.slice(3, -4)));
   }
+  const olderContract = render({ readiness: {
+    ready: false, blockerCode: "unity_core_version_mismatch",
+    versionMismatch: { appVersion: "1.12.0-next.2", coreVersion: "1.12.0-next.2",
+      relation: "core_older", action: "update_core", requiredToolContractVersion: "199", toolContractVersion: "198" },
+  } });
+  assert.ok(olderContract.includes("1.12.0-next.2 (198)") && olderContract.includes("1.12.0-next.2 (199)"));
+  if (locale === "zh-CN") {
+    assert.ok(olderContract.includes("Unity 里的 VRCForge Core 版本旧了，需要更新"));
+    assert.ok(olderContract.includes("Assets → Import Package → Custom Package"));
+  }
 }
 console.log("Core mismatch notice: four locales and three action directions passed");

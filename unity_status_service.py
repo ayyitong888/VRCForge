@@ -4,10 +4,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from core_upgrade_readiness import compile_snapshot_is_fresh
+from core_upgrade_readiness import compile_snapshot_is_fresh, core_update_action
 from unity_mcp_core_client import UnityMcpCoreClient, UnityMcpCoreError
 from unity_editor_window_probe import probe_unity_reload_dialog
-from unity_mcp_tool_contract import PRODUCT_VERSION
+from unity_mcp_tool_contract import (
+    CORE_UPDATE_REQUIRED_CAUSE, CORE_UPDATE_REQUIRED_MESSAGE, PRODUCT_VERSION,
+    TOOL_CONTRACT_VERSION, is_outdated_core_tool_contract,
+)
 
 
 @dataclass(frozen=True)
@@ -116,6 +119,7 @@ class UnityStatusService:
             "blockerCode": "" if all(checks.values()) else blocker,
             "inspectionMode": (status.get("tools") or {}).get("inspectionMode") if isinstance(status.get("tools"), dict) else None,
             "inspectionSkipped": (status.get("tools") or {}).get("inspectionSkipped") is True if isinstance(status.get("tools"), dict) else False,
+            **({"versionMismatch": status["versionMismatch"]} if "versionMismatch" in status else {}),
         }
 
     def build_vrcforge_mcp_core_unavailable_status(
@@ -168,7 +172,7 @@ class UnityStatusService:
         settings = settings or self._ports.load_settings()
         status = self.build_unity_status_snapshot(settings)
         result = dict(status["tools"])
-        if not status.get("connected"):
+        if not status.get("connected") or status.get("causeCode") == CORE_UPDATE_REQUIRED_CAUSE:
             return result
         try:
             tools = UnityMcpCoreClient(
@@ -176,15 +180,19 @@ class UnityStatusService:
                 timeout_seconds=max(1, min(int(settings.unity_mcp_timeout_seconds or 10), 10)),
             ).list_tools(exposure_layer="execution")
         except UnityMcpCoreError as exc:
+            if getattr(exc, "cause_code", None) == CORE_UPDATE_REQUIRED_CAUSE:
+                return {**result, **_core_update_tool_status(status["projectPath"])}
             return {**result, "ok": False, "inspectionMode": "tools_list",
                     "inspectionSkipped": False, "error": str(exc)}
         names = [tool["name"] for tool in tools]
         owned = [name for name in names if name.startswith("vrc_")]
-        return {**result, "ok": True, "inspectionMode": "tools_list", "inspectionSkipped": False,
+        missing = sorted(set(self._ports.required_tools) - set(names))
+        return {**result, "ok": not missing, "inspectionMode": "tools_list", "inspectionSkipped": False,
                 "toolNameNamespace": "unity_core", "agentCallable": False,
                 "totalTools": len(names), "defaultToolsCount": len(names) - len(owned),
                 "vrcForgeToolsCount": len(owned), "toolNames": names, "vrcForgeToolNames": owned,
-                "missingRequiredVrcForgeTools": sorted(set(self._ports.required_tools) - set(names))}
+                "missingRequiredVrcForgeTools": missing,
+                **({"error": f"Missing required VRCForge Unity tools: {', '.join(missing)}"} if missing else {})}
 
     def build_vrcforge_mcp_core_status(self, project_root: Path, settings: Any) -> dict[str, Any]:
         try:
@@ -262,7 +270,21 @@ class UnityStatusService:
             ):
                 status["executionReady"] = False
                 status["blockerCode"] = "unity_compile_errors"
-            status = _apply_editor_readiness(status, project_root)
+            revision = core_info.get("toolContractVersion")
+            if revision is not None:
+                status["toolContractVersion"] = str(revision)
+            if is_outdated_core_tool_contract(revision):
+                tools.update(_core_update_tool_status(status["projectPath"]))
+                status.update(executionReady=False, blockerCode="unity_core_version_mismatch",
+                              error=CORE_UPDATE_REQUIRED_MESSAGE, causeCode=CORE_UPDATE_REQUIRED_CAUSE,
+                              nextAction=tools["nextAction"], versionMismatch={
+                                  "appVersion": PRODUCT_VERSION, "coreVersion": core_version,
+                                  "relation": "core_older", "action": "update_core",
+                                  "toolContractVersion": str(revision),
+                                  "requiredToolContractVersion": TOOL_CONTRACT_VERSION,
+                              })
+            else:
+                status = _apply_editor_readiness(status, project_root)
             status["readiness"] = self.readiness(status)
             return status
         except UnityMcpCoreError as exc:
@@ -302,6 +324,9 @@ class UnityStatusService:
             status["readiness"] = self.readiness(status)
             return status
 
+def _core_update_tool_status(project_path: str) -> dict[str, Any]:
+    return {"ok": False, "error": CORE_UPDATE_REQUIRED_MESSAGE, "causeCode": CORE_UPDATE_REQUIRED_CAUSE,
+            "missingRequiredVrcForgeTools": [], "nextAction": core_update_action(project_path)}
 
 
 def _apply_editor_readiness(status: dict[str, Any], project_root: Path) -> dict[str, Any]:

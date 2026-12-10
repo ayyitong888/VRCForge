@@ -40,7 +40,7 @@
     "title": "App 与 Unity Core 版本不一致",
     "versions": "App：{{app}}；Unity Core：{{core}}",
     "unavailable": "无法识别",
-    "coreOlder": "Unity Core 较旧。请从 App {{version}} 的同一发布版本下载 VRCForge.unitypackage，在当前 Unity 项目中导入，编译完成后刷新连接。",
+    "coreOlder": "Unity 里的 VRCForge Core 版本旧了，需要更新。请在当前 Unity 工程选择 Assets → Import Package → Custom Package，导入当前 App 配套的 VRCForge.unitypackage 并选择 Import All。编译完成后刷新连接。",
     "appOlder": "App 较旧。请更新 App 至与 Unity Core 相同的版本，重启 App 后刷新连接。",
     "unknown": "无法可靠比较版本，连接已阻止。请安装同一发布版本的 App 与 Unity Core，编译完成后重试。"
   },

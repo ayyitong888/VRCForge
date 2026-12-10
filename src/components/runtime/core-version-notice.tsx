@@ -49,7 +49,9 @@ export function CoreVersionNotice({ detail, bridgeStatus, toolsStatus }: {
       {versionMismatch ? <>
       <p className="mt-1 whitespace-normal break-words text-xs text-muted-foreground">
         {t("coreVersion.versions", {
-          app: notice.appVersion, core: notice.coreVersion || t("coreVersion.unavailable"),
+          app: notice.requiredToolContractVersion ? `${notice.appVersion} (${notice.requiredToolContractVersion})` : notice.appVersion,
+          core: notice.toolContractVersion ? `${notice.coreVersion || t("coreVersion.unavailable")} (${notice.toolContractVersion})`
+            : notice.coreVersion || t("coreVersion.unavailable"),
         })}
       </p>
       <p className="mt-1 whitespace-normal break-words text-xs">{t(`coreVersion.${key}`, { version: notice.appVersion })}</p>

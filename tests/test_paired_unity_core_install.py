@@ -18,6 +18,7 @@ from backend.workspace import processes as workspace_processes
 import vrcforge_runtime_paths as runtime_paths
 from backend.host.gateway import AgentGateway
 from external_mcp_tool_blocks import EXTERNAL_MCP_WRITE_TOOL_BLOCKS
+from unity_mcp_tool_contract import CORE_UPDATE_REQUIRED_CAUSE, TOOL_CONTRACT_VERSION
 
 
 def _write_verified_payload(root: Path, *, integrity_valid: bool = True) -> Path:
@@ -539,6 +540,43 @@ def test_core_upgrade_status_distinguishes_reload_wait_from_compile_failure(
     assert result["ready"] is (expected_status == "ready")
     assert result["runtimeIdentityMatchesTarget"] is (runtime_version == "1.7.10")
     assert result["consoleErrorCount"] == error_count
+
+
+@pytest.mark.parametrize("installed_revision", ["198", TOOL_CONTRACT_VERSION])
+def test_core_upgrade_status_offers_install_only_when_old_contract_is_still_installed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, installed_revision: str,
+) -> None:
+    project = _write_project(tmp_path / "project")
+    descriptor = project / "Library" / "VRCForge" / "mcp-core.json"
+    descriptor.parent.mkdir(parents=True)
+    descriptor.write_text("{}", encoding="utf-8")
+    source = tmp_path / "source"
+    expected = {
+        "coreIdentity": "vrcforge.unity-core", "coreVersion": "1.12.0-next.2",
+        "protocolRange": {"minimum": "2026-07-28", "maximum": "2026-07-28"},
+        "versionSource": "compiled_constant", "toolContractVersion": TOOL_CONTRACT_VERSION,
+    }
+    monkeypatch.setattr(core_install, "_resolve_install_source_assets", lambda: source)
+    monkeypatch.setattr(core_install, "_unity_core_compiled_identity", lambda path: (
+        expected if path == source else {**expected, "toolContractVersion": installed_revision}
+    ))
+    monkeypatch.setattr(workspace_processes, "_unity_editor_process_state", lambda _root: "running")
+    monkeypatch.setattr(core_install, "probe_unity_mcp_core_diagnostics", lambda *_args, **_kwargs: {
+        "coreInfo": {**expected, "toolContractVersion": "198"}, "handshakeVerified": True,
+        "compileReplyReceived": True,
+        "compileResult": {"isError": False, "structuredContent": {"data": {"ok": True, "isCompiling": False}}},
+    })
+
+    result = core_install.core_upgrade_status_sync({"projectPath": str(project)})
+
+    assert result["ok"] and not result["ready"]
+    if installed_revision == "198":
+        assert result["status"] == CORE_UPDATE_REQUIRED_CAUSE
+        assert result["reason"] == "Unity 里的 VRCForge Core 版本旧了，需要更新"
+        assert result["nextAction"] == {"tool": "unity_install_unity_core", "arguments": {"projectPath": result["projectPath"]}}
+    else:
+        assert result["status"] == "waiting_for_domain_reload"
+        assert result["nextAction"]["tool"] == "unity_core_upgrade_status"
 
 
 def test_core_upgrade_status_reports_descriptor_missing_without_throwing(

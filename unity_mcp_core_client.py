@@ -27,13 +27,17 @@ from operation_context import current_operation_context
 
 from unity_mcp_tool_contract import (
     CORE_IDENTITY,
+    CORE_UPDATE_REQUIRED_CAUSE,
+    CORE_UPDATE_REQUIRED_MESSAGE,
     EXPECTED_TOOL_NAMES,
     HANDSHAKE_PROTOCOL,
     PLANNING_TOOL_NAMES,
     PRODUCT_VERSION,
     READ_ONLY_TOOL_NAMES,
     SCAN_SCOPE_TOOL_NAMES,
+    TOOL_CONTRACT_VERSION,
     is_direct_read_call,
+    is_outdated_core_tool_contract,
 )
 
 
@@ -100,6 +104,27 @@ class UnityMcpRuntimeStopped(UnityMcpCoreError):
     mutation_started = False
     committed = False
     commit_state = "not_started"
+
+
+class UnityMcpCoreUpgradeRequired(UnityMcpCoreError):
+    """A project-bound older Core can be diagnosed but cannot run tools."""
+
+    cause_code = CORE_UPDATE_REQUIRED_CAUSE
+    status = "not_executed"
+    reason = CORE_UPDATE_REQUIRED_CAUSE
+    request_sent = False
+    tool_routing_started = False
+    mutation_started = False
+    committed = False
+    commit_state = "not_started"
+
+    def __init__(self, revision: str) -> None:
+        super().__init__(CORE_UPDATE_REQUIRED_MESSAGE)
+        self.details = {
+            "toolContractVersion": revision,
+            "requiredToolContractVersion": TOOL_CONTRACT_VERSION,
+            "requestSent": False,
+        }
 
 
 class _ProjectCoreRWLock:
@@ -1048,9 +1073,11 @@ class UnityMcpCoreClient:
                 or discovery.get("projectId") != self._connection.project_id \
                 or not _project_path_matches(discovery.get("projectPath"), self._connection.project_root):
             raise UnityMcpCoreError("Unity MCP Core modern discovery failed.")
-        if discovery.get("supportsWriteOperationCancellation") is True:
-            with _PROJECT_TOOL_CATALOG_LOCK:
-                entry = _PROJECT_TOOL_CATALOGS.setdefault(self._binding_key(), {})
+        binding = self._binding_key()
+        with _PROJECT_TOOL_CATALOG_LOCK:
+            entry = _PROJECT_TOOL_CATALOGS.setdefault(binding, {})
+            entry["toolContractVersion"] = discovery.get("toolContractVersion")
+            if discovery.get("supportsWriteOperationCancellation") is True:
                 entry["supportsWriteOperationCancellation"] = True
         discovered_token = discovery.get("sessionToken") if isinstance(discovery, dict) else None
         if isinstance(discovered_token, str) and discovered_token.strip():
@@ -1213,6 +1240,15 @@ class UnityMcpCoreClient:
     def _send_modern(self, connection: socket.socket, request_id: int, method: str, params: dict[str, Any],
                      *, execution_context: dict[str, Any] | None = None,
                      mark_sent: Callable[[], None] | None = None) -> None:
+        if method in {"tools/call", "tools/list"}:
+            binding = self._binding_key()
+            with _PROJECT_TOOL_CATALOG_LOCK:
+                catalog = _PROJECT_TOOL_CATALOGS.get(binding, {})
+                revision = catalog.get("toolContractVersion")
+            if revision is None:
+                revision = getattr(self._connection, "tool_contract_version", "")
+            if is_outdated_core_tool_contract(revision):
+                raise UnityMcpCoreUpgradeRequired(str(revision))
         request_params = dict(params)
         tool_arguments = params.get("arguments")
         editor_path = self._connection.descriptor_project_path

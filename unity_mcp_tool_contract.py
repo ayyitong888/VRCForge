@@ -7,8 +7,10 @@ from typing import Any
 CORE_IDENTITY = "vrcforge.unity-core"
 HANDSHAKE_PROTOCOL = "vrcforge.core-handshake.v1"
 PRODUCT_VERSION = "1.12.0-next.2"
-TOOL_CONTRACT_VERSION = "198"
+TOOL_CONTRACT_VERSION = "199"
 PREVIOUS_CORE_TOOL_CONTRACT_VERSION = "194"
+CORE_UPDATE_REQUIRED_MESSAGE = "Unity 里的 VRCForge Core 版本旧了，需要更新"
+CORE_UPDATE_REQUIRED_CAUSE = "unity_core_upgrade_required"
 
 BLENDSHAPE_FACT_TOOL_NAMES = frozenset({"vrc_inspect_blendshape_impact", "vrc_scan_blendshape_drivers"})
 
@@ -39,18 +41,26 @@ EXPECTED_TOOL_NAMES = BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
 SCAN_SCOPE_TOOL_NAMES = frozenset({"vrc_capture_scan_scope", "vrc_validate_scan_scope"})
 EXPECTED_TOOL_COUNT = len(EXPECTED_TOOL_NAMES)
 
-# Contract revisions describe the discovered tool surface; protocol-range
+# Contract revisions describe the required tool surface; protocol-range
 # negotiation decides whether the App and Core can communicate. Revision 195
 # adds read-only avatar reference diagnostics to revision 194. Revision 196
 # exposes MA field shapes and complete curve property readback. Revision 197
 # adds asset moves and active Scene View display controls. Revision 198 adds
-# read-only Unity Editor UI Toolkit inspection. The two additive BlendShape
-# reads also use 198. Their presence is determined by the live tool catalogue.
+# read-only Unity Editor UI Toolkit inspection. Revision 199 requires both
+# BlendShape impact and driver reads. Older revisions remain identifiable for upgrades.
 PREVIOUS_CORE_UPGRADE_MISSING_TOOLS = BLENDSHAPE_FACT_TOOL_NAMES | frozenset(
     {"vrc_scan_avatar_reference_diagnostics", "vrc_move_asset", "vrc_get_scene_view_display", "vrc_restore_scene_view_shaded", "vrc_inspect_editor_ui"}
 )
 PREVIOUS_CORE_TOOL_NAMES = EXPECTED_TOOL_NAMES - PREVIOUS_CORE_UPGRADE_MISSING_TOOLS
 PREVIOUS_CORE_TOOL_COUNT = len(PREVIOUS_CORE_TOOL_NAMES)
+
+
+def is_outdated_core_tool_contract(value: Any) -> bool:
+    revision = str(value) if type(value) in (int, str) else ""
+    try:
+        return revision.isascii() and revision.isdecimal() and int(revision) < int(TOOL_CONTRACT_VERSION)
+    except ValueError:
+        return False
 
 # These tools are direct reads with no effect controls to inspect.
 READ_ONLY_TOOL_NAMES = BLENDSHAPE_FACT_TOOL_NAMES | frozenset(

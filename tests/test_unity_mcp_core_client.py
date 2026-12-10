@@ -28,6 +28,7 @@ from unity_mcp_core_client import (
 )
 from unity_mcp_tool_contract import (
     CORE_IDENTITY,
+    CORE_UPDATE_REQUIRED_CAUSE,
     EXPECTED_TOOL_COUNT,
     EXPECTED_TOOL_NAMES,
     HANDSHAKE_PROTOCOL,
@@ -458,20 +459,6 @@ def test_stop_cancels_a_submitted_queued_write_over_the_core_connection(core_fil
 
 
 
-def _previous_contract_handler(connection, seen):
-    discover = _read_line(connection)
-    seen.append(discover)
-    _write_line(connection, {"schema": TRANSPORT_SCHEMA, "message": {"jsonrpc": "2.0", "id": 1, "result": _discovery_result(discover, tool_contract_version=PREVIOUS_CORE_TOOL_CONTRACT_VERSION)}})
-    request = _read_line(connection)
-    seen.append(request)
-    params = request["message"]["params"]
-    names = PLANNING_TOOL_NAMES if params.get("exposureLayer") == "planning" else PREVIOUS_CORE_TOOL_NAMES
-    _write_line(connection, {"schema": TRANSPORT_SCHEMA, "message": {"jsonrpc": "2.0", "id": request["message"]["id"], "result": {
-        "resultType": "complete",
-        "tools": [_tool_entry(name) for name in sorted(names)],
-    }}})
-
-
 @pytest.mark.parametrize("editor_state", ["modal", "progress", "stopped"])
 def test_gameobject_read_reports_a_modal_waits_for_progress_and_honors_stop(core_files, monkeypatch, editor_state):
     from contextlib import nullcontext
@@ -856,23 +843,50 @@ def test_pairing_uses_descriptor_binding_and_protocol_instead_of_release(core_fi
     )
 
 
-def test_previous_core_contract_uses_protocol_compatibility_without_a_second_version_gate(core_files):
+def test_previous_core_contract_exposes_compiled_identity_but_does_not_execute(core_files):
     project, descriptor_path, descriptor = core_files
     descriptor["toolCount"] = PREVIOUS_CORE_TOOL_COUNT
     descriptor["toolContractVersion"] = PREVIOUS_CORE_TOOL_CONTRACT_VERSION
-    server = FakeCore(_previous_contract_handler)
+
+    def handler(connection, seen):
+        discover = _read_line(connection)
+        seen.append(discover["message"]["method"])
+        _write_line(connection, {"schema": TRANSPORT_SCHEMA, "message": {
+            "jsonrpc": "2.0", "id": discover["message"]["id"],
+            "result": _discovery_result(discover, tool_contract_version=PREVIOUS_CORE_TOOL_CONTRACT_VERSION),
+        }})
+        request = _read_line(connection)["message"]
+        seen.append(request["method"])
+        _write_line(connection, {"schema": TRANSPORT_SCHEMA, "message": {
+            "jsonrpc": "2.0", "id": request["id"], "result": {
+                "schema": "vrcforge.core_info.v1", "resultType": "complete",
+                "coreIdentity": CORE_IDENTITY, "versionSource": "compiled_constant", "coreVersion": PRODUCT_VERSION,
+                "toolContractVersion": PREVIOUS_CORE_TOOL_CONTRACT_VERSION,
+                "projectId": descriptor["projectId"], "instanceId": descriptor["instanceId"],
+                "projectPath": str(project),
+            },
+        }})
+        with pytest.raises(RuntimeError, match="connection closed"):
+            _read_line(connection)
+
+    server = FakeCore(handler)
     _write_descriptor(descriptor_path, descriptor, server.port)
     try:
         client = UnityMcpCoreClient(project)
-        tools = client.list_tools(exposure_layer="execution")
-        assert {tool["name"] for tool in tools} == PREVIOUS_CORE_TOOL_NAMES
+        assert client.core_info()["toolContractVersion"] == PREVIOUS_CORE_TOOL_CONTRACT_VERSION
+        assert "vrc_get_property" in PREVIOUS_CORE_TOOL_NAMES
+        with pytest.raises(UnityMcpCoreError) as stopped:
+            client.call_tool("vrc_get_property", {})
+        assert stopped.value.cause_code == CORE_UPDATE_REQUIRED_CAUSE
+        assert stopped.value.status == "not_executed" and stopped.value.request_sent is False
     finally:
         server.close()
+    assert server.seen == ["server/discover", "server/core-info"]
 
 
 @pytest.mark.parametrize("exposure_layer", ["execution", "planning"])
 @pytest.mark.parametrize("truncate", [False, True])
-def test_core_190_catalogue_replays_the_actual_previous_contract(core_files, exposure_layer, truncate):
+def test_core_190_catalogue_requires_upgrade_regardless_of_advertised_count(core_files, exposure_layer, truncate):
     fixture = json.loads(
         (Path(__file__).parent / "fixtures" / "core_contract_190.json").read_text(encoding="utf-8")
     )
@@ -881,8 +895,6 @@ def test_core_190_catalogue_replays_the_actual_previous_contract(core_files, exp
     # The archived list contains the publicly exposed tools. The Editor's
     # descriptor counts the two backend scan-scope tools as well.
     advertised = sorted([*names, *SCAN_SCOPE_TOOL_NAMES])
-    returned = advertised[1:] if truncate else advertised
-
     def handler(connection, seen):
         discover = _read_line(connection)
         seen.append(discover)
@@ -890,25 +902,19 @@ def test_core_190_catalogue_replays_the_actual_previous_contract(core_files, exp
             "jsonrpc": "2.0", "id": 1,
             "result": _discovery_result(discover, tool_contract_version=version),
         }})
-        request = _read_line(connection)
-        seen.append(request)
-        _write_line(connection, {"schema": TRANSPORT_SCHEMA, "message": {
-            "jsonrpc": "2.0", "id": request["message"]["id"],
-            "result": {"resultType": "complete", "tools": [_tool_entry(name) for name in returned]},
-        }})
+        with pytest.raises(RuntimeError, match="connection closed"):
+            _read_line(connection)
 
     project, descriptor_path, descriptor = core_files
-    descriptor.update(toolCount=len(advertised), toolContractVersion=version)
+    descriptor.update(toolCount=len(advertised) - truncate, toolContractVersion=version)
     server = FakeCore(handler)
     _write_descriptor(descriptor_path, descriptor, server.port)
     try:
         client = UnityMcpCoreClient(project)
-        tools = client.list_tools(exposure_layer=exposure_layer)
-        expected_returned = [
-            name for name in names
-            if name in returned and (exposure_layer == "execution" or name in PLANNING_TOOL_NAMES)
-        ]
-        assert [tool["name"] for tool in tools] == expected_returned
+        with pytest.raises(UnityMcpCoreError) as stopped:
+            client.list_tools(exposure_layer=exposure_layer)
+        assert stopped.value.cause_code == CORE_UPDATE_REQUIRED_CAUSE
+        assert stopped.value.details["toolContractVersion"] == "190"
     finally:
         server.close()
 

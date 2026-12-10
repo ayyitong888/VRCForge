@@ -1274,6 +1274,8 @@ export type UnityReadiness = {
   versionMismatch?: {
     appVersion: string;
     coreVersion: string;
+    toolContractVersion?: string;
+    requiredToolContractVersion?: string;
     relation: "core_older" | "app_older" | "unknown";
     action: "update_core" | "update_app" | "reinstall_pair";
   };

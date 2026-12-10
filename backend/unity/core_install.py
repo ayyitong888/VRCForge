@@ -21,6 +21,7 @@ from backend.common.values import ensure_dict
 from backend.tools.contracts import AgentGatewayError
 from backend.workspace import processes as workspace_processes, projects as workspace_projects
 from unity_mcp_core_client import probe_unity_mcp_core_diagnostics
+from unity_mcp_tool_contract import CORE_UPDATE_REQUIRED_CAUSE, CORE_UPDATE_REQUIRED_MESSAGE, is_outdated_core_tool_contract
 
 
 def _resolve_install_source_assets() -> Path:
@@ -588,7 +589,7 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     error_count = error_count if type(error_count) is int and error_count >= 0 else None
     is_compiling = (compile_snapshot or {}).get("isCompiling") is True
     capture_complete = (compile_snapshot or {}).get("captureComplete") is True
-    from core_upgrade_readiness import compile_snapshot_is_fresh, snapshot_captured_after
+    from core_upgrade_readiness import compile_snapshot_is_fresh, core_update_action, snapshot_captured_after
     after_install = snapshot_captured_after(compile_snapshot, installed_at_value)
     after_refresh = snapshot_captured_after(compile_snapshot, refreshed_at)
     freshness_boundary = installed_at_value or refreshed_at
@@ -636,6 +637,15 @@ def core_upgrade_status_sync(params: dict[str, Any]) -> dict[str, Any]:
     connection_refused = any(text in transport_error for text in ("winerror 10061", "connection refused", "actively refused"))
     if status == "waiting_for_domain_reload" or (status == "core_unreachable" and connection_refused):
         startup_route = _unity_core_startup_route(project_path, expected, params)
+        installed = startup_route.get("installedCoreIdentity")
+        if (status == "waiting_for_domain_reload" and not freshness_boundary and handshake_verified
+                and (core_info or {}).get("versionSource") == "compiled_constant"
+                and is_outdated_core_tool_contract((core_info or {}).get("toolContractVersion"))
+                and not is_outdated_core_tool_contract(expected["toolContractVersion"])
+                and (installed is None or is_outdated_core_tool_contract(installed.get("toolContractVersion")))):
+            status = CORE_UPDATE_REQUIRED_CAUSE
+            startup_route.update(reason=CORE_UPDATE_REQUIRED_MESSAGE,
+                                 recommendedAction="update_core", nextAction=core_update_action(project_path))
     elif status == "waiting_for_core_read":
         startup_route = _unity_core_status_retry(project_path, params)
     elif status == "core_read_incomplete":

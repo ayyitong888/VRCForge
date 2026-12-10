@@ -21,7 +21,10 @@ from tests.test_unity_mcp_core_client import (
 )
 from tests.test_unity_mcp_core_client import core_files as core_files
 from unity_mcp_core_client import UnityMcpCoreClient, UnityMcpCoreError
-from unity_mcp_tool_contract import BLENDSHAPE_FACT_TOOL_NAMES, EXPECTED_TOOL_NAMES, PLANNING_TOOL_NAMES, is_direct_read_call
+from unity_mcp_tool_contract import (
+    BLENDSHAPE_FACT_TOOL_NAMES, CORE_UPDATE_REQUIRED_CAUSE, EXPECTED_TOOL_NAMES, PLANNING_TOOL_NAMES,
+    TOOL_CONTRACT_VERSION, is_direct_read_call,
+)
 from unity_read_input_schemas import UNITY_READ_TOOL_INPUT_SCHEMAS
 
 
@@ -31,39 +34,44 @@ KIND = "sibling_and_driver_check"
 
 
 @pytest.mark.parametrize("exposure_layer", ["planning", "execution"])
-@pytest.mark.parametrize("advertises_pair", [False, True])
-def test_catalogue_discovers_blendshape_capability_on_same_contract_revision(core_files, advertises_pair, exposure_layer):
+@pytest.mark.parametrize("revision", ["198", TOOL_CONTRACT_VERSION])
+def test_catalogue_requires_the_current_blendshape_revision(core_files, revision, exposure_layer):
     project, descriptor_path, descriptor = core_files
     names = PLANNING_TOOL_NAMES if exposure_layer == "planning" else EXPECTED_TOOL_NAMES
-    advertised = names if advertises_pair else names - BLENDSHAPE_FACT_TOOL_NAMES
 
     def handler(connection, seen):
         discovery = _read_line(connection)
         seen.append(discovery)
         _write_line(connection, {"schema": TRANSPORT_SCHEMA, "message": {
             "jsonrpc": "2.0", "id": discovery["message"]["id"],
-            "result": _discovery_result(discovery, tool_contract_version="198"),
+            "result": _discovery_result(discovery, tool_contract_version=revision),
         }})
+        if revision == "198":
+            with pytest.raises(RuntimeError, match="connection closed"):
+                _read_line(connection)
+            return
         request = _read_line(connection)["message"]
         seen.append(request)
         assert request["method"] == "tools/list" and request["params"]["exposureLayer"] == exposure_layer
         _write_line(connection, {"schema": TRANSPORT_SCHEMA, "message": {
             "jsonrpc": "2.0", "id": request["id"],
-            "result": {"resultType": "complete", "tools": [_tool_entry(name) for name in sorted(advertised)]},
+            "result": {"resultType": "complete", "tools": [_tool_entry(name) for name in sorted(names)]},
         }})
 
     core = FakeCore(handler)
     _write_descriptor(descriptor_path, descriptor, core.port)
     try:
         client = UnityMcpCoreClient(project)
-        discovered = {tool["name"] for tool in client.list_tools(exposure_layer=exposure_layer)}
-        assert discovered == advertised
-        assert "vrc_export_blendshapes" in discovered
-        if exposure_layer == "execution" and not advertises_pair:
-            for name in BLENDSHAPE_FACT_TOOL_NAMES:
-                with pytest.raises(UnityMcpCoreError) as exc:
-                    client.call_tool(name)
-                assert exc.value.cause_code == "unity_core_tool_unavailable"
+        if revision == "198":
+            with pytest.raises(UnityMcpCoreError) as exc:
+                client.list_tools(exposure_layer=exposure_layer)
+            assert exc.value.cause_code == CORE_UPDATE_REQUIRED_CAUSE
+            assert exc.value.request_sent is False
+            assert exc.value.details["toolContractVersion"] == "198"
+        else:
+            discovered = {tool["name"] for tool in client.list_tools(exposure_layer=exposure_layer)}
+            assert discovered == names
+            assert BLENDSHAPE_FACT_TOOL_NAMES <= discovered
     finally:
         core.close()
 

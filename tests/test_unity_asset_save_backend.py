@@ -19,7 +19,7 @@ from unity_write_input_schemas import EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS
 
 
 def test_single_asset_save_has_matching_inner_and_external_tool_surface() -> None:
-    assert TOOL_CONTRACT_VERSION == "198"
+    assert TOOL_CONTRACT_VERSION == "199"
     assert PREVIOUS_CORE_TOOL_CONTRACT_VERSION == "194"
     assert "vrc_save_asset" in EXPECTED_TOOL_NAMES
     assert "vrc_save_asset" in write_contract.VRCFORGE_UNITY_MCP_WRITE_ALLOWLIST
