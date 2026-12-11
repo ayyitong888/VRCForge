@@ -27,6 +27,8 @@ def test_pytest_isolates_inherited_dashboard_profile_before_collection(tmp_path)
     probe.write_text(
         """
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 from backend.host import composition as server
@@ -37,8 +39,14 @@ from tools.vrcforge_agent_mcp_stdio import VRCForgeBridge
 inherited = Path(os.environ["VRCFORGE_TEST_INHERITED_PROFILE"])
 selection = workspace_selection.PROJECT_SNAPSHOT_SELECTION.selection_path
 assert not selection.is_relative_to(inherited)
+assert os.environ["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] == "false"
 
 def test_dashboard_profile_is_isolated(tmp_path):
+    subprocess.run(
+        [sys.executable, "-c",
+         "import os; assert os.environ['DOTNET_ADD_GLOBAL_TOOLS_TO_PATH'] == 'false'"],
+        check=True,
+    )
     runtime = paths.USER_DATA_DIR.parent
     for path in (selection, server.CONFIG_PATH, server.LOG_DIR, server.ARTIFACTS_DIR):
         assert path.is_relative_to(runtime)
@@ -65,6 +73,7 @@ def test_dashboard_profile_is_isolated(tmp_path):
     )
     env = os.environ | {
         "VRCFORGE_TEST_INHERITED_PROFILE": str(inherited),
+        "DOTNET_ADD_GLOBAL_TOOLS_TO_PATH": "true",
         "LOCALAPPDATA": str(inherited),
         "APPDATA": str(inherited),
         "VRCFORGE_USER_DATA_DIR": str(inherited),

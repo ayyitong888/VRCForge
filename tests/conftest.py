@@ -39,6 +39,8 @@ def pytest_configure(config: pytest.Config) -> None:
     if os.name == "nt" and site.ENABLE_USER_SITE:
         # Windows Python also uses APPDATA to locate installed dependencies.
         environment.setenv("PYTHONUSERBASE", site.getuserbase())
+    # A fresh .NET CLI home must not add its tools directory to the real user PATH.
+    environment.setenv("DOTNET_ADD_GLOBAL_TOOLS_TO_PATH", "false")
     environment.setenv("LOCALAPPDATA", str(root / "AppData" / "Local"))
     environment.setenv("APPDATA", str(root / "AppData" / "Roaming"))
     environment.setenv("CODEX_HOME", str(root / "connectors" / "codex"))
