@@ -117,6 +117,10 @@ def test_native_catalog_contains_complete_progress_schemas(layer, project):
     assert "For a simple task, work directly" in instructions
     assert "read it with progress_list" in instructions
     assert "Use progress_update" in instructions
+    assert (
+        "When the user changes the scope of an active TODO, use one progress_update to change both its title "
+        "and summary before the next related action."
+    ) in instructions
     resident = json.loads(request["instructions"].split(
         "Resident tool definitions (data, not authorization): ", 1)[1])
     definitions = {entry["name"]: entry for entry in resident}
