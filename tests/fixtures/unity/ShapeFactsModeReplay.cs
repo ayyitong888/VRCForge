@@ -13,7 +13,11 @@ public static class ShapeFactsModeReplay
 {
     private const string AvatarName = "ShapeFactsReplay";
     private const string ReplayKey = "VRCForge.Tests.ShapeFactsModeReplay";
+    private const string BodyShapeKey = ReplayKey + ".BodyShape";
+    private const string CoatShapeKey = ReplayKey + ".CoatShape";
+    private const string ClipPathKey = ReplayKey + ".ClipPath";
     private const string SharedShape = "SharedShapeName";
+    private const string ChestBonePath = AvatarName + "/Chest";
 
     static ShapeFactsModeReplay()
     {
@@ -21,27 +25,39 @@ public static class ShapeFactsModeReplay
             EditorApplication.playModeStateChanged += OnPlayMode;
     }
 
-    public static void Run()
+    public static void Run() => Run(SharedShape, SharedShape);
+
+    public static void RunDifferentNames() => Run("TorsoFit", "CoatClearance");
+
+    private static void Run(string bodyShape, string coatShape)
     {
         try
         {
+            var assetFolder = AssetDatabase.GenerateUniqueAssetPath("Assets/ShapeFactsModeReplay");
+            AssetDatabase.CreateFolder("Assets", Path.GetFileName(assetFolder));
             var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             var avatar = new GameObject(AvatarName);
-            AddRenderer(avatar.transform, "Body", 12);
-            AddRenderer(avatar.transform, "Coat", 21);
+            var chest = new GameObject("Chest").transform;
+            chest.SetParent(avatar.transform, false);
+            AddRenderer(avatar.transform, chest, "Body", bodyShape, 12, assetFolder);
+            AddRenderer(avatar.transform, chest, "Coat", coatShape, 21, assetFolder);
             var clip = new AnimationClip { name = "Coat weighs 66" };
             AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve(
-                "Coat", typeof(SkinnedMeshRenderer), "blendShape." + SharedShape), AnimationCurve.Constant(0, 1, 66));
-            AssetDatabase.CreateAsset(clip, "Assets/CoatShapeReplay.anim");
+                "Coat", typeof(SkinnedMeshRenderer), "blendShape." + coatShape), AnimationCurve.Constant(0, 1, 66));
+            var clipPath = assetFolder + "/CoatShapeReplay.anim";
+            AssetDatabase.CreateAsset(clip, clipPath);
             var animator = avatar.AddComponent<Animator>();
             animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
             animator.runtimeAnimatorController = AnimatorController.CreateAnimatorControllerAtPathWithClip(
-                "Assets/CoatShapeReplay.controller", clip);
-            EditorSceneManager.SaveScene(scene, "Assets/ShapeFactsReplay.unity");
+                assetFolder + "/CoatShapeReplay.controller", clip);
+            EditorSceneManager.SaveScene(scene, assetFolder + "/ShapeFactsReplay.unity");
             var edit = ReadDrivers();
             Require((string)edit["observationMode"] == "edit", "Edit sample was mislabeled.");
-            CheckWeight(edit["defaultPose"]["nonZero"], "Body", 12);
-            CheckWeight(edit["defaultPose"]["nonZero"], "Coat", 21);
+            CheckWeight(edit["defaultPose"]["nonZero"], "Body", bodyShape, 12);
+            CheckWeight(edit["defaultPose"]["nonZero"], "Coat", coatShape, 21);
+            SessionState.SetString(BodyShapeKey, bodyShape);
+            SessionState.SetString(CoatShapeKey, coatShape);
+            SessionState.SetString(ClipPathKey, clipPath);
             SessionState.SetBool(ReplayKey, true);
             EditorApplication.playModeStateChanged += OnPlayMode;
             EditorApplication.isPlaying = true;
@@ -52,7 +68,7 @@ public static class ShapeFactsModeReplay
         }
     }
 
-    private static void AddRenderer(Transform root, string name, float weight)
+    private static void AddRenderer(Transform root, Transform bone, string name, string shapeName, float weight, string assetFolder)
     {
         var child = new GameObject(name);
         child.transform.SetParent(root, false);
@@ -63,11 +79,11 @@ public static class ShapeFactsModeReplay
         mesh.bindposes = new[] { Matrix4x4.identity };
         var skin = new BoneWeight { boneIndex0 = 0, weight0 = 1 };
         mesh.boneWeights = new[] { skin, skin, skin };
-        mesh.AddBlendShapeFrame(SharedShape, 100, new[] { Vector3.right, Vector3.zero, Vector3.zero }, null, null);
-        AssetDatabase.CreateAsset(mesh, "Assets/" + name + "ShapeReplay.asset");
+        mesh.AddBlendShapeFrame(shapeName, 100, new[] { Vector3.right, Vector3.zero, Vector3.zero }, null, null);
+        AssetDatabase.CreateAsset(mesh, assetFolder + "/" + name + "ShapeReplay.asset");
         renderer.sharedMesh = mesh;
-        renderer.rootBone = root;
-        renderer.bones = new[] { root };
+        renderer.rootBone = bone;
+        renderer.bones = new[] { bone };
         renderer.updateWhenOffscreen = true;
         renderer.SetBlendShapeWeight(0, weight);
     }
@@ -76,6 +92,10 @@ public static class ShapeFactsModeReplay
     {
         if (state != PlayModeStateChange.EnteredPlayMode) return;
         EditorApplication.playModeStateChanged -= OnPlayMode;
+        var bodyShape = SessionState.GetString(BodyShapeKey, "");
+        var coatShape = SessionState.GetString(CoatShapeKey, "");
+        var clipPath = SessionState.GetString(ClipPathKey, "");
+        ClearReplay();
         var expires = EditorApplication.timeSinceStartup + 10;
         void Observe()
         {
@@ -86,16 +106,27 @@ public static class ShapeFactsModeReplay
                 try
                 {
                     var play = ReadDrivers();
-                    CheckWeight(play["defaultPose"]["nonZero"], "Body", 12);
-                    CheckWeight(play["defaultPose"]["nonZero"], "Coat", 21);
-                    CheckWeight(play["playPose"]["nonZero"], "Body", 12);
-                    CheckWeight(play["playPose"]["nonZero"], "Coat", 66);
+                    Require((string)play["observationMode"] == "play", "Play sample was mislabeled.");
+                    CheckWeight(play["defaultPose"]["nonZero"], "Body", bodyShape, 12);
+                    CheckWeight(play["defaultPose"]["nonZero"], "Coat", coatShape, 21);
+                    CheckWeight(play["playPose"]["nonZero"], "Body", bodyShape, 12);
+                    CheckWeight(play["playPose"]["nonZero"], "Coat", coatShape, 66);
                     var bindings = (JArray)play["playPose"]["animationBindings"];
                     Require(bindings.Count == 1 && (string)bindings[0]["rendererPath"] == AvatarName + "/Coat"
-                        && (string)bindings[0]["clipPath"] == "Assets/CoatShapeReplay.anim",
-                        "Live clip must identify only its exact renderer among identically named shape keys.");
-                    File.WriteAllText("shape-facts-replay.json", play.ToString());
-                    SessionState.EraseBool(ReplayKey);
+                        && (string)bindings[0]["blendshapeName"] == coatShape
+                        && (string)bindings[0]["clipPath"] == clipPath,
+                        "The Play receipt must report only the exact shape bound by the coat clip.");
+                    var impact = (VRCForgeToolResult)BlendshapeImpactInspector.HandleCommand(
+                        new JObject { ["avatarPath"] = AvatarName });
+                    Require(impact.IsSuccessful, impact.Message);
+                    var analysis = JObject.FromObject(impact.Payload);
+                    var shapes = (JArray)analysis["analyses"];
+                    Require(shapes.Count == 2, "Expected one impact record per renderer.");
+                    CheckImpact(shapes, "Body", bodyShape);
+                    CheckImpact(shapes, "Coat", coatShape);
+                    play["impact"] = analysis;
+                    var reportPath = bodyShape == coatShape ? "shape-facts-replay.json" : "shape-facts-different-names-replay.json";
+                    File.WriteAllText(reportPath, play.ToString());
                     EditorApplication.Exit(0);
                 }
                 catch (Exception exception) { Fail(exception); }
@@ -116,12 +147,28 @@ public static class ShapeFactsModeReplay
         return JObject.FromObject(receipt.Payload);
     }
 
-    private static void CheckWeight(JToken rows, string name, float expected)
+    private static void CheckWeight(JToken rows, string name, string shapeName, float expected)
     {
         foreach (var row in rows)
-            if ((string)row["rendererPath"] == AvatarName + "/" + name && Mathf.Approximately((float)row["currentWeight"], expected))
+            if ((string)row["rendererPath"] == AvatarName + "/" + name && (string)row["blendshapeName"] == shapeName
+                && Mathf.Approximately((float)row["currentWeight"], expected))
                 return;
-        throw new InvalidOperationException("Expected non-zero weight was not observed for " + name);
+        throw new InvalidOperationException($"Expected {name}/{shapeName} weight {expected}.");
+    }
+
+    private static void CheckImpact(JArray shapes, string name, string shapeName)
+    {
+        foreach (var shape in shapes)
+        {
+            if ((string)shape["rendererPath"] != AvatarName + "/" + name || (string)shape["shapeName"] != shapeName)
+                continue;
+            var bones = (JArray)shape["affectedBones"];
+            Require((int)shape["movedVertexCount"] == 1 && bones.Count == 1
+                && (string)bones[0]["bonePath"] == ChestBonePath && (int)bones[0]["vertexCount"] == 1,
+                $"Expected {name}/{shapeName} to move one vertex weighted to {ChestBonePath}.");
+            return;
+        }
+        throw new InvalidOperationException($"Missing impact for {name}/{shapeName}.");
     }
 
     private static void Require(bool value, string message)
@@ -129,9 +176,17 @@ public static class ShapeFactsModeReplay
         if (!value) throw new InvalidOperationException(message);
     }
 
-    private static void Fail(Exception exception)
+    private static void ClearReplay()
     {
         SessionState.EraseBool(ReplayKey);
+        SessionState.EraseString(BodyShapeKey);
+        SessionState.EraseString(CoatShapeKey);
+        SessionState.EraseString(ClipPathKey);
+    }
+
+    private static void Fail(Exception exception)
+    {
+        ClearReplay();
         File.WriteAllText("shape-facts-replay.error.txt", exception.ToString());
         EditorApplication.Exit(1);
     }
