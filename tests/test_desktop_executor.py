@@ -4,6 +4,7 @@ from backend.context import observations
 
 from backend.host.settings import configure_paths
 import io
+import json
 import struct
 import subprocess
 import tempfile
@@ -18,6 +19,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
+from backend.common.values import summarize_text
 from backend.tools.contracts import AgentGatewayError
 from backend.host.gateway import AgentGateway
 from backend.desktop.images import desktop_screenshot_attachment
@@ -180,6 +182,30 @@ class DesktopExecutorTests(unittest.TestCase):
             }, lambda: False)
             self.assertEqual(result.get("checkpointId"), "fixture-checkpoint" if hwnd == 11 else None)
         self.assertEqual(checkpoints, [11])
+
+    def test_list_windows_keeps_the_bound_editor_in_a_crowded_observation(self):
+        controller = object.__new__(WindowsDesktopController)
+        service = object.__new__(DesktopComputerUseService)
+        service._ports = SimpleNamespace(summarize_text=summarize_text)
+        windows = [
+            {"windowHandle": number, "processId": 100 + number, "title": f"Window {number}", "processPath": "app.exe"}
+            for number in range(1, 20)
+        ]
+        windows[9].update(title="Unity Hub", processPath="Unity Hub.exe")
+        windows[16].update(title="Selected project - Unity", processId=300, processPath="Unity.exe")
+        controller._enumerate_windows = lambda **_: windows
+        context = {"requiredUnityProcessId": 300, "unityDesktopWithTaskApps": True}
+
+        result = controller.execute({**context, "params": {"operation": "list_windows"}}, lambda: False)
+        observation = service.desktop_action_observation({"status": "completed", "result": result})
+        shown, _ = json.JSONDecoder().raw_decode(observation.split("windows=", 1)[1])
+        self.assertEqual([window["windowHandle"] for window in shown], [17, *range(1, 12)])
+        self.assertIn("windows truncated: shown 12 of 19", observation)
+
+        limited = controller.execute({**context, "params": {"operation": "list_windows", "limit": 1}}, lambda: False)
+        self.assertEqual([window["windowHandle"] for window in limited["windows"]], [17])
+        general = controller.execute({"params": {"operation": "list_windows", "limit": 1}}, lambda: False)
+        self.assertEqual([window["windowHandle"] for window in general["windows"]], [1])
 
     def test_step_progress_uses_each_resolved_window_before_authorization(self) -> None:
         controller = WindowsDesktopController.__new__(WindowsDesktopController)

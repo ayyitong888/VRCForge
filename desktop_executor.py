@@ -1008,6 +1008,9 @@ class WindowsDesktopController:
             process_id = int(params["processId"])
             windows = [item for item in windows if int(item.get("processId") or 0) == process_id]
         windows = [item for item in windows if self._window_allowed_in_scope(item, params)]
+        if params.get("_taskUnityProcessId") is not None:
+            # Keep the selected Editor within both the requested limit and the model's preview.
+            windows.sort(key=lambda item: not self._is_bound_unity_window(item, params))
         windows = windows[:limit]
         return {"operation": "list_windows", "count": len(windows), "windows": windows, "summary": f"Found {len(windows)} visible windows."}
 

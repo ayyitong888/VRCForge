@@ -607,8 +607,9 @@ class DesktopComputerUseService:
                     separators=(",", ":"),
                 )
             )
-        windows = [item for item in _ensure_list(result.get("windows")) if isinstance(item, dict)][:12]
-        if windows:
+        windows = [item for item in _ensure_list(result.get("windows")) if isinstance(item, dict)]
+        shown_windows = windows[:12]
+        if shown_windows:
             parts.append(
                 "windows="
                 + json.dumps(
@@ -624,11 +625,16 @@ class DesktopComputerUseService:
                             "minimized": item.get("minimized"),
                             "foreground": item.get("foreground"),
                         }
-                        for item in windows
+                        for item in shown_windows
                     ],
                     ensure_ascii=False,
                     separators=(",", ":"),
                 )
+            )
+        if len(shown_windows) < len(windows):
+            notices.append(
+                f"windows truncated: shown {len(shown_windows)} of {len(windows)} returned "
+                "(re-call list_windows with processId or titleContains to narrow the results)"
             )
         controls = [item for item in _ensure_list(result.get("controls")) if isinstance(item, dict)]
         shown_controls = controls[:80]
