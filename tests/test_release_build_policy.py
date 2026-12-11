@@ -267,6 +267,61 @@ def test_release_build_runs_unity_csharp_syntax_gate_before_building_payload() -
     assert '[int]$Matches["major"] -ge 8' in resolver
 
 
+@pytest.mark.skipif(os.name != "nt", reason="the release builder uses Windows PowerShell")
+def test_release_dotnet_commands_do_not_inherit_path_opt_in(tmp_path: Path) -> None:
+    dotnet = tmp_path / "dotnet.cmd"
+    dotnet.write_text(
+        '@echo off\n'
+        'if not "%DOTNET_ADD_GLOBAL_TOOLS_TO_PATH%"=="false" exit /b 41\n'
+        'if "%~1"=="--list-sdks" (echo 8.0.421 [fixture] & exit /b 0)\n'
+        'echo %~1\n'
+        'if "%~1"=="publish" exit /b 7\n'
+        'exit /b 0\n',
+        encoding="ascii",
+    )
+    probe = tmp_path / "probe.ps1"
+    probe.write_text(
+        r"""
+$ErrorActionPreference = "Stop"
+$source = [System.Management.Automation.Language.Parser]::ParseFile(
+    $env:VRCFORGE_RELEASE_TEST_SCRIPT, [ref]$null, [ref]$null)
+foreach ($definition in $source.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -in @("Invoke-ReleaseDotNet", "Resolve-DotNetExe")
+}, $false)) {
+    . ([scriptblock]::Create($definition.Extent.Text))
+}
+$executable = Resolve-DotNetExe
+if ($executable -ne $env:VRCFORGE_RELEASE_TEST_DOTNET) { throw "Wrong SDK fixture" }
+if ($env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH -cne "true") { throw "SDK probe changed the caller environment" }
+if ((Invoke-ReleaseDotNet $executable run --project example.csproj) -cne "run" -or $LASTEXITCODE -ne 0) {
+    throw "Run did not receive the protected environment and preserve its result"
+}
+if ((Invoke-ReleaseDotNet $executable publish example.csproj) -cne "publish" -or $LASTEXITCODE -ne 7) {
+    throw "Publish did not receive the protected environment and preserve its exit code"
+}
+if ($env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH -cne "true") { throw "Release command changed the caller environment" }
+exit 0
+""",
+        encoding="ascii",
+    )
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(probe)],
+        cwd=tmp_path,
+        env=os.environ | {
+            "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+            "DOTNET_ADD_GLOBAL_TOOLS_TO_PATH": "true",
+            "VRCFORGE_RELEASE_TEST_SCRIPT": str(REPO_ROOT / "packaging" / "build_release.ps1"),
+            "VRCFORGE_RELEASE_TEST_DOTNET": str(dotnet),
+        },
+        text=True,
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_unity_csharp_syntax_gate_rejects_invalid_source(tmp_path: Path, installed_tools_appdata: Path) -> None:
     def has_net8_sdk(candidate: str) -> bool:
         output = subprocess.run(

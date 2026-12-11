@@ -44,6 +44,18 @@ function Enter-ReleaseOperationMutex {
     }
 }
 
+function Invoke-ReleaseDotNet([string]$Executable) {
+    # A build can inherit a temporary CLI home before pytest has isolated its children.
+    $pathOption = "DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"
+    $previous = [Environment]::GetEnvironmentVariable($pathOption, "Process")
+    try {
+        [Environment]::SetEnvironmentVariable($pathOption, "false", "Process")
+        & $Executable @args
+    } finally {
+        [Environment]::SetEnvironmentVariable($pathOption, $previous, "Process")
+    }
+}
+
 function Resolve-DotNetExe {
     $command = Get-Command dotnet -ErrorAction SilentlyContinue
     $candidates = @()
@@ -56,7 +68,7 @@ function Resolve-DotNetExe {
         if (-not (Test-Path -LiteralPath $candidate)) {
             continue
         }
-        $sdks = @(& $candidate --list-sdks 2>$null)
+        $sdks = @(Invoke-ReleaseDotNet $candidate --list-sdks 2>$null)
         if ($LASTEXITCODE -ne 0) {
             continue
         }
@@ -589,7 +601,7 @@ try {
         throw "Core product version consistency gate failed. No release payload was built."
     }
     if (-not $reuseUnityPackage) {
-        & $dotnetExe run `
+        Invoke-ReleaseDotNet $dotnetExe run `
             --project .\packaging\VRCForge.CSharpSyntaxGate\VRCForge.CSharpSyntaxGate.csproj `
             --configuration Release `
             -- `
@@ -642,7 +654,7 @@ try {
     Remove-Item -LiteralPath $legacyLauncherBuildRoot -Recurse -Force -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force -Path $legacyLauncherBuildRoot | Out-Null
 
-    & $dotnetExe publish .\launcher\VRCForge.Launcher\VRCForge.Launcher.csproj `
+    Invoke-ReleaseDotNet $dotnetExe publish .\launcher\VRCForge.Launcher\VRCForge.Launcher.csproj `
         -c $Configuration `
         -r win-x64 `
         -p:Platform=x64 `
