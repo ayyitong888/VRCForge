@@ -927,6 +927,8 @@
     "send": "Send",
     "queue": "Queue",
     "queueCancellationFailed": "Some messages could not be confirmed cancelled and remain in the queue. Retry cancellation.",
+    "queueActionTimedOut": "This action timed out. The message remains here; check its status before retrying.",
+    "queueActionFailed": "This action could not be confirmed. The message remains here; check its status before retrying.",
     "steer": "Steer",
     "runtimePhase": {
       "preparing": "Preparing request",

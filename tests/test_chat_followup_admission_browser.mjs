@@ -17,6 +17,7 @@ const oldLoop=legacyReplay ? JSON.parse(readFileSync(legacyReplay,'utf8')).quest
 };
 const retired={...oldLoop,sessionId:owner.sessionId,status:'cancelled',blocking:false,needsUserAction:false,retiredLoopPause:true};
 const scenarios=[
+ ...['timeout','denied','busy'].map(name=>({name,chats:[{...owner,items:[...owner.items,restoredUser]},other],entries:[]})),
  {name:'rejection',chats:[owner,other],entries:[pending]},
  {name:'unknown',chats:[owner,other],entries:[pending]},
  {name:'recovered',chats:[{...owner,items:[...owner.items,restoredUser]},other],entries:[]},
@@ -45,6 +46,9 @@ export const requestAgentRunCancel=async()=>({ok:true});
 export const requestChatTitle=async()=>({title:'Existing owner'});
 export const recordAgentRunQueued=async(_endpoint,payload)=>{
   (window.queueWrites??=[]).push(payload);
+  if(window.fixture.name==='timeout')throw new window.ApiError('Timeout',0,undefined,'runtime_transport_timeout');
+  if(window.fixture.name==='denied')return {ok:false,accepted:false,reason:'invalid_attachment'};
+  if(window.fixture.name==='busy')return {ok:true,accepted:false,status:'backpressure',reason:'durable_store_unavailable'};
   await holdBoundary('queue-race');
   return {ok:true,accepted:true,mode:'followup',queueId:'queued-answer'};
 };
@@ -147,6 +151,17 @@ try {
    await page.evaluate(value=>window.controller.applyFollowupReceipt(value),receipt);
    await page.waitForFunction(()=>window.controller.queued.length===0);
    assert.deepEqual(await presentation(),{queued:0,sent:1,sends});
+ }
+ for(const [name,status,failure] of [['timeout','delivery_unverified','timed_out'],['denied','paused','failed'],['busy','waiting_for_resources',null]]) {
+   await page.goto(`http://127.0.0.1:${server.address().port}/?case=${name}`);
+   await page.waitForFunction(()=>window.controller?.queued[0]?.queueStatus==='delivery_unverified');
+   await page.evaluate(()=>window.controller.resumeQueuedTurns(true));
+   await page.waitForFunction(()=>window.queueWrites?.length===1);
+   const [head]=await page.evaluate(()=>window.controller.queued);
+   assert.equal(head.id,'input');
+   assert.equal(head.queueStatus,status,name);
+   assert.deepEqual(head.queueActionError,failure?{action:'enqueue',failure}:undefined);
+   assert.equal(await page.evaluate(()=>window.sends.length),0);
  }
  for(const name of ['questions-race','queue-race']) {
    await page.goto(`http://127.0.0.1:${server.address().port}/?case=${name}`);

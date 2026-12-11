@@ -202,18 +202,37 @@ export async function saveChatRecord(
   record: ChatRecordSaveRequest,
   chatSaveId = globalThis.crypto.randomUUID(),
 ): Promise<ChatSaveReceipt> {
+  const timeoutMs = 30_000;
   const body = { ...record, chatOriginId: chatStorageOriginId(), chatSaveId };
-  const submit = () => hasTauriInternals()
-    ? invokeTauriWithAbort<ChatSaveReceipt>("save_chat_record", { request: { body, timeoutMs: 60000 } })
-    : requestJson<ChatSaveReceipt>(`${endpoint}/api/app/chats/single`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
+  const deadline = performance.now() + timeoutMs;
+  const submit = () => new Promise<ChatSaveReceipt>((resolve, reject) => {
+    const remainingMs = Math.max(0, deadline - performance.now());
+    if (remainingMs <= 0) {
+      reject(new ApiError(`Chat save timed out after ${timeoutMs / 1000}s`, 0, undefined,
+        "runtime_transport_timeout", "hardError"));
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      reject(new ApiError(`Chat save timed out after ${timeoutMs / 1000}s`, 0, undefined,
+        "runtime_transport_timeout", "hardError"));
+      controller.abort();
+    }, remainingMs);
+    const request = hasTauriInternals()
+      ? invokeTauriWithAbort<ChatSaveReceipt>("save_chat_record", { request: { body, timeoutMs: Math.ceil(remainingMs) } }, controller.signal)
+      : requestJson<ChatSaveReceipt>(`${endpoint}/api/app/chats/single`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+        timeoutMs: 0,
+      });
+    void request.then(resolve, reject).finally(() => window.clearTimeout(timer));
+  });
   try {
     return await submit();
   } catch (cause) {
-    if (!(cause instanceof ApiError) || cause.status !== 0) throw cause;
+    if (!(cause instanceof ApiError) || cause.status !== 0 || cause.code === "runtime_transport_timeout") throw cause;
     return submit();
   }
 }

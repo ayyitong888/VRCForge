@@ -7,7 +7,7 @@ const { chromium } = createRequire(import.meta.url)(
   process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright",
 );
 const apiStub = `
-export const cancelAgentRunFollowup = async (_endpoint, queueId) => { window.__cancelCalls.push(queueId); if(window.__cancelFailure) throw new Error("cancel transport failed"); return {ok:true,queueId,status:window.__cancelStatus||"cancelled"}; };
+export const cancelAgentRunFollowup = async (_endpoint, queueId) => { window.__cancelCalls.push(queueId); if(window.__cancelFailure === "timed_out") throw window.__makeTimeoutError(); if(window.__cancelFailure) throw new Error("cancel transport failed"); return {ok:true,queueId,status:window.__cancelStatus||"cancelled"}; };
 export const listAgentRunFollowups = async () => ({ ok: true, items: window.__recoveryQueue || window.__durableQueue || [] });
 export const fetchAgentQuestions = async (_endpoint, params = {}) => ({
   ok: true,
@@ -52,9 +52,11 @@ const bundle = await build({
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { useState } from "react";
+import { ApiError } from "./src/lib/api/http";
 import { useChatRunController } from "./src/hooks/use-chat-run-controller";
 
 const chat = { id: "chat-fixture", sessionId: "session-fixture", items: [], title: "Existing chat" };
+window.__makeTimeoutError = () => new ApiError("timed out",0,undefined,"runtime_transport_timeout","hardError");
 let releasePersist;
 let persistCalls = 0;
 let failNextPersist = false;
@@ -191,6 +193,20 @@ try {
   await page.evaluate(async()=>{window.__cancelStatus='cancelled';await window.__controller.cancelQueuedTurns();});
   assert.equal(await page.evaluate(()=>window.__controller.queued.length),0,'confirmed cancellation removes only acknowledged message');
   assert.equal(await page.evaluate(()=>window.__providerRequests.length),1,'cancellation never dispatches another writer');
+  await page.evaluate(()=>window.__queueFixture('remove-failed','retain remove message'));
+  await page.evaluate(async()=>{window.__cancelFailure=true;await window.__removeFixtureQueued("remove-failed");});
+  assert.deepEqual(await page.evaluate(()=>window.__controller.queued[0].queueActionError), {action:"remove",failure:"failed"}, 'remove failure is exposed on the retained pending row');
+  await page.evaluate(async()=>{window.__cancelFailure="timed_out";await window.__removeFixtureQueued("remove-failed");});
+  assert.deepEqual(await page.evaluate(()=>window.__controller.queued[0].queueActionError), {action:"remove",failure:"timed_out"}, 'remove timeout is distinguished from other failures');
+  await page.evaluate(()=>{window.__cancelFailure=false;window.__cancelStatus='cancelled';});
+  await page.evaluate(async()=>{await window.__controller.editQueuedTurn("remove-failed");});
+  assert.equal(await page.evaluate(()=>window.__controller.queued.length),0,'confirmed edit cancellation removes the queued row for editing');
+  await page.evaluate(()=>window.__queueFixture('edit-failed','retain edit message'));
+  await page.evaluate(async()=>{window.__cancelFailure=true;await window.__controller.editQueuedTurn("edit-failed");});
+  assert.deepEqual(await page.evaluate(()=>window.__controller.queued[0].queueActionError), {action:"edit",failure:"failed"}, 'edit failure retains the row and identifies the failed action');
+  await page.evaluate(()=>window.__queueFixture('steer-failed','retain steer message'));
+  await page.evaluate(async()=>{window.__cancelFailure=true;await window.__steerFixtureQueued("steer-failed");});
+  assert.deepEqual(await page.evaluate(()=>window.__controller.queued.find(turn=>turn.id==='steer-failed').queueActionError), {action:"steer",failure:"failed"}, 'steer failure retains the row and identifies the failed action');
   const stoppedStream = await page.evaluate(() => {
     const runtime = window.__controller;
     const target = { sessionId: 'session-fixture', clientTurnId: 'active-turn-fixture' };

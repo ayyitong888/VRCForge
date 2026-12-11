@@ -15,6 +15,14 @@ const bundled = await build({
     import {createRoot} from 'react-dom/client';
     import {ChatWorkspace} from './src/components/chat/chat-workspace';
     window.queueCalls=[];
+    window.nextQueueActionFailure=null;
+    const finishQueueAction=async action=>{
+      if(window.delayQueueAction) await new Promise(resolve=>setTimeout(resolve,100));
+      if(window.nextQueueActionFailure?.action!==action)return "completed";
+      const outcome=window.nextQueueActionFailure.outcome;
+      window.nextQueueActionFailure=null;
+      return outcome;
+    };
     function Fixture(){
       const pending={id:'queued-turn-1',text:'待发送提示',attachments:[{id:'queued-image',name:'model.png',size:9,type:'image/png',dataUrl:'data:image/png;base64,AA=='}],queueStatus:'queued',composerQueued:true};
       const [queued,setQueued]=useState([pending]);
@@ -26,10 +34,11 @@ const bundled = await build({
       window.restoreQueue=()=>setQueued([pending]);
       window.stackQueue=()=>setQueued(Array.from({length:7},(_,index)=>({...pending,id:'stack-'+index,text:'Message '+(index+1)})));
       const [input,setInput]=useState('');
-      const edit=id=>{const turn=queued.find(turn=>turn.id===id);window.queueCalls.push({kind:'edit',id,attachments:turn.attachments});setInput(turn.text);setQueued(current=>current.filter(turn=>turn.id!==id));};
-      const remove=id=>{window.queueCalls.push({kind:'remove',id});setQueued(current=>current.filter(turn=>turn.id!==id));};
-      const steer=id=>window.queueCalls.push({kind:'steer',id});
+      const edit=async id=>{const turn=queued.find(turn=>turn.id===id);window.queueCalls.push({kind:'edit',id,attachments:turn.attachments});const outcome=await finishQueueAction('edit');if(outcome!=='completed'){setQueued(current=>current.map(item=>item.id===id?{...item,queueActionError:{action:'edit',failure:outcome}}:item));return;}setInput(turn.text);setQueued(current=>current.filter(turn=>turn.id!==id));};
+      const remove=async id=>{window.queueCalls.push({kind:'remove',id});const outcome=await finishQueueAction('remove');if(outcome!=='completed'){setQueued(current=>current.map(item=>item.id===id?{...item,queueActionError:{action:'remove',failure:outcome}}:item));return;}setQueued(current=>current.filter(turn=>turn.id!==id));};
+      const steer=async id=>{window.queueCalls.push({kind:'steer',id});const outcome=await finishQueueAction('steer');if(outcome!=='completed')setQueued(current=>current.map(item=>item.id===id?{...item,queueActionError:{action:'steer',failure:outcome}}:item));};
       return <ChatWorkspace input={input} setInput={setInput} sending={true} queueAllowed={true} onSubmit={()=>{}} onQueue={()=>{}} onSteerNow={()=>{}} onSwitchMode={()=>{}}
+        sessionHandoffSourceChatId="fixture"
         conversation={[{id:'old',type:'user',text:'已发送历史'},{id:'queued-user',type:'user',text:'待发送提示',queuedFrom:!sent,queueStatus:sent?undefined:'queued'}]}
         queued={queued} onEditQueuedTurn={edit} onRemoveQueuedTurn={remove} onSteerQueuedTurn={steer}
         agentQuestions={[]} runtimeRuns={[]} scopedPendingApprovals={[]} approvalActions={{}} activeGoal={null}
@@ -50,12 +59,22 @@ const bundled = await build({
       if(process.env.VRCFORGE_QUEUE_BASELINE) plugin.onLoad({filter:/chat-workspace\.tsx$/},()=>({loader:"tsx",contents:execFileSync("git",["show",`${process.env.VRCFORGE_QUEUE_BASELINE}:src/components/chat/chat-workspace.tsx`],{encoding:"utf8"})}));
       const mocks = {
         "./composer": 'export const Composer=(props)=>React.createElement("textarea",{"data-composer":true,"aria-label":"composer",value:props.input,onChange:()=>{}});',
+        "./agent-question-card": 'export const AgentQuestionCard=()=>null,isManualActionQuestion=()=>false;',
+        "./conversation-timeline": 'export const SharedTurnProcessHeader=()=>null;',
+        "./chat-markdown": 'export const ChatMarkdown=()=>null;',
+        "./chat-fork-boundary": 'export const ChatForkBoundary=()=>null,ChatForkCheckpointNotice=()=>null;',
+        "../ui/action-dialog": 'export const ActionDialog=()=>null;',
+        "../../hooks/use-chat-input-prediction": 'export const useChatInputPrediction=()=>({suggestion:null,onInputActivity:()=>{},dismiss:()=>{}});',
+        "../../hooks/use-composer-draft": 'export const useComposerDraftSubscription=(_store,_scope,{input,attachments})=>({input,attachments,unityCaptureRequested:false});',
+        "../../hooks/use-runtime-turn-continuation": 'export const projectAgentQuestionContinuation=()=>({}),questionContinuationCancelTarget=()=>null,questionContinuationDisplay=()=>"pending";',
+        "../../hooks/use-chat-question-sources": 'export const useChatQuestionSources=()=>({});',
+        "../../lib/chat-question-dock": 'export const useQuestionDockPresentation=()=>null;',
         "./background-goal-catch-up-card": "export const BackgroundGoalCatchUpCard=()=>null;",
         "./conversation-card": 'export const MessageDateSeparator=()=>null,StreamingPhaseStatus=()=>null;export const ConversationCard=({item})=>React.createElement("p",{"data-history-item":item?.id},item?.text||"history item");',
         "./session-handoff-card": "export const SessionHandoffCard=()=>null;",
         "./session-handoff-send": "export const SessionHandoffSend=()=>null;",
         "../approvals/scoped-pending-approval-card": "export const ScopedPendingApprovalCard=()=>null;",
-        "../ui/button": 'export const Button=({children,...props})=>React.createElement("button",props,children);',
+        "../ui/button": 'export const Button=({children,size,variant,...props})=>React.createElement("button",{...props,style:{width:size==="icon-sm"?32:undefined,height:size==="icon-sm"?32:undefined}},children);',
         "../../lib/api": "export const updateAgentGoal=async()=>({});",
         "../../lib/path-to-skill-context": "export const matchPathToSkillRuntimeOperation=()=>null;",
         "../../lib/chat-thread": "export const mergeConversationTimelineItems=x=>x;",
@@ -63,8 +82,8 @@ const bundled = await build({
       plugin.onResolve({filter:/^react-i18next$/},()=>({path:"translation",namespace:"mock"}));
       plugin.onResolve({filter:/^lucide-react$/},()=>({path:"icons",namespace:"mock"}));
       plugin.onLoad({filter:/.*/,namespace:"mock"},args=>({resolveDir:root,contents:args.path==="icons"
-        ? 'import React from "react";export const HelpCircle=()=>null,Pencil=()=>null;export const AlertTriangle=()=>null,ArrowDown=()=>null,ArrowUp=()=>null,ChevronLeft=()=>null,ChevronRight=()=>null,ListEnd=()=>null,Loader2=(props)=>React.createElement("span",props),Minus=()=>null,MoreHorizontal=()=>null,Paperclip=()=>null,Pause=()=>null,Play=()=>null,Plus=()=>null,X=()=>null;'
-        : 'export const useTranslation=()=>({t:key=>key});'}));
+        ? 'import React from "react";export const HelpCircle=()=>null,Pencil=()=>null;export const AlertTriangle=()=>null,AlertCircle=()=>null,Info=()=>null,ArrowDown=()=>null,ArrowUp=()=>null,Bot=()=>null,Check=()=>null,ChevronDown=()=>null,ChevronLeft=()=>null,ChevronRight=()=>null,CircleStop=()=>null,Clock=()=>null,ExternalLink=()=>null,Eye=()=>null,FilePlus2=()=>null,FileText=()=>null,GitFork=()=>null,Hand=()=>null,History=()=>null,ListChecks=()=>null,ListEnd=()=>null,Loader2=(props)=>React.createElement("span",props),Minus=()=>null,MoreHorizontal=()=>null,Paperclip=()=>null,Pause=()=>null,Play=()=>null,Plus=()=>null,TerminalSquare=()=>null,Wrench=()=>null,X=()=>null;'
+        : 'export const initReactI18next={};export const useTranslation=()=>({t:key=>key});'}));
       plugin.onResolve({filter:/.*/},args=>args.importer.endsWith("chat-workspace.tsx")&&mocks[args.path]
         ? {path:args.path,namespace:"pending-queue"}:undefined);
       plugin.onLoad({filter:/.*/,namespace:"pending-queue"},args=>({contents:`import React from 'react';${mocks[args.path]}`,resolveDir:root}));
@@ -77,11 +96,12 @@ try {
   const page = await browser.newPage();
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if(message.type()==="error") errors.push(message.text()); });
   await page.setContent('<div id="root"></div>');
   await page.addStyleTag({content:css+readFileSync("src/theme.css","utf8")});
   await page.addScriptTag({ content: bundled.outputFiles[0].text });
   const row = page.locator('[data-chat-pending-turn="queued-turn-1"]');
-  await row.waitFor();
+  await row.waitFor().catch(cause=>{throw new Error(`pending queue fixture did not render: ${errors.join(" | ") || cause.message}`);});
   assert.doesNotMatch(await page.locator("[data-chat-pending-queue]").innerText(), /chat\.(queued|pendingQueue)/);
   assert.equal(await page.locator("[data-chat-history-scroll] [data-history-item='queued-user']").count(), 0, "pending queued user input is hidden from sent history");
   assert.equal(await page.locator("[data-chat-history-scroll] [data-history-item='old']").innerText(), "已发送历史", "ordinary sent history remains visible");
@@ -102,6 +122,7 @@ try {
     assert.equal(preview.whiteSpace,'nowrap'); assert.equal(preview.overflow,true);
   }
   await page.evaluate(()=>window.setQueueText('待发送提示'));
+  await page.setViewportSize({width:1100,height:900});
   assert.equal(await row.locator("[data-chat-pending-turn-steer]").getAttribute("aria-label"), "chat.sendQueuedNow");
   await row.locator("[data-chat-pending-turn-steer]").click();
 
@@ -116,6 +137,21 @@ try {
     {kind:'edit',id:'queued-turn-1',attachments:[{id:'queued-image',name:'model.png',size:9,type:'image/png',dataUrl:'data:image/png;base64,AA=='}]},
     {kind:'remove',id:'queued-turn-1'},
   ]);
+  await page.evaluate(()=>{window.restoreQueue();window.nextQueueActionFailure={action:'steer',outcome:'timed_out'};});
+  await row.locator('[data-chat-pending-turn-steer]').click();
+  await row.locator('[data-chat-pending-action-status]').waitFor();
+  assert.equal(await row.locator('[data-chat-pending-action-status]').innerText(),'chat.queueActionTimedOut');
+  assert.equal(await row.count(),1,'a timed out steer keeps the original message available');
+  assert.equal(await row.locator('[data-chat-pending-turn-steer]').isDisabled(),false,'a failed action can be retried');
+  await page.evaluate(()=>window.nextQueueActionFailure={action:'edit',outcome:'failed'});
+  await row.locator('[data-chat-pending-turn-edit]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-chat-pending-action-status]')?.textContent==='chat.queueActionFailed');
+  assert.equal(await row.count(),1,'a failed edit keeps the original message queued');
+  await page.evaluate(()=>window.nextQueueActionFailure={action:'remove',outcome:'timed_out'});
+  await row.locator('[data-chat-pending-turn-remove]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-chat-pending-action-status]')?.textContent==='chat.queueActionTimedOut');
+  assert.equal(await row.count(),1,'a timed out cancellation keeps the original message queued');
+  await page.evaluate(()=>{window.nextQueueActionFailure=null;window.restoreQueue();});
   await page.evaluate(()=>window.stackQueue());
   const scroll = page.locator("[data-chat-pending-queue-scroll]");
   await page.waitForFunction(()=>document.querySelector("[data-chat-pending-queue-scroll]")?.scrollTop>0);

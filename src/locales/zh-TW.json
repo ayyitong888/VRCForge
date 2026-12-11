@@ -925,6 +925,8 @@
     "send": "發送",
     "queue": "排隊",
     "queueCancellationFailed": "部分訊息無法確認取消，已保留在佇列中。請重試取消。",
+    "queueActionTimedOut": "此操作逾時。訊息仍顯示在此處；重試前請先確認其狀態。",
+    "queueActionFailed": "無法確認此操作是否成功。訊息仍顯示在此處；重試前請先確認其狀態。",
     "steer": "追加至目前執行",
     "runtimePhase": {
       "preparing": "正在準備請求",

@@ -1,9 +1,31 @@
 """Publish each persisted timeline event and track its timing within the current turn."""
 from __future__ import annotations
 
+import sys
 import time
 from typing import Any
 from backend.agent import observe as runtime_observation
+
+
+def timed_preparation(turn_id, stage, operation, /, *args, **kwargs):
+    """Keep a start marker even when preparation never reaches the timeline."""
+    def emit(fields):
+        # Packaged stderr is captured by DiagnosticTextStream. Keep the
+        # stdio protocol clean and never log session contents or exceptions.
+        try:
+            print(f"INFO: runtime_preparation turn={turn_id} stage={stage} {fields}", file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            pass
+
+    emit("status=started")
+    started = time.perf_counter()
+    status = "failed"
+    try:
+        result = operation(*args, **kwargs)
+        status = "completed"
+        return result
+    finally:
+        emit(f"status={status} elapsedMs={(time.perf_counter() - started) * 1000:.3f}")
 
 
 def timeline_publisher(

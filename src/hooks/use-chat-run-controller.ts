@@ -101,6 +101,7 @@ export type QueuedTurn = {
   queueLaneId?: string;
   queueSequence?: number;
   queueStatus?: "steering" | "queued" | "waiting_for_resources" | "delivery_unverified" | "paused" | "cancelled";
+  queueActionError?: { action: "enqueue" | "steer" | "edit" | "remove"; failure: "timed_out" | "failed" };
   staleBranch?: boolean;
   queueTransition?: "enqueue" | "dispatch";
   /** Live composer callback, omitted from persisted queue records. */
@@ -616,6 +617,35 @@ export function useChatRunController({
     void persistChatsNow?.().catch(() => undefined);
   }
 
+  function queueFailure(cause: unknown) {
+    return cause instanceof ApiError && cause.code === "runtime_transport_timeout" ? "timed_out" as const : "failed" as const;
+  }
+
+  function rejectedEnqueue(result: { status?: string } | null, cause: unknown, action: "enqueue" | "steer") {
+    if (result?.status === "backpressure") return { queueStatus: "waiting_for_resources" as const, queueActionError: undefined };
+    // A lost response may conceal an accepted enqueue. Wait for reconciliation
+    // or an explicit retry with the same client turn ID.
+    const rejected = result || (cause instanceof ApiError && cause.status >= 400 && cause.status < 500);
+    return { queueStatus: rejected ? "paused" as const : "delivery_unverified" as const,
+      queueActionError: { action, failure: queueFailure(cause) } };
+  }
+
+  function markQueueActionError(owner: QueuedTurn, action: "enqueue" | "steer" | "edit" | "remove", cause?: unknown): void {
+    const failure = queueFailure(cause);
+    queueRef.current = queueRef.current.map((turn) => turn.id === owner.id && turn.chatId === owner.chatId
+      && turn.sessionId === owner.sessionId ? { ...turn, queueActionError: { action, failure } } : turn);
+    setQueued([...queueRef.current]);
+  }
+
+  function clearQueueActionError(owner: QueuedTurn): void {
+    queueRef.current = queueRef.current.map((turn) => {
+      if (turn.id !== owner.id || turn.chatId !== owner.chatId || turn.sessionId !== owner.sessionId) return turn;
+      const { queueActionError: _queueActionError, ...rest } = turn;
+      return rest;
+    });
+    setQueued([...queueRef.current]);
+  }
+
   async function resumeQueuedTurns(manual = false, chatId?: string): Promise<void> {
     if (!chatId) {
       const owners = new Set(queueRef.current.map((turn) => turn.chatId).filter((id): id is string => Boolean(id)));
@@ -641,6 +671,7 @@ export function useChatRunController({
       }
       if (await hasPendingParentWorkForTurn(head) || lane.sending || lane.cancellingQueue || nextQueueTurn(chatId) !== head) return;
       if (head.queueStatus === "waiting_for_resources" || head.queueStatus === "delivery_unverified" || !head.queueId) {
+        let requestError: unknown;
         const result = await recordAgentRunQueued(endpoint, {
           sessionId: head.sessionId,
           laneId: head.queueLaneId || head.chatId,
@@ -657,12 +688,14 @@ export function useChatRunController({
           projectRoot: head.projectPath,
           projectType: head.projectType,
         }).catch((cause) => {
-
+          requestError = cause;
           return null;
         });
         if (lane.sending || lane.cancellingQueue || nextQueueTurn(chatId) !== head) return;
         if (!result?.accepted || result.mode !== "followup" || !result.queueId) {
-          markQueuedTurnStatus(head, "waiting_for_resources");
+          const feedback = rejectedEnqueue(result, requestError, "enqueue");
+          head.queueActionError = feedback.queueActionError;
+          markQueuedTurnStatus(head, feedback.queueStatus);
           return;
         }
         if (result.status === "acked") {
@@ -948,6 +981,7 @@ export function useChatRunController({
       const dispatchQueuedAt = performance.now();
       const pendingDispatches = ++lane.pendingDispatches;
       trace("dispatch_wait_started", { targetClientTurnId, pendingDispatches });
+      let dispatchError: unknown;
       const dispatch = lane.dispatchTail
         .catch(() => undefined)
         .then(async () => {
@@ -992,7 +1026,7 @@ export function useChatRunController({
             if (result?.accepted !== true) trace("rpc_rejected", { targetClientTurnId });
             return result;
           } catch (cause) {
-
+            dispatchError = cause;
             trace("rpc_failed", {
               targetClientTurnId,
               durationMs: performance.now() - rpcStartedAt,
@@ -1029,7 +1063,7 @@ export function useChatRunController({
          await reservation.decision;
          return "failed";
        }
-       const backpressured = queueResult?.accepted !== true;
+       const admitted = queueResult?.accepted === true;
        lane.arbitration.settle(turn.id, {
          acceptedSteer: queueResult?.accepted === true && queueResult.mode === "steer",
          stopRequested: stoppingOwner(),
@@ -1056,8 +1090,9 @@ export function useChatRunController({
          ...queuedTurn,
          queueId: queueResult?.queueId,
          queueSequence: queueResult?.sequence,
-         queueStatus: stoppingOwner() || queueResult?.status === "paused"
-           ? "paused" : backpressured ? "waiting_for_resources" : "queued",
+         ...(!admitted && !stoppingOwner()
+           ? rejectedEnqueue(queueResult, dispatchError, targetClientTurnId ? "steer" : "enqueue")
+           : { queueStatus: stoppingOwner() || queueResult?.status === "paused" ? "paused" as const : "queued" as const }),
         };
        steerIntentRef.current.delete(turn.id);
        queueRef.current.push(durableTurn);
@@ -1075,7 +1110,7 @@ export function useChatRunController({
       // The active run may have reached its finally block while the queue
       // request was in flight. In that race, take ownership of this queued
       // turn immediately if this chat no longer has a foreground runner.
-       if (!backpressured && !lane.stopping && !lane.sending && nextQueueTurn(visibleOwnerChatId) === durableTurn) {
+       if (admitted && !lane.stopping && !lane.sending && nextQueueTurn(visibleOwnerChatId) === durableTurn) {
          dequeueTurn(durableTurn);
         setQueued([...queueRef.current]);
         lane.arbitration.runnerStarted();
@@ -1223,6 +1258,7 @@ export function useChatRunController({
     await preserveLocalInput(endpoint, ownerChatId, turn.id);
     trace("rpc_started", { requestedDeliveryMode: "queue" });
     const rpcStartedAt = performance.now();
+    let enqueueError: unknown;
     const result = await recordAgentRunQueued(endpoint, {
       sessionId: queuedTurn.sessionId,
       laneId: queuedTurn.queueLaneId,
@@ -1239,7 +1275,7 @@ export function useChatRunController({
       projectRoot: queuedTurn.projectPath,
       projectType: queuedTurn.projectType,
     }).catch((cause) => {
-
+      enqueueError = cause;
       trace("rpc_failed", {
         requestedDeliveryMode: "queue",
         durationMs: performance.now() - rpcStartedAt,
@@ -1253,11 +1289,9 @@ export function useChatRunController({
       accepted: result?.accepted === true,
       mode: result?.mode,
     });
-    if (!result) {
-      queuedTurn.queueStatus = "delivery_unverified";
-    } else if (result.accepted !== true || result.mode !== "followup" || !result.queueId) {
+    if (!result?.accepted || result.mode !== "followup" || !result.queueId) {
       trace("rpc_rejected", { requestedDeliveryMode: "queue" });
-      queuedTurn.queueStatus = "waiting_for_resources";
+      Object.assign(queuedTurn, rejectedEnqueue(result, enqueueError, "enqueue"));
     } else {
       queuedTurn.queueId = result.queueId;
       queuedTurn.queueSequence = result.sequence;
@@ -1307,16 +1341,29 @@ export function useChatRunController({
     if (owner) await recordLocalChatInput(targetEndpoint, owner, clientTurnId, isStoredOwner?.(chatId)).catch(reportChatSaveError);
   }
 
-  async function removeQueuedTurn(turnId: string, ownerChatId?: string): Promise<boolean> {
+  async function removeQueuedTurn(turnId: string, ownerChatId?: string, action: "remove" | "edit" = "remove"): Promise<boolean> {
     const turn = queueRef.current.find((candidate) => candidate.id === turnId
       && (!ownerChatId || candidate.chatId === ownerChatId));
     if (!turn) return false;
-    if (!turn.queueId && turn.queueStatus === "delivery_unverified") return false;
+    clearQueueActionError(turn);
+    if (!turn.queueId && turn.queueStatus === "delivery_unverified") {
+      markQueueActionError(turn, action);
+      return false;
+    }
     if (turn.queueId) {
-      const cancelled = await cancelAgentRunFollowup(endpoint, turn.queueId, {
-        sessionId: turn.queueLaneId || turn.chatId || "",
-      }).catch(() => null);
-      if (cancelled?.status !== "cancelled") return false;
+      let cancelled: Awaited<ReturnType<typeof cancelAgentRunFollowup>> | null;
+      try {
+        cancelled = await cancelAgentRunFollowup(endpoint, turn.queueId, {
+          sessionId: turn.queueLaneId || turn.chatId || "",
+        });
+      } catch (cause) {
+        markQueueActionError(turn, action, cause);
+        return false;
+      }
+      if (cancelled.status !== "cancelled") {
+        markQueueActionError(turn, action);
+        return false;
+      }
     }
     queueRef.current = queueRef.current.filter((candidate) => candidate.id !== turnId || candidate.chatId !== turn.chatId
       || candidate.sessionId !== turn.sessionId || candidate.queueId !== turn.queueId);
@@ -1344,7 +1391,7 @@ export function useChatRunController({
   async function editQueuedTurn(turnId: string, ownerChatId?: string): Promise<QueuedTurn | null> {
     const current = queueRef.current.find((candidate) => candidate.id === turnId
       && (!ownerChatId || candidate.chatId === ownerChatId));
-    if (!current || !await removeQueuedTurn(turnId, ownerChatId)) return null;
+    if (!current || !await removeQueuedTurn(turnId, ownerChatId, "edit")) return null;
     // Editing withdraws the queued send; only a new composer submission sends it again.
     return current;
   }
@@ -1353,17 +1400,30 @@ export function useChatRunController({
     const current = queueRef.current.find((candidate) => candidate.id === turnId
       && (!ownerChatId || candidate.chatId === ownerChatId));
     if (!current || current.staleBranch) return "failed";
-    if (current.queueStatus === "delivery_unverified" && !current.queueId) return "failed";
+    clearQueueActionError(current);
+    if (current.queueStatus === "delivery_unverified" && !current.queueId) {
+      markQueueActionError(current, "steer");
+      return "failed";
+    }
     const chatId = current.chatId || current.queueLaneId;
     const saved = getChatById(chatId || "")?.items.find(item => item.type === "user" && item.clientTurnId === turnId);
     const relayItem = saved?.type === "user" && relayAttribution(saved) ? saved
       : isAgentRelayInput(current.id) ? { ...current.relayAttribution, id: `user-${current.id}`,
         type: "user" as const, text: current.text, clientTurnId: current.id } : undefined;
     if (current.queueId) {
-      const cancelled = await cancelAgentRunFollowup(endpoint, current.queueId, {
-        sessionId: current.queueLaneId || current.chatId || "",
-      }).catch(() => null);
-      if (cancelled?.status !== "cancelled") return "failed";
+      let cancelled: Awaited<ReturnType<typeof cancelAgentRunFollowup>> | null;
+      try {
+        cancelled = await cancelAgentRunFollowup(endpoint, current.queueId, {
+          sessionId: current.queueLaneId || current.chatId || "",
+        });
+      } catch (cause) {
+        markQueueActionError(current, "steer", cause);
+        return "failed";
+      }
+      if (cancelled.status !== "cancelled") {
+        markQueueActionError(current, "steer");
+        return "failed";
+      }
     }
     queueRef.current = queueRef.current.filter((candidate) => candidate.id !== turnId || candidate.chatId !== current.chatId
       || candidate.sessionId !== current.sessionId || candidate.queueId !== current.queueId);

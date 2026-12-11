@@ -78,6 +78,10 @@ let rejectNext = false;
 let fullReads = 0;
 let postCount = 0;
 const persistedTitles = [];
+let hangNextSaveAttempts = 0;
+const lateSaveReplies = [];
+const completedSaveIds = new Map();
+const saveBodies = [];
 let releaseFirstPost;
 let firstPostHeld;
 const firstPostStarted = new Promise((resolve) => { firstPostHeld = resolve; });
@@ -86,6 +90,21 @@ const source = () => ({ storeId: "chat.app", scope: "app", exists: true, digest:
 const shapeOf = (value) => value && typeof value === "object" && !Array.isArray(value)
   ? Object.fromEntries(Object.entries(value).filter(([key]) => key !== "items").map(([key, child]) => [key, shapeOf(child)]))
   : true;
+function commitChatSave(body) {
+  assert.equal(body.chatId, chat.id);
+  if (body.chatPatch?.baseDigest !== digest()) return undefined;
+  assert.deepEqual(body.sourceRevisions, [source()]);
+  chat = jsonPatch.applyPatch(chat, body.chatPatch.metadataPatch, true, false).newDocument;
+  const byId = new Map(chat.items.map(item => [item.id, item]));
+  for (const id of Object.keys(body.chatPatch.newItems)) assert.ok(!byId.has(id), "existing row must be patched");
+  chat.items = body.chatPatch.itemOrder.map(id => body.chatPatch.newItems[id] ??
+    jsonPatch.applyPatch(byId.get(id), body.chatPatch.itemPatches[id] ?? [], true, false).newDocument);
+  persistedTitles.push(chat.title);
+  return {
+    ok: true, sourceRevisions: [source()], chatDigests: { [chat.id]: digest() },
+    chatMetadataShapes: { [chat.id]: shapeOf(chat) },
+  };
+}
 const server = createServer(async (request, response) => {
   const url = new URL(request.url, "http://127.0.0.1");
   if (request.url === "/fixture.js") {
@@ -112,11 +131,22 @@ const server = createServer(async (request, response) => {
     }));
     return;
   }
+  if (url.pathname === "/fixture/state") {
+    response.setHeader("Content-Type", "application/json");
+    response.end(JSON.stringify({ postCount, title: chat.title, itemCount: chat.items.length, persistedTitles }));
+    return;
+  }
   if (url.pathname === "/api/app/chats/single" && request.method === "POST") {
     let raw = "";
     for await (const chunk of request) raw += chunk;
     const body = JSON.parse(raw);
     postCount += 1;
+    saveBodies.push({ chatOriginId: body.chatOriginId, chatSaveId: body.chatSaveId, title: body.chat?.title || body.chatPatch?.metadataPatch?.[0]?.value });
+    if (completedSaveIds.has(body.chatSaveId)) {
+      response.setHeader("Content-Type", "application/json");
+      response.end(JSON.stringify(completedSaveIds.get(body.chatSaveId)));
+      return;
+    }
     if (rejectNext) {
       rejectNext = false;
       response.writeHead(500, {"Content-Type": "application/json"}).end('{"detail":"fixture write failed"}');
@@ -126,20 +156,24 @@ const server = createServer(async (request, response) => {
       firstPostHeld();
       await new Promise((resolve) => { releaseFirstPost = resolve; });
     }
-    assert.equal(body.chatId, chat.id);
-    assert.deepEqual(body.sourceRevisions, [source()]);
-    assert.equal(body.chatPatch.baseDigest, digest());
-    chat = jsonPatch.applyPatch(chat, body.chatPatch.metadataPatch, true, false).newDocument;
-    const byId = new Map(chat.items.map(item => [item.id, item]));
-    for (const id of Object.keys(body.chatPatch.newItems)) assert.ok(!byId.has(id), "existing row must be patched");
-    chat.items = body.chatPatch.itemOrder.map(id => body.chatPatch.newItems[id] ??
-      jsonPatch.applyPatch(byId.get(id), body.chatPatch.itemPatches[id] ?? [], true, false).newDocument);
-    persistedTitles.push(chat.title);
+    if (hangNextSaveAttempts > 0) {
+      hangNextSaveAttempts -= 1;
+      const receipt = commitChatSave(body);
+      assert.ok(receipt, "the uncertain save commits before its response is lost");
+      completedSaveIds.set(body.chatSaveId, receipt);
+      await new Promise((resolve) => lateSaveReplies.push({ body, response, receipt, resolve }));
+      response.setHeader("Content-Type", "application/json");
+      response.end(JSON.stringify(receipt));
+      return;
+    }
+    const receipt = commitChatSave(body);
+    if (!receipt) {
+      response.writeHead(409, {"Content-Type": "application/json"}).end('{"detail":"stale chat storage revision"}');
+      return;
+    }
     response.setHeader("Content-Type", "application/json");
-    response.end(JSON.stringify({
-      ok: true, sourceRevisions: [source()], chatDigests: { [chat.id]: digest() },
-      chatMetadataShapes: { [chat.id]: shapeOf(chat) },
-    }));
+    completedSaveIds.set(body.chatSaveId, receipt);
+    response.end(JSON.stringify(receipt));
     return;
   }
   response.setHeader("Content-Type", "text/html");
@@ -271,9 +305,51 @@ try {
   await page.waitForFunction(() => window.sessions.displayChat?.items.at(-1)?.id === "background-done");
   assert.equal(await page.evaluate(async () => (await window.sessions.readContextChat("chat-fixture")).items.length), 41);
   assert.equal(fullReads, 1, "only the explicit model-context consumer reads all public messages");
+
+  await page.evaluate(() => {
+    const nativeFetch = window.fetch.bind(window);
+    const nativeSetTimeout = window.setTimeout.bind(window);
+    window.fetch = (input, init = {}) => {
+      const url = typeof input === "string" ? input : input.url;
+      return url.endsWith("/api/app/chats/single")
+        ? nativeFetch(input, { ...init, signal: undefined })
+        : nativeFetch(input, init);
+    };
+    window.setTimeout = (callback, delay, ...args) => nativeSetTimeout(callback, delay >= 29000 ? 80 : delay, ...args);
+  });
+  const firstUncertainPost = postCount;
+  const uncertainSaveIndex = saveBodies.length;
+  hangNextSaveAttempts = 1;
+  await page.evaluate((title) => window.sessions.updateChat("chat-fixture", (owner) => ({ ...owner, title })), "uncertain-old");
+  await page.waitForFunction(() => window.sessions.chatStorageError?.kind === "save", { timeout: 3000 });
+  assert.equal(postCount, firstUncertainPost + 1, "the one stalled write times out and releases its queue slot");
+  await page.evaluate(() => window.sessions.appendToChat("chat-fixture", {
+    id: "after-timeout-message", type: "user", text: "saved after timeout",
+  }));
+  await page.evaluate(() => window.sessions.persistChatsNow());
+  assert.equal(chat.items.filter((item) => item.id === "after-timeout-message").length, 1,
+    "the subsequent message reaches storage exactly once");
+  assert.equal(postCount, firstUncertainPost + 3, "the retry confirms the uncertain save before persisting the newer message");
+  assert.equal(lateSaveReplies.length, 1);
+  assert.equal(saveBodies[uncertainSaveIndex].chatSaveId, saveBodies[uncertainSaveIndex + 1].chatSaveId,
+    "the retry retains the same chatSaveId");
+  assert.equal(saveBodies[uncertainSaveIndex].chatOriginId, saveBodies[uncertainSaveIndex + 1].chatOriginId,
+    "the retry retains the same chatOriginId");
+  assert.notEqual(saveBodies[uncertainSaveIndex + 1].chatSaveId, saveBodies[uncertainSaveIndex + 2].chatSaveId,
+    "the newer revision receives its own save ID");
+  await page.waitForFunction(() => window.sessions.chatStorageError === null);
+  assert.equal(await page.evaluate(() => window.sessions.chatStorageError), null, "the successful retry and new message clear the save banner");
+  lateSaveReplies[0].resolve();
+  await page.waitForTimeout(50);
+  assert.equal(chat.items.filter((item) => item.id === "after-timeout-message").length, 1,
+    "a late response cannot duplicate or overwrite the later stored revision");
+  assert.equal(await page.evaluate(() => window.sessions.getChatById("chat-fixture").items
+    .filter((item) => item.id === "after-timeout-message").length), 1,
+    "a late response cannot duplicate or replace the current in-memory revision");
   console.log("chat autosave slow-write coalescing replay: ok");
 } finally {
   releaseFirstPost?.();
+  for (const late of lateSaveReplies) late.resolve();
   await browser?.close();
   server.closeAllConnections();
   await new Promise((resolve) => server.close(resolve));

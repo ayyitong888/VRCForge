@@ -7,7 +7,7 @@ from backend.agent.action_policy import (
 )
 from backend.agent.read_batch import prepare_read_batch
 from backend.agent.turn_input import workspace_roots
-from backend.agent.turn_progress import timeline_publisher
+from backend.agent.turn_progress import timed_preparation, timeline_publisher
 from backend.context import assembly as context_assembly
 import hashlib
 import json
@@ -199,7 +199,8 @@ def run_turn_body(
     project_root = str(params.get("projectRoot") or params.get("project_root") or params.get("projectPath") or "").strip()
     self.workspace_guard.register_runtime_project_scope(project_root)
     try:
-        native_binding = self._scoped_history_binding(session_id, project_root, continuation_context)
+        native_binding = timed_preparation(turn_id, "native_history", self._scoped_history_binding,
+                                           session_id, project_root, continuation_context)
     except ValueError as exc:
         raise AgentGatewayError(str(exc), status_code=409) from exc
     project_context_active = (
@@ -552,7 +553,7 @@ def run_turn_body(
             history.append({"role": "user", "messageId": "question-answer:" + str(question_id),
                             "text": native_question_answer["text"]})
     try:
-        native_turn = NativeRuntimeTurn(
+        native_turn = timed_preparation(turn_id, "native_restore", NativeRuntimeTurn,
             self._runtime_session_state, self.runtime_planner.projection.observe_result, session_id, turn_id,
             native_binding, message, loop_state, continuation_context,
             continuation_completion, continuation_observation,
@@ -744,7 +745,7 @@ def run_turn_body(
         native_turn=native_turn, native_binding=native_binding, model_context_steps=model_context_steps,
         steps=steps,
     )
-    observe["compactionRecoveryInformation"] = turn_recovery.restore(
+    observe["compactionRecoveryInformation"] = timed_preparation(turn_id, "compaction_restore", turn_recovery.restore,
         params.get("compactionRecovery", []), params.get("compactionRecoveryRefs"),
     )
     if is_child and params.get("_subAgentSelectedMaterials"):
@@ -786,7 +787,8 @@ def run_turn_body(
     from chat_display_projection import public_tool_input
 
     timeline: list[dict[str, Any]] = []
-    self._runtime_session_state.bind_live_tool_steps(session_id, client_turn_id, turn_id, steps)
+    timed_preparation(turn_id, "tool_binding", self._runtime_session_state.bind_live_tool_steps,
+                      session_id, client_turn_id, turn_id, steps)
     timeline_clock_start = time.perf_counter()
     params["_runtimeFailureProgress"] = {"steps": steps, "timeline": timeline, "contextUsage": context_usage, "_nativeTurn": native_turn, "_nativeBinding": bool(native_binding)}
 

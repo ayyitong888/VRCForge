@@ -492,7 +492,7 @@ def test_registered_subjective_goal_accepts_only_the_answer_to_its_runtime_quest
     assert gateway.goal.handoff_acceptances("other-session", str(tmp_path)) == []
 
 
-def test_scripted_runtime_message_question_answer_resumes_same_task(tmp_path: Path) -> None:
+def test_scripted_runtime_message_question_answer_resumes_same_task(tmp_path: Path, capsys) -> None:
     gateway, first, question, prompts, results, completed = _scripted_question(tmp_path)
     _answer(gateway, question, tmp_path)
     assert completed.wait(5), "the actual resumed runtime did not deliver a terminal event"
@@ -516,6 +516,26 @@ def test_scripted_runtime_message_question_answer_resumes_same_task(tmp_path: Pa
     events = gateway.runtime_runs.list_runtime_continuations(limit=10)
     assert [e["continuationSource"] for e in events] == ["foreground_completed", "question_answered"]
     assert events[1]["parentTurnId"] == events[0]["turnId"]
+    resumed = results[0]["turnId"]
+    lines = [line for line in capsys.readouterr().err.splitlines() if f"turn={resumed} " in line]
+    for stage in ("native_restore", "compaction_restore", "tool_binding"):
+        records = [line for line in lines if f"stage={stage} " in line]
+        assert len(records) == 2
+        assert records[0].endswith("status=started")
+        assert re.search(r"status=completed elapsedMs=\d+\.\d+$", records[1])
+
+
+def test_preparation_failure_keeps_the_exception_and_logs_no_payload(capsys):
+    from backend.agent.turn_progress import timed_preparation
+
+    def fail(value):
+        raise ValueError(value)
+
+    with pytest.raises(ValueError, match="private input"):
+        timed_preparation("turn-test", "native_restore", fail, "private input")
+    log = capsys.readouterr().err
+    assert "status=failed elapsedMs=" in log
+    assert "private input" not in log
 
 
 def test_stopped_question_cannot_resume_after_restart(tmp_path: Path) -> None:

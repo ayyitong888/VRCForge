@@ -925,6 +925,8 @@
     "send": "发送",
     "queue": "排队",
     "queueCancellationFailed": "部分消息未能确认取消，已保留在队列中。请重试取消。",
+    "queueActionTimedOut": "此操作超时。消息仍显示在这里；重试前请先确认其状态。",
+    "queueActionFailed": "无法确认此操作是否成功。消息仍显示在这里；重试前请先确认其状态。",
     "steer": "追加到当前运行",
     "runtimePhase": {
       "preparing": "正在准备请求",

@@ -5294,10 +5294,10 @@ export default function App() {
               onResumeQueue={() => void resumeQueuedTurns(true, activeChatId)}
               onCancelQueue={() => void cancelQueuedTurns(activeChatId)}
               onEditQueuedTurn={editPendingConversationTurn}
-              onRemoveQueuedTurn={(turnId) => void removeQueuedTurn(turnId, activeChatId)}
-              onSteerQueuedTurn={(turnId) => {
+              onRemoveQueuedTurn={(turnId) => removeQueuedTurn(turnId, activeChatId)}
+              onSteerQueuedTurn={async (turnId) => {
                 const turn = visibleQueued.find((entry) => entry.id === turnId);
-                if (turn && validateMessageAttachmentCounts(turn.attachments)) void steerQueuedTurn(turnId, activeChatId);
+                if (turn && validateMessageAttachmentCounts(turn.attachments)) return await steerQueuedTurn(turnId, activeChatId);
               }}
               onSwitchMode={switchMode}
               onOpenChatById={openChatById}
