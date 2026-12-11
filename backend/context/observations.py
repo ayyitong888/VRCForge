@@ -886,6 +886,18 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
                 observation["desktopWindowObservation"] = {"windowHandle": handle, "screenshotId": screenshot}
     if recovery_receipt := native_handoff_receipt_fields(step):
         observation["handoffReceipt"] = recovery_receipt
+    if step.get("tool") == "vrcforge_gesture_manager_status":
+        from agent_receipt_facts import extract_receipt_facts
+        from backend.compaction.completion_facts import compact_facts
+
+        read = {**step, "harnessObservedAt": step.get("harnessObservedAt") or values.utc_now_iso()}
+        if facts := compact_facts(extract_receipt_facts([read])):
+            observation.setdefault("handoffReceipt", {})["capabilityFacts"] = facts
+    if step.get("tool") == "vrcforge_import_outfit_package":
+        from agent_receipt_facts import verified_import_sources
+
+        if paths := verified_import_sources(step):
+            observation.setdefault("handoffReceipt", {})["installedPackageSources"] = paths
     if (step.get("tool") == "vrcforge_read_installed_skill" and result.get("ok") is True
             and isinstance(result.get("name"), str) and "installedSkillRead" not in observation
             and ensure_dict(ensure_dict(step.get("modelInformationRead")).get("page")).get("hasMore") is True):

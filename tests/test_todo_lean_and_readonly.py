@@ -100,13 +100,122 @@ def test_only_one_active_todo_running_counts_as_in_progress_and_release_allows_c
         {"id": "todo-one", "title": "First", "status": "running"},
         {"id": "todo-two", "title": "Second", "status": "pending"},
     ])
-    with pytest.raises(AgentGatewayError, match="todo-one"):
+    with pytest.raises(AgentGatewayError, match="todo-one") as conflict:
         domain.update("todo-two", {**SCOPE, "status": "in_progress"}, ProgressEvidence())
+    assert "保留原状态" in str(conflict.value) and "completed" in str(conflict.value)
     with pytest.raises(AgentGatewayError, match="todo-one"):
         domain.create({**SCOPE, "title": "Third", "status": "in_progress"}, ProgressEvidence())
     assert domain.create({**SCOPE, "title": "Unrelated"}, ProgressEvidence())["ok"]
     domain.update("todo-one", {**SCOPE, "status": "blocked"}, ProgressEvidence())
     assert domain.update("todo-two", {**SCOPE, "status": "in_progress"}, ProgressEvidence())["progress"]["status"] == "in_progress"
+
+
+def _face_tracking_fact(status="completed"):
+    return {
+        "kind": "completion",
+        "target": "Scene/Avatar",
+        "property": "capability:face_tracking",
+        "capability": "face_tracking",
+        "status": status,
+        "observedAt": "2026-12-11T20:01:17.510908+00:00",
+        "receiptId": "action-face-tracking-readback",
+        "source": "vrcforge_gesture_manager_status",
+    }
+
+
+def test_receipt_backed_milestones_are_append_only_across_update_and_replace(tmp_path):
+    domain = _domain(tmp_path)
+    _seed(domain, [{"id": "face", "title": "Verify face tracking", "status": "in_progress"}])
+    first = domain.update("face", {
+        **SCOPE, "investigation": {"lastAttempt": {"actionRef": "action-face-tracking-readback"}},
+    }, ProgressEvidence(receipt_facts=[_face_tracking_fact()]))["progress"]
+    assert first["milestones"] == [_face_tracking_fact()]
+
+    updated = domain.update("face", {**SCOPE, "summary": "Wardrobe follow-up remains"}, ProgressEvidence())["progress"]
+    assert updated["milestones"] == [_face_tracking_fact()]
+    replaced = domain.replace({**SCOPE, "items": [{"id": "face", "title": "Verify face tracking", "summary": "New note"}]},
+                              ProgressEvidence())
+    assert replaced["items"][0]["milestones"] == [_face_tracking_fact()]
+
+
+def test_model_cannot_forge_or_replace_receipt_milestones(tmp_path):
+    domain = _domain(tmp_path)
+    _seed(domain, [{"id": "face", "title": "Verify face tracking"}])
+    for call in (
+        lambda: domain.update("face", {**SCOPE, "milestones": [_face_tracking_fact()]}, ProgressEvidence()),
+        lambda: domain.replace({**SCOPE, "items": [{"id": "face", "title": "Verify face tracking",
+                                                    "milestones": [_face_tracking_fact()]}]}, ProgressEvidence()),
+    ):
+        with pytest.raises(AgentGatewayError, match="system-owned"):
+            call()
+
+
+def test_only_cited_receipts_can_append_milestones_and_new_invalidation_is_retained(tmp_path):
+    domain = _domain(tmp_path)
+    _seed(domain, [{"id": "face", "title": "Verify face tracking", "status": "in_progress"}])
+    uncited = domain.update("face", {**SCOPE}, ProgressEvidence(receipt_facts=[_face_tracking_fact()]))["progress"]
+    assert uncited.get("milestones", []) == []
+
+    domain.update("face", {**SCOPE, "investigation": {"lastAttempt": {"actionRef": "action-face-tracking-readback"}}},
+                  ProgressEvidence(receipt_facts=[_face_tracking_fact()]))
+    invalidated = {**_face_tracking_fact("invalidated"), "observedAt": "2026-12-12T00:00:00+00:00",
+                   "receiptId": "action-face-tracking-invalidated"}
+    row = domain.update("face", {
+        **SCOPE, "investigation": {"deliveryRefs": ["action-face-tracking-invalidated"]},
+    }, ProgressEvidence(receipt_facts=[invalidated]))["progress"]
+    assert row["milestones"] == [_face_tracking_fact(), invalidated]
+    projection = project_lean_active_todo([row])[0]
+    assert projection["milestones"] == [invalidated]
+
+
+def test_valid_receipt_completes_noncurrent_todo_without_releasing_active_claim(tmp_path):
+    domain = _domain(tmp_path)
+    _seed(domain, [
+        {"id": "current", "title": "Current work", "status": "in_progress"},
+        {"id": "settled", "title": "Settle verified prerequisite", "status": "blocked",
+         "completionChecks": [{"tool": "read_source", "arguments": {"path": "avatar.prefab"},
+                               "result": {"readbackVerified": True}}]},
+    ])
+    domain.advance(SCOPE["sessionId"], SCOPE["projectRoot"], [{
+        "id": "readback-1", "tool": "read_source", "arguments": {"path": "avatar.prefab"},
+        "result": {"readbackVerified": True},
+    }])
+    assert domain.find("settled", SCOPE)["status"] == "completed"
+    assert domain.find("settled", SCOPE)["completionEvidence"] == {"0": "readback-1"}
+    assert domain.find("current", SCOPE)["status"] == "in_progress"
+
+
+def test_partial_milestone_does_not_complete_a_mixed_todo(tmp_path):
+    domain = _domain(tmp_path)
+    _seed(domain, [{"id": "mixed", "title": "Face plus wardrobe verification", "status": "blocked",
+        "completionChecks": [{"tool": "read_face", "result": {"readbackVerified": True}},
+                             {"tool": "read_wardrobe", "result": {"readbackVerified": True}}]}])
+    with pytest.raises(AgentGatewayError, match="unverified completionChecks"):
+        domain.update("mixed", {**SCOPE, "status": "completed"},
+                      ProgressEvidence(receipt_facts=[_face_tracking_fact()]))
+    assert domain.find("mixed", SCOPE)["status"] == "blocked"
+
+
+def test_rejected_visual_review_appends_only_its_invalidation(tmp_path):
+    domain = _domain(tmp_path)
+    accepted = {
+        "kind": "completion", "target": "Avatar", "capability": "visual_review:appearance",
+        "status": "completed", "observedAt": "2026-12-11T10:00:00+00:00",
+        "receiptId": "question-pass", "source": "authenticated_question_answer",
+    }
+    _seed(domain, [{"id": "appearance", "title": "Review appearance", "status": "in_progress",
+                    "investigation": {"avatarPath": "Avatar"}}])
+    domain.advance(SCOPE["sessionId"], SCOPE["projectRoot"], [{
+        "id": "question-pass", "tool": "vrcforge_ask_user", "arguments": {},
+        "result": {"resolution": "pass"}, "reviewedTodoIds": ["appearance"],
+    }], milestone_facts={"appearance": [accepted]})
+    assert domain.reopen_visual_feedback({
+        **SCOPE, "questionId": "question-fail", "resolution": "fail", "rechecksQuestionId": "question-pass",
+        "reviewedTodoIds": ["appearance"], "answeredAt": "2026-12-12T10:00:00+00:00",
+    })
+    row = domain.find("appearance", SCOPE)
+    assert row["milestones"] == [accepted, {**accepted, "status": "invalidated", "receiptId": "question-fail",
+                                                "observedAt": "2026-12-12T10:00:00+00:00"}]
 
 
 def test_protected_open_check_cannot_be_dropped_deleted_or_status_only_completed(tmp_path):

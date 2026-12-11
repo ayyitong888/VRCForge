@@ -33,11 +33,35 @@ def test_successful_import_requires_verified_import_rows_and_ignores_partial_rec
     [fact] = extract_receipt_facts([success, partial, missing])
     assert fact["value"] == success["result"]["unityImports"][0]["path"]
     assert fact["receiptId"] == success["receiptId"]
+    assert fact["installed"] is True
     [folder] = extract_receipt_facts([inspection])
     assert folder["value"] == inspection["result"]["source"]["path"]
+    assert "installed" not in folder
+    later_scan = deepcopy(inspection)
+    later_scan["result"]["source"]["path"] = fact["value"]
+    assert extract_receipt_facts([success, later_scan]) == [fact]
 
     echoed_request = {**success, "result": {"ok": True, "packagePath": fact["value"]}}
     assert extract_receipt_facts([echoed_request, partial, missing]) == []
+
+
+def test_paged_import_preserves_the_original_archive_only_after_verified_target_commit():
+    from agent_receipt_facts import verified_import_sources
+
+    step = deepcopy(_RECEIPTS["package_import"])
+    step["_importSource"] = "/packages/wardrobe.zip"
+    imported = step["result"]["unityImports"][0]
+    imported.update(role="target", path="/outfit-imports/temp/render/package.unitypackage")
+    sources = verified_import_sources(step)
+    assert sources == [step["_importSource"]]
+    paged = {**step, "result": {}, "installedPackageSources": sources}
+    [fact] = extract_receipt_facts([paged])
+    assert fact["value"] == step["_importSource"] and fact["installed"] is True
+    assert not extract_receipt_facts([{**paged, "outcome": {"status": "failed"}}])
+    for field in ("committed", "readbackVerified"):
+        assert not verified_import_sources({**step, "result": {**step["result"], field: False}})
+    imported["role"] = "support"
+    assert not verified_import_sources(step)
 
 
 def test_successful_receipts_replace_only_the_same_path_and_exact_property():

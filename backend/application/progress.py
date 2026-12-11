@@ -12,11 +12,14 @@ from threading import RLock
 from typing import Any
 
 from agent_native_history_store import project_native_binding
+from agent_receipt_facts import extract_receipt_facts
 from agent_question_service import AgentQuestionServiceError
 from backend.common.values import ensure_dict
 from backend.providers.configuration_service import ProviderApiConfig
 from backend.tasks.progress import AgentProgressDomain, ProgressEvidence, _step_refs, cited_progress_refs, progress_investigation_uses
+from backend.tasks import todo_milestones
 from backend.tasks.todo_gates import UNCHECKED_TODO_STATUSES
+from backend.tools.contracts import AgentGatewayError
 from execution_target import project_root_key
 
 
@@ -95,13 +98,31 @@ class ProgressWrites:
         rows = [row for row in rows if isinstance(row, Mapping)] if isinstance(rows, list) else []
         uses = progress_investigation_uses(params)
         refs = cited_progress_refs(uses)
-        evidence = ProgressEvidence()
-        if params.get("checkObservation") is not None or any(
+        refs.update(todo_milestones.cited_refs(params))
+        settling = params.get("checkObservation") is not None or any(
             str(row.get("status") or "").strip().lower() == "completed" for row in rows
-        ):
+        )
+        if settling:
+            for row in rows:
+                item_id = str(row.get("progressId") or row.get("id") or progress_id or "")
+                if not item_id:
+                    continue
+                try:
+                    previous = self.progress.find(item_id, params, include_retained=True)
+                except AgentGatewayError as exc:
+                    if exc.status_code == 404:
+                        continue
+                    raise
+                refs.update(todo_milestones.cited_refs({"investigation": previous.get("investigation") or {}}))
+                refs.update(ref for ref in ensure_dict(previous.get("completionEvidence")).values() if isinstance(ref, str))
+                refs.update(check["evidenceRef"] for check in previous.get("harnessChecks", ())
+                            if check.get("status") == "verified" and isinstance(check.get("evidenceRef"), str))
+        evidence = ProgressEvidence()
+        if settling:
             evidence.harness = cache(lambda: self._harness_receipts(*self._scope(params, progress_id)))
         if refs:
             evidence.steps = self._cited_steps(refs, *self._scope(params, progress_id))
+            evidence.receipt_facts = extract_receipt_facts(evidence.steps)
         with self.state_lock:
             linked = any(row.get("requirementIds") for row in rows)
             if linked or uses:
@@ -166,6 +187,21 @@ class ProgressWrites:
                    "arguments": ensure_dict(seed.get("requestedArguments")),
                    "result": {"questionId": question_id, "question": question.get("question"),
                               "resolution": "pass", "answer": question.get("answer")}}
+        milestone_facts = {}
+        if question.get("resolution") == "pass":
+            from backend.common.values import utc_now_iso
+            for todo_id in question.get("reviewedTodoIds", ()):
+                item = next((row for row in self.progress.scoped_todos(
+                    str(question.get("sessionId") or ""), str(question.get("projectRoot") or "")
+                ) if row["progressId"] == todo_id), None)
+                if item:
+                    fact = todo_milestones.visual_review_fact(
+                        todo_id=todo_id, target=todo_milestones.target_for_todo(item), question_id=question_id,
+                        status="completed", observed_at=str(question.get("answeredAt") or utc_now_iso()),
+                        rechecks_question_id=str(question.get("rechecksQuestionId") or ""),
+                    )
+                    if fact:
+                        milestone_facts.setdefault(todo_id, []).append(fact)
         if tool:
             goal.record_acceptance(str(seed.get("acceptanceGoalId") or ""), {
                 "chatId": seed.get("parentChatId"), "sessionId": question.get("sessionId"),
@@ -175,6 +211,7 @@ class ProgressWrites:
             str(question.get("sessionId") or ""), str(question.get("projectRoot") or ""),
             [{**receipt, "visualAcceptance": True, "reviewedTodoIds": question.get("reviewedTodoIds", [])}],
             settles_visual_question_id=settles, rechecked_questions=questions.rechecked_questions(settles),
+            milestone_facts=milestone_facts,
         )
 
     def reopen_visual(self, question: Mapping[str, Any], questions) -> None:

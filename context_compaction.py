@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Collection, Mapping, Sequence
 
 from agent_receipt_facts import PACKAGE_TOOLS, PREFAB_TOOLS, avatar_descriptor_binding_facts, extract_receipt_facts
+from backend.compaction import completion_facts
 
 from agent_handoff_graph import (
     HANDOFF_EDIT_CONTRACT,
@@ -1288,9 +1289,13 @@ def native_project_memory_steps(history: Sequence[Mapping[str, Any]]) -> list[di
                 if not isinstance(observation, dict):
                     continue
                 structured, _ = _structured_observation(observation)
+                receipt = observation.get("handoffReceipt")
+                receipt = receipt if isinstance(receipt, dict) else {}
+                data = structured.get("data") if isinstance(structured, dict) else {}
                 steps.append({**{key: observation[key] for key in ("actionId", "status", "outcome", "readback") if key in observation},
                               "tool": observation.get("runtimeTool"), "receiptId": receipt_id,
-                              "result": structured.get("data") if isinstance(structured, dict) else {},
+                              "installedPackageSources": receipt.get("installedPackageSources"),
+                              "capabilityFacts": receipt.get("capabilityFacts"), "result": data,
                               "correctionForActionId": corrections.get(receipt_id)})
     return steps
 
@@ -1492,15 +1497,14 @@ def compact_context(
         raise ContextCompactionInputError("input_estimate_ratio must be finite and at least one")
     memory_steps = native_project_memory_steps(history) if native_narrative else ()
     new_facts = extract_receipt_facts(memory_steps)
+    if native_narrative:
+        new_facts = [*completion_facts.confirmed_milestones(todo_items), *new_facts]
     previous_graph = parse_handoff_graph(prior_handoff) if native_narrative and prior_handoff else None
     prior_fact_node = next((node for node in previous_graph["nodes"].values()
                             if "verifiedReceiptFacts" in node), {}) if previous_graph else {}
-    facts_by_identity = {}
-    for fact in (*prior_fact_node.get("verifiedReceiptFacts", ()), *new_facts):
-        identity = fact["target"], fact["property"]
-        facts_by_identity.pop(identity, None)
-        facts_by_identity[identity] = fact
-    known_facts = list(facts_by_identity.values())
+    known_facts = completion_facts.merge_receipts(prior_fact_node.get("verifiedReceiptFacts", ()), new_facts)
+    if native_narrative:
+        prior_narrative = completion_facts.without_pinned_section(prior_narrative)
     related_receipts: set[str] = set()
     observed_paths = {fact["value"] for fact in known_facts if fact["kind"] == "path"}
     memory_evidence = []
@@ -2036,8 +2040,10 @@ def compact_context(
                             if len(line) + 3 <= note_budget and f"prior-note:{start}:{i}" not in superseded_notes:
                                 previous_notes.append(output_scanner.redact(line))
                                 note_budget -= len(line) + 3
-                    candidate = _render_verified_facts(candidate, known_facts, previous_notes,
-                                                       related_receipts)
+                    candidate = _render_verified_facts(
+                        completion_facts.without_pinned_section(candidate),
+                        [fact for fact in known_facts if fact["kind"] != "completion"], previous_notes, related_receipts,
+                    )
                 completed_summaries.append(candidate)
                 if native_narrative:
                     memory_candidates = (memory_candidates + page_memories)[-5:]
@@ -2099,6 +2105,11 @@ def compact_context(
             summary_max_chars,
         )
         complete_summary = summary
+
+    pinned = completion_facts.pinned_section(known_facts) if native_narrative else ""
+    if pinned and summary:
+        summary = pinned + _bound_summary(complete_summary, _NATIVE_NARRATIVE_MAX_CHARS - len(pinned))
+        complete_summary = pinned + complete_summary
 
     next_position = pages[completed_pages]["start"] if completed_pages < len(pages) else {"entryIndex": len(entries), "textOffset": 0}
     if not pages:
@@ -2167,6 +2178,13 @@ def compact_context(
             if page_sources:
                 result["_guidancePageSources"] = page_sources
         result["machineHandoff"] = serialize_handoff_graph(handoff_graph) if handoff_graph else ""
+        result["summarizerInputComplete"] = result["completeness"]["summarizerInputComplete"]
+        result["completionFactCount"] = sum(row["status"] == "completed" for row in completion_facts.compact_facts(known_facts))
+        if pinned:
+            retained = handoff_graph["nodes"]["verified-receipt-facts"]["verifiedReceiptFacts"]
+            result["completionFactsVerified"] = summary.startswith(pinned) and completion_facts.pinned_section(retained) == pinned
+            if not result["completionFactsVerified"]:
+                result.update(ok=False, fallbackReason="completion_facts_incomplete")
         if complete and guidance_need:
             result["_guidanceNeed"] = output_scanner.redact_json(guidance_need)
         if complete and memory_candidates:

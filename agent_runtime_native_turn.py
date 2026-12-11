@@ -368,6 +368,12 @@ class NativeRuntimeTurn:
     def compaction_epoch(self) -> int:
         return self._state.native_compaction_epoch(self._session_id, binding=self._binding)
 
+    def native_handoff_graph(self) -> dict[str, Any] | None:
+        """Read the current session's restored handoff graph in this turn's binding."""
+        if not self._binding:
+            return None
+        return self._state.native_handoff_graph(self._session_id, binding=self._binding)
+
     def begin_auto_compaction(self, source_digest: str, context_limit: int) -> bool:
         return self._state.begin_native_auto_compaction(self._session_id, source_digest, context_limit)
 

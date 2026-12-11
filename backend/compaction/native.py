@@ -361,6 +361,12 @@ class NativeBudget:
                 "_recordUsage": record_usage,
             }
             metadata["attempts"] = compaction_budget.bounded_runtime_compaction_integer(result.get("providerAttempts"), 16)
+            for field in ("summarizerInputComplete", "completionFactCount", "completionFactsVerified"):
+                if field in result:
+                    metadata[field] = result[field]
+            if result.get("completionFactsVerified") is False:
+                metadata["failureClass"] = "completion_facts_incomplete"
+                raise ValueError(metadata["failureClass"])
             if ensure_dict(result.get("completeness")).get("summarizerInputComplete") is False:
                 coverage = ensure_dict(result.get("coverage"))
                 if not (coverage.get("selectedInputComplete") is True

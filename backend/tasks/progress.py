@@ -1,7 +1,6 @@
 """Durable progress transactions, receipt settlement and scoped read projections."""
 from __future__ import annotations
 
-import re
 import secrets
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar
@@ -13,12 +12,12 @@ from typing import Any
 
 import agent_command_safety as command_safety
 from agent_investigation_context import todo_investigation
-from agent_progress_evidence import completion_checks, matched_checks, project_legacy_visual_feedback, step_refs as _step_refs
+from agent_progress_evidence import matched_checks, project_legacy_visual_feedback, step_refs as _step_refs
 from atomic_file_replace import iter_jsonl_generations
 from backend.common.records import EventJournal
 from backend.common.redaction import redact_sensitive
 from backend.common.values import ensure_dict, ensure_list, summarize_text
-from backend.tasks import todo_gates, todo_pointer
+from backend.tasks import todo_gates, todo_milestones, todo_pointer, todo_progress_state
 from backend.tools.contracts import AgentGatewayError
 from external_tool_result_contract import INCOMPLETE_OPERATION_STATES, is_mcp_error_status, receipt_operation_status
 
@@ -49,6 +48,7 @@ class ProgressEvidence:
     questions: dict[str, dict[str, Any]] = field(default_factory=dict)
     experiences: set[str] = field(default_factory=set)
     harness: Callable[[], tuple[list[dict[str, Any]], int]] | None = None
+    receipt_facts: list[dict[str, Any]] = field(default_factory=list)
 
 
 def require_agent_item_scope(existing: dict[str, Any], params: dict[str, Any], *, label: str) -> None:
@@ -195,14 +195,19 @@ class AgentProgressDomain:
             todo_gates.bind_harness_state(entry, previous)
             todo_gates.verify_harness_checks_evidence(entry, previous, evidence.harness)
             self._bind_todo_investigation(entry, item, evidence, previous)
-            if pending := self._bind_todo_completion(entry, item, previous):
+            if pending := todo_progress_state.bind_completion(entry, item, previous):
                 completion_pending.append(pending)
-            if links := self._bind_todo_requirements(entry, item, previous):
+            entry["milestones"] = todo_milestones.merge(
+                previous.get("milestones"), evidence.receipt_facts,
+                todo_milestones.cited_refs({"investigation": entry.get("investigation") or previous.get("investigation") or {}}),
+                entry.get("harnessChecks"),
+            )
+            if links := todo_progress_state.bind_requirements(entry, item, previous):
                 requested_requirements[entry["progressId"]] = links
             normalized_items.append(entry)
         if raw_items and not normalized_items:
             raise AgentGatewayError("Nonempty progress replacement must contain at least one titled item; use [] to clear explicitly.", status_code=400)
-        self._validate_todo_requirements(requested_requirements, session_id, evidence.graph)
+        todo_progress_state.validate_requirements(requested_requirements, session_id, evidence.graph)
         todo_gates.require_valid_replacement(normalized_items, existing)
         event = {
             "event": "progress_replaced",
@@ -253,10 +258,10 @@ class AgentProgressDomain:
             "order": int(params.get("order")) if isinstance(params.get("order"), int) else 0,
         }
         self._bind_todo_investigation(event, params, evidence, {})
-        pending = self._bind_todo_completion(event, params, {})
-        requested_requirements = self._bind_todo_requirements(event, params, {})
+        pending = todo_progress_state.bind_completion(event, params, {})
+        requested_requirements = todo_progress_state.bind_requirements(event, params, {})
         if requested_requirements:
-            self._validate_todo_requirements({progress_id: requested_requirements}, event["sessionId"], evidence.graph)
+            todo_progress_state.validate_requirements({progress_id: requested_requirements}, event["sessionId"], evidence.graph)
         todo_gates.require_no_open_terminal(event)
         self._require_available_claim(event)
         self.journal.append(self.log_path, "vrcforge.agent_progress.v1", event)
@@ -292,10 +297,15 @@ class AgentProgressDomain:
         todo_gates.bind_harness_state(event, existing, harness)
         todo_gates.verify_harness_checks_evidence(event, existing, evidence.harness, submitted=params.get("checkObservation"))
         self._bind_todo_investigation(event, params, evidence, existing)
-        pending = self._bind_todo_completion(event, params, existing)
-        requested_requirements = self._bind_todo_requirements(event, params, existing)
+        pending = todo_progress_state.bind_completion(event, params, existing)
+        event["milestones"] = todo_milestones.merge(
+            existing.get("milestones"), evidence.receipt_facts,
+            todo_milestones.cited_refs({"investigation": event.get("investigation") or existing.get("investigation") or {}}),
+            event.get("harnessChecks"),
+        )
+        requested_requirements = todo_progress_state.bind_requirements(event, params, existing)
         if requested_requirements:
-            self._validate_todo_requirements({progress_id: requested_requirements}, event["sessionId"], evidence.graph)
+            todo_progress_state.validate_requirements({progress_id: requested_requirements}, event["sessionId"], evidence.graph)
         todo_gates.require_no_open_terminal(event)
         if existing.get("status") not in todo_gates.ACTIVE_STATUSES:
             self._require_available_claim(event)
@@ -321,77 +331,6 @@ class AgentProgressDomain:
                 attribute_todo_uses(investigation, entry["progressId"], evidence, previous)
             entry["investigation"] = todo_pointer.retain_wardrobe_avatar(investigation, previous)
         todo_pointer.invalidate_changed_wardrobe_read(entry, previous)
-
-    @staticmethod
-    def _bind_todo_requirements(entry: dict[str, Any], values: dict[str, Any], previous: dict[str, Any]) -> set[str]:
-        if "requirementIds" not in values:
-            if (previous and "requirementIds" not in previous and not previous.get("investigation") and "investigation" not in values
-                    and entry["title"] != previous["title"]):
-                # Unstructured legacy plans used the displayed title to project graph links.
-                entry["requirementIds"] = []
-            elif isinstance(previous.get("requirementIds"), list):
-                entry["requirementIds"] = list(previous["requirementIds"])
-            return set()
-        links = values["requirementIds"]
-        if (not isinstance(links, list) or any(not isinstance(node_id, str)
-                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", node_id) for node_id in links)
-                or len(links) != len(set(links))):
-            raise AgentGatewayError("requirementIds must be an array of unique handoff graph node IDs.", status_code=400)
-        entry["requirementIds"] = list(links)
-        return set(links)
-
-    @staticmethod
-    def _validate_todo_requirements(requested: dict[str, set[str]], session_id: str, graph: dict[str, Any] | None) -> None:
-        if not requested:
-            return
-        if not session_id:
-            raise AgentGatewayError("requirementIds requires a conversation sessionId.", status_code=400)
-        graph = graph or {}
-        nodes = graph.get("nodes", {})
-        allowed = {node_id for node_id, node in nodes.items()
-                   if node.get("userRequirement") is True and node.get("kind") in {"goal", "decision"}}
-        if set().union(*requested.values()) - allowed:
-            raise AgentGatewayError("requirementIds must name explicit user requirements in this session and project's current handoff graph.",
-                                    status_code=400)
-        parents = {edge[2] for edge in graph.get("edges", ()) if edge[1] == "belongs_to"}
-        if any(node.get("todoId") in requested and (node_id in parents or node.get("group"))
-               for node_id, node in nodes.items()):
-            raise AgentGatewayError("Link requirements to a concrete TODO item, not a group of tasks.", status_code=400)
-
-    @staticmethod
-    def _bind_todo_completion(
-        entry: dict[str, Any], values: dict[str, Any], previous: dict[str, Any],
-    ) -> dict[str, str] | None:
-        defer_save = values.get("deferSceneSave")
-        if defer_save is not None and not isinstance(defer_save, bool):
-            raise AgentGatewayError("deferSceneSave must be a boolean.", status_code=400)
-        if defer_save is None:
-            defer_save = (previous.get("deferSceneSave") is True
-                          and previous.get("status") not in {"completed", "cancelled", "deleted"})
-        if "deferSceneSave" in values or previous.get("deferSceneSave"):
-            entry["deferSceneSave"] = defer_save
-        pending_reviews = ensure_list(previous.get("pendingVisualReviewIds"))
-        checks = previous.get("completionChecks")
-        if "completionChecks" in values:
-            try:
-                checks = completion_checks(values["completionChecks"])
-            except ValueError as exc:
-                raise AgentGatewayError(str(exc), status_code=400) from exc
-        if checks:
-            unchanged = checks == previous.get("completionChecks")
-            evidence = dict(previous.get("completionEvidence") or {}) if unchanged else {}
-            entry.update(completionChecks=checks, completionEvidence=evidence)
-            if previous.get("completionPages"):
-                entry["completionPages"] = previous["completionPages"] if unchanged else {}
-            if (not pending_reviews and entry["status"] != "deleted" and not todo_gates.has_open_checks(entry)
-                    and all(evidence.get(str(index)) for index in range(len(checks)))):
-                entry["status"] = "completed"
-                return None
-        if pending_reviews and entry["status"] == "completed":
-            entry["status"] = "in_progress"
-            return {"progressId": entry["progressId"], "questionId": pending_reviews[-1],
-                    "reason": "The user's visual feedback is still open. Obtain a fresh, linked visual acceptance."}
-        return None
 
     def scoped_todos(
         self, session_id: str, project_root: str, *, projected: list[dict[str, Any]] | None = None,
@@ -434,6 +373,7 @@ class AgentProgressDomain:
     def advance(
         self, session_id: str, project_root: str, receipts: list[dict[str, Any]], *, publish: bool = False,
         settles_visual_question_id: str = "", rechecked_questions: tuple[dict[str, str], ...] = (),
+        milestone_facts: Mapping[str, list[dict[str, Any]]] | None = None,
     ) -> None:
         if not session_id:
             return
@@ -444,10 +384,15 @@ class AgentProgressDomain:
                 if not scoped_receipts:
                     continue
                 checks = item.get("completionChecks") or []
+                added_milestones = todo_milestones.merge(
+                    item.get("milestones"), (milestone_facts or {}).get(item["progressId"], ()),
+                    {row.get("receiptId") for row in (milestone_facts or {}).get(item["progressId"], ())},
+                )
+                milestones_changed = added_milestones != item.get("milestones", [])
                 pending_reviews = ensure_list(item.get("pendingVisualReviewIds"))
                 remaining_reviews = [review for review in pending_reviews if review != settles_visual_question_id]
                 review_settled = remaining_reviews != pending_reviews
-                if ((not checks and not review_settled)
+                if ((not checks and not review_settled and not milestones_changed)
                         or item.get("status") not in {"pending", "in_progress", "running", "blocked"}):
                     continue
                 previous = ensure_dict(item.get("completionEvidence"))
@@ -458,7 +403,7 @@ class AgentProgressDomain:
                     scoped_receipts, stale_ids, pending_reviews and not review_settled)
                 evidence = matched_checks(checks, previous, fresh_receipts, page_coverage=pages,
                                           rechecked_questions=rechecked_questions if review_settled else ())
-                if evidence == previous and pages == previous_pages and not review_settled:
+                if evidence == previous and pages == previous_pages and not review_settled and not milestones_changed:
                     continue
                 complete = checks and len(evidence) == len(checks) and not remaining_reviews and not todo_gates.has_open_checks(item)
                 self.journal.append(self.log_path, "vrcforge.agent_progress.v1", {
@@ -470,6 +415,7 @@ class AgentProgressDomain:
                     "status": "completed" if complete else item["status"],
                     "completionEvidence": evidence,
                     "completionPages": pages,
+                    "milestones": added_milestones,
                     **({"pendingVisualReviewIds": remaining_reviews} if review_settled else {}),
                     **({"rejectedVisualActionIds": []} if stale_ids and not item.get("harnessChecks")
                        and (complete or not checks and not remaining_reviews) else {}),
@@ -556,6 +502,9 @@ class AgentProgressDomain:
                     "completionPages": {k: v for k, v in ensure_dict(item.get("completionPages")).items() if k not in revoked},
                     "pendingVisualReviewIds": [review for review in (*pending_reviews, question_id) if review != rechecks],
                     "rejectedVisualActionIds": sorted(stale),
+                    "milestones": todo_milestones.invalidate_visual_reviews(
+                        item.get("milestones"), question_id, item, question,
+                    ) if not unassessed else item.get("milestones", []),
                     **({"harnessChecks": harness} if harness is not None else {}),
                 })
                 publish = True

@@ -72,7 +72,7 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
         {"tool": "fixture_write", "result": {"persistedReadback": True}},
         {"tool": CAPTURE, "result": {"readbackVerified": True}},
         {"tool": ASK, "result": {"question": original, "resolution": "pass"}},
-    ]}
+    ], "investigation": {"avatarPath": "Avatar"}}
     receipt = {}
     previews = []
     reviewed = ["change", "after"] if local else ["after", "audit"]
@@ -198,4 +198,8 @@ def test_native_visual_review_keeps_verified_write_and_finishes_after_linked_pas
         "0": original_evidence["0"], "1": f"{second['turnId']}:after",
         "2": updated["questionId"],
     }
+    [visual_fact] = [row for row in completed["milestones"] if row["capability"] == "visual_review:appearance"]
+    assert visual_fact["target"] == "Avatar"
+    assert visual_fact["status"] == "completed" and visual_fact["receiptId"] == updated["questionId"]
+    assert visual_fact["source"] == "authenticated_question_answer" and visual_fact["observedAt"]
     assert len(original_writes) == 1

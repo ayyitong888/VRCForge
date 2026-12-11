@@ -8,6 +8,97 @@ from agent_tool_result_reader import bind_tool_result_context, read_tool_result
 from context_compaction import NATIVE_TRANSACTION_PREFIX, compact_context, redact_context_text
 
 
+def _runtime_readback(avatar="Avatar", *, parameter="FT/Eye"):
+    return {"tool": "vrcforge_gesture_manager_status", "kind": "skill", "status": "executed",
+            "harnessObservedAt": "2026-12-11T10:00:00+00:00", "actionId": "read-manager",
+            "outcome": {"status": "ok"}, "result": {"ok": True, "isPlayMode": True, "managers": [{
+                "managerActive": True, "moduleConnected": True, "avatarPath": avatar,
+                "runtimeParameterSelection": {"prefix": "FT/"}, "runtimeParameterCount": 12,
+                "returnedRuntimeParameterCount": 1, "runtimeParameters": [{"name": parameter}],
+                "menuTree": {"controls": [{"subMenu": {"controls": [{"subParameters": ["FT/Eye"]}]}}]},
+            }]}}
+
+
+def test_capability_needs_bound_runtime_and_matching_menu_not_old_todo_or_partial_read():
+    from agent_receipt_facts import extract_receipt_facts
+
+    step = _runtime_readback()
+    [fact] = extract_receipt_facts([step])
+    assert (fact["target"], fact["capability"], fact["status"]) == ("Avatar", "face_tracking", "completed")
+    assert fact["observedAt"] == step["harnessObservedAt"] and fact["receiptId"] == step["actionId"]
+    assert not extract_receipt_facts([{**step, "outcome": {"status": "failed"}}])
+    assert not extract_receipt_facts([_runtime_readback(parameter="Clothes")])
+    manager = step["result"]["managers"][0]
+    manager.update(moduleConnected=False)
+    assert not extract_receipt_facts([step])
+    manager.update(moduleConnected=True, menuTree={})
+    assert not extract_receipt_facts([step])
+    manager.update(runtimeParameters=[], returnedRuntimeParameterCount=0, runtimeParameterSelection={"exactNames": ["Clothes"]})
+    assert not extract_receipt_facts([step])
+    manager.update(runtimeParameterSelection={"prefix": "FT/", "exactNames": []})
+    assert extract_receipt_facts([step])[0]["status"] == "invalidated"
+
+
+def test_verified_completion_survives_paging_two_incomplete_narratives_and_then_invalidation():
+    from tests.test_runtime_planner_service import service
+    from agent_handoff_graph import parse_handoff_graph
+    from backend.compaction.handoff import runtime_compaction_audit_view
+
+    def transaction(step, call):
+        observation = service().projection.observe_result(step)
+        assert observation["handoffReceipt"]["capabilityFacts"]
+        # No complete structured payload fits on the first page.
+        minimal = {k: observation[k] for k in ("runtimeTool", "outcome", "handoffReceipt")}
+        return {"role": "tool", "text": NATIVE_TRANSACTION_PREFIX + json.dumps([{
+            "role": "tool", "tool_call_id": call, "content": json.dumps({"observations": [minimal]}),
+        }])}
+
+    def compress(entry, prior=None):
+        return compact_context([entry], handoff=True, native_narrative=True,
+                               prior_handoff=prior and prior["machineHandoff"],
+                               prior_narrative=prior["summary"] if prior else "",
+                               summarizer=lambda _: "Check the wardrobe. " * 1800)
+
+    read = _runtime_readback()
+    first = compress(transaction(read, "verified-install"))
+    second = compress({"role": "user", "text": "Continue with the pending outfit check."}, first)
+    for result in (first, second):
+        facts = parse_handoff_graph(result["machineHandoff"])["nodes"]["verified-receipt-facts"]["verifiedReceiptFacts"]
+        assert [(f["target"], f["capability"], f["status"], f["receiptId"]) for f in facts] == [
+            ("Avatar", "face_tracking", "completed", "verified-install")]
+        assert result["summary"].count('"capability":"face_tracking"') == 1
+        assert '"status":"completed"' in result["summary"]
+        assert "verified-install" in result["recovery"]["summary"]
+        audit = runtime_compaction_audit_view(result)
+        assert audit["completionFactsVerified"] is True and audit["completionFactCount"] == 1
+        assert audit["summarizerInputComplete"] is result["completeness"]["summarizerInputComplete"]
+
+    read["harnessObservedAt"] = "2026-12-11T11:00:00+00:00"
+    read["result"]["managers"][0].update(runtimeParameters=[], returnedRuntimeParameterCount=0)
+    removed = compress(transaction(read, "verified-removal"), second)
+    assert '"status":"completed"' not in removed["summary"]
+    assert removed["completionFactCount"] == 0
+
+
+def test_user_acceptance_survives_only_for_its_own_target_and_newer_revocation_wins():
+    accepted = {"source": "authenticated_question_answer", "target": "Avatar", "status": "completed",
+                "observedAt": "2026-12-11T10:12:00Z", "capability": "visual_review:coat", "receiptId": "answer-1"}
+    card = {"progressId": "coat", "title": "Inspect outfit", "status": "blocked", "summary": "Pending installation",
+            "milestones": [accepted]}
+    def replay(todos, prior=None):
+        return compact_context([{"role": "user", "text": "Check the other outfit."}], handoff=True,
+                               native_narrative=True, todo_items=todos, prior_handoff=prior and prior["machineHandoff"],
+                               summarizer=lambda _: "The second outfit still needs inspection.")
+    first = replay([card])
+    assert first["completionFactCount"] == 1 and "answer-1" in first["summary"]
+    revoked = {**accepted, "status": "invalidated", "observedAt": "2026-12-11T10:15:00Z", "receiptId": "objection"}
+    current = replay([{**card, "milestones": [accepted, revoked]}], first)
+    older = replay([card], current)
+    for result in (current, older):
+        assert result["completionFactCount"] == 0 and "objection" in result["summary"]
+        assert "answer-1" not in result["summary"]
+
+
 def test_redactor_stops_at_chinese_punctuation_and_keeps_whitespace_boundary():
     value = r"读取 C:\Avatar Project\Assets\Face.prefab，随后继续；以及 /home/user/Avatar/Assets/Menu.asset。"
     redacted, report = redact_context_text(value)

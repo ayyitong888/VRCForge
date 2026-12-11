@@ -2284,7 +2284,7 @@ def run_turn_body(
         activation_instructions = ""
         step_payload, todo_warning = todo_gate_hooks.pre_write_pointer_decision(
             self.progress, native_turn, session_id, project_root, action_kind, planned_definition,
-            tool=planned_tool, arguments=planned_arguments, full_permission=full_permission,
+            tool=planned_tool, arguments=planned_arguments, full_permission=full_permission, steps=steps,
         )
         if step_payload:
             step_tool, action_arguments = planned_tool, execution_arguments

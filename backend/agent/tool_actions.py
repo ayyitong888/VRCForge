@@ -671,6 +671,8 @@ class TurnToolDispatch:
 def record_write_observation(loop_state, tool, payload, checkpoint_policy, arguments, resolved_target):
     observation = {"tool": tool, "kind": "write", "status": payload.get("status"),
                    "result": payload.get("result"), "outcome": payload.get("outcome")}
+    if tool == "vrcforge_import_outfit_package":
+        observation["_importSource"] = arguments.get("packagePath")
     if checkpoint_policy:
         observation.update(
             _checkpointUserPolicy=dict(checkpoint_policy), _checkpointWriteArguments=dict(arguments),

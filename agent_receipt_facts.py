@@ -9,6 +9,7 @@ import posixpath
 from typing import Any, Mapping, Sequence
 
 from external_tool_result_contract import INCOMPLETE_OPERATION_STATES, readback_error
+from backend.compaction.completion_facts import RUNTIME_READ, capability_state, completion
 
 
 PACKAGE_TOOLS = frozenset({
@@ -193,7 +194,7 @@ def _parameters(data: Mapping[str, Any]):
             yield _recipe(target, path, f"parameter:{name}", name, value)
 
 
-def _paths(tool: str, data: Mapping[str, Any], verified: bool):
+def _paths(tool: str, data: Mapping[str, Any], verified: bool, installed_sources=None):
     paths: list[tuple[Any, str]] = []
     if tool in PACKAGE_TOOLS:
         inspection = _mapping(data.get("inspection"))
@@ -204,11 +205,13 @@ def _paths(tool: str, data: Mapping[str, Any], verified: bool):
             target = normalized_receipt_path(value)
             if target and not target.startswith(("assets/", "packages/")):
                 paths.append((value, "package source"))
-        if tool == "vrcforge_import_outfit_package" and verified:
-            for item in _rows(data.get("unityImports")):
-                value = item.get("path")
+        if tool == "vrcforge_import_outfit_package":
+            originals = installed_sources if isinstance(installed_sources, list) else []
+            imported = [item.get("path") for item in _rows(data.get("unityImports"))
+                        if verified and item.get("ok") is True and data.get("committed") is not False]
+            for value in [*imported, *originals]:
                 target = normalized_receipt_path(value)
-                if item.get("ok") is True and target and not target.startswith(("assets/", "packages/")):
+                if target and not target.startswith(("assets/", "packages/")):
                     paths.append((value, "package source"))
     if tool in PREFAB_TOOLS:
         for row in [data, *_rows(data.get("avatars"))]:
@@ -221,7 +224,8 @@ def _paths(tool: str, data: Mapping[str, Any], verified: bool):
                 paths.append((value, "project prefab"))
     for value, label in paths:
         yield {"target": normalized_receipt_path(value), "property": "path", "kind": "path",
-               "value": value, "text": f"Verified {label}: `{value}`."}
+               "value": value, "text": f"Verified {label}: `{value}`.",
+               **({"installed": True, "source": tool} if tool == "vrcforge_import_outfit_package" else {})}
 
 
 def avatar_descriptor_binding_facts(step: Mapping[str, Any]) -> list[dict[str, str]]:
@@ -244,6 +248,37 @@ def avatar_descriptor_binding_facts(step: Mapping[str, Any]) -> list[dict[str, s
     return bindings
 
 
+def verified_import_sources(step):
+    """Retain the executor's import targets even when the result body is paged."""
+    tool = "vrcforge_import_outfit_package"
+    _, data = _settled(step, tool)
+    items = _rows(data.get("unityImports"))
+    if (step.get("tool") != tool or not items or data.get("committed") is not True
+            or data.get("readbackVerified") is not True or not all(row.get("ok") is True for row in items)):
+        return []
+    paths = [row["path"] for row in items if normalized_receipt_path(row.get("path"))]
+    source = step.get("_importSource")
+    if normalized_receipt_path(source) and any(row.get("role") == "target" for row in items):
+        paths.append(source)
+    return list(dict.fromkeys(paths))
+
+
+def _capabilities(step, data, receipt_id):
+    if step.get("tool") != RUNTIME_READ:
+        return
+    if data.get("ok") is True and data.get("isPlayMode") is True:
+        for manager in _rows(data.get("managers")):
+            avatar = manager.get("avatarPath")
+            if _label(avatar) and (state := capability_state(manager)):
+                yield completion(_hierarchy_path(avatar), "face_tracking", state,
+                                 step.get("harnessObservedAt"), receipt_id, RUNTIME_READ)
+    # The runtime preserved the scoped readback before a large result was paged.
+    for row in _rows(step.get("capabilityFacts")):
+        if row.get("source") == RUNTIME_READ and row.get("capability") == "face_tracking":
+            yield completion(row.get("target"), row["capability"], row.get("status"),
+                             row.get("observedAt"), receipt_id, RUNTIME_READ)
+
+
 def extract_receipt_facts(steps: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Keep the latest confirmed value for each exact target and property."""
     facts: dict[tuple[str, str], dict[str, Any]] = {}
@@ -253,12 +288,18 @@ def extract_receipt_facts(steps: Sequence[Mapping[str, Any]]) -> list[dict[str, 
         if not isinstance(receipt_id, str) or not receipt_id or not isinstance(tool, str):
             continue
         outcome, data = _settled(step, tool)
-        if not data:
+        if data or outcome:
+            for fact in _capabilities(step, data, receipt_id):
+                if fact:
+                    facts[fact["target"], fact["property"]] = fact
+        if not data and not outcome:
             continue
         verified = (data.get("verified") is True or data.get("readbackVerified") is True
                     or _mapping(outcome.get("verification")).get("state") == "passed")
-        for path in _paths(tool, data, verified):
+        for path in _paths(tool, data, verified, step.get("installedPackageSources")):
             key = path["target"], path["property"]
+            if facts.get(key, {}).get("installed") and not path.get("installed"):
+                continue
             facts.pop(key, None)
             facts[key] = {**path, "receiptId": receipt_id}
         if tool == "vrcforge_apply_blendshapes":

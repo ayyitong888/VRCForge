@@ -58,6 +58,7 @@ ACTIVE_STATUSES = frozenset({"in_progress", "running"})
 UNCHECKED_TODO_STATUSES = ACTIVE_STATUSES | {"pending", "blocked"}
 _TERMINAL_STATUSES = frozenset({"completed", "cancelled", "deleted"})
 _HARNESS_FIELDS = frozenset(HarnessTodoState.__annotations__)
+_SYSTEM_OWNED_FIELDS = _HARNESS_FIELDS | {"milestones"}
 _CHECK_REQUIRED = frozenset({"checkId", "category", "summaryOneLine", "requiredEvidenceKind"})
 _CHECK_FIELDS = frozenset(HarnessCheck.__annotations__)
 _COMPACT_CHECK_FIELDS = (
@@ -142,9 +143,9 @@ def require_model_editable(values: Mapping[str, Any]) -> None:
         isinstance(check, Mapping) and (check.get("origin") == "harness" or check.get("status") == "verified")
         for check in checks
     )
-    if (_HARNESS_FIELDS.intersection(values) or "hasBeenInProgress" in values
+    if (_SYSTEM_OWNED_FIELDS.intersection(values) or "hasBeenInProgress" in values
             or values.get("origin") == "harness" or claims_harness):
-        raise AgentGatewayError("harnessChecks, pointer state, and claim history are system-owned and read-only.", status_code=400)
+        raise AgentGatewayError("harnessChecks, pointer state, claim history, and milestones are system-owned and read-only.", status_code=400)
 
 
 def bind_harness_state(
@@ -197,6 +198,14 @@ def require_no_open_terminal(entry: Mapping[str, Any]) -> None:
         for index, check in enumerate(entry.get("completionChecks") or ())
     ):
         raise AgentGatewayError("Missing TODO evidence: accepted regional geometry measurement.", status_code=409)
+    checks = entry.get("completionChecks") or ()
+    if entry.get("status") == "completed" and checks and any(
+        not evidence.get(str(index)) for index in range(len(checks))
+    ):
+        raise AgentGatewayError(
+            f"TODO {entry['progressId']} still has unverified completionChecks. Keep its current status until each check has a matched receipt.",
+            status_code=409,
+        )
 
 
 def require_single_claim(entry: Mapping[str, Any], items: Sequence[Mapping[str, Any]]) -> None:
@@ -205,7 +214,7 @@ def require_single_claim(entry: Mapping[str, Any], items: Sequence[Mapping[str, 
     for item in items:
         if item["progressId"] != entry["progressId"] and item.get("status") in ACTIVE_STATUSES:
             raise AgentGatewayError(
-                f"TODO {item['progressId']} ({item['title']}) is already {item['status']}. Complete, block, or pause it first.",
+                f"TODO {item['progressId']}（{item['title']}）已处于 {item['status']}。如只记录事实/回执，请保留原状态或不传 status；满足本卡全部验收条件后可设 completed；若要切换执行焦点，请先完成、阻塞或暂停当前卡。",
                 status_code=409,
             )
 
@@ -249,6 +258,10 @@ def project_lean_active_todo(
         pointer = item.get("pointerId")
         if pointer and status in (*ACTIVE_STATUSES, "pending", "blocked"):
             view["pointerId"] = pointer
+        if milestones := item.get("milestones"):
+            from backend.tasks.todo_milestones import latest_facts
+            if compact_milestones := latest_facts(milestones):
+                view["milestones"] = compact_milestones
         if status == "completed":
             refs = [check.get("evidenceRef") for check in checks if check["status"] == "verified"]
             evidence = item.get("completionEvidence")
