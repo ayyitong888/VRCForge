@@ -19,14 +19,16 @@
   2. 现有换衣/默认/退出动画的绑定（缺动画曲线不代表值为 0）。参数 0、`Default`、空 clip 或只有 timing curve 的 clip 均不能证明恢复原装；没有对象显隐绑定的 clip 也不能证明主动关掉全部服装；
   3. **Modular Avatar Shape Changer / Delete** 组件（MA 官方不建议 Shape Changer 与其他动画同时控制同一个 BlendShape；多组件按顺序有实际优先级，Delete 也有静态与可动画差别；权重归零、对象启用或 Renderer 存在都不等于身体视觉完整，不要只看组件存在就整组件删除）。
 - 返工或换装状态改变后，只复查受影响的身体区域与驱动；把身体完整显示与服装专属体型分开，避免相互覆盖。
+- **读回与截图不一致**。对齐同一头像实例、穿搭、姿势和运行帧，用 Renderer 路径和键名追踪实际写入方。先沿 FX 与合并层查同一绑定的状态、Blend Tree、覆盖权重和参数来源，再查 MA、VRCFury 的生成驱动。没有菜单入口的作者参数也可能在写，例如 `Breast size`；沿参数找到实际曲线。确定生效驱动后再决定改哪条。
 
 <a id="wardrobe_fit_acceptance"></a>
 
 ### 身体与衣服验收
 
-- **手臂和腿**：分左右检查上臂、前臂、大腿和小腿。用 `vrcforge_inspect_skinned_mesh_deformation` 的 `clothingRendererPaths` 传当前套装已核实的衣物，读取仍启用且在对应肢段有蒙皮权重的 Renderer。饰品、身体驱动名、邻接肢段的权重和挂在同一骨骼上的对象都不能证明该处有衣物覆盖。短袖或开衩只遮住部分时，露出的部分仍须完整。证据不足处记为未判定。
+- **手臂和腿**：分左右检查上臂、前臂、大腿和小腿。身体部位是否存在，以当前求值网格的有效表面、塌缩和缺面为准；`activeSelf`、Renderer 启用或层级里有对象只能定位。用 `vrcforge_inspect_skinned_mesh_deformation` 的 `clothingRendererPaths` 传当前套装已核实的衣物，核对衣物实际覆盖的曲面及对应肢段蒙皮权重。饰品、邻接肢段的权重和挂在同一骨骼上的对象都不能证明覆盖。短袖或开衩只遮住部分时，露出的部分仍须完整。证据不足处记为未判定。
 - **缩体与删面**：实际被衣物遮住的区域保留作者既有缩体。露出的皮肤因缩体塌缩或删面出现缺口时，定位受影响表面和实际生效的驱动。多个部位共用一个驱动时，先查它对各部位及其他套装的作用，再在批准范围内调整。构建期永久删面只有在所有可达套装（含原装）都实测遮住受影响表面时才可保留；衣物开关或权重归零无法复原永久删除的面。改完按同姿势读回拓扑、塌缩和切回后的外观。
-- **胸部**：按作者默认动画实际写入的胸型键和权重，逐个比对素体与启用衣物的对应配置，尊重作者已有的映射。作者默认动画允许共存的键可叠加，只有有明确互斥依据的键同时生效或素体与启用衣物不匹配才报异常。未读到的默认动画、绑定、权重、共存关系或衣物层标未知。
+- **胸部**：从作者默认动画找候选映射，用实际几何和同姿势试穿核对素体与启用衣物的键值和共存效果。用试穿确认的值落到每套状态，已验证可共存的键可以叠加。证据不足的映射或权重标为未知。
+- **疑似穿模**：看到身体穿出衣料先按穿模处理。在同姿势下查看正面和侧面近景，核对衣料边界和身体、衣物的求值网格交叠。实际确认为开口时再归为设计。
 - **脚跟与足部**：在同姿势和同一参考面核对脚跟、前掌、鞋底，确认脚在鞋内，无明显穿出鞋面、穿地或悬空。保留无法判定的点。
 - **轻微版型穿出**：核心部位已实测通过、穿出只发生在局部版型、现有调节项已试且无合适设置时，保留位置、实测程度和无法判定范围，作为提示汇报，不阻断核心验收。明确要求该部位无穿出的任务仍按该要求验收。禁止为了消除这类穿出克隆或重做作者衣物网格。
 
@@ -48,7 +50,7 @@
 
 <a id="multi_wardrobe_isolation"></a>
 
-明确授权的多衣柜局部缩体走衣物节点的 MA Shape Changer；无 MA 时用该套专属 FX Clip，按已读的 WD 模式验证退出、原装和受影响邻套的恢复。保留素体静态默认权重，`checkpoint` 用于试错恢复。TODO 的 `wardrobe:scan` 指针失效时，按回执精确重读同一 Avatar 的 `vrcforge_scan_wardrobe`，随后核对实际绑定与往返效果。
+先按实际 Renderer 和键名列出衣柜范围内需要控制的胸型、缩体与身材键集合。每套状态的 Motion 把这组键完整写一遍，包含本套要恢复的基线值；原装与受影响的退出状态也明确写自己的值。作者适配只提供候选，不用上一套残留值填空。脸、表情、口型和面捕键及驱动保持原样。已有 MA Shape Changer 或 Blendshape Sync 时检查生成后的实际职责，同一目标由确定的驱动负责，再验证原装、退出和邻套恢复。保留素体静态默认权重，`checkpoint` 用于试错恢复。TODO 的 `wardrobe:scan` 指针失效时，按回执精确重读同一 Avatar 的 `vrcforge_scan_wardrobe`。
 
 1. 在该套衣服的现有 TODO 上记录要修的部位。从层级读取实际身体和衣服 Renderer 的完整路径；调用 `vrcforge_scan_blendshapes` 时传 `scope="all"` 与 `rendererPaths=[身体路径, 衣服路径]`，先看实际键和当前权重。已知精确键名时，可加 `blendshapeNames` 缩小读回。记录当时的衣物、状态、视角与现场值。
 2. 选择能看出差异的现有控制量，保留同一姿势和问题视角。多衣柜缩体在衣物自己的 MA 或 FX 驱动中试调。其余获批的静态形态试调先走 `vrcforge_preview_blendshape_apply` 再走 `vrcforge_apply_blendshapes`，均传 `scope="all"`。公开写入口用 `avatar` 和 `adjustments[].renderer_path / blendshape_name / target_weight`。用新扫描和问题视图读回实际影响。
@@ -74,11 +76,20 @@
 ### FX 和 Write Defaults
 
 1. 新增或修改 FX 状态、动画前，用 `vrcforge_scan_fx_animator(writeDefaultsOnly=true)` 读头像 FX WD 概况，定位目标层的状态及 motion。读相关 MA Merge Animator 的源控制器、目标 playable 层和 `matchAvatarWriteDefaults`。核对合并后的有效模式或如实记未知。已有混用先定位来源，避免把新改动叠到混用上，也不擅自批量翻转原状态。
-2. **WD Off**：每个衣柜状态自己把缩体和显隐明写一遍。为目标套装、原装和受影响邻套各自的状态动画写入该套应有的缩体权重和对象显隐，再逐条读回绑定和值。
-3. **WD On**：核对素体 Renderer 的层级默认权重、对象 `activeSelf` 和父级显隐，尤其是换装后会由默认值接管的属性。按实际状态往返并读回，防止换装后弹回缩体。
+2. **WD Off**：按实际属性归属，在目标套装、原装和受影响邻套的相应状态配置该套需要的显隐、缩体、材质或特效值及退出后的恢复。跨层共享的属性先定位负责恢复的层，逐条读回绑定和值。
+3. **WD On**：核对换装后会由默认值接管的属性，例如素体 Renderer 默认权重、对象 `activeSelf`、父级显隐与材质槽。按实际状态往返读回。
+
+<a id="outfit-motion"></a>
+
+### 每套服装的动画
+
+- 从菜单选择值追到 Animator 的转换和状态 Motion。共用 Controller 时可以为每套配置不同的状态、clip 或层。服装已有独立 Controller 时，可用 Modular Avatar 的 Merge Animator 将它的层追加到头像的 FX。读回实际的参数名与值、合并目标、Layer Priority 和 Path Mode。`Relative` 路径从指定根解析。控制服装根之外的身体或配件时，核对从 Avatar 根解析的路径（MA 的 `Absolute` 模式）。[VRChat Expressions Menu](https://creators.vrchat.com/avatars/expression-menu-and-controls/) · [MA Merge Animator](https://modular-avatar.nadena.dev/docs/reference/merge-animator) · [MA Parameters](https://modular-avatar.nadena.dev/docs/reference/parameters)
+- 例如，选外套时对应的状态可以显示外套、补偿胸部形态、切换材质并播放溶解淡入。切到雨衣时，其状态可以换一套材质并启动雨滴粒子。给每套列出目标和恢复值，按实际切入、切走、回到默认三个场景核对。服装的独立 Controller 合并后也可能同时写入共用的身体、材质或特效属性，先确认各属性由哪一层驱动以及何时恢复，避免上一套的值残留或覆盖下一套。[VRChat Playable Layers](https://creators.vrchat.com/avatars/playable-layers/#fx)
+- 方案碰到新效果时按需求查官方文档。渐变或定时换装查 Unity 状态与转换，材质和粒子查 VRChat FX，简单的显隐、遮体或换材质可查项目已装版本的 MA Reactive Components。静态组合与带时间线的动画各自按需求选择，并核对工具能否编辑目标绑定。[Unity Animation States](https://docs.unity3d.com/2022.3/Documentation/Manual/class-State.html) · [Unity Animation Transitions](https://docs.unity3d.com/2022.3/Documentation/Manual/class-Transition.html) · [VRChat Playable Layers](https://creators.vrchat.com/avatars/playable-layers/#fx) · [MA Reactive Components](https://modular-avatar.nadena.dev/docs/reference/reaction)
 
 ## 6. 运行观察与面捕边界
 - 仅在用户批准运行方案后启动，设有限 `duration`/`frame` 预算并保留 `jobId`；pending 或超时只续读原 job 分页。`completed` 不等于视觉通过；结束或失败后恢复用户批准的 Play 状态并独立读回。
+- 使用 NDMF Apply On Play 时，进入 Play 才为该次运行处理头像和生成合并控制器。改完源 clip 或 Controller 后，退出并重新进入 Play，再绑定新运行实例，复测状态、键值、求值网格和截图。仍在旧 Play 实例中的读数不用于验收这次源改动。[MA Manual Processing](https://modular-avatar.nadena.dev/docs/manual-processing)
 - 普通面捕的编辑态安装与配置读回独立于 Play/视觉运行验收，互不冒充或阻塞。
 
 <a id="从零新建与个人偏好"></a>

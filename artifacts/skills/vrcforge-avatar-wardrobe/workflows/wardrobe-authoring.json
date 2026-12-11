@@ -54,9 +54,9 @@
       "reference_closure"
     ],
     "consult": [
-      "mature_community_guides",
       "asset_author_instructions",
-      "official_documentation"
+      "official_documentation",
+      "mature_community_guides"
     ],
     "onInsufficientEvidence": {
       "after": "allowed_read_paths_or_actual_capability_or_task_budget_exhausted",
@@ -221,8 +221,8 @@
         "preserveVerifiedAvatarMode": true,
         "introduceMixedModes": false,
         "ambiguousOrAlreadyMixed": "identify_owner_before_editing_do_not_flip_existing_states_in_bulk",
-        "off": "each_wardrobe_state_explicitly_keys_its_own_affected_shrink_and_visibility",
-        "on": "verify_body_hierarchy_defaults_and_read_back_shrink_and_visibility_after_switch"
+        "off": "explicitly_configure_each_affected_animated_property_and_restore_it_in_the_responsible_state_or_layer",
+        "on": "verify_relevant_hierarchy_defaults_and_read_back_affected_animated_properties_after_switch"
       },
       "readbackRequiredFields": [
         "source",
@@ -287,12 +287,14 @@
           "permanentBuildTimeDeletion": "retain_only_when_every_reachable_outfit_including_original_is_verified_to_cover_affected_surface"
         },
         "chest": {
-          "reference": "author_default_motion_and_evidenced_coexistence",
-          "compare": "body_and_enabled_garments_each_against_their_author_shape_mapping_and_weights",
-          "coexistence": "keep_author_confirmed_stacks_flag_only_evidenced_exclusion_or_mismatch",
+          "reference": "author_default_motion_for_candidate_bindings",
+          "compare": "body_and_enabled_garments_against_measured_geometry_and_fit_confirmed_weights",
+          "coexistence": "keep_stacks_verified_on_evaluated_geometry",
           "unverifiedEvidence": "indeterminate"
         },
         "feet": "inside_footwear_without_visible_protrusion_ground_penetration_or_suspension",
+        "bodyPresence": "judge_evaluated_mesh_surfaces_and_collapse",
+        "exposedSkinThroughCloth": "investigate_clipping_before_classifying_design_opening",
         "minorLocalGarmentFit": "report_without_blocking_core_acceptance_after_core_verified_and_existing_fit_controls_exhausted",
         "preserveAuthorMesh": true,
         "explicitScopeStillApplies": true
@@ -310,9 +312,10 @@
       "requiresExplicitBodySizeAuthorization": true,
       "existingScannedShapesOnly": true,
       "preserveUnrelatedBodyFacePhysicsAndManualEdits": true,
+      "outfitStateMotion": "explicitly_key_the_complete_verified_chest_shrink_and_body_shape_set_per_outfit_and_default_or_exit_with_fit_evidence; preserve_face_expression_viseme_and_face_tracking_bindings",
       "outfitSpecificFitRequiresBaselineRestore": true,
       "globalChangeOnlyWhenExplicitlyRequested": true,
-      "valuesSource": "actual_renderer_shapes_author_evidence_and_targeted_visual_preview",
+      "valuesSource": "verified_renderer_shape_bindings_evaluated_geometry_and_fit; author_data_is_a_lead",
       "whenBodyLocked": "Use existing garment adjustments and correct outfit-specific residue. Ask about a remaining appearance tradeoff in the user's terms.",
       "validationOrder": [
         "targeted_problem_view",
@@ -336,6 +339,8 @@
       "preserveIconsLabelsLanguagesAndApprovedAliases": true
     },
     "runtimeEvidence": {
+      "onReadbackVisualMismatch": "trace_all_layers_motions_parameters_and_generated_drivers_on_the_same_renderer_property_before_editing",
+      "ndmfApplyOnPlayAfterSourceEdit": "exit_and_reenter_within_approved_runtime_plan_then_rebind_and_test_the_new_generated_controller",
       "completeFramesRequired": true,
       "stateResourcePageChainRequired": true,
       "stateIdentityFields": [

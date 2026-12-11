@@ -17,7 +17,9 @@
     "fx_animator_state",
     "object_activation",
     "body_blendshape_compensation",
-    "heel_compensation"
+    "heel_compensation",
+    "menu_triggered_motion",
+    "material_shader_and_other_animatable_bindings"
   ],
   "uncertaintyPolicy": {
     "whenUnclear": [
@@ -29,9 +31,9 @@
       "off_state_baseline"
     ],
     "consult": [
-      "mature_community_guides",
       "asset_author_instructions",
-      "official_documentation"
+      "official_documentation",
+      "mature_community_guides"
     ],
     "onInsufficientEvidence": {
       "capabilityGap": true,
@@ -50,7 +52,7 @@
     "timeZeroOnlyForApprovedStaticDesign": true,
     "offMotionDecision": "inspect_write_defaults_recovery_curves_and_evidence; modify_only_if_explicitly_approved",
     "deriveExactEnableDisableUnchangedSets": true,
-    "writeOnlyVerifiedBodyHeelOrClothingBindings": true,
+    "writeOnlyVerifiedBindingsWithSupportedCurveTypes": true,
     "preserveAdjacentOutfitHairAndAccessoryBehavior": true
   },
   "linkedRemoval": {
@@ -128,15 +130,18 @@
     {
       "name": "read_back_exact_approved_animation_delta",
       "tool": "vrcforge_scan_fx_animator",
+      "guidance": "For wardrobe motion, follow references/workflow.md#outfit-animation-verification for complete per-outfit body keys, competing drivers, evaluated geometry and a fresh NDMF Play session after source changes.",
       "tools": [
         "vrcforge_scan_fx_animator",
         "vrcforge_scan_animation_bindings",
         "vrcforge_scan_blendshapes",
+        "vrcforge_inspect_skinned_mesh_deformation",
+        "vrcforge_capture_screenshot",
         "vrcforge_get_gameobject",
         "vrcforge_run_validation_report",
         "vrcforge_build_test_readiness"
       ],
-      "scope": "only_affected_states_clips_bindings_objects_and_blendshapes",
+      "scope": "only_affected_controllers_states_clips_bindings_and_animated_properties",
       "writes": false,
       "buildAndRuntimeBoundary": "validation_and_readiness_are_not_an_actual_unity_build_or_runtime_test"
     }

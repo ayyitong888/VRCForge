@@ -69,12 +69,12 @@ def test_wardrobe_limbs_preserve_author_shrink_only_on_verified_covered_surface(
         assert "所有可达套装" in text and "受影响表面" in text
 
 
-def test_wardrobe_chest_uses_author_default_motion_and_keeps_confirmed_stacks():
+def test_wardrobe_chest_verifies_author_shape_candidates_on_evaluated_geometry():
     workflow = json.loads((ROOT / "workflows/wardrobe-authoring.json").read_text(encoding="utf-8"))
     chest = workflow["communityWardrobeContract"]["bodyShapeFitting"]["acceptance"]["chest"]
-    assert chest["reference"] == "author_default_motion_and_evidenced_coexistence"
-    assert chest["compare"] == "body_and_enabled_garments_each_against_their_author_shape_mapping_and_weights"
-    assert chest["coexistence"] == "keep_author_confirmed_stacks_flag_only_evidenced_exclusion_or_mismatch"
+    assert chest["reference"] == "author_default_motion_for_candidate_bindings"
+    assert chest["compare"] == "body_and_enabled_garments_against_measured_geometry_and_fit_confirmed_weights"
+    assert chest["coexistence"] == "keep_stacks_verified_on_evaluated_geometry"
     assert chest["unverifiedEvidence"] == "indeterminate"
     for text in (parse_skill_markdown(ROOT / "SKILL.md")["body"], (ROOT / "references/workflow.md").read_text(encoding="utf-8")):
         assert "作者默认动画" in text and "共存" in text

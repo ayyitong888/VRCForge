@@ -91,9 +91,10 @@ support-files:
 
 ## 观察、验收与提问时机
 - 先拍编辑模式的默认衣柜状态，再在 Play 里用相同取景复查。外观不同就先查实际动画绑定、Modular Avatar 和 VRCFury 的驱动，再判断差异来源。
+- 值和截图对不上时，先查同一 Renderer 的同一键是否被其他层、Blend Tree、参数或生成动画写入。修改 NDMF 参与生成的源动画后，按已批准的运行方案退出并重进 Play，再读新生成的控制器和结果。
 - 整套切换用修复前后同构图的全身图复验。局部细节用 `vrcforge_capture_screenshot(focusRegion=…)` 对准问题部位。衣袖等挡住身体时用 `vrcforge_inspect_skinned_mesh_deformation(boneRegion=…)`，保留带 MA Shape Changer 的物体及其父级启用。见[遮挡部位复核](references/workflow.md#occluded_body_verification)。
 - 几何回执有异常而当前图片看不清时，按 `locations.worldMeters` 或衣层交点的 `intersectionMeters` 把镜头对准实测位置，放大或转到侧面再看。
-- **核心验收**：左右上臂、前臂、大腿、小腿逐段核对。露出的身体表面须完整，启用衣物在同一肢段确有蒙皮权重并遮住的部分保留作者缩体，饰品不算遮盖。构建期永久删面须证实所有可达套装都遮住受影响表面。胸部按作者默认动画和已确认的键共存关系核对素体与启用衣物。脚留在鞋内且不穿地或悬空。核心通过后，已有服装控制调不掉的轻微局部版型穿出只提示并记录，禁止为消这些点克隆或改原衣网格。见[身体与衣服验收](references/workflow.md#wardrobe_fit_acceptance)。
+- **核心验收**：左右上臂、前臂、大腿、小腿逐段看当前求值的网格，确认身体表面存在且未缩塌，对象启用状态只用于定位。衣物须在同一肢段有蒙皮权重且实际遮住表面才算覆盖，饰品不算。构建期永久删面须证实所有可达套装都遮住受影响表面。胸部用作者默认动画找键，再按实际几何和试穿核对素体与启用衣物的键值及共存。脚留在鞋内且不穿地或悬空。看到皮肤从衣料中露出先按穿模排查，确认实际开口后才能归为设计。核心通过后，已有服装控制调不掉的轻微局部版型穿出只提示并记录，禁止为消这些点克隆或改原衣网格。见[身体与衣服验收](references/workflow.md#wardrobe_fit_acceptance)。
 - 取景、验收和提问时机见[公共约定](references/common-avatar-rules.md#观察验收与提问时机)。
 - 需要用户手调位置时用 `vrcforge_select_scene_object` 选中目标并写明部位，交回后读回变换和绑定。
 
@@ -104,9 +105,11 @@ support-files:
 - 先用 `vrcforge_list_execution_targets`（`scope: avatar`）按头像 `globalObjectId` 选出唯一记录，后续调用保持同一 `projectPath`、场景和头像；接受 `executionTarget` 的工具直接传完整记录。
 - 对照作者 FBX／原版 Prefab 和实际换装对象时，优先复用已有的作者原装证据、当前场景层级和衣柜读回。用 `vrcforge_get_gameobject` 核对当前场景对象和显隐。证据不足时保留未知项。
 - 问“有哪些衣服、默认哪套、怎么切换”时，将 `vrcforge_scan_avatar_controls` 与参数、Descriptor、FX 和动画绑定一起加载；不用 `vrcforge_scan_wardrobe` 候选条目替代完整菜单（同一参数/值的多个菜单入口分别保留）。
+- 从每套菜单的参数和值追到实际 Controller、层、状态和 clip。多套衣服可以共用一个 FX Controller 的不同状态，也可以各自用 Controller，经 MA Merge Animator 合入头像的适当层。逐套核对 clip 的实际属性，包括材质、Shader、粒子和需要恢复的值。见[每套服装的动画](references/workflow.md#outfit-motion)。
+- 逐套在状态动画里完整写入衣柜范围内已核实的胸型、缩体和身材键，原装和退出状态写对应基线。作者适配只作线索，键值以实际试穿确认。保留脸、表情、口型和面捕键及驱动。见[体型适配](references/workflow.md#身体与衣服形态同步)。
 - 逐套核对对象开关时按 clip 身份、绑定身份和分页记录，区分写入 1、写入 0 与未绑定；局部改曲线时用 `vrcforge_scan_animation_bindings` 的 `clipPaths` 与 `bindingSelectors`（先 `bindingView=index` 再 `details`），不扫全 FX 或面捕。
 - 识别到 Bool/Float/BlendTree 时按实际结构处理，不隐式迁成 Int；Build 同步参数超限如实报告，但不单独阻断已获批准的本地编辑。
-- **FX / Write Defaults**：增改状态或动画前，读取原 FX、目标层和相关 MA Merge Animator 的 `matchAvatarWriteDefaults` 与源状态，遵循已确认的 WD 模式，禁止混用。WD Off 时，每个衣柜状态自己把缩体和显隐明写一遍。WD On 核实素体层级默认值并在换装后读回。见[FX 修改规则](references/workflow.md#wardrobe_write_defaults)。
+- **FX / Write Defaults**：增改状态或动画前，读取原 FX、目标层和相关 MA Merge Animator 的 `matchAvatarWriteDefaults` 与源状态，遵循已确认的 WD 模式，禁止混用。WD Off 时明确配置各套要驱动或恢复的相关属性。WD On 时核实会接管的默认值并在换装后读回。见[FX 修改规则](references/workflow.md#wardrobe_write_defaults)。
 
 ## 换装核心实操
 

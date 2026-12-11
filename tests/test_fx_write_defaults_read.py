@@ -80,5 +80,5 @@ def test_wardrobe_fx_contract_requires_owner_mode_and_different_exit_checks():
     assert {"avatar_fx_controller", "affected_fx_states", "relevant_ma_merge_animator_source_and_target",
             "matchAvatarWriteDefaults"} == set(rule["readBeforeEditing"])
     assert rule["preserveVerifiedAvatarMode"] and not rule["introduceMixedModes"]
-    assert rule["off"] == "each_wardrobe_state_explicitly_keys_its_own_affected_shrink_and_visibility"
-    assert rule["on"] == "verify_body_hierarchy_defaults_and_read_back_shrink_and_visibility_after_switch"
+    assert rule["off"] == "explicitly_configure_each_affected_animated_property_and_restore_it_in_the_responsible_state_or_layer"
+    assert rule["on"] == "verify_relevant_hierarchy_defaults_and_read_back_affected_animated_properties_after_switch"

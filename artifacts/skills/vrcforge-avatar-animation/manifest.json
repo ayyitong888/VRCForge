@@ -5,7 +5,7 @@
   "version": "1.0.12",
   "author": "VRCForge",
   "author_display_name": "ayyitong888",
-  "description": "Author or repair one evidence-backed VRChat outfit, hair or accessory animation while preserving authored timelines and changing only the exact user-approved FX, object or body/heel BlendShape behavior.",
+  "description": "Author or repair VRChat outfit, hair or accessory animations, including menu-triggered states and clips that combine visibility, BlendShapes, materials and other animatable properties while preserving authored timelines.",
   "min_vrcforge_version": "1.7.9",
   "execution": "agentic",
   "permissions": [

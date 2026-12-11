@@ -102,11 +102,14 @@ def test_avatar_domain_skills_are_agentic_bounded_and_use_real_tools(
     assert workflow["schema"] == "vrcforge.skill-package.workflow.v1"
     assert workflow["selfContained"] is True
     assert workflow["requiresOtherSkills"] == []
-    assert workflow["uncertaintyPolicy"]["consult"] == [
+    expected_sources = [
         "mature_community_guides",
         "asset_author_instructions",
         "official_documentation",
     ]
+    if slug in {"vrcforge-avatar-animation", "vrcforge-avatar-wardrobe"}:
+        expected_sources = ["asset_author_instructions", "official_documentation", "mature_community_guides"]
+    assert workflow["uncertaintyPolicy"]["consult"] == expected_sources
     expected_uncertainty = {
         "capabilityGap": True,
         "ready": False,
