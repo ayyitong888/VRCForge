@@ -1297,6 +1297,55 @@ class DesktopExecutorTests(unittest.TestCase):
         snapshot = controller._uia_snapshots[12]  # noqa: SLF001
         self.assertIs(snapshot["documentTextEndReached"], False)
 
+    def test_inspect_window_captures_owned_menu_only_when_image_is_requested(self) -> None:
+        controller = object.__new__(WindowsDesktopController)
+        editor = {
+            "windowHandle": 42, "processId": 4242, "processPath": "Unity.exe",
+            "className": "UnityContainerWndClass", "title": "Project",
+        }
+        popup = {
+            **editor, "windowHandle": 43, "className": "#32768",
+            "ownerWindowHandle": 42, "rootOwnerWindowHandle": 42,
+        }
+        windows = {42: editor, 43: popup}
+        controller._resolve_window = lambda params: windows[params["windowHandle"]]
+        controller._enumerate_windows = lambda **_: [popup, {**popup, "windowHandle": 95, "processId": 9900}]
+        controller.user32 = SimpleNamespace(EnumChildWindows=lambda *_args: True)
+        controller.uia = SimpleNamespace(inspect=lambda *_args, **_kwargs: {"elements": [{"name": "Project"}]})
+        action = {"requiredUnityProcessId": 4242}
+        params = {"operation": "inspect_window", "windowHandle": 42}
+        screenshot = {"windowHandle": 43, "artifactPath": "popup.png", "width": 160, "height": 80}
+
+        with patch("backend.desktop.native_menu.read_items", return_value=[{"text": ""}]) as read_items, \
+                patch.object(controller, "_screenshot", return_value=screenshot) as capture, \
+                patch.object(controller, "_run_ocr_on_artifact", return_value={"items": [{"text": "Import Package"}]}) as ocr:
+            for screenshot_params in ({}, {"includeScreenshot": False}, {"includeScreenshot": True}):
+                with self.subTest(screenshot_params=screenshot_params):
+                    requested = {**params, **screenshot_params}
+                    wants_image = screenshot_params.get("includeScreenshot") is True
+                    self.assertEqual(DesktopComputerUseService.desktop_action_captures(requested), wants_image)
+                    read_items.reset_mock()
+                    capture.reset_mock()
+                    ocr.reset_mock()
+                    result = controller.execute({**action, "params": requested}, lambda: False)
+                    menu, = result["menus"]
+                    self.assertEqual(result["controls"], [{"name": "Project"}])
+                    self.assertEqual(result["facts"]["menus"], [menu])
+                    self.assertTrue(result["decision"]["nativePopupMenuOpen"])
+                    self.assertEqual(menu["facts"]["windowHandle"], 43)
+                    read_items.assert_called_once_with(43, 4242)
+                    if wants_image:
+                        capture.assert_called_once()
+                        self.assertEqual(capture.call_args.args[0]["windowHandle"], 43)
+                        ocr.assert_called_once()
+                        self.assertEqual(ocr.call_args.args[0], Path("popup.png"))
+                        self.assertEqual(menu["facts"]["screenshot"], screenshot)
+                        self.assertEqual(menu["decision"]["textSource"], "ocr")
+                    else:
+                        capture.assert_not_called()
+                        ocr.assert_not_called()
+                        self.assertEqual(menu["decision"]["textSource"], "unavailable")
+
     def test_inspect_maps_unknown_end_flag_for_name_fallback_sources(self) -> None:
         controller = object.__new__(WindowsDesktopController)
         controller.user32 = SimpleNamespace(EnumChildWindows=lambda *_args: True)

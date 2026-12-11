@@ -11,9 +11,11 @@ from contextvars import ContextVar
 from ctypes import wintypes
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+from backend.desktop import native_menu
 from desktop_apps import DesktopAppCatalogError, WindowsAppCatalog
 from desktop_capture import DesktopCaptureError, WindowsGraphicsCapture, desktop_vision_size
 from desktop_ocr import DesktopOcrCancelled, DesktopOcrError, WindowsMediaOcrAdapter
@@ -188,7 +190,7 @@ class WindowsDesktopController:
     GA_ROOTOWNER = 3
     GW_OWNER = 4
     DWMWA_EXTENDED_FRAME_BOUNDS = 9
-    NATIVE_MENU_CLASS = "#32768"
+    NATIVE_MENU_CLASS = native_menu.POPUP_CLASS
     NATIVE_DROPDOWN_CLASSES = {NATIVE_MENU_CLASS, "ComboLBox"}
     DESKTOP_READOBJECTS = 0x0001
     UOI_NAME = 2
@@ -572,9 +574,6 @@ class WindowsDesktopController:
             "wait": self._wait,
         }
         result = handlers[operation](params, action, cancel_check)
-        if operation == "inspect_window":
-            self._observe_owned_menus(result, params, action, cancel_check,
-                                     capture_allowed=params.get("includeScreenshot", params.get("include_screenshot")) is not False)
         if resolved_window is None and callable(progress) and isinstance(result.get("window"), dict):
             self._report_desktop_step(progress, operation, params, action, result["window"])
         if callable(authorize) and operation in DESKTOP_INTERACTIVE_OPERATIONS and params.get("windowHandle"):
@@ -1162,7 +1161,7 @@ class WindowsDesktopController:
         if include_screenshot and window.get("minimized") and self._is_bound_unity_window(window, params):
             screenshot = self._screenshot(resolved, action, cancel_check)
             window = self._resolve_read_window(resolved)
-        inspection = self._inspect_window(resolved, action, cancel_check) if include_text else None
+        inspection = self._inspect_window(resolved, action, cancel_check, include_menus=False) if include_text else None
         if include_screenshot and screenshot is None:
             screenshot = self._screenshot(resolved, action, cancel_check)
         screenshots = []
@@ -1218,29 +1217,12 @@ class WindowsDesktopController:
         return result
 
     def _observe_owned_menus(self, result, params, action, cancel_check, *, capture_allowed):
-        from backend.desktop import native_menu
-        from backend.diagnostics.tool_receipt import diagnostic_receipt
-
-        window = result.get("window") or {}
-        if not self._is_bound_unity_window(window, params):
+        if not self._is_bound_unity_window(result["window"], params):
             return
-        related = [window] if window["className"] == self.NATIVE_MENU_CLASS else [
-            w for w in self._enumerate_windows(include_untitled=True)
-            if w["className"] == self.NATIVE_MENU_CLASS and w["processId"] == window["processId"]
-            and window["windowHandle"] in (w["ownerWindowHandle"], w["rootOwnerWindowHandle"])]
-        if not related:
-            return
-
-        def read_popup(hwnd, pid):
-            frame = result.get("screenshot") if hwnd == window["windowHandle"] else None
-            if frame and result.get("ocr") is not None:
-                return {"screenshot": frame, "ocr": result["ocr"]}
-            return self.read_menu_image(hwnd, pid, action, cancel_check, capture=frame)
-
-        result["menus"] = [native_menu.inspect(w, w["processId"], read_popup if capture_allowed else None)
-                           for w in related]
-        result.update(diagnostic_receipt({"menus": result["menus"]}, {"nativePopupMenuOpen": True}))
-        self._raise_if_cancelled(cancel_check)
+        read_image = partial(self.read_menu_image, action=action, cancel_check=cancel_check) if capture_allowed else None
+        native_menu.observe_owned(result, self._enumerate_windows, read_image)
+        if "menus" in result:
+            self._raise_if_cancelled(cancel_check)
 
     @staticmethod
     def _format_accessibility_element(element: dict[str, Any]) -> str:
@@ -1265,7 +1247,8 @@ class WindowsDesktopController:
             lines.append(f"{'  ' * depth}{cls._format_accessibility_element(element)}")
         return "\n".join(lines)[:32_000]
 
-    def _inspect_window(self, params: dict[str, Any], _action: dict[str, Any], cancel_check: CancelCheck) -> dict[str, Any]:
+    def _inspect_window(self, params: dict[str, Any], action: dict[str, Any], cancel_check: CancelCheck, *,
+                        include_menus: bool = True) -> dict[str, Any]:
         self._raise_if_cancelled(cancel_check)
         window = self._resolve_read_window(params)
         reason = self._self_target_reason(window)
@@ -1353,6 +1336,9 @@ class WindowsDesktopController:
         except DesktopUiaError as exc:
             result["controls"] = controls
             result["accessibilityError"] = str(exc)[-500:]
+        if include_menus:
+            self._observe_owned_menus(result, params, action, cancel_check,
+                                      capture_allowed=params.get("includeScreenshot") is True)
         return result
 
     # Upper bound for the in-memory text capture of one snapshot; the durable

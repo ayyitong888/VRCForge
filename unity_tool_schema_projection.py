@@ -33,6 +33,7 @@ _DESKTOP_ACTION_SCHEMA = {
                 "Use the observed screenshotId and pixel x/y in the returned visionWidth x visionHeight image space "
                 "(the executor maps them back to capture pixels); xRatio/yRatio are scale-invariant alternatives. "
                 "For custom-drawn Unity panels/IMGUI use ocr_screenshot or window_state(includeOcr=true) for OCR text anchors. "
+                "inspect_window reads controls and native menu facts. Set includeScreenshot=true to allow image and OCR fallback for a native popup. "
                 "For an explicitly started Desktop Rescue task outside Unity, list_apps discovers apps."
             ),
             "properties": {

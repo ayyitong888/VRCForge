@@ -344,6 +344,8 @@ class DesktopComputerUseService:
                 return True
             if operation == "ocr_screenshot":
                 return not str(step.get("screenshotId") or step.get("screenshot_id") or "").strip()
+            if operation == "inspect_window":
+                return step.get("includeScreenshot", step.get("include_screenshot")) is True
             return (
                 operation == "window_state" and step.get("includeScreenshot", step.get("include_screenshot", True)) is not False
             )

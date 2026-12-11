@@ -1,9 +1,12 @@
-"""Read a visible Win32 popup by its own HWND, including owner-drawn captions."""
+"""Read native Win32 popups and their text or image evidence."""
 
 import ctypes
 from ctypes import wintypes
 
 from backend.diagnostics.tool_receipt import diagnostic_receipt
+
+
+POPUP_CLASS = "#32768"
 
 
 class _MenuBarInfo(ctypes.Structure):
@@ -18,7 +21,7 @@ def read_items(hwnd: int, pid: int) -> list[dict]:
     name = ctypes.create_unicode_buffer(64)
     user.GetWindowThreadProcessId(handle, ctypes.byref(actual_pid))
     user.GetClassNameW(handle, name, len(name))
-    if actual_pid.value != pid or name.value != "#32768" or not user.IsWindowVisible(handle):
+    if actual_pid.value != pid or name.value != POPUP_CLASS or not user.IsWindowVisible(handle):
         raise ValueError("The observed native popup is no longer visible in the selected process.")
     info = _MenuBarInfo()
     info.cbSize = ctypes.sizeof(info)
@@ -63,3 +66,28 @@ def inspect(window: dict, pid: int, read_image) -> dict:
     if decision["textSource"] == "unavailable" and any(item["text"] for item in items):
         decision["textSource"] = "partial_win32"
     return diagnostic_receipt(facts, decision)
+
+
+def observe_owned(result: dict, enumerate_windows, read_image=None) -> None:
+    """Enrich a bound window observation with native popups owned by that window."""
+    window = result["window"]
+    hwnd = window["windowHandle"]
+    pid = window["processId"]
+    if window["className"] == POPUP_CLASS:
+        related = [window]
+    else:
+        related = [candidate for candidate in enumerate_windows(include_untitled=True)
+                   if candidate["className"] == POPUP_CLASS and candidate["processId"] == pid
+                   and hwnd in (candidate["ownerWindowHandle"], candidate["rootOwnerWindowHandle"])]
+    if not related:
+        return
+
+    def read_popup(popup_handle, popup_pid):
+        frame = result.get("screenshot") if popup_handle == hwnd else None
+        if frame and result.get("ocr") is not None:
+            return {"screenshot": frame, "ocr": result["ocr"]}
+        return read_image(popup_handle, popup_pid, capture=frame)
+
+    menus = [inspect(popup, pid, read_popup if read_image is not None else None) for popup in related]
+    result["menus"] = menus
+    result.update(diagnostic_receipt({"menus": menus}, {"nativePopupMenuOpen": True}))
