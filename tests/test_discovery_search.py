@@ -5,6 +5,7 @@ import pytest
 from backend.host import composition
 from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
 from backend.agent.planner import RuntimePlannerService
+from external_mcp_stdio_catalog import search_external_tools
 from tool_discovery_search import search_tool_leaves
 from tests.test_runtime_planner_service import FakeCatalog
 
@@ -120,6 +121,31 @@ def test_incomplete_keywords_rank_more_topic_hits_first_across_and_within_leaves
     assert result["matches"][0]["toolNames"] == ["read_blendshape_weights", "inspect_blendshape_regions"]
     assert result["matches"][1]["toolNames"] == ["inspect_blendshape_morph"]
     assert all("set_blendshape_weights" not in row["loadCall"]["tools"] for row in result["matches"])
+
+
+@pytest.mark.parametrize("query", [
+    "退出 Gesture Manager Play Mode",
+    "退出 Gestu Manag Play Mode",
+])
+def test_incomplete_keywords_find_exit_gesture_manager_play_mode(query):
+    result = composition.INTERNAL_TOOL_BLOCKS.load({
+        "sessionId": "discovery-exit-gesture-manager",
+        "query": query,
+        "tools": [],
+        "exposureLayer": "execution",
+        "projectContextActive": True,
+    })
+
+    match = result["matches"][0]
+    assert match["leafPath"] == "diagnostics_build/build_runtime"
+    assert match["toolNames"][0] == "unity_set_play_mode"
+    assert "unity_set_play_mode" in match["loadCall"]["tools"]
+
+    external_tools = composition.AGENT_GATEWAY.build_external_mcp_tools("execution", tool_blocks=["*"])
+    match = search_external_tools(query, external_tools, {})["matches"][0]
+    assert match["leafPath"] == "diagnostics_build/build_runtime"
+    assert match["toolNames"][0] == "vrcforge_set_play_mode"
+    assert "vrcforge_set_play_mode" in match["loadCall"]["arguments"]["toolNames"]
 
 
 def test_task_query_selects_fx_update_bundle_for_english_and_chinese_requests():

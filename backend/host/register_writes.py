@@ -427,7 +427,13 @@ def register_writes(
     )
     register_write_handler(
         "vrcforge_set_play_mode",
-        "When to use: request one explicit Unity Play Mode state, then poll capture/status until the requested state is observed. Project Play callbacks may save or generate assets; the inverse transition does not undo those writes. When NOT to use: do not treat transition_scheduled as final verification and do not use it while Unity is compiling or updating. Negative example: do not repeatedly toggle Play Mode when one pending transition has not completed.",
+        "When to use: request one explicit Unity Play Mode state. Set isPlaying=false to exit Play Mode and "
+        "return to Edit Mode, including when Gesture Manager started the session. "
+        "退出 Play Mode（包括 Gesture Manager 启动的会话）时，设置 isPlaying=false。 "
+        "Poll capture/status until the requested state is observed. Project Play callbacks may save or generate assets; "
+        "the inverse transition does not undo those writes. When NOT to use: do not treat transition_scheduled as final "
+        "verification and do not use it while Unity is compiling or updating. Negative example: do not repeatedly "
+        "toggle Play Mode when one pending transition has not completed.",
         "low",
         unity_observation.set_play_mode_sync,
         request_preparer=lambda args, preview: unity_observation.prepare_play_mode_transition_request(
