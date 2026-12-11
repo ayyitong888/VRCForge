@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from backend.common.values import normalize_risk_level
+from backend.approval.visibility import visibility_confirmation
 from backend.tools.contracts import AgentGatewayError, AgentWriteHandler
 
 
@@ -56,10 +57,13 @@ def mandatory_write_confirmation(
     *,
     effect_declared: bool = True,
     owned_rollback: bool = False,
+    arguments: Mapping[str, Any] | None = None,
 ) -> tuple[str, bool]:
     """Return the mandatory reason and whether a matching recovery permits auto restore."""
     if not effect_declared:
         return "This tool has not declared its effects and requires approval as a write.", False
+    if reason := visibility_confirmation(target, arguments):
+        return reason, False
     if target in {"vrcforge_apply_unity_desktop_input", "vrcforge_install_user_unity_tools"} and not full_permission:
         return handler_reason, False
     if target == "vrcforge_restore_checkpoint":

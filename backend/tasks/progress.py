@@ -17,7 +17,7 @@ from atomic_file_replace import iter_jsonl_generations
 from backend.common.records import EventJournal
 from backend.common.redaction import redact_sensitive
 from backend.common.values import ensure_dict, ensure_list, summarize_text
-from backend.tasks import todo_gates, todo_milestones, todo_pointer, todo_progress_state
+from backend.tasks import asset_trials, todo_gates, todo_milestones, todo_pointer, todo_progress_state
 from backend.tools.contracts import AgentGatewayError
 from external_tool_result_contract import INCOMPLETE_OPERATION_STATES, is_mcp_error_status, receipt_operation_status
 
@@ -194,7 +194,7 @@ class AgentProgressDomain:
             progress_ids.add(progress_id)
             todo_gates.bind_harness_state(entry, previous)
             todo_gates.verify_harness_checks_evidence(entry, previous, evidence.harness)
-            self._bind_todo_investigation(entry, item, evidence, previous)
+            self._bind_todo_investigation(entry, item, evidence, previous, scope=(session_id, project_root))
             if pending := todo_progress_state.bind_completion(entry, item, previous):
                 completion_pending.append(pending)
             entry["milestones"] = todo_milestones.merge(
@@ -322,7 +322,8 @@ class AgentProgressDomain:
         if entry["status"] in todo_gates.ACTIVE_STATUSES:
             todo_gates.require_single_claim(entry, self._write_scope(entry["sessionId"], entry["projectRoot"]))
 
-    def _bind_todo_investigation(self, entry: dict[str, Any], values: dict[str, Any], evidence: ProgressEvidence, previous) -> None:
+    def _bind_todo_investigation(self, entry: dict[str, Any], values: dict[str, Any], evidence: ProgressEvidence,
+                                 previous, scope=None) -> None:
         if "investigation" in values and values["investigation"] is None:
             entry["investigation"] = None
         elif isinstance(summary := values.get("investigation"), dict):
@@ -330,6 +331,7 @@ class AgentProgressDomain:
             if investigation and investigation.get("useOutcomes"):
                 attribute_todo_uses(investigation, entry["progressId"], evidence, previous)
             entry["investigation"] = todo_pointer.retain_wardrobe_avatar(investigation, previous)
+            asset_trials.bind_attempt(entry, self.turn.get(), scope)
         todo_pointer.invalidate_changed_wardrobe_read(entry, previous)
 
     def scoped_todos(
@@ -344,6 +346,15 @@ class AgentProgressDomain:
             if item.get("sessionId") == session_id
             and project_key(str(item.get("projectRoot") or "")) == normalized_root
         ]
+
+    def settle_trial(self, session_id, project_root, receipt):
+        with self._lock:
+            for item in self._write_scope(session_id, project_root):
+                if (trial := item.get("pendingTrial")) and asset_trials.restored(trial, receipt):
+                    self.journal.append(self.log_path, "vrcforge.agent_progress.v1", {
+                        "event": "progress_updated", "progressId": item["progressId"],
+                        "sessionId": session_id, "projectRoot": item["projectRoot"], "pendingTrial": None,
+                    })
 
     def completion_tools(self, session_id: str, project_root: str) -> set[str]:
         return {

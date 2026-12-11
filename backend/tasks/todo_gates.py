@@ -9,6 +9,7 @@ from typing import Any, Literal, NotRequired, TypedDict
 
 from agent_progress_evidence import accepted_receipt, step_refs
 from backend.common.values import ensure_dict
+from backend.tasks.asset_trials import require_retained
 from backend.context.engram_graph import IMPACT_TOOL
 from backend.tasks.todo_regional_geometry import (
     deformation_allows_completion, matches_geometry_region, measured_layer_paths, regional_geometry_evidence,
@@ -18,13 +19,13 @@ from backend.tasks.todo_wardrobe_evidence import (
     ANIMATION_BINDINGS, FX_SCAN, PARAMETER_READ as _PARAMETER_READ, PARAMETER_WRITE as _PARAMETER_WRITE,
     chest_default_then_closeup, has_verified_capture, matches_closeup_capture, named_paths as _named_paths,
     rows as _rows, scoped_limb_read_is_complete, wardrobe_roundtrip,
+    WardrobeCheckFields, merge_wardrobe_effects, receipt_avatar_path, valid_wardrobe_effect_fields,
 )
 from backend.tasks.wardrobe_chest_evidence import EVIDENCE_KIND, chest_review_enabled, submit_chest_observation
-from backend.tools.avatar_arguments import avatar_path_argument
 from backend.tools.contracts import AgentGatewayError
 
 
-class HarnessCheck(TypedDict):
+class HarnessCheck(WardrobeCheckFields):
     checkId: str
     origin: Literal["harness"]
     category: str
@@ -39,8 +40,6 @@ class HarnessCheck(TypedDict):
     evidenceRef: NotRequired[str]
     verifiedAtEpoch: NotRequired[int]
     observedAfter: NotRequired[str]
-    wardrobeParameter: NotRequired[str]
-    wardrobeDefault: NotRequired[int | float]
     blendshapeNames: NotRequired[list[str]]
     authorChestDefaults: NotRequired[dict[str, Any]]
     chestCaptureCall: NotRequired[dict[str, Any]]
@@ -58,12 +57,13 @@ ACTIVE_STATUSES = frozenset({"in_progress", "running"})
 UNCHECKED_TODO_STATUSES = ACTIVE_STATUSES | {"pending", "blocked"}
 _TERMINAL_STATUSES = frozenset({"completed", "cancelled", "deleted"})
 _HARNESS_FIELDS = frozenset(HarnessTodoState.__annotations__)
-_SYSTEM_OWNED_FIELDS = _HARNESS_FIELDS | {"milestones"}
+_SYSTEM_OWNED_FIELDS = _HARNESS_FIELDS | {"milestones", "pendingTrial"}
 _CHECK_REQUIRED = frozenset({"checkId", "category", "summaryOneLine", "requiredEvidenceKind"})
 _CHECK_FIELDS = frozenset(HarnessCheck.__annotations__)
 _COMPACT_CHECK_FIELDS = (
     "checkId", "origin", "category", "region", "summaryOneLine", "pointerId",
-    "requiredEvidenceKind", "status", "evidenceRef",
+    "requiredEvidenceKind", "status", "evidenceRef", "avatarPath",
+    *WardrobeCheckFields.__annotations__,
 )
 _VERIFY_TITLE = re.compile(r"验证|验收|复核|校验|\b(?:verify|verification|validate|review)\b", re.IGNORECASE)
 
@@ -101,6 +101,7 @@ def validate_harness_state(state: HarnessTodoState) -> HarnessTodoState:
                 or any(key in check and not isinstance(check[key], dict)
                        for key in ("authorChestDefaults", "chestCaptureCall", "observation"))
                 or ("wardrobeDefault" in check and type(check["wardrobeDefault"]) not in (int, float))
+                or not valid_wardrobe_effect_fields(check)
                 or (check.get("status") == "verified" and "evidenceRef" not in check)
                 or ("verifiedAtEpoch" in check and (type(check["verifiedAtEpoch"]) is not int or check["verifiedAtEpoch"] < 0))):
             raise ValueError("Invalid harness check. Verified checks require an evidenceRef.")
@@ -124,7 +125,9 @@ def suspicion_attachment(items, checks, preferred):
     merged = {check["checkId"]: check for check in previous}
     for check in checks:
         old = merged.get(check["checkId"])
-        if old is None or check.get("observedAfter", "") > old.get("observedAfter", ""):
+        if check.get("wardrobeEffects"):
+            merged[check["checkId"]] = merge_wardrobe_effects(old, check)
+        elif old is None or check.get("observedAfter", "") > old.get("observedAfter", ""):
             merged[check["checkId"]] = check
         elif "wardrobeDefault" in check and check["wardrobeDefault"] != old.get("wardrobeDefault"):
             merged[check["checkId"]] = check
@@ -152,6 +155,8 @@ def bind_harness_state(
     entry: dict[str, Any], previous: Mapping[str, Any], harness: HarnessTodoState | None = None,
 ) -> None:
     entry.update({key: previous[key] for key in HarnessTodoState.__annotations__ if key in previous})
+    if previous.get("pendingTrial"):
+        entry["pendingTrial"] = previous["pendingTrial"]
     if previous.get("hasBeenInProgress"):
         entry["hasBeenInProgress"] = True
     if harness is not None:
@@ -187,6 +192,8 @@ def revoke_harness_visual_checks(entry, rejected: set[str]) -> list[HarnessCheck
 
 
 def require_no_open_terminal(entry: Mapping[str, Any]) -> None:
+    if entry.get("status") in _TERMINAL_STATUSES:
+        require_retained(entry.get("pendingTrial"), entry["progressId"])
     if entry.get("status") in _TERMINAL_STATUSES and has_open_checks(entry):
         raise AgentGatewayError(
             f"TODO {entry['progressId']} still has open harnessChecks. Keep it on the list until those checks are verified.",
@@ -223,6 +230,9 @@ def require_valid_replacement(
     entries: list[dict[str, Any]], existing: Mapping[str, Mapping[str, Any]],
 ) -> None:
     kept = {item["progressId"] for item in entries}
+    for progress_id, item in existing.items():
+        if progress_id not in kept:
+            require_retained(item.get("pendingTrial"), progress_id)
     dropped = [progress_id for progress_id, item in existing.items()
                if progress_id not in kept and item.get("status") not in _TERMINAL_STATUSES and has_open_checks(item)]
     if dropped:
@@ -327,14 +337,6 @@ def _complete_driver_scan(result):
                                                             for row in result[key]) for key, identity in row_identity)
             and all(type(row.get("totalBlendshapeCount")) is int and row["totalBlendshapeCount"] >= 0
                     for row in result["renderers"]))
-
-
-def receipt_avatar_path(receipt: Mapping[str, Any]) -> str:
-    result, args = receipt["result"], receipt["arguments"]
-    selected = result.get("selectedAvatar")
-    return (avatar_path_argument(result) or
-            (selected.strip().strip("/") if isinstance(selected, str) else avatar_path_argument(ensure_dict(selected)))
-            or avatar_path_argument(args))
 
 
 def _targets(receipt: Mapping[str, Any]) -> set[str]:
@@ -465,6 +467,9 @@ def _harness_evidence_ref(check, receipts, rejected):
     writes = []
     for index, receipt in enumerate(receipts):
         if receipt["kind"] != "write" or is_evidence_observation(receipt["tool"]) or receipt["tool"] == _PARAMETER_WRITE:
+            continue
+        if check.get("wardrobeEffects") and not receipt.get("unsettled") and receipt["tool"] not in (
+                "vrcforge_write_animation_curve", "vrcforge_apply_blendshapes"):
             continue
         targets = _targets(receipt)
         if (receipt.get("unsettled") and not targets

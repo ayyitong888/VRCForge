@@ -130,7 +130,10 @@ support-files:
 - **拓扑入口**：只有批准采用 Int 选择器时才用 `create_wardrobe` + `add_wardrobe_outfit`（`add_wardrobe_outfit` 保留旧 clip，需补齐默认与受影响状态的互斥曲线并 fresh scan 后才可用 `manageWardrobe=true`）；批准 Bool/Float 等其他拓扑直接走 `ensure_expression_parameter`、`ensure_animator_state`、`manage_fx_animator`、`write_animation_curve`、`ensure_expression_menu_control` 原子路线。
 
 ### 3. 原模叠穿、形态同步与体型适配
-- **原模叠穿**：逐套试穿时盘点原模内衣、袜子、袖口、系带等小件；小件多先查父级和现有绑定，同姿势下对照开/关决定保留遮盖或关闭穿模件，写后验证原装与新衣往返切换（详看 [原模服装叠穿与切换](references/workflow.md#原模服装叠穿与切换)）。
+- **原模叠穿**。逐套盘点原模内衣、袜子、袖口、系带等底层残留，区分当前套装自带部件。先查父级、绑定和各层网格自身的调节键，再按完整路径对齐身体与衣物的同名键，保留零值。即使完全权限也不得擅自通过关闭物体、禁用 Renderer 或写显隐曲线来掩盖穿模。隐藏当前套装可见部件须先取得用户对具体部件的明确同意。详见[原模服装叠穿与切换](references/workflow.md#原模服装叠穿与切换)。
+- **局部量测**。按候选键实际位移影响的骨段和交界线量测，不能用无关骨段的比例证明安全。核对材质混合方式、透明贴图及队列，真半透明衣层下仍能看到身体，不能靠缩体或删面冒充修复。
+- **试调复原**。材质队列、FX 曲线或静态权重每次只试一个假设，记录原值、写回执和 checkpoint。用同姿势复验，在该卡 `investigation.lastAttempt` 引用真实观察的 `actionRef`，将 `disposition` 记为 `effective` 或 `ineffective`。未解决或仍不确定时先经批准恢复对应 checkpoint 或精确原值，读回复原结果后再换假设。回滚失败立即保留现场并报告。
+- **衣柜往返**。直接写 FX 曲线或静态形态键后也要在同一 Avatar 实测“默认 → 目标 → 切走 → 切回目标”。每次进入目标都读回受影响 Renderer 的键值和部件显隐，核对退出状态，参数变化或写入成功单独不能证明外观通过。
 - **多衣柜局部调整**：用户明确要求缩体或局部调整时，保留素体静态默认权重，用该套衣物的 MA Shape Changer 或专属 FX Clip 隔离，并核对退出后原装与邻套的读回。`checkpoint` 用于试错恢复。用服装已有调节项做可恢复试调，在该套 TODO 留下真实驱动与剩余切换。见[逐套隔离与往返](references/workflow.md#multi_wardrobe_isolation)。
 - 默认保留全局体型。只有确需在外观效果间取舍时才用外观语言询问，例如保留衣服版型还是调整身形。沿用用户当前选择，旧偏好仅作背景；删套装另按授权处理该套实例与专属引用，保留源包。
 

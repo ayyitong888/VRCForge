@@ -10,26 +10,27 @@ from agent_progress_evidence import accepted_receipt, matched_checks
 from backend.agent.wardrobe_auto_checks import attach_wardrobe_auto_checks
 from backend.common.values import ensure_dict, ensure_list, utc_now_iso
 from backend.context.engram_graph import derive_suspicion_checks, measured_regions_for_write, objection_regions, regions_in
-from backend.tasks import questions as question_tasks
+from backend.tasks import asset_trials, questions as question_tasks
 from backend.tasks.progress import cited_progress_refs, progress_investigation_uses
 from backend.tasks.todo_gates import (
     ACTIVE_STATUSES, UNCHECKED_TODO_STATUSES, is_evidence_observation, receipt_avatar_path,
 )
 from backend.tasks.todo_pointer import WARDROBE_POINTER_ID, WARDROBE_SCAN_TOOL, pointer_stale, todo_pointer_read_call
-from backend.tasks.todo_wardrobe_evidence import ANIMATION_BINDINGS, FX_SCAN
+from backend.tasks.todo_wardrobe_evidence import ANIMATION_BINDINGS, FX_SCAN, wardrobe_effect_groups
 from backend.tools.avatar_arguments import AVATAR_ARGUMENTS, AVATAR_PATH, avatar_path_argument
 
 
 _CODE = "todo_pointer_read_required"
 _RECEIPT_ARGUMENTS = (
     "rendererPath", "gameObjectPath", "game_object_path",
-    "objectPath", "targetPath", "outfitPath", "outfit_path",
+    "objectPath", "targetPath", "outfitPath", "outfit_path", "animatorRootPath",
 )
 _WARDROBE_WRITES = frozenset({"vrcforge_create_wardrobe", "vrcforge_add_wardrobe_outfit", "vrcforge_manage_wardrobe"})
 _OUTFIT_WRITES = _WARDROBE_WRITES | {"vrcforge_add_outfit", "vrcforge_setup_outfit", "vrcforge_add_outfit_part"}
 _FACE_WRITES = frozenset({"vrcforge_run_face_tuning", "vrcforge_apply_tuning_preset"})
 _MORPH_WRITES = _FACE_WRITES | {"vrcforge_apply_blendshapes", "vrcforge_undo_blendshapes"}
-_SUSPICION_WRITES = _MORPH_WRITES | _OUTFIT_WRITES
+_WARDROBE_EFFECT_WRITES = frozenset({"vrcforge_write_animation_curve"})
+_SUSPICION_WRITES = _MORPH_WRITES | _OUTFIT_WRITES | _WARDROBE_EFFECT_WRITES
 _MA_COMPONENT_WRITE = "vrcforge_add_modular_avatar_component"
 
 
@@ -46,6 +47,20 @@ def _observed_wardrobes(steps, avatar):
             return [row for row in map(ensure_dict, ensure_list(result.get("wardrobes")))
                     if len(ensure_list(row.get("outfits"))) > 1]
     return []
+
+
+def _bound_wardrobes(progress, session_id, project_root, avatar):
+    items = progress.scoped_todos(session_id, project_root)
+    bound = {}
+    for item in items:
+        if item.get("status") in {"completed", "cancelled", "deleted"}:
+            continue
+        for check in ensure_list(item.get("harnessChecks")):
+            if (check.get("requiredEvidenceKind") == "wardrobe_roundtrip_readback"
+                    and (check.get("avatarPath") or "").strip("/") == avatar):
+                parameter = check.get("wardrobeParameter", "")
+                bound[parameter] = {"parameterName": parameter, "parameterDefault": check.get("wardrobeDefault")}
+    return list(bound.values())
 
 
 def _wardrobe_check(check, source):
@@ -79,13 +94,30 @@ def attach_write_checks(progress, session_id, project_root, receipt, steps=()):
                  or arguments.get("gameObjectPath") or arguments.get("game_object_path") or "")
     regions = ("face",) if tool in _FACE_WRITES else regions_in(outfit.removeprefix(avatar + "/"))
     wardrobes = [result] if wardrobe else _observed_wardrobes(steps, avatar) if avatar else []
+    direct = tool in (asset_trials.CURVE, asset_trials.SHAPES)
+    if direct and avatar and not wardrobes:
+        wardrobes = _bound_wardrobes(progress, session_id, project_root, avatar)
     checks = derive_suspicion_checks(renderers, regions, bool(wardrobes),
                                     (driver,), (), avatar_path=avatar, target_path=outfit,
                                     measured_regions=measured_regions_for_write(steps, avatar, renderers) if avatar else None,
                                     requires_readback=tool == "vrcforge_apply_blendshapes" and bool(adjustments))
     if checks and checks[-1]["requiredEvidenceKind"] == "wardrobe_roundtrip_readback":
         template = checks.pop()
-        checks.extend(_wardrobe_check(template, row) for row in wardrobes)
+        groups = list(wardrobe_effect_groups(receipt, avatar)) if direct else []
+        for row in wardrobes:
+            base = _wardrobe_check(template, row)
+            if not direct:
+                checks.append(base)
+                continue
+            clips = {item.get("clipPath") for item in row.get("outfits", ()) if item.get("clipPath")}
+            for clip, effects in groups:
+                if not effects or clip and clips and clip not in clips:
+                    continue
+                check = {**base, "wardrobeEffects": [{"key": list(k), "value": v} for k, v in effects.items()]}
+                if clip:
+                    check.update(wardrobeClipPath=clip, checkId=f"{base['checkId']}:{clip}")
+                check["summaryOneLine"] += " 写后重扫衣柜，默认→目标→切走→切回，核对显隐和目标键值。"
+                checks.append(check)
     if checks and progress.attach_harness_checks(session_id, project_root, checks):
         progress.publish(session_id, project_root)
 
@@ -94,6 +126,8 @@ def attach_resumed_write_checks(progress, session_id, project_root, step, argume
     receipt = accepted_receipt(step["tool"], "write", step["actionId"], arguments,
                                step["result"], step["outcome"], status="applied")
     attach_write_checks(progress, session_id, project_root, receipt, steps)
+    if receipt and receipt["tool"] in (asset_trials.RESTORE, asset_trials.MATERIAL):
+        progress.settle_trial(session_id, project_root, receipt)
     attach_wardrobe_auto_checks(progress, session_id, project_root, receipt, step.get("harnessObservedAt") or utc_now_iso(),
                                 known_wardrobe_switch=_is_wardrobe_switch(receipt, steps))
 
@@ -332,6 +366,9 @@ def _restored_install_readback_decision(native_turn, session_id, project_root, k
 
 def pre_write_pointer_decision(*args, steps=(), **kwargs):
     if len(args) >= 6:
+        if (args[4] == "write" or args[5] and args[5].write) and (blocked := asset_trials.before_probe(
+                args[0], args[2], args[3], kwargs.get("tool"), ensure_dict(kwargs.get("arguments")))):
+            return blocked, None
         decision = _restored_install_readback_decision(
             args[1], args[2], args[3], args[4], args[5],
             kwargs.get("tool", ""), kwargs.get("arguments"), steps,
@@ -381,6 +418,8 @@ def _is_wardrobe_switch(receipt, steps):
 def after_tool_result(progress, native_turn, session_id, project_root, step, receipt, arguments, observed_at, todo_items,
                       *, requested_arguments, steps=()):
     retain_evidence_step(step, arguments, observed_at)
+    if session_id and receipt and receipt["tool"] in (asset_trials.RESTORE, asset_trials.MATERIAL):
+        progress.settle_trial(session_id, project_root, receipt)
     attach_write_checks(progress, session_id, project_root, receipt, steps)
     attach_wardrobe_auto_checks(progress, session_id, project_root, receipt, step.get("harnessObservedAt") or observed_at,
                                 known_wardrobe_switch=_is_wardrobe_switch(receipt, steps))

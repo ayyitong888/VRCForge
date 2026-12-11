@@ -47,12 +47,16 @@ namespace VRCForge.Tests.EditMode
             Assert.That(SkinnedMeshRegionInspection.LimbRestDiameterMm(radii), Is.EqualTo(expectedMm).Within(0.001f));
         }
 
-        [Test]
-        public void ParallelCoverReportsItsPositiveNormalGap()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ParallelCoverReportsItsPositiveNormalGap(bool unreadable)
         {
             var inner = Sheet("Inner", 0, 0.015f);
             var outer = Sheet("Outer", 0.012f, 0.050f);
+            var mesh = outer.GetComponent<MeshFilter>().sharedMesh;
+            if (unreadable) mesh.UploadMeshData(true);
             var receipt = Measure(inner, outer);
+            Assert.AreEqual(!unreadable, mesh.isReadable);
             var pair = receipt["activeLayerPairs"][0];
             Assert.AreEqual("clear_in_measured_scope", (string)receipt["status"]);
             Assert.AreEqual(4, (int)pair["confirmedClearCount"]);

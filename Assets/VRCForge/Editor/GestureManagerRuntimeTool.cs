@@ -31,6 +31,12 @@ namespace VRCForge.Editor
             public string prefabAssetPath = string.Empty;
             public bool detected;
             public int managerCount;
+            public int sceneManagerCount;
+            public int enabledManagerCount;
+            public int boundManagerCount;
+            public int targetManagerCount;
+            public string targetAvatarPath = string.Empty;
+            public string bindingState = string.Empty;
             public object[] managers = Array.Empty<object>();
             public bool enterPlayModePending;
             public string enterPlayModeErrorCode = string.Empty;
@@ -59,7 +65,22 @@ namespace VRCForge.Editor
             var packageInfo = string.IsNullOrEmpty(prefabAssetPath)
                 ? null
                 : UnityEditor.PackageManager.PackageInfo.FindForAssetPath(prefabAssetPath);
-            var bindings = Discover(requestedAvatarPath);
+            var allBindings = Discover(string.Empty);
+            var requested = NormalizePath(requestedAvatarPath);
+            IReadOnlyList<ManagerBinding> bindings = string.IsNullOrEmpty(requested)
+                ? allBindings
+                : allBindings.Where(binding => string.Equals(
+                    NormalizePath(binding.AvatarPath), requested, StringComparison.Ordinal)).ToArray();
+            var enabledManagerCount = allBindings.Count(binding =>
+                binding.Behaviour && binding.Behaviour.isActiveAndEnabled);
+            var boundBindings = EditorApplication.isPlaying
+                ? allBindings.Where(binding => binding.Behaviour && binding.Behaviour.isActiveAndEnabled
+                    && binding.Module != null && binding.Avatar).ToArray()
+                : Array.Empty<ManagerBinding>();
+            var targetManagerCount = string.IsNullOrEmpty(requested)
+                ? 0
+                : boundBindings.Count(binding => string.Equals(
+                    NormalizePath(binding.AvatarPath), requested, StringComparison.Ordinal));
             var loadedScenes = CheckpointPrepareTool.LoadedScenes()
                 .Where(scene => !CheckpointPrepareTool.IsKnownTransientPreviewScene(scene)).ToArray();
             var loadedScenePaths = new HashSet<string>(loadedScenes.Select(scene => scene.path), StringComparer.Ordinal);
@@ -79,6 +100,18 @@ namespace VRCForge.Editor
                 prefabAssetPath = prefabAssetPath,
                 detected = bindings.Count > 0,
                 managerCount = bindings.Count,
+                sceneManagerCount = allBindings.Count,
+                enabledManagerCount = enabledManagerCount,
+                boundManagerCount = boundBindings.Length,
+                targetManagerCount = targetManagerCount,
+                targetAvatarPath = requestedAvatarPath ?? string.Empty,
+                bindingState = ClassifyBindingState(
+                    EditorApplication.isPlaying,
+                    allBindings.Count,
+                    enabledManagerCount,
+                    boundBindings.Length,
+                    targetManagerCount,
+                    !string.IsNullOrEmpty(requested)),
                 enterPlayModePending = GestureManagerPlayModeCoordinator.Pending,
                 enterPlayModeErrorCode = GestureManagerPlayModeCoordinator.LastErrorCode,
                 enterPlayModeError = GestureManagerPlayModeCoordinator.LastError,
@@ -89,6 +122,27 @@ namespace VRCForge.Editor
                     requestedParameterNames,
                     parameterPrefix)).ToArray()
             };
+        }
+
+        internal static string ClassifyBindingState(
+            bool isPlayMode,
+            int sceneManagerCount,
+            int enabledManagerCount,
+            int boundManagerCount,
+            int targetManagerCount,
+            bool hasRequestedTarget)
+        {
+            if (sceneManagerCount <= 0)
+                return "no_components";
+            if (enabledManagerCount <= 0)
+                return "components_disabled_or_inactive";
+            if (!isPlayMode)
+                return "edit_enabled_unbound";
+            if (boundManagerCount <= 0)
+                return "play_unbound";
+            if (hasRequestedTarget && targetManagerCount <= 0)
+                return "play_bound_other_target";
+            return hasRequestedTarget ? "play_bound_target" : "play_bound";
         }
 
         internal static bool IsRunning()

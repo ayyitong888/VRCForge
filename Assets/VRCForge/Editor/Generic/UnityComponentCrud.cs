@@ -1975,7 +1975,7 @@ namespace VRCForge.Editor
                 if (renderer.sharedMesh == null) throw new InvalidOperationException("The SkinnedMeshRenderer has no shared mesh.");
                 baked = new Mesh { name = "VRCForge_DeformationReadback_Temporary" };
                 renderer.BakeMesh(baked, false);
-                var restVertices = renderer.sharedMesh.vertices ?? new Vector3[0];
+                var restVertices = SkinnedMeshRegionInspection.SourceVectors(renderer.sharedMesh);
                 var playVertices = baked.vertices ?? new Vector3[0];
                 var chestOptions = p.chestBlendshapeNames != null || p.exclusiveChestBlendshapeNames != null || !p.measureChestShape || p.orderedLayerRendererPaths != null;
                 if (chestOptions && p.boneRegion != "chest")

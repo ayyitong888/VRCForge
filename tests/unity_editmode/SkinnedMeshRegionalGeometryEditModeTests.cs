@@ -48,6 +48,47 @@ namespace VRCForge.Tests.EditMode
             }
         }
 
+        [TestCase(UnityEngine.Rendering.IndexFormat.UInt16)]
+        [TestCase(UnityEngine.Rendering.IndexFormat.UInt32)]
+        public void UnreadableMeshTopologyPreservesBaseVertexAndSkipsNonTriangles(UnityEngine.Rendering.IndexFormat format)
+        {
+            var mesh = new Mesh { indexFormat = format };
+            try
+            {
+                mesh.vertices = new[]
+                {
+                    Vector3.zero, Vector3.right, Vector3.up,
+                    Vector3.one, Vector3.forward, new Vector3(1f, 1f, 1f)
+                };
+                mesh.subMeshCount = 2;
+                mesh.SetIndices(new[] { 0, 1, 2 }, MeshTopology.Triangles, 0, false, 3);
+                mesh.SetIndices(new[] { 0, 1 }, MeshTopology.Lines, 1, false);
+                mesh.bounds = new Bounds(new Vector3(0.2f, 0.3f, 0.4f), new Vector3(2f, 3f, 4f));
+                var originalBounds = mesh.bounds;
+                var originalIndexCount = mesh.GetIndexCount(0);
+                mesh.UploadMeshData(true);
+
+                Assert.That(mesh.isReadable, Is.False);
+                CollectionAssert.AreEqual(new[] { 3, 4, 5 }, SkinnedMeshChestMeasurement.TriangleIndices(mesh));
+                Assert.AreEqual(Vector3.forward, SkinnedMeshRegionInspection.SourceVectors(mesh)[4]);
+                Assert.IsEmpty(SkinnedMeshRegionInspection.SourceVectors(mesh, normals: true));
+                CollectionAssert.AreEqual(new[] { false, false, false, true, true, true },
+                    SkinnedMeshRegionInspection.TriangleVertexCoverage(mesh));
+
+                Assert.That(mesh.isReadable, Is.False, "inspection must not re-enable CPU-readable mesh data");
+                Assert.That(mesh.vertexCount, Is.EqualTo(6));
+                Assert.That(mesh.subMeshCount, Is.EqualTo(2));
+                Assert.That(mesh.GetIndexCount(0), Is.EqualTo(originalIndexCount));
+                Assert.That(mesh.GetBaseVertex(0), Is.EqualTo(3));
+                Assert.That(mesh.bounds.center, Is.EqualTo(originalBounds.center));
+                Assert.That(mesh.bounds.size, Is.EqualTo(originalBounds.size));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(mesh);
+            }
+        }
+
         [Test]
         public void GeometryFindingsLocateCollapsedOrphanedAndRemovedSurfaceInWorldSpace()
         {
@@ -109,11 +150,16 @@ namespace VRCForge.Tests.EditMode
             Assert.That((float)location["worldMeters"]["z"], Is.EqualTo(expected.z).Within(0.00001f));
         }
 
-        [TestCase("upper_arm_left", HumanBodyBones.LeftUpperArm, HumanBodyBones.LeftLowerArm)]
-        [TestCase("forearm_left", HumanBodyBones.LeftLowerArm, HumanBodyBones.LeftHand)]
-        [TestCase("thigh_left", HumanBodyBones.LeftUpperLeg, HumanBodyBones.LeftLowerLeg)]
-        [TestCase("calf_left", HumanBodyBones.LeftLowerLeg, HumanBodyBones.LeftFoot)]
-        public void LimbFitIncludesAuxiliaryBonesUntilTheNextMappedBone(string region, HumanBodyBones start, HumanBodyBones end)
+        [TestCase("upper_arm_left", HumanBodyBones.LeftUpperArm, HumanBodyBones.LeftLowerArm, false)]
+        [TestCase("upper_arm_left", HumanBodyBones.LeftUpperArm, HumanBodyBones.LeftLowerArm, true)]
+        [TestCase("forearm_left", HumanBodyBones.LeftLowerArm, HumanBodyBones.LeftHand, false)]
+        [TestCase("forearm_left", HumanBodyBones.LeftLowerArm, HumanBodyBones.LeftHand, true)]
+        [TestCase("thigh_left", HumanBodyBones.LeftUpperLeg, HumanBodyBones.LeftLowerLeg, false)]
+        [TestCase("thigh_left", HumanBodyBones.LeftUpperLeg, HumanBodyBones.LeftLowerLeg, true)]
+        [TestCase("calf_left", HumanBodyBones.LeftLowerLeg, HumanBodyBones.LeftFoot, false)]
+        [TestCase("calf_left", HumanBodyBones.LeftLowerLeg, HumanBodyBones.LeftFoot, true)]
+        public void LimbFitIncludesAuxiliaryBonesUntilTheNextMappedBone(string region, HumanBodyBones start,
+            HumanBodyBones end, bool unreadableGarment)
         {
             var garmentMesh = new Mesh();
             try
@@ -164,6 +210,7 @@ namespace VRCForge.Tests.EditMode
                     garmentMesh.boneWeights = Enumerable.Repeat(new BoneWeight { weight0 = 1f }, 3).ToArray();
                     garmentMesh.RecalculateNormals();
                     cover.sharedMesh = garmentMesh;
+                    if (unreadableGarment) garmentMesh.UploadMeshData(true);
                     var coverPath = ComponentCrudCore.GetHierarchyPath(cover.transform);
 
                     var result = SkinnedMeshRegionInspection.Measure(renderer, 0,

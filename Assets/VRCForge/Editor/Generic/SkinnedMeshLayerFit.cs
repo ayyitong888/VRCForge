@@ -336,10 +336,13 @@ namespace VRCForge.Editor
                     }
                     else if (renderer.TryGetComponent<MeshFilter>(out var filter))
                         mesh = filter.sharedMesh;
-                    if (mesh == null) throw new ArgumentException("The layered fit renderer has no readable mesh.");
+                    if (mesh == null) throw new ArgumentException("The layered fit renderer has no mesh.");
                     var toWorld = renderer.localToWorldMatrix;
-                    var points = (bakedVertices ?? mesh.vertices).Select(toWorld.MultiplyPoint3x4).ToArray();
-                    var localNormals = bakedVertices == null ? mesh.normals : bakedNormals ?? Array.Empty<Vector3>();
+                    var points = (bakedVertices ?? SkinnedMeshRegionInspection.SourceVectors(mesh))
+                        .Select(toWorld.MultiplyPoint3x4).ToArray();
+                    var localNormals = bakedVertices == null
+                        ? SkinnedMeshRegionInspection.SourceVectors(mesh, normals: true)
+                        : bakedNormals ?? Array.Empty<Vector3>();
                     var normalToWorld = toWorld.inverse.transpose;
                     var normals = localNormals.Length == points.Length
                         ? localNormals.Select(value => normalToWorld.MultiplyVector(value).normalized).ToArray() : null;
@@ -356,20 +359,11 @@ namespace VRCForge.Editor
                 var surface = new Surface { points = points, covered = new bool[points.Length] };
                 var faces = new List<Face>();
                 var raw = 0;
-                for (var submesh = 0; submesh < mesh.subMeshCount; submesh++)
+                SkinnedMeshRegionInspection.VisitTriangles(mesh, (a, b, c) =>
                 {
-                    if (mesh.GetTopology(submesh) != MeshTopology.Triangles) continue;
-                    var indices = mesh.GetTriangles(submesh);
-                    for (var offset = 0; offset < indices.Length; offset += 3, raw++)
-                    {
-                        var a = indices[offset];
-                        var b = indices[offset + 1];
-                        var c = indices[offset + 2];
-                        var face = new Face(raw, a, b, c, points, reflected);
-                        if (!face.valid) continue;
-                        faces.Add(face);
-                    }
-                }
+                    var face = new Face(raw++, a, b, c, points, reflected);
+                    if (face.valid) faces.Add(face);
+                });
 
                 surface.faces = faces.ToArray();
                 surface.faceIndex = new SpatialIndex(surface.faces.Select(face => face.bounds).ToArray());

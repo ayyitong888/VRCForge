@@ -367,9 +367,17 @@ namespace VRCForge.Editor
             return Enumerable.Range(0, selected.Length).Where(index => selected[index]);
         }
 
-        internal static int[] TriangleIndices(Mesh mesh) => Enumerable.Range(0, mesh.subMeshCount)
-            .Where(index => mesh.GetTopology(index) == MeshTopology.Triangles)
-            .SelectMany(index => mesh.GetTriangles(index)).ToArray();
+        internal static int[] TriangleIndices(Mesh mesh)
+        {
+            var faces = new List<int>();
+            SkinnedMeshRegionInspection.VisitTriangles(mesh, (a, b, c) =>
+            {
+                faces.Add(a);
+                faces.Add(b);
+                faces.Add(c);
+            });
+            return faces.ToArray();
+        }
 
         private static ChestSide MeasureSide(string label, Vector3[] points, Vector3[] baseline, int[] faces,
             int[] indices, bool shapeApplicable)

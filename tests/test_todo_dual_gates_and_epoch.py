@@ -232,6 +232,112 @@ def test_wardrobe_requires_observed_switch_and_return(progress):
     assert attempt(domain, owner, [write, switched, away, returned, back])["harnessChecks"][0]["evidenceRef"] == "back"
 
 
+@pytest.mark.parametrize("effect,reads", [
+    (("active", f"{AVATAR}/Stocking", "activeSelf"),
+     [[("vrcforge_get_gameobject", {"gameObjectPath": f"{AVATAR}/Stocking", "activeSelf": True})],
+      [("vrcforge_get_gameobject", {"gameObjectPath": f"{AVATAR}/Stocking", "activeSelf": False})],
+      [("vrcforge_get_gameobject", {"gameObjectPath": f"{AVATAR}/Stocking", "activeSelf": True})]]),
+    (("blendshape", RENDERER, "Foot_heel"),
+     [[("vrcforge_scan_blendshapes", {"selectedAvatar": AVATAR, "blendshapes": [{"rendererPath": RENDERER, "name": "Foot_heel", "currentWeight": 100}]}),
+       ("vrcforge_get_gameobject", {"gameObjectPath": RENDERER, "activeSelf": True})],
+      [("vrcforge_scan_blendshapes", {"selectedAvatar": AVATAR, "blendshapes": [{"rendererPath": RENDERER, "name": "Foot_heel", "currentWeight": 100}]}),
+       ("vrcforge_get_gameobject", {"gameObjectPath": RENDERER, "activeSelf": False})],
+      [("vrcforge_scan_blendshapes", {"selectedAvatar": AVATAR, "blendshapes": [{"rendererPath": RENDERER, "name": "Foot_heel", "currentWeight": 100}]}),
+       ("vrcforge_get_gameobject", {"gameObjectPath": RENDERER, "activeSelf": True})]]),
+])
+def test_wardrobe_effect_roundtrip_requires_live_target_away_and_return_reads(progress, effect, reads):
+    domain, owner, _ = progress
+    item = check("wardrobe_roundtrip_readback")
+    item.pop("rendererPath", None)
+    item.update(wardrobeParameter="Clothes", wardrobeDefault=0,
+                wardrobeEffects=[{"key": list(effect), "value": True if effect[0] == "active" else 100}])
+    domain.update("a", SCOPE, ProgressEvidence(), harness={"harnessChecks": [item]})
+
+    def change(ref, before, after):
+        return step("vrcforge_gesture_manager_set_parameter", ref, {
+            "parameterName": "Clothes", "managerPath": "manager", "beforeValue": before,
+            "afterValue": after, "readbackVerified": True,
+        }, write=True)
+
+    if effect[0] == "active":
+        write = step("vrcforge_write_animation_curve", "fx-write", {
+            "verified": True, "persistedReadback": True, "bindingPath": "Stocking",
+            "componentType": "GameObject", "propertyName": "m_IsActive",
+        }, write=True)
+        write["result"].pop("avatarPath", None)
+        write["arguments"] = {"animatorRootPath": AVATAR, "bindingPath": "Stocking"}
+    else:
+        write = step("vrcforge_apply_blendshapes", "shape-write", {
+            "appliedAdjustments": [{"rendererPath": RENDERER, "blendshapeName": "Foot_heel", "targetWeight": 100}]
+        }, write=True)
+    transitions = [change("enter", 0, 3), change("leave", 3, 1), change("return", 1, 3)]
+    evidence = []
+    for index, group in enumerate(reads):
+        evidence.append([step(tool, f"effect-{index}-{row}", result) for row, (tool, result) in enumerate(group)])
+    relative = effect[1].removeprefix(AVATAR + "/")
+    scan = step("vrcforge_scan_wardrobe", "wardrobe", {"wardrobes": [{
+        "parameterName": "Clothes", "parameterDefault": 0,
+        "outfits": [{"value": 3, "onObjects": [relative]}, {"value": 1, "offObjects": [relative]}],
+    }]})
+    sequence = [write, scan, transitions[0], *evidence[0], transitions[1], *evidence[1], transitions[2], *evidence[2]]
+    # The journal orders observations by capture time, including across turn boundaries.
+    from datetime import datetime, timedelta, timezone
+    from copy import deepcopy
+    start = datetime.now(timezone.utc)
+    for i, record in enumerate(sequence):
+        record["harnessObservedAt"] = (start + timedelta(milliseconds=i)).isoformat()
+        if record["tool"] == "vrcforge_get_gameobject":
+            record["result"].pop("avatarPath")
+            record["result"]["activeInHierarchy"] = record["result"]["activeSelf"]
+        if record["tool"] == "vrcforge_scan_blendshapes":
+            record["result"].pop("avatarPath")
+            record["result"]["selectedAvatar"] = {"avatarPath": AVATAR}
+    wrong = deepcopy(sequence)
+    wrong[-1]["result"]["activeInHierarchy"] = False
+    wrong_target = deepcopy(sequence)
+    wrong_target[1]["result"]["wardrobes"][0]["outfits"][0]["value"] = 2
+    for incomplete in (sequence[:-len(evidence[2])], [write, *sequence[2:]], wrong, wrong_target):
+        with pytest.raises(AgentGatewayError, match="wardrobe_roundtrip_readback"):
+            attempt(domain, owner, incomplete)
+    assert attempt(domain, owner, sequence)["harnessChecks"][0]["evidenceRef"] == evidence[2][-1]["actionId"]
+
+
+@pytest.mark.parametrize("arguments", [
+    {"projectPath": "D:/Project", "animatorRootPath": AVATAR, "clipPath": "Assets/Clothes.anim", "action": "set_curve",
+     "curves": [{"bindingPath": "Stocking", "componentType": "GameObject", "propertyName": "m_IsActive",
+                 "constantFloat": 1}]},
+    {"projectPath": "D:/Project", "animatorRootPath": AVATAR, "action": "set_curve",
+     "curveSets": [[{"bindingPaths": ["Stocking"], "componentType": "GameObject",
+                      "properties": [{"propertyName": "m_IsActive", "constantFloat": 1}]}]],
+     "clips": [{"clipPath": "Assets/Clothes.anim", "curveSet": 0}]},
+])
+def test_attach_write_checks_adds_wardrobe_effects_for_direct_fx_curves(progress, arguments):
+    from backend.agent.todo_gate_hooks import attach_write_checks
+
+    domain, _, _ = progress
+    steps = [{"tool": "vrcforge_scan_wardrobe", "status": "executed", "harnessArguments": {"avatarPath": AVATAR},
+              "result": {"ok": True, "avatarPath": AVATAR, "parameterName": "Clothes", "wardrobeDefaultValue": 0,
+                         "wardrobes": [{"parameterName": "Clothes", "outfits": [{"value": 0}, {"value": 3}]}]}}]
+    if "curveSets" in arguments:
+        readback = {"clips": [{"clipPath": "Assets/Clothes.anim", "curves": [{
+            "bindingPath": "Stocking", "componentType": "GameObject", "propertyName": "m_IsActive",
+            "curve": {"keys": [{"time": 0, "value": 1}]},
+        }]}]}
+        result = {"ok": True, "verified": True, "persistedReadback": True, "readback": readback}
+    else:
+        result = {"ok": True, "verified": True, "persistedReadback": True, "bindingPath": "Stocking",
+                  "componentType": "GameObject", "propertyName": "m_IsActive",
+                  "readback": {"curve": {"keys": [{"time": 0, "value": 1}]}}}
+    receipt = {"kind": "write", "tool": "vrcforge_write_animation_curve", "arguments": arguments, "result": result}
+    attach_write_checks(domain, SCOPE["sessionId"], SCOPE["projectRoot"], receipt, steps)
+    checks = domain.find("a", SCOPE)["harnessChecks"]
+    wardrobe_checks = [row for row in checks if row["requiredEvidenceKind"] == "wardrobe_roundtrip_readback"]
+    assert len(wardrobe_checks) == 1
+    assert wardrobe_checks[0]["wardrobeEffects"] == [
+        {"key": ["active", f"{AVATAR}/Stocking", "activeSelf"], "value": True}
+    ]
+
+
 def test_native_compaction_ticks_only_after_atomic_replace_and_preserves_completed_evidence(tmp_path):
     store = NativeHistoryStore(tmp_path)
     state, planner, model, turn = fixture(Compactor(), store=store, limit=500_000)

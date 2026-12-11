@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Unity.Collections;
+using UnityEditor;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
+using UnityEngine.Rendering;
 using VRCForge.Core.MCP;
 
 namespace VRCForge.Editor
@@ -332,7 +335,7 @@ namespace VRCForge.Editor
 
             // A topology-changing build can renumber vertices. Its counts above remain useful,
             // but index-based differences are only defensible for the same indexed rest geometry.
-            if (!rest.SequenceEqual(reference.sharedMesh.vertices) || !currentMask.SequenceEqual(referenceMask))
+            if (!rest.SequenceEqual(SourceVectors(reference.sharedMesh)) || !currentMask.SequenceEqual(referenceMask))
                 return result;
             result.comparisonStatus = "comparable";
             result.removedTriangleCount = CountMissingTriangles(referenceTriangles, currentTriangles);
@@ -438,8 +441,8 @@ namespace VRCForge.Editor
                     throw new ArgumentException($"Clothing path must identify one distinct skinned garment under the avatar: '{path}'.");
                 var garment = renderers[0];
                 if (!garment.enabled || !garment.gameObject.activeInHierarchy || garment.forceRenderingOff) continue;
-                if (garment.sharedMesh == null || !garment.sharedMesh.isReadable)
-                    throw new ArgumentException($"Active clothing mesh is missing or unreadable: '{path}'.");
+                if (garment.sharedMesh == null)
+                    throw new ArgumentException($"Active clothing mesh is missing: '{path}'.");
                 var weighted = InfluencedVertices(garment, limbBones.Contains);
                 var surface = TriangleVertexCoverage(garment.sharedMesh);
                 if (Enumerable.Range(0, surface.Length).Any(index => surface[index] && weighted[index]))
@@ -451,24 +454,17 @@ namespace VRCForge.Editor
         private static Dictionary<(int, int, int), int> RegionTriangles(Mesh mesh, bool[] included)
         {
             var result = new Dictionary<(int, int, int), int>();
-            for (var submesh = 0; submesh < mesh.subMeshCount; submesh++)
+            VisitTriangles(mesh, (a, b, c) =>
             {
-                if (mesh.GetTopology(submesh) != MeshTopology.Triangles) continue;
-                var indices = mesh.GetTriangles(submesh);
-                for (var index = 0; index < indices.Length; index += 3)
-                {
-                    var a = indices[index];
-                    var b = indices[index + 1];
-                    var c = indices[index + 2];
-                    if (a == b || a == c || b == c || !included[a] && !included[b] && !included[c]) continue;
-                    if (a > b) (a, b) = (b, a);
-                    if (b > c) (b, c) = (c, b);
-                    if (a > b) (a, b) = (b, a);
-                    var key = (a, b, c);
-                    result.TryGetValue(key, out var count);
-                    result[key] = count + 1;
-                }
-            }
+                if ((uint)a >= included.Length || (uint)b >= included.Length || (uint)c >= included.Length
+                    || a == b || a == c || b == c || !included[a] && !included[b] && !included[c]) return;
+                if (a > b) (a, b) = (b, a);
+                if (b > c) (b, c) = (c, b);
+                if (a > b) (a, b) = (b, a);
+                var key = (a, b, c);
+                result.TryGetValue(key, out var count);
+                result[key] = count + 1;
+            });
             return result;
         }
 
@@ -617,8 +613,8 @@ namespace VRCForge.Editor
                     }
                     var mesh = renderers[0] is SkinnedMeshRenderer skinned ? skinned.sharedMesh :
                         renderers[0] is MeshRenderer ? target.GetComponent<MeshFilter>()?.sharedMesh : null;
-                    if (mesh == null) throw new ArgumentException($"Footwear needs a readable mesh: '{path}'.");
-                    var points = renderers[0] is SkinnedMeshRenderer shoe ? BakeVertices(shoe) : mesh.vertices;
+                    if (mesh == null) throw new ArgumentException($"Footwear needs a mesh: '{path}'.");
+                    var points = renderers[0] is SkinnedMeshRenderer shoe ? BakeVertices(shoe) : SourceVectors(mesh);
                     foreach (var sample in SurfaceVertices(mesh, points, target.transform))
                     {
                         if (Vector3.Dot(sample.point - midpoint, sideDirection) > 0f) sole.Add(Height(sample.point));
@@ -684,20 +680,54 @@ namespace VRCForge.Editor
         internal static bool[] TriangleVertexCoverage(Mesh mesh)
         {
             var covered = new bool[mesh.vertexCount];
-            for (var submesh = 0; submesh < mesh.subMeshCount; submesh++)
+            VisitTriangles(mesh, (a, b, c) =>
             {
-                if (mesh.GetTopology(submesh) != MeshTopology.Triangles) continue;
-                var indices = mesh.GetTriangles(submesh);
-                for (var i = 0; i < indices.Length; i += 3)
+                if ((uint)a >= covered.Length || (uint)b >= covered.Length || (uint)c >= covered.Length
+                    || a == b || a == c || b == c) return;
+                covered[a] = covered[b] = covered[c] = true;
+            });
+            return covered;
+        }
+
+        internal static void VisitTriangles(Mesh mesh, Action<int, int, int> visit)
+        {
+            if (mesh.isReadable)
+            {
+                for (var submesh = 0; submesh < mesh.subMeshCount; submesh++)
                 {
-                    var a = indices[i];
-                    var b = indices[i + 1];
-                    var c = indices[i + 2];
-                    if (a == b || a == c || b == c) continue;
-                    covered[a] = covered[b] = covered[c] = true;
+                    if (mesh.GetTopology(submesh) != MeshTopology.Triangles) continue;
+                    var indices = mesh.GetTriangles(submesh);
+                    for (var index = 0; index + 2 < indices.Length; index += 3)
+                        visit(indices[index], indices[index + 1], indices[index + 2]);
+                }
+                return;
+            }
+
+            using (var meshDataArray = MeshUtility.AcquireReadOnlyMeshData(mesh))
+            {
+                var data = meshDataArray[0];
+                for (var submesh = 0; submesh < data.subMeshCount; submesh++)
+                {
+                    var descriptor = data.GetSubMesh(submesh);
+                    if (descriptor.topology != MeshTopology.Triangles || descriptor.indexCount == 0) continue;
+                    using var indices = new NativeArray<int>(descriptor.indexCount, Allocator.Temp);
+                    data.GetIndices(indices, submesh, applyBaseVertex: true);
+                    for (var i = 0; i + 2 < indices.Length; i += 3)
+                        visit(indices[i], indices[i + 1], indices[i + 2]);
                 }
             }
-            return covered;
+        }
+
+        internal static Vector3[] SourceVectors(Mesh mesh, bool normals = false)
+        {
+            if (mesh.isReadable) return normals ? mesh.normals : mesh.vertices;
+            using var snapshot = MeshUtility.AcquireReadOnlyMeshData(mesh);
+            var data = snapshot[0];
+            if (normals && !data.HasVertexAttribute(VertexAttribute.Normal)) return Array.Empty<Vector3>();
+            using var buffer = new NativeArray<Vector3>(data.vertexCount, Allocator.Temp);
+            if (normals) data.GetNormals(buffer);
+            else data.GetVertices(buffer);
+            return buffer.ToArray();
         }
 
         private static Dictionary<int, Vector3> FootSurface(SkinnedMeshRenderer body, Animator avatar, Vector3[] baked,
