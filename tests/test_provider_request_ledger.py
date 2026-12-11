@@ -11,6 +11,39 @@ from provider_request_ledger import ProviderRequestLedger, ledger_scope
 from responses_native_protocol import stream_response
 
 
+def test_session_cache_stats_survive_reopen_and_keep_real_misses(tmp_path):
+    ledger = ProviderRequestLedger(tmp_path / "requests.jsonl")
+    identity = dict(sessionId="chat", turnId="resume", provider="fixture", model="model")
+
+    def record(ordinal, tokens, cached, **changes):
+        row = {**identity, "requestPhase": "terminal", "runtimePhase": "native",
+               "eventId": str(ordinal), "rowId": str(ordinal), "requestOrdinal": ordinal,
+               "usage": {"input_tokens": tokens, "cached_tokens": cached}, **changes}
+        assert ledger.append(row)
+        assert not ledger.append(row)
+
+    record(1, 100, 0, turnId="old")
+    record(2, 500, 400, turnId="old")
+    record(3, 200, 10, runtimePhase="compaction")
+    record(4, 100, 0)
+    record(5, 200, 0)
+    record(6, 500, 500, sessionId="elsewhere")
+    ledger = ProviderRequestLedger(ledger.path)
+    record(7, 300, 200)
+    record(8, 300, None)
+    stats = ledger.cache_stats(identity)
+    assert stats["steady"] == stats["recent"] == dict(
+        requestCount=4, coveredRequestCount=3, inputTokens=1000, cacheReadTokens=600)
+    assert [row["ordinal"] for row in stats["requests"]] == [4, 5, 7, 8]
+    assert stats["requests"][-1]["cacheReadTokens"] is None
+    for number in range(9, 19):
+        record(number, 300, 150)
+    assert ledger.cache_stats(identity)["recent"] == dict(
+        requestCount=10, coveredRequestCount=10, inputTokens=3000, cacheReadTokens=1500)
+    record(19, 100, 50, model="other")
+    assert ledger.cache_stats({**identity, "model": "other"})["steady"]["requestCount"] == 0
+
+
 def _response_client(response, calls=None):
     calls = calls if calls is not None else []
 

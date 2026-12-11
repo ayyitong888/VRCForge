@@ -39,6 +39,34 @@ def _context_payloads(messages: list[dict], key: str) -> list[dict]:
     return out
 
 
+def test_retrieved_clues_change_only_after_the_last_observation():
+    from types import SimpleNamespace
+    from backend.context.instructions import project_provider_history
+
+    def knowledge(view):
+        return native_runtime_observation(NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(
+            {"relatedContext": view}, ensure_ascii=False, separators=(",", ":")))
+
+    clues = [{"clueId": str(i), "revision": "one"} for i in range(11)]
+    old = {"objects": [{"kind": "avatarPath", "value": "A"}], "sources": [],
+           "historicalClues": clues[:10], "mechanismWarnings": [{"warning": "expired"}]}
+    history = [{"role": "user", "content": "start"}, knowledge(old),
+               {"role": "assistant", "content": "one"}, knowledge({**old, "historicalClues": clues}),
+               {"role": "user", "content": "continue"}]
+    metadata = SimpleNamespace(provider="chatgpt", provider_route="", thinking_level="none")
+    before = json.dumps(history)
+    prefixes = []
+    for selected in (clues[:10], [], clues[:9] + clues[10:], clues[:10], clues[:9]):
+        current = {"sources": [], "historicalClues": selected}
+        sent = project_provider_history(metadata, history, related_context=current)
+        prefixes.append(sent[:len(history)])
+        views = [row["relatedContext"] for row in _context_payloads(sent, "relatedContext")]
+        assert [c for view in views for c in view.get("historicalClues", [])] == selected
+        assert not any(view.get("mechanismWarnings") for view in views)
+    assert all(prefix == prefixes[0] for prefix in prefixes)
+    assert json.dumps(history) == before
+
+
 def _planner_with_tools(tools: tuple[PlannerTool, ...], *, compactor=None, limit: int | None = 500_000):
     snap = PlannerCatalogSnapshot(visible_tools=tools, routable_tools=tools)
     return RuntimePlannerService(

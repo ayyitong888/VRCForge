@@ -482,9 +482,13 @@ class ProviderWorkers:
                     truncation["maxOutputTokens"] = getattr(settings, "llm_max_output_tokens", None) or (response.usage or {}).get("outputTokens")
                 if not str((response.assistant_message or {}).get("content") or "").strip() and not (response.assistant_message or {}).get("tool_calls") and not truncation.get("discardedToolCalls"):
                     truncation["modelMaxOutputTokens"] = self.catalog.resolve_output_limit(config)
+            usage = dict(response.usage or {})
+            if ordinary_request and request_ledger is not None:
+                if stats := request_ledger.cache_stats(request_context):
+                    usage["cacheStats"] = stats
             return PlannerModelResult(
                 text=response.text,
-                usage=dict(response.usage or {}),
+                usage=usage,
                 reasoning=dict(response.reasoning or {}),
                 planner_label=response.planner_label if _review else planner_label,
                 model=str(response.model or "").strip(),

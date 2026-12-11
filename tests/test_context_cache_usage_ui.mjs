@@ -139,6 +139,44 @@ test("explicit zero is a valid rate", () => {
   assert.match(meter.props["aria-label"], /Cache hit rate \(all requests\): 0%/);
 });
 
+test("steady cache badge uses weighted session stats and exposes partial coverage", () => {
+  const stats = {
+    steady: { inputTokens: 1000, cacheReadTokens: 900, requestCount: 5, coveredRequestCount: 4 },
+    recent: { inputTokens: 500, cacheReadTokens: 250, requestCount: 3, coveredRequestCount: 2 },
+    requests: [
+      { ordinal: 1, inputTokens: 100, cacheReadTokens: 50 },
+      { ordinal: 2, inputTokens: null, cacheReadTokens: null },
+    ],
+  };
+  const usage = buildContextUsageFromRuntime({ ...base, cacheStats: stats }, "fixture", "fixture", undefined, t, 2000);
+  const meter = exports.ContextUsageMeter({ usage, developerOptionsEnabled: true });
+  assert.equal(meter.props["data-cache-hit-percent"], "90");
+  assert.equal(nodes(meter).find((node) => "data-cache-hit-badge" in node.props).props.children, "90%");
+  assert.match(meter.props["aria-label"], /Cache hit rate \(steady\): 90%/);
+  assert.match(meter.props["aria-label"], /4 of 5/);
+  assert.match(meter.props["aria-label"], /Request 1 cache hit: 50%/);
+  assert.match(meter.props["aria-label"], /Request 2 cache hit: unknown/);
+  const plain = exports.ContextUsageMeter({ usage, developerOptionsEnabled: false });
+  assert.doesNotMatch(plain.props["aria-label"], /Request 1/);
+  assert.equal(nodes(plain).some((node) => "data-cache-hit-badge" in node.props), false);
+});
+
+test("cache statistics preserve real zero and unknown values without manufacturing a rate", () => {
+  const zero = buildContextUsageFromRuntime({ ...base, cacheStats: {
+    steady: { inputTokens: 1000, cacheReadTokens: 0, requestCount: 2, coveredRequestCount: 2 },
+    recent: { inputTokens: 0, cacheReadTokens: 0, requestCount: 0, coveredRequestCount: 0 },
+    requests: [],
+  } }, "fixture", "fixture", undefined, t, 2000);
+  const zeroMeter = exports.ContextUsageMeter({ usage: zero, developerOptionsEnabled: true });
+  assert.equal(zeroMeter.props["data-cache-hit-percent"], "0");
+  assert.equal(nodes(zeroMeter).find((node) => "data-cache-hit-badge" in node.props).props.children, "0%");
+  const missing = buildContextUsageFromRuntime({ ...base, cacheStats: {
+    steady: { inputTokens: 0, cacheReadTokens: 0, requestCount: 2, coveredRequestCount: 0 },
+    recent: { inputTokens: 0, cacheReadTokens: 0, requestCount: 0, coveredRequestCount: 0 }, requests: [],
+  } }, "fixture", "fixture", undefined, t, 2000);
+  assert.equal(exports.ContextUsageMeter({ usage: missing, developerOptionsEnabled: true }).props["data-cache-hit-percent"], "unknown");
+});
+
 test("cache rate preserves up to two decimal places", () => {
   for (const [cacheReadTokens, percent] of [[448, "4.48"], [9448, "94.48"], [450, "4.5"]]) {
     const { meter } = render({ inputTokens: 10000, cacheReadTokens });
@@ -182,6 +220,9 @@ test("all supported locales explain cache rate and unavailable states", () => {
   for (const locale of ["en-US", "zh-CN", "zh-TW", "ja-JP"]) {
     const chat = JSON.parse(readFileSync(`src/locales/${locale}.json`, "utf8")).chat;
     assert.match(chat.contextCacheHitRate, /\{\{percent\}\}/);
+    assert.match(chat.contextCacheSteadyHitRate, /\{\{percent\}\}/);
+    assert.ok(chat.contextCacheRecentHitRate);
+    assert.ok(chat.contextCacheRequestRate);
     assert.ok(chat.contextCacheHitRateIncomplete);
     assert.ok(chat.contextCacheHitRateUnknown);
   }

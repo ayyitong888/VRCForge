@@ -183,6 +183,7 @@ export function buildContextUsageFromRuntime(
     workBudgetTokens: numberOrNull(usage.workBudgetTokens) ?? undefined,
     peakInputTokens: numberOrNull(usage.peakInputTokens) ?? undefined,
     cumulativeInputTokens: cacheInput ?? undefined,
+    cacheStats: usage.cacheStats,
   };
   const legacySingleInput = !hasRuntimeBudget && requests === 1 ? numberOrNull(usage.inputTokens) : null;
   const used = (usage.lastUsageExact ?? usage.exact) === true

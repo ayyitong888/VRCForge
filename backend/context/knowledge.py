@@ -395,9 +395,8 @@ def historical_knowledge_view(view, current):
                 text = old["text"][start - old["start"]:end - old["start"]]
                 if text == wanted["text"][start - wanted["start"]:end - wanted["start"]]:
                     reduced.setdefault("deliveries", []).append({**old, "start": start, "end": end, "text": text})
-    for clue in view.get("historicalClues", ()):
-        if clue in current.get("historicalClues", ()):
-            reduced.setdefault("historicalClues", []).append(clue)
+    # Current retrieval belongs at the request tail. Intersecting it with
+    # earlier deliveries changes the prefix whenever investigation focus moves.
     return reduced
 
 

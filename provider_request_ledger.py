@@ -16,6 +16,8 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Collection, Mapping
 
+from backend.providers.cache_usage import CacheUsage
+
 
 LEDGER_SCHEMA = "vrcforge.provider_request.v1"
 PHASES = ("找工具", "绑定", "预览", "审批", "恢复")
@@ -241,6 +243,22 @@ class ProviderRequestLedger:
     def __init__(self, path: str | Path, *, lock: Any | None = None) -> None:
         self.path = Path(path)
         self._lock = lock or threading.RLock()
+        self._seen: set[str] = set()
+        self._usage = CacheUsage()
+        self._file_id = None
+        self._offset = 0
+
+    def _index(self, row):
+        event_id = safe_id(row.get("eventId"), 220)
+        if not event_id or event_id in self._seen:
+            return
+        self._seen.add(event_id)
+        if row.get("requestPhase") == "terminal":
+            self._usage.record(row, usage_row(row.get("tokenUsage") or row.get("usage")))
+
+    def cache_stats(self, context: Mapping[str, Any]) -> dict | None:
+        with self._lock:
+            return self._usage.snapshot(context)
 
     @staticmethod
     def event_id(row_id: str, phase: str) -> str:
@@ -257,22 +275,32 @@ class ProviderRequestLedger:
         encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         with self._lock:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            if self.path.exists():
-                try:
-                    for line in self.path.read_text(encoding="utf-8").splitlines():
-                        try:
-                            existing = json.loads(line)
-                        except json.JSONDecodeError:
-                            continue
-                        if isinstance(existing, Mapping) and existing.get("eventId") == event_id:
-                            return False
-                except OSError:
-                    pass
-            with self.path.open("a", encoding="utf-8") as handle:
-                handle.write(encoded + "\n")
+            with self.path.open("a+b") as handle:
+                import os
+                stat = os.fstat(handle.fileno())
+                identity = (stat.st_dev, stat.st_ino)
+                if identity != self._file_id or stat.st_size < self._offset:
+                    self._seen.clear()
+                    self._usage = CacheUsage()
+                    self._file_id, self._offset = identity, 0
+                # Share the append-only deduplication pass with the session
+                # counters. Never rescan the provider ledger on UI refresh.
+                handle.seek(self._offset)
+                for line in handle:
+                    try:
+                        existing = json.loads(line)
+                    except (ValueError, UnicodeError):
+                        continue
+                    if isinstance(existing, dict):
+                        self._index(existing)
+                self._offset = handle.tell()
+                if event_id in self._seen:
+                    return False
+                handle.write((encoded + "\n").encode("utf-8"))
                 handle.flush()
+                self._offset = handle.tell()
+                self._index(payload)
                 try:
-                    import os
                     os.fsync(handle.fileno())
                 except OSError:
                     pass

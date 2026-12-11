@@ -15,10 +15,19 @@ const fixture = await build({
       exact: true, lastInputTokens: 133280, peakInputTokens: 160000, model: "fixture-model", provider: "fixture",
       cumulativeInputTokens: 1000000, cacheReadTokens: 975900, requestCount: 10, cacheUsageRequestCount: 10,
       cacheUsageComplete: true, updatedAt: "2026-08-14T03:37:25Z",
+      cacheStats: {
+        steady: { inputTokens: 1000000, cacheReadTokens: 888000, requestCount: 10, coveredRequestCount: 10 },
+        recent: { inputTokens: 400000, cacheReadTokens: 200000, requestCount: 4, coveredRequestCount: 3 },
+        requests: [
+          { ordinal: 9, inputTokens: 100000, cacheReadTokens: 80000 },
+          { ordinal: 10, inputTokens: null, cacheReadTokens: null },
+        ],
+      },
     };
     function Fixture() {
       const [mode, setMode] = useState("empty");
       const [question, setQuestion] = useState(false);
+      const [developerOptions, setDeveloperOptions] = useState(false);
       const [input, setInput] = useState("");
       const usage = mode === "empty" ? undefined : buildContextUsageFromRuntime(
         mode === "capacity only" ? undefined : sample,
@@ -30,8 +39,10 @@ const fixture = await build({
           <button key={next} type="button" onClick={() => setMode(next)}>{next}</button>
         )}
         <button type="button" onClick={() => setQuestion(true)}>question mode</button>
+        <button type="button" onClick={() => setDeveloperOptions(true)}>developer options</button>
+        <button type="button" onClick={() => setDeveloperOptions(false)}>regular options</button>
         <Composer input={input} setInput={setInput} sending={false} questionPromptVisible={question}
-          contextUsage={usage} onSubmit={() => {}} onSwitchMode={() => {}} />
+          contextUsage={usage} developerOptionsEnabled={developerOptions} onSubmit={() => {}} onSwitchMode={() => {}} />
         <AppTooltipLayer />
       </>;
     }
@@ -63,7 +74,7 @@ try {
   assert.equal(await meter.textContent(), "", "known capacity alone is not usage");
 
   await click("measured");
-  assert.equal(await meter.textContent(), "", "measured usage stays ring-only");
+  assert.equal(await meter.locator("[data-cache-hit-badge]").count(), 0);
   assert.equal(await meter.getAttribute("data-context-percent"), "49");
   assert.equal(await meter.locator("[data-context-value]").getAttribute("stroke-dasharray"), "49 100");
   assert.match(await meter.getAttribute("aria-label"), /49% used/);
@@ -77,18 +88,35 @@ try {
     "Cache hit rate (all requests): 97.59%",
   ]);
 
+  await click("developer options");
+  assert.equal(await meter.locator("[data-cache-hit-badge]").innerText(), "88.8%", "steady cache rate is visible next to the occupancy ring");
+  assert.equal(await meter.getAttribute("data-cache-hit-percent"), "88.8");
+  await meter.hover();
+  await popup.waitFor();
+  assert.ok((await popup.innerText()).includes("Cache hit rate (steady): 88.8%"));
+  assert.match(await popup.innerText(), /Recent window: 50% \(reported for 3 of 4 requests\)/);
+  assert.match(await popup.innerText(), /This turn: 80% \(1 of 2 requests reported\)/);
+  assert.match(await popup.innerText(), /Request 9 cache hit: 80%/);
+  assert.match(await popup.innerText(), /Request 10 cache hit: unknown/);
+  await click("regular options");
+  await meter.hover();
+  await popup.waitFor();
+  assert.doesNotMatch(await popup.innerText(), /Request 9/);
+  await click("developer options");
+
   await click("question mode");
-  assert.equal(await meter.textContent(), "", "question mode stays ring-only");
+  assert.equal(await meter.locator("[data-cache-hit-badge]").innerText(), "88.8%", "question mode keeps the steady cache badge");
   assert.equal(await meter.getAttribute("data-context-percent"), "49", "question mode shows the same usage");
 
   await click("unknown capacity");
   assert.equal(await meter.getAttribute("data-context-percent"), "unknown");
-  assert.equal(await meter.textContent(), "", "unknown capacity stays ring-only");
+  assert.equal(await meter.locator("[data-cache-hit-badge]").innerText(), "88.8%", "context occupancy remains independent from cache rate");
   assert.equal(await ringTrack.getAttribute("stroke-dasharray"), null, "unknown capacity also has a continuous track");
 
   await click("new model");
   assert.equal(await meter.isVisible(), true);
   assert.equal(await meter.getAttribute("data-context-percent"), "unknown", "usage from another model is not reused");
+  assert.equal(await meter.getAttribute("data-cache-hit-percent"), "unknown", "cache badge is also model-scoped");
   console.log("PASS Composer keeps an always-visible ring with tooltip-only usage details");
 } finally {
   await browser.close();

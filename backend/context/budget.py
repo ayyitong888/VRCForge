@@ -238,6 +238,11 @@ def record_context_usage(
     phase_name = str(phase or "planner").strip().casefold()
     if phase_name not in {"planner", "compaction"}:
         phase_name = "planner"
+    if phase_name == "planner":
+        if isinstance(usage.get("cacheStats"), dict):
+            current["cacheStats"] = usage["cacheStats"]
+        else:
+            current.pop("cacheStats", None)
     usage_by_phase = current.setdefault("usageByPhase", {})
     if not isinstance(usage_by_phase, dict):
         usage_by_phase = {}

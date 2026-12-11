@@ -96,6 +96,17 @@ def _project_context_usage(value: Any) -> dict[str, Any] | None:
                 projected[key] = raw
         elif key in _CONTEXT_USAGE_TEXT_FIELDS and isinstance(raw, str):
             projected[key] = raw.strip()[:160]
+    stats = value.get("cacheStats")
+    if (isinstance(stats, Mapping) and isinstance(stats.get("requests"), list)
+            and all(isinstance(stats.get(name), Mapping) for name in ("steady", "recent"))):
+        counters = ("requestCount", "coveredRequestCount", "inputTokens", "cacheReadTokens")
+        projected["cacheStats"] = {
+            **{name: {key: _usage_integer(stats[name].get(key)) for key in counters}
+               for name in ("steady", "recent")},
+            "requests": [{key: _usage_integer(row.get(key))
+                          for key in ("ordinal", "inputTokens", "cacheReadTokens")}
+                         for row in stats["requests"] if isinstance(row, Mapping)],
+        }
     for key in ("coverage", "cacheCoverage"):
         raw = value.get(key)
         if not isinstance(raw, Mapping):

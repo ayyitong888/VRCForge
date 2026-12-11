@@ -428,7 +428,7 @@ class AgentRuntimeRunLedgerPorts:
 class AgentRuntimeRunLedger:
     """Persist and project runtime-run events without owning runtime execution."""
 
-    __slots__ = ("_ports", "_instance_nonce", "_run_scope_index", "_project_paths")
+    __slots__ = ("_ports", "_instance_nonce", "_run_scope_index", "_project_paths", "_provider_requests")
 
     def __init__(self, ports: AgentRuntimeRunLedgerPorts) -> None:
         self._ports = ports
@@ -436,6 +436,7 @@ class AgentRuntimeRunLedger:
         # public projections; a fresh gateway instance cannot claim an old run.
         self._instance_nonce = secrets.token_hex(16)
         self._run_scope_index: _RunScopeIndex | None = None
+        self._provider_requests: ProviderRequestLedger | None = None
         self._project_paths: dict[str, str | Future[str]] = {}
 
     @property
@@ -464,7 +465,11 @@ class AgentRuntimeRunLedger:
         return normalized
 
     def provider_request_ledger(self) -> ProviderRequestLedger:
-        return ProviderRequestLedger(self.log_path.with_name("provider-requests.jsonl"), lock=self._ports.ledger_lock)
+        path = self.log_path.with_name("provider-requests.jsonl")
+        with self._ports.ledger_lock:
+            if self._provider_requests is None or self._provider_requests.path != path:
+                self._provider_requests = ProviderRequestLedger(path, lock=self._ports.ledger_lock)
+            return self._provider_requests
 
     def normalize_visual_accent(self, value: Any) -> str:
         return self._ports.normalize_visual_accent(value)

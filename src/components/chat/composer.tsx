@@ -11,7 +11,7 @@ import { formatAttachmentSize } from "../../lib/chat-format";
 import { MAX_FILES_PER_MESSAGE, MAX_TEXT_ATTACHMENT_BYTES, messageAttachmentCounts } from "../../lib/conversation-utils";
 import type { ChatAttachment, ComposerAction, ComposerActionId, ComposerSlashCommand, ContextUsage } from "../../lib/chat-types";
 import { isSelectedTextAttachment } from "../../lib/chat-types";
-import type { AgentGoal, AgentMode, ExecutionMode, PermissionState, SubAgentRoute } from "../../lib/api";
+import type { AgentContextUsageCacheStatsWindow, AgentGoal, AgentMode, ExecutionMode, PermissionState, SubAgentRoute } from "../../lib/api";
 import { AGENT_MODES, resolveAgentMode } from "../../lib/agent-mode";
 import { Button } from "../ui/button";
 import { hasTauriInternals } from "../../lib/api/http";
@@ -93,6 +93,7 @@ export function Composer({
   onAttachFiles,
   onRemoveAttachment,
   contextUsage,
+  developerOptionsEnabled = false,
   providerLabel,
   model,
   providerReasoningEndpoint,
@@ -145,6 +146,7 @@ export function Composer({
   onAttachFiles?: (files: ComposerFileInput) => void;
   onRemoveAttachment?: (id: string) => void;
   contextUsage?: ContextUsage;
+  developerOptionsEnabled?: boolean;
   providerLabel?: string;
   model?: string;
   providerReasoningEndpoint?: string;
@@ -717,7 +719,8 @@ export function Composer({
             "flex shrink-0 items-center gap-2",
             questionPromptVisible ? "contents" : wideToolbar ? "col-start-3 row-start-1" : "col-start-2 row-start-1",
           )}>
-            <ContextUsageMeter usage={contextUsage} className={questionPromptVisible ? `col-start-6 ${questionInputRow}` : ""} />
+            <ContextUsageMeter usage={contextUsage} developerOptionsEnabled={developerOptionsEnabled}
+              className={questionPromptVisible ? `col-start-6 ${questionInputRow}` : ""} />
             {editing && !sending ? (
               <>
                 <Button type="button" variant="outline" className="rounded-md" onClick={onCancelEdit} data-app-tooltip={t("chat.cancelEdit")}>
@@ -780,7 +783,9 @@ export function Composer({
 
 
 
-export function ContextUsageMeter({ usage, className = "" }: { usage?: ContextUsage; className?: string }) {
+export function ContextUsageMeter({ usage, className = "", developerOptionsEnabled = false }: {
+  usage?: ContextUsage; className?: string; developerOptionsEnabled?: boolean;
+}) {
   const estimated = usage?.source === "compaction_estimate";
   const measured = usage?.source === "provider_usage" && usage.exact;
   const hasUsage = measured || estimated;
@@ -802,20 +807,74 @@ export function ContextUsageMeter({ usage, className = "" }: { usage?: ContextUs
     ? i18n.t("chat.contextCacheHitRate", { percent: Number((cacheRatio * 100).toFixed(2)) })
     : i18n.t(usage?.cacheUsageStatus === "incomplete" || usage?.cacheUsageStatus === "complete"
       ? "chat.contextCacheHitRateIncomplete" : "chat.contextCacheHitRateUnknown");
+  const cacheStats = developerOptionsEnabled ? usage?.cacheStats : undefined;
+  const cacheWindowRate = (window?: AgentContextUsageCacheStatsWindow) => {
+    if (!window || !Number.isFinite(window.inputTokens) || window.inputTokens <= 0
+      || !Number.isFinite(window.cacheReadTokens) || window.cacheReadTokens < 0 || window.cacheReadTokens > window.inputTokens
+      || !Number.isInteger(window.requestCount) || window.requestCount < 0
+      || !Number.isInteger(window.coveredRequestCount) || window.coveredRequestCount < 0
+      || window.coveredRequestCount > window.requestCount || window.coveredRequestCount === 0) return undefined;
+    return { ratio: window.cacheReadTokens / window.inputTokens, covered: window.coveredRequestCount, requests: window.requestCount };
+  };
+  const steadyCache = cacheWindowRate(cacheStats?.steady);
+  const recentCache = cacheWindowRate(cacheStats?.recent);
+  const formatCachePercent = (ratio: number) => Number((ratio * 100).toFixed(2));
+  const cacheRequests = Array.isArray(cacheStats?.requests) ? cacheStats.requests : [];
+  const steadyLabel = steadyCache
+    ? steadyCache.covered === steadyCache.requests
+      ? i18n.t("chat.contextCacheSteadyHitRate", { percent: formatCachePercent(steadyCache.ratio) })
+      : i18n.t("chat.contextCacheSteadyHitRatePartial", {
+        percent: formatCachePercent(steadyCache.ratio), covered: steadyCache.covered, requests: steadyCache.requests,
+      })
+    : i18n.t(cacheStats ? "chat.contextCacheSteadyHitRateIncomplete" : "chat.contextCacheSteadyHitRateUnknown");
+  const steadyPercent = steadyCache ? `${formatCachePercent(steadyCache.ratio)}%` : "—";
+  const requestDetails = cacheStats ? (() => {
+    const known = cacheRequests.filter((request) => Number.isFinite(request.inputTokens) && request.inputTokens !== null
+      && request.inputTokens > 0 && Number.isFinite(request.cacheReadTokens) && request.cacheReadTokens !== null
+      && request.cacheReadTokens >= 0 && request.cacheReadTokens <= request.inputTokens);
+    const inputTokens = known.reduce((total, request) => total + request.inputTokens!, 0);
+    const cacheReadTokens = known.reduce((total, request) => total + request.cacheReadTokens!, 0);
+    const currentRate = inputTokens > 0 ? cacheReadTokens / inputTokens : undefined;
+    const currentTurn = currentRate === undefined
+      ? i18n.t("chat.contextCacheCurrentTurnUnknown")
+      : i18n.t("chat.contextCacheCurrentTurnRate", {
+        percent: formatCachePercent(currentRate), covered: known.length, requests: cacheRequests.length,
+      });
+    const recentLabel = recentCache
+      ? recentCache.covered === recentCache.requests
+        ? i18n.t("chat.contextCacheRecentHitRate", { percent: formatCachePercent(recentCache.ratio) })
+        : i18n.t("chat.contextCacheRecentHitRatePartial", {
+          percent: formatCachePercent(recentCache.ratio), covered: recentCache.covered, requests: recentCache.requests,
+        })
+      : i18n.t("chat.contextCacheRecentHitRateUnknown");
+    const rows = cacheRequests.map((request) => {
+      const valid = Number.isFinite(request.inputTokens) && request.inputTokens !== null && request.inputTokens > 0
+        && Number.isFinite(request.cacheReadTokens) && request.cacheReadTokens !== null
+        && request.cacheReadTokens >= 0 && request.cacheReadTokens <= request.inputTokens;
+      return i18n.t("chat.contextCacheRequestRate", {
+        ordinal: Number.isInteger(request.ordinal) ? request.ordinal : "?",
+        percent: valid ? `${formatCachePercent(request.cacheReadTokens! / request.inputTokens!)}%` : i18n.t("chat.contextCacheUnknownValue"),
+      });
+    });
+    return [recentLabel, currentTurn, ...rows];
+  })() : [];
   const accessibleLabel = [
     usage?.previousTurn ? `${percentLabel} (${i18n.t("chat.contextMeterPreviousTurn")})` : percentLabel,
     tokenDetail,
     cacheDetail,
+    ...(cacheStats ? [steadyLabel] : []),
+    ...requestDetails,
   ].join("\n");
   return (
     <div
-      className={cn("flex h-8 w-8 shrink-0 items-center justify-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", className)}
+      className={cn("flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", className)}
       tabIndex={0}
       aria-label={accessibleLabel}
       data-app-tooltip={accessibleLabel}
       data-app-tooltip-heading={i18n.t("chat.contextMeterTitle")}
       data-context-meter="true"
       data-context-percent={knownRatio ? String(percent) : "unknown"}
+      data-cache-hit-percent={steadyCache ? String(formatCachePercent(steadyCache.ratio)) : "unknown"}
     >
       <svg
         aria-hidden="true"
@@ -831,6 +890,7 @@ export function ContextUsageMeter({ usage, className = "" }: { usage?: ContextUs
             strokeDasharray={`${progress} 100`} strokeLinecap="round" transform="rotate(-90 10 10)" data-context-value />
         ) : null}
       </svg>
+      {cacheStats ? <span className="text-xs tabular-nums text-muted-foreground" data-cache-hit-badge aria-hidden="true">{steadyPercent}</span> : null}
     </div>
   );
 }

@@ -852,6 +852,7 @@ export function ChatWorkspace({
       onAttachFiles={onAttachFiles}
       onRemoveAttachment={onRemoveAttachment}
       contextUsage={contextUsage}
+      developerOptionsEnabled={developerOptionsEnabled}
       providerLabel={providerLabel}
       model={model}
       providerReasoningEndpoint={providerReasoningEndpoint}

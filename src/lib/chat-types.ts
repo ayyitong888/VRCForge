@@ -94,6 +94,7 @@ export type ContextUsage = {
   cumulativeInputTokens?: number;
   cacheHitRatio?: number;
   cacheUsageStatus?: "complete" | "incomplete" | "unknown";
+  cacheStats?: AgentContextUsage["cacheStats"];
   ratio: number;
   label: string;
   title: string;

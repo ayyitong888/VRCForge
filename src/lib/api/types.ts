@@ -573,6 +573,19 @@ export type AgentProviderUsageCacheCoverage = {
   write?: AgentProviderUsageCoverage;
 };
 
+export type AgentContextUsageCacheStatsWindow = {
+  inputTokens: number;
+  cacheReadTokens: number;
+  requestCount: number;
+  coveredRequestCount: number;
+};
+
+export type AgentContextUsageCacheStats = {
+  steady: AgentContextUsageCacheStatsWindow;
+  recent: AgentContextUsageCacheStatsWindow;
+  requests: Array<{ ordinal: number; inputTokens: number | null; cacheReadTokens: number | null }>;
+};
+
 export type AgentContextUsage = {
   schema?: string;
   source?: string;
@@ -608,6 +621,7 @@ export type AgentContextUsage = {
   requestCount?: number;
   coverage?: Record<string, AgentProviderUsageCoverage>;
   cacheCoverage?: AgentProviderUsageCacheCoverage;
+  cacheStats?: AgentContextUsageCacheStats;
   partial?: boolean;
   sentHistoryEntryCount?: number;
   sentHistoryCharacterCount?: number;

@@ -558,8 +558,9 @@ def _project_final_knowledge(messages, related):
     if not related or not (related.get("deliveries") or related.get("historicalClues") or related.get("mechanismWarnings")):
         return
     start = 0
-    if related.get("mechanismWarnings"):
-        # Anchor fresh warnings after the activity that produced them.
+    if related.get("mechanismWarnings") or related.get("historicalClues"):
+        # Only the current tail can own transient findings, even if a much
+        # earlier context block happens to have the very same (or empty) sources.
         start = next((index + 1 for index in reversed(range(len(messages)))
                       if messages[index].get("role") != "system"), 0)
     for pos in reversed(range(start, len(messages))):
@@ -575,9 +576,6 @@ def _project_final_knowledge(messages, related):
                 NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps({"relatedContext": view}, ensure_ascii=False, separators=(",", ":"))))
         return
     view = _knowledge_for_messages(related, [*messages[:pos], *messages[pos + 1:]])
-    retained_clues = ensure_dict(context["relatedContext"]).get("historicalClues")
-    if retained_clues and retained_clues != view.get("historicalClues"):
-        view = {**view, "historicalClues": [*retained_clues, *view.get("historicalClues", ())]}
     if context["relatedContext"] != view:
         context["relatedContext"] = view
         messages[pos] = {**messages[pos], "content": NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(

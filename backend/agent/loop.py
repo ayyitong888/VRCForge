@@ -1152,7 +1152,7 @@ def run_turn_body(
         snapshot = {key: context_usage[key] for key in (
             "provider", "model", "contextLimit", "workBudgetTokens", "windowId",
             "lastInputTokens", "lastUsageExact", "peakInputTokens", "cumulativeInputTokens", "exact",
-            "cacheReadTokens", "cacheUsageComplete", "cacheUsageRequestCount", "requestCount",
+            "cacheReadTokens", "cacheUsageComplete", "cacheUsageRequestCount", "requestCount", "cacheStats",
         ) if key in context_usage}
         if snapshot == last_usage_snapshot:
             return
