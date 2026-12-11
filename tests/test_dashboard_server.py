@@ -1,3 +1,4 @@
+from conftest import read_runtime_snapshot
 from unity_mcp_core_client import APP_SETUP_OUTFIT_POLL_LANE, UnityMcpCoreError
 from dashboard_api_models import (
     AgentHarnessJourneyReceiptRequest,
@@ -2210,9 +2211,7 @@ class DashboardServerTests(unittest.TestCase):
             project_root.mkdir()
             with patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(Path(tmp))}):
                 with TestClient(composition.app) as client:
-                    response = client.get(
-                        "/api/app/runtime/snapshot",
-                        params={"sessionId": "session-a", "projectRoot": str(project_root), "globalOnly": "false"},
+                    response = read_runtime_snapshot(client, params={"sessionId": "session-a", "projectRoot": str(project_root), "globalOnly": "false"},
                     )
 
         self.assertEqual(response.status_code, 200)
@@ -2250,7 +2249,7 @@ class DashboardServerTests(unittest.TestCase):
                 patch.object(composition.WORKSPACE, "memory", gateway.memory),
                 TestClient(composition.app) as client,
             ):
-                response = client.get("/api/app/runtime/snapshot")
+                response = read_runtime_snapshot(client)
 
         self.assertEqual(response.status_code, 200)
         payload = response.json()
@@ -2782,9 +2781,7 @@ class DashboardServerTests(unittest.TestCase):
                 "/api/app/agent/desktop-actions/claim",
                 json={"bridgeId": bridge_id, "bridgeCredential": bridge_credential},
             )
-            other_snapshot = client.get(
-                "/api/app/runtime/snapshot",
-                params={"sessionId": "different-session", "projectRoot": "DifferentProject"},
+            other_snapshot = read_runtime_snapshot(client, params={"sessionId": "different-session", "projectRoot": "DifferentProject"},
             ).json()
             completed = client.post(
                 "/api/app/agent/desktop-actions/complete",
@@ -2808,9 +2805,7 @@ class DashboardServerTests(unittest.TestCase):
             )
             result = client.get(f"/api/app/agent/desktop-actions/{action_id}/result")
             listing = client.get("/api/app/agent/desktop-actions", params={"sessionId": "owner-session"}).json()
-            after_snapshot = client.get(
-                "/api/app/runtime/snapshot",
-                params={"sessionId": "different-session", "projectRoot": "DifferentProject"},
+            after_snapshot = read_runtime_snapshot(client, params={"sessionId": "different-session", "projectRoot": "DifferentProject"},
             ).json()
 
         active = other_snapshot["activeDesktopActions"]["actions"]
@@ -4081,7 +4076,7 @@ class DashboardServerTests(unittest.TestCase):
                 },
             )
             question_id = created.json()["question"]["questionId"]
-            before_answer = client.get("/api/app/runtime/snapshot", params={"sessionId": "sess-question", "projectRoot": "ProjectA"})
+            before_answer = read_runtime_snapshot(client, params={"sessionId": "sess-question", "projectRoot": "ProjectA"})
             answered = client.post(
                 f"/api/app/agent/questions/{question_id}/answer",
                 json={"selectedOptionId": "actual", "answer": "Run actual app proof", "sessionId": "sess-question", "projectRoot": "ProjectA"},
@@ -4105,8 +4100,8 @@ class DashboardServerTests(unittest.TestCase):
             composition.AGENT_GATEWAY.questions.record_runtime_continuation(question_id, "queued")
             with patch.object(composition.QUESTION_ANSWERS, "broadcast", new_callable=AsyncMock) as broadcast:
                 answered = client.post(f"/api/app/agent/questions/{question_id}/answer", json={"answer": "yes", **scope})
-            snapshot = client.get("/api/app/runtime/snapshot", params=scope)
-            other = client.get("/api/app/runtime/snapshot", params={**scope, "sessionId": "another-session"})
+            snapshot = read_runtime_snapshot(client, params=scope)
+            other = read_runtime_snapshot(client, params={**scope, "sessionId": "another-session"})
             pending_only = client.get("/api/app/agent/questions", params=scope)
 
         self.assertEqual(answered.status_code, 200)
@@ -4138,7 +4133,7 @@ class DashboardServerTests(unittest.TestCase):
                 question_id = questions.create({"question": f"Completed question {index}?", **scope})["question"]["questionId"]
                 questions.answer(question_id, {"answer": "yes", **scope})
                 history.add(question_id)
-            snapshot = client.get("/api/app/runtime/snapshot", params=scope)
+            snapshot = read_runtime_snapshot(client, params=scope)
             active_only = client.get("/api/app/agent/questions", params={**scope, "activeOnly": True, "limit": 1})
 
         self.assertEqual(snapshot.status_code, 200)
@@ -4356,7 +4351,7 @@ class DashboardServerTests(unittest.TestCase):
                     },
                 },
             )
-            snapshot = client.get("/api/app/runtime/snapshot", params={"sessionId": "sess-tool-progress", "projectRoot": "ProjectA"})
+            snapshot = read_runtime_snapshot(client, params={"sessionId": "sess-tool-progress", "projectRoot": "ProjectA"})
 
         self.assertEqual(progress.status_code, 200)
         self.assertEqual(created.status_code, 200)

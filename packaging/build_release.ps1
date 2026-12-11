@@ -10,7 +10,8 @@ param(
     [string]$UvDownloadSha256 = "ebc76197bf3e1a58f9dac6f70f49b0ebd3e6907ab35289ce228bce5ba8a3f201",
     [switch]$AllowDirty,
     [switch]$AllowUnpushed,
-    [switch]$AllowVersionMismatch
+    [switch]$AllowVersionMismatch,
+    [string]$LegacyChatSnapshot = ""
 )
 
 Set-StrictMode -Version Latest
@@ -498,14 +499,30 @@ try {
     Push-Location $repoRoot
     $locationPushed = $true
 
+    $strictSourceBuild = -not ($AllowDirty -or $AllowUnpushed -or $AllowVersionMismatch)
+    $strictReleaseBuild = $strictSourceBuild
+    $legacyChatSmokeArgs = @()
+    if (-not [string]::IsNullOrWhiteSpace($LegacyChatSnapshot)) {
+        if (-not (Test-Path -LiteralPath $LegacyChatSnapshot -PathType Leaf)) {
+            throw "-LegacyChatSnapshot must point to the private legacy project chat snapshot file."
+        }
+        $legacySnapshot = Get-Item -LiteralPath $LegacyChatSnapshot
+        if (-not (Test-Path -LiteralPath (Join-Path $legacySnapshot.DirectoryName "chat-save-request.json") -PathType Leaf) -or
+            -not (Test-Path -LiteralPath (Join-Path $legacySnapshot.DirectoryName "runtime-runs.jsonl") -PathType Leaf) -or
+            -not (Test-Path -LiteralPath (Join-Path $legacySnapshot.DirectoryName ("." + $legacySnapshot.Name + ".archive")) -PathType Container)) {
+            throw "-LegacyChatSnapshot must be beside its archive, chat-save-request.json and runtime-runs.jsonl."
+        }
+        $legacyChatSmokeArgs = @("--legacy-chat-snapshot", $legacySnapshot.FullName)
+    } elseif ($strictReleaseBuild) {
+        throw "Strict releases require -LegacyChatSnapshot with the real old G chat and its archive sidecar."
+    }
+
     $pythonExe = Resolve-PythonExe
     & $pythonExe .\scripts\release_gate.py --targeted --base-ref=$RegressionBase
     if ($LASTEXITCODE -ne 0) {
         throw "Added-file release registration or targeted packaging tests failed."
     }
 
-    $strictSourceBuild = -not ($AllowDirty -or $AllowUnpushed -or $AllowVersionMismatch)
-    $strictReleaseBuild = $strictSourceBuild
     if ([string]::IsNullOrWhiteSpace($Version)) {
         $Version = (Get-Content -LiteralPath "VERSION" -Raw).Trim()
     }
@@ -816,9 +833,9 @@ with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED, strict_times
         --version $Version `
         --packaged-root $payloadRoot `
         --payload-zip $payloadZip `
-        --artifacts-dir (Join-Path $repoRoot "artifacts")
+        --artifacts-dir (Join-Path $repoRoot "artifacts") @legacyChatSmokeArgs
     if ($LASTEXITCODE -ne 0) {
-        throw "Packaged Doctor and CLI self-test failed."
+        throw "Packaged backend smoke failed."
     }
 
     & $pythonExe .\packaging\scan_release_sensitive_strings.py `

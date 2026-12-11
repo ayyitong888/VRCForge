@@ -283,6 +283,75 @@ def test_partial_owner_patches_title_and_visible_message_without_touching_unload
     print("HTTP owner/full JSON bytes", len(json.dumps(owner).encode()), len(json.dumps(full).encode()))
 
 
+def test_owner_patch_updates_paired_tool_events_in_an_archived_reply(chat_store):
+    client, app_path, _, _, _, _ = chat_store
+    reply = agent("archived-reply")
+    step = reply["response"]["steps"][0]
+    step.update(actionId="action", kind="skill")
+    reply["timeline"] = [
+        *[{"id": f"phase-{index}", "kind": "phase", "sequence": index, "payload": {}} for index in range(24)],
+        {"id": "call", "kind": "tool_call", "sequence": 24, "payload": {"actionId": "action"}},
+        {"id": "result", "kind": "tool_result", "sequence": 25, "payload": {"actionId": "action"}},
+    ]
+    write_store(app_path, [{"id": "chat", "title": "original", "items": [reply]}])
+
+    scope = {"chatId": "chat"}
+    owner = client.get("/api/app/chats", params={**scope, "owner": "1"}).json()
+    displayed = owner["chats"][0]["items"][0]
+    call_index, result_index = len(displayed["timeline"]) - 2, len(displayed["timeline"]) - 1
+    assert [event["payload"]["detailRef"]["stepIndex"] for event in displayed["timeline"][-2:]] == [0, 0]
+    assert displayed["displaySource"] == displayed["response"]["timelineSource"]
+
+    request = patch_request(owner, title="updated")
+    request["displayPatch"] = True
+    request["chatPatch"]["itemPatches"] = {reply["id"]: [
+        {"op": "remove", "path": f"/timeline/{result_index}/payload/detailRef/stepIndex"},
+        {"op": "remove", "path": f"/timeline/{call_index}/payload/detailRef/stepIndex"},
+        {"op": "remove", "path": "/displaySource/projectPath"},
+        {"op": "remove", "path": "/response/timelineSource/projectPath"},
+        {"op": "add", "path": f"/timeline/{call_index}/payload/summary", "value": "Call preserved"},
+    ]}
+    saved = client.post("/api/app/chats/single", json=request)
+    assert saved.status_code == 200, saved.text
+
+    stored = client.get("/api/app/chats", params={**scope, "full": "1"}).json()["chats"][0]
+    assert stored["title"] == "updated"
+    assert stored["items"][0]["response"]["steps"] == [step]
+    reply["timeline"][-2]["payload"]["summary"] = "Call preserved"
+    assert stored["items"][0]["timeline"] == reply["timeline"]
+
+
+def test_display_only_update_keeps_legacy_typed_tool_result(chat_store):
+    client, path, _, _, _, _ = chat_store
+    receipt = {"ok": True, "readback": {"verified": True}}
+    reply = {
+        "id": "reply", "type": "agent",
+        "response": {
+            "sessionId": "session", "turnId": "turn", "clientTurnId": "request",
+            "plan": {"reply": "Before", "summary": "Before", "planner": "runtime", "shellNeeded": False},
+            "skill": {"ok": True, "tool": "inspect", "result": receipt}, "result": receipt,
+        },
+    }
+    write_store(path, [{"id": "chat", "title": "Chat", "sessionId": "session", "items": [reply]}])
+
+    scope = {"chatId": "chat"}
+    owner = client.get("/api/app/chats", params={**scope, "owner": "1"}).json()
+    request = patch_request(owner, title="Chat")
+    request["displayPatch"] = True
+    request["chatPatch"]["itemPatches"] = {"reply": [
+        {"op": "remove", "path": "/response/skill"},
+        {"op": "add", "path": "/response/displayTurn", "value": True},
+        {"op": "replace", "path": "/response/plan/reply", "value": "Resumed"},
+    ]}
+    saved = client.post("/api/app/chats/single", json=request)
+    assert saved.status_code == 200, saved.text
+
+    stored = client.get("/api/app/chats", params={**scope, "full": "1"}).json()["chats"][0]["items"][0]["response"]
+    assert stored["plan"]["reply"] == "Resumed"
+    assert stored["skill"] == reply["response"]["skill"]
+    assert stored["result"] == receipt
+
+
 def test_branch_edit_failure_recovers_removed_archived_and_inline_tools(chat_store):
     client, path, _, _, _, _ = chat_store
     legacy = agent("legacy")

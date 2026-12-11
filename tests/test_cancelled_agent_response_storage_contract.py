@@ -204,6 +204,9 @@ def test_stop_during_tool_keeps_result_and_skips_loop_analysis(tmp_path, monkeyp
     assert len(model.requests) == len(invoked) == 1
     assert response["steps"][-1]["result"]["text"] == "completed read before stop settled"
     assert not loop_analysis
+    events = gateway.runtime_runs.read_events(limit=0)
+    assert not any(row.get("timelineEvent", {}).get("kind") == "tool_result" for row in events)
+    assert gateway.runtime_runs.list_runs(session_id=identity["sessionId"])["runs"][0]["status"] == "cancelled"
 
 
 def test_stop_at_tool_dispatch_stops_work_and_survives_delayed_cleanup(tmp_path, monkeypatch):

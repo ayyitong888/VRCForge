@@ -9,6 +9,8 @@ import sys
 import threading
 import time
 from contextlib import nullcontext
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -47,7 +49,7 @@ def make_ledger(tmp_path: Path) -> tuple[AgentRuntimeRunLedger, threading.RLock]
     ledger = AgentRuntimeRunLedger(
         AgentRuntimeRunLedgerPorts(
             log_path=lambda: path,
-            shared_state_lock=lock,
+            ledger_lock=lock,
             now=lambda: "2026-08-09T00:00:00+00:00",
             normalize_path=lambda value: str(value).replace("\\", "/").lower(),
             normalize_visual_accent=lambda value: str(value or "blue").lower(),
@@ -132,7 +134,7 @@ def test_gateway_wires_one_dynamic_ledger_with_the_gateway_lock(tmp_path: Path) 
     gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit-a")
 
     assert gateway.runtime_runs is gateway.runtime_runs
-    assert gateway.runtime_runs.shared_state_lock is gateway._lock
+    assert gateway.runtime_runs._ports.ledger_lock is not gateway._lock
     assert gateway.runtime_runs.log_path == tmp_path / "audit-a" / "runtime-runs.jsonl"
     assert not hasattr(gateway, "runtime_run_log_path")
     assert not hasattr(gateway, "_append_runtime_run")
@@ -879,6 +881,51 @@ def test_startup_index_skips_legacy_row_outside_json_decoder_limits(tmp_path: Pa
     assert [row["event"] for row in ledger.list_runs(session_id="target")["events"]] == ["probe"]
 
 
+def test_large_scoped_refresh_reuses_index_and_resolves_paths_outside_ledger_lock(tmp_path, monkeypatch):
+    ledger, _ = make_ledger(tmp_path)
+    ledger.log_path.parent.mkdir()
+    identity = {"sessionId": "scope", "projectRoot": "C:/PROJECT", "turnId": "turn", "clientTurnId": "client"}
+    row = {**identity, "event": "runtime_turn_timeline_event", "status": "running"}
+    noise = {**row, "projectRoot": "D:/other"}
+    ledger.log_path.write_text((json.dumps(row) + "\n") * 35_000 + (json.dumps(noise) + "\n") * 100, encoding="utf-8")
+    ledger.list_runs(session_id="scope")
+
+    resolving = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def normalize(path):
+        calls.append(path)
+        if path == identity["projectRoot"]:
+            resolving.set()
+            assert release.wait(5)
+        return path.lower()
+
+    ledger._ports = replace(ledger._ports, normalize_path=normalize)
+    original_event_at = ledger_module._RunScopeIndex.event_at
+    decoded = []
+
+    def measure_decode(source, entry):
+        decoded.append(entry.project_root)
+        return original_event_at(source, entry)
+
+    monkeypatch.setattr(ledger_module._RunScopeIndex, "event_at", staticmethod(measure_decode))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        refresh = pool.submit(ledger.list_runs, session_id="scope", project_root="c:/project", limit=10)
+        try:
+            assert resolving.wait(2)
+            stopped = {**identity, "event": "runtime_turn_cancel_requested", "status": "cancel_requested"}
+            pool.submit(ledger.append, stopped).result(timeout=1)
+            ledger.append(row)
+        finally:
+            release.set()
+        assert refresh.result(timeout=2)["runs"][0]["status"] == "cancel_requested"
+
+    assert ledger.list_runs(session_id="scope", project_root="c:/project", limit=10)["runs"][0]["status"] == "cancel_requested"
+    assert sorted(calls) == ["C:/PROJECT", "D:/other", "c:/project"]
+    assert decoded == ["C:/PROJECT"] * 200
+
+
 def test_startup_index_reads_scoped_rows_and_late_approval_links(tmp_path: Path, monkeypatch) -> None:
     ledger, _ = make_ledger(tmp_path)
     ledger.append({"event": "approval_applied", "approvalId": "approval-old", "status": "completed"})
@@ -1277,6 +1324,21 @@ def test_shell_continuation_interrupted_is_terminal_and_never_reclaimed(tmp_path
     assert state["shellContinuationState"] == "interrupted"
     assert state["continuationInterruptedReason"] == "process_restart_after_dispatch_claim"
     assert ledger.claim_shell_continuation("shell-stable-2") is None
+
+
+def test_shell_claim_respects_durable_stop_before_deferred_cleanup(tmp_path):
+    ledger, _ = make_ledger(tmp_path)
+    owner = {"sessionId": "s", "clientTurnId": "c", "turnId": "t"}
+    assert ledger.stage_shell_continuation(
+        shell_session_id="shell", task_seed={"taskId": "task"}, terminal_event={**owner, "runtimeSessionId": "s"},
+    )
+    ledger.append({**owner, "event": "runtime_turn_cancel_requested", "status": "cancel_requested"})
+    ledger.append({**owner, "event": "runtime_turn_timeline_event", "status": "running"})
+    restarted, _ = make_ledger(tmp_path)
+    assert restarted.claim_shell_continuation("shell") is None
+    state = restarted.read_shell_continuation_state("shell")
+    assert state["shellContinuationState"] == "interrupted"
+    assert state["continuationInterruptedReason"] == "user_stop"
 
 
 def test_gateway_startup_reconcile_dispatches_pending_shell_once_and_marks_delivered(tmp_path: Path) -> None:

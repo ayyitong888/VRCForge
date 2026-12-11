@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
 from backend.agent import loop as turn_loop
 from backend.host.settings import configure_paths
 import json
@@ -17,6 +19,35 @@ from agent_scan_result_policy import SCAN_RESULT_CONTINUATION_POLICY
 def make_state() -> tuple[AgentRuntimeSessionState, threading.RLock]:
     lock = threading.RLock()
     return AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(shared_state_lock=lock)), lock
+
+
+def test_stalled_native_history_does_not_block_another_session(tmp_path, monkeypatch):
+    from agent_native_history_store import NativeHistoryStore
+
+    state, _lock = make_state()
+    store = NativeHistoryStore(tmp_path)
+    state.configure_native_store(store)
+    stalled = threading.Event()
+    release = threading.Event()
+    save = store.save
+
+    def delayed_save(session_id, snapshot, selections):
+        if session_id == "stalled":
+            stalled.set()
+            assert release.wait(5)
+        return save(session_id, snapshot, selections)
+
+    monkeypatch.setattr(store, "save", delayed_save)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        first = workers.submit(state.begin_native_turn, "stalled", binding="project-a", turn_id="turn-a", message="A")
+        try:
+            assert stalled.wait(3)
+            second = workers.submit(state.begin_native_turn, "other", binding="project-b", turn_id="turn-b", message="B")
+            assert second.result(timeout=1)["turnId"] == "turn-b"
+            assert not first.done()
+        finally:
+            release.set()
+        assert first.result(timeout=3)["turnId"] == "turn-a"
 
 
 def test_approval_freezes_selected_tool_blocks_as_durable_lists(tmp_path: Path) -> None:

@@ -33,6 +33,11 @@ def timeline_publisher(
     ) -> None:
         """Persist the visible runtime order without prompts, CoT, or raw arguments."""
         nonlocal previous_timeline_timing
+        compaction_terminal = kind == "context_compaction" and status in {"completed", "cancelled", "failed"}
+        if not compaction_terminal and (cancellation_reason() is not None or state.cancel_requested(
+            session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
+        )):
+            return
         sequence = len(timeline)
         event = runtime_observation.timeline_event(
             kind, turn_id=turn_id, sequence=sequence, label=label, summary=summary, status=status,
@@ -65,7 +70,6 @@ def timeline_publisher(
             chat_tool_input=chat_tool_input, chat_tool_step=chat_tool_step,
         )
         persisted_at = time.perf_counter()
-        compaction_terminal = kind == "context_compaction" and status in {"completed", "cancelled", "failed"}
         if compaction_terminal or cancellation_reason() is None and not state.cancel_requested(
             session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
         ):

@@ -2,7 +2,8 @@ param(
     [string]$Configuration = "Release",
     [string]$Version = "",
     [string]$PayloadDownloadUrl = "",
-    [switch]$StrictDirty
+    [switch]$StrictDirty,
+    [string]$LegacyChatSnapshot = ""
 )
 
 # Local packaging wrapper: builds the same installers as build_release.ps1
@@ -120,6 +121,7 @@ try {
         PayloadDownloadUrl = $PayloadDownloadUrl
         AllowUnpushed      = $true
         AllowVersionMismatch = $true
+        LegacyChatSnapshot = $LegacyChatSnapshot
     }
     if (-not $StrictDirty) {
         $buildParams.AllowDirty = $true

@@ -232,7 +232,7 @@ class AgentGateway(ExternalMcpApproval, GatewayRegistry):
         self._runtime_run_ledger = AgentRuntimeRunLedger(
             AgentRuntimeRunLedgerPorts(
                 log_path=partial(self.audit.data_path, "runtime-runs.jsonl"),
-                shared_state_lock=self._lock,
+                ledger_lock=threading.RLock(),
                 now=utc_now_iso,
                 normalize_path=command_safety.normalize_filesystem_path,
                 normalize_visual_accent=DesktopComputerUseService.normalize_visual_accent,

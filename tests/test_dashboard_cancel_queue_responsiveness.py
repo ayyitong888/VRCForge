@@ -1,5 +1,6 @@
 """Exercise the registered async routes with slow synchronous service ports."""
 import asyncio
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -7,8 +8,9 @@ from unittest.mock import AsyncMock
 from fastapi import BackgroundTasks
 import pytest
 
-from dashboard_api_models import AgentRuntimeQueueRequest
+from dashboard_api_models import AgentRuntimeCancelRequest, AgentRuntimeQueueRequest
 from backend.host import composition
+from backend.host.gateway import AgentGateway
 
 
 def post_endpoint(path):
@@ -86,3 +88,68 @@ def test_runtime_cancel_acknowledges_stop_before_owned_work_cleanup(monkeypatch)
         assert cleaned == [("session", "turn", "cid")]
 
     asyncio.run(exercise())
+
+
+def test_runtime_stop_fences_dispatch_with_gateway_lock_held(tmp_path, monkeypatch):
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    state = gateway.runtime_sessions
+    owner = {"session_id": "session-a", "turn_id": "server-a", "client_turn_id": "client"}
+    other = {"session_id": "session-b", "turn_id": "server-b", "client_turn_id": "client"}
+    assert state.begin_turn(**owner)
+    assert state.begin_turn(**other)
+    queued = state.queue_turn(session_id="session-a", turn_id="server-queued", client_turn_id="queued")
+    assert queued is not None and not queued.is_set()
+    assert state.admit_core_dispatch(**owner, write=True, settlement_read=False)
+    assert state.submit_steer(session_id="session-a", target_client_turn_id="client", input_id="steer", message="update")["accepted"]
+    signals = state.turn_signals(**owner)
+    assert signals.steer_pending()
+    monkeypatch.setattr(composition.APP_TURNS, "engine", gateway.turns)
+    monkeypatch.setattr(composition.EVENT_BUS, "broadcast_from_sync", lambda *_: None)
+
+    locked = threading.Event()
+    release = threading.Event()
+
+    def stall_gateway():
+        with state.shared_state_lock:
+            locked.set()
+            release.wait(5)
+
+    blocker = threading.Thread(target=stall_gateway)
+    blocker.start()
+
+    async def exercise():
+        route = post_endpoint("/api/app/agent/runs/cancel")
+        request = AgentRuntimeCancelRequest(sessionId="session-a", clientTurnId="client")
+        background = BackgroundTasks()
+        try:
+            result = await asyncio.wait_for(route(request, background), timeout=1)
+            assert result["dispatchStopped"] is True
+            assert result["unityWriteMayHaveExecuted"] is True
+            assert result["turnId"] == owner["turn_id"]
+            assert signals.cancelled() and not signals.steer_pending()
+            assert state.consume_cancel_reason(**owner) == "user_stop"
+            assert signals.cancelled()
+            assert not state.admit_core_dispatch(**owner, write=True, settlement_read=False)
+            assert state.admit_core_dispatch(**owner, write=False, settlement_read=True)
+            assert state.admit_core_dispatch(**other, write=True, settlement_read=False)
+            result = await asyncio.wait_for(route(request, background), timeout=1)
+            assert result["dispatchStopped"] is True
+            queue_request = AgentRuntimeCancelRequest(sessionId="session-a", clientTurnId="queued")
+            result = await asyncio.wait_for(route(queue_request, background), timeout=1)
+            assert result["dispatchStopped"] is True and result["turnId"] == "server-queued"
+            assert queued.is_set()
+            assert not release.is_set()
+        finally:
+            release.set()
+        await background()
+        events = gateway.runtime_runs.read_events(limit=0)
+        assert sorted(event["turnId"] for event in events if event["event"] == "runtime_turn_cancel_requested") == [
+            "server-a", "server-queued",
+        ]
+
+    try:
+        assert locked.wait(3)
+        asyncio.run(exercise())
+    finally:
+        release.set()
+        blocker.join(5)

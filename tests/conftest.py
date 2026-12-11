@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import site
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -9,6 +10,16 @@ import pytest
 
 
 _INSTALLED_TOOLS_APPDATA = pytest.StashKey[Path]()
+
+
+def read_runtime_snapshot(client, **kwargs):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        response = client.get("/api/app/runtime/snapshot", **kwargs)
+        if response.status_code != 200 or not response.json().get("refreshing"):
+            return response
+        time.sleep(0.02)
+    pytest.fail("Runtime snapshot did not publish within five seconds")
 
 
 @pytest.fixture(scope="session")

@@ -979,6 +979,8 @@ export type AgentRuntimeRunLedger = {
 export type DesktopRuntimeSnapshot = {
   ok: boolean;
   schema?: string;
+  refreshing?: boolean;
+  error?: string;
   workspaceDiff?: WorkspaceDiffSummary;
   approvals?: { approvals?: AgentApproval[]; count?: number };
   runs?: AgentRuntimeRunLedger;

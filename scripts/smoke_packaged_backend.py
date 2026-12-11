@@ -7,16 +7,19 @@ import math
 import os
 import re
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -30,6 +33,12 @@ REQUIRED_SUPPORT_MEMBERS = {
     "agent-audit.json",
     "checkpoints.json",
 }
+LEGACY_CHAT_REQUEST = "chat-save-request.json"
+LEGACY_RUNTIME_RUNS = "runtime-runs.jsonl"
+
+
+class ChatReplayRequest(Protocol):
+    def __call__(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]: ...
 
 
 def parse_args() -> argparse.Namespace:
@@ -54,6 +63,10 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--port", type=int, default=0, help="Loopback port. Zero selects a free ephemeral port.")
     parser.add_argument("--timeout", type=float, default=60.0, help="Backend startup timeout in seconds.")
+    parser.add_argument(
+        "--legacy-chat-snapshot", type=Path,
+        help=f"Private one-chat project snapshot beside its archive, {LEGACY_CHAT_REQUEST} and {LEGACY_RUNTIME_RUNS}.",
+    )
     return parser.parse_args()
 
 
@@ -98,6 +111,7 @@ def request_json(
     body: dict[str, Any] | None = None,
     timeout: float = 10.0,
     raw_bodies: list[str] | None = None,
+    include_error_detail: bool = True,
 ) -> dict[str, Any]:
     encoded = None if body is None else json.dumps(body).encode("utf-8")
     headers = {
@@ -117,6 +131,8 @@ def request_json(
         with urllib.request.urlopen(request, timeout=timeout) as response:
             raw = response.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
+        if not include_error_detail:
+            raise RuntimeError(f"HTTP {exc.code} for {method} {path.partition('?')[0]}") from None
         detail = exc.read().decode("utf-8", errors="replace")[:1000]
         if raw_bodies is not None:
             raw_bodies.append(detail)
@@ -652,6 +668,110 @@ def stop_process(process: subprocess.Popen[bytes] | None, port: int) -> dict[str
     }
 
 
+def rebind_replay_project(value: Any, original: str, isolated: str) -> Any:
+    if isinstance(value, dict):
+        return {key: rebind_replay_project(item, original, isolated) for key, item in value.items()}
+    if isinstance(value, list):
+        return [rebind_replay_project(item, original, isolated) for item in value]
+    return isolated if value == original else value
+
+
+def seed_legacy_runtime_runs(snapshot: Path, artifacts_dir: Path) -> None:
+    runtime_runs = artifacts_dir / "dashboard" / "agent_gateway" / LEGACY_RUNTIME_RUNS
+    runtime_runs.parent.mkdir(parents=True)
+    shutil.copyfile(snapshot.with_name(LEGACY_RUNTIME_RUNS), runtime_runs)
+
+
+def replay_legacy_chat_save(snapshot: Path, project: Path, request: ChatReplayRequest) -> dict[str, Any]:
+    """Replay the reproduced startup edits against an isolated copy of the archived project chat."""
+    saved_path = project / ".vrcforge" / "chat-transcripts.json"
+    saved_path.parent.mkdir(parents=True)
+    shutil.copyfile(snapshot, saved_path)
+    archive = snapshot.with_name(f".{snapshot.name}.archive")
+    chats = json.loads(saved_path.read_text(encoding="utf-8-sig"))["chats"]
+    if len(chats) != 1 or not chats[0]["items"] or not archive.is_dir():
+        raise ValueError("Expected a private project snapshot of one archived chat")
+    shutil.copytree(archive, saved_path.with_name(f".{saved_path.name}.archive"), symlinks=True)
+    chat_id = chats[0]["id"]
+    body = json.loads(snapshot.with_name(LEGACY_CHAT_REQUEST).read_text(encoding="utf-8-sig"))
+    body = rebind_replay_project(body, body["projectPath"], str(project))
+    patch = body["chatPatch"]
+    if body["chatId"] != chat_id or body.get("displayPatch") is not True or not patch.get("itemPatches"):
+        raise ValueError("Expected the desktop display patch for the legacy fixture chat")
+
+    scope = urllib.parse.urlencode({"chatId": chat_id, "chatProjectPath": str(project)})
+    url = f"/api/app/chats?{scope}"
+    owner = request("GET", f"{url}&owner=1")
+    full_url = f"{url}&owner=1&full=1"
+    before = request("GET", full_url)["chats"][0]
+    previous_disk = saved_path.read_bytes()
+    # Rebind the owner CAS to the isolated snapshot, keeping the captured edits.
+    body["sourceRevisions"] = [owner["sourceRevision"]]
+    patch["baseDigest"] = owner["chatDigests"][chat_id]
+    response = request("POST", "/api/app/chats/single", body)
+    saved_disk = saved_path.read_bytes()
+    saved = json.loads(saved_disk)["chats"][0]
+    restored = request("GET", full_url)["chats"][0]
+    restored_by_id = {item["id"]: item for item in restored["items"]}
+    unchanged_history = all(
+        restored_by_id.get(item["id"]) == item for item in before["items"]
+        if item["id"] not in patch["itemPatches"]
+    )
+    expected_order = patch["itemOrder"]
+    if (response.get("ok") is not True or saved_disk == previous_disk or not unchanged_history
+            or [item["id"] for item in saved["items"]] != expected_order
+            or list(restored_by_id) != expected_order):
+        raise RuntimeError("Legacy chat save did not persist the edit and preserve its history")
+    return {"ok": True, "oldItems": len(before["items"]), "savedItems": len(saved["items"])}
+
+
+def packaged_legacy_chat_save(snapshot: Path, backend_exe: Path, packaged_root: Path, timeout: float) -> dict[str, Any]:
+    # This fixture may contain private messages, tool output and machine paths.
+    # Keep its profile, diagnostic logs and raw HTTP responses outside release evidence.
+    with tempfile.TemporaryDirectory(prefix="vrcforge-legacy-chat-") as directory:
+        root = Path(directory)
+        token = secrets.token_urlsafe(32)
+        port = choose_port(0)
+        base_url = f"http://127.0.0.1:{port}"
+        profile = root / "profile"
+        config_dir = profile / "config"
+        artifacts_dir = root / "artifacts"
+        seed_legacy_runtime_runs(snapshot, artifacts_dir)
+        config_dir.mkdir(parents=True)
+        (config_dir / "settings.json").write_text('{"dashboard":{"project_roots":[]}}', encoding="utf-8")
+        env = isolated_backend_environment({
+            "APPDATA": str(root / "appdata"),
+            "LOCALAPPDATA": str(root / "localappdata"),
+            "CODEX_HOME": str(root / "codex"),
+            "DSH_HOME": str(root / "dsh"),
+            "VRCFORGE_APP_DIR": str(packaged_root),
+            "VRCFORGE_USER_DATA_DIR": str(profile),
+            "VRCFORGE_DATA_DIR": str(root / "data"),
+            "VRCFORGE_ARTIFACTS_DIR": str(artifacts_dir),
+            "VRCFORGE_APP_SESSION_TOKEN": token,
+            "VRCFORGE_DESKTOP_EXECUTOR": "0",
+        })
+        process = subprocess.Popen(
+            [str(backend_exe), "--host", "127.0.0.1", "--port", str(port)],
+            cwd=str(packaged_root),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        try:
+            wait_for_bootstrap(base_url, token, process, timeout)
+
+            def request(method, path, body=None):
+                return request_json(base_url, token, method, path, body, timeout, include_error_detail=False)
+
+            return replay_legacy_chat_save(snapshot, root / "project", request)
+        finally:
+            if not stop_process(process, port)["ok"]:
+                raise RuntimeError("Legacy chat replay backend did not stop")
+
+
 def write_summary(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".json.tmp")
@@ -754,6 +874,7 @@ def main() -> int:
     raw_privacy_values: dict[str, Any] = {}
     raw_api_bodies: list[str] = []
     support_bundle_file: Path | None = None
+    legacy_chat_evidence: dict[str, Any] = {"required": args.legacy_chat_snapshot is not None}
 
     try:
         missing_inputs = [
@@ -979,6 +1100,15 @@ def main() -> int:
             "redacted": bundle_response.get("redacted"),
             "validation": bundle_validation,
         }
+        if args.legacy_chat_snapshot is not None:
+            try:
+                legacy_chat_evidence.update(packaged_legacy_chat_save(
+                    args.legacy_chat_snapshot, backend_exe, packaged_root, max(1.0, args.timeout),
+                ))
+            except (OSError, ValueError, KeyError, IndexError, RuntimeError, subprocess.SubprocessError) as exc:
+                failure = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+                legacy_chat_evidence.update(ok=False, error=failure)
+                assertions.append(f"Packaged legacy chat save failed: {failure}")
     except Exception as exc:  # noqa: BLE001 - evidence must record the concrete runtime failure.
         raw_privacy_values["exception"] = str(exc)
         assertions.append(str(exc))
@@ -1068,6 +1198,7 @@ def main() -> int:
         "gatewayAuth": gateway_auth_evidence,
         "proofIndex": proof_evidence,
         "supportBundle": bundle_evidence,
+        "legacyChatSave": legacy_chat_evidence,
         "doctor": doctor_evidence,
         "cliDoctor": cli_doctor_evidence,
         "unityReadinessRefresh": unity_readiness_evidence,

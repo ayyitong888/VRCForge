@@ -943,12 +943,17 @@ class RuntimeContinuations:
         """Dispatch one continuation after its app-lifecycle ownership is reserved."""
 
         with self._runtime_continuation_condition:
-            pending = self._runtime_run_ledger._latest_shell_continuation_locked(shell_session_id)
+            pending = self._runtime_run_ledger.read_shell_continuation_state(shell_session_id)
             if pending is None or pending.get("shellContinuationState") != "pending":
                 return False
             session_id = str(pending.get("sessionId") or "")
+            parent = {"session_id": session_id, "turn_id": str(pending.get("turnId") or ""),
+                      "client_turn_id": str(pending.get("clientTurnId") or "")}
             while self._runtime_session_state.session_busy(session_id):
                 if not self.turns._runtime_continuation_accepting:
+                    return False
+                if all(parent.values()) and self._runtime_session_state.cancel_requested(**parent):
+                    self._runtime_run_ledger.cancel_pending_shell_continuation(shell_session_id, reason="user_stop")
                     return False
                 self._runtime_continuation_condition.wait()
             if not self.turns._runtime_continuation_accepting:

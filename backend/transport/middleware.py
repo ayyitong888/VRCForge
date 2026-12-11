@@ -1,19 +1,47 @@
 """Authenticate and record incoming dashboard and MCP requests."""
 from __future__ import annotations
 
+import json
 import time
 
 from fastapi import HTTPException, Request
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from backend.transport.auth import app_route_requires_auth, artifact_route_requires_auth, is_cors_preflight_request
 from backend.transport.errors import http_error_detail
 from backend.transport.http.system import APP_INTERNAL_SHUTDOWN_PATH
 
 
+def _capture_chat_save_rejection(request: Request, response, *, validation_error: bool = False):
+    if response.status_code != 422 or request.method != "POST" or request.url.path not in {
+        "/api/app/chats", "/api/app/chats/single",
+    }:
+        return response
+    payload = json.loads(response.body)
+    if validation_error:
+        # Pydantic can echo a complete submitted message or attachment in "input".
+        for error in payload["detail"]:
+            error.pop("input", None)
+    request.state.chat_save_rejection = payload
+    return response
+
+
 def install_request_middleware(
     app, *, auth, record_interaction, authenticate_agent_request, startup_pending, startup_error,
 ) -> None:
+    @app.exception_handler(RequestValidationError)
+    async def capture_request_validation(request, exc):
+        response = await request_validation_exception_handler(request, exc)
+        return _capture_chat_save_rejection(request, response, validation_error=True)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def capture_http_exception(request, exc):
+        response = await http_exception_handler(request, exc)
+        return _capture_chat_save_rejection(request, response)
+
     @app.middleware("http")
     async def authorize_local_requests(request: Request, call_next):
         started_at = time.perf_counter()
@@ -110,6 +138,10 @@ def install_request_middleware(
                         "durationMs": round((time.perf_counter() - started_at) * 1000, 2),
                         "error": error_message,
                         "client": request.client.host if request.client else "",
+                        **(
+                            {"responseBody": request.state.chat_save_rejection}
+                            if hasattr(request.state, "chat_save_rejection") else {}
+                        ),
                     },
                     component=transport_component,
                 )

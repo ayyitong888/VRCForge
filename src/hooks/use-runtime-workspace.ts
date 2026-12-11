@@ -433,14 +433,28 @@ export function useRuntimeWorkspace({
       return;
     }
     try {
-      const snapshot = await fetchRuntimeSnapshotOnce(snapshotKey, target, {
+      const params = {
         sessionId: requestSessionId || undefined,
         projectRoot,
         globalOnly: !projectRoot,
         includePatch,
-      });
+      };
+      let snapshot = await fetchRuntimeSnapshotOnce(snapshotKey, target, params);
+      for (let attempt = 0; snapshot.refreshing && attempt < 8; attempt += 1) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 200));
+        if (!isLatestRefresh() || runtimeSnapshotDirtyRef.current.has(snapshotKey)) {
+          return;
+        }
+        snapshot = await fetchRuntimeSnapshotOnce(snapshotKey, target, params);
+      }
       if (!isLatestRefresh() || runtimeSnapshotDirtyRef.current.has(snapshotKey)) {
         return;
+      }
+      if (snapshot.refreshing) {
+        return;
+      }
+      if (!snapshot.ok && snapshot.error) {
+        throw new Error(snapshot.error);
       }
       if (snapshot.workspaceDiff) {
         setWorkspaceDiff(snapshot.workspaceDiff);

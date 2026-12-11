@@ -18,11 +18,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from dashboard_api_models import SupportBundleRequest, DiagnosticsConfigRequest
 from backend.host import composition
+from backend.diagnostics.logs import DashboardLogs
+from backend.transport.middleware import install_request_middleware
+from dashboard_api_models import SingleChatTranscriptRequest
 from dashboard_api_models import AdvancedSettingsRequest
 from backend.workspace import processes as workspace_processes
 from developer_options_guard import DeveloperOptionsChallengeError, DeveloperOptionsGuard
@@ -42,6 +45,35 @@ class MutableClock:
 
     def __call__(self):
         return self.value
+
+
+def test_chat_save_422_logs_validation_response_when_diagnostics_are_quiet(tmp_path: Path) -> None:
+    _, manager = make_manager(tmp_path)
+    manager.update_config(log_level="error")
+    logs = DashboardLogs(manager, lambda: {}, Mock(), AsyncMock())
+    app = FastAPI()
+    install_request_middleware(
+        app,
+        auth=SimpleNamespace(request_transport_component=lambda _request: "ipc", authenticate_app_request=Mock()),
+        record_interaction=logs.record_debug_interaction,
+        authenticate_agent_request=Mock(),
+        startup_pending=lambda: False,
+        startup_error=AsyncMock(),
+    )
+
+    @app.post("/api/app/chats/single")
+    def save(request: SingleChatTranscriptRequest):
+        raise HTTPException(status_code=422, detail={"code": "chat_record_invalid", "itemId": request.chat_id})
+
+    client = TestClient(app)
+    rejected = client.post("/api/app/chats/single", json={"chatId": "chat-123", "legacy": "private chat text"})
+    invalid_record = client.post("/api/app/chats/single", json={"chatId": "chat-123"})
+    assert rejected.status_code == invalid_record.status_code == 422
+    original = rejected.json()["detail"][0]
+    assert original["input"] == "private chat text"
+    schema_error, record_error = [entry["data"]["responseBody"] for entry in manager.tail_entries(10)]
+    assert schema_error == {"detail": [{key: value for key, value in original.items() if key != "input"}]}
+    assert record_error == invalid_record.json()
 
 
 def windows_user_path(user: str, *parts: str) -> str:

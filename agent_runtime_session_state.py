@@ -23,6 +23,7 @@ from agent_native_handoff_blocks import (
 )
 from agent_native_history_store import NativeHistoryStore, project_native_binding
 from backend.sessions.history_format import merge_native_recoveries, recovery_identity
+from backend.sessions.turn_signals import ProviderRequestScope, RuntimeTurnControl, RuntimeTurnSignals
 from agent_output_truncation import CONTINUE_MESSAGE, is_output_continuation_control
 from agent_renderer_correction_history import retained_renderer_corrections
 from agent_runtime_input import RuntimeInputSource, canonical_history_role, classify_history, classify_steer
@@ -545,88 +546,6 @@ class AgentRuntimeSessionStatePorts:
     recover_native_results: Callable[[str, dict[str, Any], set[str]], dict[str, str]] | None = None
 
 
-@dataclass(frozen=True, slots=True, repr=False)
-class RuntimeTurnSignals:
-    """Read Stop and steer for one identity under the owning session lock."""
-    session_id: str
-    turn_id: str
-    client_turn_id: str
-    _lock: AbstractContextManager[Any]
-    _targets: Mapping
-    _active_turns: Mapping
-    _mailboxes: Mapping
-
-    def cancelled(self) -> bool:
-        session_id = str(self.session_id or "").strip()
-        turn_id = str(self.turn_id or "").strip()
-        client_turn_id = str(self.client_turn_id or "").strip()
-        if not (session_id or turn_id or client_turn_id):
-            return False
-        with self._lock:
-            return any(self.matches(target, session_id=session_id, turn_id=turn_id,
-                                    client_turn_id=client_turn_id) for target in self._targets)
-
-    def steer_pending(self) -> bool:
-        key = (self.session_id, self.client_turn_id)
-        with self._lock:
-            return key in self._active_turns and bool(self._mailboxes.get(key))
-
-    @staticmethod
-    def matches(
-        target: tuple[str, str, str],
-        *,
-        session_id: str,
-        turn_id: str,
-        client_turn_id: str,
-    ) -> bool:
-        target_session, target_turn, target_client = target
-        provided = sum(bool(item) for item in (session_id, turn_id, client_turn_id))
-        if not provided:
-            return False
-        # A session-only marker intentionally applies to every later turn in
-        # that session, including a full identity supplied when the turn begins.
-        if target_session and not target_turn and not target_client:
-            return bool(session_id and target_session == session_id)
-        # A session-only query must not accidentally match a turn-specific
-        # target; it means "stop the whole session" only when such a marker was
-        # explicitly created.
-        if provided == 1 and session_id:
-            return False
-        shared_identity = any(
-            query and stored and query == stored
-            for query, stored in (
-                (session_id, target_session),
-                (turn_id, target_turn),
-                (client_turn_id, target_client),
-            )
-        )
-        if not shared_identity:
-            return False
-        return (
-            (not session_id or not target_session or target_session == session_id)
-            and (not turn_id or not target_turn or target_turn == turn_id)
-            and (not client_turn_id or not target_client or target_client == client_turn_id)
-        )
-
-
-@dataclass(frozen=True, slots=True, repr=False)
-class ProviderRequestScope:
-    context: Mapping[str, str]
-    signals: RuntimeTurnSignals
-    _stream_context: threading.local
-
-    def next_index(self) -> int | None:
-        """Allocate each physical ordinal on the turn thread, independently of usage."""
-        identity = tuple(self.context.get(key) or "" for key in ("sessionId", "turnId", "clientTurnId"))
-        if not all(identity):
-            return None
-        if getattr(self._stream_context, "request_identity", None) != identity:
-            self._stream_context.request_identity = identity
-            self._stream_context.request_index = 0
-        self._stream_context.request_index += 1
-        return self._stream_context.request_index
-
-
 class AgentRuntimeSessionState:
     """Own runtime sessions, cancellation markers, steer mailboxes, and stream identity."""
 
@@ -640,8 +559,8 @@ class AgentRuntimeSessionState:
         "_ports",
         "_sessions",
         "_cancelled_targets",
-        "_stopped_core_dispatches",
-        "_admitted_core_writes",
+        "_turn_controls",
+        "_session_locks",
         "_active_turns", "_active_tool_steps",
         "_active_turn_routing",
         "_waiting_turns",
@@ -665,8 +584,8 @@ class AgentRuntimeSessionState:
         # is represented with empty turn/client fields and intentionally keeps
         # the supported "stop every turn in this session" behavior.
         self._cancelled_targets: dict[tuple[str, str, str], str] = {}
-        self._stopped_core_dispatches: set[tuple[str, str, str]] = set()
-        self._admitted_core_writes: set[tuple[str, str, str]] = set()
+        self._turn_controls: dict[tuple[str, str], RuntimeTurnControl] = {}
+        self._session_locks: dict[str, threading.RLock] = {}
         self._active_tool_steps: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self._active_turns: dict[tuple[str, str], str] = {}
         self._active_turn_routing: dict[tuple[str, str], tuple[str, dict[str, str]]] = {}
@@ -682,6 +601,12 @@ class AgentRuntimeSessionState:
         self._user_adjustments: dict[tuple[str, str], dict[str, Any]] = {}
         self._native_loaded: set[str] = set()
         self._native_compaction_attempts: dict[str, tuple[str, set[int]]] = {}
+
+    def _session_lock(self, session_id: str) -> AbstractContextManager[Any]:
+        lock = self._session_locks.get(session_id)
+        if lock is None:
+            lock = self._session_locks.setdefault(session_id, threading.RLock())
+        return lock
 
     def _load_native(self, session_id: str, binding: str | None = None,
                      *, saved: dict[str, Any] | None = None) -> None:
@@ -749,7 +674,7 @@ class AgentRuntimeSessionState:
     def prepare_project_history(self, session_id: str, binding: str, legacy: str, provider_route: str,
                                 *, frozen: dict[str, Any] | None = None, scoped_source: bool = False) -> dict[str, Any] | None:
         """Adopt one proven legacy history on first use of this session and project."""
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             self._load_native(session_id, binding)
             existing = self._native_conversations.get(session_id)
             if existing is not None and existing["binding"] != binding:
@@ -815,8 +740,9 @@ class AgentRuntimeSessionState:
         with self._ports.shared_state_lock:
             self._sessions.clear()
             self._cancelled_targets.clear()
-            self._stopped_core_dispatches.clear()
-            self._admitted_core_writes.clear()
+            for control in self._turn_controls.values():
+                control.close()
+            self._turn_controls.clear()
             self._active_turns.clear()
             self._active_tool_steps.clear()
             self._active_turn_routing.clear()
@@ -835,12 +761,12 @@ class AgentRuntimeSessionState:
             self._user_adjustments.clear()
 
     def user_adjustment(self, session_id: str, project_root: str) -> dict[str, Any] | None:
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             return copy.deepcopy(self._user_adjustments.get((session_id, os.path.normcase(os.path.abspath(project_root)))))
 
     def todo_knowledge_source(self, session_id, project_root, live_ids, todo, *, delivered=None):
         """Keep the selected file and offset with the live work it was shown for."""
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             session = (self._sessions.setdefault(session_id, {"id": session_id, "turns": []})
                        if delivered else self._sessions.get(session_id))
             if session is None or (not delivered and not session.get("todoKnowledgeSources")):
@@ -867,18 +793,18 @@ class AgentRuntimeSessionState:
             return dict(source)
 
     def set_user_adjustment(self, session_id: str, project_root: str, value: dict[str, Any]) -> None:
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             self._user_adjustments[(session_id, os.path.normcase(os.path.abspath(project_root)))] = copy.deepcopy(value)
 
     def general_read_roots(self, session_id: str) -> tuple[str, ...]:
         """Read the session's explicitly authored preexisting local roots."""
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             store = self._ports.native_history_store
             return store.load_general_read_roots(session_id) if store and session_id else ()
 
     def grant_general_read_roots(self, session_id: str, roots: list[str]) -> tuple[str, ...]:
         """Commit canonical roots supplied by the trusted human input owner."""
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             current = self.general_read_roots(session_id)
             store = self._ports.native_history_store
             merged = {os.path.normcase(root): root for root in current}
@@ -891,7 +817,7 @@ class AgentRuntimeSessionState:
 
     def checkpoint_choice(self, session_id: str) -> dict[str, Any] | None:
         """Return this live session's explicit checkpoint setting, if any."""
-        with self._ports.shared_state_lock:
+        with self._session_lock(str(session_id or "").strip()):
             session = self._sessions.get(str(session_id or "").strip())
             choice = session.get("checkpointChoice") if session else None
             return copy.deepcopy(choice) if isinstance(choice, dict) else None
@@ -901,13 +827,13 @@ class AgentRuntimeSessionState:
         key = str(session_id or "").strip()
         if not key or not isinstance(choice, dict) or choice.get("mode") not in {"skip", "require"}:
             raise ValueError("Checkpoint choice requires a session and mode skip or require")
-        with self._ports.shared_state_lock:
+        with self._session_lock(str(session_id or "").strip()):
             session = self._sessions.setdefault(key, {"id": key, "turns": []})
             session["checkpointChoice"] = copy.deepcopy(choice)
 
     def pending_obligations(self, session_id: str) -> list[dict[str, Any]]:
         """Unmet task obligations carried from the previous turn, if any."""
-        with self._ports.shared_state_lock:
+        with self._session_lock(str(session_id or "").strip()):
             session = self._sessions.get(str(session_id or "").strip())
             obligations = session.get("pendingObligations") if session else None
             return copy.deepcopy(obligations) if isinstance(obligations, list) else []
@@ -938,7 +864,7 @@ class AgentRuntimeSessionState:
                 })
         if not key:
             return
-        with self._ports.shared_state_lock:
+        with self._session_lock(str(session_id or "").strip()):
             session = self._sessions.setdefault(key, {"id": key, "turns": []})
             if bounded:
                 session["pendingObligations"] = copy.deepcopy(bounded)
@@ -946,11 +872,10 @@ class AgentRuntimeSessionState:
                 session.pop("pendingObligations", None)
 
     def session_count(self) -> int:
-        with self._ports.shared_state_lock:
-            return len(self._sessions)
+        return len(self._sessions)
 
     def discard_session(self, session_id: str) -> None:
-        with self._ports.shared_state_lock:
+        with self._ports.shared_state_lock, self._session_lock(session_id):
             if self._ports.discard_result_snapshots:
                 self._ports.discard_result_snapshots(session_id)
             if self._ports.native_history_store:
@@ -977,19 +902,19 @@ class AgentRuntimeSessionState:
             for target in tuple(self._cancelled_targets):
                 if target[0] == session_id:
                     del self._cancelled_targets[target]
-            self._stopped_core_dispatches = {target for target in self._stopped_core_dispatches if target[0] != session_id}
-            self._admitted_core_writes = {target for target in self._admitted_core_writes if target[0] != session_id}
+            for key in [key for key in self._turn_controls if key[0] == session_id]:
+                self._turn_controls.pop(key).close()
             self._final_responses.pop(session_id, None)
 
     def get_session(self, session_id: str) -> dict[str, Any] | None:
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             if session_id not in self._sessions:
                 self._load_native(session_id)
             session = self._sessions.get(session_id)
             return copy.deepcopy(session) if session is not None else None
 
     def begin_native_auto_compaction(self, session_id: str, source_digest: str, context_limit: int) -> bool:
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             previous_source, windows = self._native_compaction_attempts.get(session_id, ("", set()))
             if previous_source != source_digest:
                 windows = set()
@@ -1000,7 +925,7 @@ class AgentRuntimeSessionState:
             return True
 
     def session_summary(self, session_id: str) -> dict[str, Any]:
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             session = self._sessions.get(session_id)
             if not session:
                 return {"turnCount": 0, "restoredFromTranscript": False}
@@ -1409,7 +1334,7 @@ class AgentRuntimeSessionState:
         return list(by_identity.values())
 
     def add_native_recoveries(self, session_id: str, *, binding: str, recoveries: list[dict[str, Any]]) -> None:
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             current = self._native_conversations.get(session_id)
             if current is None or current["binding"] != binding:
                 raise ValueError("native conversation binding mismatch")
@@ -1451,7 +1376,7 @@ class AgentRuntimeSessionState:
             if references:
                 input_message["handoffReferences"] = handoff_references(references)
         current_relay_id = _relay_input_id(input_id) if input_source is RuntimeInputSource.AGENT_RELAY else ""
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             self._load_native(session_id, binding)
             existing = self._native_conversations.get(session_id)
             if existing is not None and existing["binding"] == binding:
@@ -1459,8 +1384,7 @@ class AgentRuntimeSessionState:
                 if pending:
                     # One shared implementation with request-time normalization:
                     # restore durable applied results, then settle orphans with
-                    # the honest tri-state (unknown / not_executed). Reentrant
-                    # shared_state_lock makes this safe inside this helper.
+                    # the honest tri-state (unknown / not_executed).
                     self.normalize_native_pending(session_id, binding=binding)
                     existing = self._native_conversations.get(session_id) or existing
                 if existing["binding"] == binding and existing["turnId"] == turn_id:
@@ -1579,7 +1503,7 @@ class AgentRuntimeSessionState:
     def native_conversation(self, session_id: str, *, binding: str) -> dict[str, Any] | None:
         session_id = self._native_required(session_id, "session id")
         binding = self._native_required(binding, "binding")
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             self._load_native(session_id, binding)
             snapshot = self._native_conversations.get(session_id)
             if snapshot is None or snapshot["binding"] != binding:
@@ -1589,14 +1513,14 @@ class AgentRuntimeSessionState:
     def native_compaction_epoch(self, session_id: str, *, binding: str) -> int:
         if not session_id or not binding:
             return 0
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             self._load_native(session_id, binding)
             snapshot = self._native_conversations.get(session_id)
             return snapshot.get("compactionEpoch", 0) if snapshot and snapshot["binding"] == binding else 0
 
     def native_available_tool_names(self, session_id: str, turn_id: str) -> set[str] | None:
         """Read the tool names shown in this turn's latest native request."""
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             current = self._native_conversations.get(session_id)
             if current and current["turnId"] == turn_id:
                 for index in range(len(current["messages"]) - 1, current["activeTurnStart"] - 1, -1):
@@ -1612,7 +1536,7 @@ class AgentRuntimeSessionState:
     def native_recovery_index(self, session_id: str, *, binding: str) -> list[dict[str, Any]]:
         session_id = self._native_required(session_id, "session id")
         binding = self._native_required(binding, "binding")
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             self._load_native(session_id, binding)
             current = self._native_conversations.get(session_id)
             if current is None or current["binding"] != binding:
@@ -1626,7 +1550,7 @@ class AgentRuntimeSessionState:
             return self._merge_native_recovery_indexes(index, inline)
 
     def native_read_recovery(self, session_id: str, *, binding: str, entry: Mapping[str, Any]) -> dict[str, Any] | None:
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             self._load_native(session_id, binding)
             current = self._native_conversations.get(session_id)
             if not current or current["binding"] != binding:
@@ -1648,7 +1572,7 @@ class AgentRuntimeSessionState:
                 if (item := self.native_read_recovery(session_id, binding=binding, entry=entry)) is not None]
 
     def native_handoff_graph(self, session_id: str, *, binding: str | None) -> dict[str, Any] | None:
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             self._load_native(session_id, binding)
             native = self._native_conversations.get(session_id)
             if native and (binding is None or native["binding"] == binding):
@@ -1660,7 +1584,7 @@ class AgentRuntimeSessionState:
 
     def native_handoff_archive(self, session_id: str, *, binding: str, message_id: str) -> dict[str, Any] | None:
         """Resolve a handoff pointer in the owning session and route."""
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             self._load_native(session_id, binding)
             native = self._native_conversations.get(session_id)
             if native is None or native["binding"] != binding:
@@ -1674,7 +1598,7 @@ class AgentRuntimeSessionState:
 
     def freeze_native_conversation(self, approval_id: str, session_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
         """Persist the exact approval snapshot under an immutable approval key."""
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             store = self._ports.native_history_store
             if store is None:
                 raise ValueError("native history store is unavailable")
@@ -1691,7 +1615,7 @@ class AgentRuntimeSessionState:
         """Retain visible prior order; append newly exposed names, never permissions."""
         if any(not isinstance(name, str) or not name.strip() for name in visible_names) or len(set(visible_names)) != len(visible_names):
             raise ValueError("native visible tool names are invalid")
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             current = self._native_conversations.get(session_id)
             if current is None or current["binding"] != binding:
                 raise ValueError("native conversation binding mismatch")
@@ -1720,7 +1644,7 @@ class AgentRuntimeSessionState:
         session_id = self._native_required(session_id, "session id")
         binding = self._native_required(binding, "binding")
         normalized = validate(snapshot, binding=binding)
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             self._load_native(session_id, binding)
             existing = self._native_conversations.get(session_id)
             if existing is None or existing["binding"] != binding:
@@ -1957,7 +1881,7 @@ class AgentRuntimeSessionState:
         binding = self._native_required(binding, "binding")
         summary = self._native_required(summary, "summary")
         expected = self._validate_native_snapshot(expected_snapshot, binding=binding)
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             current = self._native_conversations.get(session_id)
             if current is None or current["binding"] != binding or current != expected:
                 raise ValueError("native snapshot compare-and-replace mismatch")
@@ -2040,7 +1964,7 @@ class AgentRuntimeSessionState:
         if input_source is not None:
             human = input_source.is_human
         relay_id = _relay_input_id(input_id) if input_source is RuntimeInputSource.AGENT_RELAY else ""
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             snapshot = self._native_conversations.get(session_id)
             if snapshot is None or snapshot["binding"] != binding:
                 raise ValueError("native conversation binding mismatch")
@@ -2074,7 +1998,7 @@ class AgentRuntimeSessionState:
             return index
 
     def append_native_output_continuation(self, session_id: str, *, binding: str) -> None:
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             snapshot = self._native_conversations.get(session_id)
             if snapshot is None or snapshot["binding"] != binding:
                 raise ValueError("native conversation binding mismatch")
@@ -2131,7 +2055,7 @@ class AgentRuntimeSessionState:
         binding = self._native_required(binding, "binding")
         if not self._is_native_runtime_state_message(message):
             raise ValueError("native runtime state must be host-built structured data")
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             snapshot = self._native_conversations.get(session_id)
             if snapshot is None or snapshot["binding"] != binding:
                 raise ValueError("native conversation binding mismatch")
@@ -2156,7 +2080,7 @@ class AgentRuntimeSessionState:
         binding = self._native_required(binding, "binding")
         if not is_scan_result_policy_message(message):
             raise ValueError("native scan policy must be the exact host constant")
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             snapshot = self._native_conversations.get(session_id)
             if snapshot is None or snapshot["binding"] != binding:
                 raise ValueError("native conversation binding mismatch")
@@ -2173,7 +2097,7 @@ class AgentRuntimeSessionState:
         session_id = self._native_required(session_id, "session id")
         binding = self._native_required(binding, "binding")
         normalized = self._validate_native_assistant(message)
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             snapshot = self._native_conversations.get(session_id)
             if snapshot is None or snapshot["binding"] != binding:
                 raise ValueError("native conversation binding mismatch")
@@ -2195,7 +2119,7 @@ class AgentRuntimeSessionState:
             return
         session_id = self._native_required(session_id, "session id")
         binding = self._native_required(binding, "binding")
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             snapshot = self._native_conversations.get(session_id)
             if snapshot is None or snapshot["binding"] != binding:
                 raise ValueError("native conversation binding mismatch")
@@ -2229,7 +2153,7 @@ class AgentRuntimeSessionState:
         """
         session_id = self._native_required(session_id, "session id")
         binding = self._native_required(binding, "binding")
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             snapshot = self._native_conversations.get(session_id)
             if snapshot is None or snapshot["binding"] != binding:
                 raise ValueError("native conversation binding mismatch")
@@ -2239,7 +2163,7 @@ class AgentRuntimeSessionState:
 
     def mark_native_parallel_reads(self, session_id: str, *, binding: str, call_ids: list[str]) -> None:
         """Persist the additional admitted read calls before worker threads start."""
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             snapshot = self._native_conversations.get(session_id)
             if snapshot is None or snapshot["binding"] != binding:
                 raise ValueError("native conversation binding mismatch")
@@ -2267,7 +2191,7 @@ class AgentRuntimeSessionState:
         """
         session_id = self._native_required(session_id, "session id")
         binding = self._native_required(binding, "binding")
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             snapshot = self._native_conversations.get(session_id)
             if snapshot is None or snapshot["binding"] != binding:
                 return 0
@@ -2322,7 +2246,7 @@ class AgentRuntimeSessionState:
 
     def freeze_native_tool_block_ids(self, session_id: str, *, binding: str, block_ids: list[str]) -> list[str]:
         """Keep the first discovery enum for this stored session/binding."""
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             self._load_native(session_id, binding)
             snapshot = self._native_conversations.get(session_id)
             if snapshot is None or snapshot["binding"] != binding:
@@ -2337,7 +2261,7 @@ class AgentRuntimeSessionState:
 
     def freeze_native_binding_tool_definition(self, session_id: str, *, binding: str, definition: dict | None) -> dict | None:
         """Retain the first Unity binding definition, independently of admission."""
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             self._load_native(session_id, binding)
             snapshot = self._native_conversations.get(session_id)
             if snapshot is None or snapshot["binding"] != binding:
@@ -2350,7 +2274,7 @@ class AgentRuntimeSessionState:
             return copy.deepcopy(snapshot["bindingToolDefinition"])
 
     def internal_tool_blocks(self, session_id: str) -> frozenset[str]:
-        with self._ports.shared_state_lock:
+        with self._session_lock(str(session_id or "").strip()):
             self._load_native(str(session_id or "").strip())
             session = self._sessions.get(str(session_id or "").strip())
             blocks = session.get("internalToolBlocks", []) if session else []
@@ -2366,7 +2290,7 @@ class AgentRuntimeSessionState:
         block = str(block or "").strip()
         if not session_id or not block:
             return frozenset({"core"})
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             self._load_native(session_id)
             session = self._sessions.setdefault(
                 session_id,
@@ -2388,7 +2312,7 @@ class AgentRuntimeSessionState:
             return frozenset(blocks)
 
     def internal_tool_selections(self, session_id: str) -> dict[str, list[str] | None]:
-        with self._ports.shared_state_lock:
+        with self._session_lock(str(session_id or "").strip()):
             self._load_native(session_id)
             session = self._sessions.get(str(session_id or "").strip()) or {}
             return {
@@ -2401,7 +2325,7 @@ class AgentRuntimeSessionState:
         block = str(block or "").strip()
         if not session_id:
             return frozenset({"core"})
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             self._load_native(session_id)
             session = self._sessions.get(session_id)
             blocks = {"core", *(str(item) for item in (session or {}).get("internalToolBlocks", []))}
@@ -2415,7 +2339,7 @@ class AgentRuntimeSessionState:
             return frozenset(blocks)
 
     def append_turn(self, session_id: str, *, now: str, updated_at: str, turn: dict[str, Any]) -> None:
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             session = self._sessions.setdefault(
                 session_id,
                 {
@@ -2433,7 +2357,7 @@ class AgentRuntimeSessionState:
 
         if not session_id:
             return 0
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             self._load_native(session_id)
             session = self._sessions.get(session_id)
             if session and session.get("turns"):
@@ -2468,7 +2392,7 @@ class AgentRuntimeSessionState:
     def desktop_bootstrap_completed(self, session_id: str) -> bool:
         if not session_id:
             return False
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             session = self._sessions.get(session_id)
             return bool(session and session.get("desktopBootstrapCompleted"))
 
@@ -2482,7 +2406,7 @@ class AgentRuntimeSessionState:
     ) -> None:
         if not session_id:
             return
-        with self._ports.shared_state_lock:
+        with self._session_lock(session_id):
             session = self._sessions.setdefault(
                 session_id,
                 {"id": session_id, "createdAt": now, "updatedAt": now, "turns": []},
@@ -2514,10 +2438,7 @@ class AgentRuntimeSessionState:
                 ]
                 if active:
                     for (_active_session_id, active_client_turn_id), active_turn_id in active:
-                        self._stopped_core_dispatches.add((session_id, active_turn_id, active_client_turn_id))
-                        self._cancelled_targets.setdefault(
-                            (session_id, active_turn_id, active_client_turn_id), reason
-                        )
+                        self._mark_turn_cancelled((session_id, active_turn_id, active_client_turn_id), reason)
                         waiting = self._waiting_turns.get((session_id, active_client_turn_id))
                         if waiting:
                             waiting[1].set()
@@ -2567,10 +2488,12 @@ class AgentRuntimeSessionState:
             target = matching[0] if matching else (session_id, turn_id, client_turn_id)
             # A client ID can be reused in another session. An unscoped
             # legacy request may cancel owned work now, never a future turn.
-            if matching or session_id or turn_id:
+            if matching:
+                if not self._mark_turn_cancelled(target, reason):
+                    return None
+            elif session_id or turn_id:
                 self._cancelled_targets.setdefault(target, reason)
             if matching:
-                self._stopped_core_dispatches.add(target)
                 waiting = self._waiting_turns.get((target[0], target[2]))
                 if waiting:
                     waiting[1].set()
@@ -2578,19 +2501,46 @@ class AgentRuntimeSessionState:
                 self._steer_mailboxes.pop((target[0], target[2]), None)
             return target
 
+    def _control(self, session_id: str, turn_id: str, client_turn_id: str) -> RuntimeTurnControl | None:
+        control = self._turn_controls.get((session_id, client_turn_id))
+        if control is not None and (not turn_id or control.turn_id == turn_id):
+            return control
+        return None
+
+    def _mark_turn_cancelled(self, identity: tuple[str, str, str], reason: str) -> bool:
+        control = self._control(*identity)
+        return control is not None and control.stop(reason) is not None
+
+    def signal_owned_stop(self, *, session_id: str, turn_id: str, client_turn_id: str,
+                          reason: str) -> tuple[str, bool, bool] | None:
+        control = self._control(session_id, turn_id, client_turn_id)
+        if control is None or (stopped := control.stop(reason)) is None:
+            return None
+        first, write_admitted = stopped
+        return control.turn_id, first, write_admitted
+
+    def close_turn_dispatch(self, *, session_id: str, turn_id: str, client_turn_id: str) -> str:
+        control = self._control(session_id, turn_id, client_turn_id)
+        if control is None:
+            return ""
+        control.close()
+        return control.cancel_reason
+
     def admit_core_dispatch(
         self, *, session_id: str, turn_id: str, client_turn_id: str, write: bool, settlement_read: bool,
     ) -> bool:
-        target = (session_id, turn_id, client_turn_id)
-        with self._ports.shared_state_lock:
-            if self._active_turns.get((session_id, client_turn_id)) != turn_id:
+        control = self._control(session_id, turn_id, client_turn_id)
+        if control is None:
+            return False
+        with control.lock:
+            if not control.active:
                 return False
-            if target in self._stopped_core_dispatches:
+            if control.cancel_reason:
                 # A transaction whose write was already sent may still verify
                 # it. The turn cannot start another business write.
                 return settlement_read
             if write:
-                self._admitted_core_writes.add(target)
+                control.write_admitted = True
             return True
 
     def stop_child_continuations(self, parent: tuple[str, str, str], reason: str) -> None:
@@ -2602,17 +2552,18 @@ class AgentRuntimeSessionState:
                 self.mark_cancel_requested(session_id=key[0], turn_id=turn_id, client_turn_id=key[1], reason=reason)
 
     def core_write_admitted(self, *, session_id: str, turn_id: str, client_turn_id: str) -> bool:
-        with self._ports.shared_state_lock:
-            return (session_id, turn_id, client_turn_id) in self._admitted_core_writes
+        control = self._control(session_id, turn_id, client_turn_id)
+        return bool(control and control.write_admitted)
 
     def dispatch_stopped(self, *, session_id: str, turn_id: str, client_turn_id: str) -> bool:
-        with self._ports.shared_state_lock:
-            if turn_id and session_id and client_turn_id:
-                return (session_id, turn_id, client_turn_id) in self._stopped_core_dispatches
-            return bool(turn_id or client_turn_id) and any(
-                (not session_id or target[0] == session_id) and (not turn_id or target[1] == turn_id)
-                and (not client_turn_id or target[2] == client_turn_id) for target in self._stopped_core_dispatches
-            )
+        control = self._control(session_id, turn_id, client_turn_id)
+        if session_id and client_turn_id:
+            return bool(control and control.cancel_reason)
+        return bool(turn_id or client_turn_id) and any(
+            control.cancel_reason and (not session_id or owner == session_id)
+            and (not turn_id or control.turn_id == turn_id) and (not client_turn_id or client == client_turn_id)
+            for (owner, client), control in self._turn_controls.copy().items()
+        )
 
     def queue_turn(
         self, *, session_id: str, turn_id: str, client_turn_id: str,
@@ -2624,9 +2575,11 @@ class AgentRuntimeSessionState:
             if key in self._active_turns or key in self._waiting_turns or key in self._finalizing_turns:
                 return None
             cancelled = threading.Event()
-            if self.consume_cancel_request(session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id):
+            reason = self._consume_reserved_cancel(session_id, turn_id, client_turn_id)
+            if reason:
                 cancelled.set()
             self._waiting_turns[key] = (turn_id, cancelled)
+            self._turn_controls[key] = RuntimeTurnControl(turn_id, active=False, waiting=cancelled, cancel_reason=reason or "")
             if subagent_parent_turn is not None:
                 self._subagent_parent_turns[key] = subagent_parent_turn
             return cancelled
@@ -2637,6 +2590,9 @@ class AgentRuntimeSessionState:
             waiting = self._waiting_turns.get(key)
             if waiting and waiting[0] == turn_id:
                 self._waiting_turns.pop(key)
+                control = self._turn_controls.pop(key, None)
+                if control is not None:
+                    control.close()
                 self._subagent_parent_turns.pop(key, None)
 
     def begin_turn(
@@ -2659,23 +2615,31 @@ class AgentRuntimeSessionState:
             if exclusive and any(owner[0] == session_id for owner in (*self._active_turns, *self._finalizing_turns)):
                 return False
             waiting = next((owner for owner in self._waiting_turns if owner[0] == session_id), None)
-            if waiting is not None and waiting != key:
+            if waiting is not None and (waiting != key or self._waiting_turns[waiting][0] != turn_id):
                 return False
+            control = self._control(session_id, turn_id, client_turn_id)
+            if control is not None:
+                with control.lock:
+                    if control.cancel_reason:
+                        return False
+                    control.active = True
+                    control.waiting = None
             self._waiting_turns.pop(key, None)
             self._active_turns[key] = turn_id
+            reason = self._consume_reserved_cancel(session_id, turn_id, client_turn_id)
             mode = agent_mode or ("plan" if plan_mode else "execute")
             self._active_turn_routing[key] = (mode, _steer_route(sub_agent_route) if mode == "orchestrator" else {})
             parent = self._subagent_parent_turns.get(key)
             if parent is not None:
-                reason = self.consume_cancel_reason(session_id=parent[0], turn_id=parent[1], client_turn_id=parent[2])
-                if reason is not None:
-                    target = (session_id, turn_id, client_turn_id)
-                    self._cancelled_targets.setdefault(target, reason)
-                    self._stopped_core_dispatches.add(target)
+                reason = reason or self.consume_cancel_reason(session_id=parent[0], turn_id=parent[1], client_turn_id=parent[2])
             if exclusive:
                 self._exclusive_turns.add(key)
             self._finalizing_turns.discard(key)
             self._steer_mailboxes.setdefault(key, [])
+            if control is None:
+                self._turn_controls[key] = RuntimeTurnControl(turn_id, cancel_reason=reason or "")
+            elif reason:
+                control.stop(reason)
             return True
 
     def bind_live_tool_steps(self, session_id: str, client_turn_id: str, turn_id: str, steps: list) -> None:
@@ -2700,8 +2664,11 @@ class AgentRuntimeSessionState:
         with self._ports.shared_state_lock:
             key = (session_id, client_turn_id)
             active_turn_id = self._active_turns.get(key)
-            if turn_id and active_turn_id is not None and active_turn_id != turn_id:
+            if key in self._waiting_turns or (turn_id and active_turn_id is not None and active_turn_id != turn_id):
                 return []
+            control = self._turn_controls.get(key)
+            if control:
+                control.close()
             if active_turn_id and before_release is not None:
                 before_release()
             undrained = copy.deepcopy(self._steer_mailboxes.get(key, []))
@@ -2711,9 +2678,7 @@ class AgentRuntimeSessionState:
             self._active_tool_steps.pop(key, None)
             self._active_turn_routing.pop(key, None)
             self._subagent_parent_turns.pop(key, None)
-            target = (session_id, active_turn_id or turn_id, client_turn_id)
-            self._stopped_core_dispatches.discard(target)
-            self._admitted_core_writes.discard(target)
+            self._turn_controls.pop(key, None)
             self._steer_mailboxes.pop(key, None)
             self._steer_seen_ids.pop(key, None)
             # A completed turn must not leave cancellation/steer state behind
@@ -2913,8 +2878,15 @@ class AgentRuntimeSessionState:
             normalized_lane_id = str(followup_lane_id or "").strip()[:180]
             if normalized_lane_id:
                 mailbox_item["followupLaneId"] = normalized_lane_id
-            mailbox.append(mailbox_item)
-            seen_ids.add(input_id)
+            control = self._control(session_id, turn_id, target_client_turn_id)
+            if control is not None:
+                with control.lock:
+                    if control.active and not control.cancel_reason:
+                        mailbox.append(mailbox_item)
+                        seen_ids.add(input_id)
+                        control.steer_pending = True
+                    elif not receipt:
+                        return {"accepted": False, "mode": "followup", "reason": "turn_not_active"}
             return {
                 "accepted": True,
                 "mode": "steer",
@@ -2933,6 +2905,9 @@ class AgentRuntimeSessionState:
             key = (session_id, client_turn_id)
             items = self._steer_mailboxes.get(key, [])
             self._steer_mailboxes[key] = []
+            control = self._turn_controls.get(key)
+            if control is not None:
+                control.steer_pending = False
             return copy.deepcopy(items)
 
     def cancel_requested(
@@ -2942,12 +2917,23 @@ class AgentRuntimeSessionState:
         turn_id: str = "",
         client_turn_id: str = "",
     ) -> bool:
-        return self.turn_signals(session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id).cancelled()
+        signals = self.turn_signals(session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id)
+        if signals.cancelled():
+            return True
+        if session_id and client_turn_id or not (turn_id or client_turn_id):
+            return False
+        return any(
+            control.cancel_reason and RuntimeTurnSignals.matches(
+                (owner_session, control.turn_id, owner_client), session_id=session_id,
+                turn_id=turn_id, client_turn_id=client_turn_id,
+            )
+            for (owner_session, owner_client), control in self._turn_controls.copy().items()
+        )
 
     def turn_signals(self, *, session_id: str, turn_id: str, client_turn_id: str) -> RuntimeTurnSignals:
         return RuntimeTurnSignals(
             session_id, turn_id, client_turn_id,
-            self._ports.shared_state_lock, self._cancelled_targets, self._active_turns, self._steer_mailboxes,
+            self._control(session_id, turn_id, client_turn_id), self._cancelled_targets,
         )
 
     def consume_cancel_request(
@@ -2967,23 +2953,25 @@ class AgentRuntimeSessionState:
         session_id = str(session_id or "").strip()
         turn_id = str(turn_id or "").strip()
         client_turn_id = str(client_turn_id or "").strip()
+        control = self._control(session_id, turn_id, client_turn_id)
+        if control is not None:
+            with control.lock:
+                if control.reason_consumed or not control.cancel_reason:
+                    return None
+                control.reason_consumed = True
+                return control.cancel_reason
         with self._ports.shared_state_lock:
-            matched = [
-                target
-                for target in self._cancelled_targets
-                if RuntimeTurnSignals.matches(
-                    target,
-                    session_id=session_id,
-                    turn_id=turn_id,
-                    client_turn_id=client_turn_id,
-                )
-            ]
-            if not matched:
-                return None
-            reason = self._cancelled_targets[matched[0]]
-            for target in matched:
-                del self._cancelled_targets[target]
-            return reason
+            return self._consume_reserved_cancel(session_id, turn_id, client_turn_id)
+
+    def _consume_reserved_cancel(self, session_id: str, turn_id: str, client_turn_id: str) -> str | None:
+        matched = [target for target in self._cancelled_targets if RuntimeTurnSignals.matches(
+            target, session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
+        )]
+        reason = None
+        for target in matched:
+            reason = reason or self._cancelled_targets[target]
+            del self._cancelled_targets[target]
+        return reason
 
     def set_stream_context(self, value: dict[str, str]) -> None:
         self._stream_context.value = dict(value)

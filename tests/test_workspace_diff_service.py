@@ -1,13 +1,19 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import subprocess
+import threading
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from conftest import read_runtime_snapshot
 import dashboard_server
 from backend.application import workspace
+from backend.host import composition
+from backend.transport.http.workspace import build_workspace_router
 import workspace_diff_service as service
 
 
@@ -93,13 +99,54 @@ def test_runtime_snapshot_reuses_workspace_diff_between_sessions(tmp_path, monke
         return {"requestedRoot": root, "patch": "patch" if include_patch else ""}
 
     monkeypatch.setattr(workspace, "build_workspace_diff_summary", build)
-    client = TestClient(dashboard_server.app)
-    root = str(tmp_path)
-    first = client.get("/api/app/runtime/snapshot", params={"sessionId": "one", "projectRoot": root})
-    second = client.get("/api/app/runtime/snapshot", params={"sessionId": "two", "projectRoot": root})
-    patch = client.get("/api/app/runtime/snapshot", params={"projectRoot": root, "includePatch": "true"})
+    with TestClient(dashboard_server.app) as client:
+        root = str(tmp_path)
+        first = read_runtime_snapshot(client, params={"sessionId": "one", "projectRoot": root})
+        second = read_runtime_snapshot(client, params={"sessionId": "two", "projectRoot": root})
+        patch = read_runtime_snapshot(client, params={"projectRoot": root, "includePatch": "true"})
 
     assert first.status_code == second.status_code == patch.status_code == 200
     assert calls == [(root, False), (root, True)]
     assert first.json()["workspaceDiff"] == second.json()["workspaceDiff"]
     assert patch.json()["workspaceDiff"]["patch"] == "patch"
+
+
+def test_runtime_snapshot_route_stays_responsive_while_a_scope_is_blocked(monkeypatch):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    entered = threading.Event()
+    release = threading.Event()
+    invocations = []
+    snapshots = replace(composition.WORKSPACE)
+
+    def build(session_id, project_root, include_patch):
+        invocations.append((session_id, project_root, include_patch))
+        if session_id == "blocked":
+            entered.set()
+            assert release.wait(5)
+        return {"ok": True, "runs": {"runs": [{"sessionId": session_id}]}}
+
+    monkeypatch.setattr(snapshots, "runtime_snapshot", build)
+    app = FastAPI()
+    app.include_router(build_workspace_router(snapshots, lambda: None))
+
+    async def exercise():
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            async def read(session):
+                return (await client.get("/api/app/runtime/snapshot", params={"sessionId": session})).json()
+
+            assert (await asyncio.wait_for(read("blocked"), 1))["refreshing"] is True
+            try:
+                assert await asyncio.to_thread(entered.wait, 1)
+                assert (await asyncio.wait_for(read("blocked"), 1))["refreshing"] is True
+                assert (await asyncio.wait_for(read("other"), 1))["refreshing"] is True
+                await asyncio.wait_for(snapshots._runtime_refreshes[("other", "", False)], 1)
+                assert (await read("other"))["runs"]["runs"] == [{"sessionId": "other"}]
+            finally:
+                release.set()
+            await asyncio.wait_for(snapshots._runtime_refreshes[("blocked", "", False)], 1)
+            assert (await read("blocked"))["runs"]["runs"] == [{"sessionId": "blocked"}]
+
+    asyncio.run(exercise())
+    assert invocations == [("blocked", "", False), ("other", "", False)]

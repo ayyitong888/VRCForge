@@ -377,17 +377,18 @@ class AppTurns:
         self,
         cancel_request: AgentRuntimeCancelRequest, defer_cleanup: Callable,
     ) -> dict[str, Any]:
+        params = {
+            "session_id": cancel_request.session_id,
+            "turnId": cancel_request.turn_id,
+            "clientTurnId": cancel_request.client_turn_id,
+            "reason": cancel_request.reason,
+        }
         try:
-            payload = await asyncio.to_thread(
-                self.engine.cancellation.request_runtime_cancel,
-                {
-                    "session_id": cancel_request.session_id,
-                    "turnId": cancel_request.turn_id,
-                    "clientTurnId": cancel_request.client_turn_id,
-                    "reason": cancel_request.reason,
-                },
-                defer_cleanup=defer_cleanup,
-            )
+            payload = self.engine.cancellation.try_signal_owned_stop(params, defer_cleanup=defer_cleanup)
+            if payload is None:
+                payload = await asyncio.to_thread(
+                    self.engine.cancellation.request_runtime_cancel, params, defer_cleanup=defer_cleanup,
+                )
         except AgentGatewayError as exc:
             raise TurnRequestError(exc.status_code, runtime_error_from_exception("agent_runtime_request_failed", exc, message=str(exc))) from exc
         if isinstance(continuation := payload.get("continuationEvent"), dict):

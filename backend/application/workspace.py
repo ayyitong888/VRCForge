@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import logging
 import os
 import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 from threading import Lock
@@ -43,6 +45,8 @@ if TYPE_CHECKING:
 
 _SNAPSHOT_DIFF_LOCK = Lock()
 _SNAPSHOT_DIFFS: dict[tuple[str, bool], tuple[float, dict[str, Any]]] = {}
+_RUNTIME_SNAPSHOT_SCHEMA = "vrcforge.desktop_runtime_snapshot.v1"
+_LOGGER = logging.getLogger(__name__)
 
 
 def build_workspace_diff_summary(root: str = "", include_patch: bool = False) -> dict[str, Any]:
@@ -129,6 +133,37 @@ class WorkspaceSnapshots:
     questions: AgentQuestionService
     memory: AcceptedMemory
     memory_review_summary: Callable[[str], dict[str, Any]]
+    _runtime_views: OrderedDict[tuple[str, str, bool], tuple[dict[str, Any], bool]] = field(
+        default_factory=OrderedDict, init=False, repr=False,
+    )
+    _runtime_refreshes: dict[tuple[str, str, bool], asyncio.Task[None]] = field(
+        default_factory=dict, init=False, repr=False,
+    )
+
+    async def read_runtime_view(self, session_id: str, project_root: str, include_patch: bool) -> dict[str, Any]:
+        """Read a published view, with at most one refresh in flight per scope."""
+        scope = (session_id, project_root, include_patch)
+        current, ready = self._runtime_views.get(scope, (None, False))
+        if ready:
+            self._runtime_views[scope] = (current, False)
+            return current
+        if scope not in self._runtime_refreshes:
+            self._runtime_refreshes[scope] = asyncio.create_task(self._refresh_runtime_view(scope))
+        return {**(current or {"ok": True, "schema": _RUNTIME_SNAPSHOT_SCHEMA}), "refreshing": True}
+
+    async def _refresh_runtime_view(self, scope: tuple[str, str, bool]) -> None:
+        try:
+            try:
+                view = await asyncio.to_thread(self.runtime_snapshot, *scope)
+            except Exception:
+                _LOGGER.exception("Could not refresh the desktop runtime snapshot")
+                view = {"ok": False, "schema": _RUNTIME_SNAPSHOT_SCHEMA, "error": "Could not refresh the runtime snapshot."}
+            self._runtime_views[scope] = (view, True)
+            self._runtime_views.move_to_end(scope)
+            if len(self._runtime_views) > 32:
+                self._runtime_views.popitem(last=False)
+        finally:
+            self._runtime_refreshes.pop(scope, None)
 
     async def refresh_unity_readiness(
         self, project_root: Path | None, broadcast: Callable[[str, dict[str, Any]], Awaitable[None]],
@@ -319,7 +354,7 @@ class WorkspaceSnapshots:
         approval_items = [display_approval(row) for row in self.approvals.list_approvals()]
         return {
             "ok": True,
-            "schema": "vrcforge.desktop_runtime_snapshot.v1",
+            "schema": _RUNTIME_SNAPSHOT_SCHEMA,
             "workspaceDiff": workspace_diff,
             # Approvals form one App-wide inbox. Their own projectRoot travels with
             # each item and is rechecked on every decision, so switching chats must

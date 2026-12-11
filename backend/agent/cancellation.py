@@ -149,6 +149,40 @@ def cancelled_runtime_plan() -> dict[str, Any]:
     }
 
 
+@dataclass
+class RuntimeLoopStop:
+    sessions: AgentRuntimeSessionState
+    identity: dict[str, str]
+    parent_reason: str | None
+    steps: list
+    observations: list
+    reason: str | None = None
+
+    def take(self) -> bool:
+        if self.reason is None:
+            self.reason = self.sessions.consume_cancel_reason(**self.identity) or self.parent_reason
+        return self.reason is not None
+
+    def returned_tool(self, payload: dict[str, Any], *, kind: str, tool: str) -> bool:
+        if not self.sessions.cancel_requested(**self.identity) or not self.take():
+            return False
+        # Settle dispatched calls using their actual receipt without applying
+        # the late result to the task, result snapshots, or live timeline.
+        receipt = {"kind": kind, "tool": tool, **{
+            key: payload[key] for key in ("status", "result", "outcome", "error") if key in payload
+        }}
+        self.steps.append({"index": len(self.steps), **receipt})
+        self.observations.append(receipt)
+        return True
+
+    def claim_completion(self) -> bool:
+        reason = self.sessions.close_turn_dispatch(**self.identity)
+        if reason and self.reason is None:
+            self.reason = reason
+            return True
+        return False
+
+
 @dataclass(kw_only=True)
 class TurnCancellation:
     _lock: threading.RLock
@@ -243,14 +277,60 @@ class TurnCancellation:
         )
         return event
 
+    def try_signal_owned_stop(self, params: dict[str, Any], *, defer_cleanup: Callable[..., Any]) -> dict[str, Any] | None:
+        session_id, turn_id, client_turn_id, reason = self._stop_identity(params)
+        if not (session_id and client_turn_id):
+            return None
+        stopped = self._runtime_session_state.signal_owned_stop(
+            session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id, reason=reason,
+        )
+        if stopped is None:
+            return None
+        turn_id, first, write_may_have_executed = stopped
+        event = {
+            "event": "runtime_turn_cancel_requested", "status": "cancel_requested",
+            "sessionId": session_id, "turnId": turn_id, "clientTurnId": client_turn_id,
+            "reason": reason, "cancellationReason": reason, "dispatchStopped": True,
+            "unityWriteMayHaveExecuted": write_may_have_executed,
+        }
+        if first:
+            defer_cleanup(self._finish_owned_stop, event)
+        return {
+            "ok": True, "status": "cancel_requested", "dispatchStopped": True,
+            "sessionId": session_id, "turnId": turn_id, "clientTurnId": client_turn_id,
+            "unityWriteMayHaveExecuted": write_may_have_executed,
+        }
+
+    def _finish_owned_stop(self, event: dict[str, Any]) -> None:
+        session_id, turn_id, client_turn_id = event["sessionId"], event["turnId"], event["clientTurnId"]
+        self._runtime_run_ledger.append(event)
+        self.approval_transactions.cancel_queued_session(session_id, turn_id, client_turn_id)
+        try:
+            self._runtime_followup_queue.transition_steers(
+                session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id, stopping=True,
+            )
+        except OSError:
+            # The cancelled turn also finalizes its own accepted steers.
+            pass
+        with self._runtime_continuation_condition:
+            self._runtime_continuation_condition.notify_all()
+        self._cancel_runtime_owned_work(session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
+                                        reason=event["reason"], stop_event=event)
+
+    @staticmethod
+    def _stop_identity(params: dict[str, Any]) -> tuple[str, str, str, str]:
+        return (
+            str(params.get("session_id") or params.get("sessionId") or "").strip(),
+            str(params.get("turn_id") or params.get("turnId") or "").strip(),
+            str(params.get("client_turn_id") or params.get("clientTurnId") or "").strip(),
+            str(params.get("reason") or "user_stop").strip()[:200] or "user_stop",
+        )
+
     def request_runtime_cancel(
         self, params: dict[str, Any] | None = None, *, defer_cleanup: Callable[..., Any] | None = None,
     ) -> dict[str, Any]:
         params = params or {}
-        turn_id = str(params.get("turn_id") or params.get("turnId") or "").strip()
-        client_turn_id = str(params.get("client_turn_id") or params.get("clientTurnId") or "").strip()
-        session_id = str(params.get("session_id") or params.get("sessionId") or "").strip()
-        reason = str(params.get("reason") or "user_stop").strip()[:200] or "user_stop"
+        session_id, turn_id, client_turn_id, reason = self._stop_identity(params)
         target_id = turn_id or client_turn_id
         if not target_id and not session_id:
             raise AgentGatewayError("turnId, clientTurnId, or sessionId is required.", status_code=400)
@@ -349,17 +429,14 @@ class TurnCancellation:
                 )
         runtime_scope_known = session_wide or bool(resolved_session_id and resolved_turn_id and resolved_client_turn_id)
         if runtime_scope_known:
-            with self._lock:
-                for continuation in self._runtime_run_ledger.shell_continuation_states(limit=0):
-                    if continuation.get("shellContinuationState") != "pending":
-                        continue
-                    if (continuation.get("sessionId") != resolved_session_id
-                            or (not session_wide and (continuation.get("turnId") != resolved_turn_id
-                                or continuation.get("clientTurnId") != resolved_client_turn_id))):
-                        continue
-                    self._runtime_run_ledger._append_shell_continuation_state_locked(
-                        continuation, "interrupted", reason="user_stop",
-                    )
+            for continuation in self._runtime_run_ledger.shell_continuation_states(limit=0):
+                if continuation.get("shellContinuationState") != "pending":
+                    continue
+                if (continuation.get("sessionId") != resolved_session_id
+                        or (not session_wide and (continuation.get("turnId") != resolved_turn_id
+                            or continuation.get("clientTurnId") != resolved_client_turn_id))):
+                    continue
+                self._runtime_run_ledger.cancel_pending_shell_continuation(continuation["shellSessionId"], reason="user_stop")
             cancelled_question_seeds = self.questions.cancel_runtime_questions(
                 session_id=resolved_session_id, turn_id=resolved_turn_id, client_turn_id=resolved_client_turn_id,
             )

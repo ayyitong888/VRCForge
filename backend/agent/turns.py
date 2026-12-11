@@ -616,6 +616,8 @@ class TurnEngine:
                         plan_mode=plan_mode, agent_mode=agent_mode, sub_agent_route=sub_agent_route,
                     ):
                         return
+                    if waiting_cancelled.is_set():
+                        continue
                     self._runtime_continuation_condition.wait()
             finally:
                 self._runtime_session_state.discard_waiting_turn(

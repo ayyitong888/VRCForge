@@ -6,13 +6,17 @@ import secrets
 import copy
 import tempfile
 from collections import deque
+from concurrent.futures import Future
 from contextlib import AbstractContextManager
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from heapq import merge
+from operator import attrgetter
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, NamedTuple
 
 from backend.common.values import public_runtime_payload
+from backend.sessions.run_overview import RuntimeRunOverview
 from backend.tools.contracts import AgentGatewayError
 from background_goal_runtime import classify_runtime_plan_outcome, classify_runtime_step_failure, reported_read_action_ids
 from agent_runtime_event_projection import (
@@ -132,12 +136,17 @@ class _RunScopeIndex:
         self.boundary = b""
         self.checkpoint_offset = 0
         self.entries: list[_RunIndexEntry] = []
+        self.project_roots: set[str] = set()
         self.sessions: dict[str, list[_RunRow]] = {}
         self.approvals: dict[str, list[_RunRow]] = {}
+        self.project_rows: dict[str, list[_RunRow]] = {}
+        self.session_project_rows: dict[str, dict[str, list[_RunRow]]] = {}
+        self.approval_project_rows: dict[str, dict[str, list[_RunRow]]] = {}
         self.session_approvals: dict[str, set[str]] = {}
         self.start_times: dict[tuple[str, str], str] = {}
         self.owned_starts: dict[tuple[str, str, str], _RunRow] = {}
         self.ended_turns: set[tuple[str, str, str]] = set()
+        self.turn_stops: dict[tuple[str, str, str], list[_RunRow]] = {}
         self.timelines: dict[tuple[str, str, str], list[_RunRow]] = {}
         self.continuations: list[_RunRow] = []
         self.continuation_entries: list[tuple[_RunRow, str | None, tuple[str, str, str] | None, str]] = []
@@ -245,13 +254,21 @@ class _RunScopeIndex:
     def _add(self, entry: _RunIndexEntry) -> None:
         self.entries.append(entry)
         row, session, approvals, key, name, started_at, owned_start, continuation, shell_session = entry
+        root = row.project_root.strip()
+        self.project_rows.setdefault(root, []).append(row)
+        if root:
+            self.project_roots.add(root)
         if session:
             self.sessions.setdefault(session, []).append(row)
+            self.session_project_rows.setdefault(session, {}).setdefault(root, []).append(row)
             if approvals:
                 self.session_approvals.setdefault(session, set()).update(approvals)
         for approval in approvals:
             self.approvals.setdefault(approval, []).append(row)
+            self.approval_project_rows.setdefault(approval, {}).setdefault(root, []).append(row)
         if key:
+            if name in {"runtime_turn_cancel_requested", "runtime_turn_completed", "runtime_turn_interrupted"}:
+                self.turn_stops.setdefault(key, []).append(row)
             if started_at and key[1] == "turn":
                 self.start_times[(key[0], key[2])] = started_at
             if name in _RUN_BOUNDARIES or name == "runtime_turn_interrupted":
@@ -298,24 +315,34 @@ class _RunScopeIndex:
         return event
 
     def select(self, source: BinaryIO, *, session_id: str, client_turn_id: str,
-               project_matches: Callable[[str], bool], limit: int,
+               project_roots: set[str] | None, limit: int,
                include_approvals: bool) -> tuple[list[dict[str, Any]], set[str]]:
         approvals = set(self.session_approvals.get(session_id, ())) if include_approvals else set()
-        if approvals:
+        if project_roots is not None:
+            groups = ([self.session_project_rows.get(session_id, {})] if session_id else [self.project_rows])
+            groups.extend(self.approval_project_rows[approval] for approval in approvals)
+            rows = merge(*(reversed(group[root]) for group in groups for root in (group.keys() & project_roots)),
+                         key=attrgetter("offset"), reverse=True)
+        elif approvals:
             # A row can belong to the session and several of its approval IDs.
-            # Merge by byte offset before applying the public query window.
-            by_offset = {row.offset: row for row in self.sessions.get(session_id, ())}
-            for approval in approvals:
-                by_offset.update((row.offset, row) for row in self.approvals[approval])
-            rows = (by_offset[offset] for offset in sorted(by_offset))
+            rows = merge(reversed(self.sessions.get(session_id, ())),
+                         *(reversed(self.approvals[approval]) for approval in approvals),
+                         key=attrgetter("offset"), reverse=True)
         elif session_id:
-            rows = self.sessions.get(session_id, ())
+            rows = reversed(self.sessions.get(session_id, ()))
         else:
-            rows = (entry.row for entry in self.entries)
-        selected = deque((row for row in rows if
-                          (not client_turn_id or row.client_turn_id == client_turn_id)
-                          and project_matches(row.project_root)), maxlen=limit or None)
-        events = [self.event_at(source, row) for row in selected]
+            rows = (entry.row for entry in reversed(self.entries))
+        selected = []
+        previous_offset = -1
+        for row in rows:
+            if row.offset == previous_offset:
+                continue
+            previous_offset = row.offset
+            if not client_turn_id or row.client_turn_id == client_turn_id:
+                selected.append(row)
+                if limit and len(selected) == limit:
+                    break
+        events = [self.event_at(source, row) for row in reversed(selected)]
         if session_id and not include_approvals:
             # Timeline access is scoped by the authoritative record even if an
             # external edit left our cached byte location pointing elsewhere.
@@ -340,87 +367,6 @@ def _public_event(value: dict[str, Any]) -> dict[str, Any]:
         projected.pop("stdout", None)
         projected.pop("stderr", None)
     return projected
-
-
-@dataclass(frozen=True)
-class _RuntimeRunOverview:
-    """Typed lifecycle projection used by the bounded activity list."""
-
-    id: str | None = None
-    schema: str | None = None
-    event: str | None = None
-    lastEvent: str | None = None
-    status: str | None = None
-    transactionStatus: str | None = None
-    completionStatus: str | None = None
-    sessionId: str | None = None
-    turnId: str | None = None
-    clientTurnId: str | None = None
-    parentClientTurnId: str | None = None
-    parentTurnId: str | None = None
-    continuationSource: str | None = None
-    agent: str | None = None
-    messageSummary: str | None = None
-    notificationPreview: str | None = None
-    notificationQuestionId: str | None = None
-    completionReason: str | None = None
-    projectSelectionRequested: bool | None = None
-    provider: str | None = None
-    providerLabel: str | None = None
-    model: str | None = None
-    projectRoot: str | None = None
-    planSummary: str | None = None
-    planner: str | None = None
-    nextStep: str | None = None
-    reason: str | None = None
-    cancellationReason: str | None = None
-    stepCount: int | None = None
-    eventCount: int | None = None
-    attachmentCount: int | None = None
-    approvalId: str | None = None
-    approvalIds: list[str] | None = None
-    checkpointId: str | None = None
-    checkpointIds: list[str] | None = None
-    targetTool: str | None = None
-    shellStatus: str | None = None
-    skillStatus: str | None = None
-    skillTool: str | None = None
-    writeStatus: str | None = None
-    writeTool: str | None = None
-    dispatchStopped: bool | None = None
-    unityWriteMayHaveExecuted: bool | None = None
-    error: str | None = None
-    startedAt: str | None = None
-    completedAt: str | None = None
-    createdAt: str | None = None
-    updatedAt: str | None = None
-
-    @classmethod
-    def from_run(cls, run: dict[str, Any]) -> "_RuntimeRunOverview":
-        return cls(
-            id=run.get("id"), schema=run.get("schema"), event=run.get("event"), lastEvent=run.get("lastEvent"),
-            status=run.get("status"), transactionStatus=run.get("transactionStatus"), completionStatus=run.get("completionStatus"),
-            sessionId=run.get("sessionId"), turnId=run.get("turnId"), clientTurnId=run.get("clientTurnId"),
-            parentClientTurnId=run.get("parentClientTurnId"), parentTurnId=run.get("parentTurnId"),
-            continuationSource=run.get("continuationSource"), agent=run.get("agent"), messageSummary=run.get("messageSummary"),
-            notificationPreview=run.get("notificationPreview"), notificationQuestionId=run.get("notificationQuestionId"),
-            completionReason=run.get("completionReason"), projectSelectionRequested=run.get("projectSelectionRequested"),
-            provider=run.get("provider"), providerLabel=run.get("providerLabel"), model=run.get("model"), projectRoot=run.get("projectRoot"),
-            planSummary=run.get("planSummary"), planner=run.get("planner"), nextStep=run.get("nextStep"), reason=run.get("reason"),
-            cancellationReason=run.get("cancellationReason"), stepCount=run.get("stepCount"), eventCount=run.get("eventCount"),
-            attachmentCount=run.get("attachmentCount"), approvalId=run.get("approvalId"),
-            approvalIds=list(run["approvalIds"]) if isinstance(run.get("approvalIds"), list) else None,
-            checkpointId=run.get("checkpointId"),
-            checkpointIds=list(run["checkpointIds"]) if isinstance(run.get("checkpointIds"), list) else None,
-            targetTool=run.get("targetTool"), shellStatus=run.get("shellStatus"), skillStatus=run.get("skillStatus"),
-            skillTool=run.get("skillTool"), writeStatus=run.get("writeStatus"), writeTool=run.get("writeTool"),
-            dispatchStopped=run.get("dispatchStopped"), unityWriteMayHaveExecuted=run.get("unityWriteMayHaveExecuted"),
-            error=run.get("error"), startedAt=run.get("startedAt"), completedAt=run.get("completedAt"),
-            createdAt=run.get("createdAt"), updatedAt=run.get("updatedAt"),
-        )
-
-    def to_public(self) -> dict[str, Any]:
-        return {key: value for key, value in asdict(self).items() if value is not None}
 
 
 def _restore_private_shell_seed_fields(
@@ -464,11 +410,11 @@ class AgentRuntimeRunLedgerPorts:
     Filesystem authority is limited to the dynamic ``log_path`` supplied by
     the containing AgentGateway. The owner has no Provider, tool execution,
     approval, checkpoint, session, or network capability. Its lifetime and
-    shared lock are owned by that Gateway.
+    ledger lock are owned by that Gateway.
     """
 
     log_path: Callable[[], Path]
-    shared_state_lock: AbstractContextManager[Any]
+    ledger_lock: AbstractContextManager[Any]
     now: Callable[[], str]
     normalize_path: Callable[[str], str]
     normalize_visual_accent: Callable[[Any], str]
@@ -482,7 +428,7 @@ class AgentRuntimeRunLedgerPorts:
 class AgentRuntimeRunLedger:
     """Persist and project runtime-run events without owning runtime execution."""
 
-    __slots__ = ("_ports", "_instance_nonce", "_run_scope_index")
+    __slots__ = ("_ports", "_instance_nonce", "_run_scope_index", "_project_paths")
 
     def __init__(self, ports: AgentRuntimeRunLedgerPorts) -> None:
         self._ports = ports
@@ -490,17 +436,35 @@ class AgentRuntimeRunLedger:
         # public projections; a fresh gateway instance cannot claim an old run.
         self._instance_nonce = secrets.token_hex(16)
         self._run_scope_index: _RunScopeIndex | None = None
+        self._project_paths: dict[str, str | Future[str]] = {}
 
     @property
     def log_path(self) -> Path:
         return self._ports.log_path()
 
-    @property
-    def shared_state_lock(self) -> AbstractContextManager[Any]:
-        return self._ports.shared_state_lock
+    def _normalized_project_path(self, path: str) -> str:
+        # Publish one calculation per raw path. The filesystem is consulted before
+        # the ledger lock is acquired and only callers resolving this path wait.
+        cached = self._project_paths.get(path)
+        if isinstance(cached, str):
+            return cached
+        pending: Future[str] = Future()
+        if cached is None:
+            cached = self._project_paths.setdefault(path, pending)
+        if cached is not pending:
+            return cached.result() if isinstance(cached, Future) else cached
+        try:
+            normalized = self._ports.normalize_path(path)
+        except BaseException as exc:
+            pending.set_exception(exc)
+            self._project_paths.pop(path)
+            raise
+        self._project_paths[path] = normalized
+        pending.set_result(normalized)
+        return normalized
 
     def provider_request_ledger(self) -> ProviderRequestLedger:
-        return ProviderRequestLedger(self.log_path.with_name("provider-requests.jsonl"), lock=self.shared_state_lock)
+        return ProviderRequestLedger(self.log_path.with_name("provider-requests.jsonl"), lock=self._ports.ledger_lock)
 
     def normalize_visual_accent(self, value: Any) -> str:
         return self._ports.normalize_visual_accent(value)
@@ -530,7 +494,7 @@ class AgentRuntimeRunLedger:
             self._ports.redact(source_entry), source_entry
         )
         path = self.log_path
-        with self._ports.shared_state_lock:
+        with self._ports.ledger_lock:
             path.parent.mkdir(parents=True, exist_ok=True)
             self._ports.ensure_append_boundary(path)
             with path.open("a", encoding="utf-8") as log_file:
@@ -596,7 +560,7 @@ class AgentRuntimeRunLedger:
 
     def recover_interrupted_runs(self) -> int:
         """Materialize old, non-terminal runs as durable foreground continuations."""
-        with self.shared_state_lock:
+        with self._ports.ledger_lock:
             try:
                 source = self.log_path.open("rb")
             except FileNotFoundError:
@@ -656,7 +620,7 @@ class AgentRuntimeRunLedger:
             return len(recovery)
 
     def _scope_index_for(self, source: BinaryIO) -> _RunScopeIndex | None:
-        """Refresh an established index while the caller owns the state lock."""
+        """Refresh an established index while the caller owns the ledger lock."""
         stat = os.fstat(source.fileno())
         index = self._run_scope_index
         if index is None:
@@ -742,7 +706,7 @@ class AgentRuntimeRunLedger:
         # Progress can push a start beyond the bounded recent-event window.
         # Read only start records and bind by the exact invocation identity.
         try:
-            with self.shared_state_lock, self.log_path.open("rb") as source:
+            with self._ports.ledger_lock, self.log_path.open("rb") as source:
                 index = self._scope_index_for(source)
                 if index is not None:
                     return dict(index.start_times)
@@ -779,7 +743,7 @@ class AgentRuntimeRunLedger:
 
         try:
             with self.log_path.open("rb") as source:
-                with self.shared_state_lock:
+                with self._ports.ledger_lock:
                     index = self._scope_index_for(source) if session_id else None
                     if index is not None:
                         rows = index.exact_rows(session_id, client_turn_id)
@@ -811,12 +775,12 @@ class AgentRuntimeRunLedger:
         """Read exact-scope historical receipts using already retained model evidence."""
         if not session_id or (not project_root and not receipt_id):
             return
-        project = self._ports.normalize_path(project_root) if project_root else ""
+        project = self._normalized_project_path(project_root) if project_root else ""
         seen = set()
         for event in self._exact_run_events(session_id, "", contains=receipt_id or tuple(f'"{name}"' for name in _RUN_BOUNDARIES)):
             event_project = event.get("projectRoot")
             if (event.get("event") not in _RUN_BOUNDARIES or not isinstance(event_project, str)
-                    or (self._ports.normalize_path(event_project) if event_project else "") != project):
+                    or (self._normalized_project_path(event_project) if event_project else "") != project):
                 continue
             for step in _ensure_list(event.get("steps")):
                 if not isinstance(step, dict) or step.get("historical") is True:
@@ -860,14 +824,12 @@ class AgentRuntimeRunLedger:
         run_fields = ("sessionId", "turnId", "clientTurnId", "continuationSource", "parentTurnId", "parentClientTurnId",
                       "status", "provider", "providerLabel",
                       "model", "projectRoot", "createdAt", "updatedAt", "startedAt", "completedAt", *_RUN_NOTIFICATION_FLAGS)
-        with self._ports.shared_state_lock:
-            timeline_rows, _, _ = self._list_runs_events(
-                session_id=session_id,
-                client_turn_id=client_turn_id,
-                project_matches=lambda _value: True,
-                limit=0,
-                include_approvals=False,
-            )
+        timeline_rows, _, _ = self._list_runs_events(
+            session_id=session_id,
+            client_turn_id=client_turn_id,
+            limit=0,
+            include_approvals=False,
+        )
         if not timeline_rows:
             timeline_rows = [
                 row
@@ -963,7 +925,7 @@ class AgentRuntimeRunLedger:
         return fields
 
     def read_approval_step(self, approval_id: str) -> dict[str, Any]:
-        with self.shared_state_lock:
+        with self._ports.ledger_lock:
             events, _, _ = self._read_index_window(lambda index, source: (
                 [index.event_at(source, row) for row in index.approvals.get(approval_id, [])], set(),
             ))
@@ -1180,21 +1142,17 @@ class AgentRuntimeRunLedger:
         session_id = session_id.strip()
         project_root = project_root.strip()
         client_turn_id = client_turn_id.strip()
-        normalized_project_root = self._ports.normalize_path(project_root) if project_root else ""
+        normalized_project_root = self._normalized_project_path(project_root) if project_root else ""
 
-        def project_matches(value: str) -> bool:
-            if not normalized_project_root:
-                return True
+        def project_matches(value: Any) -> bool:
             candidate = str(value or "").strip()
-            if not candidate:
-                return True
-            return self._ports.normalize_path(candidate) == normalized_project_root
+            return (not normalized_project_root or not candidate
+                    or self._normalized_project_path(candidate) == normalized_project_root)
 
-        with self._ports.shared_state_lock:
-            events, start_times, related_approval_ids = self._list_runs_events(
-                session_id=session_id, client_turn_id=client_turn_id,
-                project_matches=project_matches, limit=max(limit * 8, 100), include_approvals=True,
-            )
+        events, start_times, related_approval_ids = self._list_runs_events(
+            session_id=session_id, client_turn_id=client_turn_id,
+            project_root=normalized_project_root, limit=max(limit * 8, 100), include_approvals=True,
+        )
         if include_archived:
             archived_events: list[dict[str, Any]] = []
             for row in iter_archived_jsonl_records(self.log_path, newest_first=False):
@@ -1202,7 +1160,7 @@ class AgentRuntimeRunLedger:
                     continue
                 if client_turn_id and str(row.get("clientTurnId") or "") != client_turn_id:
                     continue
-                if not project_matches(str(row.get("projectRoot") or "")):
+                if not project_matches(row.get("projectRoot")):
                     continue
                 if row.get("event") == "runtime_turn_started":
                     s_id = str(row.get("sessionId") or "").strip()
@@ -1261,6 +1219,8 @@ class AgentRuntimeRunLedger:
             merged = {**previous, **event}
             if is_stopped_runtime_interruption(previous):
                 merged = dict(previous)
+            elif previous.get("status") in {"cancel_requested", "cancelled"} and event.get("status") == "running":
+                merged = dict(previous)
             elif event.get("event") == "runtime_turn_cancel_requested":
                 # A cancellation request can arrive after execution has finished.
                 # Keep that request in events without reopening the completed run.
@@ -1313,7 +1273,7 @@ class AgentRuntimeRunLedger:
             # The activity list only needs stable identity and lifecycle metadata.
             # Do not send retained model/tool history until a user opens one row.
             def project_overview(item: dict[str, Any]) -> dict[str, Any]:
-                return self._ports.redact(_RuntimeRunOverview.from_run(_public_event(item)).to_public())
+                return self._ports.redact(RuntimeRunOverview.from_run(_public_event(item)).to_public())
 
             return {
                 "ok": True,
@@ -1366,32 +1326,38 @@ class AgentRuntimeRunLedger:
         return details
 
     def _list_runs_events(
-        self, *, session_id: str, client_turn_id: str, project_matches: Callable[[str], bool],
-        limit: int, include_approvals: bool,
+        self, *, session_id: str, client_turn_id: str, limit: int, include_approvals: bool,
+        project_root: str = "",
     ) -> tuple[list[dict[str, Any]], dict[tuple[str, str], str], set[str]]:
         """Decode only this query's rows; the shared index retains locations and associations."""
-        return self._read_index_window(lambda index, source: index.select(
-            source, session_id=session_id, client_turn_id=client_turn_id,
-            project_matches=project_matches, limit=limit, include_approvals=include_approvals,
-        ))
-
-    def _read_index_window(
-        self, select: Callable[[_RunScopeIndex, BinaryIO], tuple[list[dict[str, Any]], set[str]]],
-    ) -> tuple[list[dict[str, Any]], dict[tuple[str, str], str], set[str]]:
+        paths: dict[str, str] = {"": project_root}
         try:
-            with self.log_path.open("rb") as source:
-                index = self._ensure_scope_index(source)
-                try:
-                    events, approvals = select(index, source)
-                except (ValueError, RecursionError):
-                    # A stale checkpoint can point inside a row. Recover the window
-                    # from the authoritative ledger, retaining only the rebuilt index.
-                    stat = os.fstat(source.fileno())
-                    index = _RunScopeIndex(stat)
-                    index.advance(source, stat)
-                    self._run_scope_index = index
-                    events, approvals = select(index, source)
-                return events, dict(index.start_times), approvals
+            rebuilt = False
+            while True:
+                with self._ports.ledger_lock, self.log_path.open("rb") as source:
+                    index = self._ensure_scope_index(source)
+                    unresolved = index.project_roots.difference(paths) if project_root else set()
+                    if not unresolved:
+                        try:
+                            events, approvals = index.select(
+                                source, session_id=session_id, client_turn_id=client_turn_id,
+                                project_roots={raw for raw, normalized in paths.items() if normalized == project_root}
+                                if project_root else None,
+                                limit=limit, include_approvals=include_approvals,
+                            )
+                        except (ValueError, RecursionError):
+                            if rebuilt:
+                                raise
+                            # A stale checkpoint can point inside a row.
+                            stat = os.fstat(source.fileno())
+                            self._run_scope_index = _RunScopeIndex(stat)
+                            self._run_scope_index.advance(source, stat)
+                            rebuilt = True
+                            continue
+                        keys = ((str(event.get("sessionId") or ""), str(event.get("turnId") or "")) for event in events)
+                        start_times = {key: index.start_times[key] for key in keys if key in index.start_times}
+                        return events, start_times, approvals
+                paths.update((path, self._normalized_project_path(path)) for path in unresolved)
         except OSError:
             return [], {}, set()
 
@@ -1499,7 +1465,7 @@ class AgentRuntimeRunLedger:
         """Return bounded durable chat projections for reconnect replay."""
         capped_limit = max(1, min(int(limit), 200))
         continuation_window = 512 if int(limit) <= 64 else max(int(limit) * 8, 100)
-        with self._ports.shared_state_lock:
+        with self._ports.ledger_lock:
             try:
                 stat = self.log_path.stat()
             except OSError:
@@ -1580,7 +1546,7 @@ class AgentRuntimeRunLedger:
         force: bool = False,
     ) -> dict[str, Any]:
         """Losslessly archive settled runtime-run rows older than ``retention_days``."""
-        with self._ports.shared_state_lock:
+        with self._ports.ledger_lock:
             path = self.log_path
             if not path.is_file():
                 return {"ok": True, "archived": False, "reason": "missing", "archivedCount": 0, "keptCount": 0}
@@ -1638,7 +1604,7 @@ class AgentRuntimeRunLedger:
     def shell_continuation_states(self, *, limit: int = 200) -> list[dict[str, Any]]:
         """Return latest Shell state by indexed byte locations, without loading JSONL history."""
 
-        with self.shared_state_lock:
+        with self._ports.ledger_lock:
             return self._read_shell_continuation_states_locked(limit=limit)
 
     def _read_shell_continuation_states_locked(
@@ -1675,7 +1641,7 @@ class AgentRuntimeRunLedger:
         terminal_session_id = str(terminal_event.get("shellSessionId") or "").strip()
         if terminal_session_id and terminal_session_id != session_id:
             return False
-        with self._ports.shared_state_lock:
+        with self._ports.ledger_lock:
             if self._latest_shell_continuation_locked(session_id) is not None:
                 return False
             self.append(
@@ -1699,10 +1665,23 @@ class AgentRuntimeRunLedger:
         session_id = str(shell_session_id or "").strip()[:100]
         if not session_id:
             return None
-        with self._ports.shared_state_lock:
+        with self._ports.ledger_lock:
             current = self._latest_shell_continuation_locked(session_id)
             if current is None or current.get("shellContinuationState") != "pending":
                 return None
+            if (owner := _turn_key(current)) and owner[1] == "turn":
+                with self.log_path.open("rb") as source:
+                    index = self._ensure_scope_index(source)
+                    for row in reversed(index.turn_stops.get(owner, ())):
+                        event = index.event_at(source, row)
+                        if (event.get("event") == "runtime_turn_cancel_requested" or event.get("status") == "cancelled"
+                                or is_stopped_runtime_interruption(_ensure_dict(event.get("continuationEvent")))):
+                            break
+                    else:
+                        event = None
+                if event is not None:
+                    self._append_shell_continuation_state_locked(current, "interrupted", reason="user_stop")
+                    return None
             task_seed = current.get("continuationTaskSeed")
             terminal_event = current.get("continuationTerminalEvent")
             if not isinstance(task_seed, dict) or not isinstance(terminal_event, dict):
@@ -1729,22 +1708,30 @@ class AgentRuntimeRunLedger:
 
         return self._finish_shell_continuation(shell_session_id, "interrupted", reason=reason)
 
+    def cancel_pending_shell_continuation(self, shell_session_id: str, *, reason: str) -> bool:
+        return self._finish_shell_continuation(shell_session_id, "interrupted", reason=reason, expected="pending")
+
     def _finish_shell_continuation(
         self,
         shell_session_id: str,
         state: str,
         *,
         reason: str = "",
+        expected: str = "dispatching",
     ) -> bool:
         session_id = str(shell_session_id or "").strip()[:100]
         if not session_id or state not in {"delivered", "interrupted"}:
             return False
-        with self._ports.shared_state_lock:
+        with self._ports.ledger_lock:
             current = self._latest_shell_continuation_locked(session_id)
-            if current is None or current.get("shellContinuationState") != "dispatching":
+            if current is None or current.get("shellContinuationState") != expected:
                 return False
             self._append_shell_continuation_state_locked(current, state, reason=reason)
         return True
+
+    def read_shell_continuation_state(self, shell_session_id: str) -> dict[str, Any] | None:
+        with self._ports.ledger_lock:
+            return self._latest_shell_continuation_locked(shell_session_id)
 
     def _latest_shell_continuation_locked(self, shell_session_id: str) -> dict[str, Any] | None:
         rows = self._read_shell_continuation_states_locked(session_id=shell_session_id)

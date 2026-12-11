@@ -57,12 +57,12 @@ def build_workspace_router(
         return workspace.build_workspace_diff_summary(root, include_patch=includePatch)
 
     @router.get("/api/app/runtime/snapshot")
-    def read_app_runtime_snapshot(
+    async def read_app_runtime_snapshot(
         sessionId: str = "",
         projectRoot: str = "",
         includePatch: bool = False,
         globalOnly: bool = False,
     ) -> dict[str, Any]:
-        return snapshots.runtime_snapshot(session_id=sessionId, project_root=projectRoot, include_patch=includePatch)
+        return await snapshots.read_runtime_view(sessionId, projectRoot, includePatch)
 
     return router

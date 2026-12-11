@@ -790,23 +790,14 @@ def run_turn_body(
     timeline_clock_start = time.perf_counter()
     params["_runtimeFailureProgress"] = {"steps": steps, "timeline": timeline, "contextUsage": context_usage, "_nativeTurn": native_turn, "_nativeBinding": bool(native_binding)}
 
-    cancellation_reason: str | None = None
-
-    def take_runtime_cancellation() -> bool:
-        nonlocal cancellation_reason
-        reason = self._runtime_session_state.consume_cancel_reason(
-            session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
-        )
-        reason = reason or continuation.get("_parentStopReason")
-        if reason is not None:
-            cancellation_reason = reason
-        return reason is not None
-
+    stop = runtime_stop.RuntimeLoopStop(self._runtime_session_state, {
+        "session_id": session_id, "turn_id": turn_id, "client_turn_id": client_turn_id,
+    }, continuation.get("_parentStopReason"), steps, loop_state)
     append_timeline_event = timeline_publisher(
         state=self._runtime_session_state, runs=self._runtime_run_ledger, publish=self._runtime_timeline_changed,
         session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id, task_loop=task_loop,
         params=params, project_root=project_root, identity=identity, timeline=timeline,
-        timeline_clock_start=timeline_clock_start, cancellation_reason=lambda: cancellation_reason,
+        timeline_clock_start=timeline_clock_start, cancellation_reason=lambda: stop.reason,
     )
 
     def emit_context_compaction(status: str) -> None:
@@ -1261,7 +1252,7 @@ def run_turn_body(
     # telemetry only; normal turns end at the model's final response.
     subagent_batch_started = False
     for step_index in count():
-        if take_runtime_cancellation():
+        if stop.take():
             discard_runtime_compaction_for_cancel()
             last_plan = runtime_stop.cancelled_runtime_plan()
             break
@@ -1335,7 +1326,7 @@ def run_turn_body(
                     "activeTodo": self.progress.list(limit=None, session_id=session_id,
                         project_root=project_root, exact_scope=True)["items"],
                 })
-            if take_runtime_cancellation():
+            if stop.take():
                 discard_runtime_compaction_for_cancel()
                 last_plan = runtime_stop.cancelled_runtime_plan()
                 break
@@ -1436,7 +1427,7 @@ def run_turn_body(
                     self._runtime_session_state.todo_knowledge_source(
                         session_id, project_root, live_todos, knowledge_owner, delivered=delivered,
                     )
-                if take_runtime_cancellation():
+                if stop.take():
                     last_plan = runtime_stop.cancelled_runtime_plan()
                     break
             knowledge_focus, knowledge_step_count = focus, len(steps)
@@ -1523,7 +1514,7 @@ def run_turn_body(
         if native_binding and native_turn.compaction is not None:
             runtime_compaction = native_turn.compaction
         iterations += 1
-        if take_runtime_cancellation():
+        if stop.take():
             discard_runtime_compaction_for_cancel()
             if not plan.get("_outputContinuation"):
                 runtime_events.remember_model_messages(
@@ -1744,7 +1735,7 @@ def run_turn_body(
                 read_owned_poll, wait_for_retry, is_pending=lambda payload: own_poll_state(payload) == "pending",
                 timeout=None if shell_poll else RUNTIME_JOB_OBSERVATION_TIMEOUT_SECONDS, interval=1.0,
             )
-            if take_runtime_cancellation():
+            if stop.take():
                 last_plan = runtime_stop.cancelled_runtime_plan()
                 break
             poll_state = own_poll_state(observed)
@@ -2157,7 +2148,7 @@ def run_turn_body(
                 native_turn.settle_tool_poll_timeout()
                 continue
             if delay and not wait_for_retry(delay):
-                take_runtime_cancellation()
+                stop.take()
                 last_plan = {**plan, "nextStep": "cancelled", "continueLoop": False}
                 break
             poll_times[poll_key] = (started, time.monotonic())
@@ -2281,7 +2272,7 @@ def run_turn_body(
         )
         # Stop may be accepted after planning or validation has finished.
         # This is the last common boundary before the handler starts.
-        if take_runtime_cancellation():
+        if stop.take():
             discard_runtime_compaction_for_cancel()
             last_plan = runtime_stop.cancelled_runtime_plan()
             break
@@ -2319,10 +2310,13 @@ def run_turn_body(
                 unity_shell_access=unity_shell_access, bound_shell_project=bound_shell_project,
                 shell_poll_allowed=shell_poll_allowed,
             )
+            shell_payload = step_payload
+            if stop.returned_tool(step_payload, kind=action_kind, tool=step_tool):
+                last_plan = runtime_stop.cancelled_runtime_plan()
+                break
             shell_error_code = ensure_dict(ensure_dict(step_payload.get("outcome")).get("error")).get("code")
             if not completion_requirement and shell_error_code not in SHELL_PREFLIGHT_REJECTION_CODES:
                 task_loop.require_action(kind="shell", tool=planned_tool, arguments=planned_arguments)
-            shell_payload = step_payload
             tool_actions.record_shell_observation(loop_state, step_payload, command=command, shell_cwd=shell_cwd)
         elif action_kind == "write":
             step_tool = str(plan.get("writeTool") or "")
@@ -2361,6 +2355,9 @@ def run_turn_body(
                     planned_action_id=planned_action_id, action_approval_seed=action_approval_seed,
                 )
             write_payload = step_payload
+            if stop.returned_tool(step_payload, kind=action_kind, tool=step_tool):
+                last_plan = runtime_stop.cancelled_runtime_plan()
+                break
             write_loop_step = {
                 "tool": step_tool,
                 "kind": "write",
@@ -2434,14 +2431,18 @@ def run_turn_body(
                     dispatched_trace = dispatched.trace
                     tool_wait_timed_out = dispatched.wait_timed_out
                     tool_wait_target = dispatched.wait_target
-                    if dispatched.unconfirmed:
-                        last_plan = observation_unconfirmed(plan, "tool_observation_unavailable", tool_wait_target)
-                        break
             finally:
                 requested_selection = self._selection_recorded.get()
                 self._selection_recorded.reset(selection_token)
                 if material_capture_token is not None:
                     self.tool_results.material_capture.reset(material_capture_token)
+            skill_payload = step_payload
+            if stop.returned_tool(step_payload, kind=action_kind, tool=step_tool):
+                last_plan = runtime_stop.cancelled_runtime_plan()
+                break
+            if dispatched.unconfirmed:
+                last_plan = observation_unconfirmed(plan, "tool_observation_unavailable", tool_wait_target)
+                break
             if tool_wait_timed_out:
                 step_payload["outcome"] = timed_out_tool_observation(ensure_dict(step_payload.get("outcome")))
                 if poll_route := owned_poll_route(tool_wait_target):
@@ -2453,7 +2454,6 @@ def run_turn_body(
             answered_question = dispatch.reconcile_question_result(
                 step_tool, step_payload, planned_definition, questions=self.questions, requested_selection=requested_selection,
             )
-            skill_payload = step_payload
             loop_step = {
                 "tool": step_tool,
                 "kind": "skill",
@@ -3018,7 +3018,7 @@ def run_turn_body(
             repeated_failure_guard.record_success()
 
         # The tool receipt and its completion obligations are recorded.
-        if take_runtime_cancellation():
+        if stop.take():
             discard_runtime_compaction_for_cancel()
             last_plan = runtime_stop.cancelled_runtime_plan()
             break
@@ -3075,6 +3075,8 @@ def run_turn_body(
                 action_kind in {"write", "shell"} or (tool_definition and tool_definition.write)
             )
             last_effect_receipt = (planned_action_id, result_value) if cache_effect else None
+    if stop.reason:
+        discard_runtime_compaction_for_cancel()
     reasoning_trace = ensure_dict(reasoning_trace)
     context_usage, usage_reconciliation = settlement.settle_context_usage(
         context_usage, prior_provider_request_count=prior_provider_request_count,
@@ -3099,13 +3101,11 @@ def run_turn_body(
                 provider_request_count=prior_provider_request_count + int(context_usage.get("requestCount") or 0),
                 provider_usage=task_seed_provider_usage(), continue_after_approval=True,
             ))
-    if cancellation_reason is None:
-        runtime_events.emit_runtime_status(
-            self._runtime_session_state, self._runtime_status_changed, "verifying",
-            session_id=session_id,
-            turn_id=turn_id,
-            client_turn_id=client_turn_id,
-        )
+    if not stop.reason:
+        runtime_events.emit_runtime_status(self._runtime_session_state, self._runtime_status_changed, "verifying",
+            session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id)
+    if stop.claim_completion():
+        top_plan = last_plan = runtime_stop.cancelled_runtime_plan()
     top_plan, delegated_wait, user_action_wait = settlement.settle_public_reply(
         top_plan, handoff_terminal=handoff_terminal, task_loop=task_loop,
         assess_task_terminal=assess_task_terminal, native_binding=native_binding, last_plan=last_plan,
@@ -3131,5 +3131,5 @@ def run_turn_body(
         delegated_wait=delegated_wait, user_action_wait=user_action_wait, native_binding=native_binding,
         native_turn=native_turn, consumed_steer_input_ids=consumed_steer_input_ids,
         child_read_only=child_read_only, usage_reconciliation=usage_reconciliation,
-        cancellation_reason=cancellation_reason,
+        cancellation_reason=stop.reason,
     )

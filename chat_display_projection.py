@@ -167,7 +167,8 @@ def display_events(events, steps, owner):
                 ref["stepIndex"] = positions[row["id"]]
             if row["id"] == f"chat-step-{original.get('stepIndex')}" and type(original.get("stepIndex")) is int:
                 ref["stepIndex"] = original["stepIndex"]
-            payload["detailRef"] = ref
+            # A JSON Patch edit to the result must leave its paired call's locator independent.
+            payload["detailRef"] = dict(ref) if before is not None else ref
         result.append(row)
     return result
 
@@ -280,7 +281,7 @@ def project_response(response, *, source=None, outer=None, context=False):
                 info["plan"]["publicMessages"] = [msg for msg in info["plan"]["publicMessages"] if msg.get("id") in visible_ids]
             info["timelineTruncated"] = True
             if source and not response.get("timelineTruncated"):
-                info["timelineSource"] = source
+                info["timelineSource"] = dict(source)
             # Timeline events own tool rows. Retain control receipts needed to
             # group questions and answers, without a second long list of calls.
             projected_steps = [s for s in projected_steps if s.get("kind") in ("answer", "error", "vision")
@@ -384,6 +385,12 @@ def restore_display_edit(raw, before, after):
     before, after = dict(before), dict(after)
     old_response, new_response = dict(before["response"]), dict(after["response"])
     raw_response = dict(raw["response"])
+    owner = run_owner(raw_response)
+    if new_response.get("displayTurn") is True and len(owner) == 3 and owner == run_owner(new_response):
+        # A continuation preview omits these envelopes. Keep the durable result's type and details.
+        for field in ("shell", "skill", "write"):
+            if field not in new_response:
+                old_response.pop(field, None)
     # These two arrays can be a sparse preview or contain merged legacy events.
     if before.get("timeline") != after.get("timeline"):
         events = merged_events(raw_response.pop("timeline", None), raw.get("timeline"))

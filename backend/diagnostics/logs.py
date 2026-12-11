@@ -118,7 +118,7 @@ class DashboardLogs:
             "kind": "tauri_ipc_bridge" if normalized_component == "ipc" else "direct_http",
         }
         message = "Tauri IPC bridge interaction." if normalized_component == "ipc" else "Direct HTTP interaction."
-        self.emit_log(level, normalized_component, message, payload)
+        self.emit_log(level, normalized_component, message, payload, essential="responseBody" in entry)
 
     def record_log_entry(self, entry: dict[str, Any]) -> None:
         self.manager.emit(

@@ -6,6 +6,7 @@ import copy
 import hmac
 import math
 import json
+import os
 import re
 import secrets
 import threading
@@ -18,6 +19,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping
 
 from backend.external.config import AgentGatewayConfig, SHELL_PREFIX_APPROVAL_CATEGORY, normalize_execution_mode
+from backend.approval.write_queue import ProjectWriteReservation, project_write_blockers
 from backend.common.atomic_io import atomic_write_durable_json as atomic_write_json, stable_hash
 from backend.common.redaction import redact_sensitive, summarize_params
 from backend.common.values import (
@@ -1177,7 +1179,7 @@ class AgentApprovalTransactionService:
         "_settled_recovery_notices",
         "_settled_recovery_notices_lock",
         "_project_write_locks",
-        "_project_write_condition", "_waiting_writes", "_scan_yields", "_external_call_stop",
+        "_waiting_writes", "_scan_yields", "_external_call_stop",
         "_receipt_registry",
     )
 
@@ -1202,7 +1204,6 @@ class AgentApprovalTransactionService:
         self._settled_recovery_notices: list[dict[str, Any]] = []
         self._settled_recovery_notices_lock = threading.Lock()
         self._project_write_locks: dict[str, threading.Lock] = {}
-        self._project_write_condition = threading.Condition(self._ports.state.shared_state_lock)
         self._waiting_writes: list[dict[str, Any]] = []
         self._external_call_stop: ContextVar[threading.Event | None] = ContextVar("external_mcp_call_stop", default=None)
         self._scan_yields: dict[str, threading.Event] = {}
@@ -1263,16 +1264,21 @@ class AgentApprovalTransactionService:
 
     def _try_acquire_project_write(self, project_root: Any) -> tuple[str, bool]:
         key = self._project_lock_key(project_root)
-        with self._project_write_condition:
+        with self._ports.state.shared_state_lock:
             lock = self._project_write_locks.setdefault(key, threading.Lock())
             return key, lock.acquire(blocking=False)
 
     def _release_project_write(self, key: str) -> None:
-        with self._project_write_condition:
+        with self._ports.state.shared_state_lock:
             lock = self._project_write_locks.get(key)
             if lock is not None and lock.locked():
                 lock.release()
-            self._project_write_condition.notify_all()
+            self._wake_waiting_writes(project_key=key)
+
+    def _wake_waiting_writes(self, *, project_key: str | None = None, operation_id: str | None = None) -> None:
+        for ticket in self._waiting_writes:
+            if (project_key is None or ticket["key"] == project_key) and (operation_id is None or ticket["id"] == operation_id):
+                ticket["changed"].set()
 
     @contextmanager
     def external_call_cancellation(self, stop: threading.Event) -> Iterator[None]:
@@ -1283,89 +1289,93 @@ class AgentApprovalTransactionService:
             self._external_call_stop.reset(token)
 
     def stop_queued_external_call(self, stop: threading.Event) -> None:
-        with self._project_write_condition:
-            stop.set()
-            self._project_write_condition.notify_all()
+        stop.set()
 
-    def _wait_for_write_turn(self, project_root: Any, parent_id: str = "", *,
-                             operation_id: str, target_tool: str, session: Mapping[str, Any],
-                             external: bool = False) -> dict[str, Any] | None:
+    @contextmanager
+    def _project_write_lane(self, project_root: Path | None, parent_id: str = "", *,
+                            operation_id: str, target_tool: str, session: Mapping[str, Any],
+                            external: bool = False) -> Iterator[ProjectWriteReservation]:
         if not project_root:
-            return None
-        key = self._project_lock_key(project_root)
+            yield ProjectWriteReservation()
+            return
+        key = os.path.normcase(str(project_root))
+        changed = threading.Event()
         ticket = {"id": operation_id, "key": key, "projectRoot": str(project_root), "targetTool": target_tool,
                   "sessionId": session.get("sessionId"), "turnId": session.get("turnId"),
-                  "clientTurnId": session.get("clientTurnId"), "external": external}
+                  "clientTurnId": session.get("clientTurnId"), "external": external, "changed": changed}
         stop = self._external_call_stop.get() if external else None
-        self._waiting_writes.append(ticket)
+        acquired = False
+        joined = False
+        with self._ports.state.shared_state_lock:
+            self._waiting_writes.append(ticket)
         try:
-            def ready() -> bool:
-                if stop is not None and stop.is_set():
-                    ticket.update(cancelled="not_executed", reason="request_stream_closed")
-                approval = self._ports.state.approvals.get(operation_id) or {}
-                if (ticket["sessionId"] and self._ports.runtime_cancel_requested and self._ports.runtime_cancel_requested(
-                    session_id=ticket["sessionId"], turn_id=ticket["turnId"] or "", client_turn_id=ticket["clientTurnId"] or "")):
-                    ticket.update(cancelled="not_executed", reason="user_stop")
-                if ticket.get("cancelled") or (not external and approval.get("status") not in {"approved", "partial", "applying"}):
-                    return True
-                parent = self.get_native_dialog_source_approval(parent_id) if parent_id else None
-                joined = parent and self._project_lock_key(parent["projectPath"]) == key
-                blockers = []
-                for other in self._waiting_writes:
-                    if other is ticket:
+            while True:
+                with self._ports.state.shared_state_lock:
+                    changed.clear()
+                    if stop is not None and stop.is_set():
+                        ticket.update(cancelled="not_executed", reason="request_stream_closed")
+                    if (ticket["sessionId"] and self._ports.runtime_cancel_requested and self._ports.runtime_cancel_requested(
+                        session_id=ticket["sessionId"], turn_id=ticket["turnId"] or "", client_turn_id=ticket["clientTurnId"] or "")):
+                        ticket.update(cancelled="not_executed", reason="user_stop")
+                    approval = self._ports.state.approvals.get(operation_id) or {}
+                    if ticket.get("cancelled") or (not external and approval.get("status") not in {"approved", "partial", "applying"}):
                         break
-                    if not joined and other["key"] == key:
-                        blockers.append(other["id"])
-                for lease in self._ports.state.background_project_read_leases:
-                    owner, _, reader = lease.partition("\x00")
-                    if owner == key:
-                        blockers.append(reader)
-                        signal = self._scan_yields.get(lease)
-                        if signal is not None:
-                            signal.set()
-                for entry_id, entry in self._ports.state.in_flight_apply_writes.items():
-                    if entry.get("projectLockKey") == key and not (joined and entry_id == parent_id):
-                        blockers.append(entry_id)
-                lock = self._project_write_locks.get(key)
-                if not blockers and not joined and lock and lock.locked():
-                    blockers.append("project_write")
-                ticket["waitingFor"] = blockers
-                return not blockers
-
-            while not ready():
-                self._project_write_condition.wait(timeout=1.0)
-            if ticket.get("cancelled"):
-                status = ticket["cancelled"]
-                return {"status": status, "reason": ticket["reason"], "why": ticket["reason"],
-                        "toolRoutingStarted": False, "mutationStarted": False, "committed": False,
-                        "commitState": "not_started", "what": target_tool, "next": {"action": "follow_instruction", "instruction": "The queued request will not execute."},
-                        **({"operationId": operation_id} if external else {"approvalId": operation_id})}
+                    parent = self.get_native_dialog_source_approval(parent_id) if parent_id else None
+                    active = self._ports.state.in_flight_apply_writes
+                    joined = bool(parent and active.get(parent_id, {}).get("projectLockKey") == key)
+                    blockers = project_write_blockers(
+                        ticket, self._waiting_writes, self._ports.state.background_project_read_leases,
+                        self._scan_yields, active, parent_id if joined else "",
+                    )
+                    if not blockers:
+                        if joined:
+                            break
+                        lock = self._project_write_locks.setdefault(key, threading.Lock())
+                        acquired = lock.acquire(blocking=False)
+                        if acquired:
+                            break
+                        blockers.append("project_write")
+                    ticket["waitingFor"] = blockers
+                changed.wait(0.1)
         finally:
-            self._waiting_writes.remove(ticket)
-            self._project_write_condition.notify_all()
-        return None
+            with self._ports.state.shared_state_lock:
+                self._waiting_writes.remove(ticket)
+                self._wake_waiting_writes(project_key=key)
+        cancelled = None
+        if ticket.get("cancelled"):
+            cancelled = {"status": ticket["cancelled"], "reason": ticket["reason"], "why": ticket["reason"],
+                         "toolRoutingStarted": False, "mutationStarted": False, "committed": False,
+                         "commitState": "not_started", "what": target_tool,
+                         "next": {"action": "follow_instruction", "instruction": "The queued request will not execute."},
+                         **({"operationId": operation_id} if external else {"approvalId": operation_id})}
+        reservation = ProjectWriteReservation(key if acquired or joined else "", acquired, cancelled)
+        try:
+            yield reservation
+        finally:
+            if acquired and not reservation.transferred:
+                self._release_project_write(key)
 
     def cancel_queued_session(self, session_id: str, turn_id: str, client_turn_id: str) -> None:
-        with self._project_write_condition:
+        with self._ports.state.shared_state_lock:
             for ticket in self._waiting_writes:
                 if (ticket["sessionId"] == session_id and (not turn_id or not ticket["turnId"] or ticket["turnId"] == turn_id)
                         and (not client_turn_id or not ticket["clientTurnId"] or ticket["clientTurnId"] == client_turn_id)):
                     ticket.update(cancelled="not_executed", reason="user_stop")
-            self._project_write_condition.notify_all()
+                    ticket["changed"].set()
 
     def queued_external_approvals(self) -> list[dict[str, Any]]:
-        with self._project_write_condition:
+        with self._ports.state.shared_state_lock:
             return [{"id": t["id"], "targetTool": t["targetTool"], "projectRoot": t["projectRoot"],
                      "status": "approved", "approvalChannel": "external_mcp_confirmation",
                      "waitingFor": list(t.get("waitingFor", []))}
                     for t in self._waiting_writes if t["external"] and not t.get("cancelled")]
 
     def reject_queued_external(self, operation_id: str) -> None:
-        with self._project_write_condition:
+        with self._ports.state.shared_state_lock:
             for ticket in self._waiting_writes:
                 if ticket["external"] and ticket["id"] == operation_id:
                     ticket.update(cancelled="denied", reason="user_rejected")
-            self._project_write_condition.notify_all()
+                    ticket["changed"].set()
 
     @staticmethod
     def _write_lane_root(tool: str, arguments: Mapping[str, Any]) -> Path | None:
@@ -1375,30 +1385,20 @@ class AgentApprovalTransactionService:
             return None
         return extract_project_root(arguments)
 
-    def _claim_write_lane(self, root: Any) -> tuple[str, bool]:
-        if not root:
-            return "", False
-        key, acquired = self._try_acquire_project_write(root)
-        if not acquired:
-            raise RuntimeError("Write lane was not acquired under the project condition")
-        return key, acquired
-
     @staticmethod
     def _entry_project_key(entry: Mapping[str, Any]) -> str:
         return AgentApprovalTransactionService._project_lock_key(
             entry.get("projectRoot") or entry.get("projectPath")
         )
 
-    def _project_has_in_flight_write(self, project_root: Any) -> bool:
-        target = self._project_lock_key(project_root)
+    def _project_has_in_flight_write(self, target: str) -> bool:
         return any(
             entry.get("projectLockKey") == target
             for entry in self._ports.state.in_flight_apply_writes.values()
             if isinstance(entry, Mapping)
         )
 
-    def _project_has_background_read(self, project_root: Any) -> bool:
-        target = self._project_lock_key(project_root)
+    def _project_has_background_read(self, target: str) -> bool:
         for raw in self._ports.state.background_project_read_leases:
             key = str(raw).split("\x00", 1)[0] if "\x00" in str(raw) else "__global__"
             if key == target:
@@ -1515,7 +1515,7 @@ class AgentApprovalTransactionService:
             )
 
     def _persist_pending_approvals_locked(self) -> None:
-        self._project_write_condition.notify_all()
+        self._wake_waiting_writes()
         pending = [dict(item) for item in self._ports.state.approvals.values() if item.get("status") == "pending"]
         pending.sort(key=lambda item: str(item.get("createdAt") or ""))
         snapshot = {
@@ -2778,23 +2778,26 @@ class AgentApprovalTransactionService:
         pre_target_tool = ""
         pre_project_root = ""
         pre_arguments: dict[str, Any] = {}
+        pre_session: dict[str, Any] = {}
+        pre_status = ""
         with self._ports.state.shared_state_lock:
             peek = self._ports.state.approvals.get(approval_id)
             if not peek:
                 peek = self._load_approval_from_audit(approval_id)
             if isinstance(peek, Mapping):
-                peek_status = str(peek.get("status") or "").strip().casefold()
-                if peek_status in {"approved", "partial"}:
-                    pre_target_tool = str(peek.get("targetTool") or "")
-                    pre_project_root = self._approval_project_root(dict(peek))
-                    pre_arguments = ensure_dict(peek.get("arguments"))
+                pre_status = str(peek.get("status") or "").strip().casefold()
+                pre_target_tool = str(peek.get("targetTool") or "")
+                pre_project_root = self._approval_project_root(dict(peek))
+                pre_arguments = dict(ensure_dict(peek.get("arguments")))
+                pre_session = dict(ensure_dict(peek.get("taskContext")) or peek)
 
         settled_recoveries: list[dict[str, Any]] = []
-        if pre_target_tool == "vrcforge_restore_checkpoint":
+        ready_to_apply = pre_status in {"approved", "partial"}
+        if ready_to_apply and pre_target_tool == "vrcforge_restore_checkpoint":
             stop_failure = self._ports.checkpoint.stop_shell_operation_for_restore(pre_arguments)
             if stop_failure:
                 return stop_failure
-        if pre_target_tool and pre_target_tool not in APPLY_RECOVERY_EXEMPT_WRITE_TARGETS:
+        if ready_to_apply and pre_target_tool and pre_target_tool not in APPLY_RECOVERY_EXEMPT_WRITE_TARGETS:
             settled_recoveries = self.reconcile_apply_recoveries_for_target(
                 project_root=pre_project_root,
                 target_tool=pre_target_tool,
@@ -2802,20 +2805,15 @@ class AgentApprovalTransactionService:
                 exclude_approval_id=approval_id,
             )
 
-        with self._ports.state.shared_state_lock:
+        lane_root = self._write_lane_root(pre_target_tool, pre_arguments)
+        source = ensure_dict(pre_arguments.get("expectedSource")) if pre_target_tool == "vrcforge_handle_unity_editor_dialog" else {}
+        parent_id = str(source.get("sourceApprovalId") or "")
+        with self._project_write_lane(
+            lane_root, parent_id, operation_id=approval_id, target_tool=pre_target_tool, session=pre_session,
+        ) as reservation, self._ports.state.shared_state_lock:
+            if reservation.cancelled:
+                return reservation.cancelled
             approval = self._ports.state.approvals.get(approval_id) or self._load_approval_from_audit(approval_id)
-            parent_id = ""
-            if approval and approval.get("status") in {"approved", "partial", "applying"}:
-                if approval.get("targetTool") == "vrcforge_handle_unity_editor_dialog":
-                    source = ensure_dict(ensure_dict(approval.get("arguments")).get("expectedSource"))
-                    parent_id = str(source.get("sourceApprovalId") or "")
-                lane_root = self._write_lane_root(str(approval.get("targetTool")), ensure_dict(approval.get("arguments")))
-                cancelled = self._wait_for_write_turn(lane_root, parent_id,
-                    operation_id=approval_id, target_tool=str(approval.get("targetTool")),
-                    session=ensure_dict(approval.get("taskContext")) or approval)
-                if cancelled:
-                    return cancelled
-                approval = self._ports.state.approvals.get(approval_id, approval)
             if not approval:
                 if self._reconcile_unrecoverable_linked_approval(approval_id):
                     raise AgentGatewayError(
@@ -2885,11 +2883,10 @@ class AgentApprovalTransactionService:
                 raise AgentGatewayError(f"Write target is no longer available: {target_tool}", status_code=404)
 
             project_root = self._approval_project_root(approval)
-            dialog_source = self.get_native_dialog_source_approval(parent_id) if parent_id else None
-            if dialog_source and self._project_lock_key(dialog_source["projectPath"]) == self._project_lock_key(project_root):
-                project_lock_key = self._project_lock_key(project_root)
-            else:
-                project_lock_key, project_lock_acquired = self._claim_write_lane(lane_root)
+            project_lock_key, project_lock_acquired = reservation.key, reservation.acquired
+            if (lane_root and not project_lock_key or target_tool != pre_target_tool
+                    or ensure_dict(approval.get("arguments")) != pre_arguments):
+                raise AgentGatewayError("Approval changed before its project lane was acquired. Retry the approval.", status_code=409)
 
             execution_id = f"exec_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{secrets.token_hex(4)}"
             native_context = ensure_dict(approval.get("taskContext"))
@@ -2930,15 +2927,13 @@ class AgentApprovalTransactionService:
                     }
                 )
                 self._observe_apply_lifecycle("approval_started", approval)
+                reservation.transferred = True
             except Exception as exc:  # noqa: BLE001 - restore a retryable approval on transition I/O failure.
                 approval["status"] = "partial" if resuming_partial else "approved"
                 approval.pop("executionId", None)
                 self._ports.state.approvals[approval_id] = approval
                 self._ports.state.in_flight_apply_writes.pop(approval_id, None)
-                self._project_write_condition.notify_all()
-                if project_lock_acquired:
-                    self._release_project_write(project_lock_key)
-                    project_lock_acquired = False
+                self._wake_waiting_writes(project_key=project_lock_key)
                 try:
                     self._ports.append_audit(
                         {
@@ -3599,7 +3594,7 @@ class AgentApprovalTransactionService:
             owned = self._ports.state.in_flight_apply_writes.pop(approval_id, None)
             if owned and project_lock_key:
                 self._release_project_write(project_lock_key)
-            self._project_write_condition.notify_all()
+            self._wake_waiting_writes(project_key=project_lock_key or None)
 
     def _launch_approved_project_shell(
         self, approval: dict[str, Any], arguments: dict[str, Any], checkpoint: dict[str, Any] | None,
@@ -4644,7 +4639,9 @@ class AgentApprovalTransactionService:
         key = self._project_lock_key(project_root)
         stored = f"{key}\x00{normalized}" if project_root else normalized
         with self._ports.state.shared_state_lock:
-            if any(t["key"] == key for t in self._waiting_writes) or self._project_has_in_flight_write(project_root) or self._project_has_background_read(project_root):
+            lane = self._project_write_locks.get(key)
+            if ((lane is not None and lane.locked()) or any(t["key"] == key for t in self._waiting_writes)
+                    or self._project_has_in_flight_write(key) or self._project_has_background_read(key)):
                 return False
             if yield_signal is not None:
                 self._scan_yields[stored] = yield_signal
@@ -4661,7 +4658,7 @@ class AgentApprovalTransactionService:
                 return False
             self._scan_yields.pop(stored, None)
             self._ports.state.background_project_read_leases.remove(stored)
-            self._project_write_condition.notify_all()
+            self._wake_waiting_writes(project_key=stored.partition("\x00")[0] if project_root else "__global__")
             return True
 
     def _apply_recovery_blocks_writes(self, recovery: dict[str, Any]) -> bool:
@@ -5125,7 +5122,7 @@ class AgentApprovalTransactionService:
             return []
         try:
             with self._ports.state.shared_state_lock:
-                if self._project_has_in_flight_write(project_root):
+                if self._project_has_in_flight_write(key):
                     return []
             resolved = []
             for recovery in self._ports.checkpoint.active_apply_recoveries():
@@ -5523,7 +5520,7 @@ class AgentApprovalTransactionService:
                 result["reason"] = "This recovery has no recorded Unity project."
             elif acquired and recovery.get("status") not in {"applying", "pending"}:
                 with self._ports.state.shared_state_lock:
-                    in_flight = self._project_has_in_flight_write(project)
+                    in_flight = self._project_has_in_flight_write(key)
                 if not in_flight:
                     try:
                         result = probe(recovery)
@@ -6613,12 +6610,13 @@ class AgentApprovalTransactionService:
                 arguments=arguments,
             )
 
-        with self._ports.state.shared_state_lock:
-            lane_root = self._write_lane_root(target_tool, arguments)
-            cancelled = self._wait_for_write_turn(lane_root, operation_id=operation_id, target_tool=target_tool,
-                                                  session={"sessionId": external_session_id}, external=True)
-            if cancelled:
-                return cancelled
+        lane_root = self._write_lane_root(target_tool, arguments)
+        with self._project_write_lane(
+            lane_root, operation_id=operation_id, target_tool=target_tool,
+            session={"sessionId": external_session_id}, external=True,
+        ) as reservation, self._ports.state.shared_state_lock:
+            if reservation.cancelled:
+                return reservation.cancelled
             current_config = self._ports.ensure_config()
             current_mode = normalize_execution_mode(current_config.execution_mode)
             if (
@@ -6637,7 +6635,7 @@ class AgentApprovalTransactionService:
                     tool_routing_started=False, mutation_started=False,
                     committed=False, commit_state="not_started",
                 )
-            project_lock_key, project_lock_acquired = self._claim_write_lane(lane_root)
+            project_lock_key, project_lock_acquired = reservation.key, reservation.acquired
             self._ports.state.in_flight_apply_writes[operation_id] = {
                 "operationId": operation_id,
                 "targetTool": target_tool,
@@ -6646,6 +6644,7 @@ class AgentApprovalTransactionService:
                 "startedAt": utc_now_iso(),
                 "source": "external_mcp",
             }
+            reservation.transferred = True
 
         result: Any = None
         source_tool_result: Any = None
@@ -7132,7 +7131,7 @@ class AgentApprovalTransactionService:
         finally:
             with self._ports.state.shared_state_lock:
                 self._ports.state.in_flight_apply_writes.pop(operation_id, None)
-                self._project_write_condition.notify_all()
+                self._wake_waiting_writes(project_key=project_lock_key or None)
             if project_lock_acquired:
                 self._release_project_write(project_lock_key)
 
@@ -7411,7 +7410,7 @@ class AgentApprovalTransactionService:
             for value in (session_id, binding, turn_id)
         ]
         recovered: dict[str, str] = {}
-        for approval in self._ports.state.approvals.values():
+        for approval in self._ports.state.approvals.copy().values():
             context = ensure_dict(approval.get("taskContext"))
             owner = ensure_dict(context.get("_nativeConversation"))
             ref = ensure_dict(context.get("_nativeConversationRef"))

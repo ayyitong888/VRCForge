@@ -13,7 +13,7 @@ def _make_ledger(log_path: Path) -> AgentRuntimeRunLedger:
     return AgentRuntimeRunLedger(
         AgentRuntimeRunLedgerPorts(
             log_path=lambda: log_path,
-            shared_state_lock=lock,
+            ledger_lock=lock,
             now=lambda: "2026-12-07T00:00:00+00:00",
             normalize_path=lambda value: value,
             normalize_visual_accent=lambda value: str(value or ""),
