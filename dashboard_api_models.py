@@ -9,6 +9,7 @@ from sub_agent_roles import DEFAULT_SUB_AGENT_ROLE
 from agent_runtime_turn_identity import MAX_RUNTIME_CLIENT_TURN_ID_LENGTH, MAX_RUNTIME_SESSION_ID_LENGTH
 from chat_attachment_limits import MAX_MESSAGE_ATTACHMENT_ITEMS, validate_message_attachment_counts
 from chat_attachment_vault import ARCHIVE_MAX_BYTES
+from backend.tools.avatar_arguments import consistent_avatar_path_argument
 from dashboard_foundation import runtime_settings_path
 from unity_shared_input_schemas import ShaderMaterialCategory
 
@@ -201,11 +202,9 @@ class ManualBlendshapeApplyRequest(DashboardRequest):
 
     @model_validator(mode="before")
     @classmethod
-    def reject_preview_avatar_fields(cls, data: Any) -> Any:
-        if isinstance(data, dict):
-            for field in ("avatarPath", "avatar_path"):
-                if field in data:
-                    raise ValueError(f"Rename `{field}` to `avatar` in Blendshape apply, keeping the same exact avatar path.")
+    def bind_avatar_selector(cls, data: Any) -> Any:
+        if isinstance(data, dict) and (target := consistent_avatar_path_argument(data)):
+            return {**data, "avatar": target}
         return data
 
 

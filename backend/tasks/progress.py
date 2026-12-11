@@ -18,7 +18,7 @@ from atomic_file_replace import iter_jsonl_generations
 from backend.common.records import EventJournal
 from backend.common.redaction import redact_sensitive
 from backend.common.values import ensure_dict, ensure_list, summarize_text
-from backend.tasks import todo_gates
+from backend.tasks import todo_gates, todo_pointer
 from backend.tools.contracts import AgentGatewayError
 from external_tool_result_contract import INCOMPLETE_OPERATION_STATES, is_mcp_error_status, receipt_operation_status
 
@@ -319,7 +319,8 @@ class AgentProgressDomain:
             investigation = todo_investigation(summary)
             if investigation and investigation.get("useOutcomes"):
                 attribute_todo_uses(investigation, entry["progressId"], evidence, previous)
-            entry["investigation"] = investigation
+            entry["investigation"] = todo_pointer.retain_wardrobe_avatar(investigation, previous)
+        todo_pointer.invalidate_changed_wardrobe_read(entry, previous)
 
     @staticmethod
     def _bind_todo_requirements(entry: dict[str, Any], values: dict[str, Any], previous: dict[str, Any]) -> set[str]:
@@ -421,16 +422,14 @@ class AgentProgressDomain:
             if attachment := todo_gates.suspicion_attachment(self._write_scope(session_id, project_root), checks, preferred):
                 return self.update(attachment[0], {"sessionId": session_id, "projectRoot": project_root}, ProgressEvidence(), harness=attachment[1])["ok"]
 
-    def note_harness_pointer_read(self, session_id: str, project_root: str, epoch, consumed) -> None:
+    def note_harness_pointer_read(self, session_id: str, project_root: str, epoch, consumed, *, observed_avatar="") -> None:
         with self._lock:
             item = self.active_harness_pointer(session_id, project_root)
-            if item and (call := item.get("pointerReadCall")) and consumed(call):
-                current = epoch()
-                if todo_gates.pointer_stale(item, current):
-                    self.journal.append(self.log_path, "vrcforge.agent_progress.v1", {
-                        "event": "progress_updated", "progressId": item["progressId"],
-                        "sessionId": session_id, "projectRoot": item["projectRoot"], "readEpoch": current,
-                    })
+            if item and (update := todo_pointer.read_pointer_update(item, epoch, consumed, observed_avatar)):
+                self.journal.append(self.log_path, "vrcforge.agent_progress.v1", {
+                    "event": "progress_updated", "progressId": item["progressId"],
+                    "sessionId": session_id, "projectRoot": item["projectRoot"], **update,
+                })
 
     def advance(
         self, session_id: str, project_root: str, receipts: list[dict[str, Any]], *, publish: bool = False,
@@ -705,6 +704,7 @@ class AgentProgressDomain:
             }
             todo_gates.record_claim(progress[item_key])
         for item in progress.values():
+            todo_pointer.discard_legacy_wardrobe_pointer(item)
             if item.get("investigation") is None:
                 item.pop("investigation", None)
             if "visualFeedbackHistory" in item:

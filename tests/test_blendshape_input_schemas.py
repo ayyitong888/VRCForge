@@ -77,16 +77,16 @@ def test_public_apply_rejects_core_payload_shape_instead_of_advertising_it():
         jsonschema.validate(payload, write_schema(APPLY))
 
 
-@pytest.mark.parametrize("avatar_key", ["avatarPath", "avatar_path"])
-def test_apply_names_unsupported_avatar_field_before_avatar_selection(avatar_key):
+@pytest.mark.parametrize("avatar_key", ["avatarPath", "avatar_path", "avatar"])
+def test_apply_uses_the_same_target_for_canonical_and_legacy_spelling(avatar_key):
     payload = {**BASE, avatar_key: "AvatarB", "adjustments": [ITEM]}
-    with pytest.raises(ValidationError, match=rf"Rename `{avatar_key}` to `avatar`") as error:
-        ManualBlendshapeApplyRequest(**payload)
-    assert "input_value=" not in str(error.value)
-
-    payload["avatar"] = payload.pop(avatar_key)
     jsonschema.validate(payload, write_schema(APPLY))
     assert ManualBlendshapeApplyRequest(**payload).avatar == "AvatarB"
+
+    for other in {"avatarPath", "avatar_path", "avatar"} - {avatar_key}:
+        with pytest.raises(ValidationError, match="All selectors must identify the same Avatar") as error:
+            ManualBlendshapeApplyRequest(**payload, **{other: "AvatarA"})
+        assert "input_value=" not in str(error.value)
 
 
 @pytest.mark.parametrize("avatar_key", ["avatar", "avatarPath", "avatar_path"])

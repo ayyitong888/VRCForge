@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import ntpath
 from datetime import datetime, timezone
 
 from agent_progress_evidence import accepted_receipt, matched_checks
@@ -12,14 +13,16 @@ from backend.context.engram_graph import derive_suspicion_checks, measured_regio
 from backend.tasks import questions as question_tasks
 from backend.tasks.progress import cited_progress_refs, progress_investigation_uses
 from backend.tasks.todo_gates import (
-    ACTIVE_STATUSES, UNCHECKED_TODO_STATUSES, WARDROBE_POINTER_ID, is_evidence_observation, pointer_stale, receipt_avatar_path,
+    ACTIVE_STATUSES, UNCHECKED_TODO_STATUSES, is_evidence_observation, receipt_avatar_path,
 )
+from backend.tasks.todo_pointer import WARDROBE_POINTER_ID, WARDROBE_SCAN_TOOL, pointer_stale, todo_pointer_read_call
 from backend.tasks.todo_wardrobe_evidence import ANIMATION_BINDINGS, FX_SCAN
+from backend.tools.avatar_arguments import AVATAR_ARGUMENTS, AVATAR_PATH, avatar_path_argument
 
 
 _CODE = "todo_pointer_read_required"
 _RECEIPT_ARGUMENTS = (
-    "avatarPath", "avatar_path", "rendererPath", "gameObjectPath", "game_object_path",
+    "rendererPath", "gameObjectPath", "game_object_path",
     "objectPath", "targetPath", "outfitPath", "outfit_path",
 )
 _WARDROBE_WRITES = frozenset({"vrcforge_create_wardrobe", "vrcforge_add_wardrobe_outfit", "vrcforge_manage_wardrobe"})
@@ -153,35 +156,71 @@ def progress_scope_steps(tool, params, task_loop, steps):
     return tuple(steps)
 
 
-def check_pre_write_pointer_gate(progress, native_turn, session_id, project_root, kind, definition, *, tool="", arguments=None):
+def check_pre_write_pointer_gate(
+    progress, native_turn, session_id, project_root, kind, definition, *, tool="", arguments=None, full_permission=False,
+):
     if not session_id or not (kind == "write" or definition and definition.write):
         return None
     active = progress.active_harness_pointer(session_id, project_root)
-    if not active or not pointer_stale(active, native_turn.compaction_epoch()):
+    if not active:
         return None
-    call = active.get("pointerReadCall")
+    call = todo_pointer_read_call(active)
+    mismatch = {}
     if active["pointerId"] == WARDROBE_POINTER_ID:
         args = arguments or {}
         if tool not in _SUSPICION_WRITES and tool != "vrcforge_gesture_manager_set_parameter" and not (
             tool == _MA_COMPONENT_WRITE and _shape_changer(str(args.get("componentType") or ""))
         ):
             return None
-        target = args.get("avatarPath") or args.get("avatar_path")
-        if target and call and target.strip("/") != call["arguments"]["avatarPath"]:
-            return None
-    if call:
+        # For saved presets avatar_path still binds context, not the override.
+        target = avatar_path_argument(
+            {key: value for key, value in args.items() if key != "avatar_path"}
+            if tool == "vrcforge_apply_tuning_preset" else args
+        )
+        todo_avatar = call["arguments"][AVATAR_PATH] if call else ""
+        if target and todo_avatar and target != todo_avatar:
+            mismatch = {"writeAvatarPath": target, "todoAvatarPath": todo_avatar}
+    if mismatch:
+        code = "todo_avatar_target_mismatch"
+        summary = (
+            f"Write targets Avatar {mismatch['writeAvatarPath']}; "
+            f"the current TODO checks Avatar {mismatch['todoAvatarPath']}."
+        )
+        if full_permission:
+            return {"warning": {"code": code, "summary": summary, "progressId": active["progressId"], **mismatch}}
+    elif not pointer_stale(active, native_turn.compaction_epoch()):
+        return None
+    elif call:
+        code = _CODE
         command = f"{call['tool']}({json.dumps(call['arguments'], ensure_ascii=False, separators=(',', ':'))})"
         summary = f"Read the TODO pointer before writing: {command}"
     else:
+        code = _CODE
         summary = f"TODO pointer {active['pointerId']} has no read call. Update its harness binding."
-    result = {"code": _CODE, "summary": summary, "progressId": active["progressId"],
+    result = {"code": code, "summary": summary, "progressId": active["progressId"], **mismatch,
               "pointerId": active["pointerId"], "pointerReadCall": call,
               "mutationStarted": False, "toolRoutingStarted": False}
-    outcome = {"status": "not_executed", "summary": summary, "reason": _CODE,
-               "error": {"code": _CODE, "message": summary, "retryable": True},
+    outcome = {"status": "not_executed", "summary": summary, "reason": code,
+               "error": {"code": code, "message": summary, "retryable": True},
                "toolRoutingStarted": False, "mutationStarted": False, "committed": False,
                "checkpointRecoveryRequired": False, "safeToRetry": True}
     return {"status": "not_executed", "result": result, "outcome": outcome}
+
+
+def pre_write_pointer_decision(*args, **kwargs):
+    decision = check_pre_write_pointer_gate(*args, **kwargs)
+    if decision and (warning := decision.get("warning")):
+        return None, warning
+    return decision, None
+
+
+def attach_pointer_warning(step_payload, loop_step, warning):
+    outcome = ensure_dict(step_payload.get("outcome"))
+    data = ensure_dict(outcome.get("data"))
+    outcome["data"] = {**data, "todoTargetWarning": warning,
+                       "journalWarnings": [*ensure_list(data.get("journalWarnings")), warning["summary"]]}
+    outcome["summary"] = " ".join(filter(None, (outcome.get("summary"), warning["summary"])))
+    step_payload["outcome"] = loop_step["outcome"] = outcome
 
 
 def retain_evidence_step(step, arguments, observed_at):
@@ -190,6 +229,8 @@ def retain_evidence_step(step, arguments, observed_at):
         return
     step["harnessObservedAt"] = datetime.fromisoformat(observed_at).astimezone(timezone.utc).isoformat()
     selectors = {key: arguments[key] for key in _RECEIPT_ARGUMENTS if isinstance(arguments.get(key), str)}
+    if avatar := avatar_path_argument(arguments):
+        selectors[AVATAR_PATH] = avatar
     if step["tool"] == ANIMATION_BINDINGS:
         clips = arguments.get("clipPaths") or arguments.get("clip_paths")
         if isinstance(clips, list) and all(isinstance(clip, str) for clip in clips):
@@ -218,14 +259,28 @@ def after_tool_result(progress, native_turn, session_id, project_root, step, rec
             and receipt["outcome"].get("status") in {"ok", "done"}):
         return
 
+    observed_avatar = ""
+    if receipt["tool"] == WARDROBE_SCAN_TOOL:
+        requested_avatar = avatar_path_argument(requested_arguments)
+        project_keys = ("projectPath", "project_path")
+        if (requested_avatar and receipt_avatar_path({**receipt, "arguments": {}}) == requested_avatar
+                and not requested_arguments.keys() - {*AVATAR_ARGUMENTS, *project_keys}
+                and all(ntpath.normcase(ntpath.normpath(str(requested_arguments[k]))) ==
+                        ntpath.normcase(ntpath.normpath(str(project_root))) for k in project_keys if k in requested_arguments)):
+            observed_avatar = requested_avatar
+
     def consumed(call):
+        if receipt["tool"] == call["tool"] == WARDROBE_SCAN_TOOL:
+            return bool(observed_avatar) and observed_avatar == call["arguments"].get(AVATAR_PATH)
         return requested_arguments.keys() == call["arguments"].keys() and bool(matched_checks(
             [{**call, "result": {}}], {}, [{**receipt, "arguments": requested_arguments}],
         ))
 
-    if todo_items is not None and not any(
-        item.get("status") in ACTIVE_STATUSES and (call := item.get("pointerReadCall")) and consumed(call)
+    if not observed_avatar and todo_items is not None and not any(
+        item.get("status") in ACTIVE_STATUSES and (call := todo_pointer_read_call(item)) and consumed(call)
         for item in todo_items
     ):
         return
-    progress.note_harness_pointer_read(session_id, project_root, native_turn.compaction_epoch, consumed)
+    progress.note_harness_pointer_read(
+        session_id, project_root, native_turn.compaction_epoch, consumed, observed_avatar=observed_avatar,
+    )

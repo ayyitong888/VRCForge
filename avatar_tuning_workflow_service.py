@@ -10,6 +10,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, Callable, MutableMapping, Protocol
 
+from backend.tools.avatar_arguments import consistent_avatar_path_argument
 from backend.unity.blendshape_diagnostics import build_co_active_diagnostics_from_targets
 from backend.unity.blendshape_repair import prepare_repair, repair_requested, run_repair
 from prepared_blendshape_writes import (
@@ -1090,13 +1091,9 @@ class AvatarTuningPreparedService:
 
     @staticmethod
     def _undo_avatar_path(arguments: dict[str, Any]) -> str:
-        raw_avatar_path = arguments.get("avatar_path")
-        if not isinstance(raw_avatar_path, str):
-            raise RuntimeError("avatar_path is required for undo.")
-        avatar_path = raw_avatar_path.strip()
-        if not avatar_path:
-            raise RuntimeError("avatar_path is required for undo.")
-        return avatar_path
+        if avatar_path := consistent_avatar_path_argument(arguments):
+            return avatar_path
+        raise RuntimeError("avatarPath is required for undo.")
 
     def prepare_manual_undo(
         self,
@@ -1200,7 +1197,7 @@ class AvatarTuningPreparedService:
         source_type: str,
     ) -> dict[str, Any]:
         avatar_hint = str(
-            arguments.get("avatar")
+            consistent_avatar_path_argument({"avatarPath": arguments.get("avatarPath"), "avatar": arguments.get("avatar")})
             or saved.get("avatar_path")
             or saved.get("avatar_name")
             or ""
@@ -1549,7 +1546,7 @@ class AvatarTuningPreparedService:
             raise RuntimeError("Prepared face-tuning evidence is invalid.")
         context = self._ports.resolve_live_context(
             arguments,
-            str(arguments.get("avatar") or evidence.get("avatarPath") or "") or None,
+            consistent_avatar_path_argument(arguments) or evidence.get("avatarPath"),
         )
         if context.using_mock_execute:
             raise RuntimeError(

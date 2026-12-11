@@ -7,6 +7,7 @@ import pytest
 from agent_progress_evidence import accepted_receipt
 from agent_runtime_session_state import NATIVE_RUNTIME_CONTEXT_PREFIX
 from backend.agent.todo_gate_hooks import after_tool_result, attach_objection_checks, check_pre_write_pointer_gate
+from backend.tasks.todo_pointer import todo_pointer_read_call
 from backend.agent.turns import TurnEngine
 from backend.context.engram_graph import resolve_warning_slice
 from backend.context.knowledge import KnowledgeContext, fresh_knowledge_steps
@@ -303,7 +304,8 @@ def test_wardrobe_automatic_pointer_survives_compaction_and_requires_re_read(pro
     _record(domain, wardrobe)
     scope = SCOPE["sessionId"], SCOPE["projectRoot"]
     item = domain.find("a", SCOPE)
-    call = item["pointerReadCall"]
+    assert "pointerReadCall" not in item
+    call = todo_pointer_read_call(item)
     assert call == {"tool": "vrcforge_scan_wardrobe", "arguments": {"avatarPath": AVATAR}}
     warnings = _warning_cards(_knowledge("", [wardrobe]))
     assert all(term in warnings["multi_wardrobe_isolation"] for term in ("checkpoint", "时间线回退", "空间隔离", "FX Clip"))
@@ -355,9 +357,64 @@ def test_wardrobe_automatic_pointer_survives_compaction_and_requires_re_read(pro
     done, active = runtime_contexts(compacted, "activeTodo")[-1]
     assert done == project_lean_active_todo([complete])[0]
     assert active["pointerStale"] is True
-    assert gate("OtherAvatar") is None
+    mismatch = gate("OtherAvatar")
+    assert mismatch["result"]["code"] == "todo_avatar_target_mismatch"
+    assert mismatch["result"]["writeAvatarPath"] == "OtherAvatar"
+    assert mismatch["result"]["todoAvatarPath"] == AVATAR
     denied = gate(AVATAR)
     assert denied["result"]["pointerReadCall"] == call
     assert denied["outcome"]["mutationStarted"] is False
     _record(domain, step(call["tool"], "read-after", observed), turn=turn, arguments=call["arguments"])
     assert gate(AVATAR) is None
+
+
+def test_wardrobe_pointer_follows_replacement_verified_on_the_same_todo(progress, monkeypatch):
+    from types import SimpleNamespace
+
+    from backend.agent.todo_gate_hooks import attach_pointer_warning, pre_write_pointer_decision
+    from backend.tasks.progress import ProgressEvidence
+
+    monkeypatch.setenv("VRCFORGE_WARDROBE_AUTO_CHECKS", "0")
+    domain, _, _ = progress
+    wardrobe = step("vrcforge_add_wardrobe_outfit", "old-outfit", {
+        "parameterName": "Outfit", "wardrobeDefaultValue": 2,
+    }, write=True)
+    _record(domain, wardrobe)
+    turn = SimpleNamespace(compaction_epoch=lambda: 1)
+    scope = SCOPE["sessionId"], SCOPE["projectRoot"]
+    replacement = AVATAR + "-Tracked"
+    domain.update("a", {**SCOPE, "investigation": {"targetRefs": [replacement + "/Body", "window reference"]}},
+                  ProgressEvidence())
+    write = {"avatar": replacement}
+    blocked, warning = pre_write_pointer_decision(domain, turn, *scope, "write", None,
+        tool="vrcforge_apply_blendshapes", arguments=write, full_permission=True)
+    assert blocked is None
+    assert (warning["writeAvatarPath"], warning["todoAvatarPath"]) == (replacement, AVATAR)
+    payload, loop_step = {"outcome": {"status": "done", "summary": "Readback verified."}}, {}
+    attach_pointer_warning(payload, loop_step, warning)
+    assert payload["outcome"]["status"] == "done"
+    assert payload["outcome"]["data"]["todoTargetWarning"] == warning
+    assert replacement in payload["outcome"]["summary"]
+    assert AVATAR in payload["outcome"]["summary"]
+
+    args = {"avatarPath": replacement, "projectPath": SCOPE["projectRoot"]}
+    readback = step("vrcforge_scan_wardrobe", "replacement-read", {"avatarPath": replacement})
+    _record(domain, readback, turn=turn, arguments={**args, "projectPath": "D:/Other"})
+    assert todo_pointer_read_call(domain.find("a", SCOPE))["arguments"] == {"avatarPath": AVATAR}
+    _record(domain, readback, turn=turn, arguments=args)
+    current = domain.find("a", SCOPE)
+    assert current["readEpoch"] == 1
+    assert current["investigation"]["avatarPath"] == replacement
+    assert "pointerReadCall" not in current
+    assert len(domain.scoped_todos(*scope)) == 1
+    domain.update("a", {**SCOPE, "investigation": {"observed": "Correct Avatar readback."}}, ProgressEvidence())
+    assert domain.find("a", SCOPE)["investigation"]["avatarPath"] == replacement
+    for key in ("avatarPath", "avatar_path", "avatar"):
+        assert check_pre_write_pointer_gate(domain, turn, *scope, "write", None,
+            tool="vrcforge_apply_blendshapes", arguments={key: replacement}) is None
+    older_readback = step("vrcforge_scan_wardrobe", "historical-read", {"avatarPath": AVATAR})
+    _record(domain, older_readback, turn=turn, arguments={"avatarPath": AVATAR})
+    assert todo_pointer_read_call(domain.find("a", SCOPE))["arguments"] == {"avatarPath": replacement}
+    domain.update("a", {**SCOPE, "investigation": {"avatarPath": AVATAR}}, ProgressEvidence())
+    assert check_pre_write_pointer_gate(domain, turn, *scope, "write", None,
+        tool="vrcforge_apply_blendshapes", arguments={"avatarPath": AVATAR})["status"] == "not_executed"

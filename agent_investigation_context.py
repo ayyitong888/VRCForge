@@ -8,7 +8,7 @@ from chat_resource_image import public_capture_previews
 from credential_redaction import redact_credential_text
 
 
-INVESTIGATION_TEXT_FIELDS = ("desired", "observed", "currentQuestion", "next")
+INVESTIGATION_TEXT_FIELDS = ("desired", "observed", "currentQuestion", "next", "avatarPath")
 INVESTIGATION_LIST_FIELDS = ("feedbackRefs", "targetRefs", "deliveryRefs", "remaining")
 CANDIDATE_FIELDS = ("controlRef", "purpose")
 ATTEMPT_FIELDS = ("actionRef", "change", "expected", "effect", "disposition")
@@ -75,7 +75,7 @@ def feedback_source(text: str, **source_ids: str) -> dict:
 def investigation_focus(summary):
     """Bound the current comparison and keep the references behind its reported effect."""
     compact = compact_investigation(summary)
-    return {key: compact[key] for key in ("targetRefs", "currentQuestion", "desired", "observed",
+    return {key: compact[key] for key in ("targetRefs", "avatarPath", "currentQuestion", "desired", "observed",
                                            "lastAttempt", "feedbackRefs", "deliveryRefs", "refTotals") if key in compact}
 
 

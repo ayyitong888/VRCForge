@@ -13,12 +13,14 @@ from backend.context.engram_graph import IMPACT_TOOL
 from backend.tasks.todo_regional_geometry import (
     deformation_allows_completion, matches_geometry_region, measured_layer_paths, regional_geometry_evidence,
 )
+from backend.tasks.todo_pointer import WARDROBE_POINTER_ID, pointer_stale
 from backend.tasks.todo_wardrobe_evidence import (
     ANIMATION_BINDINGS, FX_SCAN, PARAMETER_READ as _PARAMETER_READ, PARAMETER_WRITE as _PARAMETER_WRITE,
     chest_default_then_closeup, has_verified_capture, matches_closeup_capture, named_paths as _named_paths,
     rows as _rows, scoped_limb_read_is_complete, wardrobe_roundtrip,
 )
 from backend.tasks.wardrobe_chest_evidence import EVIDENCE_KIND, chest_review_enabled, submit_chest_observation
+from backend.tools.avatar_arguments import avatar_path_argument
 from backend.tools.contracts import AgentGatewayError
 
 
@@ -63,7 +65,6 @@ _COMPACT_CHECK_FIELDS = (
     "requiredEvidenceKind", "status", "evidenceRef",
 )
 _VERIFY_TITLE = re.compile(r"验证|验收|复核|校验|\b(?:verify|verification|validate|review)\b", re.IGNORECASE)
-WARDROBE_POINTER_ID = "wardrobe:scan"
 
 
 def _nonempty_text(value: Any) -> bool:
@@ -131,9 +132,7 @@ def suspicion_attachment(items, checks, preferred):
         state = {"harnessChecks": updated}
         wardrobe = next((check for check in checks if check["requiredEvidenceKind"] == "wardrobe_roundtrip_readback"), None)
         if not item.get("pointerId") and wardrobe:
-            state.update(pointerId=WARDROBE_POINTER_ID, pointerReadCall={
-                "tool": "vrcforge_scan_wardrobe", "arguments": {"avatarPath": wardrobe["avatarPath"]},
-            })
+            state["pointerId"] = WARDROBE_POINTER_ID
         return item["progressId"], state
 
 
@@ -160,6 +159,8 @@ def bind_harness_state(
             entry["pointerReadCall"] = None
             entry["readEpoch"] = -1
         entry.update(updated)
+    if entry.get("pointerId") == WARDROBE_POINTER_ID:
+        entry["pointerReadCall"] = None  # Clear the superseded field of existing journal records.
 
 
 def record_claim(entry: dict[str, Any]) -> None:
@@ -264,11 +265,6 @@ def project_lean_active_todo(
     return projected
 
 
-def pointer_stale(item: Mapping[str, Any], compaction_epoch: int) -> bool:
-    read_epoch = item.get("readEpoch", -1)
-    return bool(item.get("pointerId")) and (type(read_epoch) is not int or read_epoch < compaction_epoch)
-
-
 def mark_pointer_stale_on_compaction(items, previous, epoch: int) -> list[dict[str, Any]]:
     if items is not None:
         return project_lean_active_todo(items, compaction_epoch=epoch)
@@ -323,8 +319,9 @@ def _complete_driver_scan(result):
 def receipt_avatar_path(receipt: Mapping[str, Any]) -> str:
     result, args = receipt["result"], receipt["arguments"]
     selected = result.get("selectedAvatar")
-    return str(result.get("avatarPath") or (selected if isinstance(selected, str) else ensure_dict(selected).get("avatarPath"))
-               or args.get("avatarPath") or args.get("avatar_path") or "").strip("/")
+    return (avatar_path_argument(result) or
+            (selected.strip().strip("/") if isinstance(selected, str) else avatar_path_argument(ensure_dict(selected)))
+            or avatar_path_argument(args))
 
 
 def _targets(receipt: Mapping[str, Any]) -> set[str]:

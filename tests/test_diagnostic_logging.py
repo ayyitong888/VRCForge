@@ -102,6 +102,18 @@ def make_manager(
     return privacy, manager
 
 
+def test_desktop_chat_storage_log_is_available_in_diagnostic_history(tmp_path: Path) -> None:
+    _, manager = make_manager(tmp_path)
+    path = tmp_path / "logs" / "vrcforge_2026-12-12_01-02-03_desktop_0.log"
+    path.parent.mkdir(parents=True)
+    data = {"message": "Request failed", "stack": "TypeError: Request failed\n    at saveChat (app.js:8:11)"}
+    path.write_text(
+        f"2026-12-12 01:02:03.000+00:00 [ERROR] [chat-storage] Frontend chat storage failed. | data={json.dumps(data)}\n",
+        encoding="utf-8",
+    )
+    assert manager.tail_entries(1)[0]["data"] == data
+
+
 def test_read_history_selected_file_returns_raw_entries_and_truncation(tmp_path: Path) -> None:
     _, manager = make_manager(tmp_path)
     path = tmp_path / "logs" / "vrcforge_2026-09-12_01-02-03_1.log"

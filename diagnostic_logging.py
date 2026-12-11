@@ -33,7 +33,7 @@ STREAM_CONTINUATION_MAX_LINES = 8
 
 _LEVEL_RANK = {level: index for index, level in enumerate(LOG_LEVELS)}
 _LEVEL_ALIASES = {"success": "info", "warning": "warn"}
-_LOG_NAME_RE = re.compile(r"^vrcforge_(\d{4}-\d{2}-\d{2})_(\d{2}-\d{2}-\d{2})_(\d+)\.log$")
+_LOG_NAME_RE = re.compile(r"^vrcforge_(\d{4}-\d{2}-\d{2})_(\d{2}-\d{2}-\d{2})_(?:desktop_)?(\d+)\.log$")
 _LEGACY_RAW_LOG_NAMES = {
     "dashboard.log",
     "backend_stdout.log",

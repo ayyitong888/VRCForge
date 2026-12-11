@@ -36,7 +36,7 @@ def test_component_conditional_keys_and_nested_legacy_shape(catalog):
 def test_undo_spelling_and_face_defaults(catalog):
     _,tools=catalog
     undo=tools["vrcforge_undo_blendshapes"]["inputSchema"]
-    assert "avatar_path" in undo["required"]
+    assert undo["anyOf"][0] == {"required": ["avatarPath"]}
     face=tools["vrcforge_plan_face_tuning"]["inputSchema"]
     assert face["properties"]["source_mode"]["default"]=="unity_live_export"
     assert face["properties"]["mock_execute"]["default"] is False

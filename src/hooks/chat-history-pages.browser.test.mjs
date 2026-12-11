@@ -19,6 +19,8 @@ const heldOlderPage = Promise.withResolvers();
 const requests = [];
 const writes = [];
 let holdOlder = false;
+let heldSaveAck;
+let rejectedOwner;
 const records = new Map(["a", "b", "c"].map(id => [id, {
   id, title: `Chat ${id.toUpperCase()}`, projectPath: "", projectType: "general", revision: 0, lastViewedAt: "receipt",
   sessionId: id === "a" ? session.sessionId : `storage-${id}`, createdAt: timestamp, updatedAt: timestamp,
@@ -70,19 +72,20 @@ function Fixture() {
     .flatMap(entry => entry.type === "batch" ? entry.invocations.map(invocation => invocation.actionId).filter(Boolean) : []) : [];
   window.state = { active: sessions.activeChatId, items: items.map(item => item.id),
     actionIds, truncated: terminal?.response.timelineTruncated, complete: timelinePage?.complete, timelineLoading: timelinePage?.loading === true,
-    loaded: sessions.chats.map(chat => chat.id) };
+    loaded: sessions.chats.map(chat => chat.id), storageError: sessions.chatStorageError };
   window.loadTimeline = () => {
     if (!timelinePage) return;
     setOpened(timelinePage.key);
     timelinePage.loadMore();
   };
   window.navigate = id => sessions.openPersistedChat(id);
-  window.append = async id => {
+  window.append = async (id, suffix = "appended") => {
     const owner = await sessions.loadChat(id);
     if (!owner) throw new Error("No complete owner");
-    sessions.appendToChat(id, { id: id + "-appended", type: "user", text: "A new message" });
-    await sessions.persistChatsNow();
+    sessions.appendToChat(id, { id: id + "-" + suffix, type: "user", text: "A new message" });
+    await sessions.persistChatsNow(id);
   };
+  window.reportStorageFailure = message => sessions.reportChatSaveError(new TypeError(message));
   window.hydrate = id => sessions.loadChat(id);
   return <div id="history" data-chat-history-scroll style={{ height: 250, overflow: "auto" }}
     onScroll={event => scroll.onScroll(event.currentTarget)}>
@@ -142,10 +145,18 @@ const server = createServer(async (request, response) => {
   } else if (url.pathname === "/api/app/chats/single" && request.method === "POST") {
     const parts = [];
     for await (const part of request) parts.push(part);
-    writes.push(JSON.parse(Buffer.concat(parts)));
-    const id = writes.at(-1).chatId;
+    const body = JSON.parse(Buffer.concat(parts));
+    writes.push(body);
+    const id = body.chatId;
+    if (id === rejectedOwner) {
+      response.statusCode = 422;
+      json(response, { detail: { code: "chat_record_invalid" } });
+      return;
+    }
+    if (heldSaveAck) await heldSaveAck.promise;
+    const chatMetadataShape = Object.fromEntries(Object.keys(records.get(id)).filter(key => key !== "items").map(key => [key, true]));
     json(response, { ok: true, count: 1, sourceRevisions: [source],
-      chatDigests: { [id]: "c".repeat(64) }, chatMetadataShapes: { [id]: { title: true } } });
+      chatDigests: { [id]: "c".repeat(64) }, chatMetadataShapes: { [id]: chatMetadataShape } });
   } else {
     response.setHeader("Content-Type", "text/html");
     response.end('<div id="root"></div><script type="module" src="/fixture.js"></script>');
@@ -160,6 +171,14 @@ try {
   await page.addInitScript(() => {
     localStorage.setItem("vrcforge_developer_options_enabled", "true");
     window.queuedSaves = 0;
+    window.storageErrors = [];
+    const error = console.error;
+    console.error = (label, cause) => {
+      if (label === "Frontend chat storage failed." && cause instanceof Error) {
+        window.storageErrors.push({ name: cause.name, message: cause.message, stack: cause.stack });
+      }
+      error(label, cause);
+    };
     const debug = console.debug;
     console.debug = (label, details) => {
       if (label === "[vrcforge:chat-storage]" && details.kind === "save" && details.stage === "enqueued") window.queuedSaves++;
@@ -241,7 +260,33 @@ try {
   assert.equal(writes[0].chatPatch.itemOrder[0], "b-0");
   assert.equal(writes[0].chatPatch.itemOrder.at(-1), "b-appended");
   console.log("Mutation CAS: one on-demand tail read and one patch preserving all 38 original items");
+
+  await page.evaluate(() => window.reportStorageFailure("The archive could not be read"));
+  await page.waitForFunction(() => window.state.storageError?.kind === "save");
+  await page.evaluate(() => window.append("b", "after-error"));
+  await page.waitForFunction(() => window.state.storageError === null);
+  const captured = await page.evaluate(() => window.storageErrors.find(error => error.message === "The archive could not be read"));
+  assert.equal(captured?.name, "TypeError");
+  assert.match(captured?.stack, /TypeError: The archive could not be read\n\s+at /);
+
+  heldSaveAck = Promise.withResolvers();
+  const started = page.waitForRequest(request => request.url().endsWith("/api/app/chats/single"));
+  await page.evaluate(() => { window.inflightSave = window.append("b", "inflight"); });
+  await started;
+  await page.evaluate(() => window.reportStorageFailure("A newer archive read failed"));
+  await page.waitForFunction(() => window.state.storageError?.kind === "save");
+  heldSaveAck.resolve();
+  heldSaveAck = undefined;
+  await page.evaluate(() => window.inflightSave);
+  assert.equal(await page.evaluate(() => window.state.storageError?.kind), "save", "an older ACK cannot clear a newer error");
+
+  rejectedOwner = "a";
+  await assert.rejects(page.evaluate(() => window.append("a", "rejected")), /HTTP 422/);
+  await page.evaluate(() => window.append("b", "after-other-owner-failed"));
+  await page.waitForFunction(() => window.state.storageError?.ownerTitle === "Chat A");
+  console.log("Chat storage diagnostics: exception and native stack submitted; successful ACK clears its warning and retains newer/other-chat errors");
 } finally {
+  heldSaveAck?.resolve();
   firstTimelinePage.resolve();
   heldOlderPage.resolve();
   await browser?.close();

@@ -2280,10 +2280,11 @@ def run_turn_body(
         private_material_scan_result: dict[str, Any] | None = None
         activation_receipt_id = ""
         activation_instructions = ""
-        if step_payload := todo_gate_hooks.check_pre_write_pointer_gate(
+        step_payload, todo_warning = todo_gate_hooks.pre_write_pointer_decision(
             self.progress, native_turn, session_id, project_root, action_kind, planned_definition,
-            tool=planned_tool, arguments=planned_arguments,
-        ):
+            tool=planned_tool, arguments=planned_arguments, full_permission=full_permission,
+        )
+        if step_payload:
             step_tool, action_arguments = planned_tool, execution_arguments
             loop_state.append({"tool": step_tool, "kind": action_kind, **step_payload})
         elif action_kind == "shell":
@@ -2358,18 +2359,10 @@ def run_turn_body(
             if stop.returned_tool(step_payload, kind=action_kind, tool=step_tool):
                 last_plan = runtime_stop.cancelled_runtime_plan()
                 break
-            write_loop_step = {
-                "tool": step_tool,
-                "kind": "write",
-                "status": step_payload.get("status"),
-                "result": step_payload.get("result"),
-                "outcome": step_payload.get("outcome"),
-            }
-            if checkpoint_user_policy:
-                write_loop_step["_checkpointUserPolicy"] = dict(checkpoint_user_policy)
-                write_loop_step["_checkpointWriteArguments"] = dict(action_arguments)
-                write_loop_step["_checkpointResolvedExecutionTarget"] = checkpoint_resolved_execution_target
-            loop_state.append(write_loop_step)
+            tool_actions.record_write_observation(
+                loop_state, step_tool, step_payload, checkpoint_user_policy, action_arguments,
+                checkpoint_resolved_execution_target,
+            )
         else:  # skill
             step_tool = str(plan.get("skillTool") or "")
             scan_generation = self.tool_results.scan_store.start(project_root, step_tool, execution_arguments) if is_scan_tool(step_tool) and project_root else None
@@ -2510,6 +2503,9 @@ def run_turn_body(
                         }
                     )
             loop_state.append(loop_step)
+
+        if todo_warning:
+            todo_gate_hooks.attach_pointer_warning(step_payload, loop_state[-1], todo_warning)
 
         instruction_scope_only = bool(
             action_kind == "skill"

@@ -1,4 +1,4 @@
-import { hasTauriInternals, invokeTauriWithAbort, requestJson } from "./http";
+import { ApiError, hasTauriInternals, invokeTauriWithAbort, requestJson } from "./http";
 import type { AdvancedSettingsState, ApiConfig, AppBootstrap, AppHealth, AppSessionHandshake, DeveloperOptionsChallenge, DiagnosticLogLevel, DiagnosticsStatus, DoctorFixMode, DoctorFixResult, DoctorReport, PermissionState, ProjectSelectionState, ProjectSnapshot, ProviderApiType, ProviderCapabilityKey, ProviderModelInfo, ScopedUnityReadiness, SupportBundlePreview, SupportBundleResult, SupportFeedbackPreview, UnityMcpRepairResult, UnityReadinessRefresh, VisionConfig, WorkspaceDiffSummary } from "./types";
 
 export async function fetchBootstrap(
@@ -159,6 +159,22 @@ export async function fetchDiagnostics(endpoint: string): Promise<DiagnosticsSta
     });
   }
   return requestJson<DiagnosticsStatus>(`${endpoint}/api/app/diagnostics`);
+}
+
+export async function reportChatStorageFailure(cause: unknown): Promise<void> {
+  const error = cause instanceof Error ? cause : undefined;
+  const failure = {
+    name: error?.name ?? typeof cause,
+    message: error?.message ?? String(cause),
+    stack: error?.stack,
+    status: cause instanceof ApiError ? cause.status : undefined,
+    code: cause instanceof ApiError ? cause.code : undefined,
+  };
+  if (hasTauriInternals()) {
+    await invokeTauriWithAbort("report_chat_storage_failure", { failure });
+    return;
+  }
+  console.error("Frontend chat storage failed.", cause);
 }
 
 export async function updateDiagnostics(

@@ -28,6 +28,7 @@ mod backend;
 #[cfg(windows)]
 mod capture_helper;
 mod chat_snapshot_paging;
+mod chat_storage_diagnostics;
 mod chat_file_open;
 mod chatgpt_oauth;
 mod commands;
@@ -45,6 +46,7 @@ mod webview_chrome;
 use approval_notification_windows::*;
 use backend::*;
 use chat_file_open::open_chat_file;
+use chat_storage_diagnostics::{report_chat_storage_failure, ChatStorageLog};
 use chatgpt_oauth::{
     chatgpt_oauth_activate, chatgpt_oauth_cancel, chatgpt_oauth_login, chatgpt_oauth_logout,
     chatgpt_oauth_models, chatgpt_oauth_status,
@@ -146,6 +148,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .manage(backend_state)
         .manage(vsk_paths)
+        .manage(ChatStorageLog::default())
         .setup(|app| {
             start_managed_backend_early(app.handle()).map_err(std::io::Error::other)?;
             let config = app
@@ -326,6 +329,7 @@ fn main() {
             cancel_chat_input_prediction,
             fetch_data_root,
             fetch_diagnostics,
+            report_chat_storage_failure,
             fetch_doctor,
             fix_doctor_check,
             fetch_external_agent_connectors,

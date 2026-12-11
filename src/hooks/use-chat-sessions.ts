@@ -2,7 +2,7 @@ import { materializeLiveTurns } from "../lib/live-chat-turn";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { fetchChatCatalog, fetchChatRecord, saveChatRecord, type ChatCatalogEntry, type ChatSaveReceipt, type ChatRecoveryMarker, type ChatSourceRevision, type StoredChats } from "../lib/api";
-import { deleteChatPermanentlyApi } from "../lib/api/app";
+import { deleteChatPermanentlyApi, reportChatStorageFailure } from "../lib/api/app";
 import { ApiError } from "../lib/api/http";
 import type { ProjectRecycleResult } from "../lib/api/project";
 import { TEMP_CHATS_COLLAPSE_KEY, type ActiveView } from "../lib/app-view";
@@ -221,7 +221,7 @@ export function useChatSessions({
   const dirtyOwnersRef = useRef(new Map<string, number>());
   const chatsSaveVersionRef = useRef(0);
   const chatSaveFailuresRef = useRef(new Map<string, ChatSaveFailure>());
-  const unattributedChatSaveErrorRef = useRef<ChatStorageError | null>(null);
+  const unattributedChatSaveErrorRef = useRef<(ChatStorageError & { endpoint: string }) | null>(null);
   const chatStorageRetryRef = useRef<Promise<boolean> | null>(null);
   const chatTimestampCacheTimerRef = useRef<number | null>(null);
   const catalogRef = useRef<ChatCatalogEntry[]>([]);
@@ -598,8 +598,9 @@ export function useChatSessions({
   }
 
   function setChatSaveError(cause: unknown, fallback: string) {
-    if (![...chatSaveFailuresRef.current.values()].some((failure) => failure.cause === cause)) {
-      unattributedChatSaveErrorRef.current = { kind: "save", message: chatSaveErrorMessage(cause, fallback, t) };
+    if (![...chatSaveFailuresRef.current.values()].some((failure) => failure.endpoint === endpoint && failure.cause === cause)) {
+      unattributedChatSaveErrorRef.current = { endpoint, kind: "save", message: chatSaveErrorMessage(cause, fallback, t) };
+      void reportChatStorageFailure(cause).catch(() => undefined);
     }
     refreshChatStorageError();
   }
@@ -608,7 +609,9 @@ export function useChatSessions({
     if (chatStorageConflictRef.current || chatPersistenceBlockedRef.current) return;
     const failures = [...chatSaveFailuresRef.current.values()].filter((failure) => failure.endpoint === endpoint);
     const failure = failures.length === 1 ? failures[0] : undefined;
-    const unattributed = unattributedChatSaveErrorRef.current;
+    const unattributed = unattributedChatSaveErrorRef.current?.endpoint === endpoint
+      ? unattributedChatSaveErrorRef.current
+      : null;
     const next: ChatStorageError | null = failures.length
       ? {
           kind: "save",
@@ -625,12 +628,24 @@ export function useChatSessions({
       ? submitted.snapshot[0]?.title?.trim() || catalogRef.current.find((entry) => entry.id === chatId)?.title?.trim() || t("sidebar.newChat")
       : undefined;
     chatSaveFailuresRef.current.set(chatId, { endpoint, version, cause, ownerTitle });
+    void reportChatStorageFailure(cause).catch(() => undefined);
     trackChatForSave(chatId, version);
     refreshChatStorageError();
   }
 
-  function completeChatSave(chatId: string, version: number, clearDirty: boolean) {
-    if (chatSaveFailuresRef.current.get(chatId)?.endpoint === endpoint && chatSaveFailuresRef.current.delete(chatId)) {
+  function completeChatSave(
+    chatId: string,
+    version: number,
+    clearDirty: boolean,
+    previousUnattributedError?: typeof unattributedChatSaveErrorRef.current,
+  ) {
+    const failure = chatSaveFailuresRef.current.get(chatId);
+    const resolvedFailure = failure?.endpoint === endpoint && failure.version <= version
+      && chatSaveFailuresRef.current.delete(chatId);
+    const resolvedUnattributedError = previousUnattributedError?.endpoint === endpoint
+      && unattributedChatSaveErrorRef.current === previousUnattributedError;
+    if (resolvedUnattributedError) unattributedChatSaveErrorRef.current = null;
+    if (resolvedFailure || resolvedUnattributedError) {
       refreshChatStorageError();
     }
     if (clearDirty && dirtyOwnersRef.current.get(chatId) === version) {
@@ -839,6 +854,7 @@ export function useChatSessions({
   async function settlePendingChatSave(clearDirty = true): Promise<void> {
     const pending = pendingChatSaveRef.current;
     if (!pending || pending.endpoint !== endpoint) return;
+    const previousUnattributedError = unattributedChatSaveErrorRef.current;
     let result: ChatSaveReceipt;
     try {
       result = await saveChatRecord(pending.endpoint, pending.request, pending.saveId);
@@ -873,7 +889,7 @@ export function useChatSessions({
       chatDeletedIdsRef.current.delete(chatId);
       catalogRef.current = catalogRef.current.filter((entry) => entry.id !== chatId);
       setCatalog(catalogRef.current);
-      completeChatSave(chatId, pending.saveVersion, clearDirty);
+      completeChatSave(chatId, pending.saveVersion, clearDirty, previousUnattributedError);
       return;
     }
     const savedDigests = chatDigestsFromPayload(result.chatDigests, snapshot);
@@ -932,7 +948,7 @@ export function useChatSessions({
       setCatalog(catalogRef.current);
     }
     trimOwner(chatId, visibleIdRef.current === chatId);
-    completeChatSave(chatId, pending.saveVersion, clearDirty);
+    completeChatSave(chatId, pending.saveVersion, clearDirty, previousUnattributedError);
     void acknowledgeLocalChatInputs(endpoint, snapshot).catch(() => undefined);
   }
 

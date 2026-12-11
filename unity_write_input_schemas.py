@@ -122,7 +122,9 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "required": ["adjustments"],
         "properties": {
             "projectPath": _PROJECT_PATH_PROPERTY,
-            "avatar": {"type": ["string", "null"], "description": "Avatar path/name accepted by the manual editor. Use the exact scanned avatar path for live edits."},
+            "avatarPath": {"type": ["string", "null"], "description": "Exact scanned Avatar hierarchy path for live edits."},
+            "avatar": {"type": ["string", "null"], "description": "Legacy alias of avatarPath."},
+            "avatar_path": {"type": ["string", "null"], "description": "Legacy alias of avatarPath."},
             "adjustments": {
                 "type": "array", "minItems": 1,
                 "description": "Public manual-editor inputs use snake_case fields; previous_weight is optional metadata, while undo captures the actual current weight.",
@@ -1131,16 +1133,20 @@ for _saved_tool, _saved_id, _saved_alias in (
             _saved_id: {"type": "string", "description": "Required saved tuning record id."},
             _saved_alias: {"type": "string", "description": "Existing alias of " + _saved_id + "."},
             "projectPath": _PROJECT_PATH_PROPERTY,
-            "avatar": {"type": ["string", "null"], "description": "Optional target override; omission uses the saved avatar path/name."},
-            "avatar_path": {"type": ["string", "null"], "description": "Existing context field; it is not a replacement for the saved-record avatar override."},
+            "avatarPath": {"type": ["string", "null"], "description": "Exact Avatar override; omission uses the saved Avatar path/name."},
+            "avatar": {"type": ["string", "null"], "description": "Legacy alias of avatarPath."},
+            "avatar_path": {"type": ["string", "null"], "description": "Existing context field; it is not a replacement for the saved-record Avatar override."},
         },
     }
 EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_run_face_tuning"] = FACE_TUNING_PUBLIC_INPUT_SCHEMA
 EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_undo_blendshapes"] = {
-    "type": "object", "additionalProperties": True, "required": ["avatar_path"],
+    "type": "object", "additionalProperties": True,
+    "anyOf": [{"required": ["avatarPath"]}, {"required": ["avatar_path"]}, {"required": ["avatar"]}],
     "properties": {
         "projectPath": _PROJECT_PATH_PROPERTY,
-        "avatar_path": {"type": "string", "minLength": 1, "description": "Exact avatar path for stored Blendshape undo. This handler requires this snake_case spelling."},
+        "avatarPath": {"type": "string", "minLength": 1, "description": "Exact Avatar path for stored Blendshape undo."},
+        "avatar_path": {"type": "string", "minLength": 1, "description": "Legacy alias of avatarPath."},
+        "avatar": {"type": "string", "minLength": 1, "description": "Legacy alias of avatarPath."},
     },
 }
 EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_rollback_parameters"] = {

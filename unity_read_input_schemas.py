@@ -65,6 +65,7 @@ INVESTIGATION_SCHEMA = {
     "type": ["object", "null"],
     "properties": {
         **{key: {"type": "string"} for key in INVESTIGATION_TEXT_FIELDS},
+        "avatarPath": {"type": "string", "description": "Exact current Avatar hierarchy path for this TODO, when applicable."},
         **{key: {"type": "array", "items": {"type": "string"}} for key in INVESTIGATION_LIST_FIELDS},
         "feedbackRefs": {"type": "array", "items": {"type": "string"}, "description": "Exact questionId, inputId or clientTurnId of user feedback addressed by this investigation."},
         "candidates": {"type": "array", "items": {"type": "object",
@@ -1079,7 +1080,7 @@ FACE_TUNING_PUBLIC_INPUT_SCHEMA = {
     "type": "object", "additionalProperties": True, "required": [],
     "properties": {
         "projectPath": {**_PROJECT_PATH_PROPERTY, "type": ["string", "null"], "description": "Optional project root. Alias: project_path."},
-        "avatar": {"type": ["string", "null"], "description": "Target avatar path/name. Aliases avatar_path and avatarPath must agree when supplied together."},
+        "avatarPath": {"type": ["string", "null"], "description": "Exact Avatar hierarchy path. Legacy avatar and avatar_path must agree if supplied together."},
         "instruction": {"type": ["string", "null"], "description": "Requested face adjustment. Required unless plan_json names an existing local plan JSON file."},
         "source_mode": {"type": "string", "default": "unity_live_export", "description": "Existing input modes: unity_live_export, configured_export, custom_export, mvp_sample. This does not change the execution approval policy."},
         "mock_execute": {"type": ["boolean", "number", "string"], "default": False, "description": "Mock planning only; an approved run rejects mock execution. Preserves existing Pydantic boolean conversion including 0/1 and boolean strings."},
@@ -1095,7 +1096,7 @@ FACE_TUNING_PUBLIC_INPUT_SCHEMA = {
         "filterScope": {"type": ["string", "null"], "description": "Optional scan filter; alias filter_scope."},
     },
 }
-for _face_alias, _face_name in {"project_path": "projectPath", "avatar_path": "avatar", "avatarPath": "avatar", "filter_scope": "filterScope"}.items():
+for _face_alias, _face_name in {"project_path": "projectPath", "avatar_path": "avatarPath", "avatar": "avatarPath", "filter_scope": "filterScope"}.items():
     FACE_TUNING_PUBLIC_INPUT_SCHEMA["properties"][_face_alias] = {
         **FACE_TUNING_PUBLIC_INPUT_SCHEMA["properties"][_face_name], "description": "Existing alias of " + _face_name + ".",
     }

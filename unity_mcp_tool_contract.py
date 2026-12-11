@@ -6,7 +6,7 @@ from typing import Any
 
 CORE_IDENTITY = "vrcforge.unity-core"
 HANDSHAKE_PROTOCOL = "vrcforge.core-handshake.v1"
-PRODUCT_VERSION = "1.12.0-next.5"
+PRODUCT_VERSION = "1.12.0-next.6"
 TOOL_CONTRACT_VERSION = "203"
 PREVIOUS_CORE_TOOL_CONTRACT_VERSION = "194"
 CORE_UPDATE_REQUIRED_MESSAGE = "Unity 里的 VRCForge Core 版本旧了，需要更新"

@@ -668,6 +668,17 @@ class TurnToolDispatch:
         return answered_question
 
 
+def record_write_observation(loop_state, tool, payload, checkpoint_policy, arguments, resolved_target):
+    observation = {"tool": tool, "kind": "write", "status": payload.get("status"),
+                   "result": payload.get("result"), "outcome": payload.get("outcome")}
+    if checkpoint_policy:
+        observation.update(
+            _checkpointUserPolicy=dict(checkpoint_policy), _checkpointWriteArguments=dict(arguments),
+            _checkpointResolvedExecutionTarget=resolved_target,
+        )
+    loop_state.append(observation)
+
+
 def record_shell_observation(loop_state, step_payload, *, command, shell_cwd):
     shell_observation = (
         summarize_owned_shell_result(step_payload.get("result"))

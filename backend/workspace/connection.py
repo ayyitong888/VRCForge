@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from backend.common.values import resolve_local_path
 from backend.workspace import selection
+from backend.tools.avatar_arguments import consistent_avatar_path_argument
 from dashboard_api_models import ConnectionRequest, DashboardRequest, ShaderMaterialPlanRequest
 from dashboard_foundation import runtime_settings_path
 from runtime_settings_safety import load_runtime_settings_safely
@@ -72,16 +73,10 @@ def build_agent_connection_request(params: dict[str, Any]) -> ConnectionRequest:
 
 def build_agent_dashboard_request(params: dict[str, Any]) -> DashboardRequest:
     data = dict(params)
-    snake_avatar = data.pop("avatar_path", None)
-    camel_avatar = data.pop("avatarPath", None)
-    if (
-        snake_avatar is not None
-        and camel_avatar is not None
-        and str(snake_avatar).strip() != str(camel_avatar).strip()
-    ):
-        raise RuntimeError("Conflicting avatar_path and avatarPath values.")
-    if not str(data.get("avatar") or "").strip():
-        data["avatar"] = str(camel_avatar or snake_avatar or "").strip() or None
+    try:
+        data["avatar"] = consistent_avatar_path_argument(data) or None
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
     data.setdefault("settings_path", runtime_settings_path())
     data.setdefault("source_mode", "unity_live_export")
     data.setdefault("mock_execute", False)
