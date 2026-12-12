@@ -5,14 +5,13 @@ import { Button } from "../ui/button";
 import { ChatPositionRail } from "./chat-position-rail";
 import { ChatTranscriptViewport, type TranscriptViewportHandle, type TranscriptViewportRow } from "./chat-transcript-viewport";
 
-type HistoryViewportProps = Pick<ComponentProps<typeof ChatPositionRail>, "markers" | "onLoadTurn" | "onPreviewTurn"> & {
+type HistoryViewportProps = Pick<ComponentProps<typeof ChatPositionRail>, "markers" | "onBeginReading" | "onLoadTurn" | "onPreviewTurn"> & {
   scopeKey: string;
   header: ReactNode;
   footer: ReactNode;
   rows: TranscriptViewportRow[];
   deepLinkAnchor?: { chatId: string; messageId: string; sequence: number };
   onDeepLinkAnchorMissing?: () => void;
-  onInspectActivity?: () => void;
   onRevealConversationItem: (id: string, turnAnchor?: HTMLElement) => boolean;
   conversationEndRef: Ref<HTMLDivElement>;
   conversationViewportRef?: RefObject<TranscriptViewportHandle>;
@@ -24,7 +23,7 @@ type HistoryViewportProps = Pick<ComponentProps<typeof ChatPositionRail>, "marke
 
 export function ChatHistoryViewport({
   scopeKey, header, footer, rows, markers, onLoadTurn, onPreviewTurn,
-  deepLinkAnchor, onDeepLinkAnchorMissing, onInspectActivity, onRevealConversationItem,
+  deepLinkAnchor, onDeepLinkAnchorMissing, onBeginReading, onRevealConversationItem,
   conversationEndRef, conversationViewportRef, onConversationMouseUp,
   onConversationScroll, showScrollToBottom, onScrollToBottom,
 }: HistoryViewportProps) {
@@ -76,7 +75,7 @@ export function ChatHistoryViewport({
     <>
       <div className="relative min-h-0 flex-1">
         <ChatPositionRail
-          markers={markers} onLoadTurn={onLoadTurn} onPreviewTurn={onPreviewTurn}
+          markers={markers} onBeginReading={onBeginReading} onLoadTurn={onLoadTurn} onPreviewTurn={onPreviewTurn}
           scrollContainerRef={historyScrollRef}
           onAlignTurn={onRevealConversationItem}
           onRevealTurn={id => Boolean(viewportRef.current?.scrollToMessage(id, "start"))}
@@ -90,7 +89,7 @@ export function ChatHistoryViewport({
           tabIndex={0}
           onClickCapture={event => {
             if (event.target instanceof Element && event.target.closest('button[data-activity-toggle][aria-expanded="false"]')) {
-              onInspectActivity?.();
+              onBeginReading();
             }
           }}
           onMouseUp={event => {

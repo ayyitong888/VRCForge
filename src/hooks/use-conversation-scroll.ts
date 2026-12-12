@@ -10,6 +10,7 @@ type ActiveScroll = {
   viewport: number;
   order: string[];
   restoring?: boolean;
+  navigation?: AbortSignal;
   frame?: number;
   awaitingRows?: boolean;
 };
@@ -93,6 +94,7 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     const scroll = active.current;
     if (!scroll || scroll.key !== chatKey || scroll.node !== node) return;
     if (!node.clientHeight || !node.clientWidth) return;
+    if (scroll.navigation && !scroll.navigation.aborted) return;
     if (scroll.restoring && !edge) return;
     if (scroll.pinned && !edge && (selectingLatest.current || scroll.height !== node.scrollHeight || scroll.viewport !== node.clientHeight)) {
       // Virtual row measurement can change both the range and the position
@@ -132,6 +134,9 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
       scroll.restoring = !scroll.pinned;
       return;
     }
+    // Virtual list corrections during a jump belong to the selected turn,
+    // not to the outgoing window's saved anchor or a new paging gesture.
+    if (scroll.navigation && !scroll.navigation.aborted) return;
     if (!pageCommitted) onScroll(scroll.node);
     const { node } = scroll;
     if (scroll.pinned) {
@@ -227,11 +232,18 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     resize.current = undefined;
   }, []);
 
-  // Expanding work is an explicit reading action. Anchor before the new content
-  // changes the virtual row height, even when the short transcript was pinned.
-  const beginReading = useCallback(() => {
+  // Detach before expanding work or requesting another turn, even when
+  // the destination hasn't mounted yet.
+  const beginReading = useCallback((navigation?: AbortSignal) => {
     const scroll = active.current;
-    if (!scroll?.pinned || scroll.key !== chatKey) return;
+    if (!scroll || scroll.key !== chatKey) return;
+    if (navigation) {
+      if (scroll.frame) cancelAnimationFrame(scroll.frame);
+      scroll.restoring = false;
+      scroll.awaitingRows = false;
+      scroll.navigation = navigation;
+    }
+    if (!scroll.pinned) return;
     scroll.pinned = false;
     captureReadingPosition(scroll);
     setPinned(false);

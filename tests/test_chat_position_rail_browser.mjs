@@ -33,7 +33,9 @@ function Fixture(){
  window.revealAnchor=messageId=>setAnchor(messageId?{chatId:chat,messageId,sequence:1}:undefined);
  const pages=useChatHistoryPages(location.origin,paged ? chat : '', '',null,'1',paged,true,console.error);
  window.paged=()=>{setChat('persisted');setPaged(true);};
- const scroll=useConversationScroll({chatKey:chat,endRef,scrollToMessage});
+ const scroll=useConversationScroll({chatKey:chat,endRef,scrollToMessage,
+  pageCommit:pages.pageCommit,loadOlder:pages.hasOlder?pages.loadOlder:undefined,
+  loadNewer:pages.hasNewer?pages.loadNewer:undefined,loadLatest:pages.loadLatest,rememberAnchor:pages.rememberAnchor});
  window.switchChat=()=>{setChat('chat-b');setItems([user(100),answer(100),user(101),answer(101)]);};
  window.grow=()=>setItems(s=>s.map((item,i)=>i===s.length-1?{...item,response:{...item.response,plan:{...item.response.plan,...publicReply(item.id,item.response.plan.reply+'\\n\\nExtra streamed content.'.repeat(80))}}}:item));
  window.longAnswer=(i)=>setItems(s=>s.map(item=>item.id==='answer-'+i?{...item,response:{...item.response,plan:{...item.response.plan,...publicReply(i,('Answer '+i+'. Long preview text for independent scrolling. ').repeat(120))}}}:item));
@@ -65,7 +67,7 @@ function Fixture(){
  commands={[]} actions={[]} onAction={noop} disabledReason='' attachments={[]} onAttachFiles={noop} onRemoveAttachment={noop}
  providerLabel='' model='' activeGoal={null} onChangeGoalStatus={noop} goalEndpoint='' projects={[]} onBindProject={noop}
  conversation={paged ? pages.chat?.items ?? [] : items} chatNavigationTurns={paged ? pages.navigationTurns : undefined}
- onLoadNavigationTurn={pages.loadAround} onPreviewNavigationTurn={pages.previewAround}
+ onBeginReading={scroll.beginReading} onLoadNavigationTurn={pages.loadAround} onPreviewNavigationTurn={pages.previewAround}
  queued={[]} agentQuestions={[]} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
  onBackgroundGoalCatchUpRendered={noop} onBackgroundGoalProviderWarningsRendered={noop} onBackgroundGoalCatchUpDismiss={noop} onAnswerQuestion={noop}
  conversationEndRef={endRef} conversationViewportRef={viewportRef} deepLinkAnchor={anchor} onRevealConversationItem={scroll.revealItem}
@@ -324,6 +326,32 @@ try {
   await page.evaluate(() => window.paged());
   await page.waitForFunction(() => document.querySelectorAll("[data-chat-position-marker]").length === 80);
   assert.equal(await page.locator('[data-conversation-item-id="p-3"]').count(), 0);
+  const pendingRead = Promise.withResolvers();
+  const releaseRead = Promise.withResolvers();
+  await page.route("**/api/app/chats?**", async route => {
+    const cursor = JSON.parse(new URL(route.request().url()).searchParams.get("before"));
+    if (cursor?.[1] === "p-42") {
+      pendingRead.resolve();
+      await releaseRead.promise;
+    }
+    await route.continue();
+  });
+  await bottomButton.waitFor({state:"hidden"});
+  await marks.nth(42).press("Enter");
+  await pendingRead.promise;
+  assert.equal(await page.textContent("#pinned"), "false", "leave follow mode before the requested rows mount");
+  const area = await scroller.boundingBox();
+  await page.mouse.move(area.x + 180, area.y + 100);
+  await page.mouse.wheel(0, -120);
+  await page.waitForFunction(() => {
+    const el = document.querySelector("[data-chat-history-scroll]");
+    return el.scrollHeight - el.clientHeight - el.scrollTop > 50;
+  });
+  releaseRead.resolve();
+  await page.waitForLoadState("networkidle");
+  assert.equal(await scroller.locator('[data-conversation-item-id="p-42"]').count(), 0, "a late page cannot undo manual reading");
+  await page.mouse.wheel(0, 600);
+  await bottomButton.waitFor({state:"hidden"});
   await marks.nth(17).hover();
   await page.waitForFunction(() => document.querySelector("[data-chat-position-preview]")?.textContent.includes("Archived answer 17"));
   assert.ok(navigationReads.some(cursor => cursor?.[1] === "p-17" && cursor[2] === "after"));
@@ -358,6 +386,23 @@ try {
   await page.waitForFunction(() => document.querySelector("[data-chat-position-preview]")?.textContent.includes("Archived answer 3"));
   assert.doesNotMatch(await preview.textContent(), /Archived answer 19/);
   assert.ok(navigationReads.some(cursor => cursor?.[1] === "p-3" && cursor[2] === "around"));
+  for (const index of [61, 8]) {
+    const id = "p-" + index;
+    assert.equal(await scroller.locator(`[data-conversation-item-id="${id}"]`).count(), 0);
+    if (index === 61) await marks.nth(index).click();
+    else await marks.nth(index).press("Enter");
+    await page.waitForFunction(id => {
+      const row = document.querySelector(`[data-conversation-item-id="${id}"]`);
+      const el = document.querySelector("[data-chat-history-scroll]");
+      return row && Math.abs(row.getBoundingClientRect().top - el.getBoundingClientRect().top) < 2;
+    }, id);
+    await page.waitForLoadState("networkidle");
+    assert.ok(Math.abs((await scroller.locator(`[data-conversation-item-id="${id}"]`).boundingBox()).y - area.y) < 2,
+      "re-measuring the new window keeps the selected turn aligned");
+  }
+  await bottomButton.click();
+  await bottomButton.waitFor({state:"hidden"});
+  await scroller.locator('[data-conversation-item-id="p-79"]').waitFor();
   assert.deepEqual(errors, []);
   console.log("PASS: workspace rail, 80 turns, click and keyboard jump, reading position, streaming follow, chat switch, narrow layout; restored running summaries stay open until terminal.");
 } finally { await browser?.close(); await new Promise(r => server.close(r)); }

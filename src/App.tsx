@@ -3794,7 +3794,7 @@ export default function App() {
               forkCheckpointId={displayChat?.forkCheckpointId}
               deepLinkAnchor={displayChat?.id === deepLinkAnchor?.chatId ? deepLinkAnchor : undefined}
               onDeepLinkAnchorMissing={notifyDeepLinkAnchorMissing}
-              onInspectActivity={conversationScroll.beginReading}
+              onBeginReading={conversationScroll.beginReading}
               onRevealConversationItem={conversationScroll.revealItem}
               onForkItem={activeChatId && !previewChat ? (itemId) => void forkConversation(activeChatId, itemId) : undefined}
               commands={slashCommands}

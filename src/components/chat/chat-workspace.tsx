@@ -285,7 +285,7 @@ export function ChatWorkspace({
   forkCheckpointId,
   deepLinkAnchor,
   onDeepLinkAnchorMissing,
-  onInspectActivity, onRevealConversationItem,
+  onBeginReading, onRevealConversationItem,
   onForkItem,
   focusInput = false,
   onCancelReply,
@@ -340,7 +340,7 @@ export function ChatWorkspace({
   conversationPendingMessage?: string;
   readOnlyHistory?: boolean;
   chatNavigationTurns?: () => {id: string; preview: string}[] | undefined;
-  onLoadNavigationTurn?: (id: string) => Promise<boolean>;
+  onLoadNavigationTurn?: ComponentProps<typeof ChatHistoryViewport>["onLoadTurn"];
   onPreviewNavigationTurn?: ComponentProps<typeof ChatHistoryViewport>["onPreviewTurn"];
   historyTimelinePageFor?: (item: ConversationItem) => HistoryTimelinePage | undefined;
   prediction?: ComposerPrediction;
@@ -432,7 +432,7 @@ export function ChatWorkspace({
   forkCheckpointId?: string;
   deepLinkAnchor?: { chatId: string; messageId: string; sequence: number };
   onDeepLinkAnchorMissing?: () => void;
-  onInspectActivity?: () => void;
+  onBeginReading: ComponentProps<typeof ChatHistoryViewport>["onBeginReading"];
   onRevealConversationItem: ComponentProps<typeof ChatHistoryViewport>["onRevealConversationItem"];
   onForkItem?: (itemId: string) => void;
   focusInput?: boolean;
@@ -1151,7 +1151,7 @@ export function ChatWorkspace({
           scopeKey={conversationRenderScope} markers={navigationMarkers}
           onLoadTurn={onLoadNavigationTurn} onPreviewTurn={onPreviewNavigationTurn}
           deepLinkAnchor={conversationPending ? undefined : deepLinkAnchor}
-          onInspectActivity={onInspectActivity}
+          onBeginReading={onBeginReading}
           onDeepLinkAnchorMissing={onDeepLinkAnchorMissing} onRevealConversationItem={onRevealConversationItem}
           conversationEndRef={conversationEndRef} conversationViewportRef={conversationViewportRef}
           onConversationMouseUp={readOnlyHistory ? undefined : onConversationMouseUp}
