@@ -179,7 +179,7 @@ const bundle = await build({
           activeRuntimeProjectPath: "",
           sending: false,
           pendingApprovals: 0,
-          setBootstrap: () => {},
+          applyConfirmedHealth: () => {},
           setAgentApprovals: () => {},
           setError: () => {},
         });

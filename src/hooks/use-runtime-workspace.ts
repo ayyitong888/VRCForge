@@ -42,7 +42,7 @@ type UseRuntimeWorkspaceParams = {
   activeRuntimeProjectPath: string;
   sending: boolean;
   pendingApprovals: number;
-  setBootstrap: Dispatch<SetStateAction<AppBootstrap | null>>;
+  applyConfirmedHealth: (target: string, health: AppBootstrap["health"]) => void;
   setAgentApprovals: Dispatch<SetStateAction<AgentApproval[] | null>>;
   setError: Dispatch<SetStateAction<string>>;
   chatForSessionId?: (sessionId: string) => { id: string; title: string } | undefined;
@@ -68,7 +68,7 @@ export function useRuntimeWorkspace({
   activeRuntimeProjectPath,
   sending,
   pendingApprovals,
-  setBootstrap,
+  applyConfirmedHealth,
   setAgentApprovals,
   setError,
   chatForSessionId,
@@ -299,7 +299,7 @@ export function useRuntimeWorkspace({
     setLoadingUnityStatus(true);
     try {
       const payload = await refreshUnityReadiness(target);
-      setBootstrap((current) => (current ? { ...current, health: payload.health } : current));
+      applyConfirmedHealth(target, payload.health);
       setUnityRefreshError("");
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);

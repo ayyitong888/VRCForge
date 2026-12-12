@@ -15,7 +15,7 @@ function Harness(){
   window.state=useRuntimeWorkspace({endpoint:'fixture',runtimeConnected:true,sessionId:selectedSessionId,
     activeRuntimeProjectPath:'fixture-project',activeProjectPath:'fixture-project',sending:false,pendingApprovals:0,
     chatForSessionId:id=>window.fixture.chats?.[id],
-    setBootstrap:noop,setAgentApprovals:noop,setError:noop});
+    applyConfirmedHealth:noop,setAgentApprovals:noop,setError:noop});
   return <div>Runtime notification harness</div>;
 }
 createRoot(document.getElementById('root')).render(<Harness/>);

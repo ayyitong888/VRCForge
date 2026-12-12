@@ -677,7 +677,6 @@ export function useProjectManagement({
     projectPrefs,
     projectPrefsReady,
     loadingProjects,
-    setLoadingProjects,
     projectMenu,
     setProjectMenu,
     renamingProjectPath,

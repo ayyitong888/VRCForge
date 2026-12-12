@@ -99,7 +99,7 @@ def test_project_without_a_session_does_not_load_or_poll_historical_runtime_acti
     assert "rightSidebarCollapsed" not in source
     assert "if (!requestSessionId.trim())" in source
     no_session = source.index("if (!requestSessionId.trim())")
-    fetch_snapshot = source.index("const snapshot = await fetchRuntimeSnapshotOnce", no_session)
+    fetch_snapshot = source.index("let snapshot = await fetchRuntimeSnapshotOnce(snapshotKey, target, params)", no_session)
     assert no_session < fetch_snapshot
     assert "setAgentApprovals(null)" not in source[no_session:fetch_snapshot]
     assert "setAgentApprovals(null);\n  }, [activeRuntimeProjectPath]" not in app
@@ -145,7 +145,7 @@ def test_active_desktop_safety_state_survives_scope_changes_without_loading_hist
     assert "fetchRuntimeSnapshotOnce" not in active_body
 
     no_session = source.index("if (!requestSessionId.trim())", runtime_refresh)
-    snapshot_fetch = source.index("const snapshot = await fetchRuntimeSnapshotOnce", no_session)
+    snapshot_fetch = source.index("let snapshot = await fetchRuntimeSnapshotOnce(snapshotKey, target, params)", no_session)
     no_session_body = source[no_session:snapshot_fetch]
     assert "await refreshActiveDesktopActionState(showError, target)" in no_session_body
     assert "setActiveDesktopActions([])" not in no_session_body
@@ -363,32 +363,16 @@ def test_app_bootstrap_defers_heavy_catalog_and_hydrates_skills_asynchronously()
     skills = _read("src/features/skills/use-skills-workspace-controller.tsx")
     commands = _read("src-tauri/src/commands.rs")
 
-    startup_refresh = app[
-        app.index("async function refreshStartupWithMetrics") : app.index("function resolveBackendReady")
-    ]
-    assert "await refreshWithRetry(target, options);" in startup_refresh
-    assert "scheduleProjectRefresh(target);" not in startup_refresh
-    assert "fetchBootstrap(target, { ...options, deferAgentCatalog: true })" in app
-    assert "const [backgroundRuntimeReady, setBackgroundRuntimeReady] = useState(false);" in app
-    assert "setBackgroundRuntimeReady(true);" in app
-    assert "setBackgroundRuntimeReady(false);" in app
+    connection = _read("src/features/connection/use-runtime-connection.ts")
+    assert "useRuntimeConnection({" in app
     assert "backgroundRuntimeReady," in app
-    assert 'fetchBootstrap(target, { ...options, deferAgentCatalog: true })' in app
     assert "bootstrap?.agentManifest?.skills ?? []" in app
-    assert "const bootstrapRequestSequenceRef = useRef(0)" in app
-    assert "const bootstrapForegroundRequestRef = useRef(0)" in app
-    assert app.count("const sequence = ++bootstrapRequestSequenceRef.current") >= 2
-    assert app.count("sequence !== bootstrapRequestSequenceRef.current") >= 2
-    refresh_start = app.index("async function refresh(target = endpoint")
-    silent_start = app.index("async function refreshSilently", refresh_start)
-    refresh_body = app[refresh_start:silent_start]
-    assert "bootstrapForegroundRequestRef.current = sequence" in refresh_body
-    assert "bootstrapForegroundRequestRef.current === sequence" in refresh_body
-    silent_end = app.index("async function refreshFullHealth", silent_start)
-    silent_body = app[silent_start:silent_end]
-    assert silent_body.index("if (bootstrapForegroundRequestRef.current !== 0)") < silent_body.index(
-        "fetchBootstrap(activeTarget"
-    )
+    assert "await refreshWithRetry(target, options);" in connection
+    assert "scheduleProjectRefresh(target);" not in connection
+    assert "setBackgroundRuntimeReady(true);" in connection
+    assert "setBackgroundRuntimeReady(false);" in connection
+    # The startup and silent refresh replays check actual request flags, order and coalescing.
+    assert "if (!runtimeConnected || !isSkillsActive)" in skills
     assert "deferAgentCatalog: Boolean(options.deferAgentCatalog)" in api
     assert 'url.searchParams.set("deferAgentCatalog", "true")' in api
     assert "defer_agent_catalog: Option<bool>" in commands
@@ -407,8 +391,8 @@ def test_app_bootstrap_defers_heavy_catalog_and_hydrates_skills_asynchronously()
     assert "skillRegistryRequestGateRef.current.isCurrent" in skills
     assert "skillRegistryRequestGateRef.current.endForeground" in skills
     assert "bootstrap.approvalsState?.ok !== false" in app
-    project_refresh = app[
-        app.index("async function refreshProjectList") : app.index("async function refreshWithRetry")
+    project_refresh = connection[
+        connection.index("async function refreshProjectList") : connection.index("async function refreshWithRetry")
     ]
     assert "projectRefreshInFlightRef.current" in project_refresh
     assert "!options.allowDuringStartup" in project_refresh

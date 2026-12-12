@@ -12,7 +12,7 @@ type UseDashboardProjectSelectionParams = {
   navigationOnly?: boolean;
   confirmedProjectPath: string;
   onConfirmedProjectPath?: (projectPath: string) => void;
-  setBootstrap: Dispatch<SetStateAction<AppBootstrap | null>>;
+  applyConfirmedHealth: (target: string, health: AppBootstrap["health"]) => void;
   setError: Dispatch<SetStateAction<string>>;
 };
 
@@ -25,7 +25,7 @@ export function useDashboardProjectSelection({
   navigationOnly = false,
   confirmedProjectPath,
   onConfirmedProjectPath,
-  setBootstrap,
+  applyConfirmedHealth,
   setError,
 }: UseDashboardProjectSelectionParams) {
   const selectionSequenceRef = useRef(0);
@@ -138,7 +138,7 @@ export function useDashboardProjectSelection({
         if (!active || sequence !== selectionSequenceRef.current) {
           return;
         }
-        setBootstrap((current) => (current ? { ...current, health: payload.health } : current));
+        applyConfirmedHealth(endpoint, payload.health);
         setError((current) => (current.toLowerCase().includes("unity") ? "" : current));
       })
       .catch((cause) => {
@@ -151,5 +151,5 @@ export function useDashboardProjectSelection({
     return () => {
       active = false;
     };
-  }, [activeChatId, confirmedProjectPath, endpoint, navigationOnly, projectPath, projectType, runtimeConnected, setBootstrap, setError]);
+  }, [activeChatId, confirmedProjectPath, endpoint, navigationOnly, projectPath, projectType, runtimeConnected, applyConfirmedHealth, setError]);
 }

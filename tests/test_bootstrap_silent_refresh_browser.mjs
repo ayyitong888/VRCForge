@@ -6,16 +6,10 @@ const require = createRequire(import.meta.url);
 const ts = require('typescript');
 const source = await readFile('src/App.tsx', 'utf8');
 const sourceFile = ts.createSourceFile('App.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-function findFunction(name) {
-  let found = null;
-  const visit = (node) => {
-    if (ts.isFunctionDeclaration(node) && node.name?.text === name) found = node.getText(sourceFile);
-    if (!found) ts.forEachChild(node, visit);
-  };
-  visit(sourceFile);
-  assert.ok(found, `App.tsx must define ${name}`);
-  return ts.transpileModule(found, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-}
+const connection = ts.transpileModule(
+  await readFile('src/features/connection/use-runtime-connection.ts', 'utf8'),
+  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
+).outputText;
 
 function deferred() {
   let resolve;
@@ -24,38 +18,40 @@ function deferred() {
 }
 
 function makeHarness() {
-  const bootstrapRequestSequenceRef = { current: 0 };
-  const bootstrapForegroundRequestRef = { current: 0 };
-  const bootstrapSilentRefreshPromiseRef = { current: null };
-  const bootstrapSilentPendingTargetRef = { current: null };
-  const bootstrapSilentActiveTargetRef = { current: null };
   const calls = [];
   const applied = [];
-  const waiters = [];
-  let state = { old: true };
-  const fetchBootstrap = (target) => {
-    const item = deferred();
-    calls.push({ target, item });
-    return item.promise;
+  const noop = () => {};
+  const modules = {
+    react: {
+      useCallback: fn => fn, useEffect: noop, useRef: current => ({ current }),
+      useState(initial) {
+        let current = typeof initial === 'function' ? initial() : initial;
+        return [current, value => {
+          current = typeof value === 'function' ? value(current) : value;
+          if (current?.health) applied.push(current);
+        }];
+      },
+    },
+    'react-i18next': { useTranslation: () => ({ t: key => key }) },
+    '@tauri-apps/api/core': { invoke: async command => command === 'start_backend'
+      ? { mode: 'starting', endpoint: 'endpoint-B' } : undefined },
+    '@tauri-apps/api/event': {},
+    '../../lib/app-runtime': { FALLBACK_ENDPOINT: 'endpoint-A', isTauriRuntime: () => true,
+      isRuntimeSessionVerificationError: () => false },
+    '../../lib/startup-splash': { reportStartupStatus: noop },
+    '../../lib/api': {
+      setAppSessionToken: noop,
+      fetchBootstrap(target, options) {
+        const item = deferred();
+        calls.push({ target, item, options });
+        return item.promise;
+      },
+    },
   };
-  const setBootstrap = (value) => {
-    state = typeof value === 'function' ? value(state) : value;
-    applied.push(state);
-  };
-  const exports = new Function(
-    'endpoint', 'bootstrapRequestSequenceRef', 'bootstrapForegroundRequestRef',
-    'bootstrapSilentRefreshPromiseRef', 'bootstrapSilentPendingTargetRef', 'bootstrapSilentActiveTargetRef',
-    'fetchBootstrap', 'setBootstrap', 'setCachedProjectSnapshot', 'cacheProjectSnapshot',
-    'setStartupIssue', 'setError', 'isRuntimeSessionVerificationError',
-    'handleRuntimeSessionFailure',
-    `${findFunction('refresh')}\n${findFunction('refreshSilently')}\nreturn { refresh, refreshSilently };`,
-  )(
-    'endpoint-A', bootstrapRequestSequenceRef, bootstrapForegroundRequestRef,
-    bootstrapSilentRefreshPromiseRef, bootstrapSilentPendingTargetRef, bootstrapSilentActiveTargetRef,
-    fetchBootstrap, setBootstrap, () => {}, () => {}, () => {}, () => {},
-    () => false, () => {},
-  );
-  return { ...exports, calls, applied, waiters, get state() { return state; }, bootstrapRequestSequenceRef, bootstrapForegroundRequestRef, bootstrapSilentRefreshPromiseRef, bootstrapSilentPendingTargetRef, bootstrapSilentActiveTargetRef };
+  const exports = {};
+  new Function('exports', 'require', 'window', connection)(exports, id => modules[id], {});
+  const actions = exports.useRuntimeConnection({ setError: noop, onEndpointChanged: noop, actionErrorMessage: noop });
+  return { ...actions, calls, applied };
 }
 
 const h = makeHarness();
@@ -81,13 +77,14 @@ steadyPolling.calls[1].item.resolve({ id: 'progress-2', health: { projects: { pr
 await new Promise((resolve) => setImmediate(resolve));
 assert.deepEqual(steadyPolling.applied.map((item) => item.id), ['progress-1', 'progress-2']);
 assert.equal(steadyPolling.calls.length, 3);
-const steadyLatest = steadyPolling.bootstrapSilentRefreshPromiseRef.current;
+
 steadyPolling.calls[2].item.resolve({ id: 'latest', health: { projects: { projects: [] } } });
-await Promise.all([firstPoll, steadyLatest, ...firstPollBurst, ...secondPollBurst]);
+await Promise.all([firstPoll, ...firstPollBurst, ...secondPollBurst]);
 assert.equal(steadyPolling.applied.at(-1).id, 'latest');
 
 const session = makeHarness();
 const oldTarget = session.refreshSilently('endpoint-A');
+await session.startRuntime({ waitForBootstrap: false, retry: true });
 const newTarget = session.refreshSilently('endpoint-B');
 assert.equal(session.calls.length, 1);
 session.calls[0].item.resolve({ id: 'old-session', health: { projects: { projects: [] } } });
@@ -110,10 +107,32 @@ foregroundRace.calls[1].item.resolve({ id: 'foreground', health: { projects: { p
 await foreground;
 await new Promise((resolve) => setImmediate(resolve));
 assert.equal(foregroundRace.calls.length, 3, 'silent trigger during foreground request must run once afterward');
-const latestSilent = foregroundRace.bootstrapSilentRefreshPromiseRef.current;
+
 foregroundRace.calls[2].item.resolve({ id: 'latest-after-foreground', health: { projects: { projects: [] } } });
-await latestSilent;
+await new Promise((resolve) => setImmediate(resolve));
 assert.deepEqual(foregroundRace.applied.map((item) => item.id), ['foreground', 'latest-after-foreground']);
+
+for (const { options } of [...h.calls, ...foregroundRace.calls]) {
+  assert.equal(options.deferAgentCatalog, true);
+  assert.equal(options.includeContinuations, false);
+}
+
+const switching = makeHarness();
+const stale = switching.refreshSilently();
+await switching.startRuntime({ waitForBootstrap: false, retry: true });
+switching.calls[0].item.resolve({ id: 'stale-before-ready', health: {} });
+await stale;
+assert.deepEqual(switching.applied, [], 'old endpoint cannot commit while the new endpoint is starting');
+void switching.refreshSilently('endpoint-A');
+void switching.refresh('endpoint-A');
+assert.equal(switching.calls.length, 1, 'callbacks retained by the previous screen cannot restart reads for A');
+const currentRead = switching.refresh('endpoint-B');
+switching.calls[1].item.resolve({ id: 'new', health: {} });
+await currentRead;
+switching.applyConfirmedHealth('endpoint-A', { stale: true });
+assert.deepEqual(switching.applied.map(item => item.id), ['new'], 'old Unity health must not patch the new endpoint');
+switching.applyConfirmedHealth('endpoint-B', { ok: true });
+assert.equal(switching.applied.at(-1).health.ok, true);
 
 let runBoundaryEffect;
 const findRunBoundaryEffect = (node) => {

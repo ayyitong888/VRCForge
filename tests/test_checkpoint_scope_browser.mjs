@@ -70,7 +70,7 @@ const bundle = await build({
         const workspace = useRuntimeWorkspace({
           endpoint: "http://checkpoint-race.test", runtimeConnected: true, sessionId: "",
           activeRuntimeProjectPath: path, sending: false, pendingApprovals: 0,
-          setBootstrap: noop, setAgentApprovals: noop, setError: noop,
+          applyConfirmedHealth: noop, setAgentApprovals: noop, setError: noop,
         });
         return <section>
           <button onClick={() => setPath("E:/second/Same Name")}>Switch checkpoint project</button>

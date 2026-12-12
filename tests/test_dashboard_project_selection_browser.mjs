@@ -41,7 +41,7 @@ const bundle = await build({
             setNavigations((current) => [...current, path]);
             setProjectPath(path);
           },
-          setBootstrap: () => undefined,
+          applyConfirmedHealth: () => undefined,
           setError: () => undefined,
         });
         return <>

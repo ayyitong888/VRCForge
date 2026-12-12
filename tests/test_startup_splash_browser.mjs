@@ -7,6 +7,20 @@ const { chromium } = createRequire(import.meta.url)(process.env.VRCFORGE_PLAYWRI
 export const splash = "main[data-vrcforge-startup-shell]";
 const statusEvent = "vrcforge-backend-start-status";
 
+async function checkStartupReads(page, retry) {
+  const { starts, bootstrap, catalogs } = await page.evaluate(() => {
+    const { starts, bootstrap, catalogs } = window.startupReplay;
+    return { starts, bootstrap, catalogs };
+  });
+  assert.deepEqual(starts, retry ? [{ retry: false, listeners: 1 }, { retry: true, listeners: 1 }]
+    : [{ retry: false, listeners: 1 }], "register exactly one status listener before starting");
+  assert.equal(bootstrap.length, 1, "only the successful startup reads bootstrap");
+  assert.equal(bootstrap[0].refreshProjects, true);
+  assert.equal(bootstrap[0].deferAgentCatalog, true);
+  assert.equal(bootstrap[0].includeContinuations, false);
+  assert.equal(catalogs, 0, "the first chat screen must not load the Skills catalog");
+}
+
 export async function createStartupBrowserFixture() {
   const server = await createServer({ server: { host: "127.0.0.1", port: 0, strictPort: false, hmr: false } });
   let browser;
@@ -23,6 +37,7 @@ export async function createStartupBrowserFixture() {
       enabled = true,
       reducedMotion = "no-preference",
       listenerFails = false,
+      connected = false,
       debug,
       viewport = { width: 1120, height: 800 },
       beforeNavigate,
@@ -30,12 +45,12 @@ export async function createStartupBrowserFixture() {
     } = {}) {
       const page = await browser.newPage({ viewport, reducedMotion });
       await page.route("**/*", (route) => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
-      await page.addInitScript(({ desktop, enabled, splash, statusEvent, listenerFails }) => {
+      await page.addInitScript(({ desktop, enabled, splash, statusEvent, listenerFails, connected }) => {
         localStorage.setItem("vrcforge_onboarded", "true");
         localStorage.setItem("vrcforge-locale", "en-US");
         if (!enabled) localStorage.setItem("vrcforge_startup_animation", "false");
 
-        const replay = window.startupReplay = { removedAt: null, mountedAtRemoval: false, invoked: 0, phases: [] };
+        const replay = window.startupReplay = { removedAt: null, mountedAtRemoval: false, invoked: 0, phases: [], starts: [], bootstrap: [], catalogs: 0 };
         const observer = new MutationObserver((records) => {
           for (const record of records) {
             if (record.attributeName === "data-startup-phase" && record.target.matches(splash)) {
@@ -71,9 +86,19 @@ export async function createStartupBrowserFixture() {
               return nextId;
             }
             if (command === "start_backend") {
+              replay.starts.push({
+                retry: Boolean(args?.retry),
+                listeners: [...listeners.values()].filter(item => item.event === statusEvent).length,
+              });
               replay.invoked += 1;
               return { mode: "starting", started: true, endpoint: "http://127.0.0.1:8757", message: "starting" };
             }
+            if (connected && command === "fetch_app_bootstrap") {
+              replay.bootstrap.push(args.request);
+              return { ok: true, app: { name: "VRCForge" }, health: { components: {}, projects: { projects: [] } },
+                permission: { pending: [] }, approvals: [], agentCatalogDeferred: true };
+            }
+            if (command === "fetch_skills") replay.catalogs += 1;
             return undefined;
           },
         };
@@ -82,7 +107,7 @@ export async function createStartupBrowserFixture() {
             if (listener.event === statusEvent) handlers.get(listener.handler)({ event: statusEvent, id, payload });
           }
         };
-      }, { desktop, enabled, splash, statusEvent, listenerFails });
+      }, { desktop, enabled, splash, statusEvent, listenerFails, connected });
       await beforeNavigate?.(page);
       const url = debug === undefined ? origin : `${origin}/?startupDebug=${debug}`;
       await page.goto(url, { waitUntil: "domcontentloaded" });
@@ -173,7 +198,7 @@ async function runTests() {
     assertDuration(phaseTime(short, "leaving") - short.paintedAt, 3400, 4300, "3.5 s ready leaves from idle");
     await shortWait.close();
 
-    const delayed = await openStartup();
+    const delayed = await openStartup({ connected: true });
     const framing = await delayed.locator(`${splash} canvas`).evaluate((canvas) => {
       const { width, height } = canvas.getBoundingClientRect();
       return { width, height, fit: getComputedStyle(canvas).objectFit };
@@ -207,9 +232,10 @@ async function runTests() {
     }, { splash, previous: listenText });
     await delayed.evaluate(() => window.startupReplay.send({ ok: true, status: "ready" }));
     await expectDismissed(delayed);
+    await checkStartupReads(delayed, false);
     await delayed.close();
 
-    const exited = await openStartup();
+    const exited = await openStartup({ connected: true });
     const exitedAt = await exited.evaluate(() => {
       const at = performance.now();
       window.startupReplay.send({ ok: false, status: "exited", error: "Fixture process exited with code 7", exitCode: 7, logDir: "fixture/logs" });
@@ -226,6 +252,7 @@ async function runTests() {
     await exited.waitForFunction((count) => window.startupReplay.invoked > count, invoked);
     await exited.evaluate(() => window.startupReplay.send({ ok: true, status: "ready" }));
     await expectDismissed(exited);
+    await checkStartupReads(exited, true);
     await exited.close();
 
     const diagnostics = await openStartup({ beforeNavigate: page =>
