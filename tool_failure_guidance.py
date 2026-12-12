@@ -75,17 +75,44 @@ def validate_failure_guidance(
 def failure_guidance(sources: Sequence[Mapping], *, what: str, why: str,
                      default_next: Mapping | None, surface: str = "internal",
                      declared: Mapping | None = None) -> dict:
-    """Use the originating producer's guidance before projecting older domain receipts."""
-    for source in (sources if declared is None else [declared]):
-        if source is declared or any(key in source for key in ("what", "why", "next")):
-            fields = validate_failure_guidance(source, error=why, surface=surface, warn_if_incomplete=True)
-            route = fields["next"]
-            # Core and gateway share facts with consumers that expose different catalogues.
-            if route.get("method") == "tools/list" and _text(route.get("query")):
-                fields["next"] = search_error(route["query"], surface)
-            elif is_catalogue_search(route):
-                fields["next"] = search_error(route["arguments"]["query"], surface)
-            return fields
+    """Validate declared receipts as-is. Raw producers contribute facts independently."""
+    if declared is not None:
+        fields = validate_failure_guidance(declared, error=why, surface=surface)
+    else:
+        keys = ("what", "why", "next")
+        producers = [source for source in sources if any(key in source for key in keys)]
+        if not producers:
+            return validate_failure_guidance(
+                {"what": what, "why": why, "next": _domain_route(sources) or default_next},
+                error=why, surface=surface, warn_if_incomplete=False,
+            )
+        supplied = {}
+        for source in producers:
+            for key in keys:
+                if key in source:
+                    supplied.setdefault(key, source[key])
+        # Only the producer can supply missing facts. A transport's generated
+        # error or summary must not make an incomplete receipt look complete.
+        for source in producers:
+            summary = _text(source.get("summary")) or _text(source.get("errorCode")) or _text(source.get("code"))
+            cause = _text(source.get("error")) or _text(source.get("message"))
+            if summary:
+                supplied.setdefault("what", summary)
+            if cause:
+                supplied.setdefault("why", cause)
+        if "next" not in supplied:
+            supplied["next"] = _domain_route(sources) or default_next
+        fields = validate_failure_guidance(supplied, error=why, surface=surface)
+    route = fields["next"]
+    # Core and gateway share facts with consumers that expose different catalogues.
+    if route.get("method") == "tools/list" and _text(route.get("query")):
+        fields["next"] = search_error(route["query"], surface)
+    elif is_catalogue_search(route):
+        fields["next"] = search_error(route["arguments"]["query"], surface)
+    return fields
+
+
+def _domain_route(sources: Sequence[Mapping]) -> dict | None:
     # The source may offer several independently valid calls. Expose the first
     # executable step and leave its siblings in the original receipt.
     route = None
@@ -106,9 +133,4 @@ def failure_guidance(sources: Sequence[Mapping], *, what: str, why: str,
                     route = instruction(item)
         if route:
             break
-    return validate_failure_guidance(
-        {"what": what, "why": why, "next": route or default_next},
-        error=why,
-        surface=surface,
-        warn_if_incomplete=False,
-    )
+    return route

@@ -91,7 +91,8 @@ export function ChatToolDetail({ locator, status, children }: {
 function FailureReceipt({ step, summary }: { step: Record<string, unknown>; summary: string }) {
   const result = asRecord(step.result);
   const error = step.error ?? result?.error;
-  const lines = [step.summary || summary, error, asRecord(error)?.message, result?.message, step.result];
+  const lines = [step.summary || summary, step.errorCode, result?.errorCode, step.what, result?.what,
+    step.why, result?.why, error, asRecord(error)?.message, result?.message, step.result];
   if (!asAgentShellResult(step.result ?? step)) lines.push(step.stdout, step.stderr, result?.stdout, result?.stderr);
   return <>{[...new Set(lines.filter((line): line is string => typeof line === "string" && !!line.trim()))]
     .map((line, index) => <p key={index} className="whitespace-pre-wrap break-words">{line}</p>)}</>;
