@@ -362,8 +362,8 @@ export function ChatWorkspace({
   onResumeQueue?: () => void;
   onCancelQueue?: () => void;
   onEditQueuedTurn?: (turnId: string) => void | Promise<unknown>;
-  onRemoveQueuedTurn?: (turnId: string) => void;
-  onSteerQueuedTurn?: (turnId: string) => void;
+  onRemoveQueuedTurn?: (turnId: string) => void | Promise<unknown>;
+  onSteerQueuedTurn?: (turnId: string) => void | Promise<unknown>;
   planMode?: boolean;
   onPlanModeChange?: (enabled: boolean) => void;
   agentMode?: AgentMode;

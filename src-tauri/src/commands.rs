@@ -1221,9 +1221,9 @@ pub async fn request_agent_run_cancel(
 #[tauri::command]
 pub async fn record_agent_run_queued(
     request: DesktopAgentRunQueuedRequest,
-) -> Result<serde_json::Value, String> {
-    blocking_backend_json_request(move || {
-        backend_json_request(
+) -> Result<serde_json::Value, BackendJsonErrorEnvelope> {
+    blocking_backend_json_request_with_error_envelope(move || {
+        backend_json_request_with_error_envelope(
             "POST",
             "/api/app/agent/runs/queue".to_string(),
             Some(serde_json::json!({
@@ -1271,13 +1271,13 @@ pub async fn list_agent_run_followups(
 #[tauri::command]
 pub async fn cancel_agent_run_followup(
     request: DesktopAgentRunQueueTransitionRequest,
-) -> Result<serde_json::Value, String> {
-    blocking_backend_json_request(move || {
+) -> Result<serde_json::Value, BackendJsonErrorEnvelope> {
+    blocking_backend_json_request_with_error_envelope(move || {
         let queue_id = percent_encode_query_component(request.queue_id.trim());
         if queue_id.is_empty() || request.queue_id.len() > 180 {
-            return Err("Invalid Agent follow-up queue ID.".to_string());
+            return Err(BackendJsonErrorEnvelope::transport("Invalid Agent follow-up queue ID."));
         }
-        backend_json_request(
+        backend_json_request_with_error_envelope(
             "POST",
             format!("/api/app/agent/runs/queue/{queue_id}/cancel"),
             Some(serde_json::json!({

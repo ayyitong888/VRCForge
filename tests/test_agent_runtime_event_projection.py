@@ -90,6 +90,15 @@ def test_shell_runtime_turn_projection_is_bounded_and_drops_internal_state() -> 
 
 
 def test_runtime_turn_projection_preserves_bounded_context_usage() -> None:
+    cache_stats = {
+        "steady": {"requestCount": 2, "coveredRequestCount": 1, "inputTokens": 24573, "cacheReadTokens": 13824},
+        "recent": {"requestCount": 3, "coveredRequestCount": 2, "inputTokens": 44773, "cacheReadTokens": 13824},
+        "requests": [
+            {"ordinal": 21, "inputTokens": 20200, "cacheReadTokens": 0},
+            {"ordinal": 22, "inputTokens": 14573, "cacheReadTokens": 13824},
+            {"ordinal": 23, "inputTokens": 10000, "cacheReadTokens": None},
+        ],
+    }
     projected = project_runtime_turn_event(
         {
             "continuationSource": "question_answered",
@@ -106,6 +115,7 @@ def test_runtime_turn_projection_preserves_bounded_context_usage() -> None:
                 "requestCount": 3,
                 "priorRequestCount": 20,
                 "cacheReadTokens": 13824,
+                "cacheStats": cache_stats,
                 "cacheUsageComplete": True,
                 "coverage": {
                     "planner": {"requestCount": 2, "reportedRequestCount": 2, "complete": True},
@@ -127,6 +137,8 @@ def test_runtime_turn_projection_preserves_bounded_context_usage() -> None:
     assert projected["contextUsage"]["totalTokens"] == 44921
     assert projected["contextUsage"]["priorRequestCount"] == 20
     assert projected["contextUsage"]["cacheReadTokens"] == 13824
+    assert projected["contextUsage"]["cacheStats"] == cache_stats
+    assert project_runtime_turn_event(projected)["contextUsage"]["cacheStats"] == cache_stats
     assert projected["contextUsage"]["coverage"]["planner"]["complete"] is True
     assert projected["contextUsage"]["coverage"]["planner"]["reportedRequestCount"] == 2
     assert projected["contextUsage"]["coverage"]["compaction"] == {"requestCount": 3, "complete": False}

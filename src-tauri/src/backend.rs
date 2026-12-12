@@ -469,11 +469,7 @@ pub(crate) fn backend_json_request_with_error_envelope(
         } else {
             http_request.call()
         };
-        hard_transport_code = match &response {
-            Err(ureq::Error::Transport(error)) => request_transport_error_code(error),
-            _ => None,
-        };
-        app_api_response_from_ureq(response)
+        app_api_response_with_transport_code(response, &mut hard_transport_code)
     })
     .map_err(|detail| BackendJsonErrorEnvelope::typed_transport(detail, hard_transport_code))?;
     if response.ok {
@@ -486,16 +482,22 @@ pub(crate) fn backend_json_request_with_error_envelope(
     }
 }
 
-fn request_transport_error_code(error: &ureq::Transport) -> Option<&'static str> {
+fn io_transport_error_code(kind: std::io::ErrorKind) -> Option<&'static str> {
     use std::io::ErrorKind;
+    match kind {
+        ErrorKind::TimedOut | ErrorKind::WouldBlock => Some("runtime_transport_timeout"),
+        ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::ConnectionRefused
+        | ErrorKind::NotConnected | ErrorKind::BrokenPipe => Some("runtime_unreachable"),
+        _ => None,
+    }
+}
+
+fn request_transport_error_code(error: &ureq::Transport) -> Option<&'static str> {
     let mut source = std::error::Error::source(error);
     while let Some(cause) = source {
         if let Some(io) = cause.downcast_ref::<std::io::Error>() {
-            match io.kind() {
-                ErrorKind::TimedOut | ErrorKind::WouldBlock => return Some("runtime_transport_timeout"),
-                ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::ConnectionRefused
-                | ErrorKind::NotConnected | ErrorKind::BrokenPipe => return Some("runtime_unreachable"),
-                _ => {}
+            if let Some(code) = io_transport_error_code(io.kind()) {
+                return Some(code);
             }
         }
         source = cause.source();
@@ -575,6 +577,45 @@ mod memory_review_backend_error_tests {
                 panic!("expected one transport error");
             };
             assert_eq!(request_transport_error_code(&error), expected);
+        }
+    }
+
+    #[test]
+    fn queue_commands_preserve_transport_rejections_across_tauri_ipc() {
+        use crate::commands::{cancel_agent_run_followup, record_agent_run_queued};
+        use serde_json::{from_value, json, Value};
+        use std::io::ErrorKind;
+        use tauri::ipc::InvokeResponse;
+
+        // The enqueue future must carry the typed error. Do not send it to a live backend.
+        fn typed_command(_: impl std::future::Future<Output = Result<Value, BackendJsonErrorEnvelope>>) {}
+        typed_command(record_agent_run_queued(
+            from_value(json!({"clientTurnId": "turn"})).unwrap(),
+        ));
+        let invalid = cancel_agent_run_followup(from_value(json!({"queueId": "", "sessionId": "s"})).unwrap());
+        let InvokeResponse::Err(rejection) = InvokeResponse::from(tauri::async_runtime::block_on(invalid)) else {
+            panic!("Tauri unexpectedly accepted an empty queue ID");
+        };
+        assert_eq!(rejection.0["errorType"], "backendJsonError");
+        assert_eq!(rejection.0["detail"], "Invalid Agent follow-up queue ID.");
+
+        let expected: Value = serde_json::from_str(include_str!("../../tests/fixtures/queue-ipc-errors.json")).unwrap();
+        for (kind, key) in [
+            (ErrorKind::TimedOut, "timeout"),
+            (ErrorKind::WouldBlock, "timeout"),
+            (ErrorKind::ConnectionReset, "disconnected"),
+        ] {
+            let result = tauri::async_runtime::block_on(super::blocking_backend_json_request_with_error_envelope(move || {
+                let mut code = None;
+                let body = Err(std::io::Error::new(kind, "Queue transport failed."));
+                super::app_api_response_from_parts(200, body, &mut code)
+                    .map(|response| response.body)
+                    .map_err(|detail| BackendJsonErrorEnvelope::typed_transport(detail, code))
+            }));
+            let InvokeResponse::Err(rejection) = InvokeResponse::from(result) else {
+                panic!("Tauri unexpectedly resolved the failed queue operation");
+            };
+            assert_eq!(rejection.0, expected[key]);
         }
     }
 
@@ -1753,18 +1794,22 @@ pub(crate) fn percent_encode_query_component(value: &str) -> String {
 pub(crate) fn app_api_response_from_ureq(
     result: Result<ureq::Response, ureq::Error>,
 ) -> Result<AppApiResponse, String> {
-    match result {
-        Ok(response) => {
-            let status = response.status();
-            app_api_response_from_parts(status, app_api_response_body_from_ureq(response))
+    app_api_response_with_transport_code(result, &mut None)
+}
+
+fn app_api_response_with_transport_code(
+    result: Result<ureq::Response, ureq::Error>,
+    transport_code: &mut Option<&'static str>,
+) -> Result<AppApiResponse, String> {
+    let (status, response) = match result {
+        Ok(response) => (response.status(), response),
+        Err(ureq::Error::Status(status, response)) => (status, response),
+        Err(ureq::Error::Transport(error)) => {
+            *transport_code = request_transport_error_code(&error);
+            return Err(format!("VRCForge runtime is not reachable at {BACKEND_ENDPOINT}: {error}"));
         }
-        Err(ureq::Error::Status(status, response)) => {
-            app_api_response_from_parts(status, app_api_response_body_from_ureq(response))
-        }
-        Err(ureq::Error::Transport(error)) => Err(format!(
-            "VRCForge runtime is not reachable at {BACKEND_ENDPOINT}: {error}"
-        )),
-    }
+    };
+    app_api_response_from_parts(status, app_api_response_body_from_ureq(response), transport_code)
 }
 
 fn app_tool_detail_from_response(response: ureq::Response) -> Result<AppApiResponse, String> {
@@ -1857,6 +1902,7 @@ mod app_api_response_tests {
                 std::io::ErrorKind::InvalidData,
                 "stream did not contain valid UTF-8",
             )),
+            &mut None,
         ) {
             Ok(_) => panic!("invalid UTF-8 must remain a read error"),
             Err(error) => error,
@@ -1869,8 +1915,12 @@ mod app_api_response_tests {
 pub(crate) fn app_api_response_from_parts(
     status: u16,
     body_result: Result<String, std::io::Error>,
+    transport_code: &mut Option<&'static str>,
 ) -> Result<AppApiResponse, String> {
-    let text = body_result.map_err(|error| format!("unable to read runtime response: {error}"))?;
+    let text = body_result.map_err(|error| {
+        *transport_code = io_transport_error_code(error.kind());
+        format!("unable to read runtime response: {error}")
+    })?;
     let (body, ok) = if text.trim().is_empty() {
         (serde_json::json!({}), (200..300).contains(&status))
     } else {

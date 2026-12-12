@@ -1,0 +1,16 @@
+{
+  "timeout": {
+    "errorType": "backendJsonError",
+    "status": 0,
+    "detail": "unable to read runtime response: Queue transport failed.",
+    "code": "runtime_transport_timeout",
+    "failureChannel": "hardError"
+  },
+  "disconnected": {
+    "errorType": "backendJsonError",
+    "status": 0,
+    "detail": "unable to read runtime response: Queue transport failed.",
+    "code": "runtime_unreachable",
+    "failureChannel": "hardError"
+  }
+}
