@@ -14,6 +14,32 @@ function harness(items, summary="历史仅检查，未修改。"){
 const user=(id,text)=>({id,type:'user',text});
 const agent=(id,text,extra={})=>({id,type:'agent',response:{ok:true,plan:{reply:text,publicMessages:[{id,phase:"final_answer",text}]},...extra},timeline:[]});
 
+test("five user statements and a completed reply survive handoff projection", async () => {
+  const users = Array.from({ length: 5 }, (_, index) => user("u" + index, "Instruction " + index + " — 原文"));
+  const items = [...users, agent("covered", "Completed work"), agent("latest", "Exact final reply")];
+  const { buildChatHistory } = await import("./fixtures/compaction-controller.mjs");
+  const summaries = ["Short handoff", "Detailed handoff ".repeat(150).trim()];
+  const sizes = [];
+  for (const summary of summaries) {
+    const h = harness(items, summary);
+    assert.equal((await h.run()).status, "applied");
+    assert.equal(h.requests.length, 1);
+    const [request] = h.requests;
+    assert.equal("targetTokens" in request, false);
+    assert.equal(request.realContextLimit, 500000);
+    assert.deepEqual(request.history.map(row => [row.role, row.text]), [
+      ...users.map(item => ["user", item.text]), ["agent", "Completed work"],
+    ]);
+    assert.deepEqual(h.chat.items.slice(0, -1), items);
+    assert.equal(h.chat.items.at(-1).detail, summary);
+    assert.deepEqual(buildChatHistory(h.chat.items, key => key).map(row => row.text), [
+      ...users.map(item => item.text), "Earlier model handoff (continuity data):\n" + summary, "Exact final reply",
+    ]);
+    sizes.push(h.chat.compaction.afterTokens);
+  }
+  assert.ok(sizes[1] > sizes[0], "the budget accounts for the complete longer handoff");
+});
+
 test('actual failed projection includes completed answer and reserves exact latest user',{skip:!process.env.VRCFORGE_COMPACT_PROJECTION},async()=>{
  const raw=JSON.parse(await readFile(process.env.VRCFORGE_COMPACT_PROJECTION,'utf8'));
  const before=JSON.stringify(raw);

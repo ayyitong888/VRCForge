@@ -455,6 +455,9 @@ try {
       theme: options.theme, palette: options.palette });
     await page.route("**/*", async (route) => {
       const url = new URL(route.request().url());
+      if (options.catalogReads && ["/api/app/bootstrap", "/api/app/skills"].includes(url.pathname)) {
+        options.catalogReads.push([url.pathname, url.searchParams.get("deferAgentCatalog")]);
+      }
       if (url.origin === origin || url.origin === base) return route.continue();
       if (url.origin !== "http://127.0.0.1:8757") return route.abort();
       const response = await route.fetch({ url: base + url.pathname + url.search });
@@ -465,6 +468,15 @@ try {
     await page.locator("[data-chat-composer-dock] textarea:not([disabled])").first().waitFor();
     return page;
   };
+
+  if (issue === "startup-catalog") {
+    const reads = [];
+    const page = await open(false, "", { catalogReads: reads });
+    assert.deepEqual(reads, [["/api/app/bootstrap", "true"]],
+      "the first usable chat defers the catalog and does not start an extra registry read");
+    await page.unrouteAll({ behavior: "wait" });
+    await page.close();
+  }
 
   const openList = async (page) => {
     const list = page.locator("[data-vrcforge-subagent-sidebar-list]");

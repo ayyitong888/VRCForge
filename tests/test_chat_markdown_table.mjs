@@ -9,13 +9,14 @@ import { build } from "esbuild";
 const root = resolve(import.meta.dirname, "..");
 const text = process.env.VRCFORGE_MARKDOWN_TABLE_FIXTURE
   ? readFileSync(process.env.VRCFORGE_MARKDOWN_TABLE_FIXTURE, "utf8").split("\n").filter((line) => line.startsWith("|")).join("\n")
-  : "| Item | First | Second | Judgment |\n|---|---|---|---|\n| Version | Current release | Older release | Different version |\n| Tools | Available | Available | Same |\n| Notes | Longer description | Shorter description | Documentation differs |";
+  : "| Item | First | Second | Judgment |\n|---|---|---|---|\n| Version | Current release | Older release | **Different** `version` |\n| Tools | Available | Available | Same |\n| Notes | Longer description | Shorter description | Documentation differs |";
 const bundle = await build({ stdin: { contents: 'import React from "react"; import {renderToStaticMarkup} from "react-dom/server"; import {ChatMarkdown} from "./src/components/chat/chat-markdown"; export const render=(text)=>renderToStaticMarkup(React.createElement(ChatMarkdown,{text}));', loader: "tsx", resolveDir: root }, bundle: true, write: false, platform: "node", format: "cjs", jsx: "automatic", external: ["react", "react-dom/server", "react/jsx-runtime"] });
 const filename = resolve(root, "tests/table-render.cjs");
 const fixture = new Module(filename);
 fixture.paths = Module._nodeModulePaths(root);
 fixture._compile(bundle.outputFiles[0].text, filename);
 const markup = fixture.exports.render(text);
+assert.doesNotMatch(fixture.exports.render("First | second | **third**"), /<table\b/);
 const temp = mkdtempSync(resolve(tmpdir(), "vrcforge-table-"));
 const { chromium } = createRequire(import.meta.url)(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
 let browser;
@@ -25,6 +26,11 @@ try {
   browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
   const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
   await page.setContent(`<style>${readFileSync(cssPath, "utf8")}</style><main style="width:900px;margin:24px;font-size:14px">${markup}</main>`);
+  if (!process.env.VRCFORGE_MARKDOWN_TABLE_FIXTURE) {
+    const lastCell = page.locator("tbody tr").first().locator("td").last();
+    assert.equal(await lastCell.locator("strong").textContent(), "Different");
+    assert.equal(await lastCell.locator("code").textContent(), "version");
+  }
   const rows = await page.locator("tbody tr").evaluateAll((rows) => rows.map((row) => [...row.cells].map((cell) => ({ border: getComputedStyle(cell).borderBottomWidth, width: cell.getBoundingClientRect().width }))));
   const evidence = process.env.VRCFORGE_MARKDOWN_EVIDENCE_DIR;
   if (evidence) {

@@ -264,6 +264,34 @@ try {
   assert.equal((await state()).error, cleanupFailure.error, "an explicit negative cleanup receipt is also a partial success");
   assert.deepEqual(chats, [], "runtime refusal cannot undo the committed deletion");
 
+  // Recreate the same id through the public draft action before the failed save settles.
+  chats = [makeChat("chat-reused", "old-session", "Original")];
+  await page.reload();
+  await page.waitForFunction(() => window.sessions?.chatStorageReady === true);
+  await page.evaluate(() => window.sessions.loadChatOwner("chat-reused"));
+  const cleanupBeforeFailure = runtimeDeletes.length;
+  let rejectDeletion;
+  const pending = new Promise(resolve => { rejectDeletion = resolve; });
+  await page.route(single, async route => {
+    await pending;
+    await route.fulfill({ status: 422, json: { detail: "chat patch invalid" } });
+  });
+  const deleting = page.waitForRequest(request => request.url() === single && request.postDataJSON().delete);
+  await page.evaluate(() => { window.deleting = window.sessions.deleteChatPermanently("chat-reused"); });
+  await deleting;
+  await page.evaluate(() => {
+    const uuid = crypto.randomUUID;
+    crypto.randomUUID = () => "reused";
+    try { window.sessions.createLinkedDraft("", "general"); }
+    finally { crypto.randomUUID = uuid; }
+  });
+  rejectDeletion();
+  await page.evaluate(() => window.deleting);
+  await page.waitForFunction(() => window.sessions.chatStorageError?.kind === "save");
+  assert.deepEqual(await page.evaluate(() => window.sessions.chats.map(chat => [chat.id, chat.sessionId, chat.items])),
+    [["chat-reused", "", []]], "rollback cannot duplicate or replace the new draft with the old snapshot");
+  assert.equal(runtimeDeletes.length, cleanupBeforeFailure, "a failed durable delete never clears runtime history");
+
   console.log("PASS stable rejection, explicit retry, scoped stale-delete reconciliation, and runtime cleanup ownership");
 } finally {
   await browser?.close();
