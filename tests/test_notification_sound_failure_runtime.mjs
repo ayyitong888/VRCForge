@@ -3,14 +3,15 @@ import test from 'node:test';
 import { build } from 'esbuild';
 import { readFile, writeFile, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 
 const root = process.cwd();
-const source = await readFile('src/hooks/use-runtime-workspace.ts', 'utf8');
+const source = await readFile('src/features/attention/use-question-notifications.ts', 'utf8');
 const start = source.indexOf('  function notifyPendingAgentQuestions(');
-const end = source.indexOf('  async function refreshUnityStatus(', start);
+const end = source.indexOf('  return notifyPendingAgentQuestions;', start);
 assert(start > 0 && end > start);
-const directory = await mkdtemp(path.resolve('local-review/notification-failure-test-'));
+const directory = await mkdtemp(path.join(tmpdir(), 'notification-failure-test-'));
 const bundle = await build({ stdin: { resolveDir: root, loader: 'ts', contents: `
 import { isTauriRuntime } from './src/lib/app-runtime';
 import { isBlockingAgentQuestion, saveAgentQuestionNotificationIds, shouldStartAgentQuestionNotification, normalizeAgentQuestionNotificationBody, markAgentQuestionNotificationDelivered, showAgentQuestionNotification } from './src/lib/agent-question-notifications';
@@ -19,7 +20,7 @@ import { normalizeRuntimeNotificationText } from './src/lib/runtime-attention';
 export { showApprovalNotification } from './src/lib/approval-notifications';
 export { notifyBackgroundGoal } from './src/lib/background-goal-notifications';
 export function questionFixture() {
- const agentQuestionNotificationIdsRef = {current:new Set<string>()}, agentQuestionNotificationInflightRef = {current:new Set<string>()}, agentQuestionNotificationStatusRef = {current:new Map<string,string>()};
+ const delivered = new Set<string>(), agentQuestionNotificationInflightRef = {current:new Set<string>()}, agentQuestionNotificationStatusRef = {current:new Map<string,string>()};
  const chatForSessionId = () => ({id:'chat-stub'}), t = (key:string) => key;
  ${source.slice(start, end)}
  return { notifyPendingAgentQuestions, agentQuestionNotificationInflightRef };

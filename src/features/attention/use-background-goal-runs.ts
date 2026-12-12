@@ -7,13 +7,13 @@ import type {
   AgentGoalDelivery,
   AgentGoalProviderWarning,
   AgentGoalRenderedRecap,
-} from "../lib/api";
+} from "../../lib/api";
 import {
   acknowledgeAgentGoalBackgroundState,
   fetchAgentGoalBackgroundState,
-} from "../lib/api";
-import { notifyBackgroundGoal } from "../lib/background-goal-notifications";
-import { useGoalWake } from "./use-goal-wake";
+} from "../../lib/api";
+import { notifyBackgroundGoal } from "../../lib/background-goal-notifications";
+import { useGoalWake } from "../../hooks/use-goal-wake";
 
 const BACKGROUND_STATE_POLL_MS = 30_000;
 

@@ -259,12 +259,12 @@ const bundle = await build({
       name: "stop-settlement-stubs",
       setup(plugin) {
         plugin.onResolve({ filter: /^(?:\.\.\/){1,2}lib\/api$/ }, (args) =>
-          /use-runtime-(workspace|snapshot)\.ts$/.test(args.importer) ? { path: "api-stub", namespace: "stub" } : undefined,
+          /use-runtime-(workspace|snapshot|notifications)\.ts$/.test(args.importer) ? { path: "api-stub", namespace: "stub" } : undefined,
         );
-        plugin.onResolve({ filter: /^\.\.\/lib\/api\/agent-runtime$/ }, (args) =>
-          /use-runtime-(workspace|snapshot)\.ts$/.test(args.importer) ? { path: "agent-runtime-stub", namespace: "stub" } : undefined,
+        plugin.onResolve({ filter: /^(?:\.\.\/){1,2}lib\/api\/agent-runtime$/ }, (args) =>
+          /use-runtime-(workspace|snapshot|notifications)\.ts$/.test(args.importer) ? { path: "agent-runtime-stub", namespace: "stub" } : undefined,
         );
-        plugin.onResolve({ filter: /^\.\.\/lib\/notification-sound-delivery$/ }, () => ({ path: "sound-stub", namespace: "stub" }));
+        plugin.onResolve({ filter: /^(?:\.\.\/){1,2}lib\/notification-sound-delivery$/ }, () => ({ path: "sound-stub", namespace: "stub" }));
         plugin.onLoad({ filter: /^api-stub$/, namespace: "stub" }, () => ({
           loader: "js",
           contents: `

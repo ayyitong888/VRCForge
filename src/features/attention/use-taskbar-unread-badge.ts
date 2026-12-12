@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef } from "react";
 import { Image } from "@tauri-apps/api/image";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { isTauriRuntime } from "../lib/app-runtime";
-import { countTaskbarAttention, type TaskbarAttention } from "../lib/taskbar-attention";
+import { isTauriRuntime } from "../../lib/app-runtime";
+import { countTaskbarAttention, type TaskbarAttention } from "../../lib/taskbar-attention";
 
 function drawBadge(label: string, primary: string, foreground: string): ImageData {
   const canvas = document.createElement("canvas");

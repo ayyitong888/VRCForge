@@ -11,7 +11,7 @@ import i18n from 'i18next';
 import {initReactI18next} from 'react-i18next';
 import {useChatSessions} from './src/hooks/use-chat-sessions';
 import {useWindowTheme} from './src/features/theme/use-window-theme';
-import {useTaskbarUnreadBadge} from './src/hooks/use-taskbar-unread-badge';
+import {useTaskbarUnreadBadge} from './src/features/attention/use-taskbar-unread-badge';
 import {pendingQuestionReviewTargets} from './src/lib/runtime-scope';
 await i18n.use(initReactI18next).init({lng:'en',resources:{en:{translation:{}}}});
 let label, rid = 0;
@@ -97,9 +97,11 @@ try {
   assert.deepEqual(await page.evaluate(() => window.fixture.sessions.chats.map((chat) => chat.lastViewedAt ?? null)), [null, null]);
   await page.evaluate(() => window.focusChatWindow());
   await expectBadge('1');
+  assert.deepEqual(await page.evaluate(() => window.fixture.sessions.chats.map(chat => chat.lastViewedAt ?? null)), ['a2', null]);
   await page.evaluate(() => window.fixture.setActiveView('settings'));
   await page.evaluate(() => window.fixture.sessions.appendToChat('a', window.fixture.reply('a3')));
   await expectBadge('2');
+  assert.deepEqual(await page.evaluate(() => window.fixture.sessions.chats.map(chat => chat.lastViewedAt ?? null)), ['a2', null]);
   await page.evaluate(() => {
     const { sessions, setDeliveries } = window.fixture;
     sessions.openChat(sessions.chats[1]);
