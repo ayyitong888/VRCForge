@@ -47,6 +47,10 @@ Bundled third-party components and notices:
   * License: MIT
   * The upstream license and VRCForge distribution notes are preserved in
     binary release payloads under `licenses/`.
+* socksio
+  * Upstream: https://github.com/sethmlarson/socksio
+  * License: MIT
+  * The backend includes the upstream license in the socksio distribution metadata.
 
 The MCP Core runtime, command catalogue, input schema metadata, and tool result
 contract shipped in `VRCForge.unitypackage` are VRCForge-owned implementations.

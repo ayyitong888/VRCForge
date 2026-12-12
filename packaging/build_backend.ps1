@@ -108,6 +108,7 @@ foreach ($package in $bundledAvatarIndex.packages) {
     --hidden-import winpty `
     --collect-data winpty `
     --copy-metadata pypdfium2 `
+    --copy-metadata socksio `
     --hidden-import tools.vrcforge_agent_mcp_stdio `
     --hidden-import tools.vrcforge_cli `
     --add-data "$bundledGuide;examples/skill-packages/vrcforge-first-run-guide" `

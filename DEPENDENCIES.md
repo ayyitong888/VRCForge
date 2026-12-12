@@ -25,7 +25,7 @@ users receive it from the platform-qualified requirement.
 | `google-genai` | Google AI Studio and Google Vertex AI Gemini calls | Google AI Studio 与 Google Vertex AI Gemini 调用 |
 | `anthropic` | Anthropic Claude calls | Anthropic Claude 调用 |
 | `cryptography` | `.vsk` skill package signing and Ed25519 signature verification | Skill 包签名与验签 |
-| `httpx` | FastAPI test client support | FastAPI 测试客户端支持 |
+| `httpx[socks]` | Provider HTTP clients, SOCKS proxy support via `socksio`, and FastAPI tests | 模型服务 HTTP 客户端、通过 `socksio` 支持 SOCKS 代理，以及 FastAPI 测试 |
 | `pytest` | Local test runner | 本地测试运行器 |
 
 ## Optional local tools / 可选本地工具

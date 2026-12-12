@@ -46,6 +46,16 @@
       "releaseDistributionNotes": "licenses/pywinpty-DISTRIBUTION-NOTES.txt"
     },
     {
+      "name": "socksio",
+      "path": "third_party/socksio",
+      "license": "MIT",
+      "requiredLicenseFile": "LICENSE",
+      "requiredLicenseText": ["MIT License", "Copyright (c) 2019 Seth Michael Larson"],
+      "requiredDistributionNotes": "",
+      "releaseLicenseFiles": ["backend/_internal/socksio-1.0.0.dist-info/LICENSE"],
+      "releaseDistributionNotes": ""
+    },
+    {
       "name": "dnd kit frontend sorting",
       "path": "node_modules/@dnd-kit",
       "license": "MIT",
