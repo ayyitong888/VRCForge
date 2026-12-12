@@ -93,12 +93,10 @@ assert.ok(!panel.includes('t("settings.logRetention")'));
 assert.ok(!panel.includes("retentionDays"));
 assert.ok(panel.includes("data-vrcforge-log-identities"));
 assert.ok(panel.includes("export function DiagnosticIdentityMap"));
-assert.ok(workspace.includes("<DiagnosticIdentityMap status={diagnosticsStatus}"));
-assert.ok(
-  workspace.indexOf('{visibleSection === "developer" && developerOptionsEnabled')
-    < workspace.indexOf("<DiagnosticIdentityMap status={diagnosticsStatus}"),
-  "the local identity map must live only inside the Developer section",
-);
+const developer = await read("src/components/settings/developer-settings-section.tsx");
+assert.ok(developer.includes("<DiagnosticIdentityMap status={diagnosticsStatus}"));
+assert.match(workspace, /visibleSection === "developer" && developerOptionsEnabled \? \(\s*<DeveloperSettingsSection/);
+assert.ok(!workspace.includes("<DiagnosticIdentityMap"));
 assert.ok(!panel.includes("logsDir"));
 
 assert.ok(control.includes("beginDeveloperOptionsChallenge(endpoint)"));

@@ -15,11 +15,8 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),loader:"tsx",contents:
   const c=useSettingsWorkspaceController({endpoint:location.origin,runtimeConnected:true,activeProjectPath:'',
    setActiveView:()=>{},startRuntime:async()=>location.origin,refresh:async()=>{},
    setError:e=>window.errors.push(e)});
-  useEffect(()=>{void c.loadConnectors()},[]);
-  return <CheckpointStoragePanel status={c.connectorStatus} loading={c.loadingConnectors} isDesktop={false}
-   limitInput={c.checkpointArchiveLimitInput} onLimitInputChange={c.setCheckpointArchiveLimitInput}
-   onSaveLimit={()=>void c.saveCheckpointArchiveLimit()} onOpenFolder={()=>{}} onPickDirectory={async()=>''}
-   onDeleteSelected={()=>{}} onRelocate={()=>{}}/>;
+  useEffect(()=>{void c.connectors.onLoadConnectors()},[]);
+  return <CheckpointStoragePanel {...c.storage} />;
  }
  createRoot(document.getElementById('root')).render(<Fixture/>);
 `},bundle:true,write:false,format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"'}});

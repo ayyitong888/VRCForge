@@ -278,7 +278,7 @@ async function waitFor(predicate, label) {
 const baselineModules = new Set([
   "src/App.tsx", "src/components/subagents/sub-agent-sidebar.tsx", "src/hooks/use-composer-draft.ts",
   "src/lib/api/sub-agents.ts", "src/lib/subagent-delegate.ts", "src/lib/subagent-state.ts",
-  ...(issue === "model-settings-entry" ? ["src/components/settings/settings-workspace.tsx"] : []),
+  ...(issue === "model-settings-entry" ? ["src/components/settings/settings-workspace.tsx", "src/hooks/use-settings-workspace-controller.ts"] : []),
   ...(issue === "runtime-review" ? [
     "src/components/runtime/runtime-sidebar.tsx", "src/components/runtime/runtime-sidebar-ui.tsx",
     "src/components/runtime/runtime-pending-items.tsx", "src/components/runtime/project-workbench-sections.tsx",
@@ -572,6 +572,15 @@ try {
         `${provider}: model navigation does not highlight a search result`);
       await page.getByRole("button", { name: "Back to App" }).click();
       await entry.waitFor();
+      await entry.click();
+      await page.getByRole("searchbox", { name: "Search settings" }).fill("API Key");
+      await page.locator('[data-settings-search-result="api:provider.apiKey"]').click();
+      await page.locator('[data-settings-search-match="api:provider.apiKey"]').waitFor();
+      await page.getByRole("button", { name: "Back to App" }).click();
+      await entry.click();
+      await providerPanel.waitFor();
+      assert.equal(await page.locator("[data-settings-search-match]").count(), 0,
+        provider + ": reopening from chat clears the previous API search target");
       await page.close();
     }
   }

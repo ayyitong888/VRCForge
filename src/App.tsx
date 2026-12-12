@@ -41,7 +41,6 @@ import { ChatWorkspace } from "./components/chat/chat-workspace";
 import type { TranscriptViewportHandle } from "./components/chat/chat-transcript-viewport";
 import { ChatToolEndpoint } from "./components/chat/chat-tool-detail";
 import { readChatDialogueForCopy } from "./hooks/use-chat-history-timeline";
-import type { ModelSettingsPanel } from "./components/settings/settings-workspace";
 const SettingsWorkspace = lazy(() =>
   import("./components/settings/settings-workspace").then((module) => ({ default: module.SettingsWorkspace })),
 );
@@ -54,7 +53,6 @@ import { SidebarHoverDrawer } from "./components/workspace/sidebar-hover-drawer"
 import { WorkspaceHeader } from "./components/workspace/workspace-header";
 import { DesktopTitlebar } from "./components/workspace/desktop-titlebar";
 import { ComputerUseActivitySurface } from "./components/runtime/computer-use-activity-surface";
-import type { SettingsSearchSelection } from "./lib/settings-search";
 import { SidebarMenus } from "./components/sidebar/sidebar-menus";
 import { TransientFailureToast } from "./components/ui/transient-failure-toast";
 import { WorkspacePanelLoadingFallback } from "./components/ui/workspace-panel-loading";
@@ -115,12 +113,13 @@ import { useRuntimeWorkspace } from "./hooks/use-runtime-workspace";
 import { useScopedUnityReadiness } from "./hooks/use-scoped-unity-readiness";
 import { activeRuntimeTodoIds } from "./lib/runtime-todo-activity";
 import { projectAgentQuestionContinuation, questionContinuationCancelTarget, questionContinuationDisplay, questionContinuationStatus, runtimeContinuationKey, type RuntimeTurnEvent, useQuestionContinuationActivity, useRuntimeTurnContinuationDelivery } from "./hooks/use-runtime-turn-continuation";
+import { useSettingsNavigation } from "./hooks/use-settings-navigation";
 import { useSettingsWorkspaceController } from "./hooks/use-settings-workspace-controller";
 import { useSessionHandoff } from "./hooks/use-session-handoff";
 import { useSkillsWorkspaceController } from "./features/skills/use-skills-workspace-controller";
 import { useTransientFailureNotice } from "./hooks/use-transient-failure-notice";
 import { useThemeCustomization } from "./hooks/use-theme-customization";
-import { TEMP_CHATS_COLLAPSE_KEY, type ActiveView, type SettingsSection } from "./lib/app-view";
+import { TEMP_CHATS_COLLAPSE_KEY, type ActiveView } from "./lib/app-view";
 import { presentApproval } from "./lib/approval-presentation";
 import type { RuntimePendingItem, RuntimePendingItemTarget } from "./components/runtime/runtime-pending-items";
 import { approvalBelongsToRuntimeScope, filterQuestionsForRuntimeScope, pendingApprovalOwner, pendingApprovalReviewTarget, pendingQuestionReviewTargets, questionBelongsToRuntimeScope, questionContinuationOwner, runtimeProgressOwner, runtimeReviewTargets, runtimeTurnItemForChat } from "./lib/runtime-scope";
@@ -374,9 +373,6 @@ export default function App() {
   const [approvalReveal, setApprovalReveal] = useState<{ chatId: string; approvalId: string } | null>(null);
   const [reviewQuestionReveal, setReviewQuestionReveal] = useState<{ chatId: string; questionId: string } | null>(null);
   const [reviewTurnReveal, setReviewTurnReveal] = useState<{ chatId: string; clientTurnId?: string; turnId?: string } | null>(null);
-  const [activeSettingsSection, setActiveSettingsSection] = useState<SettingsSection>("general");
-  const [settingsSearchSelection, setSettingsSearchSelection] = useState<SettingsSearchSelection | null>(null);
-  const [initialModelSettingsPanel, setInitialModelSettingsPanel] = useState<ModelSettingsPanel>();
   const [runningEnterAction, setRunningEnterAction] = useState(loadRunningEnterAction);
   const [inputPredictionEnabled, setInputPredictionEnabled] = useState(loadInputPredictionEnabled);
   const [inputPredictionModels, setInputPredictionModels] = useState(loadInputPredictionModels);
@@ -580,38 +576,7 @@ export default function App() {
     refresh,
     setError,
   });
-  const {
-    diagnosticsStatus,
-    loadingDiagnostics,
-    exportingSupportBundle,
-    diagnosticsMessage,
-    agentNotes,
-    agentNotesPath,
-    agentNotesLoaded,
-    savingNotes,
-    notesMessage,
-    connectorStatus,
-    loadingConnectors,
-    connectorMessage,
-    checkpointArchiveLimitInput,
-    openSettings,
-    loadDiagnostics,
-    setLogLevel,
-    createSupportBundle,
-    loadConnectors,
-    updateGatewaySettings,
-    saveCheckpointArchiveLimit,
-    openCheckpointArchiveFolder,
-    openLogsFolder,
-    pickCheckpointArchiveDirectory,
-    deleteCheckpointArchives,
-    relocateCheckpointArchives,
-    runConnectorAction,
-    saveNotes,
-    setCheckpointArchiveLimitInput,
-    updateAgentNotes,
-    copyConnectorText,
-  } = useSettingsWorkspaceController({
+  const { openSettings, diagnostics, connectors, storage, instructions } = useSettingsWorkspaceController({
     endpoint,
     runtimeConnected,
     activeProjectPath,
@@ -620,6 +585,11 @@ export default function App() {
     refresh,
     setError,
   });
+  const { connectorStatus } = connectors;
+  const {
+    activeSettingsSection, settingsSearchSelection, initialModelSettingsPanel,
+    openSettingsSection, selectSettingsSearchResult,
+  } = useSettingsNavigation({ activeView, openSettings });
   const {
     skillNames,
     renderSkillsWorkspace,
@@ -3475,15 +3445,6 @@ export default function App() {
     });
   }
 
-  function openSettingsSection(section: SettingsSection = "general", modelPanel?: ModelSettingsPanel) {
-    setSettingsSearchSelection(null);
-    setInitialModelSettingsPanel(modelPanel);
-    setActiveSettingsSection(section);
-    if (activeView !== "settings") {
-      void openSettings();
-    }
-  }
-
   async function createGoalFromSlash(raw: string) {
     const body = raw.replace(/^\/goal\s*/i, "").trim();
     if (!body) {
@@ -4414,8 +4375,8 @@ export default function App() {
     reloadChatStorageState,
     resolveChatStorageConflict,
     reportChatSaveError,
-    exportingSupportBundle,
-    createSupportBundle,
+    exportingSupportBundle: diagnostics.exportingSupportBundle,
+    createSupportBundle: diagnostics.onCreateSupportBundle,
     developerOptionsEnabled,
     openGeneralSettings: () => openSettingsSection("general"),
   });
@@ -4511,10 +4472,7 @@ export default function App() {
           onOpenCheckpoints={() => void openCheckpoints()}
           onOpenSettings={() => openSettingsSection("general")}
           onOpenSettingsSection={openSettingsSection}
-          onSelectSettingsSearchResult={(entry) => {
-            openSettingsSection(entry.section);
-            setSettingsSearchSelection((previous) => ({ entry, requestId: (previous?.requestId || 0) + 1 }));
-          }}
+          onSelectSettingsSearchResult={selectSettingsSearchResult}
           onBackFromSettings={returnFromOnboardingSettings}
           onRefreshProjects={() => void refreshProjectList()}
           onSelectProject={newConversationForProject}
@@ -4706,156 +4664,141 @@ export default function App() {
           ) : activeView === "settings" ? (
             <Suspense fallback={<WorkspacePanelLoadingFallback />}>
               <SettingsWorkspace
-              activeSection={activeSettingsSection}
-              searchSelection={settingsSearchSelection}
-              initialModelSettingsPanel={initialModelSettingsPanel}
-              endpoint={endpoint}
-              developerOptionsEnabled={developerOptionsEnabled}
-              developerOptionsEverEnabled={developerOptionsEverEnabled}
-              computerUseEnabled={computerUseEnabled}
-              computerUseEverEnabled={computerUseEverEnabled}
-              computerUseApps={bootstrap?.advancedSettings?.computerUseApps ?? []}
-              onRemoveDesktopApp={(app) => void saveAdvancedSettings({ removeDesktopApp: app })}
-              backgroundGoalNotificationsEnabled={backgroundGoalNotificationsEnabled}
-              savingAdvancedSettings={savingAdvancedSettings}
-              permission={permission ?? null}
-              loading={loading}
-              runtimeConnected={runtimeConnected}
-              currentLanguage={i18n.language}
-              inputPredictionEnabled={inputPredictionEnabled}
-              inputPredictionProvider={providerSnapshot.provider}
-              inputPredictionModel={inputPredictionModel}
-              effectiveInputPredictionModel={effectivePredictionModel}
-              inputPredictionApiType={apiConfig?.api_type ?? apiConfig?.apiType ?? "auto"}
-              inputPredictionReasoningEffort={predictionReasoningEffort}
-              onInputPredictionReasoningChange={(effort) => {
-                const next = { ...inputPredictionReasoning };
-                if (effort) next[predictionReasoningKey] = effort;
-                else delete next[predictionReasoningKey];
-                setInputPredictionReasoning(next);
-                persistInputPredictionReasoning(next);
-              }}
-              inputPredictionModelOptions={modelOptionsScope
-                && normalizeProviderForContext(modelOptionsScope.provider) === predictionProvider
-                && modelOptionsScope.baseUrl.trim() === savedBaseUrl.trim() ? modelOptions : []}
-              onSaveInputPredictionModel={(model) => {
-                const next = { ...inputPredictionModels };
-                if (model) next[predictionProvider] = model;
-                else delete next[predictionProvider];
-                setInputPredictionModels(next);
-                persistInputPredictionModels(next);
-              }}
-              onInputPredictionChange={(enabled) => {
-                if (!enabled) releasePredictionEndpoint(endpoint);
-                setInputPredictionEnabled(enabled);
-                persistInputPredictionEnabled(enabled);
-              }}
-              runningEnterAction={runningEnterAction}
-              onRunningEnterActionChange={(action) => {
-                setRunningEnterAction(action);
-                persistRunningEnterAction(action);
-              }}
-              themeCustomization={themeCustomization}
-              themeBackgroundError={themeBackgroundError}
-              apiProvider={apiProvider}
-              apiKey={apiKey}
-              apiBaseUrl={apiBaseUrl}
-              apiModel={apiModel}
-              apiType={apiType}
-              savedResolvedApiType={apiConfig?.provider === apiProvider ? apiConfig?.resolvedApiType : undefined}
-              contextWindowRefreshKey={JSON.stringify([
-                apiConfig?.contextWindowSource, apiConfig?.effectiveContextWindow, apiConfig?.contextWindow,
-                contextUsage?.limitKnown ? contextUsage.limit : undefined,
-              ])}
-              selectedModelCapabilities={selectedModelCapabilities}
-              selectedModelCapabilitySource={selectedModelCapabilitySource}
-              apiThinkingLevel={apiThinkingLevel}
-              reasoningVariants={reasoningVariants}
-              apiKeySaved={apiKeySaved}
-              apiConnectionSaved={Boolean(apiConfig?.configured && apiConfig.provider === apiProvider || apiConfig?.savedProviderBaseUrls?.[apiProvider] !== undefined)}
-              savingApiConfig={savingApiConfig}
-              providerConfigurationLocked={chatRunSending || Boolean(apiConfig?.runtimeLocked)}
-              modelOptions={modelOptions}
-              loadingModels={loadingModels}
-              modelsError={modelsError}
-              testingProvider={testingProvider}
-              providerTestMessage={providerTestMessage}
-              providerTestPassed={providerTestPassed}
-              visionConfig={visionConfig}
-              visionProvider={visionProvider}
-              visionApiKey={visionApiKey}
-              visionBaseUrl={visionBaseUrl}
-              visionModel={visionModel}
-              visionEnabled={visionEnabled}
-              savingVisionConfig={savingVisionConfig}
-              diagnosticsStatus={diagnosticsStatus}
-              diagnosticsMessage={diagnosticsMessage}
-              loadingDiagnostics={loadingDiagnostics}
-              exportingSupportBundle={exportingSupportBundle}
-              connectorStatus={connectorStatus}
-              loadingConnectors={loadingConnectors}
-              connectorMessage={connectorMessage}
-              selectedProjectPath={activeProjectPath}
-              memoryReviewRefreshSignal={memoryReviewRefreshSignal}
-              isDesktop={isTauriRuntime()}
-              checkpointArchiveLimitInput={checkpointArchiveLimitInput}
-              agentNotes={agentNotes}
-              agentNotesLoaded={agentNotesLoaded}
-              agentNotesPath={agentNotesPath}
-              notesMessage={notesMessage}
-              savingNotes={savingNotes}
-              compactDebugEntries={compactDebugEntries}
-              onSectionChange={setActiveSettingsSection}
-              onDeveloperOptionsChange={(enabled, developerChallengeId) =>
-                saveAdvancedSettings({
-                  developerOptionsEnabled: enabled,
-                  computerUseEnabled: enabled ? computerUseEnabled : false,
-                  developerChallengeId,
-                })
-              }
-              onComputerUseChange={(enabled) => void saveAdvancedSettings({ computerUseEnabled: enabled })}
-              onBackgroundGoalNotificationsChange={(enabled) =>
-                void saveAdvancedSettings({ backgroundGoalNotificationsEnabled: enabled })
-              }
-              onSwitchMode={(mode) => void switchMode(mode)}
-              onRestartOnboarding={restartOnboarding}
-              onLocaleChange={(code) => void setLocale(code)}
-              onThemeCustomizationChange={updateThemeCustomization}
-              onResetThemeCustomization={resetThemeCustomization}
-              onLoadModels={() => void loadModels()}
-              onProviderTest={(capability) => void runProviderTest(capability)}
-              onProviderConfigChanged={() => refresh(endpoint)}
-              onProviderChange={handleProviderChange}
-              onApiKeyChange={setApiKey}
-              onApiBaseUrlChange={setApiBaseUrl}
-              onApiModelChange={setApiModel}
-              onProtocolAutoNegotiationChange={handleProtocolAutoNegotiationChange}
-              onApiTypeChange={setApiType}
-              onApiThinkingLevelChange={setApiThinkingLevel}
-              onSaveApiProvider={saveApiProvider}
-              onVisionProviderChange={handleVisionProviderChange}
-              onVisionApiKeyChange={setVisionApiKey}
-              onVisionBaseUrlChange={setVisionBaseUrl}
-              onVisionModelChange={setVisionModel}
-              onVisionEnabledChange={setVisionEnabled}
-              onSaveVisionProfile={saveVisionProfile}
-              onClearVisionProfile={() => void clearVisionProfile()}
-              onSetLogLevel={(level) => void setLogLevel(level)}
-              onOpenLogsFolder={() => void openLogsFolder()}
-              onCreateSupportBundle={() => void createSupportBundle()}
-              onCheckpointArchiveLimitInputChange={setCheckpointArchiveLimitInput}
-              onSaveCheckpointArchiveLimit={() => void saveCheckpointArchiveLimit()}
-              onOpenCheckpointArchiveFolder={(targetPath) => void openCheckpointArchiveFolder(targetPath)}
-              onPickCheckpointArchiveDirectory={pickCheckpointArchiveDirectory}
-              onDeleteCheckpointArchives={(ids) => void deleteCheckpointArchives(ids)}
-              onRelocateCheckpointArchives={(directory) => void relocateCheckpointArchives(directory)}
-              onLoadConnectors={() => void loadConnectors()}
-              onUpdateGatewaySettings={(settings) => void updateGatewaySettings(settings)}
-              onRunConnectorAction={(client, action) => void runConnectorAction(client, action)}
-              onCopyConnectorText={copyConnectorText}
-              onAgentNotesChange={updateAgentNotes}
-              onSaveNotes={saveNotes}
-            />
+                activeSection={activeSettingsSection}
+                searchSelection={settingsSearchSelection}
+                initialModelSettingsPanel={initialModelSettingsPanel}
+                endpoint={endpoint}
+                runtimeConnected={runtimeConnected}
+                developerOptionsEnabled={developerOptionsEnabled}
+                developerOptionsEverEnabled={developerOptionsEverEnabled}
+                savingAdvancedSettings={savingAdvancedSettings}
+                backgroundGoalNotificationsEnabled={backgroundGoalNotificationsEnabled}
+                onBackgroundGoalNotificationsChange={(enabled) =>
+                  void saveAdvancedSettings({ backgroundGoalNotificationsEnabled: enabled })
+                }
+                onRestartOnboarding={restartOnboarding}
+                onSectionChange={openSettingsSection}
+                onDeveloperOptionsChange={(enabled, developerChallengeId) =>
+                  saveAdvancedSettings({
+                    developerOptionsEnabled: enabled,
+                    computerUseEnabled: enabled ? computerUseEnabled : false,
+                    developerChallengeId,
+                  })
+                }
+                selectedProjectPath={activeProjectPath}
+                memoryReviewRefreshSignal={memoryReviewRefreshSignal}
+                diagnostics={diagnostics}
+                connectors={connectors}
+                storage={storage}
+                instructions={instructions}
+                general={{
+                  currentLanguage: i18n.language,
+                  themeCustomization,
+                  themeBackgroundError,
+                  onLocaleChange: (code) => void setLocale(code),
+                  onThemeCustomizationChange: updateThemeCustomization,
+                  onResetThemeCustomization: resetThemeCustomization,
+                }}
+                chat={{
+                  inputPredictionEnabled,
+                  onInputPredictionChange: (enabled) => {
+                    if (!enabled) releasePredictionEndpoint(endpoint);
+                    setInputPredictionEnabled(enabled);
+                    persistInputPredictionEnabled(enabled);
+                  },
+                  runningEnterAction,
+                  onRunningEnterActionChange: (action) => {
+                    setRunningEnterAction(action);
+                    persistRunningEnterAction(action);
+                  },
+                }}
+                permissions={{
+                  computerUseApps: bootstrap?.advancedSettings?.computerUseApps ?? [],
+                  onRemoveDesktopApp: (app) => void saveAdvancedSettings({ removeDesktopApp: app }),
+                  permission: permission ?? null,
+                  loading,
+                  onSwitchMode: (mode) => void switchMode(mode),
+                }}
+                developer={{
+                  computerUseEnabled,
+                  computerUseEverEnabled,
+                  compactDebugEntries,
+                  onComputerUseChange: (enabled) => void saveAdvancedSettings({ computerUseEnabled: enabled }),
+                }}
+                models={{
+                  providerConfigurationLocked: chatRunSending || Boolean(apiConfig?.runtimeLocked),
+                  inputPredictionModel,
+                  effectiveInputPredictionModel: effectivePredictionModel,
+                  inputPredictionApiType: apiConfig?.api_type ?? apiConfig?.apiType ?? "auto",
+                  inputPredictionReasoningEffort: predictionReasoningEffort,
+                  onInputPredictionReasoningChange: (effort) => {
+                    const next = { ...inputPredictionReasoning };
+                    if (effort) next[predictionReasoningKey] = effort;
+                    else delete next[predictionReasoningKey];
+                    setInputPredictionReasoning(next);
+                    persistInputPredictionReasoning(next);
+                  },
+                  inputPredictionProvider: providerSnapshot.provider,
+                  inputPredictionModelOptions: modelOptionsScope
+                    && normalizeProviderForContext(modelOptionsScope.provider) === predictionProvider
+                    && modelOptionsScope.baseUrl.trim() === savedBaseUrl.trim() ? modelOptions : [],
+                  onSaveInputPredictionModel: (model) => {
+                    const next = { ...inputPredictionModels };
+                    if (model) next[predictionProvider] = model;
+                    else delete next[predictionProvider];
+                    setInputPredictionModels(next);
+                    persistInputPredictionModels(next);
+                  },
+                  apiProvider,
+                  apiKey,
+                  apiBaseUrl,
+                  apiModel,
+                  apiType,
+                  savedResolvedApiType: apiConfig?.provider === apiProvider ? apiConfig?.resolvedApiType : undefined,
+                  contextWindowRefreshKey: JSON.stringify([
+                    apiConfig?.contextWindowSource, apiConfig?.effectiveContextWindow, apiConfig?.contextWindow,
+                    contextUsage?.limitKnown ? contextUsage.limit : undefined,
+                  ]),
+                  selectedModelCapabilities,
+                  selectedModelCapabilitySource,
+                  apiThinkingLevel,
+                  reasoningVariants,
+                  apiKeySaved,
+                  apiConnectionSaved: Boolean(apiConfig?.configured && apiConfig.provider === apiProvider || apiConfig?.savedProviderBaseUrls?.[apiProvider] !== undefined),
+                  savingApiConfig,
+                  modelOptions,
+                  loadingModels,
+                  modelsError,
+                  testingProvider,
+                  providerTestMessage,
+                  providerTestPassed,
+                  visionConfig,
+                  visionProvider,
+                  visionApiKey,
+                  visionBaseUrl,
+                  visionModel,
+                  visionEnabled,
+                  savingVisionConfig,
+                  onLoadModels: () => void loadModels(),
+                  onProviderTest: (capability) => void runProviderTest(capability),
+                  onProviderConfigChanged: () => refresh(endpoint),
+                  onProviderChange: handleProviderChange,
+                  onApiKeyChange: setApiKey,
+                  onApiBaseUrlChange: setApiBaseUrl,
+                  onApiModelChange: setApiModel,
+                  onProtocolAutoNegotiationChange: handleProtocolAutoNegotiationChange,
+                  onApiTypeChange: setApiType,
+                  onApiThinkingLevelChange: setApiThinkingLevel,
+                  onSaveApiProvider: saveApiProvider,
+                  onVisionProviderChange: handleVisionProviderChange,
+                  onVisionApiKeyChange: setVisionApiKey,
+                  onVisionBaseUrlChange: setVisionBaseUrl,
+                  onVisionModelChange: setVisionModel,
+                  onVisionEnabledChange: setVisionEnabled,
+                  onSaveVisionProfile: saveVisionProfile,
+                  onClearVisionProfile: () => void clearVisionProfile(),
+                }}
+              />
             </Suspense>
           ) : (
             <ChatWorkspace

@@ -10,9 +10,8 @@ const bundle = await build({
     import React, { useState } from "react";
     import { createRoot } from "react-dom/client";
     import { Composer } from "./src/components/chat/composer";
-    import { SettingsWorkspace } from "./src/components/settings/settings-workspace";
+    import { ChatSettingsSection } from "./src/components/settings/chat-settings-section";
     import { loadRunningEnterAction, persistRunningEnterAction } from "./src/lib/app-preferences";
-    import { DEFAULT_THEME_CUSTOMIZATION } from "./src/lib/theme-customization";
     import { initializeI18n } from "./src/i18n";
     window.calls = [];
     function Fixture() {
@@ -31,8 +30,7 @@ const bundle = await build({
           onSubmit={e => { e?.preventDefault(); window.calls.push("send"); }}
           onQueue={() => window.calls.push("queue")} onSteerNow={() => window.calls.push("steer")}
           onSwitchMode={() => {}} />
-        <SettingsWorkspace activeSection="chat" currentLanguage="en-US" visionProvider=""
-          themeCustomization={DEFAULT_THEME_CUSTOMIZATION} runningEnterAction={runningEnterAction}
+        <ChatSettingsSection runningEnterAction={runningEnterAction}
           onRunningEnterActionChange={value => {
             setRunningEnterAction(value);
             persistRunningEnterAction(value);

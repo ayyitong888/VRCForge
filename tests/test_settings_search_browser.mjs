@@ -9,8 +9,6 @@ import postcss from 'postcss';
 import tailwindcss from 'tailwindcss';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.VRCFORGE_PLAYWRIGHT_PATH || 'playwright');
-const workspaceSource = await readFile('src/components/settings/settings-workspace.tsx', 'utf8');
-const callbackNames = [...workspaceSource.matchAll(/^  (on\w+):/gm)].map(match => match[1]);
 const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: 'tsx', contents: `
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -21,25 +19,40 @@ import zh from './src/locales/zh-CN.json';
 import tw from './src/locales/zh-TW.json';
 import ja from './src/locales/ja-JP.json';
 import { AppSidebar } from './src/components/sidebar/app-sidebar';
+import { useSettingsNavigation } from './src/hooks/use-settings-navigation';
 import { SettingsWorkspace } from './src/components/settings/settings-workspace';
 import { DEFAULT_THEME_CUSTOMIZATION } from './src/lib/theme-customization';
 import { loadInputPredictionModels, persistInputPredictionModels } from './src/lib/app-preferences';
 import { SETTINGS_SEARCH_ENTRIES, searchSettings } from './src/lib/settings-search';
 i18n.use(initReactI18next).init({lng:'en-US', resources:{'en-US':{translation:en},'zh-CN':{translation:zh},'zh-TW':{translation:tw},'ja-JP':{translation:ja}},interpolation:{escapeValue:false}});
 window.mutations = 0;
-const callbacks = Object.fromEntries(${JSON.stringify(callbackNames)}.map(key => [key, () => { window.mutations++; }]));
+const mutate = () => { window.mutations++; };
 const props = {
- ...callbacks, endpoint:location.origin, developerOptionsEverEnabled:false, computerUseEnabled:false, computerUseEverEnabled:false,
- backgroundGoalNotificationsEnabled:false, savingAdvancedSettings:false, permission:null, loading:false, runtimeConnected:false,
- currentLanguage:'en-US', runningEnterAction:'queue', themeCustomization:DEFAULT_THEME_CUSTOMIZATION,
- apiKey:'fixture-secret-value',apiBaseUrl:'',apiModel:'',apiType:'openai',apiContextWindow:'',
- apiThinkingLevel:'',reasoningVariants:null,apiKeySaved:false,savingApiConfig:false,modelOptions:[],loadingModels:false,modelsError:'',testingProvider:'',providerTestMessage:'',providerTestPassed:false,
- visionApiKey:'',visionBaseUrl:'',visionModel:'',visionEnabled:false,savingVisionConfig:false,
- diagnosticsStatus:null,diagnosticsMessage:'',loadingDiagnostics:false,exportingSupportBundle:false,connectorStatus:null,loadingConnectors:false,connectorMessage:'',selectedProjectPath:'',isDesktop:false,
- checkpointArchiveLimitInput:'0',agentNotes:'fixture-private-notes',agentNotesLoaded:true,agentNotesPath:'',notesMessage:'',savingNotes:false,compactDebugEntries:[],
+ endpoint:location.origin, developerOptionsEverEnabled:false, savingAdvancedSettings:false,
+ backgroundGoalNotificationsEnabled:false, selectedProjectPath:'',
+ onBackgroundGoalNotificationsChange:mutate, onRestartOnboarding:mutate, onDeveloperOptionsChange:mutate,
+ general:{currentLanguage:'en-US',themeCustomization:DEFAULT_THEME_CUSTOMIZATION,onLocaleChange:mutate,onThemeCustomizationChange:mutate,onResetThemeCustomization:mutate},
+ chat:{runningEnterAction:'queue',onInputPredictionChange:mutate,onRunningEnterActionChange:mutate},
+ permissions:{permission:null,loading:false,onSwitchMode:mutate,onRemoveDesktopApp:mutate},
+ developer:{computerUseEnabled:false,computerUseEverEnabled:false,compactDebugEntries:[],onComputerUseChange:mutate},
+ diagnostics:{diagnosticsStatus:null,diagnosticsMessage:'',loadingDiagnostics:false,exportingSupportBundle:false,onSetLogLevel:mutate,onOpenLogsFolder:mutate,onCreateSupportBundle:mutate},
+ connectors:{connectorStatus:null,loadingConnectors:false,connectorMessage:'',onLoadConnectors:mutate,onRunConnectorAction:mutate,onUpdateGatewaySettings:mutate,onCopyConnectorText:mutate},
+ storage:{status:null,loading:false,isDesktop:false,limitInput:'0',onLimitInputChange:mutate,onSaveLimit:mutate,onOpenFolder:mutate,onPickDirectory:mutate,onDeleteSelected:mutate,onRelocate:mutate},
+ instructions:{agentNotes:'fixture-private-notes',agentNotesLoaded:true,agentNotesPath:'',notesMessage:'',savingNotes:false,onSaveNotes:mutate,onAgentNotesChange:mutate},
+};
+const modelDefaults = {
+ apiKey:'fixture-secret-value',apiBaseUrl:'',apiType:'openai',apiKeySaved:false,savingApiConfig:false,
+ loadingModels:false,modelsError:'',testingProvider:'',providerTestMessage:'',providerTestPassed:false,
+ visionApiKey:'',visionBaseUrl:'',visionModel:'',savingVisionConfig:false,
+ onLoadModels:mutate,onProviderTest:mutate,onProviderConfigChanged:mutate,onProviderChange:mutate,onApiKeyChange:mutate,
+ onApiBaseUrlChange:mutate,onProtocolAutoNegotiationChange:mutate,onApiTypeChange:mutate,onInputPredictionReasoningChange:mutate,
+ onVisionProviderChange:mutate,onVisionApiKeyChange:mutate,onVisionBaseUrlChange:mutate,onVisionModelChange:mutate,
+ onVisionEnabledChange:mutate,onSaveVisionProfile:mutate,onClearVisionProfile:mutate,
 };
 function Fixture() {
- const [section,setSection] = useState('general'); const [selection,setSelection] = useState(null); const [developer,setDeveloper] = useState(false);
+ const [developer,setDeveloper] = useState(false);
+ const {activeSettingsSection:section,settingsSearchSelection:selection,openSettingsSection,selectSettingsSearchResult:select} =
+   useSettingsNavigation({activeView:'settings',openSettings:mutate});
  const [collapsed, setCollapsed] = useState(false);
  const [apiProvider,setApiProvider] = useState('chatgpt');
  const [running,setRunning] = useState(false);
@@ -47,25 +60,27 @@ function Fixture() {
  const [predictionModels,setPredictionModels] = useState(loadInputPredictionModels);
  const [visionProvider,setVisionProvider] = useState('');
  const visionEnabled = false;
- const select = entry => {setSection(entry.section);setSelection(previous=>({entry,requestId:(previous?.requestId||0)+1}));};
  window.fixture = {select, setModel, setRunning, setDeveloper, setCollapsed, apiProvider, setApiProvider, visionProvider, setVisionProvider, visionEnabled, language:code=>i18n.changeLanguage(code), entries:SETTINGS_SEARCH_ENTRIES,
   search:query=>searchSettings(query,key=>i18n.t(key),developer), label:key=>i18n.t(key), loadInputPredictionModels};
  return <div style={{display:'grid',gridTemplateColumns:(collapsed?'56px':'260px')+' minmax(0,1fr)',height:'100vh'}}>
  <AppSidebar collapsed={collapsed} activeView='settings' activeSettingsSection={section} developerOptionsEnabled={developer}
   projectItems={[]} chatSidebar={{temporaryChats:[],testChats:[],projectChatsByPath:new Map()}}
-  onOpenSettingsSection={next=>{setSelection(null);setSection(next);}} onSelectSettingsSearchResult={select} onBackFromSettings={()=>{}} />
- <SettingsWorkspace {...props} apiConnectionSaved={apiProvider === 'openai'} runtimeConnected={running} providerConfigurationLocked={running}
-  modelOptions={[{id:'a-model'},{id:'b-model'}]} apiModel={model} apiThinkingLevel="high"
-  inputPredictionProvider={apiProvider} inputPredictionModel={predictionModels[apiProvider] || ""}
-  inputPredictionModelOptions={apiProvider === "custom" ? [] : [{id:'api-fast',label:'API Fast'}]}
-  onSaveInputPredictionModel={model=>{
+  onOpenSettingsSection={openSettingsSection} onSelectSettingsSearchResult={select} onBackFromSettings={()=>{}} />
+ <SettingsWorkspace {...props} runtimeConnected={running} activeSection={section} developerOptionsEnabled={developer}
+  searchSelection={selection} onSectionChange={openSettingsSection} models={{
+   ...modelDefaults, apiConnectionSaved:apiProvider === 'openai', providerConfigurationLocked:running,
+   modelOptions:[{id:'a-model'},{id:'b-model'}], apiModel:model, apiThinkingLevel:"high",
+   inputPredictionProvider:apiProvider, inputPredictionModel:predictionModels[apiProvider] || "",
+   inputPredictionModelOptions:apiProvider === "custom" ? [] : [{id:'api-fast',label:'API Fast'}],
+   onSaveInputPredictionModel:model=>{
     const next = {...predictionModels,[apiProvider]:model};
     setPredictionModels(next);
     persistInputPredictionModels(next);
-  }}
-  reasoningVariants={{variants:[{key:'high',displayKey:'provider.reasoning_high'},{key:'low',displayKey:'provider.reasoning_low'}]}}
-  onApiModelChange={model=>{window.pickedModel=model;setModel(model);}} onApiThinkingLevelChange={effort=>{window.pickedEffort=effort;}}
-  onSaveApiProvider={e=>{e.preventDefault();window.savedSelection=true;}} apiProvider={apiProvider} visionProvider={visionProvider} visionEnabled={visionEnabled} activeSection={section} developerOptionsEnabled={developer} searchSelection={selection}/>
+   },
+   reasoningVariants:{variants:[{key:'high',displayKey:'provider.reasoning_high'},{key:'low',displayKey:'provider.reasoning_low'}]},
+   onApiModelChange:model=>{window.pickedModel=model;setModel(model);},onApiThinkingLevelChange:effort=>{window.pickedEffort=effort;},
+   onSaveApiProvider:e=>{e.preventDefault();window.savedSelection=true;},apiProvider,visionProvider,visionEnabled,
+  }}/>
  </div>;
 }
 createRoot(document.getElementById('root')).render(<Fixture/>);
@@ -170,7 +185,11 @@ try {
  await input.fill(await page.evaluate(()=>window.fixture.label('settings.computerUse')));
  await page.locator('[data-settings-search-result="computer-use:settings.computerUse"]').click();
  await page.waitForFunction(()=>document.activeElement?.closest('[data-settings-panel]')?.getAttribute('data-settings-panel')==='computer-use');
+ const details=page.locator('[data-settings-panel="identity"], [data-settings-panel="compaction"]');
+ assert.equal(await details.count(),2);
  await page.evaluate(()=>window.fixture.setDeveloper(false));
+ await page.locator('[data-vrcforge-about]').waitFor();
+ assert.equal(await details.count(),0,'developer details must unmount when access is disabled');
  await page.locator('[data-settings-search-result^="computer-use:"]').waitFor({state:'hidden'});
  assert.equal(await page.locator('[data-settings-search-result^="computer-use:"]').count(),0);
  // Search switches presentation tabs, without selecting an account or changing provider configuration.
@@ -183,6 +202,9 @@ try {
  assert.equal(await page.locator('#api-model-settings').isVisible(),true);
  assert.equal(await page.locator('#subscription-model-settings').isVisible(),false);
  assert.equal(await page.evaluate(()=>window.fixture.apiProvider),'chatgpt');
+ await input.fill('');
+ await agent.getByRole('button',{name:'Models',exact:true}).click();
+ assert.equal(await page.locator('[data-settings-search-match]').count(),0,'ordinary model navigation must clear a search highlight');
  await selectResult('account:chatgptOAuth.model');
  assert.equal(await page.locator('#subscription-model-settings').isVisible(),true);
  assert.equal(await page.locator('#api-model-settings').isVisible(),false);

@@ -14,6 +14,7 @@ const configurationFiles = [
   "components/settings/provider-settings.tsx",
   "components/settings/settings-search-navigation.tsx",
   "components/settings/settings-workspace.tsx",
+  "components/settings/instructions-settings-section.tsx",
   "components/settings/telegram-settings-panel.tsx",
   "components/settings/theme-color-editor.tsx",
   "components/sidebar/delete-project-dialog.tsx",
@@ -36,7 +37,7 @@ const nonText = new Set(["checkbox", "file", "hidden", "radio", "range"]);
 const failures = [];
 const sharedProseFields = new Map([
   ["components/skills/skills-workspace.tsx", ["draft.whenToUse", "draft.description", "draft.sideEffects", "draft.backupRestore", "draft.instructions"]],
-  ["components/settings/settings-workspace.tsx", ["agentNotes"]],
+  ["components/settings/instructions-settings-section.tsx", ["agentNotes"]],
   ["components/settings/support-feedback-panel.tsx", ["value"]],
   ["components/settings/memory-settings.tsx", ["draftText"]],
   ["components/settings/memory-review-inbox.tsx", ["editedText"]],

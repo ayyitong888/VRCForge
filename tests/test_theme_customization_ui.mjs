@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const app = read("src/App.tsx");
-const settings = read("src/components/settings/settings-workspace.tsx");
+const settings = read("src/components/settings/general-settings-section.tsx");
 const panel = read("src/components/settings/theme-customization-panel.tsx");
 const colorEditor = read("src/components/settings/theme-color-editor.tsx");
 const themeColor = read("src/lib/theme-color.ts");

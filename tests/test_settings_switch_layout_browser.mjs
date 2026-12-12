@@ -10,14 +10,14 @@ const bundle = await build({
   stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
     import React from "react";
     import { createRoot } from "react-dom/client";
-    import { SettingsWorkspace } from "./src/components/settings/settings-workspace";
+    import { GeneralSettingsSection } from "./src/components/settings/general-settings-section";
     import { MemoryReviewSettings } from "./src/components/settings/memory-review-settings";
     import { Button } from "./src/components/ui/button";
     import { DEFAULT_THEME_CUSTOMIZATION } from "./src/lib/theme-customization";
     import { initializeI18n } from "./src/i18n";
     initializeI18n().then(() => createRoot(document.getElementById("root")).render(<>
       <Button>Focus probe</Button>
-      <SettingsWorkspace activeSection="general" currentLanguage="en-US" visionProvider=""
+      <GeneralSettingsSection currentLanguage="en-US"
         themeCustomization={DEFAULT_THEME_CUSTOMIZATION} />
       <MemoryReviewSettings endpoint={location.origin} runtimeConnected selectedProjectPath="" />
     </>));

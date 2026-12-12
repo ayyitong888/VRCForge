@@ -10,14 +10,13 @@ const { outputFiles } = await build({
     import { initReactI18next } from "react-i18next";
     import en from "./src/locales/en-US.json";
     import { ComputerUseActivitySurface } from "./src/components/runtime/computer-use-activity-surface";
-    import { SettingsWorkspace } from "./src/components/settings/settings-workspace";
+    import { PermissionsSettingsSection } from "./src/components/settings/permissions-settings-section";
     i18next.use(initReactI18next).init({ lng: "en", resources: { en: { translation: en } } });
     const root = createRoot(document.getElementById("root"));
     window.showConsent = () => root.render(<ComputerUseActivitySurface theme="light"
       actions={[{action: "computer_use", actionId: "a", status: "claimed", provider: "embedded-ctypes-win32", appConsent: "Fixture A"}]}
       cancellingActionIds={[]} onChooseApp={(...args) => window.answer = args} onCancel={() => window.stopped = true} />);
-    window.showPermissions = (permission) => root.render(<SettingsWorkspace activeSection="permissions" developerOptionsEnabled={false}
-      visionProvider="" apiProvider="" inputPredictionModelOptions={[]} computerUseApps={["Fixture A"]} permission={permission}
+    window.showPermissions = (permission) => root.render(<PermissionsSettingsSection computerUseApps={["Fixture A"]} permission={permission}
       onRemoveDesktopApp={app => window.revoked = app} />);
   ` },
   bundle: true, write: false, platform: "browser", jsx: "automatic",

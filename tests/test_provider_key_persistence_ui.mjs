@@ -31,7 +31,7 @@ assert.equal(keyState.hasSavedProviderKey("", providerHistory), false);
 const [typesSource, hookSource, workspaceSource] = await Promise.all([
   read("src/lib/api/types.ts"),
   read("src/hooks/use-provider-settings.ts"),
-  read("src/components/settings/settings-workspace.tsx"),
+  read("src/components/settings/models-settings-section.tsx"),
 ]);
 
 assert.match(typesSource, /savedKeyProviders\?: string\[\]/);

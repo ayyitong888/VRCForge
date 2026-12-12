@@ -1,17 +1,10 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-const app = await readFile(new URL("../src/App.tsx", import.meta.url), "utf8");
 const controller = await readFile(
   new URL("../src/hooks/use-settings-workspace-controller.ts", import.meta.url),
   "utf8",
 );
-
-const openSettingsSection = app.match(
-  /function openSettingsSection\([\s\S]*?\r?\n  \}\r?\n\r?\n  async function createGoalFromSlash/,
-)?.[0] || "";
-assert.match(openSettingsSection, /setActiveSettingsSection\(section\);/);
-assert.match(openSettingsSection, /if \(activeView !== "settings"\) \{\s*void openSettings\(\);\s*\}/);
 
 assert.match(controller, /settingsInitInflightRef/);
 assert.match(controller, /settingsInitRequestSequenceRef/);

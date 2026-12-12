@@ -21,6 +21,7 @@ const bundle = await build({
       import { initReactI18next } from "react-i18next";
       import en from "./src/locales/en-US.json";
       import { useSettingsWorkspaceController } from "./src/hooks/use-settings-workspace-controller";
+      import { useSettingsNavigation } from "./src/hooks/use-settings-navigation";
 
       i18n.use(initReactI18next).init({
         lng: "en",
@@ -41,26 +42,31 @@ const bundle = await build({
           refresh: async () => {},
           setError,
         });
+        const navigation = useSettingsNavigation({ activeView, openSettings: controller.openSettings });
 
         window.fixture = {
-          open: () => void controller.openSettings(),
+          open: () => navigation.openSettingsSection(),
           openTwice: () => {
             void controller.openSettings();
             void controller.openSettings();
           },
-          useFailureEndpoint: () => setEndpoint(location.origin + "/fail"),
+          useFailureEndpoint: () => { setActiveView("chat"); setEndpoint(location.origin + "/fail"); },
         };
 
         return <main>
           <button data-testid="open" onClick={() => window.fixture.open()}>Open</button>
           <button data-testid="open-twice" onClick={() => window.fixture.openTwice()}>Open twice</button>
+          <button data-testid="close" onClick={() => setActiveView("chat")}>Close</button>
+          {["storage", "connectors", "general"].map(section =>
+            <button key={section} data-testid={section} onClick={() => navigation.openSettingsSection(section)}>{section}</button>)}
+          <div data-testid="section">{navigation.activeSettingsSection}</div>
           <button data-testid="failure-context" onClick={() => window.fixture.useFailureEndpoint()}>Failure context</button>
           <div data-testid="active-view">{activeView}</div>
-          <div data-testid="connector-data">{controller.connectorStatus?.gateway?.fixtureLabel || ""}</div>
-          <div data-testid="diagnostics-data">{controller.diagnosticsStatus?.fixtureLabel || ""}</div>
-          <div data-testid="connector-loading">{String(controller.loadingConnectors)}</div>
-          <div data-testid="diagnostics-loading">{String(controller.loadingDiagnostics)}</div>
-          <div data-testid="notes-loaded">{String(controller.agentNotesLoaded)}</div>
+          <div data-testid="connector-data">{controller.connectors.connectorStatus?.gateway?.fixtureLabel || ""}</div>
+          <div data-testid="diagnostics-data">{controller.diagnostics.diagnosticsStatus?.fixtureLabel || ""}</div>
+          <div data-testid="connector-loading">{String(controller.connectors.loadingConnectors)}</div>
+          <div data-testid="diagnostics-loading">{String(controller.diagnostics.loadingDiagnostics)}</div>
+          <div data-testid="notes-loaded">{String(controller.instructions.agentNotesLoaded)}</div>
           <div data-testid="error">{error}</div>
         </main>;
       }
@@ -78,6 +84,7 @@ const bundle = await build({
 const events = [];
 const counts = { notes: 0, connectors: 0, diagnostics: 0 };
 const pendingHangNotes = [];
+const writes = [];
 
 function json(response, status, payload) {
   response.statusCode = status;
@@ -87,6 +94,7 @@ function json(response, status, payload) {
 
 const server = createServer((request, response) => {
   const url = request.url || "";
+  if (request.method !== "GET") writes.push(url);
   if (url.endsWith("/api/app/agent-notes")) {
     counts.notes += 1;
     events.push("notes");
@@ -179,6 +187,13 @@ try {
     "hung notes request did not settle after fixture release",
   );
 
+  for (const section of ["storage", "connectors", "general"]) {
+    await page.getByTestId(section).click();
+    assert.equal(await page.getByTestId("section").innerText(), section);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(counts, { notes: 1, connectors: 1, diagnostics: 1 }, "switching after initialization must not restart requests");
+  assert.deepEqual(writes, [], "navigation must not save settings");
   await page.getByTestId("failure-context").click();
   await page.getByTestId("open").click();
   await waitFor(
@@ -196,6 +211,10 @@ try {
   assert.equal(counts.notes, 2);
   assert.equal(counts.connectors, 2);
   assert.equal(counts.diagnostics, 2);
+  await page.getByTestId("close").click();
+  await page.getByTestId("open").click();
+  await waitFor(() => counts.notes === 3 && counts.connectors === 3 && counts.diagnostics === 3,
+    "explicitly reopening settings did not refresh its initialization data");
   assert.deepEqual(errors, []);
   console.log("PASS browser fixture: independent panel-first initialization, same-context dedupe, and notes failure isolation");
 } finally {

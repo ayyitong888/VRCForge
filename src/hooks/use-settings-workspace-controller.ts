@@ -223,10 +223,6 @@ export function useSettingsWorkspaceController({
     }
   }
 
-  async function setDebugLogging(enabled: boolean) {
-    await setLogLevel(enabled ? "debug" : "info");
-  }
-
   async function createSupportBundle() {
     setExportingSupportBundle(true);
     setError("");
@@ -444,36 +440,36 @@ export function useSettingsWorkspaceController({
   }
 
   return {
-    diagnosticsStatus,
-    loadingDiagnostics,
-    exportingSupportBundle,
-    diagnosticsMessage,
-    agentNotes,
-    agentNotesPath,
-    agentNotesLoaded,
-    savingNotes,
-    notesMessage,
-    connectorStatus,
-    loadingConnectors,
-    connectorMessage,
-    checkpointArchiveLimitInput,
     openSettings,
-    loadDiagnostics,
-    setLogLevel,
-    setDebugLogging,
-    createSupportBundle,
-    loadConnectors,
-    updateGatewaySettings,
-    saveCheckpointArchiveLimit,
-    openCheckpointArchiveFolder,
-    openLogsFolder,
-    pickCheckpointArchiveDirectory,
-    deleteCheckpointArchives,
-    relocateCheckpointArchives,
-    runConnectorAction,
-    saveNotes,
-    setCheckpointArchiveLimitInput,
-    updateAgentNotes,
-    copyConnectorText,
+    diagnostics: {
+      diagnosticsStatus, diagnosticsMessage, loadingDiagnostics, exportingSupportBundle,
+      onSetLogLevel: setLogLevel,
+      onOpenLogsFolder: openLogsFolder,
+      onCreateSupportBundle: createSupportBundle,
+    },
+    instructions: {
+      agentNotes, agentNotesPath, agentNotesLoaded, savingNotes, notesMessage,
+      onAgentNotesChange: updateAgentNotes,
+      onSaveNotes: saveNotes,
+    },
+    connectors: {
+      connectorStatus, loadingConnectors, connectorMessage,
+      onLoadConnectors: () => loadConnectors(),
+      onUpdateGatewaySettings: updateGatewaySettings,
+      onRunConnectorAction: runConnectorAction,
+      onCopyConnectorText: copyConnectorText,
+    },
+    storage: {
+      status: connectorStatus,
+      loading: loadingConnectors,
+      isDesktop: isTauriRuntime(),
+      limitInput: checkpointArchiveLimitInput,
+      onLimitInputChange: setCheckpointArchiveLimitInput,
+      onSaveLimit: saveCheckpointArchiveLimit,
+      onOpenFolder: openCheckpointArchiveFolder,
+      onPickDirectory: pickCheckpointArchiveDirectory,
+      onDeleteSelected: deleteCheckpointArchives,
+      onRelocate: relocateCheckpointArchives,
+    },
   };
 }
