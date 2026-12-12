@@ -38,7 +38,7 @@ function Fixture() {
     localStorage.setItem(storageKey, JSON.stringify({ ...current.current, items: stripTransientConversationItems(current.current.items) }));
   };
   const activeChatId = chat.id, endpoint = location.origin;
-  const getChatById = () => current.current, loadCompleteChat = async () => current.current, readContextChat = loadCompleteChat;
+  const getChatById = () => current.current, loadChatOwner = async () => current.current, readContextChat = loadChatOwner;
   const hasUnresolvedRuntimeState = () => false, validateMessageAttachmentCounts = () => true;
   const setRuntimeNotice = () => {}, setInput = value => { window.composerText = typeof value === "function" ? value(window.composerText || "") : value; };
   const setError = error => window.errors.push(error), actionErrorMessage = (_key, cause) => String(cause);
@@ -59,7 +59,7 @@ function Fixture() {
     updateEditingMessageText, saveMessageEdit, retryConversationItem } = useMessageEdit({
     endpoint, activeChatId, sending: isChatRunActive(chat.id), compacting: false, hasQueue: false,
     runtimeRuns: [], subAgentTasks: [], providerSnapshot: { provider: "fixture", providerLabel: "Fixture", model: "fixture" },
-    getChatById, readContextChat, loadCompleteChat, isChatRunActive, hasUnresolvedRuntimeState,
+    getChatById, readContextChat, loadChatOwner, isChatRunActive, hasUnresolvedRuntimeState,
     editQueuedTurn, runTurnNow, validateMessageAttachmentCounts, setInput, reserveAttachmentAppend: () => () => {},
     setRuntimeNotice, setError, actionErrorMessage,
   });

@@ -18,7 +18,7 @@ assert.match(menu, /markTestChat/);
 assert.match(menu, /unmarkTestChat/);
 assert.match(sessions, /function toggleTestChat\(chatId: string\)/);
 assert.match(sessions, /isTestChat: !chat\.isTestChat/);
-assert.match(sessions, /isTestChat: chat\.isTestChat === true/);
+assert.match(fs.readFileSync(path.join(root, "src/features/chat/history/stored-chat.ts"), "utf8"), /isTestChat: chat\.isTestChat === true/);
 assert.match(sidebar, /data-vrcforge-chat-id/);
 assert.doesNotMatch(sidebar, /isTestChat/, "the Test Chats group owns the marker, so no extra row badge is rendered");
 assert.match(appSidebar, /chatSidebar\.testChats/);

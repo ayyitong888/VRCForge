@@ -68,7 +68,7 @@ for (const [originalMode, agentMode, sourceRoute] of [
     assert.deepEqual(sent.subAgentRoute, sourceRoute, "retry and edit retain the source route, including follow-main");
   }
 }
-const sessions = readFileSync("src/hooks/use-chat-sessions.ts", "utf8");
+const sessions = readFileSync("src/features/chat/history/stored-chat.ts", "utf8");
 assert.match(sessions, /planMode: chat\.planMode === true/);
 assert.match(app, /planMode=\{resolveAgentMode\(displayChat\?\.agentMode, displayChat\?\.planMode\) === "plan"\}/, "indicator is scoped to active chat");
 assert.match(app, /onAgentModeChange=\{\(agentMode\) =>/);

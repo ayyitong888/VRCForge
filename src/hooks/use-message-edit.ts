@@ -29,7 +29,7 @@ type EditOptions = Pick<ReturnType<typeof useComposerDraft>, "setInput" | "reser
   providerSnapshot: ProviderSnapshot;
   getChatById: (id: string) => ChatThread | undefined;
   readContextChat: (id: string) => Promise<ChatThread | undefined>;
-  loadCompleteChat: (id: string) => Promise<ChatThread | undefined>;
+  loadChatOwner: (id: string) => Promise<ChatThread | undefined>;
   isChatRunActive: (id: string) => boolean;
   hasUnresolvedRuntimeState: (id: string, sessionId: string) => boolean;
   editQueuedTurn: (turnId: string, chatId: string) => Promise<QueuedTurn | null>;
@@ -42,7 +42,7 @@ type EditOptions = Pick<ReturnType<typeof useComposerDraft>, "setInput" | "reser
 
 export function useMessageEdit({
   endpoint, activeChatId, sending, compacting, hasQueue, runtimeRuns, subAgentTasks, providerSnapshot,
-  getChatById, readContextChat, loadCompleteChat, isChatRunActive, hasUnresolvedRuntimeState,
+  getChatById, readContextChat, loadChatOwner, isChatRunActive, hasUnresolvedRuntimeState,
   editQueuedTurn, runTurnNow, validateMessageAttachmentCounts, setInput, reserveAttachmentAppend,
   setRuntimeNotice, setError, actionErrorMessage,
 }: EditOptions) {
@@ -94,7 +94,7 @@ export function useMessageEdit({
 
   async function editPendingConversationTurn(turnId: string) {
     const relayInput = isAgentRelayInput(turnId);
-    const owner = getChatById(activeChatId) ?? (relayInput ? await loadCompleteChat(activeChatId).catch(() => undefined) : undefined);
+    const owner = getChatById(activeChatId) ?? (relayInput ? await loadChatOwner(activeChatId).catch(() => undefined) : undefined);
     const item = owner?.items.find((entry) => entry.type === "user" && entry.clientTurnId === turnId);
     if (relayInput || (item?.type === "user" && agentRelaySource(item) !== undefined)) {
       if (item && await editQueuedTurn(turnId, activeChatId)) await editConversationMessage(item.id, true);

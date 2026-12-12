@@ -7,7 +7,7 @@ import { build } from "esbuild";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sourcePath = path.join(root, "src/lib/attachment-payloads.ts");
-const chatSessionsSource = await readFile(path.join(root, "src/hooks/use-chat-sessions.ts"), "utf8");
+const chatSessionsSource = await readFile(path.join(root, "src/features/chat/history/stored-chat.ts"), "utf8");
 const chatThreadSource = await readFile(path.join(root, "src/lib/chat-thread.ts"), "utf8");
 const compactionControllerSource = await readFile(path.join(root, "src/hooks/use-context-compaction-controller.ts"), "utf8");
 const chatRunControllerSource = await readFile(path.join(root, "src/hooks/use-chat-run-controller.ts"), "utf8");

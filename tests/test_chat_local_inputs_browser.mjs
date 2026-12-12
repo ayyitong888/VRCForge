@@ -67,8 +67,10 @@ const bundle = await build({
       items:[{...${JSON.stringify(user)},id:"delete-input",clientTurnId:"delete-input"}],
     },"delete-input");
     function Fixture(){
-      window.sessions=useChatSessions({endpoint,activeView:"chat",runtimeConnected:true,projectPrefsReady:true,
-        projectPaths:paths,customProjectPaths:paths,activeProjectPath:"",setActiveProjectPath:noop,setActiveView:noop,
+      const [activeView, setActiveView] = React.useState("chat");
+      window.showSettings = () => setActiveView("settings");
+      window.sessions=useChatSessions({endpoint,activeView,runtimeConnected:true,projectPrefsReady:true,
+        projectPaths:paths,customProjectPaths:paths,activeProjectPath:"",setActiveProjectPath:noop,setActiveView,
         setError:noop,expandProjectGroup:noop,initialChatState:initial});
       return <pre>{JSON.stringify({ready:window.sessions.chatStorageReady,chats:window.sessions.chats})}</pre>;
     }
@@ -162,7 +164,22 @@ try {
   assert.equal(serverChats[0].items.length, 3, "blocked server copy was left intact");
 
   blocked = false;
-  await page.evaluate(() => window.sessions.reloadChatStorageState());
+  // Delay the recovery catalog until a newer local edit has left the chat view.
+  const catalog = origin + "/api/app/chats?catalog=1";
+  let releaseCatalog;
+  const held = new Promise(resolve => { releaseCatalog = resolve; });
+  await page.route(catalog, async route => { await held; await route.continue(); }, { times: 1 });
+  const reading = page.waitForRequest(catalog);
+  await page.evaluate(() => { window.recovery = window.sessions.reloadChatStorageState(); });
+  await reading;
+  await page.evaluate(() => {
+    window.sessions.appendToChat("new-chat", { id: "during-read", type: "user", text: "Added while loading" });
+    window.showSettings();
+  });
+  releaseCatalog();
+  assert.equal(await page.evaluate(() => window.recovery), true);
+  assert.deepEqual(serverChats.find(chat => chat.id === "new-chat").items.map(item => item.id),
+    ["new-input", "during-read"], "a late recovery read cannot discard an edit made before switching views");
   await page.waitForFunction(async () => (await window.journal()).length === 2);
   assert.ok((await page.evaluate(() => window.journal())).some(({ owner }) => owner.sessionId === "old-session"));
   assert.equal(serverChats[0].items.filter(({ id }) => id === "user-direct").length, 1);

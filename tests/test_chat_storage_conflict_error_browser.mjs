@@ -52,25 +52,39 @@ const localChat = {
 let remoteChat = structuredClone(localChat);
 let remoteVersion = 'a'.repeat(64);
 let remoteChanged = false;
+const persistedCopies = new Map();
+const shapeOf = chat => Object.fromEntries(Object.keys(chat).filter(key => key !== 'items').map(key => [key, true]));
+const digestOf = () => 'c'.repeat(64);
 const server = createServer(async (req, res) => {
   if (req.url?.startsWith('/api/app/chats')) {
     res.setHeader('Content-Type', 'application/json');
     if (req.method === 'POST') {
-      // The blocked save must never reach the server after the conflict.
-      res.statusCode = 500;
-      res.end(JSON.stringify({detail:'unexpected save after conflict'}));
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      const body = JSON.parse(raw);
+      if (!body.chat) {
+        res.statusCode = 500;
+        res.end(JSON.stringify({detail:'fixture expects a full new recovery copy'}));
+        return;
+      }
+      persistedCopies.set(body.chat.id, structuredClone(body.chat));
+      res.end(JSON.stringify({ok:true,count:1,sourceRevisions:[{storeId:'chat.app',scope:'app',exists:true,digest:digestOf(),status:'ok'}],
+        chatDigests:{[body.chat.id]:digestOf()},chatMetadataShapes:{[body.chat.id]:shapeOf(body.chat)}}));
       return;
     }
-    const chat = remoteChanged ? remoteChat : localChat;
-    const source = {storeId:'chat.app',scope:'app',exists:true,digest:remoteVersion,status:'ok'};
     const url = new URL(req.url, 'http://127.0.0.1');
+    const chatId = url.searchParams.get('chatId');
+    const chat = chatId ? (chatId === 'chat' ? (remoteChanged ? remoteChat : localChat) : persistedCopies.get(chatId)) : null;
+    const source = {storeId:'chat.app',scope:'app',exists:true,digest:remoteVersion,status:'ok'};
     if (url.searchParams.get('catalog') === '1') {
-      const {items, ...metadata} = chat;
-      res.end(JSON.stringify({ok:true,entries:[{...metadata,sourceProjectPath:'',sourceStoreId:'chat.app'}],sources:[source],recoveries:[],writeBlocked:false,pendingChatIds:['chat']}));
+      const entries = [remoteChanged ? remoteChat : localChat, ...persistedCopies.values()].map(({items, ...metadata}) =>
+        ({...metadata,sourceProjectPath:'',sourceStoreId:'chat.app'}));
+      res.end(JSON.stringify({ok:true,entries,sources:[source],recoveries:[],writeBlocked:false,pendingChatIds:[]}));
       return;
     }
+    if (!chat) { res.statusCode=404; res.end(JSON.stringify({detail:'fixture chat not found'})); return; }
     res.end(JSON.stringify({ok:true,chats:[chat],itemOrder:chat.items.map(item=>item.id),count:1,sources:[source],sourceRevision:source,hasOlder:false,nextBefore:null,
-      chatDigests:{chat:remoteVersion},chatMetadataShapes:{chat:Object.fromEntries(Object.keys(chat).filter(key=>key!=='items').map(key=>[key,true]))}}));
+      chatDigests:{[chat.id]:chat.id==='chat'?remoteVersion:digestOf()},chatMetadataShapes:{[chat.id]:shapeOf(chat)}}));
     return;
   }
   if (req.url === '/fixture.js') {
@@ -89,6 +103,8 @@ try {
   const origin = `http://127.0.0.1:${server.address().port}`;
   await page.route('**/*', (route) => route.request().url().startsWith(origin) ? route.continue() : route.abort());
   await page.goto(origin);
+  await page.waitForFunction(() => window.testApi?.sessions?.chatStorageReady);
+  await page.evaluate(() => window.testApi.sessions.loadChatOwner('chat'));
   await page.waitForFunction(() => window.testApi?.sessions?.chats.length === 1);
   await page.evaluate(() => window.testApi.sessions.updateChat('chat', (chat) => ({...chat, title:'local dirty'})));
   remoteChat = {...remoteChat, title:'remote dirty'};
@@ -104,7 +120,19 @@ try {
   assert.equal(state.storageError?.kind, 'conflict', 'the hook retains ownership of the unresolved conflict');
   assert.equal(state.storageError?.message, 'CONCURRENT_CONFLICT', 'autosave failure must not overwrite conflict reason');
   assert.equal(state.error, '', 'chat conflict state does not occupy the unrelated App error slot');
-  console.log('PASS hook conflict message survives blocked autosave');
+  assert.equal(await page.evaluate(() => window.testApi.sessions.resolveChatStorageConflict()), true,
+    'explicit conflict resolution persists both versions');
+  const catalog = await page.evaluate(async () => (await (await fetch('/api/app/chats?catalog=1')).json()).entries);
+  assert.equal(catalog.length, 2, 'server catalog retains the remote chat and the local recovery copy');
+  const versions = await page.evaluate(async entries => Promise.all(entries.map(async entry => {
+    const query = new URLSearchParams({chatId:entry.id,full:'1'});
+    const payload = await (await fetch(`/api/app/chats?${query}`)).json();
+    return payload.chats[0];
+  })), catalog);
+  assert.equal(versions.find(chat => chat.id === 'chat')?.title, 'remote dirty', 'remote revision reads back under its original ID');
+  assert.ok(versions.find(chat => chat.id !== 'chat')?.title.startsWith('local dirty'),
+    'local revision reads back as a separate persisted chat');
+  console.log('PASS conflict resolution preserves both local and remote versions on server readback');
 } finally {
   await browser?.close();
   server.closeAllConnections();

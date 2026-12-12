@@ -2683,6 +2683,7 @@
     "runtime": {
       "cancelled_before_dispatch": "請求在佇列中取消，操作尚未開始。",
       "chat_archive_unavailable": "無法讀取這則訊息的封存內容。",
+      "chat_turn_source_unavailable": "部分聊天記錄暫時無法讀取，訊息尚未送出。",
       "runtime_unreachable": "暫時無法連上 VRCForge 服務。請開啟體檢檢查服務，再重新傳送。",
       "agent_runtime_request_failed": "這次對話未能繼續，請稍後再試。",
       "internal_error": "VRCForge 遇到問題，這次操作未能完成。",

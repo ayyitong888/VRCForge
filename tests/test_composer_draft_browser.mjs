@@ -53,7 +53,7 @@ function Fixture() {
   });
   window.quote = addQuote;
   const beginPredictionSubmission = () => () => () => {};
-  const loadCompleteChat = async (id) => getChatById(id);
+  const loadChatOwner = async (id) => getChatById(id);
   const sessionHandoff = {consume: async()=>({context:{promptPrefix:"HARNESS HANDOFF TEST DATA"}})};
   const resolveContextLimit = ()=>({known:false}), providerSnapshot = {}, currentModelInfo = null, apiConfig = null;
   function ensureActiveChat() {

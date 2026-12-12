@@ -12,8 +12,9 @@ const bundle = await build({
     contents: `
 import React from "react"; import {createRoot} from "react-dom/client";
 import i18n from "i18next"; import {initReactI18next} from "react-i18next";
+import en from "./src/locales/en-US.json";
 import {useChatSessions} from "./src/hooks/use-chat-sessions";
-await i18n.use(initReactI18next).init({lng:"en",resources:{en:{translation:{chat:{deletePermanentlyPartialSuccess:"Chat record deleted, but runtime history cleanup is incomplete: {{error}}"}}}}});
+await i18n.use(initReactI18next).init({lng:"en-US",resources:{"en-US":{translation:en}}});
 const noop=()=>{};
 function Harness(){ const sessions=useChatSessions({endpoint:location.origin,activeView:"chat",runtimeConnected:true,projectPrefsReady:true,projectPaths:[],customProjectPaths:[],activeProjectPath:"",setActiveProjectPath:noop,setActiveView:noop,setError:(error)=>window.__error=error,expandProjectGroup:noop,initialChatState:{chats:[],activeChatId:""}}); window.sessions=sessions; return <div/>; }
 window.__storageTrace=[]; const originalDebug=console.debug; console.debug=(...args)=>{if(args[0]==="[vrcforge:chat-storage]")window.__storageTrace.push(args[1]);else originalDebug(...args)};
@@ -125,7 +126,7 @@ try {
 
   async function loadAll() {
     await page.waitForFunction(() => window.sessions?.chatStorageReady === true);
-    await page.evaluate((ids) => Promise.all(ids.map((id) => window.sessions.loadChat(id))), initialChats.map((chat) => chat.id));
+    await page.evaluate((ids) => Promise.all(ids.map((id) => window.sessions.loadChatOwner(id))), initialChats.map((chat) => chat.id));
     await page.waitForFunction(() => window.sessions.chats.length === 3);
   }
   const state = () => page.evaluate(() => ({
@@ -145,7 +146,7 @@ try {
   assert.equal(posts.length, 1, "a stable rejection does not resend deletion on each autosave tick");
   assert.equal(posts[0].body.chatId, "chat-target");
   assert.equal(posts[0].body.delete, true);
-  assert.equal(rejectedDelete.ids.includes("chat-target"), true, "failed durable deletion restores the chat row");
+  assert.deepEqual(rejectedDelete.ids, ["chat-target", "chat-stale", "chat-retained"], "failed durable deletion restores the chat at its original position");
   assert.equal(rejectedDelete.error, undefined, "precommit rejection does not occupy the common App error slot");
   assert.equal(rejectedDelete.chatStorageError?.kind, "save", "chat storage owns the precommit failure");
   assert.equal(runtimeDeletes.length, 0, "runtime history remains when durable deletion is rejected");
@@ -159,13 +160,21 @@ try {
     try { await window.sessions.persistChatsNow(); return false; }
     catch { return true; }
   });
-  assert.equal(explicitRetry, true, "an explicit save remains available after an unchanged stable rejection");
-  assert.equal(posts.length, 3, "the explicit save makes one new attempt");
+  assert.equal(explicitRetry, true, "the flush surfaces the prior stable rejection");
+  assert.equal(posts.length, 2, "a generic flush does not retry an unchanged stable rejection");
+  assert.equal((await state()).chatStorageError?.message, "Chat history hasn’t been saved", "the localized save failure remains visible after the flush");
+  const retrySucceeded = await page.evaluate(async () => {
+    try { await window.sessions.retryChatStorage(); return true; }
+    catch { return false; }
+  });
+  assert.equal(retrySucceeded, false, "the explicit storage retry preserves the server's stable rejection");
+  assert.equal(posts.length, 3, "the explicit retry makes one new attempt");
+  assert.deepEqual([posts[2].status, posts[2].body.chatId], [422, "chat-retained"], "retry preserves the server rejection and its owner");
+  assert.equal((await state()).chatStorageError?.message, "Chat history hasn’t been saved", "the retry leaves its current localized failure reason visible");
 
   postStatuses.push(503, 422);
   await page.evaluate(() => window.sessions.updateChat("chat-retained", (chat) => ({ ...chat, title: "edited after rejection" })));
   await failedSaves(5);
-  await page.waitForTimeout(1100);
   assert.equal(posts.length, 5, "a new edit retries and a temporary 5xx retries before a stable 422 stops the same generation");
   assert.deepEqual(posts.slice(3).map((post) => post.status), [503, 422]);
 
@@ -174,7 +183,7 @@ try {
   chats = chats.filter((chat) => chat.id !== "chat-stale");
   runtimeDeleteStatus = 500;
   await page.evaluate(() => window.sessions.deleteChatPermanently("chat-target"));
-  await page.waitForFunction(() => window.__error?.includes("runtime cleanup failed"));
+  await page.waitForFunction(() => window.__error === "The chat was deleted, but some task history is still on this device.");
   const cleanupFailure = await state();
   const staleDeleteAttempts = posts.slice(5);
   assert.deepEqual(staleDeleteAttempts.map(({ body, status }) => [body.chatId, body.delete, status]), [
@@ -183,7 +192,7 @@ try {
   assert.deepEqual(staleDeleteAttempts[0].serverIds, ["chat-target", "chat-retained"]);
   assert.deepEqual(runtimeDeletes, [{ sessionId: "session-target", targetExists: false }], "runtime cleanup follows transcript deletion");
   assert.deepEqual(cleanupFailure.ids, ["chat-retained"], "runtime cleanup failure cannot resurrect a durably deleted chat or the stale row");
-  assert.equal(cleanupFailure.error, "Chat record deleted, but runtime history cleanup is incomplete: runtime cleanup failed");
+  assert.equal(cleanupFailure.error, "The chat was deleted, but some task history is still on this device.", "a post-commit cleanup failure uses the localized partial-success explanation");
 
   await page.evaluate(async () => {
     window.sessions.updateChat("chat-retained", (chat) => ({ ...chat, title: "saved after cleanup error" }));
@@ -202,6 +211,59 @@ try {
   await page.evaluate(() => window.sessions.deleteChatPermanently("alias-survivor"));
   assert.deepEqual(chats, []);
   assert.deepEqual(runtimeDeletes.map(item => item.sessionId), ["session-target", "shared-session"], "removing the last alias cleans up runtime history");
+  chats = [makeChat("never-ran", "", "Conversation without a runtime session")];
+  await page.reload();
+  await page.waitForFunction(() => window.sessions?.chatStorageReady === true);
+  await page.evaluate(() => window.sessions.deleteChatPermanently("never-ran"));
+  assert.deepEqual(chats, [], "a chat without a runtime session is still durably deleted");
+  assert.deepEqual(runtimeDeletes.map(item => item.sessionId), ["session-target", "shared-session"], "deleting a chat that never ran skips runtime history cleanup");
+
+  // Hold a real autosave in transport while the user deletes its owner.
+  const survivor = makeChat("survivor", "shared-late", "Keep B");
+  chats = [makeChat("late", "shared-late", "A"), survivor];
+  await page.reload();
+  await page.waitForFunction(() => window.sessions?.chatStorageReady === true);
+  await page.evaluate(() => window.sessions.loadChatOwner("late"));
+  await page.evaluate(() => {
+    window.sessions.setActiveChatId("late");
+    window.sessions.setChatMenu({ chatId: "late", x: 0, y: 0 });
+    window.sessions.setDeleteTargetId("late");
+  });
+  await page.waitForFunction(() => window.sessions.activeChatId === "late" && window.sessions.deleteTargetId === "late");
+  const start = posts.length;
+  const cleanupCount = runtimeDeletes.length;
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const single = origin + "/api/app/chats/single";
+  await page.route(single, async route => {
+    if (!route.request().postDataJSON().delete) await held;
+    await route.continue();
+  });
+  const inFlight = page.waitForRequest(request => request.url() === single && !request.postDataJSON().delete);
+  await page.evaluate(() => window.sessions.updateChat("late", chat => ({ ...chat, title: "In flight" })));
+  await inFlight;
+  await page.evaluate(() => { window.deleting = window.sessions.deleteChatPermanently("late"); });
+  await page.waitForFunction(() => !window.sessions.sidebarChats.some(chat => chat.id === "late"));
+  assert.deepEqual(await page.evaluate(() => {
+    const { activeChatId, chatMenu, deleteTargetId } = window.sessions;
+    return [activeChatId, chatMenu, deleteTargetId];
+  }), ["", null, ""], "optimistic deletion closes the removed chat and its sidebar controls");
+  release();
+  await page.evaluate(() => window.deleting);
+  await page.unroute(single);
+  assert.deepEqual(posts.slice(start).map(({body}) => [body.chatId, Boolean(body.delete)]),
+    [["late", false], ["late", true]], "the in-flight write must settle before the deletion");
+  assert.deepEqual(chats, [survivor], "late autosave cannot restore A or change B");
+  assert.equal(runtimeDeletes.length, cleanupCount, "B still owns the shared runtime session");
+  await page.reload();
+  await page.waitForFunction(() => window.sessions?.chatStorageReady === true);
+  assert.deepEqual((await state()).ids, ["survivor"], "reopening the catalog cannot resurrect A");
+
+  await page.route(origin + "/api/app/agent/chats/shared-late", route => route.fulfill({ json: { ok: false } }));
+  await page.evaluate(() => window.sessions.deleteChatPermanently("survivor"));
+  assert.equal((await state()).error, cleanupFailure.error, "an explicit negative cleanup receipt is also a partial success");
+  assert.deepEqual(chats, [], "runtime refusal cannot undo the committed deletion");
+
   console.log("PASS stable rejection, explicit retry, scoped stale-delete reconciliation, and runtime cleanup ownership");
 } finally {
   await browser?.close();

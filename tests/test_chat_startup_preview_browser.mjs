@@ -30,7 +30,7 @@ const bundle = await build({
         const displayed = (sessions.displayChat ?? sessions.previewChat)?.items ?? [];
         const authoritative = sessions.getChatById(sessions.activeChatId)?.items ?? null;
         window.appendAndSave = async () => {
-          const owner = await sessions.loadChat("a");
+          const owner = await sessions.loadChatOwner("a");
           if (!owner) throw new Error("Expected a loaded owner for the new message");
           sessions.appendToChat(owner.id, { id: "a-new", type: "user", text: "Appended message in A" });
           await sessions.persistChatsNow();
