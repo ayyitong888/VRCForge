@@ -188,6 +188,7 @@ class NativeRuntimeTurn:
         self._loop_state = loop_state
         self._native_decision: dict[str, Any] | None = None
         self._native_steers: list[dict[str, Any]] = []
+        self._deferred_hidden_messages: list[str] = []
         # Keep media bound to its human history slot for this turn only.
         self.steer_attachments: dict[int, list[dict[str, Any]]] = {}
         self._consumed_steer_input_ids: list[str] = []
@@ -358,6 +359,21 @@ class NativeRuntimeTurn:
 
     def append_hidden(self, text: str) -> None:
         self._state.append_native_user(self._session_id, binding=self._binding, message=text, human=False)
+
+    def append_hidden_after_pending_calls(self, text: str) -> None:
+        """Append host feedback after the native calls in its current decision are paired."""
+        has_active_calls = bool(self._native_decision and self._native_decision.get("ids"))
+        if not (has_active_calls or self._queued_calls or self._parked_subagent_calls):
+            self.append_hidden(text)
+            return
+        if text not in self._deferred_hidden_messages:
+            self._deferred_hidden_messages.append(text)
+
+    def _flush_deferred_hidden_messages(self) -> None:
+        while self._deferred_hidden_messages:
+            text = self._deferred_hidden_messages[0]
+            self.append_hidden(text)
+            self._deferred_hidden_messages.pop(0)
 
     def append_output_continuation(self) -> None:
         self._state.append_native_output_continuation(self._session_id, binding=self._binding)
@@ -845,6 +861,7 @@ class NativeRuntimeTurn:
             self._append_terminal_runtime_notice(terminal)
         if self._queued_calls or self._parked_subagent_calls:
             return
+        self._flush_deferred_hidden_messages()
         self.output_truncation.flush_feedback(self)
         while flush_steers and self._native_steers:
             steer = self._native_steers[0]

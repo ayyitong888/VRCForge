@@ -151,6 +151,135 @@ def test_full_permission_todo_advisory_follows_completed_work_without_replacing_
     assert gateway.progress.find("first", scope)["status"] == "in_progress"
 
 
+def test_native_reply_with_active_todo_pairs_before_persisting_hidden_advisory(tmp_path):
+    from agent_native_history_store import project_native_binding
+    from backend.tasks.progress import ProgressEvidence
+
+    gateway, model, invoked = setup_gateway(tmp_path, [call(
+        "reply-with-todo",
+        "vrcforge_runtime_action",
+        {"action": "reply", "reply": "Accepted.", "completion_claim": {"satisfied": True}},
+    )])
+    config = gateway.external_config.ensure_config()
+    config.execution_mode = "roslyn_full_auto"
+    gateway.external_config.save_config(config)
+    scope = {"sessionId": "native-session", "projectRoot": str(tmp_path)}
+    gateway.progress.replace({**scope, "items": [
+        {"id": "unfinished-check", "title": "Verify the synthetic result", "status": "in_progress"},
+    ]}, ProgressEvidence())
+
+    result = run(gateway, tmp_path, message="Confirm this synthetic result.")
+
+    assert result["plan"]["nextStep"] == "done"
+    assert result["plan"]["reply"] == "Accepted."
+    assert result["plan"]["todoCompletionAdvisory"]["items"] == [
+        {"progressId": "unfinished-check", "title": "Verify the synthetic result", "status": "in_progress"},
+    ]
+    assert len(model.requests) == 1 and not invoked
+    snapshot = gateway.runtime_sessions.native_conversation(
+        "native-session", binding=project_native_binding(str(tmp_path)),
+    )
+    assert snapshot is not None
+    assert gateway.runtime_sessions._native_pending(snapshot) == set()
+    assistant_index = next(i for i, message in enumerate(snapshot["messages"])
+                           if any(call_item.get("id") == "reply-with-todo"
+                                  for call_item in message.get("tool_calls", [])))
+    tool_indices = [i for i, message in enumerate(snapshot["messages"])
+                    if message.get("role") == "tool" and message.get("tool_call_id") == "reply-with-todo"]
+    reminders = [(i, message) for i, message in enumerate(snapshot["messages"])
+                 if str(message.get("content") or "").startswith("Runtime TODO reminder (data): ")]
+    assert len(tool_indices) == 1
+    assert len(reminders) == 1
+    assert assistant_index < tool_indices[0] < reminders[0][0]
+
+
+def test_native_reply_with_active_todo_after_prior_read_keeps_unique_pairs(tmp_path):
+    from agent_native_history_store import project_native_binding
+    from backend.tasks.progress import ProgressEvidence
+
+    def alternate_finish(request):
+        receipt = finish(request)
+        receipt["tool_calls"][0]["id"] = "alternate-finish-call"
+        return receipt
+
+    gateway, model, invoked = setup_gateway(tmp_path, [
+        call("alternate-read-call", "vrcforge_read_text_file", {"path": "sample.txt"}),
+        alternate_finish,
+    ])
+    config = gateway.external_config.ensure_config()
+    config.execution_mode = "roslyn_full_auto"
+    gateway.external_config.save_config(config)
+    scope = {"sessionId": "native-session", "projectRoot": str(tmp_path)}
+    gateway.progress.replace({**scope, "items": [
+        {"id": "alternate-check", "title": "Verify the second synthetic sample", "status": "in_progress"},
+    ]}, ProgressEvidence())
+
+    result = run(gateway, tmp_path, message="Inspect a different sample, then summarize it.")
+
+    assert result["plan"]["nextStep"] == "done"
+    assert len(model.requests) == 2 and len(invoked) == 1
+    snapshot = gateway.runtime_sessions.native_conversation(
+        "native-session", binding=project_native_binding(str(tmp_path)),
+    )
+    assert snapshot is not None
+    all_calls = [call_item.get("id") for message in snapshot["messages"]
+                 for call_item in message.get("tool_calls", [])]
+    tool_results = [message.get("tool_call_id") for message in snapshot["messages"]
+                    if message.get("role") == "tool"]
+    assert all_calls == ["alternate-read-call", "alternate-finish-call"]
+    assert tool_results.count("alternate-read-call") == 1
+    assert tool_results.count("alternate-finish-call") == 1
+    reminders = [(i, message) for i, message in enumerate(snapshot["messages"])
+                 if str(message.get("content") or "").startswith("Runtime TODO reminder (data): ")]
+    final_tool_index = next(i for i, message in enumerate(snapshot["messages"])
+                            if message.get("role") == "tool"
+                            and message.get("tool_call_id") == "alternate-finish-call")
+    assert len(reminders) == 1 and final_tool_index < reminders[0][0]
+
+
+def test_native_todo_reminder_waits_for_nonterminal_call_settlement(tmp_path):
+    from agent_runtime_native_turn import NativeRuntimeTurn
+
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+
+    class Planner:
+        @staticmethod
+        def native_result_observation(item, **_kwargs):
+            return item
+
+    turn = NativeRuntimeTurn(
+        gateway.runtime_sessions, Planner().native_result_observation,
+        "nonterminal-reminder-session", "nonterminal-reminder-turn", "fixture-binding",
+        "continue a synthetic paged read", [], None, None, None,
+    )
+    turn.admit(call("nonterminal-reply-call", "vrcforge_runtime_action", {
+        "action": "reply", "reply": "Continue the read.",
+    }), tool_names=["vrcforge_runtime_action"])
+    turn.next_receipt()
+    reminder = "Runtime TODO reminder (data): synthetic continuation guidance"
+    turn.append_hidden_after_pending_calls(reminder)
+
+    before = turn.snapshot()
+    assert gateway.runtime_sessions._native_pending(before) == {"nonterminal-reply-call"}
+    assert all(message.get("content") != reminder for message in before["messages"])
+
+    turn.settle()
+
+    after = turn.snapshot()
+    assert gateway.runtime_sessions._native_pending(after) == set()
+    call_index = next(i for i, message in enumerate(after["messages"])
+                      if any(item.get("id") == "nonterminal-reply-call"
+                             for item in message.get("tool_calls", [])))
+    tool_index = next(i for i, message in enumerate(after["messages"])
+                      if message.get("role") == "tool"
+                      and message.get("tool_call_id") == "nonterminal-reply-call")
+    reminder_indices = [i for i, message in enumerate(after["messages"])
+                        if message.get("content") == reminder]
+    assert call_index < tool_index < reminder_indices[0]
+    assert len(reminder_indices) == 1
+    assert turn.request_history()[0][reminder_indices[0]]["content"] == reminder
+
+
 @pytest.mark.parametrize("error_code, reject_retry", [
     ("context_length_exceeded", False),
     ("context_length_exceeded", True),
