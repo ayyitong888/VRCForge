@@ -23,7 +23,7 @@ import {
   Square,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import i18n, { setLocale, type LocaleCode } from "./i18n";
+import i18n, { setLocale } from "./i18n";
 import {
   FormEvent,
   type ReactNode,
@@ -61,23 +61,8 @@ import { TransientFailureToast } from "./components/ui/transient-failure-toast";
 import { WorkspacePanelLoadingFallback } from "./components/ui/workspace-panel-loading";
 import { AppTooltipLayer } from "./components/ui/app-tooltip";
 import { TextEditContextMenu } from "./components/common/text-edit-context-menu";
-const OnboardingOverlay = lazy(() =>
-  import("./components/onboarding/onboarding-overlay").then((module) => ({ default: module.OnboardingOverlay })),
-);
-const ExternalSetupTour = lazy(() =>
-  import("./components/onboarding/external-setup-tour").then((module) => ({ default: module.ExternalSetupTour })),
-);
-const ProviderSetupTour = lazy(() =>
-  import("./components/onboarding/provider-setup-tour").then((module) => ({ default: module.ProviderSetupTour })),
-);
-const OnboardingLanguageGate = lazy(() =>
-  import("./components/onboarding/onboarding-language-gate").then((module) => ({ default: module.OnboardingLanguageGate })),
-);
-import {
-  persistOnboardingLanguageGateCompletion,
-  readOnboardingStoredState,
-  resolveOnboardingLaunchState,
-} from "./components/onboarding/onboarding-language-gate-state";
+import { OnboardingDialogs, OnboardingSettingsTour } from "./features/onboarding/onboarding-views";
+import { useOnboarding } from "./features/onboarding/use-onboarding";
 const ProjectPickerModal = lazy(() =>
   import("./components/project/project-picker-modal").then((module) => ({ default: module.ProjectPickerModal })),
 );
@@ -130,7 +115,6 @@ import { forkSession, replyToSessionHandoff } from "./lib/api/session-handoff";
 import { flushChatsBeforeQuit } from "./lib/app-quit";
 import {
   DEVELOPER_OPTIONS_ENABLED_KEY,
-  ONBOARDING_FLAG_KEY,
   THEME_STORAGE_KEY,
   loadAutomaticUpdateCheckEnabled,
   loadDeveloperOptionsEnabled,
@@ -327,10 +311,6 @@ export default function App() {
   const { t } = useTranslation();
   const initialChatState = useMemo(() => createMarkdownSmokeChatState(), []);
   const smokeMode = isMarkdownSmokeMode();
-  const initialOnboardingState = useMemo(
-    () => resolveOnboardingLaunchState(readOnboardingStoredState(), smokeMode),
-    [smokeMode],
-  );
   const initialSubAgentTask = useMemo(() => createSubAgentContextSmokeTask(), []);
   const [endpoint, setEndpoint] = useState(FALLBACK_ENDPOINT);
   const [bootstrap, setBootstrap] = useState<AppBootstrap | null>(null);
@@ -399,14 +379,6 @@ export default function App() {
   const [sidebarsVisible, setSidebarsVisible] = useState(false);
   const [leftSidebarMounted, setLeftSidebarMounted] = useState(false);
   const [rightSidebarMounted, setRightSidebarMounted] = useState(false);
-  const [showOnboarding, setShowOnboarding] = useState(initialOnboardingState.showOnboarding);
-  const [showOnboardingLanguageGate, setShowOnboardingLanguageGate] = useState(
-    initialOnboardingState.showLanguageGate,
-  );
-  const [onboardingStep, setOnboardingStep] = useState(0);
-  const [onboardingMinimized, setOnboardingMinimized] = useState(false);
-  const [providerSetupGuide, setProviderSetupGuide] = useState(false);
-  const [externalSetupGuide, setExternalSetupGuide] = useState(false);
   const [subAgentList, setSubAgentList] = useState<SubAgentTaskList | null>(() =>
     initialSubAgentTask
       ? {
@@ -685,7 +657,15 @@ export default function App() {
   const chatSessionProjectPaths = useMemo(() => projectItems.map((project) => projectKey(project)).filter(Boolean), [projectItems]);
   const rightSidebarVisible = sidebarsVisible && activeView === "chat";
   const subAgentSidebarActive = subAgentSidebarOpen || selectedSubAgentPanelOpen;
-  const modalOverlayActive = showProjectModal || (showOnboarding && !onboardingMinimized);
+  function openProjectPicker() {
+    setProjectModalError("");
+    setShowProjectModal(true);
+  }
+  const onboarding = useOnboarding({
+    smokeMode, providerReadyForOnboarding, externalAgentVerified, showProjectModal,
+    openSettingsSection, openProjectPicker, showChat: () => setActiveView("chat"),
+  });
+  const modalOverlayActive = showProjectModal || onboarding.dialogOpen;
   const {
     leftSidebarCollapsed, rightSidebarCollapsed, toggleLeftSidebar, toggleRightSidebar, expandRightSidebar,
     workspaceGridColumns, startLayoutResize, effectiveLeftPaneWidth, effectiveRightPaneWidth,
@@ -696,7 +676,7 @@ export default function App() {
     keepRightSidebarOpen: pendingApprovalPanelOpen,
     modalOverlayActive,
   });
-  const chatContentVisible = !selectedSubAgentPanelOpen && !showProjectModal && (!showOnboarding || onboardingMinimized);
+  const chatContentVisible = !selectedSubAgentPanelOpen && !modalOverlayActive;
   const {
     chats,
     chatStorageReady,
@@ -2100,40 +2080,6 @@ export default function App() {
         : null,
     );
   }, [bootstrap?.approvals, bootstrap?.approvalsState?.ok, runtimeConnected]);
-
-  useEffect(() => {
-    if (initialOnboardingState.migrateLanguageGateCompletion) {
-      persistOnboardingLanguageGateCompletion();
-    }
-  }, [initialOnboardingState.migrateLanguageGateCompletion]);
-
-  useEffect(() => {
-    if (showOnboarding && onboardingMinimized && providerSetupGuide && providerReadyForOnboarding) {
-      setActiveView("chat");
-      setProviderSetupGuide(false);
-      setOnboardingMinimized(false);
-    }
-  }, [showOnboarding, onboardingMinimized, providerSetupGuide, providerReadyForOnboarding]);
-
-  useEffect(() => {
-    if (showOnboarding && onboardingMinimized && externalSetupGuide && externalAgentVerified) {
-      setActiveView("chat");
-      setExternalSetupGuide(false);
-      setOnboardingMinimized(false);
-    }
-  }, [showOnboarding, onboardingMinimized, externalSetupGuide, externalAgentVerified]);
-
-  useEffect(() => {
-    if (!showOnboarding || !onboardingMinimized || providerSetupGuide || activeView === "settings" || showProjectModal) {
-      return;
-    }
-    const stepStates = activeProjectType === "unity"
-      ? [providerReadyForOnboarding || externalAgentVerified, onboardingSelectedProjectReady, onboardingUnityToolsReady]
-      : [providerReadyForOnboarding || externalAgentVerified, onboardingSelectedProjectReady];
-    if (stepStates[Math.min(onboardingStep, stepStates.length - 1)]) {
-      setOnboardingMinimized(false);
-    }
-  }, [showOnboarding, onboardingMinimized, onboardingStep, onboardingSelectedProjectReady, onboardingUnityToolsReady, activeProjectType, providerReadyForOnboarding, externalAgentVerified, providerSetupGuide, activeView, showProjectModal]);
 
   useLayoutEffect(() => {
     if (!isTauriRuntime() && !isStartupSimulation) {
@@ -4244,51 +4190,6 @@ export default function App() {
     void openSelectionInSubAgent(text);
   }
 
-  function finishOnboarding() {
-    try {
-      window.localStorage.setItem(ONBOARDING_FLAG_KEY, "true");
-    } catch {
-      // Keep onboarding close usable even if local storage is blocked.
-    }
-    setShowOnboarding(false);
-    setShowOnboardingLanguageGate(false);
-    setOnboardingMinimized(false);
-    setProviderSetupGuide(false);
-    setExternalSetupGuide(false);
-  }
-
-  function returnFromOnboardingSettings() {
-    setActiveView("chat");
-    setProviderSetupGuide(false);
-    setExternalSetupGuide(false);
-    if (showOnboarding) setOnboardingMinimized(false);
-  }
-
-  function restartOnboarding() {
-    try {
-      window.localStorage.removeItem(ONBOARDING_FLAG_KEY);
-    } catch {
-      // Ignore blocked local storage.
-    }
-    setActiveView("chat");
-    setOnboardingStep(0);
-    setOnboardingMinimized(false);
-    setProviderSetupGuide(false);
-    setExternalSetupGuide(false);
-    setShowOnboardingLanguageGate(false);
-    setShowOnboarding(true);
-  }
-
-  async function completeOnboardingLanguageGate(locale: LocaleCode) {
-    try {
-      await setLocale(locale);
-    } catch {
-      return;
-    }
-    persistOnboardingLanguageGateCompletion();
-    setShowOnboardingLanguageGate(false);
-  }
-
   async function retryStartupOrHealth() {
     if (hasStartupIssue || !runtimeConnected) {
       await startRuntime({ retry: true });
@@ -4407,17 +4308,14 @@ export default function App() {
           projectDisplayName={projectDisplayName}
           desktopWindow={desktopWindow}
           onNewTemporaryChat={openTemporaryChat}
-          onOpenProjectPicker={() => {
-            setProjectModalError("");
-            setShowProjectModal(true);
-          }}
+          onOpenProjectPicker={openProjectPicker}
           onOpenDoctor={openDoctor}
           onOpenSkills={() => void openSkills()}
           onOpenCheckpoints={() => void openCheckpoints()}
           onOpenSettings={() => openSettingsSection("general")}
           onOpenSettingsSection={openSettingsSection}
           onSelectSettingsSearchResult={selectSettingsSearchResult}
-          onBackFromSettings={returnFromOnboardingSettings}
+          onBackFromSettings={onboarding.returnFromSettings}
           onRefreshProjects={() => void refreshProjectList()}
           onSelectProject={newConversationForProject}
           onReorderProjects={reorderProjects}
@@ -4620,7 +4518,7 @@ export default function App() {
                 onBackgroundGoalNotificationsChange={(enabled) =>
                   void saveAdvancedSettings({ backgroundGoalNotificationsEnabled: enabled })
                 }
-                onRestartOnboarding={restartOnboarding}
+                onRestartOnboarding={onboarding.restart}
                 onSectionChange={openSettingsSection}
                 onDeveloperOptionsChange={(enabled, developerChallengeId) =>
                   saveAdvancedSettings({
@@ -4681,6 +4579,12 @@ export default function App() {
                     contextLimit={contextUsage?.limitKnown ? contextUsage.limit : undefined}
                   />
                 )}
+              />
+              <OnboardingSettingsTour
+                guide={onboarding.guide}
+                section={activeSettingsSection}
+                gatewayEnabled={externalAgentGatewayEnabled}
+                onReturn={onboarding.returnFromSettings}
               />
             </Suspense>
           ) : (
@@ -4924,70 +4828,20 @@ export default function App() {
       />
 
       <Suspense fallback={null}>
-        {showOnboarding && showOnboardingLanguageGate ? (
-          <OnboardingLanguageGate
-            open
-            currentLanguage={i18n.language}
-            onContinue={(locale) => void completeOnboardingLanguageGate(locale)}
-            onSkip={finishOnboarding}
-          />
-        ) : null}
-
-        {showOnboarding && !showOnboardingLanguageGate && !onboardingMinimized ? (
-          <OnboardingOverlay
-            open
-            stepIndex={onboardingStep}
-            runtimeConnected={runtimeConnected}
-            selectedProjectReady={onboardingSelectedProjectReady}
-            projectType={activeProjectType}
-            unityToolsReady={onboardingUnityToolsReady}
-            unityToolsCount={vrcForgeToolsCount}
-            providerVerified={providerReadyForOnboarding}
-            providerConfigured={providerConfigured}
-            externalAgentReady={externalAgentVerified}
-            externalGatewayEnabled={runtimeConnected && externalAgentGatewayEnabled}
-            loadingRuntime={loading}
-            currentLanguage={i18n.language}
-            onRetryRuntime={() => void startRuntime({ retry: true })}
-            onOpenSettings={() => {
-              setOnboardingMinimized(true);
-              setProviderSetupGuide(true);
-              setExternalSetupGuide(false);
-              openSettingsSection("models");
-            }}
-            onOpenExternalSettings={() => {
-              setOnboardingMinimized(true);
-              setExternalSetupGuide(true);
-              setProviderSetupGuide(false);
-              openSettingsSection("connectors");
-            }}
-            onOpenProjectPicker={() => {
-              setOnboardingMinimized(true);
-              setProjectModalError("");
-              setShowProjectModal(true);
-            }}
-            onFinish={finishOnboarding}
-            onPreviousStep={() => setOnboardingStep((value) => Math.max(0, value - 1))}
-            onNextStep={() => setOnboardingStep((value) => value + 1)}
-            onLocaleChange={(locale) => void setLocale(locale)}
-          />
-        ) : null}
-
-        {showOnboarding && onboardingMinimized && externalSetupGuide && activeView === "settings" && activeSettingsSection === "connectors" ? (
-          <ExternalSetupTour
-            open
-            gatewayEnabled={Boolean(connectorStatus?.gateway?.enabled)}
-            onReturn={returnFromOnboardingSettings}
-          />
-        ) : null}
-
-        {showOnboarding && onboardingMinimized && providerSetupGuide && activeView === "settings" && activeSettingsSection === "models" ? (
-          <ProviderSetupTour
-            open
-            onReturn={returnFromOnboardingSettings}
-          />
-        ) : null}
-
+        <OnboardingDialogs
+          {...onboarding.dialog}
+          runtimeConnected={runtimeConnected}
+          selectedProjectReady={onboardingSelectedProjectReady}
+          projectType={activeProjectType}
+          unityToolsReady={onboardingUnityToolsReady}
+          unityToolsCount={vrcForgeToolsCount}
+          providerVerified={providerReadyForOnboarding}
+          providerConfigured={providerConfigured}
+          externalAgentReady={externalAgentVerified}
+          externalGatewayEnabled={runtimeConnected && externalAgentGatewayEnabled}
+          loadingRuntime={loading}
+          onRetryRuntime={() => void startRuntime({ retry: true })}
+        />
         {showProjectModal ? (
           <ProjectPickerModal
             open
@@ -5007,13 +4861,11 @@ export default function App() {
             onClose={() => {
               setShowProjectModal(false);
               setProjectModalError("");
-              if (showOnboarding) setOnboardingMinimized(false);
             }}
             onSelectProject={(key) => {
               selectProjectByPath(key);
               setShowProjectModal(false);
               setProjectModalError("");
-              if (showOnboarding) setOnboardingMinimized(false);
             }}
             onRemoveCustomProject={removeCustomProject}
             onRestoreProject={unhideProject}

@@ -1,3 +1,4 @@
+import { selectAppOption } from "./fixtures/app-select.mjs";
 import assert from "node:assert/strict";
 import { readFile, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -34,11 +35,19 @@ try {
     if (message.type() === "error" && /Error:|vrcforge:/.test(message.text())) pageErrors.push(message.text());
   });
   const messages = [];
-  await page.route("**/*", (route) => {
+  const writes = [];
+  const probes = [];
+  let gatewayEnabled = false;
+  let apiConfig = { configured: true, provider: "custom", model: "deployment-A", api_type: "chat_completions",
+    base_url: "https://fixture.openai.azure.com/openai/v1", apiKeyPresent: true, credentialFingerprint: "fixture" };
+  await page.route("**/*", async (route) => {
     const url = new URL(route.request().url());
+    // Cold settings chunks can arrive after the tour script.
+    if (url.origin === origin && /\/settings-workspace-.*\.js$/.test(url.pathname)) {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+    }
     if (url.origin === origin) return route.continue();
     if (!url.pathname.startsWith("/api/")) return route.abort();
-    const apiConfig = { configured: true, provider: "openai", model: "gpt-4.1", api_type: "auto", credentialFingerprint: "fixture" };
     const health = { ok: true, version: "fixture", components: {}, projects: { projects: [] }, state: {} };
     let json = { ok: true, tasks: [], actions: [], questions: [], runs: [], items: [], sources: [], settings: {}, approvals: [] };
     switch (url.pathname) {
@@ -47,11 +56,20 @@ try {
         break;
       case "/api/app/chats": json = { ok: true, entries: [], sources: [], chats: [] }; break;
       case "/api/app/external-agent/connectors":
-        json = { ok: true, gateway: { enabled: true }, contextProjectPath: "", clients: {}, connectorActions: {}, clientConfigs: {} };
+        json = { ok: true, gateway: { enabled: gatewayEnabled }, contextProjectPath: "", clients: {}, connectorActions: {}, clientConfigs: {} };
         break;
       case "/api/chatgpt/status": json = { accounts: [], pending: false }; break;
       case "/api/app/agent/memory/review": json = { ok: true, runStatus: { state: "idle" }, candidates: [] }; break;
+      case "/api/config":
+        if (route.request().method() === "POST") {
+          const { provider, model, base_url, api_type } = route.request().postDataJSON();
+          writes.push({ provider, model, base_url, api_type });
+          apiConfig = { ...apiConfig, provider, model, base_url, api_type };
+        }
+        json = { ok: true, apiConfig };
+        break;
       case "/api/app/provider/test":
+        if (route.request().method() === "POST") probes.push(route.request().postDataJSON().model);
         json = { ok: true, capability: "text", status: "passed", message: "Fixture provider", credentialFingerprint: "fixture" };
         break;
       case "/api/app/agent/message": messages.push(route.request().postDataJSON()); break;
@@ -98,6 +116,44 @@ try {
     await modelInput.click({ trial: true });
   }
   await page.locator(".vrcforge-provider-tour-return").click();
+  const next = overlay.getByRole("button", { name: "Next", exact: true });
+  await overlay.getByText(/Your AI configuration is saved/).waitFor();
+  assert.equal(await next.isDisabled(), true);
+  assert.deepEqual(writes, [], "viewing a saved model must not save it again");
+  await overlay.getByRole("button", { name: "Set up internal AI" }).click();
+  const provider = page.locator('[data-onboarding-provider="connection"].driver-active-element [role=combobox]');
+  assert.equal(await provider.innerText(), "Azure OpenAI v1");
+  await selectAppOption(provider, "qwen");
+  await nextTour.click();
+  const endpoint = page.locator('[data-onboarding-provider="endpoint"].driver-active-element input');
+  assert.match(await endpoint.inputValue(), /\{WorkspaceId\}/);
+  const url = "https://fixture.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
+  await endpoint.fill(url);
+  await nextTour.click();
+  await page.locator('[data-onboarding-provider="credentials"].driver-active-element input').fill("fixture-only");
+  await nextTour.click();
+  await refreshModels.waitFor();
+  await nextTour.click();
+  await modelInput.fill("fixture-model");
+  await nextTour.click();
+  const actions = page.locator('[data-onboarding-provider="actions"].driver-active-element');
+  const save = actions.getByRole("button", { name: "Save", exact: true });
+  await save.click();
+  await page.waitForFunction(() => document.querySelector('[data-onboarding-provider="credentials"] input')?.value === "");
+  assert.deepEqual(writes, [{ provider: "custom", model: "fixture-model", base_url: url, api_type: "chat_completions" }]);
+  assert.deepEqual(probes, []);
+  assert.ok(await actions.isVisible(), "saving alone must not exit the tour");
+  await page.keyboard.press("Escape");
+  await overlay.getByText(/Your AI configuration is saved/).waitFor();
+  assert.equal(await next.isDisabled(), true);
+  assert.equal(await page.evaluate(() => localStorage.getItem("vrcforge_onboarded")), null);
+  assert.equal(await page.evaluate(() => localStorage.getItem("vrcforge-locale")), "en-US");
+  gatewayEnabled = true;
+  await page.evaluate(() => localStorage.removeItem("vrcforge_onboarding_language_gate_completed"));
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await overlay.waitFor();
+  assert.equal(await languageGate.count(), 0, "legacy saved locale bypasses the gate");
+  assert.equal(await page.evaluate(() => localStorage.getItem("vrcforge_onboarding_language_gate_completed")), "true");
   await overlay.getByRole("button", { name: "Configure MCP client" }).click();
   await page.locator(".vrcforge-provider-tour-return").click();
   await overlay.getByText(/configured your MCP client manually/).waitFor();
@@ -106,16 +162,26 @@ try {
   await overlay.getByRole("button", { name: "Select Project", exact: true }).waitFor();
   await overlay.getByRole("button", { name: "Back", exact: true }).click();
   await overlay.getByRole("button", { name: "Set up internal AI" }).click();
+  assert.equal(await provider.innerText(), "Qwen / Alibaba Cloud Bailian");
+  assert.equal(await page.locator('[data-onboarding-provider="model"] input').inputValue(), "fixture-model");
   // Complete the independent provider check to reach the project picker.
-  await page.getByRole("button", { name: "Test connection", exact: true }).evaluate((button) => button.click());
+  for (const step of ["connection", "credentials", "endpoint", "models-refresh", "model"]) {
+    await page.locator(`[data-onboarding-provider="${step}"].driver-active-element`).waitFor();
+    await nextTour.click();
+  }
+  await actions.getByRole("button", { name: "Test connection", exact: true }).click();
+  await overlay.getByText("Connection test passed", { exact: true }).waitFor();
   await overlay.getByRole("button", { name: "Next", exact: true }).click();
+  assert.deepEqual(probes, ["fixture-model"]);
+  assert.equal(writes.length, 1);
+  assert.equal(await page.evaluate(() => localStorage.getItem("vrcforge_onboarded")), null);
   const selectProject = overlay.getByRole("button", { name: "Select Project", exact: true });
   assert.ok(await selectProject.isVisible());
   assert.equal(await overlay.getByRole("button", { name: "Ask for setup help" }).count(), 0);
   await selectProject.click();
   assert.deepEqual(messages, []);
   assert.deepEqual(pageErrors, []);
-  console.log("PASS onboarding project step offers project selection without a setup prompt");
+  console.log("PASS cold onboarding, read-only Azure, Bailian save and verification, legacy language, manual MCP, project selection without chat");
 } catch (error) {
   if (pageErrors.length) console.error(pageErrors);
   throw error;

@@ -24,11 +24,11 @@ const unityReadiness = await importTypeScript(
   ),
 );
 const gateLogicSource = await readFile(
-  path.join(root, "src/components/onboarding/onboarding-language-gate-state.ts"),
+  path.join(root, "src/features/onboarding/onboarding-language-gate-state.ts"),
   "utf8",
 );
 const gateLogic = await importTypeScript(
-  "src/components/onboarding/onboarding-language-gate-state.ts",
+  "src/features/onboarding/onboarding-language-gate-state.ts",
   (source) => source
     .replace(
       'import { LOCALE_STORAGE_KEY, SUPPORTED_LOCALES } from "../../locales";',
@@ -119,7 +119,7 @@ assert.ok(overlay.includes("onboardingChecklistVisualClasses.icon[state.completi
 assert.ok(overlay.includes("data-vrcforge-onboarding-provider-choice"));
 assert.ok(overlay.includes("externalAgentReady"));
 assert.ok(overlay.includes("onOpenExternalSettings"));
-assert.ok(app.includes("providerReadyForOnboarding || externalAgentVerified"));
+assert.ok(overlay.includes("providerVerified || externalAgentReady"));
 assert.ok(app.includes("hasRecentConnectorSelfTest(connectorStatus, runtimeConnected, activeProjectPath)"));
 assert.ok(overlay.includes("SUPPORTED_LOCALES.map"));
 assert.ok(overlay.includes('aria-label={t("settings.language")}'));
@@ -137,12 +137,5 @@ assert.ok(languageGate.includes("data-state={selectionState}"));
 assert.ok(languageGate.includes('aria-pressed={selectionState === "selected"}'));
 assert.ok(languageGate.includes("LANGUAGE_OPTION_VISUAL_CLASSES[selectionState]"));
 assert.ok(languageGate.includes("onContinue(selectedLocale)"));
-
-assert.ok(app.includes("resolveOnboardingLaunchState(readOnboardingStoredState(), smokeMode)"));
-assert.ok(app.includes("initialOnboardingState.migrateLanguageGateCompletion"));
-assert.ok(app.includes("persistOnboardingLanguageGateCompletion();\n    setShowOnboardingLanguageGate(false);"));
-assert.ok(app.includes("setShowOnboardingLanguageGate(false);\n    setShowOnboarding(true);"));
-assert.ok(app.includes("open={showOnboarding && showOnboardingLanguageGate}"));
-assert.ok(app.includes("open={showOnboarding && !showOnboardingLanguageGate && !onboardingMinimized}"));
 
 console.log("onboarding checklist/language gate contract: ok");

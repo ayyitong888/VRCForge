@@ -47,6 +47,15 @@ export function ProviderSetupTour({ open, onReturn }: ProviderSetupTourProps) {
         popover: {
           title: t("onboarding.providerTour.connectionTitle"),
           description: t("onboarding.providerTour.connectionDescription"),
+          onNextClick: (_, __, { driver }) => {
+            // Some presets disable credentials until the endpoint is complete.
+            const endpointFirst = document.querySelector(`${targetSelectors[1]} input:disabled`)
+              && document.querySelector(`${targetSelectors[2]} input:enabled`);
+            const [connection, credentials, endpoint, ...rest] = steps;
+            driver.setConfig({ ...driver.getConfig(), steps: endpointFirst
+              ? [connection, endpoint, credentials, ...rest] : steps });
+            driver.moveNext();
+          },
         },
       },
       {
@@ -174,8 +183,8 @@ export function ProviderSetupTour({ open, onReturn }: ProviderSetupTourProps) {
     const settingsMutationObserver = settingsSurface
       ? new MutationObserver(() => {
         const activeElement = tour.getActiveElement();
-        const activeSelector = targetSelectors[tour.getActiveIndex() ?? 0];
-        const currentElement = activeSelector ? document.querySelector(activeSelector) : undefined;
+        const activeSelector = tour.getActiveStep()?.element;
+        const currentElement = typeof activeSelector === "string" ? document.querySelector(activeSelector) : undefined;
         const activeTargetReplaced = !activeElement
           || !activeElement.isConnected
           || (Boolean(activeSelector) && currentElement !== activeElement);

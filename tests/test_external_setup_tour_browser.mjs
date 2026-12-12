@@ -12,8 +12,6 @@ import tailwindcss from "tailwindcss";
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
 const app = await readFile("src/App.tsx", "utf8");
-assert.match(app, /showOnboarding && onboardingMinimized && externalSetupGuide && externalAgentVerified/);
-assert.match(app, /setActiveView\("chat"\);[\s\S]*?setExternalSetupGuide\(false\);[\s\S]*?setOnboardingMinimized\(false\);/);
 assert.match(app, /externalAgentVerified\s*=\s*hasRecentConnectorSelfTest\(/);
 
 const bundle = await build({ stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
