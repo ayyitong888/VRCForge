@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from backend.unity import write_contract
+from backend.tools.argument_validation import tool_argument_validator
 import unity_write_input_schemas
 import ast
 from pathlib import Path
@@ -665,6 +666,66 @@ def test_named_angles_are_level_and_external_schema_has_strict_free_camera_branc
     schema = unity_write_input_schemas.EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_capture_screenshot"]
     assert schema["additionalProperties"] is False
     assert schema["properties"]["cameraPosition"]["$ref"] == "#/$defs/vector3"
+
+
+@pytest.mark.parametrize(
+    "framed_arguments",
+    [
+        pytest.param(
+            {
+                "projectPath": "fixture-project-a",
+                "focusRegion": "chest",
+                "angle": "front",
+            },
+            id="minimal-original-shape",
+        ),
+        pytest.param(
+            {
+                "projectPath": "fixture-project-b",
+                "avatarPath": "Sample/AvatarB",
+                "framing": "avatar",
+                "angle": "side_left",
+                "captureMode": "scene_view",
+                "requirePlayMode": False,
+            },
+            id="generalized-framed-shape",
+        ),
+    ],
+)
+def test_external_capture_schema_defaults_omitted_camera_mode_to_framed(
+    framed_arguments: dict[str, object],
+) -> None:
+    schema = unity_write_input_schemas.EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS["vrcforge_capture_screenshot"]
+    validator = tool_argument_validator(schema)
+    assert validator.is_valid(framed_arguments)
+    assert validator.is_valid({**framed_arguments, "cameraMode": "framed"})
+
+    free = {
+        "projectPath": "fixture-project",
+        "cameraMode": "free",
+        "cameraPosition": {"x": 0.0, "y": 1.0, "z": 2.0},
+        "targetPosition": {"x": 0.0, "y": 0.0, "z": 0.0},
+        "upVector": {"x": 0.0, "y": 1.0, "z": 0.0},
+        "projection": "perspective",
+        "fieldOfView": 55.0,
+    }
+    orthographic = {
+        **{key: value for key, value in free.items() if key != "fieldOfView"},
+        "projection": "orthographic",
+        "orthographicSize": 2.0,
+    }
+    assert validator.is_valid(free)
+    assert validator.is_valid(orthographic)
+
+    missing_vector = {key: value for key, value in free.items() if key != "upVector"}
+    mixed_projection = {**free, "orthographicSize": 2.0}
+    free_fields = {key: value for key, value in free.items() if key not in {"projectPath", "cameraMode"}}
+    default_framed_with_free_fields = {**framed_arguments, **free_fields}
+    explicit_framed_with_free_fields = {**default_framed_with_free_fields, "cameraMode": "framed"}
+    assert not validator.is_valid(missing_vector)
+    assert not validator.is_valid(mixed_projection)
+    assert not validator.is_valid(default_framed_with_free_fields)
+    assert not validator.is_valid(explicit_framed_with_free_fields)
 
 
 def _free_camera_evidence(arguments: dict[str, object]) -> dict[str, object]:

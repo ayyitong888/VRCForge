@@ -794,7 +794,7 @@ EXTERNAL_MCP_WRITE_TOOL_INPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         },
         "$defs": {"vector3": {"type": "object", "additionalProperties": False, "required": ["x", "y", "z"], "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "z": {"type": "number"}}}},
         "allOf": [
-            {"if": {"properties": {"cameraMode": {"const": "free"}}}, "then": {"required": ["cameraMode", "cameraPosition", "targetPosition", "upVector", "projection"], "oneOf": [{"properties": {"projection": {"const": "perspective"}}, "required": ["fieldOfView"], "not": {"required": ["orthographicSize"]}}, {"properties": {"projection": {"const": "orthographic"}}, "required": ["orthographicSize"], "not": {"required": ["fieldOfView"]}}]}},
+            {"if": {"properties": {"cameraMode": {"const": "free"}}, "required": ["cameraMode"]}, "then": {"required": ["cameraPosition", "targetPosition", "upVector", "projection"], "oneOf": [{"properties": {"projection": {"const": "perspective"}}, "required": ["fieldOfView"], "not": {"required": ["orthographicSize"]}}, {"properties": {"projection": {"const": "orthographic"}}, "required": ["orthographicSize"], "not": {"required": ["fieldOfView"]}}]}},
             {"if": {"properties": {"cameraMode": {"const": "framed"}}}, "then": {"not": {"anyOf": [{"required": ["cameraPosition"]}, {"required": ["targetPosition"]}, {"required": ["upVector"]}, {"required": ["projection"]}, {"required": ["orthographicSize"]}, {"required": ["fieldOfView"]}]}}}
         ],
     },
