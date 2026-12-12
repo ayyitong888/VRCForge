@@ -22,10 +22,11 @@ export const ChatTranscriptViewport = forwardRef<TranscriptViewportHandle, {
   const previous = committed.current;
   const currentIndex = new Map(rows.map((row, index) => [row.key, index]));
   const previousIndex = previous?.keys.findIndex(key => currentIndex.has(key)) ?? -1;
-  // Keep shared rows at the same virtual indices when a bounded history
-  // window prepends older rows or evicts rows from its beginning.
+  // Use Virtuoso's inverse scrolling only for prepends. Increasing firstItemIndex
+  // on eviction leaves stale size estimates on subsequent downward passes.
+  // useConversationScroll restores the shared message when reading forward.
   const first = previous && previousIndex >= 0
-    ? previous.first + previousIndex - currentIndex.get(previous.keys[previousIndex])!
+    ? previous.first - currentIndex.get(previous.keys[previousIndex])!
     : FIRST_INDEX;
   const generation = (previous?.generation ?? 0) + (previous?.keys.length && rows.length && previousIndex < 0 ? 1 : 0);
   useLayoutEffect(() => { committed.current = { keys: rows.map(row => row.key), first, generation }; }, [rows, first, generation]);

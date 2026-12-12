@@ -52,7 +52,7 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
   const active = useRef<ActiveScroll>();
   const observer = useRef<ResizeObserver>();
   const resize = useRef<() => void>();
-  const pending = useRef<object>();
+  const pending = useRef<{ newer: boolean }>();
   const selectingLatest = useRef<object>();
   const [pinned, setPinned] = useState(true);
 
@@ -117,7 +117,7 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     const load = edgeLoad ?? (delta < 0 && node.scrollTop <= margin ? loadOlder
       : delta > 0 && remaining <= margin ? loadNewer : undefined);
     if (!load || scroll.pinned || pending.current) return;
-    const token = {};
+    const token = { newer: load === loadNewer };
     pending.current = token;
     const release = () => {
       if (pending.current === token) pending.current = undefined;
@@ -148,8 +148,10 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     // that movement to the last offset measured against the previous rows.
     const movement = pageCommitted ? readerMovement(scroll, node.scrollHeight - node.clientHeight - node.scrollTop) : 0;
     let anchor = findItem(node, saved.anchorId);
-    if (scroll.restoring) {
-      if (!anchor && scrollToMessage?.(saved.anchorId)) {
+    const shifted = pageCommitted && pending.current?.newer;
+    if (scroll.restoring || shifted) {
+      if ((shifted || !anchor) && scrollToMessage?.(saved.anchorId)) {
+        scroll.restoring = true;
         if (scroll.frame) cancelAnimationFrame(scroll.frame);
         scroll.frame = requestAnimationFrame(() => {
           if (active.current !== scroll) return;

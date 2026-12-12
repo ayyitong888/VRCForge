@@ -8,6 +8,7 @@ const available = Array.from({ length: 144 }, (_, index) => ({
   type: "user", id: String(index), text: "message " + index,
 }));
 const requests = [];
+let delayedPage;
 const userBody = process.env.VRCFORGE_LONG_MESSAGE_FILE
   ? await readFile(process.env.VRCFORGE_LONG_MESSAGE_FILE, "utf8")
   : "## User input\n\n" + "An ordinary user paragraph.\n\n".repeat(600);
@@ -24,6 +25,7 @@ import { useChatHistoryPages } from "./src/hooks/use-chat-history-pages";
 import { useConversationScroll } from "./src/hooks/use-conversation-scroll";
 import { initializeI18n } from "./src/i18n";
 import { ConversationCard } from "./src/components/chat/conversation-card";
+import { ChatHistoryViewport } from "./src/components/chat/chat-history-viewport";
 import { ChatTranscriptViewport } from "./src/components/chat/chat-transcript-viewport";
 import { conversationItemText } from "./src/lib/conversation-utils";
 function LongMessages() {
@@ -46,7 +48,6 @@ function Fixture() {
   const viewport = useRef(null);
   const page = useChatHistoryPages(location.origin, settings ? "" : id, "", null, String(version), true, true, console.error);
   const endRef = useRef(null);
-  const [scroller,setScroller]=useState(null);
   const scroll = useConversationScroll({chatKey: id, endRef, loadOlder: page.hasOlder ? page.loadOlder : undefined,
     loadNewer: page.hasNewer ? page.loadNewer : undefined, loadLatest: page.loadLatest, rememberAnchor:page.rememberAnchor,
     pageCommit:page.pageCommit, scrollToMessage: id => viewport.current?.scrollToMessage(id)});
@@ -59,16 +60,16 @@ function Fixture() {
   const rows=items.map(item=>({key:item.id,messageIds:[item.id],element:<div data-conversation-item-id={item.id}
       style={{height:60+(Number(item.id)%4)*10}}>{item.text}</div>}));
   if (settings || !items.length) return null;
-  return <main ref={setScroller} data-chat-history-scroll style={{height:250,overflow:"auto"}}
-    onScroll={e=>scroll.onScroll(e.currentTarget)}><section>
-    {scroller && <ChatTranscriptViewport ref={viewport} key={id} rows={rows} scroller={scroller}/>}
-    <div ref={endRef}/></section></main>;
+  return <><style>{'[data-chat-history-scroll]{height:250px;overflow:auto}'}</style>
+    <ChatHistoryViewport scopeKey={id} rows={rows} markers={[]} conversationViewportRef={viewport}
+      conversationEndRef={endRef} onConversationScroll={scroll.onScroll} onRevealConversationItem={scroll.revealItem}
+      showScrollToBottom={!scroll.pinned} onScrollToBottom={scroll.scrollToBottom}/></>;
 }
 void initializeI18n().then(()=>createRoot(document.getElementById("root")).render(location.search ? <LongMessages/> : <Fixture/>));
 ` },
   bundle: true, format: "esm", jsx: "automatic", write: false,
 });
-const server = createServer((request,response) => {
+const server = createServer(async (request,response) => {
   const url = new URL(request.url,"http://127.0.0.1");
   if (url.pathname === "/fixture.js") {
     response.setHeader("Content-Type","text/javascript");
@@ -81,6 +82,10 @@ const server = createServer((request,response) => {
     if (cursor?.[2] === "around") start = Math.max(0,anchor - 5);
     const items = available.slice(start,start+12);
     requests.push({chatId,start});
+    if (delayedPage) {
+      delayedPage.requested.resolve(cursor);
+      await delayedPage.release.promise;
+    }
     response.setHeader("Content-Type","application/json");
     response.end(JSON.stringify({ok:true, chats:[{id:chatId,items, projectPath:"", sessionId:"s", title:"fixture"}],
       sourceRevision:source, lastActionable:{editableUser:available.at(-1).id,retry:available.at(-1).id}, hasOlder:start>0, nextBefore:start>0 ? JSON.stringify([chatId,String(start)]) : null,
@@ -106,8 +111,104 @@ try {
   await page.goto("http://127.0.0.1:"+server.address().port);
   await page.waitForFunction(()=>window.read?.().length===12);
   const coldMs=Math.round(performance.now()-started);
-  const history=page.locator("main");
+  const history=page.locator("[data-chat-history-scroll]");
   const read=()=>page.evaluate(()=>window.read());
+  // Measure in transcript coordinates so eviction at either end cannot hide a jump.
+  const sample = () => history.evaluate(el => {
+    const top = el.getBoundingClientRect().top;
+    const rows = [...el.querySelectorAll("[data-conversation-item-id]")].flatMap(row => {
+      const rect = row.getBoundingClientRect();
+      return rect.bottom > top && rect.top < top + el.clientHeight
+        ? [[Number(row.dataset.conversationItemId), Math.round(rect.top - top)]] : [];
+    });
+    return { rows, ids: window.read(), top:el.scrollTop, bottom:el.scrollHeight-el.clientHeight-el.scrollTop };
+  });
+  const offsets = [0];
+  for (let i=0; i<available.length; i++) offsets.push(offsets[i]+60+i%4*10);
+  const position = state => {
+    assert.ok(state.rows.length, JSON.stringify(state));
+    const [first, y] = state.rows[0];
+    const x = offsets[first]-y;
+    const expected = available.flatMap((_,i) =>
+      offsets[i+1]>x && offsets[i]<x+250 ? [[i,offsets[i]-x]] : []);
+    assert.deepEqual(state.rows, expected);
+    assert.ok(state.ids.length<=36);
+    return x;
+  };
+  await history.hover();
+  await page.waitForTimeout(150);
+  const tail = offsets.at(-1)-250;
+  async function travel(step, target) {
+    let state = await sample();
+    const direction = Math.sign(step);
+    for (let i=0; i<200; i++) {
+      const x = position(state);
+      if (direction*(target-x)<=0) {
+        console.log("wheel",step,i,x);
+        return;
+      }
+      await page.mouse.wheel(0,step);
+      await page.waitForTimeout(Math.abs(step)>100 ? 35 : 60);
+      const next = await sample();
+      const moved = (position(next)-x)*direction;
+      // A forward wheel within the existing 24px tail threshold finishes at
+      // the real bottom. Intermediate page edges never have this allowance.
+      if (step>0 && tail-x-step>=0 && tail-x-step<24) {
+        assert.equal(position(next),tail);
+        assert.equal(next.bottom,0);
+      } else {
+        assert.ok(moved>=0 && moved<=Math.abs(step), JSON.stringify({step,state,next}));
+      }
+      state = next;
+    }
+    assert.fail("wheel stalled "+JSON.stringify(state));
+  }
+  for (const step of [90,220]) {
+    await travel(-step,0);
+    await travel(step,tail);
+    await travel(-step,tail-2100);
+    await travel(step,tail);
+  }
+  // Return an adjacent page only after the reader has reversed direction.
+  await travel(-180,tail-3800);
+  for (const step of [-180,180]) {
+    delayedPage = { requested:Promise.withResolvers(), release:Promise.withResolvers() };
+    try {
+      for (let i=0; i<18; i++) {
+        await page.mouse.wheel(0,step);
+        await page.waitForTimeout(55);
+        const state = await sample();
+        position(state);
+        if ((step<0 ? state.top : state.bottom)===0) break;
+      }
+      const cursor = await Promise.race([delayedPage.requested.promise,page.waitForTimeout(1500)]);
+      assert.ok(cursor);
+      assert.equal(cursor[2]==="after",step>0);
+      const edge = await sample();
+      await page.mouse.wheel(0,-step);
+      await page.waitForTimeout(90);
+      const reversed = await sample();
+      assert.equal(position(reversed),position(edge)-step);
+      delayedPage.release.resolve();
+      await page.waitForFunction(first=>window.read()[0]!==first,edge.ids[0]);
+      await page.waitForTimeout(150);
+      assert.deepEqual((await sample()).rows,reversed.rows,"late page preserves the reversed reading position");
+      const above = history.locator("[data-conversation-item-id]").first();
+      assert.ok(Number(await above.getAttribute("data-conversation-item-id")) < reversed.rows[0][0]);
+      const height = await above.evaluate(row=>row.offsetHeight);
+      for (const size of [height+72,height]) {
+        await above.evaluate((row,size)=>row.style.height=size+"px",size);
+        await page.waitForTimeout(120);
+        assert.deepEqual((await sample()).rows,reversed.rows,"reflow above the reader preserves the viewport");
+      }
+      console.log("reversed before",step,"response and resized",reversed.rows);
+    } finally {
+      delayedPage.release.resolve();
+      delayedPage = undefined;
+    }
+  }
+  await page.reload();
+  await page.waitForFunction(()=>window.read?.().length===12);
   const costs=[];
   for(let i=0;i<6;i++) {
     const old=await read();
