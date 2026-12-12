@@ -62,6 +62,10 @@ try {
   await page.getByRole("button", { name: "#BBCCDD" }).click();
   await page.getByRole("button", { name: "Pick a color from the screen" }).click();
   await page.getByRole("button", { name: "Accent #456789" }).waitFor();
+  await page.evaluate(() => {
+    window.EyeDropper.prototype.open = async () => { throw new DOMException("Cancelled", "AbortError"); };
+  });
+  await page.getByRole("button", { name: "Pick a color from the screen" }).click();
   assert.deepEqual(await page.evaluate(() => window.commits), ["#ff5678", "#ff0078", "#ff0079", "#ffdd00", "#123456", "#00ff00", "#bbccdd", "#456789"]);
   console.log("theme color picker: RGB keyboard, HEX/RGB/HSL, recent color and eyedropper commits passed");
 } finally {

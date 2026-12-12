@@ -23,7 +23,8 @@ const zhCn = JSON.parse(read("src/locales/zh-CN.json"));
 const zhTw = JSON.parse(read("src/locales/zh-TW.json"));
 const ja = JSON.parse(read("src/locales/ja-JP.json"));
 
-assert.match(app, /useThemeCustomization\(\)/);
+assert.match(app, /useWindowTheme\(\)/);
+assert.match(read("src/features/theme/use-window-theme.ts"), /useThemeCustomization\(\)/);
 assert.match(settings, /<ThemeCustomizationPanel/);
 
 // Multi-colour palettes replace the single-accent-only surface while keeping

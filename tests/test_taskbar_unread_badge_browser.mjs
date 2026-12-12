@@ -10,6 +10,7 @@ import {mockIPC,mockWindows} from '@tauri-apps/api/mocks';
 import i18n from 'i18next';
 import {initReactI18next} from 'react-i18next';
 import {useChatSessions} from './src/hooks/use-chat-sessions';
+import {useWindowTheme} from './src/features/theme/use-window-theme';
 import {useTaskbarUnreadBadge} from './src/hooks/use-taskbar-unread-badge';
 import {pendingQuestionReviewTargets} from './src/lib/runtime-scope';
 await i18n.use(initReactI18next).init({lng:'en',resources:{en:{translation:{}}}});
@@ -51,6 +52,7 @@ const noop = () => {}, paths = [];
 const chat = (id) => ({id, sessionId:id, projectPath:'', projectType:'general', revision:0, items:[{id:id+'-user',type:'user',text:'start'}]});
 const reply = (id) => ({id, type:'agent', response:{plan:{reply:id,nextStep:'done'}}});
 function Fixture() {
+  const {toggleTheme, updateThemeCustomization} = useWindowTheme();
   const [activeView, setActiveView] = useState('chat');
   const [deliveries, setDeliveries] = useState([]);
   const [approvals, setApprovals] = useState([]);
@@ -62,7 +64,7 @@ function Fixture() {
     initialChatState:{chats:[chat('a'),chat('b')],activeChatId:'a'}});
   const {questionIds} = pendingQuestionReviewTargets(sessions.sidebarChats, questions, sessions.activeChatId);
   useTaskbarUnreadBadge({ chats:sessions.chats, deliveries, approvals, pendingQuestionIds:questionIds, externalConfirmationCount });
-  window.fixture = {sessions, setActiveView, setDeliveries, setApprovals, setQuestions, setExternalConfirmationCount, reply};
+  window.fixture = {toggleTheme, updateThemeCustomization, sessions, setActiveView, setDeliveries, setApprovals, setQuestions, setExternalConfirmationCount, reply};
   return null;
 }
 createRoot(document.getElementById('root')).render(<Fixture/>);
@@ -71,7 +73,7 @@ createRoot(document.getElementById('root')).render(<Fixture/>);
 const browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || 'msedge' });
 try {
   const page = await browser.newPage({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' });
-  await page.route('http://127.0.0.1/**', (route) => route.fulfill({ contentType: 'text/html', body: '<style>:root { --primary: 0 100% 50%; --primary-foreground: 0 0% 100%; } :root.dark { --primary: 120 100% 50%; }</style><div id="root"></div>' }));
+  await page.route('http://127.0.0.1/**', (route) => route.fulfill({ contentType: 'text/html', body: '<style>:root { --primary: 0 100% 50%; --primary-foreground: 0 0% 100%; } :root.dark { --primary: 120 100% 50%; } :root[data-vrcforge-palette="custom"] { --primary: var(--vrcforge-custom-accent-h) 100% 50%; }</style><div id="root"></div>' }));
   await page.goto('http://127.0.0.1');
   await page.addScriptTag({ type: 'module', content: bundle.outputFiles[0].text });
   const expectBadge = (value) => page.waitForFunction((label) => window.badge === label, value);
@@ -88,8 +90,10 @@ try {
   });
   await expectBadge('2');
   assert.equal(await page.evaluate(() => window.badgeColor), '255,0,0,255');
-  await page.evaluate(() => document.documentElement.classList.add('dark'));
+  await page.evaluate(() => window.fixture.toggleTheme());
   await page.waitForFunction(() => window.badge === '2' && window.badgeColor === '0,255,0,255');
+  await page.evaluate(() => window.fixture.updateThemeCustomization({ palette: 'custom', accentColor: '#0000ff' }));
+  await page.waitForFunction(() => window.badge === '2' && window.badgeColor === '0,0,255,255');
   assert.deepEqual(await page.evaluate(() => window.fixture.sessions.chats.map((chat) => chat.lastViewedAt ?? null)), [null, null]);
   await page.evaluate(() => window.focusChatWindow());
   await expectBadge('1');

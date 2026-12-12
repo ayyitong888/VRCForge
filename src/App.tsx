@@ -106,7 +106,7 @@ import { useSettingsWorkspaceController } from "./hooks/use-settings-workspace-c
 import { useSessionHandoff } from "./hooks/use-session-handoff";
 import { useSkillsWorkspaceController } from "./features/skills/use-skills-workspace-controller";
 import { useTransientFailureNotice } from "./hooks/use-transient-failure-notice";
-import { useThemeCustomization } from "./hooks/use-theme-customization";
+import { useWindowTheme } from "./features/theme/use-window-theme";
 import { TEMP_CHATS_COLLAPSE_KEY, type ActiveView } from "./lib/app-view";
 import { presentApproval } from "./lib/approval-presentation";
 import type { RuntimePendingItem, RuntimePendingItemTarget } from "./components/runtime/runtime-pending-items";
@@ -115,16 +115,13 @@ import { forkSession, replyToSessionHandoff } from "./lib/api/session-handoff";
 import { flushChatsBeforeQuit } from "./lib/app-quit";
 import {
   DEVELOPER_OPTIONS_ENABLED_KEY,
-  THEME_STORAGE_KEY,
   loadAutomaticUpdateCheckEnabled,
   loadDeveloperOptionsEnabled,
   loadRunningEnterAction,
   loadInputPredictionEnabled,
   persistInputPredictionEnabled,
-  loadThemePreference,
   persistAutomaticUpdateCheckEnabled,
   persistRunningEnterAction,
-  type ThemeMode,
 } from "./lib/app-preferences";
 import { FALLBACK_ENDPOINT, isAbsoluteLocalPath, isRuntimeSessionVerificationError, isTauriRuntime } from "./lib/app-runtime";
 import {
@@ -160,8 +157,7 @@ import { thinkingTraceLabel } from "./lib/provider-ui";
 import { questionAnswerItem } from "./lib/question-answer";
 import type { ChatAttachment, ComposerAction, ComposerActionId, ContextUsage, ConversationItem } from "./lib/chat-types";
 import { executionModeLabel, permissionVisualState } from "./lib/permission-ui";
-import { resolveComputerUseAccentHex, resolveComputerUseAppearance } from "./lib/computer-use-visuals";
-import { syncThemeAppearance } from "./lib/theme-background";
+import { resolveComputerUseAccentHex } from "./lib/computer-use-visuals";
 import { normalizeProjectPathKey, projectKey, shortPath } from "./lib/project-path";
 import { asRecord, getHealthDetailNumber } from "./lib/runtime-parsing";
 import { isVrcForgeUnityToolsReady } from "./lib/unity-readiness";
@@ -340,8 +336,10 @@ export default function App() {
     showTransientFailure,
     dismissTransientFailure,
   } = useTransientFailureNotice();
-  const [theme, setTheme] = useState<ThemeMode>(() => loadThemePreference());
-  const { themeCustomization, backgroundError: themeBackgroundError, updateThemeCustomization, resetThemeCustomization } = useThemeCustomization();
+  const {
+    theme, toggleTheme, themeCustomization, backgroundError: themeBackgroundError,
+    updateThemeCustomization, resetThemeCustomization,
+  } = useWindowTheme();
   const [activeProjectPath, setActiveProjectPath] = useState("");
   const [activeProjectType, setActiveProjectType] = useState<ProjectType>("general");
   const [activeView, setActiveView] = useState<ActiveView>("chat");
@@ -1996,27 +1994,6 @@ export default function App() {
     metrics.sidebarsHydratedMs ??= Math.round(performance.now());
     document.documentElement.dataset.vrcforgeSidebars = "ready";
   }, [bootstrap, leftSidebarCollapsed, leftSidebarMounted, projectPrefsReady, rightSidebarCollapsed, rightSidebarMounted, rightSidebarVisible, sidebarsVisible]);
-
-  useLayoutEffect(() => {
-    const isDark = theme === "dark";
-    document.documentElement.classList.toggle("dark", isDark);
-    document.documentElement.dataset.theme = theme;
-    document.documentElement.style.colorScheme = theme;
-    document.body.style.colorScheme = theme;
-    try {
-      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
-    } catch {
-      // Ignore blocked storage; the in-memory theme still works for this run.
-    }
-  }, [theme]);
-
-  const { palette, accentColor, surfaceColor } = themeCustomization;
-  useLayoutEffect(() => {
-    if (!isTauriRuntime()) return;
-    void syncThemeAppearance(resolveComputerUseAppearance(theme, palette)).catch((error) => {
-      console.warn("Could not sync native theme appearance", error);
-    });
-  }, [theme, palette, accentColor, surfaceColor]);
 
   useEffect(() => {
     setSelectionMenu(null);
@@ -4408,7 +4385,7 @@ export default function App() {
     <main className="relative flex h-screen flex-col overflow-hidden bg-background text-foreground" data-desktop-window={desktopWindow || undefined}>
       <DesktopTitlebar
         theme={theme}
-        onToggleTheme={() => setTheme(theme === "dark" ? "light" : "dark")}
+        onToggleTheme={toggleTheme}
         leftSidebarCollapsed={leftSidebarCollapsed}
         onToggleLeftSidebar={toggleLeftSidebar}
         rightSidebarCollapsed={rightSidebarCollapsed}
@@ -4460,7 +4437,7 @@ export default function App() {
             chatStorageRetryUnavailable={chatStorageRetryUnavailable}
             chatStorageNeedsDoctor={chatStorageError?.kind === "blocked" || chatStorageError?.kind === "conflict"}
             persistentNotice={recoveryNotice}
-            onToggleTheme={() => setTheme(theme === "dark" ? "light" : "dark")}
+            onToggleTheme={toggleTheme}
             onOpenDoctor={openDoctor}
             onRetryStartupOrHealth={() => void retryStartupOrHealth()}
             onDismissDoctorPrompt={dismissDoctorPrompt}

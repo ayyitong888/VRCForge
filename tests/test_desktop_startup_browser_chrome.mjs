@@ -79,9 +79,15 @@ try {
       import { createRoot } from "react-dom/client";
       import { initializeI18n, setLocale } from "./src/i18n";
       import { ThemeCustomizationPanel } from "./src/components/settings/theme-customization-panel";
-      import { useThemeCustomization } from "./src/hooks/use-theme-customization";
+      import { useWindowTheme } from "./src/features/theme/use-window-theme";
+      import { mockIPC } from "@tauri-apps/api/mocks";
+      window.appearances = [];
+      mockIPC((command, args) => {
+        if (command === "sync_theme_appearance") window.appearances.push(args.appearance);
+      });
       function Settings() {
-        const { themeCustomization, updateThemeCustomization, resetThemeCustomization } = useThemeCustomization();
+        const { themeCustomization, updateThemeCustomization, resetThemeCustomization, toggleTheme } = useWindowTheme();
+        window.toggleTheme = toggleTheme;
         return <ThemeCustomizationPanel value={themeCustomization} onChange={updateThemeCustomization} onReset={resetThemeCustomization} />;
       }
       void initializeI18n().then(async () => {
@@ -119,6 +125,44 @@ try {
   await surfaceField.waitFor();
   assert.equal(await surfaceField.inputValue(), "#E0E0E0");
   assert.equal(await actualBackground(), savedColors[1], "mounting settings preserves the rendered color");
+  const assertWindowColors = async (mode) => {
+    const { appearance, background, accent, scheme } = await settings.evaluate(() => {
+      const content = document.createElement("div");
+      content.style.cssText = "background:hsl(var(--background));color:hsl(var(--primary))";
+      document.body.append(content);
+      const style = getComputedStyle(content);
+      const hex = rgb => "#" + rgb.match(/\d+/g).map(n => Number(n).toString(16).padStart(2, "0")).join("");
+      const colors = { background: hex(style.backgroundColor), accent: hex(style.color) };
+      content.remove();
+      return { ...colors, appearance: window.appearances.at(-1), scheme: document.body.style.colorScheme };
+    });
+    assert.equal(scheme, mode);
+    assert.equal(appearance.theme, mode);
+    assert.equal(appearance.background, background);
+    assert.equal(appearance.accent, accent);
+    return appearance;
+  };
+  const initial = await assertWindowColors("light");
+  const accentField = settings.getByRole("textbox", { name: "Accent color HEX" });
+  await accentField.fill("#14b8a6");
+  await accentField.press("Enter");
+  const changed = await assertWindowColors("light");
+  assert.notEqual(changed.accent, initial.accent);
+  assert.equal(changed.background, initial.background);
+  let previousBackground = initial.background;
+  for (const mode of ["dark", "light"]) {
+    await settings.evaluate(() => window.toggleTheme());
+    await settings.waitForFunction(mode => window.appearances.at(-1)?.theme === mode, mode);
+    const active = await assertWindowColors(mode);
+    const painted = await actualBackground();
+    assert.notEqual(active.background, previousBackground);
+    previousBackground = active.background;
+    await settings.reload({ waitUntil: "domcontentloaded" });
+    assert.equal(await settings.locator("main[data-vrcforge-startup-shell]").evaluate(el => getComputedStyle(el).backgroundColor), painted, "startup shell matches the last window color");
+    await mountSettings();
+    await surfaceField.waitFor();
+    assert.deepEqual(await assertWindowColors(mode), active);
+  }
   await settings.close();
   console.log("startup controls, real theme settings, saved lightness and first paint after reload passed");
 } finally {
