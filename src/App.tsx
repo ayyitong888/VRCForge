@@ -83,7 +83,8 @@ const AppUpdatePopup = lazy(() =>
 import { hasTauriInternals } from "./lib/api/http";
 import type { AppUpdatePromptState, AppUpdateResult } from "./lib/api/app-update";
 import { useCheckpointViews } from "./features/checkpoints/use-checkpoint-views";
-import { useChatRunController, type QueuedTurn } from "./hooks/use-chat-run-controller";
+import type { QueuedTurn } from "./features/chat/turns/turn-types";
+import { useChatRunController } from "./features/chat/turns/use-chat-run-controller";
 import { useChatSessions } from "./hooks/use-chat-sessions";
 import { useMessageEdit } from "./hooks/use-message-edit";
 import { useComposerDraft } from "./hooks/use-composer-draft";
@@ -102,7 +103,8 @@ import { useProviderSettings } from "./features/providers/use-provider-settings"
 import { useRuntimeWorkspace } from "./hooks/use-runtime-workspace";
 import { useScopedUnityReadiness } from "./hooks/use-scoped-unity-readiness";
 import { activeRuntimeTodoIds } from "./lib/runtime-todo-activity";
-import { projectAgentQuestionContinuation, questionContinuationCancelTarget, questionContinuationDisplay, questionContinuationStatus, runtimeContinuationKey, type RuntimeTurnEvent, useQuestionContinuationActivity, useRuntimeTurnContinuationDelivery } from "./hooks/use-runtime-turn-continuation";
+import { useQuestionContinuationActivity, useRuntimeTurnContinuationDelivery } from "./hooks/use-runtime-turn-continuation";
+import { useQuestionContinuationSettlement } from "./features/chat/turns/question-continuation-settlement";
 import { useSettingsNavigation } from "./hooks/use-settings-navigation";
 import { useSettingsWorkspaceController } from "./hooks/use-settings-workspace-controller";
 import { useSessionHandoff } from "./hooks/use-session-handoff";
@@ -128,22 +130,26 @@ import {
 import { projectNavigation } from "./app/navigation/project-navigation";
 import { useDashboardProjectSelection } from "./app/navigation/use-dashboard-project-selection";
 import { useChatNavigation } from "./app/navigation/use-chat-navigation";
-import { finalizeInterruptedStreamingTurn } from "./lib/chat-streaming";
+import { submitComposerTurn } from "./features/chat/turns/submit-composer-turn";
+import { useFollowupReceipts, useQueueResumption } from "./features/chat/turns/use-queue-resumption";
+import { bindChatQueue } from "./features/chat/turns/chat-queue";
+import { createInteractiveStop } from "./features/chat/turns/interactive-stop";
+import { createObservedTurnStop, createQuestionContinuationStop } from "./features/chat/turns/observed-turn-stop";
 import { isUnstartedChat } from "./lib/chat-thread";
 import { chatTurnFields } from "./lib/chat-timeline-presentation";
-import { runtimeActivityCancelTarget, runtimeActivityOwner, useRuntimeTurnActivity } from "./hooks/use-runtime-turn-activity";
-import { isExternalRuntimeStream, markRuntimeStreamStopping } from "./lib/runtime-stream-owner";
+import { runtimeActivityCancelTarget, useRuntimeTurnActivity } from "./hooks/use-runtime-turn-activity";
+import { isExternalRuntimeStream } from "./lib/runtime-stream-owner";
 import {
   buildChatHistory,
   conversationItemText,
   pendingConversationRetry,
 } from "./lib/conversation-utils";
 import { useComposerAttachments } from "./hooks/use-composer-attachments";
-import { serializeChatAttachments } from "./lib/conversation-utils";
 import { resolveContextLimit } from "./lib/context-compaction";
 import { applyContextPressureReceipt } from "./lib/chat-compaction-state";
 import { thinkingTraceLabel } from "./lib/provider-ui";
-import { questionAnswerItem } from "./lib/question-answer";
+import { questionAnswerHistory } from "./features/chat/turns/question-answer-history";
+import { createQuestionAnswerActions } from "./features/chat/turns/answer-question";
 import type { ComposerAction, ComposerActionId, ConversationItem } from "./lib/chat-types";
 import { executionModeLabel, permissionVisualState } from "./lib/permission-ui";
 import { resolveComputerUseAccentHex } from "./lib/computer-use-visuals";
@@ -161,7 +167,6 @@ import {
   isMarkdownSmokeMode,
 } from "./lib/markdown-smoke";
 import { delegateMaterials, parseDelegateCommand } from "./lib/subagent-delegate";
-import { isParentDeliveryPending } from "./lib/subagent-merge";
 import { subAgentCreation } from "./features/subagents/create-sub-agent";
 import { useSubAgentTasks } from "./features/subagents/use-sub-agent-tasks";
 import { useSubAgentDelivery } from "./app/flows/use-sub-agent-delivery";
@@ -172,7 +177,6 @@ import {
   AgentRuntimeResponse,
   AgentReasoningTrace,
   AdvancedSettingsState,
-  answerAgentQuestion,
   createAgentGoal,
   createAgentMemory,
   fetchRuntimeContinuations,
@@ -183,7 +187,6 @@ import {
   fetchAgentMemory,
   fetchAgentQuestions,
   requestAgentDesktopAction,
-  requestAgentRunCancel,
   updatePermission,
   updateAdvancedSettings,
 } from "./lib/api";
@@ -287,7 +290,7 @@ export default function App() {
   const [subAgentSidebarOpen, setSubAgentSidebarOpen] = useState(() => Boolean(initialSubAgentTask));
   const [pendingQuestionReply, setPendingQuestionReply] = useState<{ chatId: string; questionId: string } | null>(null);
   const [dismissedQuestionIds, setDismissedQuestionIds] = useState<Set<string>>(() => new Set());
-  const replySubmitInFlightRef = useRef(false);
+  const questionAnswerInFlightRef = useRef(new Set<string>());
   const [selectionMenu, setSelectionMenu] = useState<{ x: number; y: number; text: string } | null>(null);
   const conversationEndRef = useRef<HTMLDivElement | null>(null);
   const conversationViewportRef = useRef<TranscriptViewportHandle>(null);
@@ -687,7 +690,11 @@ export default function App() {
   const onboardingSelectedProjectReady = Boolean(
     activeProjectPath && projectItems.some((project) => normalizeProjectPathKey(projectKey(project)) === normalizeProjectPathKey(activeProjectPath)),
   );
-  const settledQuestionContinuationKeysRef = useRef(new Set<string>());
+  const questionContinuationSettlement = useQuestionContinuationSettlement(
+    updateChat,
+    (questionId, continuation) => updateAgentQuestionContinuation(questionId, continuation),
+    (event, chatId, liveReceipt) => onPredictionResume(event, chatId, liveReceipt),
+  );
   const deliverRuntimeTurnContinuation = useRuntimeTurnContinuationDelivery({
     endpoint,
     chatStorageReady,
@@ -696,29 +703,7 @@ export default function App() {
     loadChat: loadChatOwner,
     appendToChat,
     updateChat,
-    onContinuation: (event: RuntimeTurnEvent, ownerChat, liveReceipt) => {
-      onPredictionResume(event, ownerChat.id, liveReceipt);
-      if (event.continuationSource !== "question_answered") return;
-      const questionId = event.clientTurnId?.match(/:question:([^:]+)(?::feedback:[1-9]\d*)?$/)?.[1];
-      if (!questionId) return;
-      const clientTurnId = event.clientTurnId?.trim();
-      if (clientTurnId) {
-        settledQuestionContinuationKeysRef.current.add(runtimeContinuationKey(ownerChat.sessionId, clientTurnId));
-        const streamId = `question-continuation:${clientTurnId}`;
-        updateChat(ownerChat.id, (current) => current.sessionId === event.sessionId
-          && current.items.some((item) => item.type === "streaming" && item.id === streamId)
-          ? { ...current, items: current.items.filter((item) => item.id !== streamId) }
-          : current);
-      }
-      const nextStep = String(event.plan?.nextStep || "").toLowerCase();
-      const status = questionContinuationStatus(String(event.status || "delivered").toLowerCase(), nextStep);
-      updateAgentQuestionContinuation(questionId, {
-        status,
-        turnId: event.turnId,
-        clientTurnId: event.clientTurnId,
-        error: status === "failed" ? event.plan?.reply : undefined,
-      });
-    },
+    onContinuation: questionContinuationSettlement.onContinuation,
   });
   const [continuationReconnect, setContinuationReconnect] = useState(0);
   useEffect(() => {
@@ -921,11 +906,9 @@ export default function App() {
     setError,
     chatForSessionId: (ownerSessionId) => sidebarChats.find((chat) => chat.sessionId === ownerSessionId),
   });
-  const applyFollowupReceiptRef = useRef(applyFollowupReceipt);
-  applyFollowupReceiptRef.current = applyFollowupReceipt;
-  useEffect(() => {
-    for (const run of runtimeRuns) applyFollowupReceiptRef.current(run);
-  }, [runtimeRuns, queued]);
+  const agentQuestionsRef = useRef(agentQuestions);
+  agentQuestionsRef.current = agentQuestions;
+  useFollowupReceipts(runtimeRuns, queued, applyFollowupReceipt);
   const activeRuntimeCancelTarget = runtimeActivityCancelTarget(activityOwners, activeChat || displayChat || undefined, runtimeRuns, subAgentTasks);
   const livePageChatId = !activeChat && activeRuntimeCancelTarget ? displayChat?.id : undefined;
   useEffect(() => {
@@ -1001,41 +984,16 @@ export default function App() {
     questions: agentQuestions,
     runs: runtimeRuns,
     updateChat,
-    settledContinuationKeys: settledQuestionContinuationKeysRef.current,
+    settledContinuationKeys: questionContinuationSettlement.settledKeys,
   });
   const applyExternalRuntimeDelta = useRuntimeTurnActivity({
     getChatById,
     endpoint, runtimeConnected, chats, runs: runtimeRuns, updateChat,
     deliver: deliverRuntimeTurnContinuation, recoverySignal: bootstrap, historyOwnsBackfill: true,
   });
-  const queuedFollowupSessionIds = useMemo(() => new Set(queued.map((turn) => (
-    turn.sessionId || chats.find((chat) => chat.id === turn.chatId)?.sessionId || ""
-  )).filter(Boolean)), [chats, queued]);
-  const pendingParentWorkSessionIds = useMemo(() => new Set([
-    ...subAgentTasks.flatMap((task) => (
-      task.parentSessionId && isParentDeliveryPending(task) ? [task.parentSessionId] : []
-    )),
-    ...agentQuestions.flatMap((question) => {
-      const projected = projectAgentQuestionContinuation(question, runtimeRuns);
-      const status = questionContinuationDisplay(projected);
-      const questionSessionId = projected.runtimeContinuation?.sessionId || projected.sessionId || "";
-      return questionSessionId && status !== "settled" ? [questionSessionId] : [];
-    }),
-  ]), [agentQuestions, runtimeRuns, subAgentTasks]);
-  const previousPendingParentWorkSessionIdsRef = useRef(new Set<string>());
-  const resumeQueuedTurnsRef = useRef(resumeQueuedTurns);
-  resumeQueuedTurnsRef.current = resumeQueuedTurns;
-  const queuedFollowupSessionKey = [...queuedFollowupSessionIds].sort().join("|");
-  const pendingParentWorkSessionKey = [...pendingParentWorkSessionIds].sort().join("|");
-  useEffect(() => {
-    const wasPending = previousPendingParentWorkSessionIdsRef.current;
-    const settledParentWork = [...wasPending].some((targetSessionId) => (
-      queuedFollowupSessionIds.has(targetSessionId)
-      && !pendingParentWorkSessionIds.has(targetSessionId)
-    ));
-    previousPendingParentWorkSessionIdsRef.current = new Set(pendingParentWorkSessionIds);
-    if (settledParentWork) void resumeQueuedTurnsRef.current();
-  }, [pendingParentWorkSessionKey, queuedFollowupSessionKey]);
+  const pendingParentWorkSessionIds = useQueueResumption({
+    queued, chats, agentQuestions, runtimeRuns, tasks: subAgentTasks, resumeQueuedTurns,
+  });
   const changeGoalStatus = createGoalStatusAction(endpoint, upsertAgentGoal);
   const activeAgentGoal = useMemo(() => {
     const currentSessionId = activeChat?.sessionId || sessionId;
@@ -1179,6 +1137,9 @@ export default function App() {
   });
   useApprovalNotifications(agentApprovals, pendingApprovalItems, projectPendingApprovalItems, cause =>
     setError(actionErrorMessage("appActionError.notifyApproval", cause)));
+  const { loadQuestionOwner, persistQuestionAnswer } = questionAnswerHistory({
+    sidebarChats, readContextChat, loadChatOwner, updateChat, persistChatsNow, reportChatSaveError,
+  });
   useNotificationActions(endpoint, {
     sidebarChats, activityOwners, agentQuestions, loadQuestionOwner, upsertAgentQuestion,
     openQuestionReview, showChat: () => setActiveView("chat"),
@@ -1394,91 +1355,40 @@ export default function App() {
         (project) => normalizeProjectPathKey(projectKey(project)) === normalizeProjectPathKey(sidebarProjectPath),
       )) || shortPath(sidebarProjectPath)
     : t("workspace.noProjectSelected");
-  async function loadQuestionOwner(question: AgentQuestion) {
-    const ownerSessionId = question.runtimeContinuation?.sessionId || question.sessionId;
-    const candidates = sidebarChats.filter((chat) => chat.sessionId === ownerSessionId);
-    const loaded = await Promise.all(candidates.map((chat) =>
-      candidates.length > 1 ? readContextChat(chat.id) : loadChatOwner(chat.id)));
-    if (loaded.some((chat) => !chat)) return undefined;
-    return questionContinuationOwner(loaded.filter((chat): chat is ChatThread => Boolean(chat)), question);
-  }
-  const persistQuestionAnswer = (chatId: string, answerItem: Extract<ConversationItem, { type: "question_answer" }>) => {
-    updateChat(chatId, (chat) => {
-      const index = chat.items.findIndex((item) => item.type === "question_answer" && item.id === answerItem.id);
-      if (index < 0) return { ...chat, items: [...chat.items, answerItem] };
-      const items = [...chat.items];
-      items[index] = answerItem;
-      return { ...chat, items };
-    });
-    void persistChatsNow(chatId).catch(reportChatSaveError);
-  };
-  const answerRuntimeQuestion = async (questionId: string, optionId: string, value: string) => {
-    setActiveView("chat");
-    const answeredQuestion = agentQuestions.find((item) => item.questionId === questionId);
-    if (!answeredQuestion) return;
-    try {
-      const answerChat = await loadQuestionOwner(answeredQuestion);
-      const payload = await answerAgentQuestion(endpoint, questionId, {
-        answer: value,
-        selectedOptionId: optionId,
-        sessionId: answeredQuestion.sessionId || answerChat?.sessionId,
-        projectRoot: answeredQuestion.projectRoot || answerChat?.projectPath || undefined,
-      });
-      upsertAgentQuestion({
-        ...payload.question,
-        runtimeContinuation: payload.runtimeContinuation
-          ? { ...payload.runtimeContinuation, sessionId: payload.runtimeContinuation.sessionId || answeredQuestion.sessionId }
-          : answeredQuestion.runtimeContinuation,
-      }, true);
-      void refreshRuntimeRuns(false);
-      const answerItem = questionAnswerItem(payload.question, payload.question.answer || value);
-      if (answerChat) {
-        persistQuestionAnswer(answerChat.id, answerItem);
-      }
-    } catch (cause) {
+  const questionAnswerActions = createQuestionAnswerActions({
+    endpoint,
+    getQuestion: (questionId) => agentQuestionsRef.current.find((item) => item.questionId === questionId),
+    loadOwner: loadQuestionOwner,
+    inFlight: questionAnswerInFlightRef.current,
+    activateChat: () => setActiveView("chat"),
+    updateQuestion: (question) => upsertAgentQuestion(question, true),
+    persistAnswer: persistQuestionAnswer,
+    refreshContinuations: () => { void refreshRuntimeRuns(false); },
+    unavailableMessage: () => t("questionCard.answerUnavailable", "This question is no longer waiting for an answer or another answer is in progress."),
+    reportFailure: (cause) => {
       const message = actionErrorMessage("appActionError.sendAnswer", cause);
       setError(message);
-      throw new Error(message);
-    }
-  };
+      return message;
+    },
+  });
   const replyToAgentQuestionInComposer = (questionId: string) => {
     if (!displayChat || !scopedAgentQuestions.some((question) => question.questionId === questionId && question.status === "pending")) return;
     setPendingQuestionReply({ chatId: displayChat.id, questionId });
     setActiveView("chat");
   };
-  const stopRuntimeQuestionContinuation = async (question: AgentQuestion) => {
-    const continuation = question.runtimeContinuation;
-    if (!continuation || !["queued", "running"].includes(String(continuation.status || "").toLowerCase())) return;
-    const target = questionContinuationCancelTarget(question);
-    if (!target) return;
-    const previousStatus = String(question.runtimeContinuationStatus || continuation.status || "").toLowerCase();
-    updateAgentQuestionContinuation(question.questionId, {
-      status: "cancelling",
-      turnId: target.turnId,
-      clientTurnId: target.clientTurnId,
-    });
-    const result = await stopObservedRuntimeTurn(target, "user_stop_question_continuation");
-    if (!result.ok) {
-      if (previousStatus) {
-        updateAgentQuestionContinuation(question.questionId, {
-          status: previousStatus,
-          turnId: target.turnId,
-          clientTurnId: target.clientTurnId,
-        });
-      }
-      return;
-    }
-    if (result.dispatchStopped || result.alreadyTerminal) {
-      const settledStatus = result.alreadyTerminal && result.status
-        ? questionContinuationStatus(String(result.status).toLowerCase())
-        : "cancelled";
-      updateAgentQuestionContinuation(question.questionId, {
-        status: settledStatus,
-        turnId: result.turnId || target.turnId,
-        clientTurnId: target.clientTurnId,
-      });
-    }
-  };
+  const stopObservedRuntimeTurn = createObservedTurnStop({
+    endpoint, chats, updateChat, patchRuntimeRun, refreshRuntimeRuns, loadSubAgents,
+    reportFailure: (cause) => setError(actionErrorMessage("appActionError.stopWork", cause)),
+  });
+  const chatQueue = bindChatQueue(activeChatId, visibleQueued, {
+    resumeQueuedTurns, cancelQueuedTurns, removeQueuedTurn, steerQueuedTurn, validateMessageAttachmentCounts,
+  });
+  const stopInteractiveActivity = createInteractiveStop({
+    cancelPrediction, activeDesktopActions, foreground, stopCurrentRun, cancelDesktopAction,
+    activeChatId, activeRuntimeCancelTarget, stopObservedRuntimeTurn, compacting, cancelCompaction,
+  });
+
+  const stopRuntimeQuestionContinuation = createQuestionContinuationStop(stopObservedRuntimeTurn, updateAgentQuestionContinuation);
   const projectPromptTitle = activeProjectPath && activeProjectName ? t("chat.promptTitle", { name: activeProjectName }) : t("chat.promptTitleDefault");
   const emptyProjectState = useMemo(
     () =>
@@ -2075,38 +1985,18 @@ export default function App() {
       return;
     }
     if (pendingReplyQuestionId) {
-      if (replySubmitInFlightRef.current) return;
       const question = agentQuestions.find((item) => item.questionId === pendingReplyQuestionId);
       if (!question) {
         setPendingQuestionReply(null);
         return;
       }
-      replySubmitInFlightRef.current = true;
-      try {
-        const answerChat = await loadQuestionOwner(question);
-        const payload = await answerAgentQuestion(endpoint, pendingReplyQuestionId, {
-          answer: composerMessage,
-          selectedOptionId: "custom",
-      attachments: serializeChatAttachments(composerAttachments),
-          sessionId: question.sessionId || answerChat?.sessionId,
-          projectRoot: question.projectRoot || answerChat?.projectPath || undefined,
-        });
-        upsertAgentQuestion({
-          ...payload.question,
-          runtimeContinuation: payload.runtimeContinuation || payload.question.runtimeContinuation,
-        });
-        if (answerChat) {
-      const answerItem = questionAnswerItem(payload.question, payload.question.answer || composerMessage, composerAttachments);
-          persistQuestionAnswer(answerChat.id, answerItem);
-        }
-        setPendingQuestionReply((current) => current?.questionId === pendingReplyQuestionId ? null : current);
+      const accepted = await questionAnswerActions.submitFromComposer(
+        pendingReplyQuestionId, "custom", composerMessage, composerAttachments,
+      );
+      if (accepted && readComposerDraft() === submittedDraft) {
+        setPendingQuestionReply((current) => current?.chatId === activeChatId && current.questionId === pendingReplyQuestionId ? null : current);
         setInput("");
         setAttachments([]);
-        void refreshRuntimeRuns(false);
-      } catch (cause) {
-        setError(actionErrorMessage("appActionError.sendAnswer", cause));
-      } finally {
-        replySubmitInFlightRef.current = false;
       }
       return;
     }
@@ -2173,162 +2063,21 @@ export default function App() {
         computerUseRequested = true;
       }
     }
-    const nextClientTurnId = `turn-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     activateWorkspace();
     const ownerChatId = ensureActiveChat();
-    const finishSubmission = beginSubmission(submittedDraft);
-    const ownerChat = owner || getChatById(ownerChatId);
-    const submitAgentMode = ownerChat?.agentMode === "execute" || ownerChat?.agentMode === "plan" || ownerChat?.agentMode === "orchestrator"
-      ? ownerChat.agentMode
-      : ownerChat?.planMode ? "plan" : "execute";
-    const turn: QueuedTurn = {
-      id: nextClientTurnId,
-      chatId: ownerChatId,
-      agentMode: submitAgentMode,
-      subAgentRoute: submitAgentMode === "orchestrator" ? ownerChat?.subAgentRoute : undefined,
-      planMode: submitAgentMode === "plan",
-      text: message,
-      attachments: composerAttachments,
-      providerLabel: providerSnapshot.providerLabel,
-      provider: providerSnapshot.provider,
-      model: providerSnapshot.model,
-      computerUseRequested,
+    const includeVisuals = computerUseRequested || activeProjectType === "unity";
+    await submitComposerTurn({
+      ownerChatId, owner: owner || getChatById(ownerChatId), deliveryMode, message,
+      attachments: composerAttachments, computerUseRequested,
       unityCaptureRequested: Boolean(submittedDraft.unityCaptureRequested),
-      computerUseVisualTheme: computerUseRequested || activeProjectType === "unity" ? theme : undefined,
-      computerUseVisualAccent: computerUseRequested || activeProjectType === "unity" ? resolveComputerUseAccentHex() || undefined : undefined,
+      computerUseVisualTheme: includeVisuals ? theme : undefined,
+      computerUseVisualAccent: includeVisuals ? resolveComputerUseAccentHex() || undefined : undefined,
+      provider: providerSnapshot.provider, providerLabel: providerSnapshot.providerLabel, model: providerSnapshot.model,
       onCompletedReply: completedReply(ownerChatId),
-    };
-    let accepted = false;
-    try {
-      const result = await submitTurn(turn, { deliveryMode });
-      accepted = result === "started" || result === "steered" || result === "queued";
-    } catch (cause) {
-      setChatRunError(actionErrorMessage("appActionError.sendMessage", cause), ownerChatId);
-    } finally {
-      const owner = getChatById(ownerChatId);
-      finishSubmission(accepted, owner && !isUnstartedChat(owner) ? ownerChatId : undefined);
-    }
-  }
-
-  function stopInteractiveActivity(actionId?: string) {
-    cancelPrediction();
-    if (actionId) {
-      const action = activeDesktopActions.find((candidate) => (candidate.actionId || candidate.id) === actionId);
-      const owner = action?.sessionId && action.clientTurnId && foreground.find(({ turn }) =>
-        turn.sessionId === action.sessionId && turn.clientTurnId === action.clientTurnId);
-      if (owner && stopCurrentRun(owner.turn.chatId)) {
-        return;
-      }
-      void cancelDesktopAction(actionId);
-      return;
-    }
-    if (activeChatId && stopCurrentRun(activeChatId)) return;
-    if (activeRuntimeCancelTarget) {
-      void stopObservedRuntimeTurn(activeRuntimeCancelTarget, "user_stop");
-      return;
-    }
-    if (compacting && activeChatId) {
-      cancelCompaction(activeChatId);
-    }
-  }
-
-  async function stopObservedRuntimeTurn(
-    target: { sessionId?: string; clientTurnId?: string; turnId?: string },
-    reason: string,
-  ): Promise<{
-    ok: boolean;
-    dispatchStopped?: boolean;
-    alreadyTerminal?: boolean;
-    status?: string;
-    turnId?: string;
-    unityWriteMayHaveExecuted?: boolean;
-  }> {
-    const { sessionId, clientTurnId, turnId } = target;
-    const owner = sessionId && clientTurnId ? runtimeActivityOwner(chats, { sessionId, clientTurnId, turnId }) : undefined;
-    if (owner?.items.some((item) => item.type === "streaming" && item.clientTurnId === clientTurnId && item.stopRequested)) {
-      return { ok: false };
-    }
-    if (owner && clientTurnId) updateChat(owner.id, (chat) => markRuntimeStreamStopping(chat, clientTurnId, true));
-    let result: Awaited<ReturnType<typeof requestAgentRunCancel>>;
-    try {
-      result = await requestAgentRunCancel(endpoint, { sessionId, clientTurnId, turnId, reason });
-      if (!result.ok) throw new Error(result.status || "Agent cancellation was not accepted.");
-    } catch (cause) {
-      if (owner && clientTurnId) updateChat(owner.id, (chat) => markRuntimeStreamStopping(chat, clientTurnId, false));
-      setError(actionErrorMessage("appActionError.stopWork", cause));
-      return { ok: false };
-    }
-    const resolvedSessionId = result.sessionId || sessionId;
-    const resolvedTurnId = result.turnId || turnId || result.event?.turnId;
-    const resolvedClientTurnId = result.clientTurnId || clientTurnId;
-    const dispatchStopped = Boolean(result.dispatchStopped || result.alreadyTerminal);
-    const writeExecuted = result.unityWriteMayHaveExecuted === true;
-    if (dispatchStopped) {
-      if (resolvedSessionId && (resolvedTurnId || resolvedClientTurnId)) {
-        patchRuntimeRun({
-          sessionId: resolvedSessionId,
-          turnId: resolvedTurnId,
-          clientTurnId: resolvedClientTurnId,
-          status: result.status === "interrupted" || result.alreadyTerminal && result.status ? result.status : "cancel_requested",
-          dispatchStopped: true,
-          unityWriteMayHaveExecuted: writeExecuted,
-        });
-      }
-      if (owner && resolvedClientTurnId) {
-        updateChat(owner.id, (chat) => {
-          const stream = chat.items.find((item) => isExternalRuntimeStream(item)
-            && item.clientTurnId === resolvedClientTurnId
-            && (!resolvedTurnId || !item.turnId || item.turnId === resolvedTurnId));
-          if (stream && stream.type === "streaming") {
-            const startedAtMs = stream.createdAt ? Date.parse(stream.createdAt) : NaN;
-            const elapsedSeconds = Number.isFinite(startedAtMs)
-              ? Math.max(0, Math.round((Date.now() - startedAtMs) / 1000) || 0)
-              : 0;
-            const stopped = finalizeInterruptedStreamingTurn(
-              { ...stream, turnId: resolvedTurnId || stream.turnId },
-              {
-                sessionId: resolvedSessionId || owner.sessionId,
-                elapsedSeconds,
-                cancelledText: "",
-                stopAcknowledgement: { unityWriteMayHaveExecuted: writeExecuted },
-              },
-            );
-            return { ...chat, items: chat.items.map((item) => item === stream ? stopped : item) };
-          }
-          let changed = false;
-          const items = chat.items.map((item) => {
-            if (item.type !== "agent" || item.response.dispatchStopped) return item;
-            const itemTurnId = item.response.turnId || item.response.turn_id;
-            if (item.response.clientTurnId !== resolvedClientTurnId
-              || (resolvedTurnId && itemTurnId && itemTurnId !== resolvedTurnId)) {
-              return item;
-            }
-            changed = true;
-            const response = result.status === "interrupted" ? {
-              ...item.response,
-              status: "interrupted",
-              plan: { ...item.response.plan, nextStep: "interrupted", businessStatus: undefined,
-                completionGate: { status: "interrupted", reason: "interrupted" },
-                taskCompletion: { ...item.response.plan.taskCompletion, status: "interrupted" } },
-              unityWriteMayHaveExecuted: writeExecuted,
-              dispatchStopped: true,
-            } : { ...item.response, dispatchStopped: true };
-            return { ...item, response };
-          });
-          return changed ? { ...chat, items } : chat;
-        });
-      }
-    }
-    void refreshRuntimeRuns(false);
-    if (result.cancelledSubAgentTaskIds?.length) void loadSubAgents(false);
-    return {
-      ok: true,
-      dispatchStopped,
-      alreadyTerminal: result.alreadyTerminal,
-      status: result.status,
-      turnId: resolvedTurnId,
-      unityWriteMayHaveExecuted: writeExecuted,
-    };
+    }, {
+      submitTurn, getChatById, finishSubmission: beginSubmission(submittedDraft),
+      reportFailure: (cause) => setChatRunError(actionErrorMessage("appActionError.sendMessage", cause), ownerChatId),
+    });
   }
 
   function handleConversationMouseUp() {
@@ -2412,7 +2161,7 @@ export default function App() {
           onOpenChatById={openChatById}
           questions={agentQuestions.filter((question) => !dismissedQuestionIds.has(question.questionId))}
           onLoadQuestion={upsertAgentQuestion}
-          onAnswerQuestion={answerRuntimeQuestion}
+          onAnswerQuestion={questionAnswerActions.answerFromCard}
           onDismissQuestion={(questionId) => setDismissedQuestionIds((current) => new Set(current).add(questionId))}
           onStopQuestionContinuation={stopRuntimeQuestionContinuation}
           onClose={() => { setSubAgentSidebarOpen(false); setSelectedSubAgentPanelOpen(false); }}
@@ -2757,14 +2506,11 @@ export default function App() {
               onQueue={() => void submitMessage(undefined, "queue")}
               onSteerNow={() => void submitMessage(undefined, "steer")}
               onStop={() => stopInteractiveActivity()}
-              onResumeQueue={() => void resumeQueuedTurns(true, activeChatId)}
-              onCancelQueue={() => void cancelQueuedTurns(activeChatId)}
+              onResumeQueue={chatQueue.resume}
+              onCancelQueue={chatQueue.cancel}
               onEditQueuedTurn={editPendingConversationTurn}
-              onRemoveQueuedTurn={(turnId) => removeQueuedTurn(turnId, activeChatId)}
-              onSteerQueuedTurn={async (turnId) => {
-                const turn = visibleQueued.find((entry) => entry.id === turnId);
-                if (turn && validateMessageAttachmentCounts(turn.attachments)) return await steerQueuedTurn(turnId, activeChatId);
-              }}
+              onRemoveQueuedTurn={chatQueue.remove}
+              onSteerQueuedTurn={chatQueue.steer}
               onSwitchMode={switchMode}
               onOpenChatById={openChatById}
               forkedFromChatId={displayChat?.forkedFromChatId}
@@ -2862,7 +2608,7 @@ export default function App() {
               onBackgroundGoalCatchUpRendered={onBackgroundGoalCatchUpRendered}
               onBackgroundGoalProviderWarningsRendered={onBackgroundGoalProviderWarningsRendered}
               onBackgroundGoalCatchUpDismiss={dismissBackgroundGoalCatchUp}
-              onAnswerQuestion={answerRuntimeQuestion}
+              onAnswerQuestion={questionAnswerActions.answerFromCard}
               onDismissQuestion={(questionId) => {
                 setDismissedQuestionIds((current) => new Set(current).add(questionId));
                 setReviewQuestionReveal((current) => current?.questionId === questionId ? null : current);

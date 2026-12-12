@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { settleTerminalSteerDelivery } from "../src/lib/chat-steer-delivery.ts";
 
 const controllerPath = process.env.VRCFORGE_RUN_CONTROLLER_SOURCE_PATH
-  || resolve(import.meta.dirname, "../src/hooks/use-chat-run-controller.ts");
+  || resolve(import.meta.dirname, "../src/features/chat/turns/use-chat-run-controller.ts");
 const controller = await readFile(controllerPath, "utf8");
 const runSingleTurnStart = controller.indexOf("async function runSingleTurn(");
 const failureCatchStart = controller.indexOf("} catch (cause) {", runSingleTurnStart);

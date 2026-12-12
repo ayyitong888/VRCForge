@@ -1,25 +1,26 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import {
+const {
   applyAgentRuntimeDeltaToStreamingItem,
   elapsedSecondsSince,
   elapsedSecondsFromTimeline,
   finalizeCancelledStreamingTurn,
   providerWaitingWindow,
-} from "../src/lib/chat-streaming.ts";
-import { buildTimelinePresentation } from "../src/lib/chat-timeline-presentation.ts";
-import fs from "node:fs/promises";
+  buildTimelinePresentation, runtimeContinuationDeliveryState,
+} = await loadStreaming();
 import { build } from "esbuild";
-import { pathToFileURL } from "node:url";
 
-const testRoot = resolve(import.meta.dirname, "..");
-const testTemp = resolve(testRoot, "tests/.tmp-chat-runtime-streaming");
-const continuationBundle = resolve(testTemp, "runtime-continuation.mjs");
-await fs.rm(testTemp, { recursive: true, force: true });
-await fs.mkdir(testTemp, { recursive: true });
-await build({ entryPoints: [resolve(testRoot, "src/hooks/use-runtime-turn-continuation.ts")], outfile: continuationBundle, bundle: true, format: "esm", platform: "node", external: ["react"] });
-const { runtimeContinuationDeliveryState } = await import(`${pathToFileURL(continuationBundle).href}?streaming-test`);
+async function loadStreaming() {
+  const bundle = await build({
+    stdin: {
+      contents: 'export * from "./src/lib/chat-streaming"; export { buildTimelinePresentation } from "./src/lib/chat-timeline-presentation"; export { runtimeContinuationDeliveryState } from "./src/hooks/use-runtime-turn-continuation";',
+      resolveDir: resolve(import.meta.dirname, ".."),
+    },
+    format: "esm", platform: "node", bundle: true, write: false,
+  });
+  return import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
+}
 
 const startedAt = "2026-08-14T00:00:00.000Z";
 const startedMs = Date.parse(startedAt);
@@ -224,10 +225,10 @@ for (const locale of ["en-US", "ja-JP", "zh-CN", "zh-TW"]) {
 }
 
 const card = await readFile(resolve(import.meta.dirname, "..", "src", "components", "chat", "conversation-card.tsx"), "utf8");
-const controller = await readFile(resolve(import.meta.dirname, "..", "src", "hooks", "use-chat-run-controller.ts"), "utf8");
+const controller = await readFile(resolve(import.meta.dirname, "..", "src", "features", "chat", "turns", "use-chat-run-controller.ts"), "utf8");
 const timelinePresentationSource = await readFile(resolve(import.meta.dirname, "..", "src", "lib", "chat-timeline-presentation.ts"), "utf8");
 assert.match(card, /clearInterval\(timer\)/, "terminal replacement and Stop unmount must clear the reconnect clock");
-assert.match(card, /showLiveText = Boolean\(item\.text && item\.text\.trim\(\) !== lastAssistantText\?\.trim\(\)\)/,
+assert.match(card, /showLiveText = Boolean\(isStreaming && item\.text && item\.text\.trim\(\) !== lastAssistantText\?\.trim\(\)\)/,
   "the complete live answer must not be rendered a second time from the durable assistant event");
 assert.match(card, /window\.setInterval\(\(\) => setStreamingNowMs\(Date\.now\(\)\), 1_000\)/,
   "the transient card advances elapsed time locally while backend events are quiet");
@@ -243,4 +244,3 @@ assert.equal(cancelled.type, "agent");
 assert.equal(cancelled.response.status, "cancelled");
 
 console.log("chat runtime streaming contract: ok");
-await fs.rm(testTemp, { recursive: true, force: true });

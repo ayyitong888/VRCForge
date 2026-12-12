@@ -18,7 +18,7 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import { ConversationCard } from "./src/components/chat/conversation-card";
 import { useChatSessions } from "./src/hooks/use-chat-sessions";
-import { useChatRunController } from "./src/hooks/use-chat-run-controller";
+import { useChatRunController } from "./src/features/chat/turns/use-chat-run-controller";
 import { runtimeEventFromExactResponse } from "./src/hooks/use-runtime-turn-activity";
 import { useRuntimeTurnContinuationDelivery } from "./src/hooks/use-runtime-turn-continuation";
 import { RUNTIME_ACTIVITY_STREAM_PREFIX } from "./src/lib/runtime-stream-owner";

@@ -10,7 +10,8 @@ const sourcePath = path.join(root, "src/lib/attachment-payloads.ts");
 const chatSessionsSource = await readFile(path.join(root, "src/features/chat/history/stored-chat.ts"), "utf8");
 const chatThreadSource = await readFile(path.join(root, "src/lib/chat-thread.ts"), "utf8");
 const compactionControllerSource = await readFile(path.join(root, "src/features/chat/turns/use-context-compaction-controller.ts"), "utf8");
-const chatRunControllerSource = await readFile(path.join(root, "src/hooks/use-chat-run-controller.ts"), "utf8");
+const requestSource = await readFile(path.join(root, "src/features/chat/turns/prepare-turn-request.ts"), "utf8");
+const chatRunControllerSource = await readFile(path.join(root, "src/features/chat/turns/turn-receipt.ts"), "utf8");
 const appSource = await readFile(path.join(root, "src/App.tsx"), "utf8");
 const attachmentIngestSource = await readFile(path.join(root, "src/lib/attachment-ingest.ts"), "utf8");
 const rustCommandsSource = await readFile(path.join(root, "src-tauri/src/commands.rs"), "utf8");
@@ -273,6 +274,11 @@ test("manual compaction preserves attachment bodies and legacy refs on success a
   }
 });
 
+test("runtime replacement captures summarized attachment refs and the next request consumes them", () => {
+  assert.match(chatRunControllerSource, /collectCompactedAttachmentReferences\(\s*sourceItems\.filter\(\(item\) => marker\.summarizedItemIds\?\.includes\(item\.id\)\)/);
+  assert.match(requestSource, /chat\?\.compactedAttachmentRefs/);
+});
+
 test("successful visible-only history replacement starts a fresh runtime session", () => {
   assert.match(
     compactionControllerSource,
@@ -294,9 +300,11 @@ test("compaction guard reads the latest callback before and after provider await
   assert.match(compactionControllerSource.slice(beforeAwait), /hasUnresolvedRuntimeStateRef\.current\?\.\(request\.chatId, latestBeforeCommit\.sessionId, allowPendingApproval\)/);
 });
 
-test("compaction guard ignores terminal needs_user_action history and scopes active work", () => {
+test("compaction guard ignores terminal needs_user_action history and scopes active work", async () => {
+  const childTasks = await readFile(path.join(root, "src/features/subagents/use-sub-agent-tasks.ts"), "utf8");
   assert.doesNotMatch(appSource, /\["running", "queued", "cancelling", "needs_user_action"\]/);
   assert.match(appSource, /\["running", "queued", "cancelling", "waiting_for_model", "waiting_for_tool"\]/);
-  assert.match(appSource, /parentSessionId === targetSessionId/);
+  assert.match(appSource, /hasRunningChild\(chatId, targetSessionId\)/);
+  assert.match(childTasks, /task\.parentChatId === chatId \|\| task\.parentSessionId === sessionId/);
   assert.doesNotMatch(appSource, /const owns = \(item: any\)/);
 });

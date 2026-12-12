@@ -53,7 +53,7 @@ const bundle = await build({
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { useRef, useState } from "react";
-import { useChatRunController } from "./src/hooks/use-chat-run-controller";
+import { useChatRunController } from "./src/features/chat/turns/use-chat-run-controller";
 import { useRuntimeTurnActivity } from "./src/hooks/use-runtime-turn-activity";
 import { useRuntimeTurnContinuationDelivery } from "./src/hooks/use-runtime-turn-continuation";
 import { mergeConversationTimelineItems, stripSupersededStreamingItems } from "./src/lib/chat-thread";
@@ -175,9 +175,9 @@ createRoot(document.getElementById("root")).render(<Harness />);
   plugins: [{
     name: "foreground-persistence-test-stubs",
     setup(builder) {
-      builder.onResolve({ filter: /^\.\.\/lib\/api$/ }, (args) => args.importer.endsWith("use-chat-run-controller.ts")
+      builder.onResolve({ filter: /^(?:\.\.\/){1,3}lib\/api$/ }, (args) => args.importer.endsWith("use-chat-run-controller.ts")
         ? ({ path: "app-api", namespace: "foreground-stub" }) : undefined);
-      builder.onResolve({ filter: /^\.\.\/lib\/api\/agent-runtime$/ }, (args) => args.importer.endsWith("use-chat-run-controller.ts")
+      builder.onResolve({ filter: /^(?:\.\.\/){1,3}lib\/api\/agent-runtime$/ }, (args) => args.importer.endsWith("use-chat-run-controller.ts")
         ? ({ path: "agent-runtime-api", namespace: "foreground-stub" })
         : args.importer.endsWith("use-runtime-turn-activity.ts") ? ({ path: "activity-api", namespace: "foreground-stub" }) : undefined);
       builder.onLoad({ filter: /.*/, namespace: "foreground-stub" }, (args) => ({

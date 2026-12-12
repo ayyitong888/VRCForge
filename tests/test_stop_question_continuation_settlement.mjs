@@ -19,13 +19,14 @@ const bundle = await build({
         projectAgentQuestionContinuation,
         projectQuestionContinuationActivity,
         questionContinuationDisplay,
-        questionContinuationStatus,
+        useQuestionContinuationActivity,
         useRuntimeTurnContinuationDelivery,
       } from "./src/hooks/use-runtime-turn-continuation";
+      import { useQuestionContinuationSettlement } from "./src/features/chat/turns/question-continuation-settlement";
       import { useRuntimeWorkspace } from "./src/hooks/use-runtime-workspace";
       import { runtimeActivityCancelTarget } from "./src/hooks/use-runtime-turn-activity";
       import { automaticTurnWaitStage } from "./src/lib/runtime-run-status";
-      import { finalizeInterruptedStreamingTurn } from "./src/lib/chat-streaming";
+      import { createObservedTurnStop, createQuestionContinuationStop } from "./src/features/chat/turns/observed-turn-stop";
 
       i18n.use(initReactI18next).init({ lng: "en-US", resources: { "en-US": { translation: messages } }, interpolation: { escapeValue: false } });
 
@@ -183,21 +184,24 @@ const bundle = await build({
           setAgentApprovals: () => {},
           setError: () => {},
         });
+        const settlement = useQuestionContinuationSettlement(
+          (chatId, updater) => updateChat(chatId, updater),
+          (questionId, continuation) => workspace.updateAgentQuestionContinuation(questionId, continuation),
+          () => {},
+        );
         const deliver = useRuntimeTurnContinuationDelivery({
           endpoint: "http://isolated-fixture",
           chats,
           appendToChat,
           updateChat,
-          onContinuation: (event) => {
-            if (event.continuationSource !== "question_answered") return;
-            const nextStep = String(event.plan?.nextStep || "").toLowerCase();
-            const status = questionContinuationStatus(String(event.status || "delivered").toLowerCase(), nextStep);
-            workspace.updateAgentQuestionContinuation("q-live", {
-              status,
-              turnId: event.turnId,
-              clientTurnId: event.clientTurnId,
-            });
-          },
+          onContinuation: settlement.onContinuation,
+        });
+        useQuestionContinuationActivity({
+          chats,
+          questions: workspace.agentQuestions,
+          runs: workspace.runtimeRuns,
+          updateChat,
+          settledContinuationKeys: settlement.settledKeys,
         });
         window.workspace = workspace;
         window.deliver = deliver;
@@ -205,32 +209,12 @@ const bundle = await build({
         window.seedQuestionAndRun = () => {
           workspace.upsertAgentQuestion(initialQuestion, true);
         };
-        window.simulateDispatchStopped = () => {
-          workspace.patchRuntimeRun({
-            sessionId,
-            turnId,
-            clientTurnId,
-            status: "cancel_requested",
-            dispatchStopped: true,
-            unityWriteMayHaveExecuted: false,
-          });
-          updateChat("chat-1", (chat) => ({
-            ...chat,
-            items: chat.items.map((item) => item.type === "streaming" && item.clientTurnId === clientTurnId
-              ? finalizeInterruptedStreamingTurn({ ...item, turnId }, {
-                  sessionId,
-                  elapsedSeconds: 1,
-                  cancelledText: "",
-                  stopAcknowledgement: { unityWriteMayHaveExecuted: false },
-                })
-              : item),
-          }));
-          workspace.updateAgentQuestionContinuation("q-live", {
-            status: "cancelled",
-            turnId,
-            clientTurnId,
-          });
-        };
+        const stopObserved = createObservedTurnStop({
+          endpoint: "http://isolated-fixture", chats, updateChat, patchRuntimeRun: workspace.patchRuntimeRun,
+          refreshRuntimeRuns: workspace.refreshRuntimeRuns, loadSubAgents: () => {}, reportFailure: cause => { throw cause; },
+        });
+        const stopQuestion = createQuestionContinuationStop(stopObserved, workspace.updateAgentQuestionContinuation);
+        window.stopQuestion = () => stopQuestion(workspace.agentQuestions[0]);
         const projected = workspace.agentQuestions.map((q) => projectAgentQuestionContinuation(q, workspace.runtimeRuns));
         const activeCount = projected.filter((q) => questionContinuationDisplay(q) === "active").length;
         const firstStatus = projected[0]?.runtimeContinuation?.status || "";
@@ -258,6 +242,8 @@ const bundle = await build({
     {
       name: "stop-settlement-stubs",
       setup(plugin) {
+        plugin.onResolve({ filter: /lib\/api$/ }, args => args.importer.endsWith("observed-turn-stop.ts")
+          ? { path: "api-stub", namespace: "stub" } : undefined);
         plugin.onResolve({ filter: /^(?:\.\.\/){1,2}lib\/api$/ }, (args) =>
           /use-runtime-(workspace|snapshot|notifications)\.ts$/.test(args.importer) ? { path: "api-stub", namespace: "stub" } : undefined,
         );
@@ -268,6 +254,10 @@ const bundle = await build({
         plugin.onLoad({ filter: /^api-stub$/, namespace: "stub" }, () => ({
           loader: "js",
           contents: `
+            export const requestAgentRunCancel = async (endpoint, target) => {
+              (window.cancellations ??= []).push({ endpoint, ...target });
+              return { ok: true, ...target, status: "cancel_requested", dispatchStopped: true };
+            };
             export const cancelAgentDesktopAction = async () => ({});
             export const fetchActiveAgentDesktopActions = async () => ({ actions: [] });
             export const fetchDesktopRuntimeSnapshot = (target, params) => window.fetchSnapshotImpl(target, params);
@@ -347,11 +337,14 @@ try {
   });
   await page.waitForFunction(() => window.snapshotFetches.length === 2);
 
-  await page.evaluate(() => {
-    window.simulateDispatchStopped();
-    // Triggers dirty flag while snapshot #1 is still in flight.
-    void window.workspace.refreshRuntimeRuns(false);
-  });
+  await page.evaluate(() => window.stopQuestion());
+  assert.deepEqual(await page.evaluate(() => window.cancellations), [{
+    endpoint: "http://isolated-fixture", sessionId: "session-live-replay",
+    clientTurnId: "turn-root:question:q-live:feedback:1", turnId: "turn_20261206_120732_449415_64ca99",
+    reason: "user_stop_question_continuation",
+  }]);
+  assert.equal(await page.evaluate(() => window.chats[0].items.filter(item =>
+    item.type === "agent" && item.response.dispatchStopped && item.response.status === "interrupted").length), 1);
 
   await page.waitForFunction(() =>
     document.querySelector("#state")?.dataset.activeCount === "0"

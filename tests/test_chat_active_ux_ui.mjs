@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { normalizeAgentRuntimePhase, normalizeAgentRuntimeTimelineEvent } from "../src/lib/chat-streaming.ts";
+import { build } from "esbuild";
+const bundle = await build({
+  stdin: {
+    contents: 'export * from "./src/lib/chat-streaming"; export { mergeRuntimeTimelines } from "./src/lib/chat-timeline-presentation";',
+    resolveDir: resolve(import.meta.dirname, ".."),
+  },
+  bundle: true, format: "esm", platform: "node", write: false,
+});
+const { normalizeAgentRuntimePhase, normalizeAgentRuntimeTimelineEvent, applyAgentRuntimeDeltaToStreamingItem, mergeRuntimeTimelines } =
+  await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
 import { RuntimeQueueArbitrator, takeNextRunnableQueuedTurn } from "../src/lib/runtime-queue-arbitration.ts";
 
 const root = resolve(import.meta.dirname, "..");
@@ -13,20 +22,23 @@ const [app, workspace, card, composer, projection, streaming, runController, cap
   read("src/components/chat/composer.tsx"),
   read("src/lib/conversation-utils.ts"),
   read("src/lib/chat-streaming.ts"),
-  read("src/hooks/use-chat-run-controller.ts"),
+  read("src/features/chat/turns/use-chat-run-controller.ts"),
   read("src/lib/path-to-skill-context.ts"),
   read("src/components/chat/conversation-timeline.tsx"),
   read("src/lib/chat-thread.ts"),
   read("src/lib/chat-timeline-presentation.ts"),
 ]);
 
-const userBranch = card.slice(card.indexOf('if (item.type === "user")'), card.indexOf('if (item.type === "error")'));
-const streamingBranch = card.slice(card.indexOf('if (item.type === "streaming")'), card.indexOf('if (item.type === "result")'));
+const dock = await read("src/components/chat/chat-input-dock.tsx");
+const receipt = await read("src/features/chat/turns/turn-receipt.ts");
+const request = await read("src/features/chat/turns/prepare-turn-request.ts");
+const userBranch = card.slice(card.indexOf('if (item.type === "user")'), card.indexOf('if (item.type === "question_answer")'));
+const streamingBranch = card.slice(card.indexOf("const streamingRows = isStreaming"), card.indexOf("{[...unplacedQuestions].map", card.indexOf("const streamingRows = isStreaming")));
 const streamingStatus = card.slice(card.indexOf("function StreamingPhaseStatus"), card.indexOf("function currentStreamingOperation"));
 
-assert.match(userBranch, /onCopy=\{\(\) => onCopyItem\?\.\(item\)\}/, "every durable user message must expose copy");
-assert.match(projection, /if \(item\.type === "user"\)[\s\S]*return item\.text/);
-assert.match(userBranch, /relative flex min-w-0 w-full max-w-\[78%\] flex-col items-end gap-2/);
+assert.match(userBranch, /onCopy=\{onCopyItem \? \(\) => onCopyItem\(\{ \.\.\.item, text \}\) : undefined\}/, "every durable user message must expose copy");
+assert.match(projection, /if \(item\.type === "user" \|\| \(item\.type === "system_trigger"[\s\S]*return item\.text/);
+assert.match(userBranch, /relative flex min-w-0 max-w-\[78%\] flex-col gap-1\.5", humanUser \? "items-end"/);
 
 assert.match(composer, /queueAllowed/);
 assert.match(composer, /data-composer-primary-action=\{primaryAction\}/);
@@ -37,14 +49,15 @@ assert.match(composer, /primaryAction === "stop" \? stopDisabled : !canSubmit/);
 assert.match(composer, /ArrowUp/);
 assert.match(composer, /fill-current/);
 assert.doesNotMatch(streamingStatus, /Loader2|animate-spin/, "the duplicate streaming spinner is removed while the real phase label remains");
-assert.match(app, /queueAllowed=\{\(chatRunSending \|\| pendingQuestionSessionIds\.has\(activeChat\?\.sessionId \|\| ""\)\) && !stopRequested\}/, "foreground and question-continuation runs allow durable Enter queues; compaction alone and stopping runs do not");
+assert.match(app, /queueAllowed=\{\(Boolean\(selectedForegroundTurn\) \|\| pendingParentWorkSessionIds\.has\(activeChat\?\.sessionId \|\| ""\)\)\s*&& !selectedForeground\?\.stopRequested\}/, "foreground and question-continuation runs allow durable Enter queues; compaction alone and stopping runs do not");
 
 assert.match(streaming, /export type AgentRuntimePhase/);
 assert.match(streaming, /normalizeAgentRuntimePhase/);
 assert.match(runController, /normalizeAgentRuntimePhase\(delta\.phase\)/);
 assert.match(runController, /normalizeAgentRuntimeTimelineEvent\(delta\.timelineEvent\)/);
-assert.match(runController, /arbitration === "start" \|\| !sendingRef\.current/, "queue fallback must self-drain if run ends after settlement but before enqueue");
-assert.match(streaming, /delta\.textDelta \? "receiving_response" : item\.phase/);
+assert.match(runController, /admitted && !lane\.stopping && !lane\.sending && nextQueueTurn\(visibleOwnerChatId\) === durableTurn/, "queue fallback must self-drain if run ends after settlement but before enqueue");
+const live = applyAgentRuntimeDeltaToStreamingItem({ type: "streaming", text: "", clientTurnId: "t" }, { textDelta: "reply" });
+assert.equal(live.phase, "receiving_response");
 assert.doesNotMatch(runController, /delta\.label/);
 assert.match(streamingBranch, /StreamingPhaseStatus/);
 assert.match(card, /function StreamingPhaseStatus/);
@@ -56,8 +69,9 @@ assert.match(
   /buildDurableTimelineRows\(item\.timeline(?:,[\s\S]*?)?\)/,
   "safe tool events must appear while the turn is still running",
 );
-assert.match(streaming, /phase === "waiting_for_model" && item\.phase !== "waiting_for_model"/, "a new model pass replaces stale wheel-talk instead of appending it forever");
-assert.ok(streamingBranch.indexOf("StreamingPhaseStatus") > streamingBranch.indexOf("item.text ?"), "phase status must render after the optional text block, independently of whether text exists");
+assert.equal(applyAgentRuntimeDeltaToStreamingItem(live, { phase: "waiting_for_model" }).text, "",
+  "a new model pass clears the previous reply");
+assert.ok(streamingBranch.includes("<LiveReply ") && streamingBranch.indexOf("StreamingPhaseStatus") > streamingBranch.indexOf("<LiveReply "), "phase status must render after the optional text block, independently of whether text exists");
 assert.doesNotMatch(streamingBranch, /reasoning|trace|chain.of.thought|cot/i);
 const arb = new RuntimeQueueArbitrator(8);
 const first = arb.reserve("q0", 0);
@@ -101,26 +115,25 @@ const afterStop = arb.reserve("after-stop", 0);
 assert.ok(afterStop, "stop must release every pending reservation");
 arb.stop();
 assert.equal(await afterStop.decision, "drop");
-assert.match(runController, /queueDispatchTailRef/, "queue API mutations must be serialized in submit order");
+assert.match(runController, /const dispatch = lane\.dispatchTail[\s\S]*lane\.dispatchTail = dispatch\.then/, "queue API mutations must be serialized in submit order");
 assert.match(runController, /void submitTurn\(durableTurn\)/, "a race-started follow-up must retain the normal FIFO drain loop");
 assert.match(runController, /queueSequence[\s\S]*Number\.MAX_SAFE_INTEGER/, "restart recovery must sort by durable FIFO sequence");
 assert.match(runController, /item\.queueStatus === "steering"[\s\S]*queueStatus: "delivery_unverified"/, "a crash-interrupted steer must become explicit and must not replay");
-assert.match(runController, /if \(item\.queueStatus === "delivery_unverified"\) continue/, "ambiguous delivery must remain visible without automatic duplicate execution");
+assert.match(runController, /!manual && \(head\.queueStatus === "paused" \|\| head\.queueStatus === "delivery_unverified"\)/, "ambiguous delivery must remain visible without automatic duplicate execution");
 assert.match(runController, /result\.status === "acked"[\s\S]*"delivery_unverified"/, "an ack tombstone without a committed chat response must not be executed again");
-assert.match(runController, /response\.consumedSteerInputIds[\s\S]*steerIntentRef\.current\.delete/, "accepted steer UI state clears only after Runtime confirms consumption");
-assert.match(runController, /response\.deferredSteerFollowups[\s\S]*queueStatus: "queued"/, "a final-boundary steer race must become the next durable follow-up");
-assert.match(runController, /response\.deferredSteerFollowupOutcomes[\s\S]*deferredSteerBackpressure[\s\S]*queueStatus: "waiting_for_resources"/, "late-steer durable backpressure must become a visible retryable pending input");
+await import("./test_chat_steer_terminal_delivery.mjs");
 assert.match(chatThread, /mergeRuntimeTimelines/);
 assert.match(timelinePresentation, /timestampValue\(left\.timestamp\) - timestampValue\(right\.timestamp\)/, "live phases and durable Runtime events must merge by their authoritative timestamps");
-assert.match(timelinePresentation, /\.map\(\(event, sequence\) => \(\{ \.\.\.event, sequence \}\)\)/, "merged timeline order must be resequenced after timestamp sorting");
-assert.match(runController, /mergeRuntimeTimelines\(streamedTimeline, durableTimeline\)/);
-assert.match(runController, /sessionId: current\.sessionId[\s\S]*clientTurnId: current\.clientTurnId/, "Stop must target the exact active session and client turn");
-assert.match(runController, /item\.type !== "user" \|\| item\.clientTurnId !== turn\.id/, "the pre-persisted queued user input must not be duplicated in provider history");
+const events = ["02", "01"].map(id => ({ id, sequence: 7, timestamp: "2026-01-01T00:00:" + id + "Z", kind: "phase", payload: {} }));
+assert.deepEqual(mergeRuntimeTimelines(events).map(event => [event.id, event.sequence]), [["01", 0], ["02", 1]]);
+assert.match(receipt, /mergeRuntimeTimelines\(streamedTimeline, durableTimeline\)/);
+assert.match(runController, /requestAgentRunCancel\(owner\.endpoint, \{\s*sessionId,\s*clientTurnId,/, "Stop must target the exact active session and client turn");
+assert.match(request, /item\.type !== "user" && item\.type !== "system_trigger"\) \|\| item\.clientTurnId !== turn\.id/, "the pre-persisted queued user input must not be duplicated in provider history");
 assert.match(runController, /resumeQueuedTurns/);
 assert.match(runController, /cancelQueuedTurns/);
 assert.doesNotMatch(runController, /MAX_QUEUED_TURNS|queue_full/);
-assert.match(workspace, /data-chat-resume-followups/);
-assert.match(workspace, /data-chat-cancel-followups/);
+assert.match(dock, /data-chat-resume-followups/);
+assert.match(dock, /data-chat-cancel-followups/);
 for (const forbidden of ["ReasoningTracePanel", "thinkingTraceLabel", "thinking.provider", "hiddenSummary", "opaqueRetained"]) {
   assert.doesNotMatch(timeline, new RegExp(forbidden.replace(/[.]/g, "\\.")), `timeline must not expose ${forbidden}`);
 }

@@ -25,20 +25,25 @@ import { createRoot } from "react-dom/client";
 import { AgentQuestionCard } from ${JSON.stringify(path.join(root, "src/components/chat/agent-question-card.tsx"))};
 import { initializeI18n } from ${JSON.stringify(path.join(root, "src/i18n.ts"))};
 function Fixture() {
-  const [question, setQuestion] = useState({ questionId: "q-browser", status: "pending", header: "Repair avatar", question: "Choose a repair", options: [{ id: "safe", label: "Safe repair", value: "Safe repair" }] });
-  const [answer, setAnswer] = useState("");
+  const [questions, setQuestions] = useState([
+    { questionId: "q-browser", status: "pending", header: "Repair avatar", question: "Choose a repair", options: [{ id: "safe", label: "Safe repair", value: "Safe repair" }] },
+    { questionId: "q-second", status: "pending", header: "Second question", question: "What should happen next?", options: [{ id: "continue", label: "Continue", value: "Continue" }] },
+  ]);
+  const [answers, setAnswers] = useState([]);
   const [calls, setCalls] = useState(0);
   const [fail, setFail] = useState(true);
-  async function answerQuestion(_id, _optionId, value) {
+  async function answerQuestion(id, _optionId, value) {
     setCalls((count) => count + 1);
     await new Promise((resolve) => setTimeout(resolve, 40));
-    if (fail) { setFail(false); throw new Error("temporary answer failure"); }
-    setAnswer(value); setQuestion((current) => ({ ...current, status: "answered", runtimeContinuation: { status: "running", turnId: "turn-browser" } }));
+    if (fail && id === "q-browser") { setFail(false); throw new Error("temporary answer failure"); }
+    setAnswers((current) => [...current, { id, value, header: questions.find(item => item.questionId === id).header }]);
+    setQuestions((current) => current.map((item) => item.questionId === id
+      ? { ...item, status: "answered", runtimeContinuation: { status: "running", turnId: "run-" + id } } : item));
   }
   return React.createElement("main", null,
     React.createElement("output", { "data-answer-calls": calls }, String(calls)),
-    React.createElement("div", { "data-answer-item": true }, answer ? "Repair avatar\\n\\n" + answer : ""),
-    React.createElement(AgentQuestionCard, { questions: [question], onAnswerQuestion: answerQuestion })
+    React.createElement("div", { "data-answer-item": true }, answers.map((item) => item.header + " " + item.value).join("; ")),
+    React.createElement(AgentQuestionCard, { questions, onAnswerQuestion: answerQuestion })
   );
 }
 void initializeI18n().then(() => createRoot(document.getElementById("root")).render(React.createElement(Fixture)));
@@ -64,13 +69,20 @@ try {
   const answer = page.getByRole("button", { name: "Safe repair" });
   await answer.click();
   await page.getByRole("alert").waitFor();
-  assert.equal(await page.getByRole("region", { name: "Agent question" }).count(), 1, "failed answer must retain retryable card");
+  assert.equal(await page.getByRole("region", { name: "Agent question" }).count(), 1, "failed answer must retain the selected question for retry");
   await page.getByRole("button", { name: "Retry" }).click();
-  await page.locator("[data-answer-item]").filter({ hasText: "Repair avatar" }).waitFor();
-  assert.equal(await page.getByRole("region", { name: "Agent question" }).count(), 0, "successful answer must remove card");
-  assert.equal(await page.locator("[data-question-continuation-status]").count(), 0, "successful answer must not leave a question-specific running frame");
+  await page.locator("[data-answer-item]").filter({ hasText: "Repair avatar Safe repair" }).waitFor();
+  assert.equal(await page.getByRole("region", { name: "Agent question" }).count(), 1, "answering one question leaves the other question available");
+  assert.equal(await page.getByText("What should happen next?").count(), 1, "the second question remains active");
+  assert.equal(await page.locator("[data-question-continuation-status]").count(), 0, "settled answer leaves no running frame");
   assert.equal(await page.locator("[data-answer-calls]").textContent(), "2", "retry must be the only second answer call");
-  console.log("question answer browser: failure retains Retry; success stores answer and removes card without a continuation frame");
+  const customReply = page.getByRole("textbox", { name: "Or write your own reply" });
+  await customReply.fill("Use the safe path");
+  await customReply.press("Enter");
+  await page.locator("[data-answer-item]").filter({ hasText: "Use the safe path" }).waitFor();
+  assert.equal(await page.locator("[data-answer-calls]").textContent(), "3", "the custom single-line Enter sends exactly one answer after the one explicit retry");
+  assert.equal(await page.getByRole("region", { name: "Agent question" }).count(), 0, "the remaining question closes after its own successful answer");
+  console.log("question answer browser: retry, single Enter submission, and independent question activity passed");
 } finally {
   await browser?.close();
   await new Promise((resolve) => server.close(resolve));

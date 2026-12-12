@@ -58,7 +58,7 @@ const bundle = await build({
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { useState } from "react";
-import { useChatRunController } from "./src/hooks/use-chat-run-controller";
+import { useChatRunController } from "./src/features/chat/turns/use-chat-run-controller";
 
 const chat = { id: "chat-fixture", sessionId: "session-fixture", projectPath: "", items: [], title: "Existing chat" };
 let releasePersist;
@@ -173,9 +173,9 @@ window.__steerFixtureQueued = (id) => window.__controller.steerQueuedTurn(id);
     name: "steer-hook-test-stubs",
     setup(buildApi) {
       buildApi.onResolve({ filter: /^react-i18next$/ }, () => ({ path: "react-i18next", namespace: "steer-stub" }));
-      buildApi.onResolve({ filter: /^\.\.\/lib\/api$/ }, (args) => args.importer.endsWith("use-chat-run-controller.ts")
+      buildApi.onResolve({ filter: /^(?:\.\.\/){1,3}lib\/api$/ }, (args) => args.importer.endsWith("use-chat-run-controller.ts")
         ? ({ path: "app-api", namespace: "steer-stub" }) : undefined);
-      buildApi.onResolve({ filter: /^\.\.\/lib\/api\/agent-runtime$/ }, (args) => args.importer.endsWith("use-chat-run-controller.ts")
+      buildApi.onResolve({ filter: /^(?:\.\.\/){1,3}lib\/api\/agent-runtime$/ }, (args) => args.importer.endsWith("use-chat-run-controller.ts")
         ? ({ path: "agent-runtime-api", namespace: "steer-stub" }) : undefined);
       buildApi.onLoad({ filter: /.*/, namespace: "steer-stub" }, (args) => ({
         contents: args.path === "react-i18next"

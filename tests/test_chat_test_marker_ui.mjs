@@ -9,7 +9,7 @@ const menu = fs.readFileSync(path.join(root, "src/components/sidebar/sidebar-men
 const sessions = fs.readFileSync(path.join(root, "src/hooks/use-chat-sessions.ts"), "utf8");
 const sidebar = fs.readFileSync(path.join(root, "src/components/sidebar/sidebar.tsx"), "utf8");
 const appSidebar = fs.readFileSync(path.join(root, "src/components/sidebar/app-sidebar.tsx"), "utf8");
-const runController = fs.readFileSync(path.join(root, "src/hooks/use-chat-run-controller.ts"), "utf8");
+const runController = fs.readFileSync(path.join(root, "src/features/chat/turns/use-chat-run-controller.ts"), "utf8");
 const localeFiles = ["en-US.json", "zh-CN.json", "zh-TW.json", "ja-JP.json"];
 
 assert.match(menu, /onToggleTestChat: \(chatId: string\) => void/);

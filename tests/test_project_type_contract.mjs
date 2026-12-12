@@ -7,7 +7,7 @@ const read = (relative) => fs.readFileSync(path.join(root, relative), "utf8");
 
 const chatTypes = read("src/lib/chat-types.ts");
 const runtimeApi = read("src/lib/api/agent-runtime.ts");
-const runController = read("src/hooks/use-chat-run-controller.ts");
+const runController = read("src/features/chat/turns/use-chat-run-controller.ts");
 const projectPicker = read("src/components/project/project-picker-modal.tsx");
 const projectManagement = read("src/hooks/use-project-management.ts");
 const app = read("src/App.tsx");
@@ -30,7 +30,7 @@ assert.match(projectManagement, /projectType/);
 assert.match(projectManagement, /isAbsoluteLocalPath/);
 assert.match(projects, /project_type.*unity[\s\S]{0,500}(is_unity_project_path|Unity project root)/i);
 assert.match(projects, /(temporary|general)[\s\S]{0,500}(unity|project_type)/i);
-assert.match(runController, /(temporary|general)[\s\S]{0,500}(unity|projectType)/i);
+assert.match(runController, /projectType: chat\?\.projectType \|\| \(chat\?\.projectPath \? "unity" : "general"\)/);
 
 // New-project UI must make the choice explicit (exactly two options), rather
 // than inferring type from a path or from a running Unity instance.
@@ -47,7 +47,7 @@ assert.match(projectPicker, /t\(["']project\.selectProjectTitle["']\)/);
 assert.match(projectManagement, /projectPrefs\.customProjects/);
 assert.match(projectManagement, /projectType:\s*customProject\.projectType/);
 assert.match(app, /workspaceProjectType/);
-assert.match(app, /workspaceProjectType\s*===\s*["']general["']/);
+assert.match(app, /workspaceUnityProjectPath = workspaceProjectType === "unity" \? workspaceProjectPath : ""/);
 assert.match(runtimeSidebar, /projectType=\{workspaceProjectType\}/);
 assert.match(projectSections, /projectType\s*===\s*["']unity["']/);
 assert.match(projectSections, /\{isUnityProject\s*\?\s*\(/);

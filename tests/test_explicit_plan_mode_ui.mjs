@@ -72,7 +72,7 @@ const sessions = readFileSync("src/features/chat/history/stored-chat.ts", "utf8"
 assert.match(sessions, /planMode: chat\.planMode === true/);
 assert.match(app, /planMode=\{resolveAgentMode\(displayChat\?\.agentMode, displayChat\?\.planMode\) === "plan"\}/, "indicator is scoped to active chat");
 assert.match(app, /onAgentModeChange=\{\(agentMode\) =>/);
-const controller = readFileSync("src/hooks/use-chat-run-controller.ts", "utf8");
+const controller = readFileSync("src/features/chat/turns/use-chat-run-controller.ts", "utf8");
 assert.match(controller, /const requestedMode = resolveAgentMode\(turn\.agentMode, turn\.planMode\)/, "turn mode is resolved before steering");
 assert.match(controller, /resolveAgentMode\(ownerTurn\?\.agentMode, ownerTurn\?\.planMode\) === requestedMode/, "different mode must enqueue instead of steering current turn");
 for (const locale of ["en-US", "zh-CN", "zh-TW", "ja-JP"]) {

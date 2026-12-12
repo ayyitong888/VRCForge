@@ -1,52 +1,48 @@
-import { chatTurnFields } from "../lib/chat-timeline-presentation";
-import { activeTurn, changesTurnContext, publishRuntimeTurnDelta } from "../lib/live-chat-turn";
+import { restoreRuntimeFollowup } from "./restore-followup";
+import { settleSteerQueue } from "./steer-queue";
+import { failTurn, interruptTurn } from "./turn-failure";
+import { applyRuntimeResponseToChat, classifySteerReceipt } from "./turn-receipt";
+import { prepareTurnRequest } from "./prepare-turn-request";
+import { followsChatSession, identifyTurnReceipt, resolveFollowupRestoreOwner } from "./turn-ownership";
+import type { QueuedTurn, CurrentTurn, SubmitTurnOptions, RunSingleTurnOptions, InternalRunSingleTurnOptions, PrepareTurnContextInput, PreparedTurnContext, SubmitTurnResult } from "./turn-types";
+import { chatTurnFields } from "../../../lib/chat-timeline-presentation";
+import { activeTurn, changesTurnContext, publishRuntimeTurnDelta } from "../../../lib/live-chat-turn";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AgentTurnDeliveryUnconfirmedError, ApiError } from "../lib/api/http";
-import type { AgentMode, AgentRuntimeResponse, SubAgentRoute } from "../lib/api/types";
-import { normalizeSubAgentRoute, resolveAgentMode, sameSubAgentRoute } from "../lib/agent-mode";
+import { AgentTurnDeliveryUnconfirmedError, ApiError } from "../../../lib/api/http";
+import type { AgentRuntimeResponse } from "../../../lib/api/types";
+import { normalizeSubAgentRoute, resolveAgentMode, sameSubAgentRoute } from "../../../lib/agent-mode";
 import { useTranslation } from "react-i18next";
-import { markRuntimeStreamStopping } from "../lib/runtime-stream-owner";
+import { markRuntimeStreamStopping } from "../../../lib/runtime-stream-owner";
 import {
   applyAgentRuntimeDeltaToStreamingItem,
-  finalizeCancelledStreamingTurn,
-  finalizeInterruptedStreamingTurn,
   normalizeAgentRuntimePhase,
   normalizeAgentRuntimeTimelineEvent,
   type AgentRuntimeDeltaEvent,
-} from "../lib/chat-streaming";
-import type { ChatAttachment, ChatThread, ConversationItem } from "../lib/chat-types";
-import { displayedUserMessageText, goalRunTrigger, isAgentRelayInput, isRelayReplay, relayAttribution, replayInputIdentity, type AgentRelayAttribution } from "../lib/chat-relay-presentation";
-import { recordLocalChatInput } from "../lib/chat-local-inputs";
+} from "../../../lib/chat-streaming";
+import type { ChatThread, ConversationItem } from "../../../lib/chat-types";
+import { displayedUserMessageText, isAgentRelayInput, relayAttribution, replayInputIdentity } from "../../../lib/chat-relay-presentation";
+import { recordLocalChatInput } from "../../../lib/chat-local-inputs";
 import {
-  isUnstartedChat,
   materializeRuntimeTimeline,
-  mergeRuntimeTimelines,
   stripTransientConversationItems,
-} from "../lib/chat-thread";
-import { RuntimeQueueArbitrator } from "../lib/runtime-queue-arbitration";
-import { settleTerminalSteerDelivery } from "../lib/chat-steer-delivery";
+} from "../../../lib/chat-thread";
+import { RuntimeQueueArbitrator } from "../../../lib/runtime-queue-arbitration";
+import { settleTerminalSteerDelivery } from "../../../lib/chat-steer-delivery";
 import {
-  collectCompactedAttachmentReferences,
-  mergeCompactedAttachmentReferences,
   persistAttachmentReference,
   resolveAttachmentPayloadReferences,
-  resolveHistoricalAttachmentPayloads,
-} from "../lib/attachment-payloads";
+} from "../../../lib/attachment-payloads";
 import {
-  appendAttachmentSummary,
-  buildChatHistory,
   collectCompactionRecovery,
   serializeChatAttachments,
   visibleAgentDialogueText,
-} from "../lib/conversation-utils";
-import { isRuntimeSessionVerificationError } from "../lib/app-runtime";
+} from "../../../lib/conversation-utils";
+import { isRuntimeSessionVerificationError } from "../../../lib/app-runtime";
 import {
   applyContextPressureReceipt,
-  boundedCompactionAttempts,
-  boundedCompactionSummaryCharacters,
   contextPressureRatio,
-} from "../lib/chat-compaction-state";
-import { fingerprintCompactionSource, mergeCompactionRecovery, projectRuntimeCompactionItems } from "../lib/context-compaction";
+} from "../../../lib/chat-compaction-state";
+import { mergeCompactionRecovery } from "../../../lib/context-compaction";
 import {
   cancelAgentRunFollowup,
   fetchAgentQuestions,
@@ -56,71 +52,19 @@ import {
   requestAgentRunCancel,
   requestChatTitle,
   sendAgentMessage,
-} from "../lib/api";
-import { DEFAULT_BACKGROUND_MAX_AGENTIC_TURNS, type AgentRuntimeFollowup } from "../lib/api/agent-runtime";
-import { createSteerDeliveryTrace, type SteerDeliveryTraceEvent } from "../lib/chat-steer-delivery";
-import { hasEndedForInputPrediction } from "./use-chat-input-prediction";
+} from "../../../lib/api";
+import { DEFAULT_BACKGROUND_MAX_AGENTIC_TURNS } from "../../../lib/api/agent-runtime";
+import { createSteerDeliveryTrace, type SteerDeliveryTraceEvent } from "../../../lib/chat-steer-delivery";
+import { hasEndedForInputPrediction } from "../../../hooks/use-chat-input-prediction";
 import {
   applyGeneratedChatTitle,
   canRequestChatTitleAfterTurn,
-  shouldGenerateChatTitle,
-} from "../lib/chat-title";
+} from "../../../lib/chat-title";
 
 // Keep the client launch cap aligned with RuntimeLaneBudget's 12 background
 // slots; the backend retains four interactive slots within the total 16.
 export const MAX_BACKGROUND_TURNS = 12;
 export const MAX_BACKGROUND_TURNS_PER_SCOPE = 4;
-
-export type QueuedTurn = {
-  agentMode?: AgentMode;
-  subAgentRoute?: SubAgentRoute;
-  planMode?: boolean;
-  unityCaptureRequested?: boolean;
-  id: string;
-  text: string;
-  relayAttribution?: AgentRelayAttribution;
-  attachments: ChatAttachment[];
-  providerLabel: string;
-  provider: string;
-  model: string;
-  contextLimit?: number;
-  queuedFrom?: boolean;
-  chatId?: string;
-  sessionId?: string;
-  projectPath?: string;
-  projectType?: "general" | "unity";
-  goalDelivery?: {
-    deliveryId: string;
-    userItemId: string;
-    agentItemId: string;
-  };
-  computerUseRequested?: boolean;
-  computerUseVisualTheme?: "light" | "dark";
-  computerUseVisualAccent?: string;
-  queueId?: string;
-  queueLaneId?: string;
-  queueSequence?: number;
-  queueStatus?: "steering" | "queued" | "waiting_for_resources" | "delivery_unverified" | "paused" | "cancelled";
-  queueActionError?: { action: "enqueue" | "steer" | "edit" | "remove"; failure: "timed_out" | "failed" };
-  staleBranch?: boolean;
-  queueTransition?: "enqueue" | "dispatch";
-  /** Live composer callback, omitted from persisted queue records. */
-  onCompletedReply?: (reply: string, sessionId: string, agentItemId: string) => void;
-};
-
-export type CurrentTurn = {
-  chatId: string;
-  agentMode?: AgentMode;
-  subAgentRoute?: SubAgentRoute;
-  planMode?: boolean;
-  clientTurnId: string;
-  sessionId?: string;
-  text: string;
-  startedAt: number;
-  providerLabel: string;
-  model: string;
-  computerUseRequested?: boolean;
-};
 
 type ForegroundLane = {
   sending: boolean;
@@ -148,90 +92,12 @@ type DispatchedTurn = {
   stopAcknowledgement?: { unityWriteMayHaveExecuted: boolean };
 };
 
-export type SubmitTurnOptions = {
-  deliveryMode?: "steer" | "queue";
-};
-
-export type QueuedTurnEdit = Partial<Pick<QueuedTurn,
-  "text" | "attachments" | "agentMode" | "subAgentRoute" | "planMode" | "provider" | "providerLabel" | "model" | "contextLimit"
-  | "projectPath" | "projectType" | "computerUseRequested" | "computerUseVisualTheme" | "computerUseVisualAccent"
->>;
-
-export type RunSingleTurnOptions = {
-  baseItems?: ConversationItem[];
-  attachmentPayloads?: ChatThread["attachmentPayloads"];
-  compactedAttachmentRefs?: ChatThread["compactedAttachmentRefs"];
-  sessionId?: string;
-  restoreOnFailure?: {
-    items: ConversationItem[];
-    sessionId: string;
-    title?: string;
-    updatedAt?: string;
-  };
-  onFailure?: (message: string) => void;
-};
-
-type InternalRunSingleTurnOptions = RunSingleTurnOptions & {
-  background?: boolean;
-  abortController?: AbortController;
-  onPendingChild?: (sessionId: string) => void;
-};
-
-export type PrepareTurnContextInput = {
-  endpoint: string;
-  chatId: string;
-  turn: QueuedTurn;
-  signal: AbortSignal;
-  pinnedSessionId?: string;
-};
-
-export type PreparedTurnContext = {
-  attachmentPayloads?: ChatThread["attachmentPayloads"];
-  compactedAttachmentRefs?: ChatThread["compactedAttachmentRefs"];
-  baseItems: ConversationItem[];
-  sessionId?: string;
-  compactionGeneration?: string;
-};
-
-export type SubmitTurnResult = "started" | "steered" | "queued" | "not_accepted" | "failed";
-
 const CANCELLABLE_QUEUE_STATUSES = new Set([
   "steering",
   "queued",
   "waiting_for_resources",
   "paused",
 ]);
-
-/** Queue lanes may contain a chat id or an older runtime session id. */
-export function resolveFollowupRestoreOwner(
-  entry: AgentRuntimeFollowup,
-  chats: ChatThread[],
-  existingChatId?: string,
-): { chat?: ChatThread; staleChat?: ChatThread; allowFallback: boolean } {
-  const laneOwner = chats.find((chat) => chat.id === entry.sessionId)
-    || chats.find((chat) => chat.id === existingChatId);
-  if (laneOwner) return followsChatSession(laneOwner, entry.runtimeSessionId)
-    ? { chat: laneOwner, allowFallback: false }
-    : { staleChat: laneOwner, allowFallback: false };
-  const ownsTurn = (chat: ChatThread, cid: string) => chat.items.some((item) =>
-    ((item.type === "user" || item.type === "streaming") && (item.clientTurnId === cid || item.id === `user-${cid}`))
-    || (item.type === "agent" && item.response.clientTurnId === cid));
-  const runtimeSession = entry.runtimeSessionId || entry.sessionId;
-  const sessionOwners = chats.filter((chat) => chat.sessionId === runtimeSession);
-  const exactInputOwners = sessionOwners.filter((chat) => ownsTurn(chat, entry.clientTurnId));
-  if (exactInputOwners.length === 1) return { chat: exactInputOwners[0], allowFallback: false };
-  const targetOwners = entry.targetClientTurnId
-    ? sessionOwners.filter((chat) => ownsTurn(chat, entry.targetClientTurnId!)) : [];
-  if (targetOwners.length === 1) return { chat: targetOwners[0], allowFallback: false };
-  if (sessionOwners.length === 1) return { chat: sessionOwners[0], allowFallback: false };
-  return { allowFallback: !sessionOwners.length && !entry.runtimeSessionId && !entry.targetClientTurnId
-    && !entry.questionId && entry.continuationSource !== "question_answered"
-    && !entry.clientTurnId.startsWith("question-answer:") };
-}
-
-function followsChatSession(chat: ChatThread, queuedSessionId?: string): boolean {
-  return !queuedSessionId || queuedSessionId === chat.sessionId || isUnstartedChat(chat);
-}
 
 function queueLane(turn: QueuedTurn): string {
   return turn.queueLaneId || turn.chatId || turn.sessionId || "";
@@ -407,55 +273,9 @@ export function useChatRunController({
           setError(t("chat.queueOwnerNotFound"));
           continue;
         }
-        const runtimeSessionId = entry.runtimeSessionId || chat.sessionId || laneId;
-        const staleBranch = !followsChatSession(chat, runtimeSessionId);
-        const savedItem = chat.items.find((item): item is Extract<ConversationItem, { type: "user" }> => (
-          item.type === "user" && item.clientTurnId === entry.clientTurnId
-          && (!staleBranch || (item.queueEnvelope?.sessionId === runtimeSessionId && item.queueEnvelope.queueId === entry.queueId))
-        ));
-        // The backend can dispatch this relay using the durable transcript.
-        // Wait for its attributed row before restoring it into the local UI.
-        if (isAgentRelayInput(entry.clientTurnId) && !(savedItem && (savedItem.deliveryMode === "trigger_turn"
-          || isRelayReplay(entry.clientTurnId)))) continue;
-        const attachments = savedItem?.attachments || (entry.attachments || []) as ChatAttachment[];
-        const unresolvedAttachment = attachments.some((attachment) => (
-          !savedItem && attachment.payloadKind !== "vault_file"
-        ));
-        const pending = entry.status === "pending";
-        const status: QueuedTurn["queueStatus"] = staleBranch ? "paused" : pending
-          ? (unresolvedAttachment ? "paused" : "queued")
-          : entry.status === "paused" ? "paused" : "delivery_unverified";
-        const agentMode = resolveAgentMode(
-          entry.agentMode ?? savedItem?.agentMode ?? savedItem?.queueEnvelope?.agentMode,
-          entry.planMode ?? savedItem?.planMode ?? savedItem?.queueEnvelope?.planMode,
-        );
-        // An entry with a recorded mode also records "follow main" by omitting its route.
-        const subAgentRoute = normalizeSubAgentRoute(entry.agentMode ? entry.subAgentRoute
-          : entry.subAgentRoute ?? savedItem?.subAgentRoute ?? savedItem?.queueEnvelope?.subAgentRoute);
-        const turn: QueuedTurn = {
-          agentMode,
-          subAgentRoute,
-          planMode: agentMode === "plan",
-          unityCaptureRequested: savedItem?.unityCaptureRequested,
-          id: entry.clientTurnId,
-          text: savedItem?.text || entry.message || "",
-          relayAttribution: savedItem && relayAttribution(savedItem),
-          attachments,
-          provider: entry.provider || "",
-          providerLabel: entry.providerLabel || entry.provider || "",
-          model: entry.model || "",
-          chatId: chat.id,
-          sessionId: runtimeSessionId,
-          projectPath: entry.projectPath || entry.projectRoot || chat.projectPath,
-          projectType: entry.projectType || chat.projectType,
-          queuedFrom: true,
-          queueId: entry.queueId,
-          queueLaneId: laneId,
-          queueSequence: entry.sequence,
-          queueStatus: status,
-          staleBranch,
-          onCompletedReply: !staleBranch ? existingTurn?.onCompletedReply : undefined,
-        };
+        const restoredTurn = restoreRuntimeFollowup(entry, chat, existingTurn);
+        if (!restoredTurn) continue;
+        const { turn, savedItem, runtimeSessionId, staleBranch, status, agentMode, subAgentRoute, attachments } = restoredTurn;
         const oldIndex = existingTurn ? next.indexOf(existingTurn) : -1;
         if (oldIndex >= 0) next.splice(oldIndex, 1);
         next.push(turn);
@@ -1566,87 +1386,13 @@ export function useChatRunController({
           code: "followup_admission_rejected",
         });
       }
-      const baseItems = (prepared?.baseItems ?? options?.baseItems ?? chat?.items ?? []).filter(
-        (item) => ((item.type !== "user" && item.type !== "system_trigger") || item.clientTurnId !== turn.id)
-          && !(item.type === "user" && (item.composerQueued
-            || (item.queuedFrom && item.queueStatus === "delivery_unverified"))),
-      );
-      const shouldGenerateTitle = shouldGenerateChatTitle(chat, baseItems.length, background);
-      chatSessionId = (pinnedQueueSession ?? prepared?.sessionId ?? options?.sessionId ?? chat?.sessionId) || `session-${turn.id}`;
+      const request = prepareTurnRequest({
+        chat, chatId, turn, startedAt, background, pinnedQueueSession, prepared, options, t,
+      });
+      const { baseItems, shouldGenerateTitle, chatAgentName, history, requestAttachments,
+        messageForModel, inputItem, storeInputItem } = request;
+      chatSessionId = request.chatSessionId;
       if (presentingFollowup) followup = { admitted: false };
-      const chatAgentName = chat?.agentName || "desktop-agent";
-      const history = baseItems.length > 0 ? buildChatHistory(baseItems, t) : [];
-      const vault = prepared?.attachmentPayloads ?? options?.attachmentPayloads ?? chat?.attachmentPayloads;
-      const currentAttachments = resolveAttachmentPayloadReferences(turn.attachments, vault);
-      const historicalAttachments = currentAttachments.length > 0
-        ? []
-        : resolveHistoricalAttachmentPayloads(
-            baseItems,
-            vault,
-            turn.text,
-            prepared?.compactedAttachmentRefs ?? options?.compactedAttachmentRefs ?? chat?.compactedAttachmentRefs,
-          ).attachments;
-      const requestAttachments = deduplicateRequestAttachments([...currentAttachments, ...historicalAttachments]);
-      const messageForModel = appendAttachmentSummary(turn.text, requestAttachments, t);
-      const summarizedSourceDigest = fingerprintCompactionSource(history);
-      const summarizedSourceItemIds = new Set(
-        baseItems
-          .filter((item) => item.type === "user" || item.type === "system_trigger" || item.type === "question_answer" || item.type === "agent" || item.type === "compact" || item.type === "subagent")
-          .map((item) => item.id),
-      );
-      const savedFollowupInput = presentingFollowup ? chat?.items.find(
-        (item): item is Extract<ConversationItem, { type: "user" }> =>
-          item.type === "user" && item.clientTurnId === turn.id,
-      ) : undefined;
-      const createdAt = new Date(startedAt).toISOString();
-      const inputItem: Extract<ConversationItem, { type: "user" | "system_trigger" }> = turn.goalDelivery
-        ? goalRunTrigger({ ...turn.goalDelivery, clientTurnId: turn.id, createdAt }, turn.text)
-        : {
-            ...savedFollowupInput,
-            ...turn.relayAttribution,
-            id: `user-${turn.id}`,
-            type: "user",
-            text: turn.text,
-            computerUse: turn.computerUseRequested || savedFollowupInput?.computerUse,
-            unityCaptureRequested: turn.unityCaptureRequested,
-            agentMode: resolveAgentMode(turn.agentMode, turn.planMode),
-            subAgentRoute: normalizeSubAgentRoute(turn.subAgentRoute),
-            planMode: turn.planMode === true,
-            attachments: turn.attachments,
-            clientTurnId: turn.id,
-            createdAt,
-            ...(presentingFollowup ? {
-              queuedFrom: true,
-              composerQueued: true,
-              queueStatus: "delivery_unverified",
-              queueEnvelope: {
-                agentMode: resolveAgentMode(turn.agentMode, turn.planMode),
-                subAgentRoute: normalizeSubAgentRoute(turn.subAgentRoute),
-                planMode: turn.planMode === true,
-                provider: turn.provider,
-                providerLabel: turn.providerLabel,
-                model: turn.model,
-                contextLimit: turn.contextLimit,
-                projectPath: turn.projectPath,
-                projectType: turn.projectType,
-                sessionId: chatSessionId,
-                laneId: turn.queueLaneId || chatId,
-                computerUseRequested: turn.computerUseRequested,
-                computerUseVisualTheme: turn.computerUseVisualTheme,
-                computerUseVisualAccent: turn.computerUseVisualAccent,
-                queueId: turn.queueId,
-                sequence: turn.queueSequence,
-              },
-            } : {}),
-          };
-      const storeInputItem = (vault: NonNullable<ChatThread["attachmentPayloads"]>): ConversationItem =>
-        inputItem.type === "system_trigger" ? inputItem : {
-          ...inputItem,
-          attachments: (inputItem.attachments || []).map((attachment) => {
-            const { payloadHash, payloadKind } = persistAttachmentReference(attachment, vault);
-            return { ...attachment, payloadHash, payloadKind };
-          }),
-        };
       userItemId = inputItem.id;
       const streamingItem: ConversationItem = {
         id: `stream-${turn.id}`,
@@ -1752,14 +1498,7 @@ export function useChatRunController({
              ? [item.response.contextCompaction.recoveryTurn] : []),
          ],
         });
-      const responseSessionId = response.sessionId || response.session_id;
-      const responseTurnId = response.turnId || response.turn_id;
-      if (responseSessionId !== owner.sessionId || response.clientTurnId !== owner.clientTurnId
-        || (response.session_id && response.session_id !== owner.sessionId)
-        || !responseTurnId || (response.turn_id && response.turn_id !== responseTurnId)
-        || (owner.turnId && owner.turnId !== responseTurnId)) {
-        throw new AgentTurnDeliveryUnconfirmedError("Agent turn response identity did not match the active request.");
-      }
+      const { responseSessionId, responseTurnId } = identifyTurnReceipt(owner, response);
       owner.turnId = responseTurnId;
       if (!background && getChatById(chatId)?.sessionId !== owner.sessionId) return false;
       if (followup && !followup.admitted) {
@@ -1774,61 +1513,8 @@ export function useChatRunController({
       if (response.ok && response.plan?.planner === "llm" && !response.plan.plannerFailure) {
         confirmProviderConnection?.();
       }
-      const consumedSteerInputIds = new Set(
-        (response.consumedSteerInputIds || []).filter((inputId) => typeof inputId === "string" && inputId.length > 0),
-      );
-      for (const inputId of consumedSteerInputIds) steerIntentRef.current.delete(inputId);
-      const deferredSteerFollowups = new Map(
-        (response.deferredSteerFollowups || [])
-          .filter((item) => item.inputId && item.queueId)
-          .map((item) => [item.inputId, item] as const),
-      );
-      const deferredSteerBackpressure = new Map(
-        (response.deferredSteerFollowupOutcomes || [])
-          .filter((item) => item.inputId && !deferredSteerFollowups.has(item.inputId) && item.status !== "pending")
-          .map((item) => [item.inputId, item] as const),
-      );
-      const terminalUnverifiedSteerInputIds = new Set(
-        [...steerIntentRef.current.entries()]
-          .filter(([inputId, intent]) => (
-            intent.chatId === chatId
-            && intent.sessionId === chatSessionId
-            && !consumedSteerInputIds.has(inputId)
-            && !deferredSteerFollowups.has(inputId)
-            && !deferredSteerBackpressure.has(inputId)
-          ))
-          .map(([inputId]) => inputId),
-      );
-      for (const inputId of terminalUnverifiedSteerInputIds) steerIntentRef.current.delete(inputId);
-      let deferredQueueChanged = false;
-      for (const [inputId, deferred] of deferredSteerFollowups) {
-        const intent = steerIntentRef.current.get(inputId);
-        if (!intent || queueRef.current.some((queuedTurn) => queuedTurn.id === inputId)) continue;
-        queueRef.current.push({
-          ...intent,
-          queueId: deferred.queueId,
-          queueSequence: deferred.sequence,
-          queueStatus: deferred.status === "paused" ? "paused" : "queued",
-        });
-        steerIntentRef.current.delete(inputId);
-        deferredQueueChanged = true;
-      }
-      for (const [inputId, outcome] of deferredSteerBackpressure) {
-        const intent = steerIntentRef.current.get(inputId);
-        if (!intent || queueRef.current.some((queuedTurn) => queuedTurn.id === inputId)) continue;
-        queueRef.current.push({
-          ...intent,
-          queueStatus: outcome.status === "delivery_unverified" ? "delivery_unverified" : "waiting_for_resources",
-        });
-        steerIntentRef.current.delete(inputId);
-        deferredQueueChanged = true;
-      }
-      if (deferredQueueChanged) {
-        queueRef.current.sort((left, right) => (
-          (left.queueSequence ?? Number.MAX_SAFE_INTEGER) - (right.queueSequence ?? Number.MAX_SAFE_INTEGER)
-        ));
-        setQueued([...queueRef.current]);
-      }
+      const steer = classifySteerReceipt(response, steerIntentRef.current, chatId, chatSessionId);
+      if (settleSteerQueue(steer, steerIntentRef.current, queueRef.current)) setQueued([...queueRef.current]);
       const providerUnavailable = response.backgroundGoalSkipped === true
         && response.status === "provider_unreachable"
         && Boolean(response.providerWarningKey);
@@ -1851,12 +1537,12 @@ export function useChatRunController({
         return false;
       }
       const elapsedSeconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
-      const responseRecovery = mergeCompactionRecovery(response.contextCompaction?.recovery);
-      // Persist runtime facts and its original reply; localization belongs to the card.
-      const durableTimeline = materializeRuntimeTimeline(response);
-      const durableFields = chatTurnFields(response, durableTimeline);
       const contextUnderPressure = contextPressureRatio(response.contextCompaction) !== undefined;
       if (background) {
+        const responseRecovery = mergeCompactionRecovery(response.contextCompaction?.recovery);
+        // Persist runtime facts and its original reply; localization belongs to the card.
+        const durableTimeline = materializeRuntimeTimeline(response);
+        const durableFields = chatTurnFields(response, durableTimeline);
         const responseItemId = turn.goalDelivery?.agentItemId || response.turnId || response.turn_id;
         updateChat(chatId, (current) => {
           if (current.sessionId && current.sessionId !== chatSessionId) return current;
@@ -1898,9 +1584,13 @@ export function useChatRunController({
       let midTurnCompactionApplied = false;
       const compactSource = response.contextCompaction?.applied && readContextChat
         ? await readContextChat(chatId).catch(() => undefined) : undefined;
-      updateChat(chatId, (current) => ({
-        ...applyRuntimeResponseToChat(current),
-      }));
+      updateChat(chatId, (current) => {
+        const result = applyRuntimeResponseToChat(current, {
+          turn, response, responseTurnId, startedAt, elapsedSeconds, request, steer, compactSource, touchChat, t,
+        });
+        midTurnCompactionApplied = result.midTurnCompactionApplied;
+        return result.chat;
+      });
       if (!contextUnderPressure && shouldGenerateTitle && !abortController.signal.aborted && !owner.stopAcknowledgement
         && canRequestChatTitleAfterTurn(response)) {
         const fallbackTitle = message.length > 24 ? `${message.slice(0, 24)}...` : message;
@@ -1920,177 +1610,6 @@ export function useChatRunController({
         completedPublicReply = response;
       }
       return true;
-
-      function applyRuntimeResponseToChat(current: ChatThread): ChatThread {
-        if (current.sessionId !== chatSessionId) return current;
-        const responseItemId = turn.goalDelivery?.agentItemId || response.turnId || response.turn_id;
-        const streamedItem = current.items.find((item): item is Extract<ConversationItem, { type: "streaming" }> => item.type === "streaming" && item.clientTurnId === turn.id);
-        const streamedTimeline = streamedItem?.timeline || [];
-        const mergedTimeline = mergeRuntimeTimelines(streamedTimeline, durableTimeline);
-        let durableItems = stripTransientConversationItems(current.items).filter(
-          (item) => item.id !== responseItemId,
-        ).map((item) => {
-          if (item.type !== "user") return item;
-          const deferred = deferredSteerFollowups.get(item.clientTurnId || "");
-          if (deferred) {
-            return {
-              ...item,
-              queuedFrom: true,
-              composerQueued: true,
-              queueStatus: deferred.status === "paused" ? "paused" as const : "queued" as const,
-              queueEnvelope: {
-                ...item.queueEnvelope,
-                queueId: deferred.queueId,
-                sequence: deferred.sequence,
-              },
-            };
-          }
-          const unconfirmed = deferredSteerBackpressure.get(item.clientTurnId || "");
-          if (unconfirmed) {
-            return {
-              ...item,
-              queuedFrom: true,
-              composerQueued: true,
-              queueStatus: unconfirmed.status === "delivery_unverified"
-                ? "delivery_unverified" as const : "waiting_for_resources" as const,
-            };
-          }
-          if (terminalUnverifiedSteerInputIds.has(item.clientTurnId || "")) {
-            return {
-              ...item,
-              queuedFrom: true,
-              queueStatus: "delivery_unverified" as const,
-            };
-          }
-          return item.clientTurnId === turn.id || consumedSteerInputIds.has(item.clientTurnId || "")
-            ? { ...item, queuedFrom: false, composerQueued: undefined, queueStatus: undefined, queueEnvelope: undefined }
-            : item;
-        });
-        let compaction = current.compaction;
-        const runtimeCompaction = response.contextCompaction;
-        const summary = String(runtimeCompaction?.summary || "").trim();
-        const sourceItems = compactSource ? stripTransientConversationItems(compactSource.items) : durableItems;
-        const currentSourceDigest = runtimeCompaction?.applied && summary ? fingerprintCompactionSource(
-          buildChatHistory(sourceItems.filter((item) => summarizedSourceItemIds.has(item.id)), t),
-        ) : undefined;
-        if (runtimeCompaction?.applied && summary && currentSourceDigest === summarizedSourceDigest) {
-          const generation = `runtime-compact-${turn.id}-${runtimeCompaction.summaryDigest?.slice(0, 12) || Date.now()}`;
-          const compactItem: Extract<ConversationItem, { type: "compact" }> = {
-            id: generation,
-            type: "compact",
-            text: t("compact.completed"),
-            detail: summary,
-            status: "completed",
-            timelineEventId: durableTimeline.find((event) => event.kind === "context_compaction" && event.payload.status === "completed")?.id,
-            entryCount: runtimeCompaction.entryCount ?? history.length,
-            beforeTokens: runtimeCompaction.beforeTokens,
-            afterTokens: runtimeCompaction.afterTokens,
-            contextLimit: runtimeCompaction.contextLimit,
-            compactionRecovery: mergeCompactionRecovery(
-              collectCompactionRecovery(sourceItems),
-              responseRecovery,
-            ),
-            createdAt: new Date().toISOString(),
-          };
-          const projection = projectRuntimeCompactionItems(sourceItems, summarizedSourceItemIds, compactItem,
-            (agentResponse) => Boolean(visibleAgentDialogueText(agentResponse)));
-          const marker = projection.items.find((item) => item.type === "compact" && item.id === generation);
-          if (marker?.type === "compact") {
-            const attachmentPayloads = { ...(current.attachmentPayloads || {}) };
-            const compactedAttachmentRefs = mergeCompactedAttachmentReferences(
-              current.compactedAttachmentRefs,
-              collectCompactedAttachmentReferences(
-                sourceItems.filter((item) => marker.summarizedItemIds?.includes(item.id)),
-                attachmentPayloads,
-              ),
-            );
-            const markerIndex = projection.items.indexOf(marker);
-            const following = new Set(projection.items.slice(markerIndex + 1).map(item => item.id));
-            const next = durableItems.findIndex(item => following.has(item.id));
-            durableItems.splice(next < 0 ? durableItems.length : next, 0, marker);
-            midTurnCompactionApplied = true;
-            current = {
-              ...current,
-              attachmentPayloads: Object.keys(attachmentPayloads).length ? attachmentPayloads : undefined,
-              compactedAttachmentRefs,
-            };
-            compaction = {
-              generation,
-              status: "applied",
-              trigger: "auto",
-              phase: "mid_turn",
-              sourceDigest: runtimeCompaction.sourceDigest,
-              summaryDigest: runtimeCompaction.summaryDigest,
-              beforeTokens: runtimeCompaction.beforeTokens,
-              afterTokens: runtimeCompaction.afterTokens,
-              pressure: runtimeCompaction.pressure,
-              contextLimit: runtimeCompaction.contextLimit,
-              provider: turn.provider,
-              model: turn.model,
-              entryCount: runtimeCompaction.entryCount,
-              retainedEntryCount: runtimeCompaction.retainedEntryCount,
-              fidelity: runtimeCompaction.fidelity,
-              attempts: boundedCompactionAttempts(runtimeCompaction.attempts),
-              latencyMs: boundedRuntimeLatency(runtimeCompaction.latencyMs),
-              retainedSummaryCharacters: boundedCompactionSummaryCharacters(
-                runtimeCompaction.retainedSummaryCharacters ?? summary.length,
-              ),
-              failureClass: runtimeCompaction.failureClass,
-              suppressionReason: boundedRuntimeReason(runtimeCompaction.suppressionReason),
-              startedAt: new Date(startedAt).toISOString(),
-              completedAt: new Date().toISOString(),
-            };
-          }
-        } else if (runtimeCompaction) {
-          const nativeApplied = runtimeCompaction.applied === true && runtimeCompaction.target === "native_history";
-          const failureClass = boundedRuntimeReason(runtimeCompaction.failureClass)
-            || (nativeApplied ? "" : "unknown");
-          const status = nativeApplied
-            ? "applied"
-            : failureClass === "cancelled"
-            ? "cancelled"
-            : failureClass.startsWith("suppressed") || runtimeCompaction.suppressionReason
-              ? "suppressed"
-              : "failed";
-          compaction = {
-            generation: `runtime-compact-${turn.id}-${failureClass}`,
-            status,
-            trigger: "auto",
-            phase: "mid_turn",
-            beforeTokens: runtimeCompaction.beforeTokens,
-            afterTokens: runtimeCompaction.afterTokens,
-            pressure: runtimeCompaction.pressure,
-            contextLimit: runtimeCompaction.contextLimit,
-            provider: turn.provider,
-            model: turn.model,
-            entryCount: runtimeCompaction.entryCount,
-            retainedEntryCount: runtimeCompaction.retainedEntryCount,
-            fidelity: runtimeCompaction.fidelity,
-            attempts: boundedCompactionAttempts(runtimeCompaction.attempts),
-            latencyMs: boundedRuntimeLatency(runtimeCompaction.latencyMs),
-            retainedSummaryCharacters: boundedCompactionSummaryCharacters(
-              runtimeCompaction.retainedSummaryCharacters,
-            ),
-            failureClass,
-            suppressionReason: status === "suppressed"
-              ? boundedRuntimeReason(runtimeCompaction.suppressionReason) || failureClass
-              : undefined,
-            startedAt: new Date(startedAt).toISOString(),
-            completedAt: new Date().toISOString(),
-          };
-        }
-        const withPressure = compaction !== current.compaction && compaction?.status === "applied"
-          ? { ...current, compaction }
-          : applyContextPressureReceipt({ ...current, compaction }, runtimeCompaction, responseTurnId!);
-        return {
-          ...touchChat(withPressure),
-          items: [
-            ...durableItems,
-            { id: responseItemId, type: "agent", response: durableFields.response, timeline: mergedTimeline, compactionRecovery: responseRecovery, elapsedSeconds, providerLabel: turn.providerLabel, model: turn.model, ...(response.completedAt ? { completedAt: response.completedAt } : {}) },
-            ...current.items.filter((item) => item.type === "streaming" && item.clientTurnId !== turn.id),
-          ],
-        };
-      }
     } catch (cause) {
       const text = cause instanceof Error ? cause.message : String(cause);
       // A broken/aborted response channel does not prove backend cancellation.
@@ -2164,19 +1683,7 @@ export function useChatRunController({
         return false;
       }
       if (interrupted) {
-        const elapsedSeconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
-        updateChat(chatId, (current) => current.sessionId !== chatSessionId ? current : ({
-          ...touchChat(current),
-          items: current.items.map((item) => {
-            if (item.type !== "streaming" || item.clientTurnId !== turn.id) return item;
-            return finalizeInterruptedStreamingTurn(stopped ? item : { ...item, turnId: undefined }, {
-              sessionId: chatSessionId,
-              cancelledText: text,
-              elapsedSeconds,
-              stopAcknowledgement: stopped,
-            });
-          }),
-        }));
+        updateChat(chatId, (current) => interruptTurn(current, chatSessionId, turn.id, startedAt, text, stopped, touchChat));
         if (persistChatsNow) {
           if (stopped) void persistChatsNow().catch(reportChatSaveError);
           else await persistChatsNow().catch(() => undefined);
@@ -2204,32 +1711,10 @@ export function useChatRunController({
         }
       } else {
         updateChat(chatId, (current) => {
-          const items = current.items.filter((item) => item.type !== "streaming" || item.clientTurnId !== turn.id);
-          if (savingBeforeDispatch || sessionFailure) return { ...touchChat(current), items };
-          const apiFailure = cause instanceof ApiError ? cause : undefined;
-          const code = apiFailure?.code || (runtimeRequestStarted ? "request_failed" : "send_not_started");
-          const hardError = apiFailure?.failureChannel === "hardError";
-          const message = apiFailure?.code
-            ? t(`errors.runtime.${code}`, { defaultValue: text })
-            : t(runtimeRequestStarted ? "chat.runError" : "chat.sendNotStarted");
-          const stream = current.items.find((item): item is Extract<ConversationItem, { type: "streaming" }> =>
-            item.type === "streaming" && item.clientTurnId === turn.id);
-          const finished = finalizeCancelledStreamingTurn(
-            stream || { id: turn.id, type: "streaming", clientTurnId: turn.id, text: "" },
-            { sessionId: chatSessionId, cancelledText: "", elapsedSeconds: (Date.now() - startedAt) / 1000 },
-          );
-          const status = hardError ? "failed" : "blocked";
-          return { ...touchChat(current), items: [...items, {
-            ...finished,
-            id: `request-failed-${turn.id}`,
-            response: {
-              ...finished.response, status,
-              plan: {
-                ...finished.response.plan, nextStep: status,
-                ...(hardError ? { hardError: { code, message } } : { businessStatus: { code, message } }),
-              },
-            },
-          }] };
+          return failTurn(current, {
+            chatSessionId, clientTurnId: turn.id, startedAt, cause, text, runtimeRequestStarted,
+            hideFailure: savingBeforeDispatch || sessionFailure, touchChat, t,
+          });
         });
       }
       if (sessionFailure) handleRuntimeSessionFailure(text);
@@ -2336,30 +1821,6 @@ export function useChatRunController({
     applyRuntimeDelta,
     applyFollowupReceipt,
   };
-}
-
-function deduplicateRequestAttachments(attachments: ChatAttachment[]): ChatAttachment[] {
-  const seen = new Set<string>();
-  return attachments.filter((attachment) => {
-    const key = attachment.payloadHash
-      ? `payload:${attachment.payloadHash}`
-      : `attachment:${attachment.id}`;
-    if (seen.has(key)) {
-      return false;
-    }
-    seen.add(key);
-    return true;
-  });
-}
-
-function boundedRuntimeLatency(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0
-    ? Math.min(24 * 60 * 60 * 1_000, Math.round(value))
-    : undefined;
-}
-
-function boundedRuntimeReason(value: unknown): string | undefined {
-  return typeof value === "string" ? value.trim().slice(0, 80) || undefined : undefined;
 }
 
 function createClientTurnId(previousId: string): string {

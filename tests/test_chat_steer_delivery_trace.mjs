@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createSteerDeliveryTrace } from "../src/lib/chat-steer-delivery.ts";
 
-const controller = await readFile(resolve(import.meta.dirname, "../src/hooks/use-chat-run-controller.ts"), "utf8");
+const controller = await readFile(resolve(import.meta.dirname, "../src/features/chat/turns/use-chat-run-controller.ts"), "utf8");
 const submitStart = controller.indexOf("async function submitTurn(");
 const submitEnd = controller.indexOf("  async function runTurnNow(", submitStart);
 const submit = controller.slice(submitStart, submitEnd);

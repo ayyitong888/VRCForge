@@ -4,9 +4,7 @@ import { createRequire } from 'node:module';
 import { build } from 'esbuild';
 import { readFile } from 'node:fs/promises';
 
-const appSource = await readFile('src/App.tsx', 'utf8');
-const stopHandler = appSource.slice(appSource.indexOf('  function stopInteractiveActivity('), appSource.indexOf('  async function stopObservedRuntimeTurn('));
-
+const unreachable = JSON.parse(await readFile('src/locales/en-US.json','utf8')).errors.runtime.runtime_unreachable;
 const recoveryResponse = process.env.VRCFORGE_LATE_RECEIPT_REPLAY_PATH
  ? JSON.parse(await readFile(process.env.VRCFORGE_LATE_RECEIPT_REPLAY_PATH,'utf8')) : undefined;
 const recoveryChat = process.env.VRCFORGE_RECOVERY_CHAT_PATH
@@ -40,10 +38,12 @@ export const fetchAgentTurnResponse = async () => {window.receiptReads++;return 
 const bundle=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`
 import React,{useRef,useState,useCallback} from 'react';
 import {createRoot} from 'react-dom/client';
-import {useChatRunController} from './src/hooks/use-chat-run-controller';
+import {useChatRunController} from './src/features/chat/turns/use-chat-run-controller';
 import {useProviderSettings} from './src/features/providers/use-provider-settings';
 import {resolveRuntimeAuthorizationStatus} from './src/lib/runtime-authorization-status';
-import {AgentTurnDeliveryUnconfirmedError} from './src/lib/api/http';
+import {AgentTurnDeliveryUnconfirmedError,ApiError} from './src/lib/api/http';
+import {createInteractiveStop} from './src/features/chat/turns/interactive-stop';
+import {materializeLiveTurns} from './src/lib/live-chat-turn';
 import {ConversationCard} from './src/components/chat/conversation-card';
 import {runtimeActivityCancelTarget,useRuntimeTurnActivity} from './src/hooks/use-runtime-turn-activity';
 import {useRuntimeTurnContinuationDelivery} from './src/hooks/use-runtime-turn-continuation';
@@ -62,16 +62,31 @@ function Harness(){
  const settings=useProviderSettings({endpoint,runtimeConnected:true,apiConfig,startRuntime:async()=>endpoint,refresh:async()=>{},setError:()=>{}});
  const auth=resolveRuntimeAuthorizationStatus({runtimeConnected:true,apiConfig,providerRuntimeConnectedAt:settings.providerRuntimeConnectedAt});
  window.rotateCredential=()=>setApiConfig(config=>({...config,credentialFingerprint:'changed'}));
- const updateChat=useCallback((id,fn)=>{let changed=false;latest.current=latest.current.map(c=>{if(c.id!==id)return c;const n=fn(c);changed||=n!==c;return n;});if(changed)setChats(latest.current);window.chats=latest.current;return changed;},[]);
+ const updateChat=useCallback((id,fn)=>{let changed=false;latest.current=latest.current.map(c=>{if(c.id!==id)return c;const n=fn(materializeLiveTurns(c));changed||=n!==c;return n;});if(changed)setChats(latest.current);window.chats=latest.current;return changed;},[]);
+ window.readLiveChat=id=>materializeLiveTurns(window.chats.find(chat=>chat.id===id));
  const appendToChat=useCallback((id,item)=>updateChat(id,c=>({...c,items:[...c.items,item]})),[updateChat]);
  const prepareTurnContext=()=>window.holdPreparation?new Promise(resolve=>{window.finishPreparation=resolve;}):Promise.resolve(null);
  const controller=useChatRunController({endpoint,runtimeConnected:!new URLSearchParams(location.search).has('cold'),sessionId:'session',activeRuntimeProjectPath:'',getChatById:id=>latest.current.find(c=>c.id===id),ensureActiveChat:()=> 'owner',updateChat,appendToChat,touchChat:c=>c,startRuntime:async()=> 'http://started-runtime',refresh:()=>window.holdTerminalRefresh?new Promise(()=>{}):Promise.resolve(),refreshRuntimeRuns:async()=>{},refreshBackgroundGoals:()=>{},handleRuntimeSessionFailure:()=>{},setError:e=>window.errors.push(e),prepareTurnContext,persistChatsNow:()=>window.holdStopPersistence?new Promise(resolve=>{window.releaseStopPersistence=resolve;}):Promise.resolve(),chats,bindRuntimeProviderConnection:settings.bindRuntimeProviderConnection});
  const deliver=useRuntimeTurnContinuationDelivery({chats,appendToChat,updateChat});
  const delta=useRuntimeTurnActivity({endpoint:'http://isolated-fixture',runtimeConnected:true,chats,runs,updateChat,deliver});
  window.controller=controller;window.chats=chats;window.delta=delta;
+ window.failPreflight=()=>window.sendReject(new ApiError('VRCForge runtime is still starting.',0,undefined,'runtime_unreachable','hardError'));
  window.failStatusRead=()=>window.sendReject(new AgentTurnDeliveryUnconfirmedError('temporary read failure'));
+ window.failDeliveryUnconfirmed=()=>window.sendReject(new AgentTurnDeliveryUnconfirmedError('Response transport cancellation uncertain'));
  window.start=()=>{window.turnPromise=controller.submitTurn({id:'cid',text:'fixture only',attachments:[],provider:'chatgpt',providerLabel:'ChatGPT',model:'fixture',sessionId:'session',planMode:false});};
  window.startBranch=(id)=>{window.turnPromise=controller.runTurnNow('owner',{id,text:'fixture only',attachments:[],provider:'chatgpt',providerLabel:'ChatGPT',model:'fixture',planMode:false},{baseItems:[],sessionId:''});};
+ window.startEditedRetry=()=>{
+   const items=[
+     {id:'before-edit',type:'user',clientTurnId:'before-edit',text:'Keep this prefix'},
+     {id:'edited-original',type:'user',clientTurnId:'edited-original',text:'Original edited text',attachments:[{id:'original-file',name:'original.txt',type:'text/plain',payloadHash:'b'.repeat(64)}]},
+     {id:'after-edit',type:'agent',response:{ok:true,sessionId:'session',clientTurnId:'after-edit',turnId:'after-edit-turn',plan:{reply:'Keep this later reply',summary:'',nextStep:'done',planner:'fixture',shellNeeded:false},timeline:[]}},
+     {id:'later-file',type:'user',clientTurnId:'later-file',text:'Later message',attachments:[{id:'later-image',name:'later.png',type:'image/png',payloadHash:'c'.repeat(64)}]},
+   ];
+   const attachmentPayloads={["b".repeat(64)]:{text:'original attachment body'},["c".repeat(64)]:{dataUrl:'data:image/png;base64,AAAA'}};
+   const snapshot={...initial,sessionId:'session',items,attachmentPayloads};
+   latest.current=[snapshot,latest.current[1]];setChats(latest.current);window.chats=latest.current;
+   window.turnPromise=controller.runTurnNow('owner',{id:'edited-retry',text:'Changed text',attachments:[{id:'changed-file',name:'changed.txt',type:'text/plain'}],provider:'chatgpt',providerLabel:'ChatGPT',model:'fixture',planMode:false},{baseItems:items.slice(0,1),sessionId:'session',restoreOnFailure:{items,sessionId:'session',title:'Existing'}});
+ };
  window.steerOther=(id='steer')=>controller.submitTurn({id,chatId:'other',text:'steer other chat',attachments:[],provider:'chatgpt',providerLabel:'ChatGPT',model:'fixture',planMode:false});
  window.makeOtherIdle=()=>setChats([{...initial,projectPath:'D:/fixture/a',projectType:'unity'},{...other,items:[],projectType:'general'}]);
  window.replace=(items,nextRuns)=>{latest.current=[{...initial,items}];setChats(latest.current);setRuns(nextRuns);};
@@ -85,8 +100,8 @@ function Harness(){
  const cancelDesktopAction=id=>window.desktopStops.push(id);
  const compacting=false;
  const cancelCompaction=()=>{};
- ${stopHandler}
- const outcome=chats[0]?.items.find(i=>i.type==='error'||i.response?.continuationSource==='foreground_interrupted');
+ const stopInteractiveActivity=createInteractiveStop({cancelPrediction:()=>{},activeDesktopActions,foreground,stopCurrentRun,cancelDesktopAction,activeChatId,activeRuntimeCancelTarget,stopObservedRuntimeTurn,compacting,cancelCompaction});
+ const outcome=chats[0]?.items.find(i=>i.type==='error'||i.response?.plan?.hardError||i.response?.continuationSource==='foreground_interrupted');
  return <div id='mounted' data-provider-status={auth.status} data-credential={apiConfig.credentialFingerprint} data-chat-id={activeChatId}>
    <button id='select-other' onClick={()=>setActiveChatId('other')}>Open other chat</button>
    <button id='stop' onClick={()=>stopInteractiveActivity()}>Stop</button>
@@ -97,9 +112,9 @@ function Harness(){
 createRoot(document.getElementById('root')).render(<Harness/>);
 `},bundle:true,write:false,format:'iife',jsx:'automatic',platform:'browser',plugins:[{name:'isolated-stop-receipt-api',setup(b){
  b.onResolve({filter:/^react-i18next$/},()=>({path:'translation',namespace:'fixture'}));
- b.onResolve({filter:/^(?:\.\.\/){1,2}lib\/api$/},a=>/use-(chat-run-controller|provider-settings)\.ts$/.test(a.importer)?{path:'api',namespace:'fixture'}:undefined);
- b.onResolve({filter:/^\.\.\/lib\/api\/agent-runtime$/},a=>a.importer.endsWith('use-chat-run-controller.ts')?{path:'constants',namespace:'fixture'}:a.importer.endsWith('use-runtime-turn-activity.ts')?{path:'api',namespace:'fixture'}:undefined);
- b.onLoad({filter:/.*/,namespace:'fixture'},a=>({loader:'js',contents:a.path==='translation'?"export const useTranslation=()=>({t:k=>k}); export const initReactI18next={type:'3rdParty',init(){}};":a.path==='constants'?'export const DEFAULT_BACKGROUND_MAX_AGENTIC_TURNS=12;':api}));
+ b.onResolve({filter:/^(?:\.\.\/){1,3}lib\/api$/},a=>/use-(chat-run-controller|provider-settings)\.ts$/.test(a.importer)?{path:'api',namespace:'fixture'}:undefined);
+ b.onResolve({filter:/^(?:\.\.\/){1,3}lib\/api\/agent-runtime$/},a=>a.importer.endsWith('use-chat-run-controller.ts')?{path:'constants',namespace:'fixture'}:a.importer.endsWith('use-runtime-turn-activity.ts')?{path:'api',namespace:'fixture'}:undefined);
+ b.onLoad({filter:/.*/,namespace:'fixture'},a=>({loader:'js',contents:a.path==='translation'?"export const useTranslation=()=>({t:k=>k==='errors.runtime.runtime_unreachable'?"+JSON.stringify(unreachable)+":k}); export const initReactI18next={type:'3rdParty',init(){}};":a.path==='constants'?'export const DEFAULT_BACKGROUND_MAX_AGENTIC_TURNS=12;':api}));
 }}]});
 const server=createServer((_req,res)=>{res.setHeader('Content-Type','text/html');res.end(`<div id='root'></div><script>${bundle.outputFiles[0].text.replaceAll('</script','<\\/script')}</script>`);});
 const{chromium}=createRequire(import.meta.url)(process.env.VRCFORGE_PLAYWRIGHT_PATH||'playwright');
@@ -187,7 +202,7 @@ try{
  });
  await page.waitForFunction(()=>window.queueRequests.length===1);
  await page.waitForFunction(()=>window.controller.queued.some(t=>t.id==='same-chat-steer'&&t.queueId));
- assert.deepEqual(await page.evaluate(()=>window.chats.map(c=>c.items.find(i=>i.type==='streaming')?.text)),['A first','B first']);
+ assert.deepEqual(await page.evaluate(()=>['owner','other'].map(id=>window.readLiveChat(id)?.items.find(i=>i.type==='streaming')?.text)),['A first','B first']);
  assert.equal(await page.evaluate(()=>window.queueRequests[0].targetClientTurnId),'steer');
  assert.equal(await page.evaluate(()=>window.sendCount),2);
  await page.locator('#stop').click();
@@ -201,12 +216,28 @@ try{
  await page.waitForFunction(()=>window.sendCount===3);
  assert.deepEqual(await page.evaluate(()=>window.dispatches.map(d=>d.session)),['session','other-session','other-session']);
  await page.evaluate(()=>window.controller.applyRuntimeDelta({sessionId:'session',clientTurnId:'cid',turnId:'backend-turn',textDelta:' A continued'}));
- assert.equal(await page.evaluate(()=>window.chats[0].items.find(i=>i.type==='streaming')?.text),'A first A continued');
+ assert.equal(await page.evaluate(()=>window.readLiveChat('owner')?.items.find(i=>i.type==='streaming')?.text),'A first A continued');
  await page.evaluate(()=>window.dispatches[2].reject(new Error('B fixture provider failure')));
  await page.waitForFunction(()=>!window.controller.isRunning('other'));
- assert.deepEqual(await page.evaluate(()=>window.chats.map(c=>c.items.filter(i=>i.type==='error').map(i=>i.text))),[[],['B fixture provider failure']]);
+ assert.deepEqual(await page.evaluate(()=>window.chats.map(chat=>chat.items.filter(item=>item.type==='agent'
+   && item.response.plan.businessStatus?.code==='request_failed').map(item=>item.response.plan.businessStatus.message))),
+   [[],['chat.runError']]);
  assert.equal(await page.evaluate(()=>window.controller.isRunning('owner')),true);
  console.log('PASS isolated foreground dispatch, stream, same-chat steer, Stop and restart');
+ await reload();await page.evaluate(()=>window.startEditedRetry());await page.waitForFunction(()=>window.sendCount===1);
+ await page.evaluate(()=>window.sendReject(new Error('Edited retry was rejected before acceptance')));
+ await page.waitForFunction(()=>!window.controller.isRunning('owner'));
+ assert.deepEqual(await page.evaluate(()=>window.chats[0].items.map(item=>item.id)),['before-edit','edited-original','after-edit','later-file'],
+   'a rejected edit restores every original message and the complete suffix');
+ assert.deepEqual(await page.evaluate(()=>window.chats[0].items.filter(item=>item.type==='user').map(item=>item.attachments?.[0]?.name)),
+   [undefined,'original.txt','later.png'],'a rejected edit preserves original and suffix attachments');
+ assert.deepEqual(await page.evaluate(()=>Object.keys(window.chats[0].attachmentPayloads).sort()),['b'.repeat(64),'c'.repeat(64)].sort(),
+   'rollback restores both attachment bodies without retaining the edited payload');
+ await page.evaluate(()=>{window.turnPromise=window.controller.runTurnNow('owner',{id:'normal-after-edit',text:'Normal next send',attachments:[],provider:'chatgpt',providerLabel:'ChatGPT',model:'fixture',planMode:false});});
+ await page.waitForFunction(()=>window.sendCount===2);
+ await page.evaluate(()=>window.sendReject(new Error('Fixture completes the ordinary send')));
+ await page.waitForFunction(()=>!window.controller.isRunning('owner'));
+ console.log('PASS rejected edit restores the original suffix and attachments, then allows a normal send');
  await reload();
  await page.evaluate(()=>{window.holdPreparation=true;window.start();});await page.waitForFunction(()=>typeof window.finishPreparation==='function');await page.evaluate(async()=>{window.controller.stopCurrentRun();window.finishPreparation(null);await window.turnPromise;});
  assert.equal(await page.evaluate(()=>window.sendCount),0,'Stop before runtime dispatch prevents admission instead of abandoning a pending turn into execution');
@@ -265,7 +296,7 @@ try{
 
 
  await reload();await page.evaluate(()=>window.start());await page.waitForFunction(()=>window.sendCount===1);
- await page.evaluate(()=>{window.controller.applyRuntimeDelta({type:'agentRuntimeDelta',sessionId:'session',clientTurnId:'cid',textDelta:'Accepted partial dialogue'});window.sendReject(new Error('Response transport cancellation uncertain'));});
+ await page.evaluate(()=>{window.controller.applyRuntimeDelta({type:'agentRuntimeDelta',sessionId:'session',clientTurnId:'cid',textDelta:'Accepted partial dialogue'});window.failDeliveryUnconfirmed();});
  await page.waitForFunction(()=>window.chats[0].items.some(i=>i.type==='agent'));
  assert.equal(await page.evaluate(()=>window.chats[0].items.find(i=>i.type==='agent').response.status),'interrupted','transport cancellation wording is not backend cancellation proof');
  assert.equal(await page.evaluate(()=>window.chats[0].items.find(i=>i.type==='agent').response.plan.reply),'Accepted partial dialogue','transport interruption retains model dialogue');
@@ -288,14 +319,20 @@ try{
  assert.equal(await page.getByRole('button',{name:'chat.retryMessage',exact:true}).count(),0,'uncertain delivery is read back instead of offered for replay');
 
  await reload();await page.evaluate(()=>window.start());await page.waitForFunction(()=>window.sendCount===1);
- await page.evaluate(()=>window.sendReject(new Error('VRCForge runtime is still starting.')));
- await page.waitForFunction(()=>window.chats[0].items.some(i=>i.type==='error'));
+ await page.evaluate(()=>window.failPreflight());
+ await page.waitForFunction(()=>window.chats[0].items.some(i=>i.response?.plan?.hardError));
  assert.deepEqual(await page.evaluate(()=>({
-   failures:window.chats[0].items.filter(i=>i.type==='error').map(i=>i.text),
+   failures:window.chats[0].items.filter(i=>i.type==='agent').map(i=>[i.response.status,i.response.plan.hardError]),
    globalErrors:window.errors,
    posts:window.sendCount,
- })),{failures:['VRCForge runtime is still starting.'],globalErrors:[],posts:1},'the reported preflight failure appears only in the conversation');
- await page.getByRole('alert').getByText('errors.runtime.runtime_unreachable',{exact:true}).waitFor();
+ })),{failures:[['failed',{code:'runtime_unreachable',message:unreachable}]],globalErrors:[],posts:1},
+   'the preflight rejection must stay in the source conversation with its transport code');
+ await page.locator('[role="alert"][data-vrcforge-terminal-status="runtime_unreachable"]').getByText(unreachable,{exact:true}).waitFor();
+ await page.getByRole('button',{name:'chat.retryMessage',exact:true}).click();
+ assert.equal(await page.evaluate(()=>window.retryClicked),true);
+ // Previously persisted error rows must still expose the same localized alert and retry.
+ await page.evaluate(()=>{window.retryClicked=false;window.replace([{type:'error',id:'legacy',text:'VRCForge runtime is still starting.'}],[]);});
+ await page.getByRole('alert').getByText(unreachable,{exact:true}).waitFor();
  await page.getByRole('button',{name:'chat.retryMessage',exact:true}).click();
  assert.equal(await page.evaluate(()=>window.retryClicked),true);
  }

@@ -903,9 +903,10 @@ async function configureLoopbackProvider(cdp, port) {
 
 async function staticContract(report) {
   const files = [
-    "src/features/chat/turns/use-context-compaction-controller.ts", "src/hooks/use-chat-run-controller.ts", "src/lib/chat-compaction-state.ts",
+    "src/features/chat/turns/use-context-compaction-controller.ts", "src/features/chat/turns/use-chat-run-controller.ts", "src/lib/chat-compaction-state.ts",
     "src/lib/context-compaction.ts", "context_compaction.py", "backend/agent/loop.py", "backend/transport/http/turns.py", "src-tauri/src/commands.rs",
     "src/lib/attachment-payloads.ts", "src/lib/chat-thread.ts",
+    "src/features/chat/turns/prepare-turn-request.ts", "src/features/chat/turns/turn-receipt.ts",
   ];
   const source = Object.fromEntries(await Promise.all(files.map(async (path) => [path, await readFile(resolve(repoRoot, path), "utf8")] )));
   const required = [

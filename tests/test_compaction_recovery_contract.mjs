@@ -42,7 +42,8 @@ test("malformed recovery is rejected without entering the model payload", () => 
 });
 
 const conversation = await readFile(path.join(root, "src/lib/conversation-utils.ts"), "utf8");
-const runController = await readFile(path.join(root, "src/hooks/use-chat-run-controller.ts"), "utf8");
+const requestSource = await readFile(path.join(root, "src/features/chat/turns/prepare-turn-request.ts"), "utf8");
+const runController = await readFile(path.join(root, "src/features/chat/turns/turn-receipt.ts"), "utf8");
 const contextController = await readFile(path.join(root, "src/features/chat/turns/use-context-compaction-controller.ts"), "utf8");
 test("ordinary chat history remains separate from recovery collection", () => {
   assert.match(conversation, /export function collectCompactionRecovery/);
@@ -55,7 +56,7 @@ test("runtime replacement merges durable archives before projecting old items", 
   const projectionStart = runController.indexOf("const projection = projectRuntimeCompactionItems", compactStart);
   const replacement = runController.slice(compactStart, projectionStart);
   assert.match(replacement, /mergeCompactionRecovery\(\s*collectCompactionRecovery\(sourceItems\),\s*responseRecovery/s);
-  assert.match(runController, /item\.type === "question_answer"/);
+  assert.match(requestSource, /item\.type === "question_answer"/);
   const replacementSource = contextController.slice(
     contextController.indexOf("function buildReplacementItems"),
     contextController.indexOf("function estimateHistoryTokens"),

@@ -13,6 +13,7 @@ const bundled = await build({
   stdin: { resolveDir: root, loader: "tsx", contents: `
     import React, {useState} from 'react';
     import {createRoot} from 'react-dom/client';
+    import {bindChatQueue} from './src/features/chat/turns/chat-queue';
     import {ChatWorkspace} from './src/components/chat/chat-workspace';
     window.queueCalls=[];
     window.nextQueueActionFailure=null;
@@ -37,10 +38,15 @@ const bundled = await build({
       const edit=async id=>{const turn=queued.find(turn=>turn.id===id);window.queueCalls.push({kind:'edit',id,attachments:turn.attachments});const outcome=await finishQueueAction('edit');if(outcome!=='completed'){setQueued(current=>current.map(item=>item.id===id?{...item,queueActionError:{action:'edit',failure:outcome}}:item));return;}setInput(turn.text);setQueued(current=>current.filter(turn=>turn.id!==id));};
       const remove=async id=>{window.queueCalls.push({kind:'remove',id});const outcome=await finishQueueAction('remove');if(outcome!=='completed'){setQueued(current=>current.map(item=>item.id===id?{...item,queueActionError:{action:'remove',failure:outcome}}:item));return;}setQueued(current=>current.filter(turn=>turn.id!==id));};
       const steer=async id=>{window.queueCalls.push({kind:'steer',id});const outcome=await finishQueueAction('steer');if(outcome!=='completed')setQueued(current=>current.map(item=>item.id===id?{...item,queueActionError:{action:'steer',failure:outcome}}:item));};
+      const actions=bindChatQueue("queue-owner",queued,{
+        validateMessageAttachmentCounts:files=>files.length===1 && files[0].name==="model.png",
+        removeQueuedTurn:(id,owner)=>{window.removeOwner=owner;return remove(id);},
+        steerQueuedTurn:(id,owner)=>{window.steerOwner=owner;return steer(id);},
+      });
       return <ChatWorkspace input={input} setInput={setInput} sending={true} queueAllowed={true} onSubmit={()=>{}} onQueue={()=>{}} onSteerNow={()=>{}} onSwitchMode={()=>{}}
         sessionHandoffSourceChatId="fixture"
         conversation={[{id:'old',type:'user',text:'已发送历史'},{id:'queued-user',type:'user',text:'待发送提示',queuedFrom:!sent,queueStatus:sent?undefined:'queued'}]}
-        queued={queued} onEditQueuedTurn={edit} onRemoveQueuedTurn={remove} onSteerQueuedTurn={steer}
+        queued={queued} onEditQueuedTurn={edit} onRemoveQueuedTurn={actions.remove} onSteerQueuedTurn={actions.steer}
         agentQuestions={[]} runtimeRuns={[]} scopedPendingApprovals={[]} approvalActions={{}} activeGoal={null}
         attachments={[]} commands={[]} actions={[]} projects={[]} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
         pendingApprovalForResponse={()=>null} onAnswerQuestion={()=>{}} onStopQuestionContinuation={()=>{}}
@@ -131,6 +137,7 @@ try {
   await page.evaluate(()=>window.restoreQueue());
   await row.locator("[data-chat-pending-turn-remove]").click();
   assert.equal(await row.count(), 0, "cancel removes the pending row");
+  assert.deepEqual(await page.evaluate(()=>[window.removeOwner,window.steerOwner]), ["queue-owner","queue-owner"]);
   assert.deepEqual(await page.evaluate(()=>window.queueCalls), [
     {kind:'steer',id:'queued-turn-1'},
     {kind:'edit',id:'queued-turn-1',attachments:[{id:'queued-image',name:'model.png',size:9,type:'image/png',dataUrl:'data:image/png;base64,AA=='}]},
