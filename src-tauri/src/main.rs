@@ -420,6 +420,7 @@ fn main() {
             prepare_app_quit,
             confirm_app_quit,
             update_vision_config,
+            update_vertex_account,
             update_skill,
             save_project_prefs,
             fetch_project_create_options,

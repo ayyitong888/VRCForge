@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Protocol
 
+from backend.providers.vertex_account import vertex_client, vertex_fingerprint
 from backend.providers.configuration_service import (
     ProviderApiConfig,
     ProviderApiConfigRequestPort,
@@ -189,6 +190,7 @@ class ProviderTestIntegrationService:
             config.model,
             config.api_type,
         )
+        fingerprint = vertex_fingerprint() if config.provider == "vertexai" else hashlib.sha256(config.api_key.encode("utf-8")).hexdigest() if config.api_key else ""
         attempts: list[dict[str, Any]] = []
         successful: list[tuple[Any, str, bool]] = []
         for candidate in candidates:
@@ -267,7 +269,7 @@ class ProviderTestIntegrationService:
                 else "Provider responded, but structured JSON did not validate."
             ),
             "responsePreview": text[:240],
-            "credentialFingerprint": hashlib.sha256(config.api_key.encode("utf-8")).hexdigest() if config.api_key else "",
+            "credentialFingerprint": fingerprint,
         }
 
     def _structured_ok(self, text: str) -> bool:
@@ -468,7 +470,7 @@ def _default_google_client(
         if vertex_location is None:
             raise RuntimeError("Vertex AI project and location are unavailable.")
         project, location = vertex_location
-        return genai.Client(vertexai=True, project=project, location=location)
+        return vertex_client(project, location)
     if config.provider == "custom":
         try:
             from google.genai import types as genai_types

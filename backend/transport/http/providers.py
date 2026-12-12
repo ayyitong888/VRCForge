@@ -16,6 +16,7 @@ from backend.providers.configuration import (
 )
 from backend.providers.configuration_service import ProviderConfigurationBusyError, ProviderConfigurationService
 from backend.providers.model_catalog_service import ProviderModelCatalogService
+from backend.providers.vertex_account import update_vertex_account
 from backend.transport.auth import DashboardAuth
 from backend.transport.errors import runtime_http_error
 from backend.transport.ws import DashboardEventBus
@@ -40,6 +41,16 @@ def build_configuration_router(
     @router.get("/api/config")
     def read_api_config() -> dict[str, Any]:
         return configuration_payload(configuration)
+
+    @router.post("/api/config/vertex-account")
+    def save_vertex_account(request: dict[str, Any]) -> dict[str, Any]:
+        try:
+            with configuration.configuration_change():
+                return update_vertex_account(request)
+        except ProviderConfigurationBusyError as exc:
+            raise runtime_http_error("config_request_failed", 409, exc) from exc
+        except Exception:
+            raise runtime_http_error("config_request_failed", 400, message="Cannot update Vertex credentials.") from None
 
     @router.post("/api/config")
     async def update_api_config(request: ApiConfigRequest) -> dict[str, Any]:

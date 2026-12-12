@@ -11,6 +11,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, Callable
 
+from backend.providers.vertex_account import vertex_client, vertex_fingerprint
 from backend.providers.configuration_service import ProviderApiConfig
 
 
@@ -135,6 +136,7 @@ class ProviderModelCatalogService:
 
     def fetch_provider_models(self, config: ProviderApiConfig) -> list[dict[str, Any]]:
         """Fetch a fresh catalog and record the capacities it advertises."""
+        source = self._model_cache_key(config)
         if config.provider == "chatgpt":
             from chatgpt_integration.service import get_chatgpt_auth_service
 
@@ -154,7 +156,6 @@ class ProviderModelCatalogService:
                 models = self.fetch_anthropic_models(config)
             else:
                 models = self.fetch_openai_compatible_models(config)
-        source = self._model_cache_key(config)
         advertised = {item["id"]: tokens for item in models
                       if (tokens := self._advertised_context_window(item)) is not None}
         with self._context_lock:
@@ -253,7 +254,7 @@ class ProviderModelCatalogService:
 
     @staticmethod
     def _model_cache_key(config: ProviderApiConfig) -> tuple[str, str, str]:
-        credential_fingerprint = hashlib.sha256(config.api_key.encode("utf-8")).hexdigest()
+        credential_fingerprint = vertex_fingerprint() if config.provider == "vertexai" else hashlib.sha256(config.api_key.encode("utf-8")).hexdigest()
         return (config.provider.strip().lower(), config.base_url.strip(), credential_fingerprint)
 
     def supported_reasoning_efforts(self, config: ProviderApiConfig) -> list[str] | None:
@@ -560,13 +561,12 @@ def _default_google_ai_studio_client(api_key: str) -> Any:
 
 def _default_google_vertex_client(project: str, location: str) -> Any:
     try:
-        from google import genai
+        return vertex_client(project, location)
     except ImportError as exc:
         raise RuntimeError(
             "The google-genai package is not installed, so Google Vertex AI "
             "model listing is unavailable."
         ) from exc
-    return genai.Client(vertexai=True, project=project, location=location)
 
 
 def _default_anthropic_client(api_key: str) -> Any:

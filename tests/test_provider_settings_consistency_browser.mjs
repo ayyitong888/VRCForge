@@ -93,6 +93,18 @@ const server = createServer(async (req, res) => {
     const official = provider === "deepseek" && model === "deepseek-v4-pro" ? "272001" : null;
     sendJson(res, { provider, model, contextWindow: userContextWindow ?? official ?? "128000",
       contextWindowSource: userContextWindow ? "user" : official ? "official" : "default", userContextWindow });
+  } else if (req.url === "/api/config/vertex-account") {
+    let raw = "";
+    for await (const part of req) raw += part;
+    const body = JSON.parse(raw);
+    if (body.action === "import" && body.serviceAccountJson === "{") {
+      res.writeHead(400).end("{}");
+      return;
+    }
+    saved.vertexAccount = body.action === "clear"
+      ? { configured: false, projectId: "", credentialFingerprint: "" }
+      : { configured: true, projectId: JSON.parse(body.serviceAccountJson).project_id, credentialFingerprint: "fixture" };
+    sendJson(res, saved.vertexAccount);
   } else if (req.url === "/api/config" || req.url === "/api/config/vision") {
     let raw = "";
     for await (const part of req) raw += part;
@@ -253,6 +265,43 @@ try {
   await model.waitFor();
   assert.equal(await model.getAttribute("value"), mainId);
   assert.equal(await visionModel.inputValue(), visionId);
+  const chooseVertex = async (section) => {
+    await section.getByRole("combobox").first().click();
+    await page.getByRole("option", { name: "Vertex AI", exact: true }).click();
+  };
+  const upload = async (section, content) => {
+    await section.locator('input[type="file"]').setInputFiles({
+      name: "fixture.json", mimeType: "application/json", buffer: Buffer.from(content),
+    });
+    const result = page.waitForResponse("**/api/config/vertex-account");
+    await section.getByRole("button", { name: "Import and save" }).click();
+    return (await result).status();
+  };
+  const project = (section) => section.getByRole("textbox", { name: "Google Cloud project ID" });
+  await chooseVertex(api);
+  await api.getByRole("textbox", { name: "Vertex AI region" }).fill("asia-east1");
+  assert.equal(await upload(api, '{"project_id":"first-project"}'), 200);
+  await api.getByRole("button", { name: "Remove imported credential" }).waitFor();
+  assert.equal(await project(api).inputValue(), "first-project");
+  await project(api).fill("target-project");
+  assert.equal(await upload(api, "{"), 400);
+  await api.getByText(/could not be imported/).waitFor();
+  assert.equal(await project(api).inputValue(), "target-project");
+  await chooseVertex(vision);
+  assert.equal(await upload(vision, '{"project_id":"vision-project"}'), 200);
+  await page.waitForFunction(() => Array.from(document.querySelectorAll("#vision input")).some(input => input.value === "vision-project"));
+  assert.equal(await project(api).inputValue(), "target-project");
+  const mainWrite = page.waitForResponse("**/api/config");
+  await api.locator('button[type="submit"]').click();
+  await mainWrite;
+  assert.equal(writes.at(-1)[1].base_url, "project=target-project;location=asia-east1");
+  assert.equal(writes.at(-1)[1].api_key, "");
+  assert.ok(!JSON.stringify(writes).includes("serviceAccountJson"));
+  await page.reload();
+  await api.getByRole("button", { name: "Remove imported credential" }).click();
+  await api.getByText(/No service account imported/).waitFor();
+  assert.equal(await project(api).inputValue(), "target-project");
+  console.log("PASS Vertex import, failed replacement, independent project drafts, reopen and ADC");
   console.log("PASS off-catalog main and vision IDs survive empty and delayed lists, probe, save and reopen");
   console.log("PASS provider protocol and vision blank save, reload, explicit activation, and model clearing");
   console.log("PASS exact API and OAuth context windows, per-model isolation, and restore to provider/default capacity");

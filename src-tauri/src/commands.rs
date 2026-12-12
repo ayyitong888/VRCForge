@@ -712,6 +712,43 @@ pub async fn update_api_config(
     .await
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
+pub(crate) enum VertexAccountRequest {
+    Import {
+        #[serde(rename = "serviceAccountJson")]
+        service_account_json: String,
+    },
+    Clear,
+}
+
+#[test]
+fn vertex_account_ipc_preserves_import_and_requires_explicit_clear() {
+    for body in [
+        serde_json::json!({"action":"import", "serviceAccountJson":"{fixture}"}),
+        serde_json::json!({"action":"clear"}),
+    ] {
+        let request: VertexAccountRequest = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), body);
+    }
+    assert!(serde_json::from_str::<VertexAccountRequest>(r#"{"action":"import"}"#).is_err());
+    assert!(serde_json::from_str::<VertexAccountRequest>(r#"{}"#).is_err());
+}
+
+#[tauri::command]
+pub async fn update_vertex_account(request: VertexAccountRequest) -> Result<serde_json::Value, String> {
+    blocking_backend_json_request(move || {
+        let body = serde_json::to_value(request).map_err(|_| "Invalid Vertex account request")?;
+        backend_json_request(
+            "POST",
+            "/api/config/vertex-account".to_string(),
+            Some(body),
+            Some(30000),
+        )
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn update_vision_config(
     request: DesktopVisionConfigRequest,

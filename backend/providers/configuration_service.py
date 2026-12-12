@@ -19,6 +19,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol
 
+from backend.providers.vertex_account import vertex_account_status, vertex_fingerprint
 from provider_protocol_negotiation import require_explicit_provider_model
 
 
@@ -78,7 +79,7 @@ class ProviderApiConfig:
             credential_fingerprint_field = "apiKeyFingerprint"
         else:
             return ""
-        key_fingerprint = hashlib.sha256(self.api_key.encode("utf-8")).hexdigest()
+        key_fingerprint = vertex_fingerprint() if self.provider == "vertexai" else hashlib.sha256(self.api_key.encode("utf-8")).hexdigest()
         payload = {
             "provider": self.provider,
             "baseUrl": self.base_url,
@@ -345,7 +346,9 @@ class ProviderConfigurationService:
             defaults = self._policy.get_provider_defaults(provider)
             # A cleared ChatGPT account must stay cleared after a reload; do not
             # rehydrate its explicit empty key from legacy runtime settings.
-            if section.get("provider") == "chatgpt" and "api_key" in section:
+            if provider == "vertexai":
+                api_key = ""
+            elif section.get("provider") == "chatgpt" and "api_key" in section:
                 api_key = str(section.get("api_key") or "").strip()
             else:
                 api_key = str(section.get("api_key") or settings.llm_api_key).strip()
@@ -415,7 +418,7 @@ class ProviderConfigurationService:
                 model = ""
             return ProviderVisionConfig(
                 provider=provider,
-                api_key=str(vision_section.get("api_key") or "").strip(),
+                api_key="" if provider == "vertexai" else str(vision_section.get("api_key") or "").strip(),
                 base_url=self._policy.normalize_base_url(
                     vision_section.get("base_url"),
                     provider,
@@ -473,7 +476,7 @@ class ProviderConfigurationService:
                 )
         return ProviderApiConfig(
             provider=provider,
-            api_key=self._validated_key(request.api_key),
+            api_key="" if provider == "vertexai" else self._validated_key(request.api_key),
             base_url=base_url,
             model=model,
             api_type=requested_api_type,
@@ -501,7 +504,7 @@ class ProviderConfigurationService:
         defaults = self._policy.get_provider_defaults(provider)
         return ProviderVisionConfig(
             provider=provider,
-            api_key=self._validated_key(request.api_key),
+            api_key="" if provider == "vertexai" else self._validated_key(request.api_key),
             base_url=self._policy.normalize_base_url(
                 request.base_url,
                 provider,
@@ -523,7 +526,7 @@ class ProviderConfigurationService:
         with self._lock:
             saved_endpoint = self._saved_api_endpoints_locked().get(provider)
         config = self.normalize_api_request(request, catalog_only=catalog_only, saved_endpoint=saved_endpoint)
-        if not config.api_key.strip():
+        if config.provider != "vertexai" and not config.api_key.strip():
             with self._lock:
                 saved = self.current_api_config()
                 api_keys, vision_keys = self._load_provider_key_maps_locked()
@@ -573,7 +576,7 @@ class ProviderConfigurationService:
         """Normalize a Vision request with the same provider-key contract."""
 
         config = self.normalize_vision_request(request)
-        if config.provider and not config.api_key.strip():
+        if config.provider and config.provider != "vertexai" and not config.api_key.strip():
             with self._lock:
                 saved = self.current_vision_config()
                 api_keys, vision_keys = self._load_provider_key_maps_locked()
@@ -815,13 +818,16 @@ class ProviderConfigurationService:
     def serialize_api_config(self, include_secret: bool, *, include_context_window: bool = True) -> dict[str, Any]:
         config = self.current_api_config()
         requires_key = self._policy.provider_requires_api_key(config.provider)
-        credential_fingerprint = hashlib.sha256(config.api_key.encode("utf-8")).hexdigest() if config.api_key else ""
+        vertex = vertex_account_status()
+        credential_fingerprint = (vertex["credentialFingerprint"] if config.provider == "vertexai" else
+                                  hashlib.sha256(config.api_key.encode("utf-8")).hexdigest() if config.api_key else "")
         return {
             "provider": config.provider,
             "providerLabel": self._policy.provider_display_name(config.provider),
             "api_key": config.api_key if include_secret else self.mask_secret(config.api_key),
             "apiKeyPresent": bool(config.api_key),
             "credentialFingerprint": credential_fingerprint,
+            "vertexAccount": vertex,
             "base_url": config.base_url,
             "model": config.model,
             **self._policy.provider_config_descriptor(config),

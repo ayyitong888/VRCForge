@@ -12,8 +12,16 @@ import { AppSelect } from "../ui/app-select";
 import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
 import { ModelContextWindowSetting } from "./model-context-window-setting";
+import { VertexAccountSettings, VertexProjectLocationSettings } from "../../features/providers/vertex-account-settings";
 
-type ProviderSetupProps = {
+type VertexActions = {
+  vertexAccountConfigured: boolean;
+  vertexAccountSaving: boolean;
+  onImportVertexAccount: (file: File) => Promise<void>;
+  onClearVertexAccount: () => Promise<void>;
+};
+
+type ProviderSetupProps = VertexActions & {
   credentialsLocked?: boolean;
   endpoint: string;
   provider: string;
@@ -49,7 +57,7 @@ type ProviderSetupProps = {
   onSubmit: (event?: FormEvent) => void;
 };
 
-type VisionProfileSetupProps = {
+type VisionProfileSetupProps = VertexActions & {
   provider: string;
   apiKey: string;
   baseUrl: string;
@@ -81,8 +89,9 @@ function apiProviderOptions() {
   ];
 }
 
-const PROVIDERS_REQUIRING_BASE_URL = ["openai", "deepseek", "openrouter", "ollama", "vertexai", "custom"];
+const PROVIDERS_REQUIRING_BASE_URL = ["openai", "deepseek", "openrouter", "ollama", "custom"];
 export function ProviderSetup({
+  vertexAccountConfigured, vertexAccountSaving, onImportVertexAccount, onClearVertexAccount,
   credentialsLocked = false,
   endpoint,
   provider,
@@ -182,29 +191,38 @@ export function ProviderSetup({
             ))}
           </div>
         </SettingsFieldLabel>
-        <SettingsFieldLabel label={i18n.t("provider.apiKey")} onboardingTarget="credentials">
-          {providerNeedsApiKey(provider) ? (
-            <Input
-              spellCheck={false}
-              autoCorrect="off"
-              autoCapitalize="off"
-              value={apiKey}
-              disabled={credentialsLocked}
-              onChange={(event) => onApiKeyChange(event.target.value)}
-              type="password"
-              placeholder={keySaved ? i18n.t("provider.savedKeyHint") : i18n.t("provider.apiKeyPlaceholder")}
-              className="w-full"
-              autoComplete="off"
-            />
-          ) : (
-            <Input
-              value={i18n.t("provider.noKeyNeeded")}
-              readOnly
-              className="w-full bg-muted text-muted-foreground"
-            />
-          )}
-        </SettingsFieldLabel>
-        {requiresBaseUrl ? (
+        {provider === "vertexai" ? (
+          <VertexAccountSettings onboarding
+            configured={vertexAccountConfigured} saving={vertexAccountSaving}
+            onImport={onImportVertexAccount} onClear={onClearVertexAccount}
+          />
+        ) : (
+          <SettingsFieldLabel label={i18n.t("provider.apiKey")} onboardingTarget="credentials">
+            {providerNeedsApiKey(provider) ? (
+              <Input
+                spellCheck={false}
+                autoCorrect="off"
+                autoCapitalize="off"
+                value={apiKey}
+                disabled={credentialsLocked}
+                onChange={(event) => onApiKeyChange(event.target.value)}
+                type="password"
+                placeholder={keySaved ? i18n.t("provider.savedKeyHint") : i18n.t("provider.apiKeyPlaceholder")}
+                className="w-full"
+                autoComplete="off"
+              />
+            ) : (
+              <Input
+                value={i18n.t("provider.noKeyNeeded")}
+                readOnly
+                className="w-full bg-muted text-muted-foreground"
+              />
+            )}
+          </SettingsFieldLabel>
+        )}
+        {provider === "vertexai" ? (
+          <VertexProjectLocationSettings onboarding value={baseUrl} disabled={credentialsLocked} onChange={onBaseUrlChange} />
+        ) : requiresBaseUrl ? (
           <SettingsFieldLabel label={i18n.t("provider.baseUrl")} onboardingTarget="endpoint">
             <Input
               spellCheck={false}
@@ -334,6 +352,7 @@ export function ProviderSetup({
 }
 
 export function VisionProfileSetup({
+  vertexAccountConfigured, vertexAccountSaving, onImportVertexAccount, onClearVertexAccount,
   provider,
   apiKey,
   baseUrl,
@@ -388,30 +407,39 @@ export function VisionProfileSetup({
         </SettingsFieldLabel>
         {provider ? (
           <>
-            <SettingsFieldLabel label={i18n.t("provider.apiKey")}>
-              {providerNeedsApiKey(provider) ? (
-                <Input
-                  spellCheck={false}
-                  autoCorrect="off"
-                  autoCapitalize="off"
-                  value={apiKey}
-                  onChange={(event) => onApiKeyChange(event.target.value)}
-                  type="password"
-                  placeholder={keySaved ? i18n.t("provider.savedKeyHint") : i18n.t("provider.apiKeyPlaceholder")}
-                  className="w-full"
-                  autoComplete="off"
-                />
-              ) : (
-                <Input
-                  value={i18n.t("provider.noKeyNeeded")}
-                  readOnly
-                  className="w-full bg-muted text-muted-foreground"
-                />
-              )}
-            </SettingsFieldLabel>
-            {requiresBaseUrl ? (
+            {provider === "vertexai" ? (
+              <VertexAccountSettings
+                configured={vertexAccountConfigured} saving={vertexAccountSaving}
+                onImport={onImportVertexAccount} onClear={onClearVertexAccount}
+              />
+            ) : (
+              <SettingsFieldLabel label={i18n.t("provider.apiKey")}>
+                {providerNeedsApiKey(provider) ? (
+                  <Input
+                    spellCheck={false}
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    value={apiKey}
+                    onChange={(event) => onApiKeyChange(event.target.value)}
+                    type="password"
+                    placeholder={keySaved ? i18n.t("provider.savedKeyHint") : i18n.t("provider.apiKeyPlaceholder")}
+                    className="w-full"
+                    autoComplete="off"
+                  />
+                ) : (
+                  <Input
+                    value={i18n.t("provider.noKeyNeeded")}
+                    readOnly
+                    className="w-full bg-muted text-muted-foreground"
+                  />
+                )}
+              </SettingsFieldLabel>
+            )}
+            {provider === "vertexai" ? (
+              <VertexProjectLocationSettings value={baseUrl} onChange={onBaseUrlChange} />
+            ) : requiresBaseUrl ? (
               <SettingsFieldLabel label={i18n.t("provider.baseUrl")}>
-              <Input
+                <Input
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"

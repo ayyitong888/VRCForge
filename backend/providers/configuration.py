@@ -109,5 +109,6 @@ def provider_auth_label(provider: str) -> str:
     if provider == "ollama":
         return "optional"
     if provider == "vertexai":
-        return "Google ADC"
+        from backend.providers.vertex_account import vertex_fingerprint
+        return "Google service account" if vertex_fingerprint() else "Google ADC"
     return "Authorization: Bearer"

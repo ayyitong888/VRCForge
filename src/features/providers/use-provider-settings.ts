@@ -16,6 +16,8 @@ import {
 import { defaultBaseUrlForProvider, defaultModelForProvider, providerDisplayName, providerNeedsApiKey } from "../../lib/provider-ui";
 import { hasSavedProviderKey } from "../../lib/provider-key-state";
 import { hasExplicitProviderModel, protocolForModelChange, supportedApiTypeOptions } from "../../lib/provider-protocol-options";
+import { formatVertexProjectLocation, parseVertexProjectLocation, updateVertexAccount } from "../../lib/vertex-account";
+import type { VertexAccount } from "../../lib/vertex-account";
 
 type ApiConfig = AppBootstrap["apiConfig"];
 type VisionConfig = AppBootstrap["visionConfig"];
@@ -52,6 +54,10 @@ export function useProviderSettings({
 }: UseProviderSettingsParams) {
   const { t } = useTranslation();
   const [apiProvider, setApiProvider] = useState("gemini");
+  const selectedApiProvider = useRef(apiProvider);
+  selectedApiProvider.current = apiProvider;
+  const endpointRef = useRef(endpoint);
+  endpointRef.current = endpoint;
   const [apiKey, setApiKey] = useState("");
   const [apiBaseUrl, setApiBaseUrl] = useState("");
   const [apiModel, setApiModel] = useState("gemini-2.5-flash");
@@ -60,7 +66,11 @@ export function useProviderSettings({
   const [apiThinkingLevel, setApiThinkingLevel] = useState("default");
   const [reasoningVariants, setReasoningVariants] = useState<ProviderReasoningVariants | null>(null);
   const [savingApiConfig, setSavingApiConfig] = useState(false);
+  const [savingVertexAccount, setSavingVertexAccount] = useState(false);
+  const [vertexAccountResult, setVertexAccountResult] = useState<VertexAccount | null>(null);
   const [visionProvider, setVisionProvider] = useState("");
+  const selectedVisionProvider = useRef(visionProvider);
+  selectedVisionProvider.current = visionProvider;
   const [visionApiKey, setVisionApiKey] = useState("");
   const [visionBaseUrl, setVisionBaseUrl] = useState("");
   const [visionModel, setVisionModel] = useState("");
@@ -196,7 +206,13 @@ export function useProviderSettings({
     ? providerFingerprint({ provider: savedProvider, baseUrl: savedBaseUrl, model: savedModel, apiType: apiConfig.api_type || apiConfig.apiType || "auto" })
     : "";
   const persistedProviderConfigured = apiConfig?.configured === true;
-  const credentialFingerprint = apiConfig?.credentialFingerprint;
+  useEffect(() => {
+    setVertexAccountResult(null);
+  }, [endpoint, apiConfig?.vertexAccount?.credentialFingerprint]);
+  const vertexAccount = vertexAccountResult ?? apiConfig?.vertexAccount;
+  const credentialFingerprint = savedProvider === "vertexai"
+    ? vertexAccount?.credentialFingerprint ?? apiConfig?.credentialFingerprint
+    : apiConfig?.credentialFingerprint;
   const runtimeProviderScope = useMemo(() => ({
     endpoint,
     provider: savedProvider,
@@ -231,6 +247,38 @@ export function useProviderSettings({
       return endpoint;
     }
     return startRuntime();
+  }
+
+  async function changeVertexAccount(file: File | null, target: "api" | "vision") {
+    setSavingVertexAccount(true);
+    try {
+      const targetEndpoint = await ensureRuntime();
+      if (!targetEndpoint) throw new Error("runtime");
+      const result = await updateVertexAccount(targetEndpoint, file ? await file.text() : null);
+      if (endpointRef.current !== targetEndpoint) return;
+      setVertexAccountResult(result);
+      const selected = target === "api" ? selectedApiProvider : selectedVisionProvider;
+      if (file && selected.current === "vertexai") {
+        const update = target === "api" ? setApiBaseUrl : setVisionBaseUrl;
+        update((value) => formatVertexProjectLocation(result.projectId, parseVertexProjectLocation(value).region));
+      }
+      if (selectedApiProvider.current === "vertexai") {
+        invalidateProviderTest();
+        setModelOptions([]);
+        setModelOptionsScope(null);
+      }
+    } finally {
+      setSavingVertexAccount(false);
+    }
+  }
+
+  function vertexActions(target: "api" | "vision") {
+    return {
+      vertexAccountConfigured: Boolean(vertexAccount?.configured),
+      vertexAccountSaving: savingVertexAccount,
+      onImportVertexAccount: (file: File) => changeVertexAccount(file, target),
+      onClearVertexAccount: () => changeVertexAccount(null, target),
+    };
   }
 
   async function saveApiProvider(event?: FormEvent) {
@@ -281,7 +329,10 @@ export function useProviderSettings({
     setApiKey("");
     setApiModel(defaultModelForProvider(provider));
     setApiType("auto");
-    setApiBaseUrl(apiConfig?.savedProviderBaseUrls?.[provider] ?? defaultBaseUrlForProvider(provider));
+    const defaultUrl = provider === "vertexai" && vertexAccount?.projectId
+      ? formatVertexProjectLocation(vertexAccount.projectId, "us-central1")
+      : defaultBaseUrlForProvider(provider);
+    setApiBaseUrl(apiConfig?.savedProviderBaseUrls?.[provider] ?? defaultUrl);
     setApiThinkingLevel("default");
     setReasoningVariants(null);
     setModelOptions([]);
@@ -347,10 +398,13 @@ export function useProviderSettings({
 
   function handleVisionProviderChange(provider: string) {
     setVisionProvider(provider);
+    if (provider === "vertexai") setVisionApiKey("");
     const model = provider ? defaultModelForProvider(provider) : "";
     const hasModel = hasExplicitProviderModel(provider, model);
     setVisionModel(hasModel ? model : "");
-    setVisionBaseUrl(provider ? defaultBaseUrlForProvider(provider) : "");
+    setVisionBaseUrl(provider === "vertexai" && vertexAccount?.projectId
+      ? formatVertexProjectLocation(vertexAccount.projectId, "us-central1")
+      : provider ? defaultBaseUrlForProvider(provider) : "");
     if (!hasModel) setVisionEnabled(false);
   }
 
@@ -500,7 +554,7 @@ export function useProviderSettings({
       setProviderConnectedAt(passed ? Date.now() : 0);
       setProviderTestFingerprint(passed ? providerFingerprint({ provider: apiProvider, baseUrl: apiBaseUrl, model: apiModel, apiType }) : "");
       setProviderTestCredentialFingerprint(passed
-        ? payload.credentialFingerprint || (!apiKey.trim() ? apiConfig?.credentialFingerprint || "" : "")
+        ? payload.credentialFingerprint ?? (!apiKey.trim() ? credentialFingerprint || "" : "")
         : "");
       setProviderTestEndpoint(passed ? targetEndpoint : "");
       if (!payload.ok && payload.status !== "skipped") {
@@ -523,8 +577,8 @@ export function useProviderSettings({
     && !apiKey.trim()
     && providerTestFingerprint === persistedProviderFingerprint
     && providerTestEndpoint === endpoint
-    && apiConfig?.credentialFingerprint !== undefined
-    && providerTestCredentialFingerprint === apiConfig.credentialFingerprint;
+    && credentialFingerprint !== undefined
+    && providerTestCredentialFingerprint === credentialFingerprint;
 
   const predictionProvider = normalizeProviderForContext(savedProvider);
   const savedModels = modelOptionsScope
@@ -562,6 +616,7 @@ export function useProviderSettings({
         modelCapabilities: selectedModelCapabilities, capabilitySource: selectedModelCapabilitySource,
         thinkingLevel: apiThinkingLevel, reasoningVariants, keySaved: apiKeySaved,
         saving: savingApiConfig, models: modelOptions, loadingModels, modelsError, testingProvider, providerTestMessage,
+        ...vertexActions("api"),
         onLoadModels: () => void loadModels(),
         onTestProvider: runProviderTest,
         onProviderChange: handleProviderChange,
@@ -585,6 +640,7 @@ export function useProviderSettings({
       vision: {
         provider: visionProvider, apiKey: visionApiKey, baseUrl: visionBaseUrl, model: visionModel,
         enabled: visionEnabled, saving: savingVisionConfig, configured: Boolean(visionConfig?.provider),
+        ...vertexActions("vision"),
         keySaved: hasSavedProviderKey(visionProvider, visionConfig),
         onProviderChange: handleVisionProviderChange,
         onApiKeyChange: setVisionApiKey,

@@ -149,7 +149,8 @@ async def request_prediction_text(
             )
             if config.provider == "vertexai":
                 project, location = resolve_vertex(config.base_url)
-                client = genai.Client(vertexai=True, project=project, location=location, http_options=options)
+                from backend.providers.vertex_account import vertex_client
+                client = vertex_client(project, location, http_options=options)
             else:
                 client = genai.Client(api_key=config.api_key, http_options=options)
             try:

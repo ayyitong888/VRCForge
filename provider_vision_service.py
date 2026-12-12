@@ -485,7 +485,8 @@ def _default_google_client(
         if vertex_location is None:
             raise RuntimeError("Vertex AI project and location are unavailable.")
         project, location = vertex_location
-        return genai.Client(vertexai=True, project=project, location=location)
+        from backend.providers.vertex_account import vertex_client
+        return vertex_client(project, location)
     return genai.Client(api_key=config.api_key)
 
 

@@ -869,7 +869,9 @@ def build_llm_settings(
         or DEFAULT_LLM_PROVIDER
     )
     defaults = get_provider_defaults(provider)
-    if provider == "chatgpt":
+    if provider == "vertexai":
+        api_key_env = api_key = ""
+    elif provider == "chatgpt":
         api_key_env = ""
         api_key = str(override.get("api_key") or llm_settings.get("api_key") or "").strip()
     else:
@@ -2567,7 +2569,8 @@ def request_vertex_ai_plan_with_metadata(
     if native_mode:
         generate_config = _google_native_config(settings, genai_types, generate_config, native_system, native_tools or ())
     try:
-        client = genai.Client(vertexai=True, project=project, location=location)
+        from backend.providers.vertex_account import vertex_client
+        client = vertex_client(project, location)
         watcher_stop, watcher = _start_provider_cancel_watcher(client, cancel_event, name="vrcforge-vertex-cancel")
         try:
             if cancel_event is not None and cancel_event.is_set():

@@ -111,6 +111,7 @@ export function ModelsSettingsSection({
             <ProviderSetup
               endpoint={endpoint}
               {...api}
+              vertexAccountSaving={api.vertexAccountSaving || providerConfigurationLocked}
               credentialsLocked={providerConfigurationLocked && (editor.apiConnectionSaved || api.keySaved)}
               contextWindowRefreshKey={contextWindowRefreshKey}
               runtimeConnected={runtimeConnected}
@@ -130,7 +131,7 @@ export function ModelsSettingsSection({
         </summary>
         <div className="border-t border-border py-4">
           <p className="mb-4 text-sm text-muted-foreground">{t("settings.visionProfileDesc")}</p>
-          <VisionProfileSetup {...vision} runtimeConnected={runtimeConnected} />
+          <VisionProfileSetup {...vision} vertexAccountSaving={vision.vertexAccountSaving || providerConfigurationLocked} runtimeConnected={runtimeConnected} />
         </div>
       </Card>
       <Card as="details" className="group mt-3 px-4" data-settings-panel="input-prediction-model">

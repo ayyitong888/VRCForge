@@ -1756,6 +1756,14 @@
       },
       {
         "kind": "APIRoute",
+        "name": "save_vertex_account",
+        "path": "/api/config/vertex-account",
+        "methods": [
+          "POST"
+        ]
+      },
+      {
+        "kind": "APIRoute",
         "name": "update_api_config",
         "path": "/api/config",
         "methods": [
@@ -8975,6 +8983,48 @@
             "422": {
               "description": "Validation Error",
               "content": {"application/json": {"schema": {"$ref": "#/components/schemas/HTTPValidationError"}}}
+            }
+          }
+        }
+      },
+      "/api/config/vertex-account": {
+        "post": {
+          "summary": "Save Vertex Account",
+          "operationId": "save_vertex_account_api_config_vertex_account_post",
+          "requestBody": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Request"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "description": "Successful Response",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "type": "object",
+                    "title": "Response Save Vertex Account Api Config Vertex Account Post"
+                  }
+                }
+              }
+            },
+            "422": {
+              "description": "Validation Error",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              }
             }
           }
         }
