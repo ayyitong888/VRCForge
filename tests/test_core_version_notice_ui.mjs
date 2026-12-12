@@ -69,6 +69,11 @@ for (const locale of ["zh-CN", "zh-TW", "en-US", "ja-JP"]) {
     } });
     assert.ok(markup.includes('role="alert"'));
     assert.ok(markup.includes("1.8.8") && markup.includes("1.8.7"));
+    if (relation === "core_older") {
+      const guidance = markup.split("</p>").find((paragraph) => paragraph.includes("VRCForge.unitypackage"));
+      assert.ok(guidance?.includes("1.8.8"), locale + ": Core import instructions must identify the matching App release");
+      assert.ok(!guidance.includes("1.8.7"), locale + ": do not recommend the outdated Core release");
+    }
     const expected = renderToStaticMarkup(React.createElement("p", null, t(`coreVersion.${key}`, { version: "1.8.8" })));
     assert.ok(markup.includes(expected.slice(3, -4)));
   }
