@@ -241,3 +241,118 @@ def test_manually_approved_build_recovers_its_registered_status_query(pending_ca
                      "status": "unconfirmed", "query": {"tool": build.BUILD_TEST_STATUS_TOOL,
                          "arguments": {"projectPath": project, "jobId": JOB_ID}}}]
     assert calls == [BUILD_TEST]
+
+
+def test_compaction_resume_dispatches_status_for_manually_approved_build(tmp_path, monkeypatch):
+    import json
+
+    import vrchat_blendshape_agent as unity_transport
+    from backend.agent.planner import RuntimePlannerService
+    from backend.host.gateway import AgentGateway
+    from backend.unity import checkpoint_io
+    from tests.compaction_fixture import make_compactor
+    from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop
+    from tests.test_native_permission_modes import _set_mode
+    from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, finish, run
+
+    project = tmp_path / "UnityProject"
+    descriptor = project / "Library" / "VRCForge" / "mcp-core.json"
+    descriptor.parent.mkdir(parents=True)
+    descriptor.write_text("{}", encoding="utf8")
+    for folder in ("Assets", "Packages", "ProjectSettings"):
+        (project / folder).mkdir()
+    (project / "Assets" / "Fixture.unity").write_text("fixture scene", encoding="utf8")
+    project_path = str(project)
+    start_args = {"projectPath": project_path, "avatarPath": "Avatar"}
+    query_args = {"projectPath": project_path, "jobId": JOB_ID}
+    session = "manual-build"
+    status_tool = "vrcforge_get_build_test_status"
+    core_calls = []
+
+    class CorePeer:
+        def __init__(self, project_root, *, timeout_seconds):
+            self.project_root = str(project_root)
+
+        def call_tool(self, name, arguments, *, execution_context):
+            assert execution_context["lane"] == "approved_write"
+            core_calls.append((name, self.project_root, arguments))
+            return {"data": _startup("build_test")[2]}
+
+        def _request(self, method, arguments, *, execution_context):
+            assert execution_context["lane"] == "app_build_test_poll"
+            core_calls.append((method, self.project_root, arguments))
+            return {"status": "completed", "result": {"ok": True, "status": "completed", "jobId": JOB_ID}}
+
+    monkeypatch.setattr(unity_transport, "UnityMcpCoreClient", CorePeer)
+    monkeypatch.setattr(unity_transport, "probe_unity_reload_dialog", lambda _project: {})
+    monkeypatch.setattr(build, "UnityMcpCoreClient", CorePeer)
+    monkeypatch.setattr(checkpoint_io, "prepare_unity_checkpoint_sync", lambda *_args, **_kwargs: {
+        "ok": True, "mode": "read_only",
+    })
+
+    def resume_from_handoff(request):
+        heading = "Host async job receipts (status data):\n"
+        assert not any(message.get("tool_call_id") == "original-build" for message in request["messages"])
+        jobs, = [
+            json.loads(message["content"].split(heading, 1)[1].splitlines()[0])
+            for message in request["messages"] if heading in (message.get("content") or "")
+        ]
+        job, = jobs
+        assert job["query"] == {"tool": status_tool, "arguments": query_args}
+        return call("poll-existing-build", job["query"]["tool"], job["query"]["arguments"])
+
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    registered = composition.AGENT_GATEWAY
+    gateway._write_handlers[BUILD_TEST] = copy(registered._write_handlers[BUILD_TEST])
+    gateway._tools[status_tool] = copy(registered._tools[status_tool])
+    _set_mode(gateway, "approval")
+    turn = NativeTurn()
+    turn.current_config = lambda: SimpleNamespace(
+        provider="chatgpt", api_key="fixture", model="fixture", api_type="responses", base_url="",
+    )
+    summary_model = SimpleNamespace(plan=lambda _prompt, **_options: SimpleNamespace(
+        text="The approved local Build & Test started. The job is still in progress.",
+    ))
+    model = NativeModel([resume_from_handoff, finish])
+    planner = RuntimePlannerService(
+        catalog=_TestRuntimePlannerCatalog(gateway), desktop=_TestRuntimePlannerDesktop(gateway),
+        model=model, turn=turn, compactor=make_compactor(turn, summary_model, gateway),
+    )
+    gateway.bind_runtime_planner(planner)
+    state = gateway.runtime_sessions
+    with planner.turn_scope.bind({}):
+        binding = gateway.turns._scoped_history_binding(session, project_path)
+    objective = "Start one local Build & Test for Avatar."
+    state.begin_native_turn(session, binding=binding, turn_id="first-turn", message=objective)
+    state.append_native_assistant(session, binding=binding, message=call("original-build", BUILD_TEST, start_args))
+    task = AgentTaskLoop(objective, session_id=session, project_root=project_path)
+    seed = task.approval_seed(requested_kind="write", requested_tool=BUILD_TEST, requested_arguments=start_args)
+    seed.update(turnId="first-turn", _nativeCallId="original-build",
+                _nativeConversation=state.native_conversation(session, binding=binding))
+    transactions = gateway.approval_transactions
+    request = transactions.create_apply_request({"target_tool": BUILD_TEST, "arguments": start_args}, task_context=seed)
+    assert not core_calls
+    approval_id = request["approval"]["id"]
+    transactions.approve(approval_id)
+    applied = transactions.apply_approved({"approval_id": approval_id})
+    assert applied["status"] == "pending", applied
+    start = ("vrc_build_test_avatar", project_path, start_args)
+    assert core_calls == [start]
+
+    assert state.normalize_native_pending(session, binding=binding) == 1
+    for index in range(2):
+        state.begin_native_turn(session, binding=binding, turn_id=f"intervening-{index}",
+                                message="Keep the existing build running.")
+        state.append_native_assistant(session, binding=binding, message={"role": "assistant", "content": "Understood."})
+    with planner.turn_scope.bind({}):
+        compacted = planner.native_compaction.compact_session(
+            session, project_path, trigger="manual", phase="standalone",
+            binding=binding, state=state, progress=gateway.progress, projection=planner.projection,
+            global_instructions=planner._global_instructions, record_provider_usage=lambda _usage: None,
+        )
+    assert compacted["nativeApplied"], compacted
+    assert core_calls == [start]
+    resumed = run(gateway, project, sessionId=session, clientTurnId="resume-build", message="Check the existing build.")
+    assert core_calls == [start, ("server/wait-build-test", project_path, {"jobId": JOB_ID})], (core_calls, resumed)
+    assert any(step["tool"] == status_tool and step["result"].get("jobId") == JOB_ID
+               for step in resumed.get("steps", ())), resumed

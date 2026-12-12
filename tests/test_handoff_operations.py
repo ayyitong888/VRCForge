@@ -387,7 +387,8 @@ def test_async_job_handoff_does_not_promote_a_remote_route_or_a_different_owner(
     missing = {key: value for key, value in row.items() if key != "jobStatusReceipt"}
     row["jobStatusReceipt"]["arguments"]["projectPath"] = r"C:\Fixture\Other"
     other_project = {**row, "jobStatusReceipt": {**row["jobStatusReceipt"], "sessionId": "owner"}}
-    for source in (row, missing, other_project):
+    assert handoff_job_status([missing], "owner", project) == []
+    for source in (row, other_project):
         job, = handoff_job_status([source], "owner", project)
         assert job["status"] == "unconfirmed" and "query" not in job
 

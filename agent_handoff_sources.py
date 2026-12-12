@@ -28,7 +28,7 @@ def handoff_job_status(operations, session_id, project_root):
             continue
         source = op.get("callId")
         status = op.get("jobStatusReceipt") or {}
-        if not status and op.get("state") not in {"readback_pending", "executing"}:
+        if not status:
             continue
         row = jobs.setdefault((source, job_id), {
             "jobId": job_id, "producer": op.get("tool"), "sourceCallId": source, "status": "unconfirmed",
