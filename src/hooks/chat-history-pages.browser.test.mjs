@@ -84,13 +84,13 @@ function Fixture() {
     return Boolean(target);
   };
   window.append = async (id, suffix = "appended") => {
-    const owner = await sessions.loadChat(id);
+    const owner = await sessions.loadChatOwner(id);
     if (!owner) throw new Error("No complete owner");
     sessions.appendToChat(id, { id: id + "-" + suffix, type: "user", text: "A new message" });
     await sessions.persistChatsNow(id);
   };
   window.reportStorageFailure = message => sessions.reportChatSaveError(new TypeError(message));
-  window.hydrate = id => sessions.loadChat(id);
+  window.hydrate = id => sessions.loadChatOwner(id);
   return <div id="history" data-chat-history-scroll style={{ height: 250, overflow: "auto" }}
     onScroll={event => scroll.onScroll(event.currentTarget)}>
     {items.map(item => <p key={item.id} style={{ height: 48 }} data-conversation-item-id={item.id}>{item.text || "terminal"}</p>)}

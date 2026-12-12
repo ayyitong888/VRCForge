@@ -20,6 +20,7 @@ import { ConversationCard } from "./src/components/chat/conversation-card";
 import { buildChatHistory, isRetryableConversationItem, latestConversationItemId, pendingConversationRetry } from "./src/lib/conversation-utils";
 import * as relayPresentation from "./src/lib/chat-relay-presentation";
 import { stripTransientConversationItems } from "./src/lib/chat-thread";
+import { resolveAgentMode, normalizeSubAgentRoute } from "./src/lib/agent-mode";
 import { initializeI18n } from "./src/i18n";
 
 const { agentRelaySource, displayedUserMessageText, isAgentRelayInput, replayInputIdentity } = relayPresentation;
@@ -45,7 +46,8 @@ function Fixture() {
   const [, setSavingMessageEdit] = useState(false);
   const messageEditSaveInFlightRef = useRef(false), messageEditSnapshotRef = useRef(null);
   const activeChatId = chat.id, endpoint = location.origin, input = window.composerText, attachments = [], compacting = false, visibleQueued = [];
-  const getChatById = () => current.current, loadCompleteChat = async () => current.current;
+  const getChatById = () => current.current, loadChatOwner = async () => current.current;
+  const readContextChat = async () => current.current, readComposerInput = () => window.composerText, readComposerAttachments = () => attachments;
   const hasUnresolvedRuntimeState = () => false, validateMessageAttachmentCounts = () => true;
   const cloneChatAttachments = items => structuredClone(items);
   const setRuntimeNotice = () => {}, setInput = value => { window.composerText = typeof value === "function" ? value(window.composerText || "") : value; };

@@ -34,7 +34,7 @@ function Harness() {
     setActiveProjectPath:noop, setActiveView:noop, setError:message=>window.errors.push(message),
     expandProjectGroup:noop, initialChatState:initial });
   const controller = useChatRunController({
-    ...sessions, endpoint:origin, runtimeConnected:true, sessionId:sessions.activeChat?.sessionId,
+    ...sessions, loadChat:sessions.loadChatOwner, endpoint:origin, runtimeConnected:true, sessionId:sessions.activeChat?.sessionId,
     activeRuntimeProjectPath:sessions.activeChat?.projectPath, startRuntime:async()=>origin,
     refresh:async()=>{}, refreshRuntimeRuns:async()=>{}, refreshBackgroundGoals:noop,
     handleRuntimeSessionFailure:noop, setError:message=>window.errors.push(message),
@@ -43,13 +43,13 @@ function Harness() {
   window.errors ??= [];
   window.fixture = {
     ready:sessions.chatStorageReady,
-    open:async id=>{ await sessions.loadChat(id); sessions.setActiveChatId(id); },
+    open:async id=>{ await sessions.loadChatOwner(id); sessions.setActiveChatId(id); },
     submit:id=>controller.submitTurn({ id, text:id, attachments:[], provider:"fixture", providerLabel:"Fixture", model:"model" }),
     openStream:()=>sessions.appendToChat("project", {id:RUNTIME_ACTIVITY_STREAM_PREFIX+"project-stream", type:"streaming", clientTurnId:"project-use", text:"Planning..."}),
     deliver:response=>deliver(runtimeEventFromExactResponse({ok:true,status:"completed",...response,response}, response)),
     save:sessions.persistChatsNow, locale:setLocale,
   };
-  return <main className="mx-auto max-w-xl space-y-4 p-4 text-foreground">{sessions.activeChat?.items.map(item => <section key={item.id} data-item={item.id}>
+  return <main className="mx-auto max-w-xl space-y-4 p-4 text-foreground">{sessions.displayChat?.items.map(item => <section key={item.id} data-item={item.id}>
     <ConversationCard item={item} onCopyItem={noop} />
   </section>)}</main>;
 }
@@ -86,6 +86,8 @@ const projections = chat => ({
 const replyFor = (id, sessionId, memories) => ({
   ok: true, status: "completed", sessionId, clientTurnId: id, turnId: `reply-${id}`,
   plan: { reply: "已根据你的偏好整理好这份清单。", summary: "", planner: "fixture", shellNeeded: false, nextStep: "done" },
+  timeline: [{ id: "final-" + id, kind: "assistant", sequence: 1, timestamp: "2026-01-01T00:00:00Z",
+    payload: { phase: "final_answer", status: "completed", summary: "已根据你的偏好整理好这份清单。" } }],
   observe: {}, ...(memories ? { memoryUsage: memories } : {}),
 });
 const server = createServer(async (request, response) => {
@@ -110,7 +112,7 @@ const server = createServer(async (request, response) => {
   if (url.pathname === "/api/app/chats" && url.searchParams.has("chatId")) {
     const chat = chats.get(url.searchParams.get("chatId"));
     return send({
-      ok:true, chats:[chat], sourceRevision:sourceFor(chat.projectPath), hasOlder:false, nextBefore:null, ...projections(chat),
+      ok:true, chats:[chat], itemOrder:chat.items.map(item=>item.id), sourceRevision:sourceFor(chat.projectPath), hasOlder:false, nextBefore:null, ...projections(chat),
     });
   }
   if (request.method === "POST") {

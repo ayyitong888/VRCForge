@@ -40,7 +40,7 @@ window.startSubAgentContinuation=()=>sessions.updateChat('chat',chat=>({...chat,
 return <pre id="state">{JSON.stringify({ready:sessions.chatStorageReady,chats:sessions.chats,display:sessions.displayChat,blocked:sessions.chatPersistenceBlocked})}</pre>}
 const root=createRoot(document.getElementById('root'));root.render(<Fixture/>);window.unmount=()=>root.unmount();
 `},alias: { "@tauri-apps/api/event": "./tests/fixtures/desktop-events.mjs" }, bundle:true,write:false,format:"esm",jsx:"automatic",define:{"process.env.NODE_ENV":'"test"'},plugins:(process.env.VRCFORGE_TEST_LEGACY_CHAT_ECHO==="1"||process.env.VRCFORGE_TEST_LEGACY_CHAT_RELOAD_QUEUE==="1")?[{
-name:"legacy-chat-storage-control",setup(builder){builder.onLoad({filter:/use-chat-sessions\.ts$/},async(args)=>{
+name:"legacy-chat-storage-control",setup(builder){builder.onLoad({filter:/use-chat-storage-notifications\.ts$/},async(args)=>{
 let contents=readFileSync(args.path,"utf8");
 if(process.env.VRCFORGE_TEST_LEGACY_CHAT_ECHO==="1")contents=contents.replace("    if (originId && originId === chatStorageOriginId()) return;\n","");
 if(process.env.VRCFORGE_TEST_LEGACY_CHAT_RELOAD_QUEUE==="1")contents=contents.replace(/  const notifyChatStorageChanged = useCallback\(\(originId\?: string\) => \{[\s\S]*?\n  \}, \[\]\);/,`  const notifyChatStorageChanged = useCallback((originId?: string) => {
@@ -134,7 +134,7 @@ await page.evaluate(()=>window.notify('cross-session-agent'));
 await page.waitForFunction(()=>window.sessions.displayChat?.items.some(item=>item.id==='visible-while-browsing'),
   undefined,{timeout:3000});
 assert.equal(await page.evaluate(()=>window.sessions.activeChat),null,'live relay keeps browsing history paged');
-await page.evaluate(()=>window.sessions.loadChat('chat'));
+await page.evaluate(()=>window.sessions.loadChatOwner('chat'));
 assert.equal(await page.evaluate(()=>window.sessions.getChatById('chat').sessionReadOnly),undefined,'loading the writable owner also drops the old lock');
 await page.waitForFunction(()=>document.querySelector('#state')?.textContent.includes('initial'));
 const before=gets;

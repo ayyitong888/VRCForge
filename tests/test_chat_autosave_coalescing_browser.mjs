@@ -48,7 +48,7 @@ createRoot(document.getElementById("root")).render(<Harness />);
   plugins: [{
     name: "chat-autosave-baseline-control",
     setup(builder) {
-      builder.onLoad({ filter: /use-chat-sessions\.ts$/ }, async (args) => {
+      builder.onLoad({ filter: /use-chat-storage\.ts$/ }, async (args) => {
         let contents = await readFile(args.path, "utf8");
         if (process.env.VRCFORGE_TEST_LEGACY_AUTOSAVE === "1") {
           contents = contents.replace(
@@ -76,6 +76,7 @@ let chat = {
 };
 let rejectNext = false;
 let fullReads = 0;
+let rejectFullRead = false;
 let postCount = 0;
 const persistedTitles = [];
 let hangNextSaveAttempts = 0;
@@ -120,6 +121,10 @@ const server = createServer(async (request, response) => {
     const requestedIds = new Set(JSON.parse(url.searchParams.get("ownerItems") || "[]"));
     if (complete) fullReads++;
     response.setHeader("Content-Type", "application/json");
+    if (complete && rejectFullRead) {
+      response.writeHead(409, { "Content-Type": "application/json" }).end('{"detail":{"code":"chat_turn_source_unavailable","itemId":"row-38"}}');
+      return;
+    }
     response.end(JSON.stringify(catalog ? {
       ok: true, entries: [{ ...metadata, sourceProjectPath: "", sourceStoreId: source().storeId }],
       sources: [source()], recoveries: [], writeBlocked: false, pendingChatIds: [],
@@ -204,7 +209,7 @@ try {
   await page.route("**/*", (route) => route.request().url().startsWith(origin) ? route.continue() : route.abort());
   await page.goto(origin);
   await page.waitForFunction(() => window.sessions?.chatStorageReady);
-  await page.evaluate(() => window.sessions.loadChat("chat-fixture"));
+  await page.evaluate(() => window.sessions.loadChatOwner("chat-fixture"));
   assert.equal(await page.evaluate(() => window.sessions.getChatById("chat-fixture").items.length), 12);
   await page.evaluate(() => {
     const row = window.sessions.getChatById("chat-fixture").items.find(item => item.id === "row-38");
@@ -305,6 +310,15 @@ try {
   await page.waitForFunction(() => window.sessions.displayChat?.items.at(-1)?.id === "background-done");
   assert.equal(await page.evaluate(async () => (await window.sessions.readContextChat("chat-fixture")).items.length), 41);
   assert.equal(fullReads, 1, "only the explicit model-context consumer reads all public messages");
+
+  rejectFullRead = true;
+  const contextFailure = await page.evaluate(async () => {
+    try { await window.sessions.readContextChat("chat-fixture"); }
+    catch (cause) { return { status: cause.status, code: cause.code, itemId: cause.detail?.itemId }; }
+  });
+  assert.deepEqual(contextFailure, { status: 409, code: "chat_turn_source_unavailable", itemId: "row-38" },
+    "the context consumer receives the missing turn identity without losing the HTTP status");
+  rejectFullRead = false;
 
   await page.evaluate(() => {
     const nativeFetch = window.fetch.bind(window);

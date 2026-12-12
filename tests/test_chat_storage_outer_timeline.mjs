@@ -24,7 +24,7 @@ assert.deepEqual(raw.response.timeline.map((item) => item.id), ["middle", "old",
 assert.equal(normalized.timeline[1].id, "middle");
 console.log("PASS agent timeline normalization keeps one outer client timeline and leaves raw input intact");
 
-const ackBundle = await build({entryPoints: ["src/hooks/use-chat-sessions.ts"], bundle: true, write: false, platform: "browser", format: "esm"});
+const ackBundle = await build({entryPoints: ["src/features/chat/history/use-chat-storage.ts"], bundle: true, write: false, platform: "browser", format: "esm"});
 const {projectAcknowledgedColdRecovery} = await import(`data:text/javascript;base64,${Buffer.from(ackBundle.outputFiles[0].text).toString("base64")}`);
 const prior = {type: "user", id: "prior", text: "earlier"};
 const sent = {id: "chat", items: [prior, raw]};

@@ -64,7 +64,7 @@ try{
   await page.route('**/*',r=>r.request().url().startsWith(origin)?r.continue():r.abort());
   await page.goto(origin);await page.waitForFunction(()=>window.sessions?.sidebarChats.length===1);
   await page.evaluate(async()=>{
-    const chat=await window.sessions.loadChat('chat');
+    const chat=await window.sessions.loadChatOwner('chat');
     window.sessions.openChat(chat);
     await new Promise(resolve=>setTimeout(resolve,30));
     try { await window.sessions.persistChatsNow(); } catch {}

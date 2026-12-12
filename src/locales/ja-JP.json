@@ -2681,6 +2681,7 @@
     "runtime": {
       "cancelled_before_dispatch": "待機中にリクエストがキャンセルされました。操作は開始されていません。",
       "chat_archive_unavailable": "このメッセージのアーカイブを読み込めませんでした。",
+      "chat_turn_source_unavailable": "チャット履歴の一部を読み込めないため、メッセージは送信されませんでした。",
       "runtime_unreachable": "VRCForge サービスに接続できません。診断でサービスを確認してから、もう一度送信してください。",
       "agent_runtime_request_failed": "チャットを続けられませんでした。少し待ってからもう一度試してください。",
       "internal_error": "VRCForge で問題が発生し、操作を完了できませんでした。",

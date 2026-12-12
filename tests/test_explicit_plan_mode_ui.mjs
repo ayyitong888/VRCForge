@@ -42,10 +42,11 @@ for (const [originalMode, agentMode, sourceRoute] of [
   const chat = { id: "a", agentMode: "execute", planMode: !originalMode, subAgentRoute: { model: "new-worker" },
     items: [{ id: "u", type: "user", text: "original", planMode: originalMode, agentMode, subAgentRoute: sourceRoute }] };
   let sent;
-  const handlers = new Function("isChatRunActive", "compacting", "loadCompleteChat", "activeChatId", "latestConversationItemId", "isRetryableConversationItem", "resolveContextLimit", "providerSnapshot", "currentModelInfo", "apiConfig", "cloneChatAttachments", "runTurnNow", "fixtureChat", `
+  const handlers = new Function("isChatRunActive", "compacting", "loadChatOwner", "activeChatId", "latestConversationItemId", "isRetryableConversationItem", "resolveContextLimit", "providerSnapshot", "currentModelInfo", "apiConfig", "cloneChatAttachments", "runTurnNow", "fixtureChat", `
     const retryStateRef = { current: { busy: false, chatId: "a", runs: [] } };
     const subAgentTasksRef = { current: [] };
     const pendingConversationRetry = () => false;
+    const readContextChat = async () => fixtureChat;
     const getChatById = () => ({ ...fixtureChat });
     const resolveAgentMode = (mode, plan) => mode || (plan ? "plan" : "execute");
     const normalizeSubAgentRoute = (route) => route;
@@ -68,7 +69,7 @@ for (const [originalMode, agentMode, sourceRoute] of [
     assert.deepEqual(sent.subAgentRoute, sourceRoute, "retry and edit retain the source route, including follow-main");
   }
 }
-const sessions = readFileSync("src/hooks/use-chat-sessions.ts", "utf8");
+const sessions = readFileSync("src/features/chat/history/stored-chat.ts", "utf8");
 assert.match(sessions, /planMode: chat\.planMode === true/);
 assert.match(app, /planMode=\{resolveAgentMode\(displayChat\?\.agentMode, displayChat\?\.planMode\) === "plan"\}/, "indicator is scoped to active chat");
 assert.match(app, /onAgentModeChange=\{\(agentMode\) =>/);

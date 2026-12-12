@@ -604,6 +604,7 @@ export default function App() {
     chatStorageReady,
     activeChat,
     displayChat,
+    selectedChatTitle,
     historyTimelinePageFor,
     previewChat,
     activeChatPending,
@@ -618,7 +619,7 @@ export default function App() {
     setDeleteTargetId,
     chatSidebar,
     sidebarChats,
-    loadChat: loadCompleteChat,
+    loadChatOwner,
     readContextChat,
     isStoredOwner,
     markBranchWrite,
@@ -728,7 +729,7 @@ export default function App() {
   }, [displayChat?.projectPath, activeChatId, sidebarChats, t]);
   const updateHandoffCardStatus = async (handoffId: string, status: string) => {
     if (!activeChatId) return;
-    const owner = await loadCompleteChat(activeChatId).catch((cause) => {
+    const owner = await loadChatOwner(activeChatId).catch((cause) => {
       reportChatSaveError(cause);
       return undefined;
     });
@@ -782,7 +783,7 @@ export default function App() {
     chatStorageReady,
     chats,
     catalogChats: sidebarChats,
-    loadChat: loadCompleteChat,
+    loadChat: loadChatOwner,
     appendToChat,
     updateChat,
     onContinuation: (event: RuntimeTurnEvent, ownerChat, liveReceipt) => {
@@ -961,7 +962,7 @@ export default function App() {
       : undefined,
     chats,
     sidebarChats,
-    loadChat: loadCompleteChat,
+    loadChat: loadChatOwner,
     chatStorageReady,
     runtimeQueueVersion,
     hasPendingChildDelivery: (ownerSessionId) => subAgentTasksRef.current.some(
@@ -1020,7 +1021,7 @@ export default function App() {
   const livePageChatId = !activeChat && activeRuntimeCancelTarget ? displayChat?.id : undefined;
   useEffect(() => {
     // The live reader appends only to fully loaded chats. Opening paged history can reveal an ongoing turn.
-    if (livePageChatId) void loadCompleteChat(livePageChatId).catch(reportChatSaveError);
+    if (livePageChatId) void loadChatOwner(livePageChatId).catch(reportChatSaveError);
   }, [endpoint, livePageChatId]);
   const scopedAgentQuestions = hasAgentRuntimeScope
     ? filterQuestionsForRuntimeScope(agentQuestions, runtimeScope).filter((question) =>
@@ -1187,7 +1188,7 @@ export default function App() {
     refreshSignal: backgroundGoalRefreshSignal,
     notificationsEnabled: backgroundGoalNotificationsEnabled,
     onGoalDelivery: async (goal, delivery) => {
-      const targetChat = await loadCompleteChat(delivery.chatId).catch(() => undefined);
+      const targetChat = await loadChatOwner(delivery.chatId).catch(() => undefined);
       if (!targetChat || compacting) {
         return "retry";
       }
@@ -1689,7 +1690,7 @@ export default function App() {
     const ownerSessionId = question.runtimeContinuation?.sessionId || question.sessionId;
     const candidates = sidebarChats.filter((chat) => chat.sessionId === ownerSessionId);
     const loaded = await Promise.all(candidates.map((chat) =>
-      candidates.length > 1 ? readContextChat(chat.id) : loadCompleteChat(chat.id)));
+      candidates.length > 1 ? readContextChat(chat.id) : loadChatOwner(chat.id)));
     if (loaded.some((chat) => !chat)) return undefined;
     return questionContinuationOwner(loaded.filter((chat): chat is ChatThread => Boolean(chat)), question);
   }
@@ -2179,7 +2180,7 @@ export default function App() {
 
   async function editPendingConversationTurn(turnId: string) {
     const relayInput = isAgentRelayInput(turnId);
-    const owner = getChatById(activeChatId) ?? (relayInput ? await loadCompleteChat(activeChatId).catch(() => undefined) : undefined);
+    const owner = getChatById(activeChatId) ?? (relayInput ? await loadChatOwner(activeChatId).catch(() => undefined) : undefined);
     const item = owner?.items.find((entry) => entry.type === "user" && entry.clientTurnId === turnId);
     if (relayInput || (item?.type === "user" && agentRelaySource(item) !== undefined)) {
       if (item && await editQueuedTurn(turnId, activeChatId)) await editConversationMessage(item.id, true);
@@ -2493,7 +2494,7 @@ export default function App() {
       setError(t("compact.busy"));
       return;
     }
-    const owner = await loadCompleteChat(activeChatId).catch(() => undefined);
+    const owner = await loadChatOwner(activeChatId).catch(() => undefined);
     if (!owner || (!owner.items.length && !owner.sessionId)) {
       setError(t("compact.noContent"));
       return;
@@ -2644,7 +2645,7 @@ export default function App() {
     const submittedAt = predictionActivityTime(submittedOwner);
     setError("");
     setChatRunError("", activeChatId);
-    const owner = activeChatId ? await loadCompleteChat(activeChatId).catch(() => undefined) : undefined;
+    const owner = activeChatId ? await loadChatOwner(activeChatId).catch(() => undefined) : undefined;
     if (activeChatId && !owner) {
       setError(t("chat.sessionRestoreFailed"));
       return;
@@ -3259,7 +3260,7 @@ export default function App() {
       return;
     }
     try {
-      if (!task.parentChatId || !(await loadCompleteChat(task.parentChatId))) {
+      if (!task.parentChatId || !(await loadChatOwner(task.parentChatId))) {
         reportSubAgentActionError("parentUnavailable", undefined, subAgentParentChatId);
         return;
       }
@@ -3603,7 +3604,7 @@ export default function App() {
             hideWindowHeader={desktopWindow}
             activeProjectLabel={activeProjectPath ? activeProjectName : t("sidebar.tempChat")}
             activeView={activeView}
-            activeChatTitle={visibleChat ? visibleChat.title || t("header.currentSession") : activeChatPending ? t("header.currentSession") : ""}
+            activeChatTitle={selectedChatTitle || (visibleChat || activeChatPending ? t("header.currentSession") : "")}
             theme={theme}
             leftSidebarCollapsed={leftSidebarCollapsed}
             onToggleLeftSidebar={toggleLeftSidebar}
@@ -3811,7 +3812,7 @@ export default function App() {
                   updateChat(ensureActiveChat(), (chat) => ({ ...chat, ...patch }));
                   return;
                 }
-                void loadCompleteChat(activeChatId).then((chat) => {
+                void loadChatOwner(activeChatId).then((chat) => {
                   if (chat) updateChat(chat.id, (current) => ({ ...current, ...patch }));
                 }).catch(reportChatSaveError);
               }}
@@ -3821,7 +3822,7 @@ export default function App() {
                   updateChat(ensureActiveChat(), (chat) => ({ ...chat, subAgentRoute: normalized }));
                   return;
                 }
-                void loadCompleteChat(activeChatId).then((chat) => {
+                void loadChatOwner(activeChatId).then((chat) => {
                   if (chat) updateChat(chat.id, (current) => ({ ...current, subAgentRoute: normalized }));
                 }).catch(reportChatSaveError);
               }}
@@ -3831,7 +3832,7 @@ export default function App() {
                   updateChat(ensureActiveChat(), (chat) => ({ ...chat, ...patch }));
                   return;
                 }
-                void loadCompleteChat(activeChatId).then((chat) => {
+                void loadChatOwner(activeChatId).then((chat) => {
                   if (chat) updateChat(chat.id, (current) => ({ ...current, ...patch }));
                 }).catch(reportChatSaveError);
               }}

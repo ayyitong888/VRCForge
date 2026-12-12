@@ -4,7 +4,7 @@ import ts from "typescript";
 
 // Execute the actual hook's save/reconcile and enqueue functions with local ports.
 // No renderer, provider, backend, or live chat storage is involved.
-const source = fs.readFileSync("src/hooks/use-chat-sessions.ts", "utf8");
+const source = fs.readFileSync("src/features/chat/history/use-chat-storage.ts", "utf8");
 const saveErrorHelperStart = source.indexOf("function chatSaveErrorMessage(");
 assert.notEqual(saveErrorHelperStart, -1, "chat save errors need an explicit transient classification");
 const saveErrorHelperEnd = source.indexOf("\nfunction projectDurableChatFingerprint", saveErrorHelperStart);
@@ -42,7 +42,7 @@ const mutatorSource = source.slice(
 );
 const mutatorJs = ts.transpileModule(mutatorSource, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 const mutatorPorts = {
-  chatBaselineFingerprintsRef: { current: {} }, chatOrdersRef: { current: {} }, historyRef: { current: {} },
+  chatBaselineFingerprintsRef: { current: {} }, chatOrdersRef: { current: {} }, readDisplayedPage: () => null,
   materializeLiveTurns: chat => chat,
   chatsRef: { current: [{ id: "stream-chat", items: [{ id: "stream", type: "streaming", clientTurnId: "turn-1", text: "" }] }] },
   applyRevisionedChatUpdate: (chat, _revision, updater) => ({ applied: true, chat: updater(chat) }),
@@ -73,7 +73,7 @@ assert.equal(mutatorPorts.chatsRef.current[0].items[0].text, "firstsecond", "rap
 assert.equal(mutatorPorts.savedSnapshot[0].items[0].text, "firstsecond", "the persisted snapshot must read the mutation-owned ref");
 assert.equal(mutatorPorts.dirty, 2);
 const functions = [
-  source.slice(source.indexOf("function isStableChatSaveRejection("), source.indexOf("type UseChatSessionsParams")),
+  source.slice(source.indexOf("function isStableChatSaveRejection("), source.indexOf("type ChatStorageParams")),
   source.slice(source.indexOf("  function unchangedChatSaveFailure("), source.indexOf("  async function reconcileFetchedChatStorage(")),
   source.slice(source.indexOf("  async function saveWithOneReconcileRetryWithinStorageOperation("), source.indexOf("\n  useEffect(() => {", source.indexOf("  async function saveWithOneReconcileRetryWithinStorageOperation("))),
   source.slice(source.indexOf("  function enqueueChatSave("), source.indexOf("\n  function touchChat(", source.indexOf("  function enqueueChatSave("))),

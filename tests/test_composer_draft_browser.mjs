@@ -49,7 +49,7 @@ function Fixture() {
   const validateMessageAttachmentCounts = () => true;
   const predictionOptions = {owner: activeChatId}, latestPredictionReply = undefined;
     const cancelOwnerPrediction = () => Symbol(), predictionActivityTime = () => 0;
-  const loadCompleteChat = async (id) => getChatById(id);
+  const loadChatOwner = async (id) => getChatById(id);
   const sessionHandoff = {consume: async()=>({context:{promptPrefix:"HARNESS HANDOFF TEST DATA"}})};
   const resolveContextLimit = ()=>({known:false}), providerSnapshot = {}, currentModelInfo = null, apiConfig = null;
   function ensureActiveChat() {

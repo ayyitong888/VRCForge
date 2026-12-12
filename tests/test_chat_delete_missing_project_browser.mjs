@@ -28,6 +28,8 @@ const origin = "http://127.0.0.1:8765";
 const project = "C:/removed/project";
 const entry = { id: "removed-chat", title: "Removed project chat", projectPath: project,
   sourceProjectPath: project, sourceStoreId: "chat.project.removed", sessionId: "removed-session" };
+const sameNameEntry = { id: "kept-chat", title: "Removed project chat", projectPath: "C:/retained/project",
+  sourceProjectPath: "C:/retained/project", sourceStoreId: "chat.project.retained", sessionId: "kept-session" };
 const operations = [];
 let deleteStatus = 422;
 let deleted = false;
@@ -44,7 +46,7 @@ try {
       return route.fulfill({ contentType: "text/javascript", body: bundle.outputFiles[0].text });
     }
     if (url.pathname === "/api/app/chats" && url.searchParams.has("catalog")) {
-      return route.fulfill({ json: { ok: true, entries: deleted ? [] : [entry], sources: [], pendingChatIds: [], recoveries: [], writeBlocked: false } });
+      return route.fulfill({ json: { ok: true, entries: deleted ? [sameNameEntry] : [entry, sameNameEntry], sources: [], pendingChatIds: [], recoveries: [], writeBlocked: false } });
     }
     if (url.pathname === "/api/app/chats") {
       operations.push("read missing transcript");
@@ -63,17 +65,20 @@ try {
     return route.abort();
   });
   await page.goto(origin);
-  await page.waitForFunction(() => window.sessions?.chatStorageReady && window.sessions.sidebarChats.length === 1);
+  await page.waitForFunction(() => window.sessions?.chatStorageReady);
   const deleteChat = () => page.evaluate(() => window.sessions.deleteChatPermanently("removed-chat"));
   await deleteChat();
-  await page.waitForFunction(() => window.sessions.sidebarChats.length === 1);
+  await page.waitForFunction(() => window.sessions.sidebarChats.length === 2);
   assert.deepEqual(operations, [["removed-chat", project, true]], "an unopened chat can be deleted without loading its transcript");
 
   deleteStatus = 200;
   await deleteChat();
   assert.deepEqual(operations, [["removed-chat", project, true], ["removed-chat", project, true], "runtime cleanup"]);
-  await page.waitForFunction(() => window.sessions.sidebarChats.length === 0);
-  console.log("PASS missing-project chat skips hydration, restores its row on rejection, and deletes on retry");
+  await page.waitForFunction(() => window.sessions.sidebarChats.length === 1);
+  assert.deepEqual(await page.evaluate(() => window.sessions.sidebarChats.map(({ id, projectPath, title }) => ({ id, projectPath, title }))), [
+    { id: "kept-chat", projectPath: "C:/retained/project", title: "Removed project chat" },
+  ], "deleting a chat from an unavailable project preserves a different project's same-name chat");
+  console.log("PASS unavailable-project deletion, retry, and same-name chat isolation");
 } finally {
   await browser.close();
 }
