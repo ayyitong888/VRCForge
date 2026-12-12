@@ -44,10 +44,6 @@ import { readChatDialogueForCopy } from "./hooks/use-chat-history-timeline";
 const DoctorWorkspace = lazy(() =>
   import("./components/doctor/doctor-workspace").then((module) => ({ default: module.DoctorWorkspace })),
 );
-const CheckpointWorkspace = lazy(() =>
-  import("./components/checkpoints/checkpoint-workspace").then((module) => ({ default: module.CheckpointWorkspace })),
-);
-import { RecoveryAttentionBanner } from "./components/checkpoints/recovery-attention-banner";
 import type { ModelSettingsPanel } from "./components/settings/settings-workspace";
 const SettingsWorkspace = lazy(() =>
   import("./components/settings/settings-workspace").then((module) => ({ default: module.SettingsWorkspace })),
@@ -103,7 +99,7 @@ const AppUpdatePopup = lazy(() =>
 );
 import { hasTauriInternals } from "./lib/api/http";
 import type { AppUpdatePromptState, AppUpdateResult } from "./lib/api/app-update";
-import { useCheckpointWorkspaceController } from "./hooks/use-checkpoint-workspace-controller";
+import { useCheckpointViews } from "./features/checkpoints/use-checkpoint-views";
 import { useChatRunController, type QueuedTurn } from "./hooks/use-chat-run-controller";
 import { useChatSessions } from "./hooks/use-chat-sessions";
 import { useComposerDraft } from "./hooks/use-composer-draft";
@@ -1546,40 +1542,13 @@ export default function App() {
     setRuntimeNotice("");
   }, [activeChatId, editingMessage, setRuntimeNotice]);
   const {
-    checkpoints,
-    interruptedRecoveries,
-    workspaceRecoveries,
-    adjustmentCheckpoints,
-    checkpointPreview,
-    recoveryPreview,
-    adjustmentPreview,
-    loadingCheckpoints,
-    restoringCheckpointId,
-    recoveryBusyId,
-    adjustmentBusyId,
-    checkpointMessage,
-    recoveryMessage,
-    recoveryRecheckFailure,
-    adjustmentMessage,
     openCheckpoints,
     loadCheckpoints,
     loadInterruptedRecoveries,
-    previewCheckpoint,
-    restoreCheckpoint,
-    previewRecovery,
-    recheckRecovery,
-    closeRecoveryPreview,
-    restoreRecovery,
-    exportRecoveryBundle,
-    resolveRecovery,
-    createAdjustment,
-    renameAdjustment,
-    previewAdjustment,
-    selectAdjustment,
-    applyAdjustment,
-    overwriteAdjustment,
-    removeAdjustment,
-  } = useCheckpointWorkspaceController({
+    recoveryNotice,
+    renderCheckpointWorkspace,
+  } = useCheckpointViews({
+    developerOptionsEnabled,
     endpoint,
     runtimeConnected,
     activeView,
@@ -4756,16 +4725,7 @@ export default function App() {
             chatStorageRetrying={retryingChatStorage}
             chatStorageRetryUnavailable={chatStorageRetryUnavailable}
             chatStorageNeedsDoctor={chatStorageError?.kind === "blocked" || chatStorageError?.kind === "conflict"}
-            persistentNotice={<RecoveryAttentionBanner
-              recoveries={workspaceRecoveries}
-              busyId={recoveryBusyId}
-              recheckFailure={recoveryRecheckFailure}
-              developerOptionsEnabled={developerOptionsEnabled}
-              onRecheckRecovery={(recoveryId) => void recheckRecovery(recoveryId)}
-              onPreviewRecovery={previewRecovery}
-              onResolveRecovery={(recoveryId) => void resolveRecovery(recoveryId)}
-              onOpenCheckpoints={() => void openCheckpoints()}
-            />}
+            persistentNotice={recoveryNotice}
             onToggleTheme={() => setTheme(theme === "dark" ? "light" : "dark")}
             onOpenDoctor={() => void openDoctor()}
             onRetryStartupOrHealth={() => void retryStartupOrHealth()}
@@ -4842,43 +4802,10 @@ export default function App() {
               })}
             </Suspense>
           ) : activeView === "checkpoints" ? (
-            <Suspense fallback={<WorkspacePanelLoadingFallback />}>
-              <CheckpointWorkspace
-                key={workspaceProjectPath}
-                checkpoints={checkpoints}
-                interruptedRecoveries={interruptedRecoveries}
-                adjustmentCheckpoints={adjustmentCheckpoints}
-                selectedProjectPath={workspaceProjectPath}
-                canCreateAdjustment={hasScopedUnityProject}
-                preview={checkpointPreview}
-                recoveryPreview={recoveryPreview}
-                adjustmentPreview={adjustmentPreview}
-                loading={loadingCheckpoints}
-                restoringId={restoringCheckpointId}
-                recoveryBusyId={recoveryBusyId}
-                adjustmentBusyId={adjustmentBusyId}
-                message={checkpointMessage}
-                recoveryMessage={recoveryMessage}
-                adjustmentMessage={adjustmentMessage}
-                developerOptionsEnabled={developerOptionsEnabled}
-                onRefresh={() => void loadCheckpoints()}
-                onManageStorage={() => openSettingsSection("storage")}
-                onPreview={previewCheckpoint}
-                onRestore={restoreCheckpoint}
-                onPreviewRecovery={previewRecovery}
-                onCloseRecoveryPreview={closeRecoveryPreview}
-                onRestoreRecovery={restoreRecovery}
-                onExportRecoveryBundle={exportRecoveryBundle}
-                onResolveRecovery={resolveRecovery}
-                onCreateAdjustment={createAdjustment}
-                onPreviewAdjustment={previewAdjustment}
-                onSelectAdjustment={selectAdjustment}
-                onApplyAdjustment={applyAdjustment}
-                onOverwriteAdjustment={overwriteAdjustment}
-                onRenameAdjustment={renameAdjustment}
-                onDeleteAdjustment={removeAdjustment}
-              />
-            </Suspense>
+            renderCheckpointWorkspace({
+              canCreateAdjustment: hasScopedUnityProject,
+              onManageStorage: () => openSettingsSection("storage"),
+            })
           ) : activeView === "settings" ? (
             <Suspense fallback={<WorkspacePanelLoadingFallback />}>
               <SettingsWorkspace

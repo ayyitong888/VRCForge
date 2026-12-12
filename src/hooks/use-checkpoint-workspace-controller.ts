@@ -32,7 +32,7 @@ import type {
 
 type AdjustmentCheckpointPreview = AgentCheckpointPreview & { adjustmentCheckpoint?: AdjustmentCheckpoint };
 
-type UseCheckpointWorkspaceControllerParams = {
+export type UseCheckpointWorkspaceControllerParams = {
   endpoint: string;
   runtimeConnected: boolean;
   activeView: ActiveView;
@@ -68,17 +68,15 @@ export function useCheckpointWorkspaceController({
   const [recoveryMessage, setRecoveryMessage] = useState("");
   const [recoveryRecheckFailure, setRecoveryRecheckFailure] = useState<{ id: string; message: string }>();
   const [adjustmentMessage, setAdjustmentMessage] = useState("");
-  const checkpointPreviewCacheRef = useRef(new Map<string, AgentCheckpointPreview>());
-  const checkpointPreviewInflightRef = useRef(new Map<string, Promise<AgentCheckpointPreview>>());
   const projectScope = normalizeProjectPathKey(activeProjectPath);
   const scope = JSON.stringify([endpoint, projectScope]);
   const [displayedScope, setDisplayedScope] = useState(scope);
-  const scopeRef = useRef({ key: scope });
+  const scopeRef = useRef<{ key: string; previews: Map<string, Promise<AgentCheckpointPreview>> } | null>(null);
   const checkpointLoadVersion = useRef(0);
   const recoveryLoadVersion = useRef(0);
   const recoveryActionVersion = useRef(0);
   const recoveryPreviewRequest = useRef<AbortController | null>(null);
-  if (scopeRef.current.key !== scope) scopeRef.current = { key: scope };
+  if (scopeRef.current?.key !== scope) scopeRef.current = { key: scope, previews: new Map() };
   const requestScope = scopeRef.current;
   const inScope = () => scopeRef.current === requestScope;
 
@@ -184,15 +182,12 @@ export function useCheckpointWorkspaceController({
     setLoadingCheckpoints(true);
     setCheckpointMessage("");
     try {
-      const cached = checkpointPreviewCacheRef.current.get(checkpointId);
-      const pending = checkpointPreviewInflightRef.current.get(checkpointId);
-      const payload = cached || pending || previewRestoreCheckpoint(endpoint, checkpointId);
-      if (!cached && !pending) {
-        checkpointPreviewInflightRef.current.set(checkpointId, payload as Promise<AgentCheckpointPreview>);
+      let pending = requestScope.previews.get(checkpointId);
+      if (!pending) {
+        pending = previewRestoreCheckpoint(endpoint, checkpointId);
+        requestScope.previews.set(checkpointId, pending);
       }
-      const resolvedPayload = await payload;
-      checkpointPreviewCacheRef.current.set(checkpointId, resolvedPayload);
-      checkpointPreviewInflightRef.current.delete(checkpointId);
+      const resolvedPayload = await pending;
       if (!inScope()) return;
       setCheckpointPreview(resolvedPayload);
       setRecoveryPreview(null);
@@ -201,9 +196,11 @@ export function useCheckpointWorkspaceController({
         setCheckpointMessage(resolvedPayload.error || "Checkpoint preview unavailable; the checkpoint metadata is incomplete.");
       }
     } catch (cause) {
+      if (!inScope()) return;
+      requestScope.previews.delete(checkpointId);
       setCheckpointMessage(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      setLoadingCheckpoints(false);
+      if (inScope()) setLoadingCheckpoints(false);
     }
   }
 

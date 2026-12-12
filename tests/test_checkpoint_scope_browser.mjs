@@ -13,6 +13,7 @@ const bundle = await build({
       import { useState } from "react";
       import { createRoot } from "react-dom/client";
       import { initializeI18n } from "./src/i18n";
+      import { useCheckpointViews } from "./src/features/checkpoints/use-checkpoint-views";
       import { useCheckpointWorkspaceController } from "./src/hooks/use-checkpoint-workspace-controller";
       import { CheckpointWorkspace } from "./src/components/checkpoints/checkpoint-workspace";
       import { RecoveryAttentionBanner } from "./src/components/checkpoints/recovery-attention-banner";
@@ -87,6 +88,23 @@ const bundle = await build({
           <output id="scoped-error">{error}</output>
         </section>;
       }
+      function PreviewRace() {
+        const [path, setPath] = useState("E:/A");
+        const [view, setView] = useState("checkpoints");
+        const { recoveryNotice, renderCheckpointWorkspace } = useCheckpointViews({
+          developerOptionsEnabled: true,
+          endpoint: "http://preview.test", runtimeConnected: true, activeView: view,
+          activeProjectPath: path, setActiveView: setView, startRuntime: async () => null,
+          refresh: async () => {}, setError: noop,
+        });
+        return <section id="preview-race">
+          <button onClick={() => setPath("E:/B")}>Switch to B</button>
+          <button onClick={() => setView("chat")}>Back to chat</button>
+          {recoveryNotice}
+          {view === "checkpoints" && renderCheckpointWorkspace({ canCreateAdjustment: false, onManageStorage: noop })}
+        </section>;
+      }
+      window.mountPreviewRace = () => createRoot(document.getElementById("root")).render(<PreviewRace />);
       function Fixture() {
         const [preview, setPreview] = useState(null);
         const controller = useCheckpointWorkspaceController({endpoint: "http://checkpoint.test", runtimeConnected: false,
@@ -401,6 +419,40 @@ try {
   await recoveryBanner.waitFor({ state: "detached" });
   assert.equal(await recoveryArea.getByTestId("recovery-state").innerText(), "partial:partial:false:true");
   assert.deepEqual(recoveryRequests, ["preview", "preview", "preview", "preview", "restore", "resolve"]);
+  const previewCalls = [];
+  let releaseA;
+  const firstPreview = new Promise(resolve => { releaseA = resolve; });
+  const checkpoint = part => ({ id: "shared", ok: true, archiveFiles: ["Assets/" + part + ".mat"] });
+  await page.route("http://preview.test/**", route => {
+    const url = new URL(route.request().url());
+    if (route.request().method() === "POST") previewCalls.push(url.pathname);
+    if (url.pathname === "/api/app/checkpoints/shared/preview") {
+      if (previewCalls.length === 1) return releaseA(route);
+      return route.fulfill({ json: { ok: true, checkpoint: checkpoint("B") } });
+    }
+    const part = url.searchParams.get("projectRoot")?.split("/").pop();
+    return route.fulfill({ json: { ok: true, checkpoints: url.pathname === "/api/app/checkpoints" ? [checkpoint(part)] : [],
+      recoveries: [{ id: "notice", operationLabel: "Pending " + part, needsUserAttention: true }] } });
+  });
+  await page.setContent('<div id="root"></div>');
+  await page.evaluate(() => window.mountPreviewRace());
+  const race = page.locator("#preview-race");
+  const rows = race.locator("[data-vrcforge-checkpoint-list]");
+  await Promise.all([
+    page.waitForRequest("http://preview.test/api/app/checkpoints/shared/preview", { timeout: 3000 }),
+    rows.getByText(/A[.]mat/).click({ timeout: 3000 }),
+  ]);
+  const pendingA = await firstPreview;
+  await race.getByText("Switch to B").click();
+  await rows.getByText(/B[.]mat/).click({ timeout: 3000 });
+  await pendingA.fulfill({ json: { ok: true, checkpoint: checkpoint("A") } });
+  const heading = race.locator("[data-vrcforge-checkpoint-detail] h2").filter({ hasText: /[.]mat/ });
+  await heading.waitFor({ timeout: 3000 });
+  assert.match(await heading.innerText(), /B[.]mat/);
+  assert.deepEqual(previewCalls, Array(2).fill("/api/app/checkpoints/shared/preview"));
+  await race.getByText("Back to chat").click();
+  await race.locator("[data-vrcforge-recovery-attention-banner]").getByText("Pending B").waitFor({ timeout: 3000 });
+  console.log("PASS delayed A preview stays out of B, preview only, B reminder survives in chat");
 } finally {
   await browser.close();
 }
