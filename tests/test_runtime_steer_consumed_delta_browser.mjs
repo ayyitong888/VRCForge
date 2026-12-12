@@ -7,6 +7,8 @@ import { basename, dirname, join } from "node:path";
 
 const bundle = await build({
   stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
+import { useDesktopEvents } from "./src/app/desktop-events";
+import { deliver } from "./tests/fixtures/desktop-events.mjs";
 import React, { useCallback, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { applyRuntimeSteerConsumptionDelta, responseFromRuntimeTurnEvent, useQuestionContinuationActivity, useRuntimeTurnContinuationDelivery } from './src/hooks/use-runtime-turn-continuation';
@@ -45,7 +47,8 @@ function QuestionReplay() {
 }
 const questions = []; const runs = []; const settled = new Set();
 function Harness() {
- const latest = useRef(initial); const [chats, setChats] = useState([initial]);
+ const [chats, setChats] = useState(() => [JSON.parse(sessionStorage.getItem("savedChat")) || initial]);
+ const latest = useRef(chats[0]);
  const update = useCallback((id, updater) => {
   const updated = updater(latest.current); if (updated === latest.current) return false;
   const next = {...updated, items: stripSupersededStreamingItems(updated.items)};
@@ -55,10 +58,30 @@ function Harness() {
  const delta = useQuestionContinuationActivity({chats, questions, runs, updateChat: update, settledContinuationKeys: settled});
  const terminal = useRuntimeTurnContinuationDelivery({chats, updateChat: update, appendToChat: append, onContinuation: () => { window.terminalCalls++; }});
  window.terminalCalls ??= 0;
- window.receipt = () => delta({type: 'agentRuntimeDelta', sessionId: 'session', clientTurnId: 'active-turn', consumedSteerInputIds: ['confirmed-input']});
- window.wrongSession = () => delta({type: 'agentRuntimeDelta', sessionId: 'other-session', clientTurnId: 'active-turn', consumedSteerInputIds: ['pending-input']});
+ window.receiptLog ??= [];
+ useDesktopEvents(location.origin, {
+   applyRuntimeDelta: () => true,
+   applyQuestionRuntimeDelta: delta,
+   applyExternalRuntimeDelta: () => {},
+   applyFollowupReceipt: receipt => window.receiptLog.push(["followup", receipt.turnId]),
+   patchRuntimeRun: patch => window.receiptLog.push(["patch", patch.turnId, patch.status]),
+   deliverRuntimeTurnContinuation: (receipt, live) => {
+     window.receiptLog.push(["deliver", receipt.turnId, live]);
+     terminal(receipt, live);
+   },
+   notifyPendingAgentQuestions: questions => window.receiptLog.push(["notify", ...questions.map(q => q.questionId)]),
+   upsertAgentQuestion: (q, live) => window.receiptLog.push(["question", q.questionId, live]),
+   refreshBootstrap: () => {}, refreshRuntimeRuns: () => {},
+ });
+ window.receipt = () => deliver({type: 'agentRuntimeDelta', sessionId: 'session', clientTurnId: 'active-turn', consumedSteerInputIds: ['confirmed-input']});
+ window.wrongSession = () => deliver({type: 'agentRuntimeDelta', sessionId: 'other-session', clientTurnId: 'active-turn', consumedSteerInputIds: ['pending-input']});
+ window.dispatchCancel = () => {
+   deliver({type:"agentRuntimeCancel", payload:{event:{sessionId:"other",turnId:"other-turn"}}});
+   deliver({type:"agentQuestions", question:{questionId:"first"}});
+   deliver({type:"agentQuestions", questions:[{questionId:"second"}, {questionId:"third"}]});
+ };
  window.finish = () => { update('chat', current => ({...current, items: current.items.filter(item => item.type !== 'streaming')})); };
- window.terminal = () => terminal({schema: 'vrcforge.runtime_turn_event.v1', continuationSource: 'foreground_completed', sessionId: 'session', turnId: 'server-turn', clientTurnId: 'active-turn', consumedSteerInputIds: ['confirmed-input'], plan: {reply: 'Final response', nextStep: 'done'}});
+ window.terminal = () => deliver({type:'agentRuntimeTurn', payload:{schema: 'vrcforge.runtime_turn_event.v1', continuationSource: 'foreground_completed', sessionId: 'session', turnId: 'server-turn', clientTurnId: 'active-turn', consumedSteerInputIds: ['confirmed-input'], plan: {reply: 'Final response', nextStep: 'done'}}});
  const projection = projectConversationSteeringMessages(chats[0].items);
  const owner = chats[0].items.find(item => item.type === 'streaming' && item.clientTurnId === 'active-turn');
  window.projectedSteers = projection.messagesByTurn.get(owner)?.map(item => item.id) || [];
@@ -101,8 +124,8 @@ function ContinuationSteeringReplay() {
     })}</div>;
   });
 }
-void initializeI18n().then(() => createRoot(document.getElementById('root')).render(<><Harness /><QuestionReplay /><ContinuationSteeringReplay /></>));
-` }, bundle: true, write: false, format: "iife", platform: "browser", jsx: "automatic",
+void initializeI18n().then(() => createRoot(document.getElementById('root')).render(<React.StrictMode><Harness /><QuestionReplay /><ContinuationSteeringReplay /></React.StrictMode>));
+` }, alias: { "@tauri-apps/api/event": "./tests/fixtures/desktop-events.mjs" }, bundle: true, write: false, format: "iife", platform: "browser", jsx: "automatic",
  plugins: process.env.VRCFORGE_STEER_CALLER_BASELINE ? [{name:'original-callers',setup(build) {
    build.onLoad({filter: /(?:conversation-card\.tsx|chat-steering-projection\.ts)$/}, async args => ({
      contents: await readFile(join(process.env.VRCFORGE_STEER_CALLER_BASELINE,basename(args.path)),'utf8'),
@@ -177,6 +200,12 @@ try {
   assert.equal(await page.evaluate(() => window.terminalCalls), 0);
   await page.evaluate(() => { window.wrongSession(); window.receipt(); });
   assert.equal(await page.locator('[data-id="pending"]').getAttribute('data-status'), 'steering');
+  await page.evaluate(() => sessionStorage.setItem("savedChat", JSON.stringify(window.chat)));
+  await page.reload();
+  await page.waitForFunction(() => typeof window.receipt === "function");
+  assert.deepEqual(await page.evaluate(() => window.projectedSteers), ["confirmed"]);
+  assert.equal(await page.locator('[data-id="confirmed"][data-status="ordinary"]').count(), 1);
+  assert.equal(await page.locator('[data-id="pending"][data-status="steering"]').count(), 1);
   await page.evaluate(() => window.finish());
   await page.waitForFunction(() => !document.querySelector('[data-stop]'));
   await page.evaluate(() => window.terminal());
@@ -190,6 +219,15 @@ try {
   ], 'consumed input belongs between the earlier commentary and its visible response');
   assert.equal(await questionReplay.locator('[data-chat-steering-message]').count(), 1, 'consumed input appears once inside the continuation');
   assert.equal(await questionReplay.locator('[data-user-message-status="steering"]').count(), 1, 'pending input stays pending outside the continuation');
+  const replyId = await page.locator('[data-kind="agent"]').getAttribute('data-id');
+  assert.equal(replyId, "runtime-reply-active-turn", "live continuation uses the app-owned ID without a secret prefix");
+  await page.evaluate(() => window.dispatchCancel());
+  assert.deepEqual(await page.evaluate(() => window.receiptLog), [
+    ["followup", "server-turn"], ["patch", "server-turn", undefined], ["deliver", "server-turn", true],
+    ["patch", "other-turn", "cancel_requested"],
+    ["notify", "first"], ["question", "first", true],
+    ["notify", "second", "third"], ["question", "second", true], ["question", "third", true],
+  ]);
   await replayContinuationSteering(page);
   await replayContinuationReceiptReplacement(browser, `http://127.0.0.1:${server.address().port}`);
   console.log('live consumed-ID delta: pending becomes ordinary; active stream/Stop remain; unconfirmed retained; final still delivered');

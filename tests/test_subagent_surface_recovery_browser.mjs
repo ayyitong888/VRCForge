@@ -352,6 +352,8 @@ try {
         metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
         transformCallback(callback) { callbacks.set(++nextId, callback); return nextId; },
         async invoke(command, args) {
+          if (command === "fetch_runtime_continuations") window.continuationReads = (window.continuationReads || 0) + 1;
+          if (command === "send_agent_message") window.messageWrites = (window.messageWrites || 0) + 1;
           if (command === "plugin:event|listen") { listeners.set(++nextId, args); return nextId; }
           if (command === "start_backend") return { mode: "attached", started: true, endpoint: base, message: "fixture" };
           if (command === "take_pending_vsk_paths") return [];
@@ -969,11 +971,16 @@ try {
     await page.evaluate((name) => window.subAgentEvent(name, { status: "connected" }), signal);
     await waitFor(() => snapshots.at(-1)?.revisions.length === 0, "list starts empty");
     await page.evaluate((name) => window.subAgentEvent(name, { status: "disconnected" }), signal);
+    await page.waitForFunction(() => window.continuationReads > 0);
+    const reads = await page.evaluate(() => window.continuationReads);
     tasks = [done];
     detail = done;
     await page.evaluate((name) => window.subAgentEvent(name, { status: "connected" }), signal);
+    await page.waitForFunction(count => window.continuationReads > count, reads);
     const panel = await openThread(page);
     await panel.getByText("Completed", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.continuationReads), reads + 1);
+    assert.equal(await page.evaluate(() => window.messageWrites || 0), 0);
     await page.close();
   }
 

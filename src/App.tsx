@@ -6,6 +6,7 @@ import { agentRelaySource, displayedUserMessageText, goalRunTrigger, isAgentRela
 import { conversationQuoteFromSelection, dismissConversationQuoteOnOutsidePointerDown } from "./lib/chat-selection-quote";
 import { hasRecentConnectorSelfTest } from "./lib/connector-verification";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { useDesktopEvents } from "./app/desktop-events";
 import { listen } from "@tauri-apps/api/event";
 import {
   Camera,
@@ -129,7 +130,7 @@ import {
   type BackendStartupStatus,
 } from "./lib/startup-splash";
 import { useDashboardProjectSelection } from "./hooks/use-dashboard-project-selection";
-import { finalizeInterruptedStreamingTurn, type AgentRuntimeDeltaEvent } from "./lib/chat-streaming";
+import { finalizeInterruptedStreamingTurn } from "./lib/chat-streaming";
 import { isUnstartedChat } from "./lib/chat-thread";
 import { chatTurnFields, subAgentLifecycleItems } from "./lib/chat-timeline-presentation";
 import { chatStorageValuesEqual } from "./lib/chat-storage-reconcile";
@@ -231,17 +232,6 @@ type BackendStartResult = {
   mode: string;
   message: string;
   startupStatus?: BackendStartupStatus;
-};
-
-type BackendEventMessage = {
-  type?: string;
-  originId?: string;
-  sessionId?: string;
-  turnId?: string;
-  clientTurnId?: string;
-  textDelta?: string;
-  done?: boolean;
-  payload?: unknown;
 };
 
 type EditingMessageDraft = {
@@ -446,9 +436,6 @@ export default function App() {
   const bootstrapSilentPendingTargetRef = useRef<string | null>(null);
   const bootstrapSilentActiveTargetRef = useRef<string | null>(null);
   const previousChatRunSendingRef = useRef<{ endpoint: string; sending: boolean } | null>(null);
-  const desktopEventBootstrapTimerRef = useRef<number | null>(null);
-  const desktopEventRuntimeTimerRef = useRef<number | null>(null);
-  const desktopEventSubAgentTimerRef = useRef<number | null>(null);
   const subAgentListRequestRef = useRef(0);
   const appliedSubAgentListRequestRef = useRef(0);
   const subAgentParentChatRef = useRef("");
@@ -936,7 +923,6 @@ export default function App() {
     },
   });
   const [continuationReconnect, setContinuationReconnect] = useState(0);
-  const eventBridgeDisconnected = useRef(false);
   useEffect(() => {
     if (!runtimeConnected || !chatStorageReady) return;
     const controller = new AbortController();
@@ -2143,201 +2129,34 @@ export default function App() {
     });
   }, [endpoint, notifyPendingAgentQuestions, runtimeConnected, upsertAgentQuestion]);
 
-  useEffect(() => {
-    if (!runtimeConnected || !isTauriRuntime()) {
-      return;
-    }
-    let active = true;
-    let unlistenBackendEvent: (() => void) | null = null;
-    let unlistenBackendStatus: (() => void) | null = null;
-    const runtimeEvents = new Set([
-      "agentApprovals",
-      "agentDesktopActions",
-      "agentGoalBackground",
-      "agentGoals",
-      "agentMemory",
-      "agentMemoryReview",
-      "agentProgress",
-      "agentQuestions",
-      "agentPermission",
-      "agentRecoveries",
-      "agentRuntimeCancel",
-      "agentRuntimeQueue",
-      "agentRuntimeRuns",
-      "agentRuntimeTurn",
-    ]);
-    const bootstrapEvents = new Set(["advancedSettings", "agentApprovals", "agentPermission", "agentQuestions", "agentRuntimeCancel", "agentRuntimeTurn", "config", "hello", "projects", "state", "unity_status"]);
-    const scheduleBootstrapRefresh = () => {
-      if (desktopEventBootstrapTimerRef.current !== null) {
-        window.clearTimeout(desktopEventBootstrapTimerRef.current);
-      }
-      desktopEventBootstrapTimerRef.current = window.setTimeout(() => {
-        desktopEventBootstrapTimerRef.current = null;
-        if (active) {
-          void refreshSilently();
-        }
-      }, 200);
-    };
-    const scheduleRuntimeRefresh = () => {
-      if (desktopEventRuntimeTimerRef.current !== null) {
-        window.clearTimeout(desktopEventRuntimeTimerRef.current);
-      }
-      desktopEventRuntimeTimerRef.current = window.setTimeout(() => {
-        desktopEventRuntimeTimerRef.current = null;
-        if (active) {
-          void refreshRuntimeRuns(false);
-        }
-      }, 150);
-    };
-    const scheduleSubAgentRefresh = () => {
-      if (desktopEventSubAgentTimerRef.current !== null) {
-        window.clearTimeout(desktopEventSubAgentTimerRef.current);
-      }
-      desktopEventSubAgentTimerRef.current = window.setTimeout(() => {
-        desktopEventSubAgentTimerRef.current = null;
-        if (active) {
-          void loadSubAgents(false);
-        }
-      }, 200);
-    };
-    void listen<BackendEventMessage>("vrcforge-backend-event", (event) => {
-      const eventType = typeof event.payload?.type === "string" ? event.payload.type : "";
-      if (!eventType) {
-        return;
-      }
-      if (eventType === "agentConnection") {
-        const { component } = event.payload.payload as { component: AppBootstrap["health"]["components"][string] };
-        setBootstrap((current) => current ? {
-          ...current,
-          health: {
-            ...current.health,
-            components: { ...current.health.components, externalAgentConnection: component },
-          },
-        } : current);
-        return;
-      }
-      if (eventType === "agentRuntimeDelta") {
-        const delta = event.payload as AgentRuntimeDeltaEvent;
-        if (applyRuntimeDelta(delta) && !delta.consumedSteerInputIds?.length) return;
-        applyQuestionRuntimeDelta(delta);
-        applyExternalRuntimeDelta(delta);
-        return;
-      }
-      if (eventType === "agentRuntimeTurn") {
-        const receipt = event.payload?.payload as RuntimeTurnEvent | undefined;
-        if (receipt) {
-          applyFollowupReceiptRef.current(receipt);
-          if (receipt.sessionId && (receipt.turnId || receipt.clientTurnId)) {
-            const nextStep = String(receipt.plan?.nextStep || "").toLowerCase();
-            const terminalStatus = receipt.status || (nextStep === "cancelled" ? "cancelled" : undefined);
-            patchRuntimeRun({
-              sessionId: receipt.sessionId,
-              turnId: receipt.turnId,
-              clientTurnId: receipt.clientTurnId,
-              status: terminalStatus,
-              nextStep: receipt.plan?.nextStep,
-              dispatchStopped: receipt.dispatchStopped,
-              unityWriteMayHaveExecuted: receipt.unityWriteMayHaveExecuted,
-              completedAt: receipt.completedAt,
-            });
-          }
-        }
-        deliverRuntimeTurnContinuation(receipt, true);
-      }
-      if (eventType === "agentRuntimeCancel") {
-        const outer = (event.payload ?? {}) as Record<string, unknown>;
-        const nested = (outer.payload && typeof outer.payload === "object" ? outer.payload : outer) as Record<string, unknown>;
-        const cancelEvent = (nested.event && typeof nested.event === "object" ? nested.event : nested) as Record<string, unknown>;
-        const cancelSessionId = String(cancelEvent.sessionId || nested.sessionId || "").trim();
-        const cancelTurnId = String(cancelEvent.turnId || nested.turnId || "").trim();
-        const cancelClientTurnId = String(cancelEvent.clientTurnId || nested.clientTurnId || "").trim();
-        if (cancelSessionId && (cancelTurnId || cancelClientTurnId)) {
-          patchRuntimeRun({
-            sessionId: cancelSessionId,
-            turnId: cancelTurnId || undefined,
-            clientTurnId: cancelClientTurnId || undefined,
-            status: String(nested.alreadyTerminal ? nested.status : nested.status || cancelEvent.status || "cancel_requested"),
-            dispatchStopped: nested.dispatchStopped === true || cancelEvent.dispatchStopped === true,
-            unityWriteMayHaveExecuted: nested.unityWriteMayHaveExecuted === true || cancelEvent.unityWriteMayHaveExecuted === true,
-          });
-        }
-      }
-      if (eventType === "chatStorageChanged") {
-        notifyChatStorageChanged(event.payload?.originId);
-      }
-      if (eventType === "agentQuestions") {
-        const payload = event.payload as { question?: AgentQuestion; questions?: AgentQuestion[] } | undefined;
-        const questions = Array.isArray(payload?.questions) ? payload.questions : payload?.question ? [payload.question] : [];
-        notifyPendingAgentQuestions(questions);
-        questions.forEach((question) => upsertAgentQuestion(question, true));
-      }
-      if (eventType === "agentRecoveries" || eventType === "unity_status") {
-        void loadInterruptedRecoveries();
-      }
-      if (bootstrapEvents.has(eventType)) {
-        scheduleBootstrapRefresh();
-      }
-      if (runtimeEvents.has(eventType)) {
-        scheduleRuntimeRefresh();
-      }
-      if (eventType === "agentGoalBackground") {
-        setBackgroundGoalRefreshSignal((current) => current + 1);
-      }
-      if (eventType === "agentRuntimeQueue") {
-        setRuntimeQueueVersion((current) => current + 1);
-      }
-      if (eventType === "agentMemoryReview") {
-        setMemoryReviewRefreshSignal((current) => current + 1);
-      }
-      if (eventType === "subAgentTasks") {
-        scheduleSubAgentRefresh();
-      }
-    })
-      .then((unlisten) => {
-        if (active) {
-          unlistenBackendEvent = unlisten;
-        } else {
-          unlisten();
-        }
-      })
-      .catch(() => undefined);
-    void listen<{ status?: string }>("vrcforge-backend-event-status", (event) => {
-      const status = event.payload?.status;
-      if (status === "disconnected" || status === "connect_failed") eventBridgeDisconnected.current = true;
-      if (status === "connected") {
-        if (eventBridgeDisconnected.current) {
-          eventBridgeDisconnected.current = false;
-          setContinuationReconnect((value) => value + 1);
-        }
-        scheduleSubAgentRefresh();
-      }
-    })
-      .then((unlisten) => {
-        if (active) {
-          unlistenBackendStatus = unlisten;
-        } else {
-          unlisten();
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-      unlistenBackendEvent?.();
-      unlistenBackendStatus?.();
-      if (desktopEventBootstrapTimerRef.current !== null) {
-        window.clearTimeout(desktopEventBootstrapTimerRef.current);
-        desktopEventBootstrapTimerRef.current = null;
-      }
-      if (desktopEventRuntimeTimerRef.current !== null) {
-        window.clearTimeout(desktopEventRuntimeTimerRef.current);
-        desktopEventRuntimeTimerRef.current = null;
-      }
-      if (desktopEventSubAgentTimerRef.current !== null) {
-        window.clearTimeout(desktopEventSubAgentTimerRef.current);
-        desktopEventSubAgentTimerRef.current = null;
-      }
-    };
-  }, [runtimeConnected, endpoint, sessionId, activeRuntimeProjectPath, activeProjectPath, workspaceDiffReviewOpen, deliverRuntimeTurnContinuation, applyQuestionRuntimeDelta, applyExternalRuntimeDelta, patchRuntimeRun]);
+  useDesktopEvents(runtimeConnected && isTauriRuntime() ? endpoint : null, {
+    updateAgentConnection(component) {
+      setBootstrap((current) => current ? {
+        ...current,
+        health: {
+          ...current.health,
+          components: { ...current.health.components, externalAgentConnection: component },
+        },
+      } : current);
+    },
+    applyRuntimeDelta,
+    applyQuestionRuntimeDelta,
+    applyExternalRuntimeDelta,
+    applyFollowupReceipt,
+    patchRuntimeRun,
+    deliverRuntimeTurnContinuation,
+    notifyChatStorageChanged,
+    notifyPendingAgentQuestions,
+    upsertAgentQuestion,
+    loadInterruptedRecoveries,
+    refreshBootstrap: refreshSilently,
+    refreshRuntimeRuns: () => refreshRuntimeRuns(false),
+    refreshSubAgents: () => loadSubAgents(false),
+    backgroundGoalsChanged: () => setBackgroundGoalRefreshSignal((current) => current + 1),
+    runtimeQueueChanged: () => setRuntimeQueueVersion((current) => current + 1),
+    memoryReviewChanged: () => setMemoryReviewRefreshSignal((current) => current + 1),
+    resumeContinuations: () => setContinuationReconnect((value) => value + 1),
+  });
 
   useEffect(() => {
     if (!runtimeConnected || bootstrap?.health.deferredDiagnostics !== true) {

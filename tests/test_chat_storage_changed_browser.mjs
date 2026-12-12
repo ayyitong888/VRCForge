@@ -7,11 +7,11 @@ import { build } from "esbuild";
 import jsonPatch from "fast-json-patch";
 const require=createRequire(import.meta.url);
 const {chromium}=require(process.env.VRCFORGE_PLAYWRIGHT_PATH||"playwright");
-const app=readFileSync("src/App.tsx","utf8");
 const chatActions=readFileSync("backend/application/chats.py","utf8");
-assert.match(app,/if \(eventType === "chatStorageChanged"\) \{\s*notifyChatStorageChanged\(event\.payload\?\.originId\);\s*\}/);
 assert.match(chatActions,/async def write_chat_transcripts[\s\S]*?await self\.broadcast\("chatStorageChanged", \{"source": "app", "originId": request\.chat_origin_id\}\)/);
 const bundle=await build({stdin:{resolveDir:process.cwd(),loader:"tsx",contents:`
+import { useDesktopEvents } from "./src/app/desktop-events";
+import { deliver } from "./tests/fixtures/desktop-events.mjs";
 import React from 'react';import {createRoot} from 'react-dom/client';
 import i18n from 'i18next';import {initReactI18next} from 'react-i18next';
 import {useChatSessions} from './src/hooks/use-chat-sessions';
@@ -21,7 +21,8 @@ const noop=()=>{};const paths=[];const initial={chats:[],activeChatId:''};
 function Fixture(){const sessions=useChatSessions({endpoint:location.origin,activeView:'chat',runtimeConnected:true,
 projectPrefsReady:true,projectPaths:paths,customProjectPaths:paths,activeProjectPath:'',setActiveProjectPath:noop,
 setActiveView:noop,setError:noop,expandProjectGroup:noop,initialChatState:initial});
-window.notify=sessions.notifyChatStorageChanged;
+useDesktopEvents(location.origin,{notifyChatStorageChanged:sessions.notifyChatStorageChanged});
+window.notify=originId=>deliver({type:"chatStorageChanged",originId});
 window.originId=chatStorageOriginId();
 window.persist=sessions.persistChatsNow;
 window.sessions=sessions;
@@ -38,7 +39,7 @@ window.startSubAgentContinuation=()=>sessions.updateChat('chat',chat=>({...chat,
 ]}));
 return <pre id="state">{JSON.stringify({ready:sessions.chatStorageReady,chats:sessions.chats,display:sessions.displayChat,blocked:sessions.chatPersistenceBlocked})}</pre>}
 const root=createRoot(document.getElementById('root'));root.render(<Fixture/>);window.unmount=()=>root.unmount();
-`},bundle:true,write:false,format:"esm",jsx:"automatic",define:{"process.env.NODE_ENV":'"test"'},plugins:(process.env.VRCFORGE_TEST_LEGACY_CHAT_ECHO==="1"||process.env.VRCFORGE_TEST_LEGACY_CHAT_RELOAD_QUEUE==="1")?[{
+`},alias: { "@tauri-apps/api/event": "./tests/fixtures/desktop-events.mjs" }, bundle:true,write:false,format:"esm",jsx:"automatic",define:{"process.env.NODE_ENV":'"test"'},plugins:(process.env.VRCFORGE_TEST_LEGACY_CHAT_ECHO==="1"||process.env.VRCFORGE_TEST_LEGACY_CHAT_RELOAD_QUEUE==="1")?[{
 name:"legacy-chat-storage-control",setup(builder){builder.onLoad({filter:/use-chat-sessions\.ts$/},async(args)=>{
 let contents=readFileSync(args.path,"utf8");
 if(process.env.VRCFORGE_TEST_LEGACY_CHAT_ECHO==="1")contents=contents.replace("    if (originId && originId === chatStorageOriginId()) return;\n","");
