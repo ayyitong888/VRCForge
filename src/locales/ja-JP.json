@@ -1778,6 +1778,7 @@
     "resultUnavailable": "タスクの結果を読み込めませんでした。結果が必要な場合はタスクを再実行してください。",
     "parentContinuation": "親タスクへの返却",
     "parentTaskSource": "メインアシスタントからの委任",
+    "retryAsNewTask": "新しいタスクとして再試行",
     "retryTaskSource": "再実行",
     "revision": "リビジョン",
     "lastUpdated": "最終更新",

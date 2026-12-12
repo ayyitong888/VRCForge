@@ -1778,6 +1778,7 @@
     "resultUnavailable": "無法載入任務結果。如果仍需要該結果，請重新執行任務。",
     "parentContinuation": "父任務回灌",
     "parentTaskSource": "主助理委派",
+    "retryAsNewTask": "作為新任務重試",
     "retryTaskSource": "重新執行",
     "revision": "修訂版本",
     "lastUpdated": "最近更新",

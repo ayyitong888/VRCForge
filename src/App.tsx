@@ -74,7 +74,6 @@ const SubAgentPanel = lazy(() =>
   import("./components/subagents/sub-agent-panel").then((module) => ({ default: module.SubAgentPanel })),
 );
 import { SubAgentSidebar } from "./components/subagents/sub-agent-sidebar";
-import type { SubAgentTimelineCache } from "./components/subagents/sub-agent-conversation";
 import { type UserAttachmentSource } from "./components/runtime/project-workbench-sections";
 import { useApprovalExecution } from "./hooks/use-approval-execution";
 import { useAppUpdate } from "./hooks/use-app-update";
@@ -112,7 +111,6 @@ import { useWindowTheme } from "./features/theme/use-window-theme";
 import { TEMP_CHATS_COLLAPSE_KEY, type ActiveView } from "./lib/app-view";
 import { runtimePendingItems } from "./features/runtime/runtime-pending-items";
 import { approvalBelongsToRuntimeScope, filterQuestionsForRuntimeScope, pendingApprovalOwner, pendingApprovalReviewTarget, pendingQuestionReviewTargets, questionBelongsToRuntimeScope, questionContinuationOwner, runtimeProgressOwner, runtimeReviewTargets, runtimeTurnItemForChat } from "./lib/runtime-scope";
-import { replyToSessionHandoff } from "./lib/api/session-handoff";
 import { useTrayAndQuit } from "./app/shell/use-tray-and-quit";
 import {
   DEVELOPER_OPTIONS_ENABLED_KEY,
@@ -131,8 +129,7 @@ import { useDashboardProjectSelection } from "./app/navigation/use-dashboard-pro
 import { useChatNavigation } from "./app/navigation/use-chat-navigation";
 import { finalizeInterruptedStreamingTurn } from "./lib/chat-streaming";
 import { isUnstartedChat } from "./lib/chat-thread";
-import { chatTurnFields, subAgentLifecycleItems } from "./lib/chat-timeline-presentation";
-import { chatStorageValuesEqual } from "./lib/chat-storage-reconcile";
+import { chatTurnFields } from "./lib/chat-timeline-presentation";
 import { runtimeActivityCancelTarget, runtimeActivityOwner, useRuntimeTurnActivity } from "./hooks/use-runtime-turn-activity";
 import { isExternalRuntimeStream, markRuntimeStreamStopping } from "./lib/runtime-stream-owner";
 import {
@@ -159,31 +156,26 @@ import { localizeRuntimeHealthMessage } from "./lib/runtime-workspace-view";
 import { resolveRuntimeAuthorizationStatus } from "./lib/runtime-authorization-status";
 import { useApprovalNotifications } from "./features/attention/use-approval-notifications";
 import { useNotificationActions } from "./features/attention/use-notification-actions";
-import { displaySubAgentStatus, subAgentStatusTone } from "./lib/subagent-ui";
 import {
   createMarkdownSmokeChatState,
   createSubAgentContextSmokeTask,
   isMarkdownSmokeMode,
 } from "./lib/markdown-smoke";
 import { delegateMaterials, parseDelegateCommand } from "./lib/subagent-delegate";
-import { isMergedAdopted, isParentDeliveryPending, subAgentAdoptedHistoryItem } from "./lib/subagent-merge";
-import { combineSubAgentLists, latestSubAgentTask, pickSubAgentName, reconcileSelectedSubAgent, reconcileSubAgentList, updateSubAgentList } from "./lib/subagent-state";
+import { isParentDeliveryPending } from "./lib/subagent-merge";
+import { subAgentCreation } from "./features/subagents/create-sub-agent";
+import { useSubAgentTasks } from "./features/subagents/use-sub-agent-tasks";
+import { useSubAgentDelivery } from "./app/flows/use-sub-agent-delivery";
 import {
   AgentApproval,
   AgentProgress,
   AgentQuestion,
   AgentRuntimeResponse,
   AgentReasoningTrace,
-  SubAgentTask,
-  SubAgentTaskList,
-  ApiError,
   AdvancedSettingsState,
-  acknowledgeSubAgentHandoff,
   answerAgentQuestion,
-  cancelSubAgent,
   createAgentGoal,
   createAgentMemory,
-  createSubAgent,
   fetchRuntimeContinuations,
   ExecutionMode,
   PermissionState,
@@ -191,12 +183,8 @@ import {
   fetchAgentGoals,
   fetchAgentMemory,
   fetchAgentQuestions,
-  fetchSubAgent,
-  fetchSubAgents,
-  mergeSubAgent,
   requestAgentDesktopAction,
   requestAgentRunCancel,
-  resumeSubAgent,
   updatePermission,
   updateAdvancedSettings,
 } from "./lib/api";
@@ -296,33 +284,8 @@ export default function App() {
   const [sidebarsVisible, setSidebarsVisible] = useState(false);
   const [leftSidebarMounted, setLeftSidebarMounted] = useState(false);
   const [rightSidebarMounted, setRightSidebarMounted] = useState(false);
-  const [subAgentList, setSubAgentList] = useState<SubAgentTaskList | null>(() =>
-    initialSubAgentTask
-      ? {
-          ok: true,
-          schema: "vrcforge.sub_agent_tasks.v1",
-          tasks: [initialSubAgentTask],
-          count: 1,
-          roles: [
-            {
-              id: "selected_context_review",
-              title: "Selected context review",
-              description: "Open a scoped read-only sub-agent thread from selected chat text.",
-              toolProfile: "read-only",
-              readOnly: true,
-            },
-          ],
-          maxConcurrent: 5,
-          runningCount: 0,
-        }
-      : null,
-  );
-  const [subAgentError, setSubAgentError] = useState("");
-  const [subAgentListRead, setSubAgentListRead] = useState<{ parentChatId: string; error: string } | null>(null);
-  const [selectedSubAgent, setSelectedSubAgent] = useState<SubAgentTask | null>(() => initialSubAgentTask);
   const [selectedSubAgentPanelOpen, setSelectedSubAgentPanelOpen] = useState(() => Boolean(initialSubAgentTask));
   const [subAgentSidebarOpen, setSubAgentSidebarOpen] = useState(() => Boolean(initialSubAgentTask));
-  const [subAgentActionBusyTaskIds, setSubAgentActionBusyTaskIds] = useState<Set<string>>(() => new Set());
   const [pendingQuestionReply, setPendingQuestionReply] = useState<{ chatId: string; questionId: string } | null>(null);
   const [dismissedQuestionIds, setDismissedQuestionIds] = useState<Set<string>>(() => new Set());
   const replySubmitInFlightRef = useRef(false);
@@ -332,15 +295,7 @@ export default function App() {
   const scrollToConversationMessage = useCallback((itemId: string) => Boolean(conversationViewportRef.current?.scrollToMessage(itemId)), []);
   const projectInitRef = useRef(false);
   const refreshRuntimeRunsRef = useRef<(includeEvents?: boolean, target?: string) => Promise<void>>(async () => undefined);
-  const subAgentTasksRef = useRef<SubAgentTask[]>(initialSubAgentTask ? [initialSubAgentTask] : []);
   const previousChatRunSendingRef = useRef<{ endpoint: string; sending: boolean } | null>(null);
-  const subAgentListRequestRef = useRef(0);
-  const appliedSubAgentListRequestRef = useRef(0);
-  const subAgentParentChatRef = useRef("");
-  const subAgentHandoffBusyRef = useRef(new Set<string>());
-  const subAgentActionBusyRef = useRef(new Set<string>());
-  const subAgentInspectRequestRef = useRef(0);
-  const subAgentSelectionIntentRef = useRef(initialSubAgentTask?.id || "");
   const selectionMenuRef = useRef<HTMLDivElement | null>(null);
   const {
     endpoint, bootstrap, cachedProjectSnapshot, runtimeConnected, backgroundRuntimeReady,
@@ -351,14 +306,7 @@ export default function App() {
   } = useRuntimeConnection({
     setError,
     actionErrorMessage,
-    onEndpointChanged() {
-      setSubAgentList(null);
-      setSubAgentListRead(null);
-      setSubAgentError("");
-      setSelectedSubAgent(null);
-      setSelectedSubAgentPanelOpen(false);
-      subAgentSelectionIntentRef.current = "";
-    },
+    onEndpointChanged: () => resetSubAgents(),
   });
   const loading = startingRuntime || savingPermission;
   const permission = bootstrap?.permission;
@@ -682,40 +630,44 @@ export default function App() {
     () => new Map(sidebarChats.flatMap(chat => chat.title?.trim() ? [[chat.id, chat.title]] : [])),
     [sidebarChats],
   );
-  const sessionHandoff = useSessionHandoff(endpoint);
-  const handoffTargetChats = useMemo(() => {
-    const sourceScope = normalizeProjectPathKey(displayChat?.projectPath || "");
-    return sidebarChats
-      .filter((chat) => chat.id !== activeChatId && normalizeProjectPathKey(chat.projectPath || "") === sourceScope)
-      .map((chat) => ({ id: chat.id, title: chat.title || t("header.currentSession") }));
-  }, [displayChat?.projectPath, activeChatId, sidebarChats, t]);
-  const updateHandoffCardStatus = async (handoffId: string, status: string) => {
-    if (!activeChatId) return;
-    const owner = await loadChatOwner(activeChatId).catch((cause) => {
-      reportChatSaveError(cause);
-      return undefined;
-    });
-    if (!owner) return;
-    updateChat(activeChatId, (chat) => ({
-      ...chat,
-      items: chat.items.map((item) => item.type === "handoff_card" && item.handoffId === handoffId ? { ...item, status } : item),
-    }));
-  };
-  const acceptSessionHandoff = (handoffId: string) => { void sessionHandoff.accept(handoffId).then(() => updateHandoffCardStatus(handoffId, "materialized")); };
-  const dismissSessionHandoff = (handoffId: string) => { void sessionHandoff.dismiss(handoffId).then(() => updateHandoffCardStatus(handoffId, "dismissed")); };
-  const pauseSessionHandoff = (handoffId: string) => { void sessionHandoff.pause(handoffId).then(() => updateHandoffCardStatus(handoffId, "paused")); };
-  const resumeSessionHandoff = (handoffId: string) => { void sessionHandoff.resume(handoffId).then(() => updateHandoffCardStatus(handoffId, "pending_review")); };
-  const replySessionHandoff = (handoffId: string, text: string) => {
-    const card = displayChat?.items.find((item) => item.type === "handoff_card" && item.handoffId === handoffId);
-    if (!card || card.type !== "handoff_card" || !card.sourceChatId || !card.targetChatId) return;
-    void replyToSessionHandoff(endpoint, card.targetChatId, card.sourceChatId, handoffId, text);
-  };
+  const sessionHandoff = useSessionHandoff(endpoint, {
+    activeChatId: displayChat?.id || activeChatId,
+    displayChat: displayChat ?? undefined,
+    readReleasedChatItems,
+    closeSend: () => setHandoffSendOpen(false),
+    getChatById,
+    loadChatOwner,
+    reportChatSaveError,
+    sidebarChats,
+    titleFallback: t("header.currentSession"),
+    projectItems,
+    persistChatsNow,
+    openCreatedConversation,
+    updateChat,
+  });
   const sidebarProjectItems = useMemo(
     () => sidebarProjectsForChats(sidebarChats),
     [sidebarChats, sidebarProjectsForChats],
   );
   const workspaceChat = displayChat ?? activeChat ?? previewChat;
   const workspaceProjectPath = (workspaceChat ? workspaceChat.projectPath || "" : activeProjectPath).trim();
+  const deliverSubAgentResults = useSubAgentDelivery(endpoint, isCurrentEndpoint, {
+    getChatById, loadChatOwner, readReleasedChatItems, updateChat, touchChat, persistChatsNow,
+  });
+  const {
+    subAgentTasks, activeSubAgentTasks, resetSubAgents, loadSubAgents, inspectSubAgentTask,
+    creation, hasRunningChild, hasPendingChildDelivery,
+    refreshListOnOpen, sidebar: childSidebar,
+  } = useSubAgentTasks({
+    endpoint, runtimeConnected, isCurrentEndpoint, subAgentParentChatId: activeChatId,
+    developerOptionsEnabled, smokeMode, initialSubAgentTask,
+    setActiveView, setError, setSelectedSubAgentPanelOpen, loadedChatCount: chats.length,
+    deliver: deliverSubAgentResults, loadChatOwner,
+  });
+  const { startSubAgentTask, openSelectionInSubAgent } = subAgentCreation({
+    activeChatId, endpoint, runtimeConnected, startRuntime, workspaceProjectPath, outfitPackagePath,
+    ensureActiveChat, getChatById, updateChat, touchChat, persistChatsNow, ...creation,
+  });
   const workspaceProjectType: ProjectType = workspaceChat
     ? workspaceChat.projectType || (workspaceProjectPath ? "unity" : "general")
     : activeProjectType;
@@ -864,8 +816,7 @@ export default function App() {
       && owns(item))) return true;
     if (runtimeRuns.some((item) => ["running", "queued", "cancelling", "waiting_for_model", "waiting_for_tool"].includes(String(item.status || "")) && owns(item))) return true;
     if (activeDesktopActions.some((item) => owns(item))) return true;
-    return subAgentTasksRef.current.some((item) => ["queued", "running", "cancelling"].includes(item.status)
-      && (item.parentChatId === chatId || item.parentSessionId === targetSessionId));
+    return hasRunningChild(chatId, targetSessionId);
   };
   const {
     compacting,
@@ -924,9 +875,7 @@ export default function App() {
     loadChat: loadChatOwner,
     chatStorageReady,
     runtimeQueueVersion,
-    hasPendingChildDelivery: (ownerSessionId) => subAgentTasksRef.current.some(
-      (task) => task.parentSessionId === ownerSessionId && isParentDeliveryPending(task),
-    ),
+    hasPendingChildDelivery,
     bindRuntimeProviderConnection,
   });
   const localActivitySending = chatRunSending || compacting;
@@ -976,7 +925,7 @@ export default function App() {
   useEffect(() => {
     for (const run of runtimeRuns) applyFollowupReceiptRef.current(run);
   }, [runtimeRuns, queued]);
-  const activeRuntimeCancelTarget = runtimeActivityCancelTarget(activityOwners, activeChat || displayChat || undefined, runtimeRuns, subAgentList?.tasks);
+  const activeRuntimeCancelTarget = runtimeActivityCancelTarget(activityOwners, activeChat || displayChat || undefined, runtimeRuns, subAgentTasks);
   const livePageChatId = !activeChat && activeRuntimeCancelTarget ? displayChat?.id : undefined;
   useEffect(() => {
     // The live reader appends only to fully loaded chats. Opening paged history can reveal an ongoing turn.
@@ -1063,7 +1012,7 @@ export default function App() {
     turn.sessionId || chats.find((chat) => chat.id === turn.chatId)?.sessionId || ""
   )).filter(Boolean)), [chats, queued]);
   const pendingParentWorkSessionIds = useMemo(() => new Set([
-    ...(subAgentList?.tasks || []).flatMap((task) => (
+    ...subAgentTasks.flatMap((task) => (
       task.parentSessionId && isParentDeliveryPending(task) ? [task.parentSessionId] : []
     )),
     ...agentQuestions.flatMap((question) => {
@@ -1072,7 +1021,7 @@ export default function App() {
       const questionSessionId = projected.runtimeContinuation?.sessionId || projected.sessionId || "";
       return questionSessionId && status !== "settled" ? [questionSessionId] : [];
     }),
-  ]), [agentQuestions, runtimeRuns, subAgentList]);
+  ]), [agentQuestions, runtimeRuns, subAgentTasks]);
   const previousPendingParentWorkSessionIdsRef = useRef(new Set<string>());
   const resumeQueuedTurnsRef = useRef(resumeQueuedTurns);
   resumeQueuedTurnsRef.current = resumeQueuedTurns;
@@ -1355,17 +1304,6 @@ export default function App() {
       }));
     }, 0);
   }
-  const subAgentTasks = subAgentList?.tasks ?? [];
-  subAgentTasksRef.current = subAgentTasks;
-  const subAgentParentChatId = activeChatId;
-  subAgentParentChatRef.current = subAgentParentChatId;
-  const activeSubAgentTasks = useMemo(() => {
-    return subAgentParentChatId ? subAgentTasks.filter((task) => task.parentChatId === subAgentParentChatId) : [];
-  }, [subAgentParentChatId, subAgentTasks]);
-  const scopeRead = subAgentListRead?.parentChatId === subAgentParentChatId ? subAgentListRead : null;
-  const subAgentListError = scopeRead?.error || "";
-  const loadingSubAgents = runtimeConnected && Boolean(subAgentParentChatId) && !scopeRead && !activeSubAgentTasks.length;
-  const subAgentTimelineCache = useMemo<SubAgentTimelineCache>(() => new Map(), [endpoint, subAgentParentChatId]);
   const retryCandidateId = visibleActionIds.retry;
   const latestRetryableItemId = displayChat && retryCandidateId
     && !pendingConversationRetry(displayChat, retryCandidateId, activeSubAgentTasks, runtimeRuns) ? retryCandidateId : "";
@@ -1395,14 +1333,12 @@ export default function App() {
     replyChatId: pendingQuestionReply?.chatId, editChatId: editingMessage?.chatId,
     hasPendingFiles, readChatDraft: composerDraft.readChatDraft,
   });
-  const hasRunningSubAgents = subAgentTasks.some((task) =>
-    ["queued", "running", "cancelling"].includes(task.status) || isParentDeliveryPending(task));
   const activeProjectName =
     projectDisplayLabel(projectItems.find((project) => normalizeProjectPathKey(projectKey(project)) === normalizeProjectPathKey(activeProjectPath))) ||
     (activeProjectPath ? shortPath(activeProjectPath) : "");
   useEffect(() => {
     if (subAgentSidebarActive) expandRightSidebar();
-  }, [subAgentSidebarOpen, selectedSubAgentPanelOpen, selectedSubAgent?.id, expandRightSidebar]);
+  }, [subAgentSidebarOpen, selectedSubAgentPanelOpen, childSidebar.selected?.id, expandRightSidebar]);
   useEffect(() => {
     if (!rightSidebarVisible || modalOverlayActive) return;
     const newApprovals = externalMcpApprovalItems.filter(({ id }) => !revealedExternalApprovalIds.current.has(id));
@@ -1793,45 +1729,6 @@ export default function App() {
     reportSaveFailure: () => reportChatSaveError(new Error(t("chat.sessionSaveFailed"))),
     reportQuitFailure: () => setError(t("chat.sessionSaveFailed")),
   });
-
-  useEffect(() => {
-    setSubAgentError("");
-  }, [subAgentParentChatId]);
-
-  useEffect(() => {
-    if (!runtimeConnected) {
-      setSubAgentList(null);
-      setSubAgentListRead(null);
-      return;
-    }
-    void loadSubAgents(false);
-    return () => { appliedSubAgentListRequestRef.current = subAgentListRequestRef.current; };
-  }, [runtimeConnected, endpoint, subAgentParentChatId]);
-
-  useEffect(() => {
-    if (!smokeMode && selectedSubAgent?.parentChatId !== subAgentParentChatId) {
-      setSelectedSubAgent(null);
-      subAgentSelectionIntentRef.current = "";
-      setSelectedSubAgentPanelOpen(false);
-    }
-  }, [subAgentParentChatId, smokeMode]);
-
-  useEffect(() => {
-    if (!runtimeConnected || !hasRunningSubAgents) {
-      return;
-    }
-    const timer = window.setInterval(() => {
-      void loadSubAgents(false);
-    }, 1500);
-    return () => window.clearInterval(timer);
-  }, [runtimeConnected, endpoint, hasRunningSubAgents]);
-
-  useEffect(() => {
-    if (!runtimeConnected || !subAgentList?.tasks.length || chats.length === 0) {
-      return;
-    }
-    void reconcileSubAgentHandoffs(subAgentList.tasks);
-  }, [runtimeConnected, endpoint, subAgentList, chats.length]);
 
   async function switchMode(mode: PermissionState["executionMode"], acknowledge = false) {
     if (!permission) {
@@ -2460,321 +2357,6 @@ export default function App() {
     };
   }
 
-  async function reconcileSubAgentHandoffs(tasks: SubAgentTask[]) {
-    for (const task of tasks) {
-      if (!task.parentChatId) {
-        continue;
-      }
-      const parentChat = getChatById(task.parentChatId);
-      if (!parentChat || subAgentHandoffBusyRef.current.has(task.id)) {
-        continue;
-      }
-      subAgentHandoffBusyRef.current.add(task.id);
-      try {
-        const eventItems = subAgentLifecycleItems(task, t("agent.subagentTask"));
-        const handoffId = `subagent-${task.id}`;
-        const adoptedItem = subAgentAdoptedHistoryItem(task);
-        const released = await readReleasedChatItems(parentChat.id, [...eventItems.map(item => item.id), handoffId]);
-        if (!getChatById(parentChat.id)) continue;
-        const changed = updateChat(parentChat.id, (chat) => {
-          const current = new Map([...released, ...chat.items].map(item => [item.id, item]));
-          const updates: ConversationItem[] = [];
-          let structureChanged = false;
-          for (const item of eventItems) {
-            const previous = current.get(item.id);
-            if (!previous) {
-              updates.push(item);
-              structureChanged = true;
-            } else if (previous.type === "timeline_event") {
-              const payload = { ...previous.event.payload, ...item.event.payload };
-              if (!chatStorageValuesEqual(payload, previous.event.payload)) {
-                updates.push({ ...previous, event: { ...previous.event, payload } });
-              }
-            }
-          }
-          const handoff = current.get(handoffId);
-          const handoffChanged = adoptedItem
-            ? handoff?.type !== "subagent" || !isMergedAdopted(handoff.task) : chat.items.some(item => item.id === handoffId);
-          if (handoffChanged && adoptedItem) updates.push(adoptedItem);
-          if (!updates.length && !handoffChanged) return chat;
-          const replacements = new Map(updates.map(item => [item.id, item]));
-          const items = chat.items.flatMap(item => {
-            const update = replacements.get(item.id);
-            if (update) {
-              replacements.delete(item.id);
-              return [update];
-            }
-            return handoffChanged && item.id === handoffId ? [] : [item];
-          });
-          if (replacements.size) {
-            items.push(...replacements.values());
-            items.sort((left, right) => {
-              const leftCreatedAt = "createdAt" in left ? left.createdAt : left.type === "subagent" ? left.task.mergedAt || left.task.updatedAt : "";
-              const rightCreatedAt = "createdAt" in right ? right.createdAt : right.type === "subagent" ? right.task.mergedAt || right.task.updatedAt : "";
-              const leftTime = Date.parse(leftCreatedAt || "");
-              const rightTime = Date.parse(rightCreatedAt || "");
-              return Number.isFinite(leftTime) && Number.isFinite(rightTime) ? leftTime - rightTime : 0;
-            });
-          }
-          const next = { ...chat, items };
-          return structureChanged || handoffChanged ? touchChat(next, task.updatedAt || chat.updatedAt) : next;
-        });
-        if (changed || task.handoffStatus === "handoff_pending") await persistChatsNow(parentChat.id);
-        if (task.handoffStatus === "handoff_pending") {
-          const acknowledged = await acknowledgeSubAgentHandoff(endpoint, task.id, task.revision);
-          setSubAgentList((current) => updateSubAgentList(current, acknowledged.task));
-          setSelectedSubAgent((current) => (current?.id === acknowledged.task.id
-            ? latestSubAgentTask(current, acknowledged.task) : current));
-        }
-      } catch {
-        // The runtime keeps handoff_pending until its parent chat is durable.
-      } finally {
-        subAgentHandoffBusyRef.current.delete(task.id);
-      }
-    }
-  }
-
-  async function loadSubAgents(includeEvents = false) {
-    if (!runtimeConnected && !includeEvents) {
-      return;
-    }
-    const requestId = ++subAgentListRequestRef.current;
-    const parentChatId = subAgentParentChatRef.current;
-    const sameScope = () => isCurrentEndpoint(endpoint) && parentChatId === subAgentParentChatRef.current;
-    try {
-      const [global, scoped] = await Promise.all([
-        fetchSubAgents(endpoint, true),
-        parentChatId ? fetchSubAgents(endpoint, true, parentChatId) : null,
-      ]);
-      if (requestId <= appliedSubAgentListRequestRef.current || !sameScope()) return;
-      const payload = scoped ? combineSubAgentLists(global, scoped) : global;
-      appliedSubAgentListRequestRef.current = requestId;
-      setSubAgentList((current) => reconcileSubAgentList(current, payload));
-      setSelectedSubAgent((current) => reconcileSelectedSubAgent(current, payload.tasks));
-      setSubAgentListRead({ parentChatId, error: "" });
-    } catch (cause) {
-      if (requestId <= appliedSubAgentListRequestRef.current || requestId !== subAgentListRequestRef.current || !sameScope()) return;
-      setSubAgentListRead({ parentChatId, error: subAgentActionMessage("list", cause) });
-    }
-  }
-
-  async function startSubAgentTask(
-    roleOverride?: string,
-    taskOverride?: string,
-    toolName?: string,
-    skillArguments?: string,
-    selectedMaterials: Array<Record<string, unknown>> = [],
-    parentChatId = ensureActiveChat(),
-  ) {
-    const agentName = pickSubAgentName();
-    const projectPath = workspaceProjectPath;
-    const hasPackage = outfitPackagePath.trim().length > 0;
-    const role = roleOverride || "llm_readonly";
-    const defaultTask =
-      role === "skill_delegate"
-        ? `Run the delegated skill ${toolName || ""} and report its output.`.trim()
-        : role === "outfit_import_plan_review"
-          ? "Inspect the selected outfit package and return a supervised import plan summary."
-          : role === "validation_triage"
-            ? "Run read-only validation triage and summarize findings."
-            : hasPackage
-            ? `Inspect the outfit package ${outfitPackagePath.trim()} and return a supervised import plan summary.`
-            : "Review the local Unity project index and summarize changed scanner families.";
-    const task = taskOverride?.trim() || defaultTask;
-    setActiveView("chat");
-    setError("");
-    setSubAgentError("");
-    try {
-      updateChat(parentChatId, (chat) => touchChat({ ...chat, title: chat.title || task }));
-      let targetEndpoint = endpoint;
-      if (!runtimeConnected) {
-        const readyEndpoint = await startRuntime();
-        if (!readyEndpoint) {
-          reportSubAgentActionError("disconnected", undefined, parentChatId, true);
-          return false;
-        }
-        targetEndpoint = readyEndpoint;
-      }
-      await persistChatsNow(parentChatId);
-      const parentChat = getChatById(parentChatId);
-      const payload = await createSubAgent(targetEndpoint, {
-        role,
-        task,
-        displayName: agentName,
-        parentChatId,
-        parentSessionId: parentChat?.sessionId || "",
-        projectPath: parentChat?.projectPath || projectPath,
-        ...(selectedMaterials.length ? { selectedMaterials } : {}),
-        params: {
-          projectPath,
-          packagePath: outfitPackagePath.trim(),
-          ...(toolName ? { toolName } : {}),
-          ...(skillArguments?.trim() ? { skillArguments: skillArguments.trim() } : {}),
-        },
-      });
-      if (!payload.ok || !payload.task) throw new Error("Sub-agent creation returned no accepted task.");
-      if (subAgentParentChatRef.current === parentChatId) {
-        subAgentSelectionIntentRef.current = payload.task.id;
-        setSelectedSubAgent((current) => latestSubAgentTask(current, payload.task));
-        setSelectedSubAgentPanelOpen(true);
-      }
-      setSubAgentList((current) => updateSubAgentList(current, payload.task));
-      void loadSubAgents(false);
-      return true;
-    } catch (cause) {
-      reportSubAgentActionError("start", cause, parentChatId, true);
-      return false;
-    }
-  }
-
-  function beginSubAgentAction(taskId: string): boolean {
-    if (subAgentActionBusyRef.current.has(taskId)) {
-      return false;
-    }
-    setSubAgentError("");
-    subAgentActionBusyRef.current.add(taskId);
-    setSubAgentActionBusyTaskIds(new Set(subAgentActionBusyRef.current));
-    return true;
-  }
-
-  function endSubAgentAction(taskId: string) {
-    subAgentActionBusyRef.current.delete(taskId);
-    setSubAgentActionBusyTaskIds(new Set(subAgentActionBusyRef.current));
-  }
-
-  async function cancelSubAgentTask(taskId: string) {
-    if (!beginSubAgentAction(taskId)) {
-      return;
-    }
-    try {
-      const payload = await cancelSubAgent(endpoint, taskId);
-      setSubAgentList((current) => updateSubAgentList(current, payload.task));
-      setSelectedSubAgent((current) => (current?.id === payload.task.id ? latestSubAgentTask(current, payload.task) : current));
-      await refreshSelectedSubAgentTask(taskId, "if-current");
-    } catch (cause) {
-      reportSubAgentActionError("cancel", cause, subAgentParentChatId);
-    } finally {
-      endSubAgentAction(taskId);
-    }
-  }
-
-  async function resumeSubAgentTask(taskId: string, question: string): Promise<boolean> {
-    if (!beginSubAgentAction(taskId)) {
-      return false;
-    }
-    const selectionIntentAtStart = subAgentSelectionIntentRef.current;
-    try {
-      const payload = await resumeSubAgent(endpoint, taskId, { task: question });
-      setSubAgentList((current) => updateSubAgentList(current, payload.task));
-      if (
-        selectionIntentAtStart !== taskId
-        || subAgentSelectionIntentRef.current !== selectionIntentAtStart
-      ) {
-        return true;
-      }
-      setSelectedSubAgent((current) => latestSubAgentTask(current, payload.task));
-      subAgentSelectionIntentRef.current = payload.task.id;
-      await refreshSelectedSubAgentTask(payload.task.id, "if-current");
-      return true;
-    } catch (cause) {
-      reportSubAgentActionError("followUp", cause, subAgentParentChatId);
-      return false;
-    } finally {
-      endSubAgentAction(taskId);
-    }
-  }
-
-  async function refreshSelectedSubAgentTask(taskId: string, mode: "select" | "if-current" = "select") {
-    const requestId = mode === "select" ? ++subAgentInspectRequestRef.current : subAgentInspectRequestRef.current;
-    if (mode === "select") {
-      subAgentSelectionIntentRef.current = taskId;
-    }
-    const parentChatId = subAgentParentChatRef.current;
-    const isCurrent = () => isCurrentEndpoint(endpoint) && parentChatId === subAgentParentChatRef.current
-      && requestId === subAgentInspectRequestRef.current
-      && subAgentSelectionIntentRef.current === taskId;
-    try {
-      const payload = await fetchSubAgent(endpoint, taskId);
-      if (!isCurrent()) return;
-      if (payload.task.parentChatId !== parentChatId) {
-        setSubAgentError(t("subagent.actionErrors.taskUnavailable"));
-        return;
-      }
-      setSubAgentList((current) => updateSubAgentList(current, payload.task));
-      setSelectedSubAgent((current) => latestSubAgentTask(current, payload.task));
-    } catch (cause) {
-      if (isCurrent()) reportSubAgentActionError("detail", cause, subAgentParentChatId);
-    }
-  }
-
-  async function inspectSubAgentTask(taskId: string) {
-    const task = activeSubAgentTasks.find((item) => item.id === taskId);
-    setSelectedSubAgent((current) => task ? latestSubAgentTask(current, task) : null);
-    setSubAgentError("");
-    setSelectedSubAgentPanelOpen(true);
-    await refreshSelectedSubAgentTask(taskId);
-  }
-
-  async function openSubAgentWorkspace() {
-    setSubAgentSidebarOpen(true);
-    setSelectedSubAgentPanelOpen(false);
-    expandRightSidebar();
-    if (subAgentListError) void loadSubAgents(true);
-  }
-
-  function subAgentActionMessage(
-    action: "start" | "list" | "detail" | "cancel" | "followUp" | "adopt" | "dismiss" | "selection" | "disconnected" | "parentUnavailable",
-    cause?: unknown,
-  ) {
-    if (developerOptionsEnabled && cause !== undefined) console.warn(`Sub-agent action failed: ${action}`, cause);
-    if (cause instanceof ApiError) {
-      if (cause.status === 409) return t("subagent.actionErrors.stateChanged");
-      if (cause.status === 404 && (action === "detail" || action === "cancel" || action === "adopt" || action === "dismiss")) {
-        return t("subagent.actionErrors.taskUnavailable");
-      }
-    }
-    return t(`subagent.actionErrors.${action}`);
-  }
-
-  function reportSubAgentActionError(
-    action: Parameters<typeof subAgentActionMessage>[0], cause: unknown, parentChatId: string, showInChat = false,
-  ) {
-    if (parentChatId === subAgentParentChatRef.current) {
-      const message = subAgentActionMessage(action, cause);
-      if (showInChat) setError(message);
-      setSubAgentError(message);
-    }
-  }
-
-  async function mergeSubAgentTask(task: SubAgentTask, decision: "adopted" | "dismissed") {
-    if (!beginSubAgentAction(task.id)) {
-      return;
-    }
-    try {
-      if (!task.parentChatId || !(await loadChatOwner(task.parentChatId))) {
-        reportSubAgentActionError("parentUnavailable", undefined, subAgentParentChatId);
-        return;
-      }
-      const latest = await fetchSubAgent(endpoint, task.id);
-      const payload = await mergeSubAgent(endpoint, task.id, {
-        decision,
-        chatId: latest.task.parentChatId || task.parentChatId,
-        expectedRevision: latest.task.revision,
-      });
-      setSubAgentList((current) => updateSubAgentList(current, payload.task));
-      setSelectedSubAgent((current) => (current && current.id === payload.task.id ? latestSubAgentTask(current, payload.task) : current));
-      await reconcileSubAgentHandoffs([payload.task]);
-      await loadSubAgents(true);
-      await refreshSelectedSubAgentTask(payload.task.id, "if-current");
-      setActiveView("chat");
-    } catch (cause) {
-      reportSubAgentActionError(decision === "adopted" ? "adopt" : "dismiss", cause, subAgentParentChatId);
-      void loadSubAgents(false);
-    } finally {
-      endSubAgentAction(task.id);
-    }
-  }
-
   function handleConversationMouseUp() {
     window.setTimeout(() => {
       const quote = conversationQuoteFromSelection(window.getSelection());
@@ -2797,63 +2379,8 @@ export default function App() {
     document.querySelector<HTMLTextAreaElement>("[data-chat-composer-dock] textarea:enabled")?.focus();
   }
 
-  async function openSelectionInSubAgent(text: string) {
-    const selectedText = text.trim();
-    if (!selectedText) {
-      clearSelectionMenu();
-      return;
-    }
-    const projectPath = workspaceProjectPath;
-    const agentName = pickSubAgentName();
-    setActiveView("chat");
-    clearSelectionMenu();
-    setSelectedSubAgentPanelOpen(true);
-    setSubAgentError("");
-    let parentChatId = subAgentParentChatRef.current;
-    try {
-      let targetEndpoint = endpoint;
-      if (!runtimeConnected) {
-        const readyEndpoint = await startRuntime();
-        if (!readyEndpoint) {
-          reportSubAgentActionError("disconnected", undefined, parentChatId);
-          return;
-        }
-        targetEndpoint = readyEndpoint;
-      }
-      parentChatId = ensureActiveChat();
-      updateChat(parentChatId, (chat) => touchChat({
-        ...chat,
-        title: chat.title || selectedText.slice(0, 80),
-      }));
-      await persistChatsNow(parentChatId);
-      const parentChat = getChatById(parentChatId);
-      const payload = await createSubAgent(targetEndpoint, {
-        role: "llm_readonly",
-        task: "Review the selected conversation excerpt in a scoped sub-agent thread.",
-        selectedMaterials: [{ content: { text: selectedText } }],
-        displayName: agentName,
-        parentChatId,
-        parentSessionId: parentChat?.sessionId || "",
-        projectPath: parentChat?.projectPath || projectPath,
-        params: {
-          projectPath,
-          source: "selection-menu",
-        },
-      });
-      if (!payload.ok || !payload.task) throw new Error("Sub-agent creation returned no accepted task.");
-      if (subAgentParentChatRef.current === parentChatId) {
-        subAgentSelectionIntentRef.current = payload.task.id;
-        setSelectedSubAgent((current) => latestSubAgentTask(current, payload.task));
-      }
-      setSubAgentList((current) => updateSubAgentList(current, payload.task));
-      await reconcileSubAgentHandoffs([payload.task]);
-      void loadSubAgents(false);
-    } catch (cause) {
-      reportSubAgentActionError("selection", cause, parentChatId);
-    }
-  }
-
   function askInNewSession(text: string) {
+    clearSelectionMenu();
     void openSelectionInSubAgent(text);
   }
 
@@ -2881,13 +2408,20 @@ export default function App() {
   });
 
   const projectChatWorkspace = activeView === "chat" && Boolean(activeChat?.projectPath);
-  const hasSubAgentActivity = activeSubAgentTasks.length > 0 || loadingSubAgents || Boolean(subAgentError || subAgentListError);
+  function openSubAgentWorkspace() {
+    setSubAgentSidebarOpen(true);
+    setSelectedSubAgentPanelOpen(false);
+    expandRightSidebar();
+    refreshListOnOpen();
+  }
+
+  const hasSubAgentActivity = activeSubAgentTasks.length > 0 || childSidebar.loading || Boolean(childSidebar.error);
   const subAgentActivityPanel = hasSubAgentActivity ? (
     <Suspense fallback={null}>
       <SubAgentPanel
         tasks={activeSubAgentTasks}
-        loading={loadingSubAgents}
-        error={subAgentError || subAgentListError}
+        loading={childSidebar.loading}
+        error={childSidebar.error}
         onOpen={openSubAgentWorkspace}
       />
     </Suspense>
@@ -2895,20 +2429,11 @@ export default function App() {
   const subAgentWorkspaceSurface = subAgentSidebarActive ? (
     <div className="h-full min-h-0 overflow-hidden bg-workspace">
         <SubAgentSidebar
-          tasks={activeSubAgentTasks}
+          {...childSidebar}
           openThread={selectedSubAgentPanelOpen}
-          loading={loadingSubAgents}
-          timelineCache={subAgentTimelineCache}
-          error={subAgentError || subAgentListError}
           onBack={() => { setSubAgentSidebarOpen(true); setSelectedSubAgentPanelOpen(false); }}
           endpoint={endpoint}
           developerOptionsEnabled={developerOptionsEnabled}
-          roles={subAgentList?.roles || []}
-          selected={activeSubAgentTasks.some((task) => task.id === selectedSubAgent?.id) ? selectedSubAgent : null}
-          onSelect={(taskId) => void inspectSubAgentTask(taskId)}
-          onCancel={(taskId) => void cancelSubAgentTask(taskId)}
-          onResume={resumeSubAgentTask}
-          onMerge={(task, decision) => void mergeSubAgentTask(task, decision)}
           onCopyItem={copyConversationItem}
           onOpenChatById={openChatById}
           questions={agentQuestions.filter((question) => !dismissedQuestionIds.has(question.questionId))}
@@ -2916,7 +2441,6 @@ export default function App() {
           onAnswerQuestion={answerRuntimeQuestion}
           onDismissQuestion={(questionId) => setDismissedQuestionIds((current) => new Set(current).add(questionId))}
           onStopQuestionContinuation={stopRuntimeQuestionContinuation}
-          busyTaskIds={subAgentActionBusyTaskIds}
           onClose={() => { setSubAgentSidebarOpen(false); setSelectedSubAgentPanelOpen(false); }}
         />
     </div>
@@ -3413,24 +2937,20 @@ export default function App() {
               onOpenDoctor={openDoctor}
               runtimeRuns={runtimeRuns}
               onSaveOperationAsSkill={(summary) => void openSkillsWithCapturedPath(summary)}
-              onAcceptHandoff={acceptSessionHandoff}
-              onDismissHandoff={dismissSessionHandoff}
-              onPauseHandoff={pauseSessionHandoff}
-              onResumeHandoff={resumeSessionHandoff}
-              onReplyHandoff={replySessionHandoff}
+              onAcceptHandoff={sessionHandoff.accept}
+              onDismissHandoff={sessionHandoff.dismiss}
+              onPauseHandoff={sessionHandoff.pause}
+              onResumeHandoff={sessionHandoff.resume}
+              onReplyHandoff={sessionHandoff.reply}
               handoffBusyId={sessionHandoff.busyId}
               sessionHandoffEndpoint={endpoint}
-              sessionHandoffSourceChatId={activeChatId}
-              sessionHandoffTargetChats={handoffTargetChats}
-              sessionHandoffTargetProjects={projectItems.flatMap((project) => project.path
-                ? [{ path: project.path, title: project.name || shortPath(project.path) }] : [])}
+              sessionHandoffSourceChatId={displayChat?.id || activeChatId}
+              sessionHandoffTargetChats={sessionHandoff.targetChats}
+              sessionHandoffTargetProjects={sessionHandoff.targetProjects}
               handoffSendOpen={handoffSendOpen}
               onHandoffSendOpenChange={setHandoffSendOpen}
-              beforeHandoffSend={() => persistChatsNow(activeChatId)}
-              onHandoffCreated={(chatId) => {
-                setHandoffSendOpen(false);
-                void openCreatedConversation(chatId);
-              }}
+              beforeHandoffSend={sessionHandoff.beforeSend}
+              onHandoffCreated={sessionHandoff.onCreated}
             />
           )}
         </section>

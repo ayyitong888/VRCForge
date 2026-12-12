@@ -1781,6 +1781,7 @@
     "resultUnavailable": "The task result could not be loaded. Run the task again if you still need the result.",
     "parentContinuation": "Parent task delivery",
     "parentTaskSource": "Delegated by the main assistant",
+    "retryAsNewTask": "Retry as new task",
     "retryTaskSource": "Run again",
     "revision": "Revision",
     "lastUpdated": "Last updated",

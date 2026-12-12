@@ -35,9 +35,9 @@ export function useChatNavigation({
     return true;
   }
 
-  async function openPersistedChat(chatId: string, messageId?: string, viewOnly = false) {
+  async function openPersistedChat(chatId: string, messageId?: string, viewOnly = false, mayNavigate: () => boolean = () => true) {
     const chat = await findPersistedChat(chatId);
-    if (!chat) return false;
+    if (!chat || !mayNavigate()) return false;
     // A failed lookup must leave the current view and its Unity selection policy intact.
     setNavigationOnlyChatId(viewOnly ? chatId : "");
     showChat(chat, messageId);
@@ -56,13 +56,13 @@ export function useChatNavigation({
     }
   }
 
-  const openCreatedConversation = async (chatId: string, navigationOnly = false) => {
+  const openCreatedConversation = async (chatId: string, navigationOnly = false, mayNavigate: () => boolean = () => true) => {
     try {
-      if (await openPersistedChat(chatId, undefined, navigationOnly)) return;
+      if (await openPersistedChat(chatId, undefined, navigationOnly, mayNavigate)) return;
     } catch {
       // The creation receipt is already durable. Report only the navigation problem.
     }
-    setError(t("chat.createdChatOpenFailed"));
+    if (mayNavigate()) setError(t("chat.createdChatOpenFailed"));
   };
   const forkConversation = async (sourceChatId: string, messageId?: string, navigationOnly = false) => {
     if (!sourceChatId) return;

@@ -377,8 +377,8 @@ export function ChatWorkspace({
   sessionHandoffTargetProjects?: Array<{ path: string; title: string }>;
   handoffSendOpen: boolean;
   onHandoffSendOpenChange: (open: boolean) => void;
-  beforeHandoffSend?: () => Promise<void>;
-  onHandoffCreated?: (chatId: string) => void;
+  beforeHandoffSend?: (sourceChatId: string) => Promise<void>;
+  onHandoffCreated?: (chatId: string, sourceChatId: string) => void;
   developerOptionsEnabled?: boolean;
 }) {
   const { t } = useTranslation();

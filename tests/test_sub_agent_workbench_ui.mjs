@@ -11,6 +11,7 @@ const [app, panel, surface, notifications, rustNotifications, scopedApproval] = 
   readFile(resolve(root, "src-tauri", "src", "approval_notification_windows.rs"), "utf8"),
   readFile(resolve(root, "src", "components", "approvals", "scoped-pending-approval-card.tsx"), "utf8"),
 ]);
+const taskOwner = await readFile(resolve(root, "src/features/subagents/use-sub-agent-tasks.ts"), "utf8");
 const mergePolicy = await readFile(resolve(root, "src", "lib", "subagent-merge.ts"), "utf8");
 
 assert.match(panel, /data-vrcforge-open-subagent-surface/);
@@ -41,14 +42,14 @@ assert.doesNotMatch(mergePolicy, /task\.status === "cancelling"/);
 
 assert.doesNotMatch(app, /selectedSubAgentPanelOpen \? subAgentWorkspaceSurface : activeView === "doctor"/);
 assert.match(app, /subAgentSidebarActive \? subAgentWorkspaceSurface : <AsyncRightRuntimeSidebar/);
-assert.match(app, /fetchSubAgents\(endpoint, true\)/);
+assert.match(taskOwner, /fetchSubAgents\(endpoint, true\)/);
 assert.match(app, /subagent-event-\$\{task\.id\}-\$\{revision\}/);
 assert.match(app, /type: "timeline_event"/);
 assert.match(app, /\["created", "started", "completed", "failed", "cancel_requested", "cancelled", "interrupted"\]/);
 assert.match(app, /openChat\(chat\)/);
-assert.match(app, /setSelectedSubAgentPanelOpen\(true\)/);
-assert.match(app, /subAgentInspectRequestRef/);
-assert.match(app, /subAgentActionBusyRef/);
+assert.match(taskOwner, /setSelectedSubAgentPanelOpen\(true\)/);
+assert.match(taskOwner, /subAgentInspectRequestRef/);
+assert.match(taskOwner, /subAgentActionBusyRef/);
 
 assert.match(notifications, /action !== "open"/);
 assert.match(notifications, /ApprovalNotificationAction = "open"/);

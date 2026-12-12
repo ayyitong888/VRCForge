@@ -9,7 +9,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // Opening threads and the follow-up selection race run through the real App in
 // test_subagent_app_layout_browser.mjs and test_subagent_surface_recovery_browser.mjs.
 test("cancel and merge refresh task details through the selection guard", async () => {
-  const app = await readFile(path.join(root, "src/App.tsx"), "utf8");
+  const app = await readFile(path.join(root, "src/features/subagents/use-sub-agent-tasks.ts"), "utf8");
   const operation = (name) => app.match(new RegExp(`  async function ${name}\\([\\s\\S]*?\n  }`))?.[0] ?? "";
   assert.match(operation("refreshSelectedSubAgentTask"), /if \(!isCurrent\(\)\) return;/);
   assert.match(operation("cancelSubAgentTask"), /await refreshSelectedSubAgentTask\(taskId, "if-current"\)/);
