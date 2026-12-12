@@ -25,7 +25,6 @@ import { useTranslation } from "react-i18next";
 import i18n, { setLocale, type LocaleCode } from "./i18n";
 import {
   FormEvent,
-  PointerEvent as ReactPointerEvent,
   type ReactNode,
   Suspense,
   lazy,
@@ -55,6 +54,7 @@ const SettingsWorkspace = lazy(() =>
 const ChatImagePreview = lazy(() =>
   import("./components/chat/chat-image-preview").then((module) => ({ default: module.ChatImagePreview })),
 );
+import { useWorkspaceLayout } from "./app/shell/use-workspace-layout";
 import { LayoutSplitter } from "./components/workspace/layout-splitter";
 import { SidebarHoverDrawer } from "./components/workspace/sidebar-hover-drawer";
 import { WorkspaceHeader } from "./components/workspace/workspace-header";
@@ -137,27 +137,11 @@ import { forkSession, replyToSessionHandoff } from "./lib/api/session-handoff";
 import { flushChatsBeforeQuit } from "./lib/app-quit";
 import {
   DEVELOPER_OPTIONS_ENABLED_KEY,
-  LAYOUT_PANE_WIDTHS_KEY,
-  LEFT_AUTO_COLLAPSE_WIDTH,
-  LEFT_AUTO_RESTORE_WIDTH,
-  LEFT_SIDEBAR_COLLAPSED_KEY,
-  MAX_LEFT_PANE_WIDTH,
-  MAX_RIGHT_PANE_WIDTH,
-  MIN_CENTER_PANE_WIDTH,
-  MIN_LEFT_PANE_WIDTH,
-  MIN_RIGHT_PANE_WIDTH,
   ONBOARDING_FLAG_KEY,
-  RESIZE_HANDLE_WIDTH,
-  RIGHT_AUTO_COLLAPSE_WIDTH,
-  RIGHT_AUTO_RESTORE_WIDTH,
-  RIGHT_SIDEBAR_COLLAPSED_KEY,
   THEME_STORAGE_KEY,
-  clampNumber,
-  loadLayoutPaneWidths,
   loadAutomaticUpdateCheckEnabled,
   loadDeveloperOptionsEnabled,
   loadRunningEnterAction,
-  loadSidebarCollapsedPreference,
   loadInputPredictionEnabled,
   loadInputPredictionModels,
   loadInputPredictionReasoning,
@@ -167,8 +151,6 @@ import {
   loadThemePreference,
   persistAutomaticUpdateCheckEnabled,
   persistRunningEnterAction,
-  persistSidebarCollapsedPreference,
-  type LayoutPaneWidths,
   type ThemeMode,
 } from "./lib/app-preferences";
 import { FALLBACK_ENDPOINT, isAbsoluteLocalPath, isRuntimeSessionVerificationError, isTauriRuntime } from "./lib/app-runtime";
@@ -436,23 +418,6 @@ export default function App() {
   const [automaticUpdateCheckEnabled, setAutomaticUpdateCheckEnabled] = useState(
     () => loadAutomaticUpdateCheckEnabled(),
   );
-  const userToggledLeftSidebarRef = useRef(false);
-  const [leftSidebarCollapsed, setLeftSidebarCollapsed] = useState(
-    () => loadSidebarCollapsedPreference(LEFT_SIDEBAR_COLLAPSED_KEY, LEFT_AUTO_COLLAPSE_WIDTH),
-  );
-  const userToggledRightSidebarRef = useRef(false);
-  const [rightSidebarCollapsed, setRightSidebarCollapsed] = useState(
-    () => loadSidebarCollapsedPreference(RIGHT_SIDEBAR_COLLAPSED_KEY, RIGHT_AUTO_COLLAPSE_WIDTH),
-  );
-  const toggleLeftSidebar = useCallback(() => {
-    userToggledLeftSidebarRef.current = true;
-    setLeftSidebarCollapsed((current) => !current);
-  }, []);
-  const toggleRightSidebar = useCallback(() => {
-    userToggledRightSidebarRef.current = true;
-    setRightSidebarCollapsed((current) => !current);
-  }, []);
-  const [layoutPaneWidths, setLayoutPaneWidths] = useState<LayoutPaneWidths>(() => loadLayoutPaneWidths());
   const [sidebarsVisible, setSidebarsVisible] = useState(false);
   const [leftSidebarMounted, setLeftSidebarMounted] = useState(false);
   const [rightSidebarMounted, setRightSidebarMounted] = useState(false);
@@ -490,7 +455,6 @@ export default function App() {
   const [selectedSubAgent, setSelectedSubAgent] = useState<SubAgentTask | null>(() => initialSubAgentTask);
   const [selectedSubAgentPanelOpen, setSelectedSubAgentPanelOpen] = useState(() => Boolean(initialSubAgentTask));
   const [subAgentSidebarOpen, setSubAgentSidebarOpen] = useState(() => Boolean(initialSubAgentTask));
-  const [subAgentPaneWidth, setSubAgentPaneWidth] = useState(() => Math.min(680, Math.max(440, window.innerWidth * 0.43)));
   const [subAgentActionBusyTaskIds, setSubAgentActionBusyTaskIds] = useState<Set<string>>(() => new Set());
   const [pendingQuestionReply, setPendingQuestionReply] = useState<{ chatId: string; questionId: string } | null>(null);
   const [dismissedQuestionIds, setDismissedQuestionIds] = useState<Set<string>>(() => new Set());
@@ -838,6 +802,19 @@ export default function App() {
     },
   });
   const chatSessionProjectPaths = useMemo(() => projectItems.map((project) => projectKey(project)).filter(Boolean), [projectItems]);
+  const rightSidebarVisible = sidebarsVisible && activeView === "chat";
+  const subAgentSidebarActive = subAgentSidebarOpen || selectedSubAgentPanelOpen;
+  const modalOverlayActive = showProjectModal || (showOnboarding && !onboardingMinimized);
+  const {
+    leftSidebarCollapsed, rightSidebarCollapsed, toggleLeftSidebar, toggleRightSidebar, expandRightSidebar,
+    workspaceGridColumns, startLayoutResize, effectiveLeftPaneWidth, effectiveRightPaneWidth,
+    leftPaneMaximum, rightPaneMaximum, leftDrawerWidth, rightDrawerWidth,
+  } = useWorkspaceLayout({
+    rightSidebarVisible,
+    subAgentSidebarActive,
+    keepRightSidebarOpen: pendingApprovalPanelOpen,
+    modalOverlayActive,
+  });
   const chatContentVisible = !selectedSubAgentPanelOpen && !showProjectModal && (!showOnboarding || onboardingMinimized);
   const {
     chats,
@@ -1166,11 +1143,11 @@ export default function App() {
     const owner = pendingApprovalOwner(approval, activityOwners);
     if (!owner) return false;
     openRuntimeChat(owner);
-    setRightSidebarCollapsed(false);
+    expandRightSidebar();
     setPendingApprovalPanelOpen(true);
     setApprovalReveal({ chatId: owner.id, approvalId: approval.id });
     return true;
-  }, [activityOwners, openRuntimeChat]);
+  }, [activityOwners, expandRightSidebar, openRuntimeChat]);
   const hasUnresolvedRuntimeState = (chatId: string, targetSessionId: string, allowPendingApproval = false): boolean => {
     const asRecord = (value: unknown): Record<string, unknown> | undefined => (
       typeof value === "object" && value !== null ? value as Record<string, unknown> : undefined
@@ -1969,140 +1946,19 @@ export default function App() {
   const activeProjectName =
     projectDisplayLabel(projectItems.find((project) => normalizeProjectPathKey(projectKey(project)) === normalizeProjectPathKey(activeProjectPath))) ||
     (activeProjectPath ? shortPath(activeProjectPath) : "");
-  const rightSidebarVisible = sidebarsVisible && activeView === "chat";
-  const effectiveLeftPaneWidth = leftSidebarCollapsed ? 0 : layoutPaneWidths.left;
-  const subAgentSidebarActive = subAgentSidebarOpen || selectedSubAgentPanelOpen;
-  const centerPaneMinimum = subAgentSidebarActive ? 360 : MIN_CENTER_PANE_WIDTH;
-  const rightPaneMaximum = subAgentSidebarActive
-    ? Math.max(MIN_RIGHT_PANE_WIDTH, window.innerWidth - effectiveLeftPaneWidth - RESIZE_HANDLE_WIDTH * 2 - centerPaneMinimum)
-    : MAX_RIGHT_PANE_WIDTH;
-  const effectiveRightPaneWidth = !rightSidebarVisible || rightSidebarCollapsed ? 0 : subAgentSidebarActive
-    ? clampNumber(subAgentPaneWidth, MIN_RIGHT_PANE_WIDTH, rightPaneMaximum) : layoutPaneWidths.right;
   useEffect(() => {
-    if (subAgentSidebarActive) setRightSidebarCollapsed(false);
-  }, [subAgentSidebarOpen, selectedSubAgentPanelOpen, selectedSubAgent?.id]);
+    if (subAgentSidebarActive) expandRightSidebar();
+  }, [subAgentSidebarOpen, selectedSubAgentPanelOpen, selectedSubAgent?.id, expandRightSidebar]);
   useEffect(() => {
-    const syncResponsiveSidebars = () => {
-      if (!userToggledLeftSidebarRef.current) {
-        if (window.innerWidth > 0 && window.innerWidth < LEFT_AUTO_COLLAPSE_WIDTH) {
-          setLeftSidebarCollapsed(true);
-        } else if (window.innerWidth >= LEFT_AUTO_RESTORE_WIDTH) {
-          setLeftSidebarCollapsed(false);
-        }
-      }
-      if (!userToggledRightSidebarRef.current && !subAgentSidebarActive && !pendingApprovalPanelOpen) {
-        if (window.innerWidth > 0 && window.innerWidth < RIGHT_AUTO_COLLAPSE_WIDTH) {
-          setRightSidebarCollapsed(true);
-        } else if (window.innerWidth >= RIGHT_AUTO_RESTORE_WIDTH) {
-          setRightSidebarCollapsed(false);
-        }
-      }
-    };
-    window.addEventListener("resize", syncResponsiveSidebars);
-    return () => window.removeEventListener("resize", syncResponsiveSidebars);
-  }, [subAgentSidebarActive, pendingApprovalPanelOpen]);
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (showProjectModal || (showOnboarding && !onboardingMinimized)) return;
-      if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.key.toLowerCase() !== "b") return;
-      if (event.altKey) {
-        if (!rightSidebarVisible) return;
-        event.preventDefault();
-        toggleRightSidebar();
-        return;
-      }
-      event.preventDefault();
-      toggleLeftSidebar();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onboardingMinimized, rightSidebarVisible, showOnboarding, showProjectModal, toggleLeftSidebar, toggleRightSidebar]);
-  useEffect(() => {
-    if (!subAgentSidebarActive) return;
-    const fitPane = () => setSubAgentPaneWidth((width) => Math.min(width,
-      Math.max(MIN_RIGHT_PANE_WIDTH, window.innerWidth - effectiveLeftPaneWidth - RESIZE_HANDLE_WIDTH * 2 - 360)));
-    window.addEventListener("resize", fitPane);
-    return () => window.removeEventListener("resize", fitPane);
-  }, [subAgentSidebarActive, effectiveLeftPaneWidth]);
-  useEffect(() => {
-    if (!rightSidebarVisible || showProjectModal || (showOnboarding && !onboardingMinimized)) return;
+    if (!rightSidebarVisible || modalOverlayActive) return;
     const newApprovals = externalMcpApprovalItems.filter(({ id }) => !revealedExternalApprovalIds.current.has(id));
     if (newApprovals.length === 0) return;
     for (const { id } of newApprovals) revealedExternalApprovalIds.current.add(id);
     setSubAgentSidebarOpen(false);
     setSelectedSubAgentPanelOpen(false);
-    setRightSidebarCollapsed(false);
+    expandRightSidebar();
     setPendingApprovalPanelOpen(true);
-  }, [rightSidebarVisible, showProjectModal, showOnboarding, onboardingMinimized, externalMcpApprovalItems]);
-  const leftGridTrack = leftSidebarCollapsed ? "" : `${effectiveLeftPaneWidth}px ${RESIZE_HANDLE_WIDTH}px `;
-  const rightGridTrack = rightSidebarVisible && !rightSidebarCollapsed
-    ? ` ${RESIZE_HANDLE_WIDTH}px ${effectiveRightPaneWidth}px`
-    : "";
-  const workspaceGridColumns = `${leftGridTrack}minmax(0,1fr)${rightGridTrack}`;
-  const startLayoutResize = (side: "left" | "right", event: ReactPointerEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    const startX = event.clientX;
-    const startLeftWidth = effectiveLeftPaneWidth;
-    const startRightWidth = effectiveRightPaneWidth;
-    const leftCollapseThreshold = MIN_LEFT_PANE_WIDTH * 0.65;
-    const rightCollapseThreshold = MIN_RIGHT_PANE_WIDTH * 0.65;
-    const previousCursor = document.body.style.cursor;
-    const previousUserSelect = document.body.style.userSelect;
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
-
-    const maxLeftWidth = () => {
-      const available = window.innerWidth - RESIZE_HANDLE_WIDTH * 2 - centerPaneMinimum - effectiveRightPaneWidth;
-      return Math.max(MIN_LEFT_PANE_WIDTH, Math.min(MAX_LEFT_PANE_WIDTH, available));
-    };
-    const maxRightWidth = () => {
-      const available = window.innerWidth - RESIZE_HANDLE_WIDTH * 2 - centerPaneMinimum - effectiveLeftPaneWidth;
-      return Math.max(MIN_RIGHT_PANE_WIDTH, Math.min(rightPaneMaximum, available));
-    };
-
-    const onPointerMove = (moveEvent: PointerEvent) => {
-      const delta = moveEvent.clientX - startX;
-      if (side === "left") {
-        const proposed = startLeftWidth + delta;
-        userToggledLeftSidebarRef.current = true;
-        if (proposed <= leftCollapseThreshold) {
-          setLeftSidebarCollapsed(true);
-          return;
-        }
-        setLeftSidebarCollapsed(false);
-        setLayoutPaneWidths((current) => ({
-          ...current,
-          left: clampNumber(proposed, MIN_LEFT_PANE_WIDTH, maxLeftWidth()),
-        }));
-        return;
-      }
-
-      const proposed = startRightWidth - delta;
-      userToggledRightSidebarRef.current = true;
-      if (proposed <= rightCollapseThreshold) {
-        setRightSidebarCollapsed(true);
-        return;
-      }
-      setRightSidebarCollapsed(false);
-      if (subAgentSidebarActive) {
-        setSubAgentPaneWidth(clampNumber(proposed, MIN_RIGHT_PANE_WIDTH, maxRightWidth()));
-      } else {
-        setLayoutPaneWidths((current) => ({ ...current, right: clampNumber(proposed, MIN_RIGHT_PANE_WIDTH, maxRightWidth()) }));
-      }
-    };
-
-    const onPointerUp = () => {
-      document.body.style.cursor = previousCursor;
-      document.body.style.userSelect = previousUserSelect;
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
-      window.removeEventListener("pointercancel", onPointerUp);
-    };
-
-    window.addEventListener("pointermove", onPointerMove);
-    window.addEventListener("pointerup", onPointerUp);
-    window.addEventListener("pointercancel", onPointerUp);
-  };
+  }, [rightSidebarVisible, modalOverlayActive, externalMcpApprovalItems, expandRightSidebar]);
   const hasScopedUnityProject = workspaceProjectType === "unity" && Boolean(workspaceProjectPath);
   const probeWorkspaceUnity = hasScopedUnityProject && runtimeConnected
     && (activeView === "chat" || (rightSidebarVisible && !rightSidebarCollapsed && !subAgentSidebarActive));
@@ -2379,24 +2235,6 @@ export default function App() {
       removeQuoteDismissal();
     };
   }, [selectionMenu]);
-
-  useEffect(() => {
-    if (!userToggledLeftSidebarRef.current) return;
-    persistSidebarCollapsedPreference(LEFT_SIDEBAR_COLLAPSED_KEY, leftSidebarCollapsed);
-  }, [leftSidebarCollapsed]);
-
-  useEffect(() => {
-    if (!userToggledRightSidebarRef.current) return;
-    persistSidebarCollapsedPreference(RIGHT_SIDEBAR_COLLAPSED_KEY, rightSidebarCollapsed);
-  }, [rightSidebarCollapsed]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(LAYOUT_PANE_WIDTHS_KEY, JSON.stringify(layoutPaneWidths));
-    } catch {
-      // Pane widths are best-effort local UI state.
-    }
-  }, [layoutPaneWidths]);
 
   useEffect(() => {
     try {
@@ -3633,7 +3471,7 @@ export default function App() {
       });
       return;
     }
-    setRightSidebarCollapsed(false);
+    expandRightSidebar();
     const desktopAction =
       actionId === "screenshot" || actionId === "annotation" || actionId === "browser" ? actionId : "";
     if (desktopAction) {
@@ -4447,7 +4285,7 @@ export default function App() {
   async function openSubAgentWorkspace() {
     setSubAgentSidebarOpen(true);
     setSelectedSubAgentPanelOpen(false);
-    setRightSidebarCollapsed(false);
+    expandRightSidebar();
     if (subAgentListError) void loadSubAgents(true);
   }
 
@@ -4772,7 +4610,6 @@ export default function App() {
   );
 
 
-  const modalOverlayActive = showProjectModal || (showOnboarding && !onboardingMinimized);
   const leftSidebarNode = sidebarsVisible ? (
     <Suspense fallback={<SidebarPlaceholder side="left" />}>
       <SidebarMountTracker side="left" onMounted={markLeftSidebarMounted}>
@@ -4922,7 +4759,7 @@ export default function App() {
               side="left"
               value={effectiveLeftPaneWidth}
               min={0}
-              max={MAX_LEFT_PANE_WIDTH}
+              max={leftPaneMaximum}
               title={t("workspace.resizeLeftPane")}
               onPointerDown={(event) => startLayoutResize("left", event)}
             />
@@ -5483,7 +5320,7 @@ export default function App() {
           side="left"
           collapsed={leftSidebarCollapsed}
           enabled={sidebarsVisible && !modalOverlayActive}
-          width={layoutPaneWidths.left}
+          width={leftDrawerWidth}
           keepOpen={Boolean(projectMenu || chatMenu)}
           dismissKey={`${activeView}:${activeChatId}:${activeProjectPath}:${activeSettingsSection}`}
         >
@@ -5493,7 +5330,7 @@ export default function App() {
           side="right"
           collapsed={rightSidebarCollapsed}
           enabled={rightSidebarVisible && !modalOverlayActive}
-          width={subAgentSidebarActive ? subAgentPaneWidth : layoutPaneWidths.right}
+          width={rightDrawerWidth}
           dismissKey={`${activeChatId}:${subAgentSidebarActive}`}
         >
           {rightSidebarNode}

@@ -9,7 +9,7 @@ const root = process.cwd();
 const temp = await fs.mkdtemp(path.join(root, "tests", ".approval-auto-hide-"));
 const bundle = path.join(temp, "bundle.mjs");
 const app = (await fs.readFile(path.join(root, "src/App.tsx"), "utf8")).replaceAll("\r\n", "\n");
-const revealEffect = app.match(/  useEffect\(\(\) => \{\n    if \(!rightSidebarVisible \|\| showProjectModal[\s\S]*?\n  \}, \[rightSidebarVisible, showProjectModal, showOnboarding, onboardingMinimized, externalMcpApprovalItems\]\);/)?.[0];
+const revealEffect = app.match(/  useEffect\(\(\) => \{\n    if \(!rightSidebarVisible \|\| modalOverlayActive[\s\S]*?\n  \}, \[rightSidebarVisible, modalOverlayActive, externalMcpApprovalItems, expandRightSidebar\]\);/)?.[0];
 assert.ok(revealEffect, "exercise the production external approval reveal effect");
 const entry = `
 import React, { useEffect } from "react";
@@ -17,17 +17,21 @@ import { createRoot } from "react-dom/client";
 import { ScopedPendingApprovalCard } from ${JSON.stringify(path.join(root, "src/components/approvals/scoped-pending-approval-card.tsx"))};
 import { PendingApprovalsStrip } from ${JSON.stringify(path.join(root, "src/components/approvals/pending-approvals-strip.tsx"))};
 import { useApprovalExecution } from ${JSON.stringify(path.join(root, "src/hooks/use-approval-execution.ts"))};
+import { useWorkspaceLayout } from ${JSON.stringify(path.join(root, "src/app/shell/use-workspace-layout.ts"))};
 const approval = { id: "approval-1", status: "pending", taskContext: { approvalRevisionUsed: false } };
 function Fixture() {
   const [reveal, setReveal] = React.useState(null);
   const [externalMcpApprovalItems, setExternalApprovals] = React.useState([]);
   const [rightSidebarVisible, setRightSidebarVisible] = React.useState(true);
-  const [rightSidebarCollapsed, setRightSidebarCollapsed] = React.useState(false);
   const [subAgentSidebarOpen, setSubAgentSidebarOpen] = React.useState(false);
   const [selectedSubAgentPanelOpen, setSelectedSubAgentPanelOpen] = React.useState(false);
   const [pendingApprovalPanelOpen, setPendingApprovalPanelOpen] = React.useState(false);
   const revealedExternalApprovalIds = React.useRef(new Set());
-  const showProjectModal = false, showOnboarding = false, onboardingMinimized = false;
+  const modalOverlayActive = false;
+  const { rightSidebarCollapsed, toggleRightSidebar, expandRightSidebar } = useWorkspaceLayout({
+    rightSidebarVisible, modalOverlayActive, subAgentSidebarActive: subAgentSidebarOpen || selectedSubAgentPanelOpen,
+    keepRightSidebarOpen: pendingApprovalPanelOpen,
+  });
   ${revealEffect}
   const actions = useApprovalExecution({
     endpoint: window.location.origin, activeRuntimeProjectPath: "D:/DifferentProject", activeChatId: "", activeView: "chat",
@@ -45,7 +49,7 @@ function Fixture() {
   }]);
   window.setExternalWorkspaceMode = (mode) => {
     setRightSidebarVisible(mode !== "settings");
-    setRightSidebarCollapsed(mode === "collapsed");
+    if (rightSidebarCollapsed !== (mode === "collapsed")) toggleRightSidebar();
     setSubAgentSidebarOpen(mode === "subagent");
     setSelectedSubAgentPanelOpen(mode === "subagent");
   };

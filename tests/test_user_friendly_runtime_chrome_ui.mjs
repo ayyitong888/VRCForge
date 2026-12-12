@@ -18,7 +18,7 @@ const [app, menu, sidebar, authorization, zhCN, zhTW, enUS, jaJP] = await Promis
 
 assert.ok(app.includes('import { TextEditContextMenu } from "./components/common/text-edit-context-menu";'));
 assert.ok(app.includes("const rightSidebarVisible = sidebarsVisible && activeView === \"chat\";"));
-assert.match(app, /const rightGridTrack = rightSidebarVisible && !rightSidebarCollapsed\s*\?/);
+assert.match(await read("src/app/shell/use-workspace-layout.ts"), /const rightGridTrack = rightSidebarVisible && !rightSidebarCollapsed\s*\?/);
 assert.ok(app.includes("{rightSidebarVisible && !rightSidebarCollapsed ? ("), "The right splitter and status rail must render only in chat");
 assert.ok(app.includes("<TextEditContextMenu onQuoteSelection={addSelectionToComposer} />"));
 assert.ok(!app.includes('window.addEventListener("contextmenu", handler)'), "App must not blanket-disable input context menus");

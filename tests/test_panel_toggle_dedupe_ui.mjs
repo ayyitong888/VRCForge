@@ -18,9 +18,11 @@ assert.match(titlebar, /data-vrcforge-left-sidebar-toggle/);
 assert.match(titlebar, /data-vrcforge-right-sidebar-toggle/);
 assert.match(header, /data-vrcforge-left-sidebar-toggle/);
 assert.match(header, /data-vrcforge-right-sidebar-toggle/);
-assert.match(app, /leftSidebarCollapsed/);
-assert.match(app, /rightSidebarCollapsed/);
-assert.equal([...app.matchAll(/rightSidebarAvailable=\{rightSidebarVisible\}\s+onToggleRightSidebar=\{toggleRightSidebar\}/g)].length, 2);
+for (const component of ["DesktopTitlebar", "WorkspaceHeader"]) {
+  const props = app.split("<" + component)[1].split("/>")[0];
+  assert.match(props, /leftSidebarCollapsed=\{leftSidebarCollapsed\}\s+onToggleLeftSidebar=\{toggleLeftSidebar\}/);
+  assert.match(props, /rightSidebarCollapsed=\{rightSidebarCollapsed\}\s+rightSidebarAvailable=\{rightSidebarVisible\}\s+onToggleRightSidebar=\{toggleRightSidebar\}/);
+}
 assert.match(titlebar, /disabled=\{!rightSidebarAvailable\}/);
 assert.match(header, /disabled=\{!rightSidebarAvailable\}/);
 assert.match(app, /SidebarHoverDrawer/);

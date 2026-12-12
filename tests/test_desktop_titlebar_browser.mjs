@@ -10,6 +10,7 @@ const bundle = await build({
     import {createRoot} from 'react-dom/client';
     import i18n from 'i18next';
     import {initReactI18next} from 'react-i18next';
+    import {useWorkspaceLayout} from './src/app/shell/use-workspace-layout';
     import {DesktopTitlebar} from './src/components/workspace/desktop-titlebar';
     import {WorkspaceHeader} from './src/components/workspace/workspace-header';
     import {LayoutSplitter} from './src/components/workspace/layout-splitter';
@@ -18,13 +19,17 @@ const bundle = await build({
     await i18n.use(initReactI18next).init({lng:'en',resources:{en:{translation:messages}}});
     window.calls=[];window.maximized=false;window.stops=0;
     const root=createRoot(document.getElementById('root'));
-    function Fixture(){const [theme,setTheme]=React.useState('light');const [view,setView]=React.useState('chat');const [showToggles,setShowToggles]=React.useState(false);const [leftCollapsed,setLeftCollapsed]=React.useState(false);const [rightCollapsed,setRightCollapsed]=React.useState(false);window.showSettings=()=>setView('settings');window.showChat=()=>setView('chat');window.enableSidebarToggles=()=>setShowToggles(true);
+    function Fixture(){const [theme,setTheme]=React.useState('light');const [view,setView]=React.useState('chat');const [showToggles,setShowToggles]=React.useState(false);
+      const layout=useWorkspaceLayout({
+        rightSidebarVisible:view==='chat', subAgentSidebarActive:false, keepRightSidebarOpen:false, modalOverlayActive:false,
+      });
+      window.showSettings=()=>setView('settings');window.showChat=()=>setView('chat');window.enableSidebarToggles=()=>setShowToggles(true);
       React.useEffect(()=>{document.documentElement.classList.toggle('dark',theme==='dark');},[theme]);
       return <main style={{height:'100vh',background:'linear-gradient(90deg,rgb(245,232,230),rgb(230,235,245))'}}>
         <DesktopTitlebar theme={theme} onToggleTheme={()=>setTheme(theme==='light'?'dark':'light')}
-          leftSidebarCollapsed={leftCollapsed} onToggleLeftSidebar={showToggles?()=>setLeftCollapsed(v=>!v):undefined}
-          rightSidebarCollapsed={rightCollapsed} rightSidebarAvailable={view==='chat'}
-          onToggleRightSidebar={showToggles?()=>setRightCollapsed(v=>!v):undefined}/>
+          leftSidebarCollapsed={layout.leftSidebarCollapsed} onToggleLeftSidebar={showToggles?layout.toggleLeftSidebar:undefined}
+          rightSidebarCollapsed={layout.rightSidebarCollapsed} rightSidebarAvailable={view==='chat'}
+          onToggleRightSidebar={showToggles?layout.toggleRightSidebar:undefined}/>
         <div style={{display:'grid',height:'calc(100vh - 36px)',gridTemplateColumns:'240px 4px minmax(0,1fr) 4px 40px',gridTemplateRows:'minmax(0,1fr)'}}>
           <aside style={{height:'100%',overflow:'auto'}}>Navigation</aside>
           <LayoutSplitter side="left" value={240} min={200} max={400} title="Resize left sidebar" onPointerDown={()=>{}}/>
@@ -150,6 +155,12 @@ try {
   assert.equal(await rightToggle.getAttribute('aria-pressed'),'false');
   assert.equal(await leftToggle.getAttribute('aria-label'),'Show left sidebar');
   assert.equal(await rightToggle.getAttribute('aria-label'),'Show runtime sidebar');
+  await page.keyboard.press('Control+b');
+  await page.keyboard.press('Control+Alt+b');
+  assert.equal(await leftToggle.getAttribute('aria-pressed'),'true');
+  assert.equal(await rightToggle.getAttribute('aria-pressed'),'true');
+  await leftToggle.click();
+  await rightToggle.click();
   const controls = page.locator('[data-desktop-titlebar] button');
   const geometry = () => controls.evaluateAll(buttons => buttons.map(button => {
     const { x, y, width, height } = button.getBoundingClientRect();
