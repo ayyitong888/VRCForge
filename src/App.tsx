@@ -1,3 +1,4 @@
+import { createGoalStatusAction } from "./features/goals/goal-actions";
 import { projectDiscoveryState } from "./lib/project-discovery-state";
 import { useDeepLinkNavigation } from "./hooks/use-deep-link-navigation";
 import { chatDeepLink, ChatLinkTitlesContext, OpenChatLinkContext } from "./lib/chat-deep-link";
@@ -255,7 +256,6 @@ import {
   resumeSubAgent,
   refreshProjects,
   setAppSessionToken,
-  updateAgentGoal,
   updatePermission,
   updateAdvancedSettings,
 } from "./lib/api";
@@ -1468,6 +1468,7 @@ export default function App() {
     previousPendingParentWorkSessionIdsRef.current = new Set(pendingParentWorkSessionIds);
     if (settledParentWork) void resumeQueuedTurnsRef.current();
   }, [pendingParentWorkSessionKey, queuedFollowupSessionKey]);
+  const changeGoalStatus = createGoalStatusAction(endpoint, upsertAgentGoal);
   const activeAgentGoal = useMemo(() => {
     const currentSessionId = activeChat?.sessionId || sessionId;
     return agentGoals.find((goal) => {
@@ -3634,13 +3635,7 @@ export default function App() {
       }
       const status = command === "pause" ? "paused" : command === "resume" ? "active" : "cancelled";
       try {
-        const payload = await updateAgentGoal(endpoint, activeAgentGoal.goalId, {
-          status,
-          sessionId: activeAgentGoal.sessionId,
-          chatId: activeAgentGoal.chatId,
-          projectRoot: activeAgentGoal.projectRoot,
-        });
-        upsertAgentGoal(payload.goal);
+        await changeGoalStatus(activeAgentGoal, status);
         setRuntimeNotice(t(command === "pause" ? "goal.paused" : command === "resume" ? "goal.resumed" : "goal.cleared"));
         setInput("");
       } catch (cause) {
@@ -5207,7 +5202,7 @@ export default function App() {
               onProviderReasoningActivated={() => refresh(endpoint)}
               onOpenModelSettings={() => openSettingsSection("models", providerSnapshot.provider === "chatgpt" ? "subscription" : "api")}
               activeGoal={activeAgentGoal}
-              onGoalChanged={upsertAgentGoal}
+              onChangeGoalStatus={changeGoalStatus}
               goalEndpoint={endpoint}
               resourceImageEndpoint={endpoint}
               resourceChatId={activeChatId || undefined}

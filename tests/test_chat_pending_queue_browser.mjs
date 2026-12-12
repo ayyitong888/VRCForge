@@ -75,7 +75,6 @@ const bundled = await build({
         "./session-handoff-send": "export const SessionHandoffSend=()=>null;",
         "../approvals/scoped-pending-approval-card": "export const ScopedPendingApprovalCard=()=>null;",
         "../ui/button": 'export const Button=({children,size,variant,...props})=>React.createElement("button",{...props,style:{width:size==="icon-sm"?32:undefined,height:size==="icon-sm"?32:undefined}},children);',
-        "../../lib/api": "export const updateAgentGoal=async()=>({});",
         "../../lib/path-to-skill-context": "export const matchPathToSkillRuntimeOperation=()=>null;",
         "../../lib/chat-thread": "export const mergeConversationTimelineItems=x=>x;",
       };

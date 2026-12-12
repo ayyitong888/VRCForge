@@ -47,7 +47,7 @@ function Fixture() {
     input={draft} setInput={setDraft} sending={false} queueAllowed={false}
     onSubmit={noop} onSwitchMode={noop} commands={[]} actions={[]} onAction={noop} disabledReason={pending ? "Loading" : ""}
     attachments={[]} onAttachFiles={noop} onRemoveAttachment={noop}
-    providerLabel="" model="" activeGoal={null} onGoalChanged={noop} goalEndpoint=""
+    providerLabel="" model="" activeGoal={null} onChangeGoalStatus={noop} goalEndpoint=""
     projects={[]} onBindProject={noop} conversation={conversation} queued={[]}
     compaction={reminder.compaction} resourceChatId={reminder.chatId} readOnlyHistory={scenario === "warm" || reminder.preview}
     selectedContextLimit={reminder.selectedContextLimit}

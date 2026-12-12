@@ -23,7 +23,6 @@ const mocks = {
   "./session-handoff-send": "export const SessionHandoffSend=()=>null;",
   "../approvals/scoped-pending-approval-card": 'export const ScopedPendingApprovalCard=()=>React.createElement("section",{"data-approval-card":true},"Approve or reject");',
   "../ui/button": "export const Button=({children,...props})=>React.createElement('button',props,children);",
-  "../../lib/api": "export const updateAgentGoal=async()=>({});",
   "../../lib/path-to-skill-context": "export const matchPathToSkillRuntimeOperation=()=>null;",
   "../../lib/chat-thread": "export const mergeConversationTimelineItems=x=>x;",
 };

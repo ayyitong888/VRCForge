@@ -1,7 +1,7 @@
 import { AlertTriangle, ArrowDown, ArrowUp, HelpCircle, ListEnd, Loader2, MoreHorizontal, Paperclip, Pause, Pencil, Play, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type FormEvent, type Ref, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import { updateAgentGoal } from "../../lib/api";
+import type { ChangeGoalStatus, GoalStatus } from "../../features/goals/goal-actions";
 import type { AgentApproval, AgentGoal, AgentGoalBackgroundAcknowledgement, AgentGoalDelivery, AgentGoalProviderWarning, AgentGoalRenderedRecap, AgentMode, AgentQuestion, AgentRuntimeResponse, AgentRuntimeRun, PermissionState, SubAgentRoute } from "../../lib/api";
 import { dismissNewSessionReminder, isNewSessionReminderDismissed, type RunningEnterAction } from "../../lib/app-preferences";
 import type {
@@ -250,7 +250,7 @@ export function ChatWorkspace({
   onProviderReasoningActivated,
   onOpenModelSettings,
   activeGoal,
-  onGoalChanged,
+  onChangeGoalStatus,
   goalEndpoint,
   resourceImageEndpoint,
   resourceChatId,
@@ -397,7 +397,7 @@ export function ChatWorkspace({
   onProviderReasoningActivated?: () => void | Promise<void>;
   onOpenModelSettings?: () => void;
   activeGoal: AgentGoal | null;
-  onGoalChanged: (goal: AgentGoal) => void;
+  onChangeGoalStatus: ChangeGoalStatus;
   goalEndpoint: string;
   resourceImageEndpoint?: string;
   resourceChatId?: string;
@@ -801,18 +801,12 @@ export function ChatWorkspace({
   const layoutBlocks = useMemo(() => projectConversationLayoutBlocks(conversationItems, processRounds), [conversationItems, processRounds]);
   const [goalActionBusy, setGoalActionBusy] = useState(false);
   const [goalActionError, setGoalActionError] = useState("");
-  async function setActiveGoalStatus(status: "active" | "paused" | "cancelled") {
+  async function setActiveGoalStatus(status: GoalStatus) {
     if (!activeGoal || goalActionBusy) return;
     setGoalActionBusy(true);
     setGoalActionError("");
     try {
-      const payload = await updateAgentGoal(goalEndpoint, activeGoal.goalId, {
-        status,
-        sessionId: activeGoal.sessionId,
-        chatId: activeGoal.chatId,
-        projectRoot: activeGoal.projectRoot,
-      });
-      onGoalChanged(payload.goal);
+      await onChangeGoalStatus(activeGoal, status);
     } catch {
       setGoalActionError(t("goal.updateFailed"));
     } finally {

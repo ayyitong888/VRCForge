@@ -63,7 +63,7 @@ function Fixture(){
  return <><output id='pinned' className='sr-only'>{String(scroll.pinned)}</output><ChatWorkspace
  input={draft} setInput={setDraft} sending={false} queueAllowed={false} onSubmit={noop} onSwitchMode={noop}
  commands={[]} actions={[]} onAction={noop} disabledReason='' attachments={[]} onAttachFiles={noop} onRemoveAttachment={noop}
- providerLabel='' model='' activeGoal={null} onGoalChanged={noop} goalEndpoint='' projects={[]} onBindProject={noop}
+ providerLabel='' model='' activeGoal={null} onChangeGoalStatus={noop} goalEndpoint='' projects={[]} onBindProject={noop}
  conversation={paged ? pages.chat?.items ?? [] : items} chatNavigationTurns={paged ? pages.navigationTurns : undefined}
  onLoadNavigationTurn={pages.loadAround} onPreviewNavigationTurn={pages.previewAround}
  queued={[]} agentQuestions={[]} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}

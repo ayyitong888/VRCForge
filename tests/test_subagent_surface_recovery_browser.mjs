@@ -22,6 +22,10 @@ const date = "2026-10-28T10:00:00Z";
 const chatA = { id: "surface-A", sessionId: "surface-session-A", title: "Surface A", projectPath: "", projectType: "general", createdAt: date, updatedAt: date, revision: 0, items: [] };
 const chatB = { ...chatA, id: "surface-B", sessionId: "surface-session-B", title: "Surface B" };
 const chatC = { ...chatB, id: "surface-C", sessionId: "surface-session-C", title: "Surface C", projectPath: "E:/fixtures/other-project", projectType: "unity" };
+const goal = { goalId: "scope-goal", sessionId: chatA.sessionId, chatId: chatA.id, projectRoot: "E:/fixtures/goal", status: "active", title: "Review draft" };
+const goalUpdates = [];
+let rejectGoalUpdate = false;
+if (issue === "goal-status") chatA.items = [{ id: "goal-message", type: "user", text: "Review draft", createdAt: date }];
 const reviewReplay = issue === "runtime-review" && process.env.VRCFORGE_RUNTIME_REVIEW_REPLAY
   ? JSON.parse(await readFile(process.env.VRCFORGE_RUNTIME_REVIEW_REPLAY, "utf8")) : null;
 const reviewRun = {
@@ -188,12 +192,21 @@ const backend = createHttpServer(async (req, res) => {
         await new Promise(done => setTimeout(done, 150));
       }
       return respond({ ok: true, chats: selected ? fixtureChats.filter((chat) => chat.id === selected) : fixtureChats,
-        ...(issue === "deferred-continuations" && selected ? { itemOrder: fixtureChats.find(chat => chat.id === selected).items.map(item => item.id) } : {}),
+        ...(["deferred-continuations", "goal-status"].includes(issue) && selected ? { itemOrder: fixtureChats.find(chat => chat.id === selected).items.map(item => item.id) } : {}),
         sources: [], recoveries: [], pendingChatIds: [], chatDigests, chatMetadataShapes });
     }
     return respond({ ok: true, count: 2, path: "fixture.json", chatDigests, chatMetadataShapes });
   }
   if (url.pathname === "/api/app/chats/single") return respond({ ok: true, count: 1, path: "fixture.json", chatDigests, chatMetadataShapes });
+  if (issue === "goal-status") {
+    if (url.pathname === "/api/app/runtime/snapshot") return respond({ ok: true, goals: { goals: [goal] } });
+    if (req.method === "POST" && url.pathname.startsWith("/api/app/agent/goals/")) {
+      const body = JSON.parse(await readBody(req));
+      goalUpdates.push({ path: url.pathname, body });
+      if (rejectGoalUpdate) return respond({ detail: "Goal update rejected" }, 500);
+      return respond({ ok: true, goal: { ...goal, status: body.status } });
+    }
+  }
   if (issue === "app-action-errors" && req.method === "POST") {
     if (url.pathname === "/api/app/agent/goals") return respond({ detail: "Fixture goal storage failure" }, 500);
     if (url.pathname === "/api/app/chat-attachments/uploads") return respond({ detail: "Fixture attachment format rejected" }, 415);
@@ -1055,6 +1068,32 @@ try {
     await sidebar.getByRole("alert").getByText("This task is unavailable. Return to the subagent list.", { exact: true }).waitFor();
     assert.equal(await sidebar.getByText("Fixture missing worker detail", { exact: true }).count(), 0);
     await page.close();
+  }
+  if (issue === "goal-status") {
+    const expected = { path: "/api/app/agent/goals/scope-goal", body: {
+      status: "paused", sessionId: chatA.sessionId, chatId: chatA.id, projectRoot: goal.projectRoot,
+    } };
+    for (const slash of [false, true]) {
+      const page = await open();
+      const composer = page.locator("[data-chat-composer-dock] textarea").first();
+      const card = page.locator("[data-chat-active-goal]");
+      const toggle = card.getByRole("button", { name: "Pause goal" });
+      await toggle.waitFor();
+      const draft = slash ? "/goal pause" : "Keep my draft";
+      await composer.fill(draft);
+      for (const fail of [true, false]) {
+        rejectGoalUpdate = fail;
+        goalUpdates.length = 0;
+        if (slash) await composer.press("Enter");
+        else await toggle.click();
+        if (fail && slash) await page.getByText("Couldn't pause this goal. Check its current status and try again.", { exact: true }).waitFor();
+        else if (fail) await card.getByText("Goal update failed; refresh and try again.", { exact: true }).waitFor();
+        else await card.getByRole("button", { name: "Resume goal" }).waitFor();
+        assert.deepEqual(goalUpdates, [expected]);
+        assert.equal(await composer.inputValue(), slash && !fail ? "" : draft);
+      }
+      await page.close();
+    }
   }
   if (issue === "app-action-errors") {
     const page = await open();

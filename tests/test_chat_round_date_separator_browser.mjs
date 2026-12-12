@@ -84,7 +84,7 @@ function Fixture() {
     input={draft.read().input} setInput={draft.setInput} sending={false} queueAllowed={false}
     onSubmit={noop} onSwitchMode={noop} commands={[]} actions={[]} onAction={noop} disabledReason=""
     attachments={[]} onAttachFiles={noop} onRemoveAttachment={noop}
-    providerLabel="" model="" activeGoal={null} onGoalChanged={noop} goalEndpoint=""
+    providerLabel="" model="" activeGoal={null} onChangeGoalStatus={noop} goalEndpoint=""
     projects={[]} onBindProject={noop} conversation={chat.items} queued={[]}
     agentQuestions={questions} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
     onBackgroundGoalCatchUpRendered={noop} onBackgroundGoalProviderWarningsRendered={noop}

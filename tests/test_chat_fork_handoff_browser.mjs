@@ -125,7 +125,7 @@ function Fixture() {
       onSubmit={(event) => { event?.preventDefault(); window.sent = (window.sent || 0) + 1; }}
       onSwitchMode={noop} commands={[]} actions={[]} onAction={noop} disabledReason=""
       attachments={[]} onAttachFiles={noop} onRemoveAttachment={noop}
-      providerLabel="" model="" activeGoal={null} onGoalChanged={noop} goalEndpoint=""
+      providerLabel="" model="" activeGoal={null} onChangeGoalStatus={noop} goalEndpoint=""
       projects={[]} onBindProject={noop} conversation={chat?.items || []} queued={[]}
       resourceImageEndpoint={location.origin} resourceProjectPath={chat?.projectPath}
       resourceChatId={chat?.id} runtimeSessionId={chat?.sessionId}

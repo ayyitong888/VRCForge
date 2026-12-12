@@ -246,7 +246,7 @@ function BenchmarkHarness({ initialItems }) {
         providerLabel="OpenAI"
         model="gpt-4.1"
         activeGoal={null}
-        onGoalChanged={noop}
+        onChangeGoalStatus={noop}
         goalEndpoint=""
         projects={[]}
         onBindProject={noop}
