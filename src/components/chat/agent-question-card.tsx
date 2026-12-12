@@ -4,10 +4,11 @@ import { useTranslation } from "react-i18next";
 import type { AgentQuestion, UserActionSummary } from "../../lib/api";
 import { cn, formatCount } from "../../lib/utils";
 import { questionContinuationDisplay } from "../../hooks/use-runtime-turn-continuation";
-import { ChatCaptureThumbnail, ChatMarkdown, ChatResourceImageContext } from "./chat-markdown";
-import { ChatImagePreview, type ChatImageSource } from "./chat-image-preview";
-import type { ChatResourceImageContext as ChatResourceImageContextValue } from "../../lib/api/chat-resource-image";
-import type { QuestionCapturePreview } from "../../lib/chat-timeline-presentation";
+import { ChatMarkdown } from "./chat-markdown";
+import { ChatCaptureThumbnail, ChatResourceImageContext } from "../../features/chat/media/chat-resource-image";
+import { ChatImagePreview, type ChatImageSource } from "../../features/chat/media/chat-image-preview";
+import type { ChatResourceImageScope } from "../../features/chat/media/load-chat-resource-image";
+import type { QuestionCapturePreview } from "../../features/chat/questions/capture-previews";
 
 export function isManualActionQuestion(question: AgentQuestion): boolean {
   return question.sourceTool === "call_user" && question.kind !== "visual_checkpoint";
@@ -47,7 +48,7 @@ export function AgentQuestionCard({
   /** Focus the shared composer; the owner should retain this question id and send text/attachments through the normal composer path. */
   onReplyInChat?: (questionId: string) => void;
   capturePreviewsForQuestion?: (question: AgentQuestion) => QuestionCapturePreview[];
-  resourceImageContextForQuestion?: (question: AgentQuestion) => ChatResourceImageContextValue | undefined;
+  resourceImageContextForQuestion?: (question: AgentQuestion) => ChatResourceImageScope | undefined;
 }) {
   const { t } = useTranslation();
   const pendingQuestions = useMemo(

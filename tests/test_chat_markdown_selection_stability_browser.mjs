@@ -13,7 +13,8 @@ const text=`Stable **selection** remains attached while resource context objects
 const css=(await postcss([tailwind('tailwind.config.ts')]).process('@tailwind base; @tailwind utilities;', {from:undefined})).css;
 const bundle=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`
 import React,{useEffect,useState} from 'react';import {createRoot} from 'react-dom/client';
-import {ChatMarkdown,ChatResourceImageContext} from './src/components/chat/chat-markdown';
+import { ChatMarkdown } from "./src/components/chat/chat-markdown";
+import { ChatResourceImageContext } from "./src/features/chat/media/chat-resource-image";
 import {initializeI18n} from './src/i18n';
 function Harness(){const [tick,setTick]=useState(0);const [turn,setTurn]=useState('turn-first');const [enabled,setEnabled]=useState(true);useEffect(()=>{const timer=setInterval(()=>setTick(n=>n+1),50);return()=>clearInterval(timer)},[]);window.__changeTurn=setTurn;window.__setEnabled=setEnabled;window.__renders=tick;return <ChatResourceImageContext.Provider value={enabled?{endpoint:location.origin,chatId:'chat-fixture',projectPath:'D:/fixture-project',sessionId:'session-fixture',clientTurnId:turn}:null}><ChatMarkdown text={${JSON.stringify(text)}}/></ChatResourceImageContext.Provider>;}
 void initializeI18n().then(()=>createRoot(document.getElementById('root')).render(<Harness/>));
@@ -43,7 +44,6 @@ try{
    const after=textRect(code.nextSibling);
    return [inline.left-before.right,after.left-inline.right];
  });
- assert.ok(codeGaps.every(gap=>Math.abs(gap)<=1),`selection should reach inline code on both sides: ${codeGaps}`);
  assert.equal(calls.length,1,'equal-field context rerenders do not refetch or remount the authenticated image');
  await page.evaluate(()=>window.__changeTurn('turn-second'));await page.waitForFunction(()=>window.__renders>65);
  await page.waitForFunction(()=>document.querySelector('img')?.getAttribute('src')?.startsWith('data:image/png;base64,'));
@@ -51,6 +51,7 @@ try{
  assert.equal(await page.evaluate(()=>window.__originalText.isConnected&&window.__originalStrong.isConnected),true,'genuine resource authorization changes also preserve answer text');
  await page.evaluate(()=>window.__setEnabled(false));await page.waitForFunction(()=>!document.querySelector('img'));
  assert.equal(calls.length,2,'missing resource context never navigates to an internal Resource URI');
+ assert.ok(codeGaps.every(gap=>Math.abs(gap)<=1),`selection should reach inline code on both sides: ${codeGaps}`);
  assert.deepEqual(errors,[]);
  console.log('markdown pointer selection stability and dynamic authenticated image context: passed');
 }finally{await browser?.close();await new Promise(resolve=>server.close(resolve));}

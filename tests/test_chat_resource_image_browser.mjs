@@ -50,7 +50,8 @@ const bundle = await build({
     contents: `
 import React from "react";
 import { createRoot } from "react-dom/client";
-import { ChatMarkdown, ChatResourceImageContext } from "./src/components/chat/chat-markdown";
+import { ChatMarkdown } from "./src/components/chat/chat-markdown";
+import { ChatResourceImageContext } from "./src/features/chat/media/chat-resource-image";
 import { initializeI18n } from "./src/i18n";
 const root = createRoot(document.getElementById("root"));
 window.mountChatReply = async (text, context) => {
@@ -108,6 +109,33 @@ try {
   const unavailableText = await page.getByRole("status").innerText();
   assert.match(unavailableText, /unavailable|不可用|無法使用/i, "stale original URI remains a visible localized image-unavailable error");
   assert.equal(await page.locator("img").count(), 0, "expired resource does not silently leave a broken image element");
+  // A desktop read can finish after navigation. Reject a mismatched reply in
+  // the new scope and ensure that the original request cannot revive it.
+  await page.evaluate(() => {
+    window.imageReads = [];
+    window.__TAURI_INTERNALS__ = {
+      invoke(command, { request }) {
+        return new Promise(resolve => window.imageReads.push({ command, request, resolve }));
+      },
+    };
+  });
+  const mount = scope => page.evaluate(([text, ctx]) => window.mountChatReply(text, ctx), [reply, scope]);
+  await mount(context);
+  await page.waitForFunction(() => window.imageReads.length === 1);
+  const other = { ...context, projectPath: "D:/another-project" };
+  await mount(other);
+  await page.waitForFunction(() => window.imageReads.length === 2);
+  assert.deepEqual(await page.evaluate(() => window.imageReads.map(({ command, request }) => [command, request.body])),
+    [context, other].map(({ chatId, sessionId, projectPath, clientTurnId }) =>
+      ["fetch_agent_resource_image", { uri, chatId, projectPath, sessionId, clientTurnId }]));
+  await page.evaluate(payload => window.imageReads[1].resolve(payload), { ...fixture.resourceResponse, uri: fixture.originalUri });
+  await page.getByRole("status").waitFor();
+  await page.evaluate(async payload => {
+    window.imageReads[0].resolve(payload);
+    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+  }, fixture.resourceResponse);
+  assert.equal(await image.count(), 0, "neither an unrelated response nor a late authorized image may appear in another project");
+  assert.match(await page.getByRole("status").innerText(), /unavailable|不可用|無法使用/i);
   console.log(realRecordReplay
     ? "PASS: retained final capture rendered in isolation; expired original URI shows an explicit unavailable status and was not revived."
     : "PASS: authenticated Resource image renders and stale Resource handles show an explicit unavailable status.");

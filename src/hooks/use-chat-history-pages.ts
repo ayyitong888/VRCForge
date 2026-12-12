@@ -164,9 +164,11 @@ export function useChatHistoryPages(
     return loaded;
   }
 
-  async function replace(cursor?: string, pageCommit?: object) {
+  async function replace(cursor?: string, pageCommit?: object, signal?: AbortSignal) {
     if (!enabled || pageScope.current !== scope) return false;
     const controller = startRead();
+    const abort = () => controller.abort();
+    signal?.addEventListener("abort", abort);
     try {
       const first = await read(cursor, controller);
       if (!first || !ownsRead(controller)) return false;
@@ -177,7 +179,7 @@ export function useChatHistoryPages(
       if (cursor && cause instanceof ApiError && cause.status === 409) {
         // An edited or removed reading anchor no longer exists in this revision.
         anchors.delete(key);
-        return replace(undefined, pageCommit);
+        return replace(undefined, pageCommit, signal);
       }
       if (!current.current.sourceConfirmed) setSpeculativeFailureKey(key);
       else {
@@ -186,6 +188,7 @@ export function useChatHistoryPages(
       }
       return false;
     } finally {
+      signal?.removeEventListener("abort", abort);
       if (request.current?.controller === controller) request.current = undefined;
     }
   }
@@ -418,7 +421,7 @@ export function useChatHistoryPages(
     }
   }, [local, owner, endpoint, chatId, sourceProjectPath]);
 
-  async function loadAround(itemId: string) {
+  async function loadAround(itemId: string, signal?: AbortSignal) {
     if (pageScope.current !== scope) return false;
     if (local && owner) {
       const start = owner.items.findIndex(item => item.id === itemId);
@@ -426,7 +429,7 @@ export function useChatHistoryPages(
       const end = Math.min(owner.items.length, start + PAGE_SIZE);
       return updateLocalRange({key, first: itemId, last: end < owner.items.length ? owner.items[end - 1].id : undefined, reveal: revealItemId});
     }
-    return replace(JSON.stringify([chatId, itemId, "around"]));
+    return replace(JSON.stringify([chatId, itemId, "around"]), undefined, signal);
   }
 
   const awaitingAnchor = revealItemId && !local && !pages?.some(p => p.chat.items.some(item => item.id === revealItemId))

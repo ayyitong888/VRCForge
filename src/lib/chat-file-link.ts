@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { ChatResourceImageContext } from "./api/chat-resource-image";
+import type { ChatResourceImageScope } from "../features/chat/media/load-chat-resource-image";
 
 const PREFIX = "vrcforge-file:";
 export function localChatFilePath(value: string): string | null {
@@ -15,6 +15,6 @@ export function chatFileHref(value: string): string | null {
   const path = localChatFilePath(value);
   return path ? PREFIX + encodeURIComponent(path) : null;
 }
-export async function openChatFile(context: ChatResourceImageContext, path: string): Promise<void> {
+export async function openChatFile(context: ChatResourceImageScope, path: string): Promise<void> {
   await invoke("open_chat_file", { request: { path, chatId: context.chatId, projectPath: context.projectPath, sessionId: context.sessionId, clientTurnId: context.clientTurnId } });
 }

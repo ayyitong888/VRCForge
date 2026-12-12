@@ -50,7 +50,7 @@ const ModelsSettingsSection = lazy(() =>
   import("./features/providers/models-settings-section").then((module) => ({ default: module.ModelsSettingsSection })),
 );
 const ChatImagePreview = lazy(() =>
-  import("./components/chat/chat-image-preview").then((module) => ({ default: module.ChatImagePreview })),
+  import("./features/chat/media/chat-image-preview").then((module) => ({ default: module.ChatImagePreview })),
 );
 import { useWorkspaceLayout } from "./app/shell/use-workspace-layout";
 import { LayoutSplitter } from "./components/workspace/layout-splitter";
@@ -3431,7 +3431,7 @@ export default function App() {
               forkCheckpointId={displayChat?.forkCheckpointId}
               deepLinkAnchor={displayChat?.id === deepLinkAnchor?.chatId ? deepLinkAnchor : undefined}
               onDeepLinkAnchorMissing={notifyDeepLinkAnchorMissing}
-              onInspectActivity={conversationScroll.beginReading}
+              onBeginReading={conversationScroll.beginReading}
               onRevealConversationItem={conversationScroll.revealItem}
               onForkItem={activeChatId && !previewChat ? (itemId) => void forkConversation(activeChatId, itemId) : undefined}
               commands={slashCommands}

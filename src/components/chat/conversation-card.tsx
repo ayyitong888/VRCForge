@@ -33,17 +33,18 @@ import { assistantReplyTimestamp, formatLocalMessageTime, formatMessageDateSepar
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { MessageCopyButton } from "./message-copy-button";
-import { ChatImagePreview } from "./chat-image-preview";
+import { ChatImagePreview } from "../../features/chat/media/chat-image-preview";
 import { DataLine } from "../ui/data-line";
 import { OutputBlock } from "../ui/output-block";
-import { ChatMarkdown, ChatResourceImageContext } from "./chat-markdown";
+import { ChatMarkdown } from "./chat-markdown";
+import { ChatResourceImageContext } from "../../features/chat/media/chat-resource-image";
 import { ChatToolDetail, ToolDiagnosticsContext } from "./chat-tool-detail";
 import { UserActionSummaryDetails } from "./agent-question-card";
 import { ChatDeepLink } from "./chat-deep-link";
 import { chatDeepLink } from "../../lib/chat-deep-link";
 import { ComposerToolLabel } from "./composer-tool-label";
 import type { TimelineQuestionMessage } from "../../lib/chat-steering-projection";
-import type { ChatResourceImageContext as ChatResourceImageContextValue } from "../../lib/api/chat-resource-image";
+import type { ChatResourceImageScope } from "../../features/chat/media/load-chat-resource-image";
 import { AttachmentStrip } from "./composer";
 import { RunRow, SharedTurnContinuationAnchor, SharedTurnProcessHeader, TimelineApprovalRuns, buildAgentTimelineRows, buildDurableTimelineRows, type SharedTurnProcess } from "./conversation-timeline";
 import { useRuntimeTurnValue } from "../../lib/live-chat-turn";
@@ -185,7 +186,7 @@ function ConversationCardView({
   agentProcessSupplement?: ReactNode;
   compactAgentReply?: boolean;
   onOpenSubAgent?: (taskId: string) => void;
-  chatResourceImageContext?: Pick<ChatResourceImageContextValue, "endpoint" | "chatId" | "projectPath">;
+  chatResourceImageContext?: Pick<ChatResourceImageScope, "endpoint" | "chatId" | "projectPath">;
   attachmentPayloads?: AttachmentPayloadVault;
   approval?: AgentApproval | null;
   hidePendingApproval?: boolean;
@@ -647,7 +648,7 @@ function ConversationCardView({
   const clientTurnId = isStreaming ? item.clientTurnId : (response!.clientTurnId || "");
   const turnIdentity = clientTurnId || (isStreaming ? item.turnId : (response!.turnId || response!.turn_id)) || item.id;
 
-  let resourceImageContext: ChatResourceImageContextValue | null = null;
+  let resourceImageContext: ChatResourceImageScope | null = null;
   if (isStreaming) {
     const captureEvents = (item.timeline || []).filter(event => event.kind === "tool_result" && event.payload.captures?.length);
     const firstUri = captureEvents[0]?.payload.captures?.[0]?.preview.resourceUri;

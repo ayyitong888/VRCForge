@@ -14,7 +14,8 @@ export type ChatPositionMarker = {
 
 type ChatPositionRailProps = {
   markers: ChatPositionMarker[];
-  onLoadTurn?: (id: string) => Promise<boolean>;
+  onBeginReading: (navigation?: AbortSignal) => void;
+  onLoadTurn?: (id: string, signal: AbortSignal) => Promise<boolean>;
   onPreviewTurn?: (id: string, signal: AbortSignal) => Promise<{ prompt: string; answer: string } | undefined>;
   onAlignTurn: (id: string, anchor: HTMLElement) => boolean;
   onRevealTurn?: (id: string) => boolean;
@@ -31,7 +32,7 @@ function clamp(value: number, minimum: number, maximum: number): number {
   return Math.min(Math.max(value, minimum), Math.max(minimum, maximum));
 }
 
-export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", onLoadTurn, onPreviewTurn, onRevealTurn, onAlignTurn }: ChatPositionRailProps) {
+export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", onBeginReading, onLoadTurn, onPreviewTurn, onRevealTurn, onAlignTurn }: ChatPositionRailProps) {
   const { t } = useTranslation();
   const [currentKey, setCurrentKey] = useState<string | null>(null);
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
@@ -41,9 +42,10 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", o
   const previewRef = useRef<HTMLDivElement>(null);
   const closePreviewTimerRef = useRef<number | null>(null);
   const navigationFrameRef = useRef<number | null>(null);
-  const pendingTurn = useRef<string>();
+  const pendingTurn = useRef<AbortController>();
   const releaseReveal = useRef<() => void>();
   const stopNavigation = useCallback(() => {
+    pendingTurn.current?.abort();
     pendingTurn.current = undefined;
     releaseReveal.current?.();
     releaseReveal.current = undefined;
@@ -220,16 +222,18 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", o
   async function navigate(marker: ChatPositionMarker) {
     if (navigationFrameRef.current !== null) cancelAnimationFrame(navigationFrameRef.current);
     stopNavigation();
-    pendingTurn.current = marker.id;
-    if (marker.offscreen && !await onLoadTurn?.(marker.id)) {
-      if (pendingTurn.current === marker.id) pendingTurn.current = undefined;
+    const navigation = new AbortController();
+    pendingTurn.current = navigation;
+    onBeginReading(navigation.signal);
+    if (marker.offscreen && !await onLoadTurn?.(marker.id, navigation.signal)) {
+      if (pendingTurn.current === navigation) stopNavigation();
       return;
     }
     let stable = 0;
     let frames = 0;
     let revealed = false;
     const align = () => {
-      if (pendingTurn.current !== marker.id) return;
+      if (navigation.signal.aborted) return;
       const current = latestMarkers.current.find(turn => turn.id === marker.id);
       const container = scrollContainerRef.current;
       if (!current) {

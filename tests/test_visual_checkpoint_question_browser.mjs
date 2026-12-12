@@ -8,13 +8,22 @@ import { build } from "esbuild";
 const root = process.cwd();
 const temp = await fs.mkdtemp(path.join(root, "tests", ".visual-checkpoint-question-"));
 const bundle = path.join(temp, "bundle.mjs");
+const front = "vrcforge://scene-capture-preview/8d886299-9be1-4baf-8e1f-e205f3a8e5fc?context=runtime%3Asession-fixture&revision=1&store=11111111111111111111111111111111";
+const side = front.replace("8d886299", "9d886299");
 const entry = `
 import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentQuestionCard } from ${JSON.stringify(path.join(root, "src/components/chat/agent-question-card.tsx"))};
 import { RightRuntimeSidebar } from ${JSON.stringify(path.join(root, "src/features/runtime/runtime-sidebar.tsx"))};
+import { capturePreviewsForQuestion } from "./src/features/chat/questions/capture-previews";
 function Fixture() {
-  const [question, setQuestion] = useState({ questionId: "visual-1", kind: "visual_checkpoint", status: "pending", question: "Inspect the preview", options: [
+  const [paired, setPaired] = useState(false);
+  window.showPair = () => setPaired(true);
+  const evidence = (resourceUri, label, clientTurnId) => ({
+    originClientTurnId: "follow-up", sessionId: "session-fixture", reviewedVisualActionIds: ["same-camera"],
+    reviewedCaptures: [{ resourceUri, label, clientTurnId }],
+  });
+  const [question, setQuestion] = useState({ ...evidence(${JSON.stringify(front)}, "front", "turn-first"), questionId: "visual-1", kind: "visual_checkpoint", status: "pending", question: "Inspect the preview", options: [
     { id: "pass", label: "Pass" }, { id: "fail", label: "Fail" }, { id: "uncertain", label: "Uncertain" }, { id: "later", label: "Later" },
   ] });
   const [answer, setAnswer] = useState(null);
@@ -31,10 +40,12 @@ function Fixture() {
   return React.createElement("main", null,
     React.createElement("output", { "data-answer": true }, answer ? JSON.stringify(answer) : ""),
     React.createElement("output", { "data-reply-question": true }, replyQuestionId),
-    React.createElement(AgentQuestionCard, { questions: dismissed ? [] : [question], onAnswerQuestion, onReplyInChat: setReplyQuestionId,
+    React.createElement(AgentQuestionCard, { questions: dismissed ? [] : paired ? [question, {
+      ...question, ...evidence(${JSON.stringify(side)}, "side", "turn-second"), questionId: "visual-2", status: "pending",
+    }] : [question], onAnswerQuestion, onReplyInChat: setReplyQuestionId,
       onDismissQuestion: () => setDismissed(true),
-      capturePreviewsForQuestion: () => [{ resourceUri: "vrcforge://scene-capture-preview/8d886299-9be1-4baf-8e1f-e205f3a8e5fc?context=runtime%3Asession-fixture&revision=1&store=11111111111111111111111111111111", label: "front", sessionId: "session-fixture" }],
-      resourceImageContextForQuestion: () => ({ endpoint: location.origin, chatId: "fixture", sessionId: "session-fixture", clientTurnId: "turn-fixture" }) }),
+      capturePreviewsForQuestion,
+      resourceImageContextForQuestion: q => ({ endpoint: location.origin, chatId: "fixture", projectPath: "fixture-project", sessionId: q.sessionId, clientTurnId: q.originClientTurnId }) }),
     React.createElement(RightRuntimeSidebar, { workspaceProjectType: "general", projectWorkspace: false,
       agentProgress: [], activeDesktopActions: [], userAttachmentSources: [], authorizationStatus: { status: "ok" },
       localizeHealthMessage: () => "", pendingItems: question.status === "pending" ? [{ id: question.questionId, kind: "acceptance",
@@ -64,14 +75,17 @@ try {
   browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
   const page = await browser.newPage();
   await page.clock.install();
+  const reads = [];
   await page.route("**/api/app/agent/resource-image", async (route) => {
-    const { uri } = route.request().postDataJSON();
+    const { uri, clientTurnId } = route.request().postDataJSON();
+    reads.push([uri, clientTurnId]);
     await route.fulfill({ json: {
       uri, mimeType: "image/png", sha256: "a".repeat(64),
       pngBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a5foAAAAASUVORK5CYII=",
     } });
   });
   await page.goto(`http://127.0.0.1:${server.address().port}`);
+  await page.locator('[data-question-capture-previews] img').waitFor();
   assert.equal(await page.locator("[data-question-capture-previews]").count(), 1, "question card exposes the related capture preview");
   await page.locator("[data-question-capture-previews] button").click({ timeout: 2500 });
   const preview = page.getByRole("dialog");
@@ -118,6 +132,20 @@ try {
     assert.equal(await page.getByRole("region", { name: "questionCard.label" }).count(), 0, `${label} closes the original question`);
     assert.equal(await page.locator("[data-question-reopen='visual-1']").count(), 0);
   }
+  await page.reload();
+  await page.locator("[data-question-capture-previews] img").waitFor();
+  assert.deepEqual(reads.at(-1), [front, "turn-first"]);
+  const start = reads.length;
+  await page.evaluate(() => window.showPair());
+  await page.getByRole("button", { name: "questionCard.next" }).click();
+  await page.getByRole("img", { name: "side" }).waitFor();
+  await page.getByRole("button", { name: "questionCard.previous" }).click();
+  await page.getByRole("img", { name: "front" }).waitFor();
+  await page.getByRole("button", { name: "Later" }).filter({ hasText: "Later" }).first().click();
+  await page.locator("[data-question-capture-previews] button").click();
+  await preview.getByRole("img", { name: "side" }).waitFor();
+  assert.deepEqual(reads.slice(start), [[side, "turn-second"], [front, "turn-first"], [side, "turn-second"]],
+    "two questions sharing an action fetch only their own frame, including after answering the first");
   console.log("visual checkpoint question UI: dismissal/reopen without answer, every choice closes the question, retry preserves answer, image preview passed");
 } finally {
   await browser?.close();
