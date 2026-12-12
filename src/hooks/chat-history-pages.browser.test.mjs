@@ -210,8 +210,8 @@ try {
   }
   await page.waitForFunction(() => window.state?.complete === true, undefined, { timeout: 4000 });
   const recovered = await page.evaluate(() => window.state);
-  assert.ok(recovered.actionIds.length <= 200);
-  assert.ok(!recovered.actionIds.includes(preview.actionIds[0]), "the distant first page was released");
+  assert.ok(recovered.actionIds.includes(preview.actionIds[0]), "the first invocation remains readable after backfill");
+  if (!replay) assert.deepEqual(recovered.actionIds, events.map(event => event.payload.actionId));
   const timelineReads = requests.filter(query => query.afterSequence !== undefined);
   assert.ok(timelineReads.every(query => query.sessionId === session.sessionId && query.clientTurnId === session.clientTurnId));
   assert.equal(timelineReads.length, Math.ceil(events.length / 200));

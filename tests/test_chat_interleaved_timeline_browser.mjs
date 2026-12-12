@@ -25,6 +25,7 @@ const bundle = await build({
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { ConversationCard, StreamingPhaseStatus } from "./src/components/chat/conversation-card";
+import { conversationItemText } from "./src/lib/conversation-utils";
 import { initializeI18n } from "./src/i18n";
 import { projectConversationSteeringMessages } from "./src/lib/chat-steering-projection";
 import { mergeConversationTimelineItems } from "./src/lib/chat-timeline-presentation";
@@ -171,6 +172,7 @@ window.abnormalEndingLabels = () => [
 void initializeI18n().then(() => createRoot(document.getElementById("root")).render(
   <>
     <section id="live"><ConversationCard item={item}
+      onCopyItem={async entry => { window.copied = conversationItemText(entry, i18n.t); return true; }}
       initialUserContent={<div data-turn-initial-user><ConversationCard item={userTrigger} /></div>} /></section>
     <section id="restored"><ConversationCard item={restoredItem}
       initialUserContent={<div data-turn-initial-user><ConversationCard item={JSON.parse(JSON.stringify(userTrigger))} /></div>} /></section>
@@ -473,6 +475,10 @@ try {
   await calls.nth(1).click();
   await live.getByText("EXTRA_FULL_RESULT", { exact: false }).waitFor();
   assert.equal(await live.locator("[data-agent-invocation-output-card]").count(), 2, "all grouped results remain inspectable");
+  const copy = live.getByRole("button", { name: labels.copy, exact: true });
+  assert.equal(await copy.count(), 1, "one copy action for the agent even with two tools open");
+  await copy.click();
+  assert.equal(await page.evaluate(() => window.copied), "public progress 1\n\npublic progress 2\n\nfinal summary");
   assert.deepEqual(errors, []);
   console.log("interleaved timeline browser: order, expansion, and serialized restore passed");
   }

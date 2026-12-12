@@ -12,6 +12,7 @@ type HistoryViewportProps = Pick<ComponentProps<typeof ChatPositionRail>, "marke
   rows: TranscriptViewportRow[];
   deepLinkAnchor?: { chatId: string; messageId: string; sequence: number };
   onDeepLinkAnchorMissing?: () => void;
+  onInspectActivity?: () => void;
   onRevealConversationItem: (id: string, turnAnchor?: HTMLElement) => boolean;
   conversationEndRef: Ref<HTMLDivElement>;
   conversationViewportRef?: RefObject<TranscriptViewportHandle>;
@@ -23,7 +24,7 @@ type HistoryViewportProps = Pick<ComponentProps<typeof ChatPositionRail>, "marke
 
 export function ChatHistoryViewport({
   scopeKey, header, footer, rows, markers, onLoadTurn, onPreviewTurn,
-  deepLinkAnchor, onDeepLinkAnchorMissing, onRevealConversationItem,
+  deepLinkAnchor, onDeepLinkAnchorMissing, onInspectActivity, onRevealConversationItem,
   conversationEndRef, conversationViewportRef, onConversationMouseUp,
   onConversationScroll, showScrollToBottom, onScrollToBottom,
 }: HistoryViewportProps) {
@@ -87,6 +88,11 @@ export function ChatHistoryViewport({
           data-chat-history-scroll
           style={{ overflowAnchor: "none" }}
           tabIndex={0}
+          onClickCapture={event => {
+            if (event.target instanceof Element && event.target.closest('button[data-activity-toggle][aria-expanded="false"]')) {
+              onInspectActivity?.();
+            }
+          }}
           onMouseUp={event => {
             if (event.button === 0) onConversationMouseUp?.();
           }}

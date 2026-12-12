@@ -158,12 +158,12 @@ try {
     assert.equal(await item.locator('[data-chat-question-prompt]').innerText(), 'Review the avatar from the front.', 'a legacy question is restored to the timeline');
     assert.equal(await item.locator('[data-question-answer-value]').innerText(), answer);
     assert.equal(await item.locator('[data-question-answer-value]').isVisible(), true);
-    const originalQuestion = item.locator('[data-question-answer-question]');
+    const originalQuestion = item.locator('[data-chat-question-prompt]');
     assert.equal(await originalQuestion.isVisible(), true, 'saved answers always show the original question');
     const bubble = item.locator('[data-user-message-bubble]');
     const prompt = item.locator('[data-chat-question-prompt]');
     assert.ok((await bubble.boundingBox()).x > (await prompt.boundingBox()).x, 'the reply is aligned to the right');
-    assert.notEqual(await originalQuestion.evaluate(el => getComputedStyle(el.querySelector('.chat-markdown')).color), await bubble.evaluate(el => getComputedStyle(el.querySelector('[data-question-answer-value] .chat-markdown')).color), 'the quoted question is muted');
+    assert.notEqual(await bubble.locator('[data-question-answer-anchor]').evaluate(el => getComputedStyle(el).color), await bubble.evaluate(el => getComputedStyle(el.querySelector('[data-question-answer-value] .chat-markdown')).color), 'the question reference in the answer is muted');
     assert.equal(await originalQuestion.innerText(), 'Review the avatar from the front.');
   }
 
@@ -199,7 +199,8 @@ try {
     return {text:style.color,background:style.backgroundColor};
   });
   const checkTextHover=async button=>{
-    await page.mouse.move(0,0);
+    await page.mouse.move(1000, 100);
+    await button.evaluate(element => element.blur());
     const resting=await colors(button);
     await button.hover();
     const hovered=await colors(button);
@@ -269,15 +270,13 @@ try {
       return next.getBoundingClientRect().top-first.getBoundingClientRect().bottom;
     });
     assert.ok(rowGap<=4,`expanded tool rows should have at most 4px between them, got ${rowGap}px`);
-    assert.equal(await list.evaluate(element=>element.scrollHeight>element.clientHeight),count>5,'only groups over five calls scroll');
+    assert.equal(await list.evaluate(element=>element.scrollHeight>element.clientHeight),false,'the main transcript owns scrolling for short and long groups');
     assert.equal(await list.locator('button').count(),count,'all calls remain available');
     if (count>5) {
-      await list.focus();
-      await page.keyboard.press('End');
-      await page.waitForFunction(element=>element.scrollTop>0,await list.elementHandle());
+      await list.locator('button').last().scrollIntoViewIfNeeded();
       await list.locator('button').last().click();
       assert.match(await list.locator('[data-agent-invocation-output-card]').innerText(),/Exact receipt 5/,'the last scrolled row opens its own full receipt');
-      assert.equal(await list.evaluate(element=>element.clientHeight),height,'opening detail leaves the scroll area height fixed');
+      assert.ok(await list.evaluate(element=>element.clientHeight)>height,'opening detail grows the activity in the transcript');
     }
   }
   assert.deepEqual(errors,[]); console.log('work summary, historical failure, original detail and prepared stage browser passed');

@@ -1,23 +1,21 @@
 import { chatModelName } from "../../lib/chat-model-name";
-import { AlertTriangle, Bot, Check, ChevronDown, ChevronRight, CircleStop, Clock, ExternalLink, Eye, Hand, ListChecks, Pencil, TerminalSquare, Wrench } from "lucide-react";
+import { AlertTriangle, Bot, Check, ChevronDown, ChevronRight, CircleStop, Clock, Eye, Hand, ListChecks, Pencil, TerminalSquare, Wrench } from "lucide-react";
 import { createContext, Fragment, ReactNode, useContext, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import i18n from "../../i18n";
 import { presentApproval } from "../../lib/approval-presentation";
 import type { AgentApproval, AgentRuntimeResponse, AgentRuntimeRun, AgentShellResult, AgentSkillResult, RuntimeToolPagination } from "../../lib/api";
 import {
-  buildRuntimeStepResultQueues,
   buildTimelinePresentation,
-  chatRunErrorKey,
   hasDurableExecutionEvents,
   isFinalAssistantTimelineEvent,
   isFinalAssistantPresentationEntry,
   isRuntimeAssistantEvent,
   isStepKindAnswer,
-  isToolDirectoryInvocation,
   legacyCancelledPlanPlaceholder,
   materializeRuntimeTimeline,
   pendingApprovalFromReceipt,
+  pairRuntimeInvocationResults,
   publicFinalDialogue,
   runtimeToolDisplayNameKey,
   subAgentTimelineTaskId,
@@ -29,10 +27,9 @@ import {
   type TimelinePresentationEntry,
 } from "../../lib/chat-timeline-presentation";
 import type { ApprovalActionState, ChatTimelineEvent, ConversationItem } from "../../lib/chat-types";
-import { ChatLinkTitlesContext } from "../../lib/chat-deep-link";
 import { normalizeRuntimeOutputTruncation, normalizeRuntimePauseStatus } from "../../lib/chat-streaming";
-import { isCancelledRuntimeResponse } from "../../lib/conversation-utils";
-import { asRecord, isAgentShellResult } from "../../lib/runtime-parsing";
+import { formatPayload, isCancelledRuntimeResponse } from "../../lib/conversation-utils";
+import { isAgentShellResult } from "../../lib/runtime-parsing";
 import { automaticTurnWaitStage, isInterruptedRuntimeTurn, type AutomaticWaitStage } from "../../lib/runtime-run-status";
 import { formatLocalMessageTime } from "../../lib/message-time";
 import { displaySubAgentStatus, formatSubAgentRouteLabel, subAgentRoleLabel, subAgentStatusTone } from "../../lib/subagent-ui";
@@ -42,24 +39,14 @@ import { Button } from "../ui/button";
 import { DataLine } from "../ui/data-line";
 import { OutputBlock } from "../ui/output-block";
 import { ApprovalRevisionEditor } from "../approvals/approval-revision-editor";
-import { asOutfitInspectionResult, OutfitInspectionEvidence } from "../subagents/sub-agent-inspection-report";
 import { SubAgentStartRow } from "../subagents/sub-agent-start-row";
 import { ChatCaptureResourcePreview, ChatCaptureThumbnail, ChatMarkdown } from "./chat-markdown";
 import { ChatImagePreview, type ChatImageSource } from "./chat-image-preview";
-import { asDirectoryResult, DirectoryToolResult } from "./directory-tool-result";
 import { UserActionSummaryDetails } from "./agent-question-card";
-import { ChatToolDetail } from "./chat-tool-detail";
+import { asAgentShellResult, LoadedInvocationOutput, ToolInvocationOutput, ToolInput, ToolDiagnostics, ToolFailure, OUTFIT_INSPECTION_TOOL } from "./chat-tool-detail";
+import { isStepKindError, normalizeAgentSteps, stepInvocation, type OrderedAgentStep } from "./agent-timeline-steps";
 
 export const TimelineApprovalRuns = createContext<readonly AgentRuntimeRun[] | undefined>(undefined);
-export const ToolDiagnosticsContext = createContext(false);
-
-type AgentTimelineStep = NonNullable<AgentRuntimeResponse["steps"]>[number] & {
-  actionId?: string;
-  result?: unknown;
-  outcome?: Record<string, unknown>;
-  error?: string;
-  historical?: boolean;
-};
 
 type InterleavedUserMessage = Extract<ConversationItem, { type: "user" }>;
 type TimedDialogueRow = { id: string; timestamp: string; row: ReactNode; alreadyInProcess?: boolean };
@@ -77,11 +64,6 @@ export type SharedTurnProcess = {
   segmentCount?: number;
   managedByContainer?: boolean;
   onOpenChange: (open: boolean) => void;
-};
-
-export type OrderedAgentStep = {
-  step: AgentTimelineStep;
-  sourceIndex: number;
 };
 
 export function buildAgentTimelineRows({
@@ -552,17 +534,9 @@ export function buildDurableTimelineRows(
     }
     return dialogueRows;
   }
-  const resultQueues = buildRuntimeStepResultQueues(steps);
+  const invocationResults = pairRuntimeInvocationResults(presentation.entries, steps);
   const publicText = [options.captureText || "", ...events.filter(event => event.kind === "assistant" && !isRuntimeAssistantEvent(event))
     .map(event => event.payload.summary || "")].join("\n");
-  const takeFullResult = (invocation: TimelineInvocation): unknown => {
-    if (!invocation.actionId) return undefined;
-    const queue = resultQueues.get(invocation.actionId);
-    if (!queue?.length) return undefined;
-    const result = queue.shift();
-    if (!queue.length) resultQueues.delete(invocation.actionId);
-    return result;
-  };
   const rows: ReactNode[] = [];
   const processRows: ReactNode[] = [];
   const collapsedRows: ReactNode[] = [];
@@ -595,7 +569,6 @@ export function buildDurableTimelineRows(
           statusLabel={historicalFailureLabel(calls.map(({ invocation }) => invocation))}
           showStatus={calls.some(({ invocation }) => ["failed", "error"].includes(invocation.status.toLowerCase()))}
           statusTone="muted"
-          scrollable={calls.length > 5}
         >
           {() => calls.map(({ invocation, detail }) => renderDirectTimelineInvocation(invocation, detail, options))}
         </WorkSegmentRow>
@@ -641,7 +614,7 @@ export function buildDurableTimelineRows(
         statusTone={stepStatusTone(entry.invocation.status)} statusLabel="">
         <p>{i18n.t(cannotResume ? "chat.childCannotResume" : "chat.childDispatchHelp")}</p>
         {entry.invocation.detailRef ? <LoadedInvocationOutput invocation={entry.invocation} locator={entry.invocation.detailRef} />
-          : <ToolDiagnostics value={takeFullResult(entry.invocation) ?? entry.invocation.summary} />}
+          : <ToolDiagnostics value={invocationResults.get(entry.invocation.id) ?? entry.invocation.summary} />}
       </RunRow>);
       continue;
     }
@@ -679,7 +652,7 @@ export function buildDurableTimelineRows(
         ? { ...storedInvocation, status: "interrupted" }
         : storedInvocation;
       processInvocations.push(invocation);
-      const detail = takeFullResult(invocation);
+      const detail = invocationResults.get(invocation.id);
       if (invocation.kind === "process"
         || (["needs_user_action", "awaiting_approval"].includes(invocation.status) && pendingApprovalFromReceipt(detail))) {
         flushToolCalls();
@@ -830,16 +803,6 @@ function parseTimelineTime(value?: string): number {
   return Number.isFinite(timestamp) ? timestamp : Number.POSITIVE_INFINITY;
 }
 
-const CONVERSATION_JUMP_TOOLS = ["vrcforge_send_message", "vrcforge_followup_task", "vrcforge_create_conversation"];
-const OUTFIT_INSPECTION_TOOL = "vrcforge_inspect_outfit_package";
-
-function conversationResultChatId(detail: unknown): string {
-  if (!detail || typeof detail !== "object") return "";
-  const record = detail as { chatId?: unknown; result?: { chatId?: unknown } };
-  const direct = typeof record.chatId === "string" ? record.chatId.trim() : "";
-  const nested = record.result && typeof record.result.chatId === "string" ? record.result.chatId.trim() : "";
-  return direct || nested;
-}
 
 function renderDirectTimelineInvocation(
   invocation: TimelineInvocation,
@@ -883,7 +846,7 @@ function renderDirectTimelineInvocation(
       detailCard
     >
       {invocation.detailRef ? <LoadedInvocationOutput invocation={invocation} locator={invocation.detailRef} onOpenChatById={onOpenChatById} />
-        : <InvocationOutput invocation={invocation} detail={detail} onOpenChatById={onOpenChatById} />}
+        : <ToolInvocationOutput invocation={invocation} detail={detail} onOpenChatById={onOpenChatById} />}
     </RunRow>
   );
 }
@@ -921,32 +884,6 @@ function TimelineApprovalReceipt({invocation, detail, pendingApproval, activeApp
       </div>
     </RunRow>
   );
-}
-
-function LoadedInvocationOutput({ invocation, locator, onOpenChatById }: {
-  invocation: TimelineInvocation; locator: NonNullable<TimelineInvocation["detailRef"]>; onOpenChatById?: (id: string) => void;
-}) {
-  return <ChatToolDetail key={JSON.stringify(locator)} locator={locator} status={invocation.status}>
-    {step => <InvocationOutput invocation={invocation} detail={step.result ?? step}
-      input={step.arguments ?? step.input ?? step.params ?? step.paramsSummary} onOpenChatById={onOpenChatById} />}
-  </ChatToolDetail>;
-}
-
-function InvocationOutput({ invocation, detail, input, onOpenChatById }: {
-  invocation: TimelineInvocation; detail: unknown; input?: unknown; onOpenChatById?: (id: string) => void;
-}) {
-  const jumpChatId = onOpenChatById && CONVERSATION_JUMP_TOOLS.some(name => invocation.label.includes(name))
-    ? conversationResultChatId(detail) : "";
-  const internalControl = isToolDirectoryInvocation(invocation.label);
-  return <>
-    {input !== undefined && (internalControl ? <ToolDiagnostics value={input} />
-      : <pre className="overflow-auto whitespace-pre-wrap">{formatPayload(input)}</pre>)}
-    <InvocationDetailCard invocation={invocation} detail={detail} />
-    {jumpChatId && <button type="button" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:underline"
-      data-open-conversation={jumpChatId} onClick={() => onOpenChatById?.(jumpChatId)}>
-      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />{i18n.t("chat.openConversation")}
-    </button>}
-  </>;
 }
 
 // Use the persisted result's explicit path, never its prose or file contents,
@@ -1057,126 +994,6 @@ function renderTurnProvider(providerLine: string): ReactNode {
   );
 }
 
-function InvocationDetailCard({ invocation, detail }: { invocation: TimelineInvocation; detail?: unknown }) {
-  const normalizedStatus = invocation.status.toLowerCase();
-  const danger = ["failed", "error", "denied", "not_executed", "partial", "unknown", "rollback_failed"].includes(normalizedStatus);
-  const running = ["started", "running", "pending", "awaiting_approval"].includes(normalizedStatus);
-  const stoppedLabel = normalizedStatus === "interrupted" ? i18n.t("subagent.statusInterrupted")
-    : ["cancelled", "canceled"].includes(normalizedStatus) ? i18n.t("subagent.statusCancelled")
-    : normalizedStatus === "rejected" ? i18n.t("agent.rejected") : "";
-  const succeeded = ["ok", "done", "empty", "truncated", "completed", "success", "succeeded", "applied", "executed"].includes(normalizedStatus);
-  const shellOutput = danger ? asAgentShellResult(detail) : undefined;
-  const detailValue = detail ?? invocation.summary;
-  const internalControl = isToolDirectoryInvocation(invocation.label);
-  const pendingResult = normalizedStatus === "pending" && invocation.kind === "tool";
-  const titleInPlainLanguage = runtimeToolDisplayNameKey(invocation.label);
-  const inspection = invocation.label === OUTFIT_INSPECTION_TOOL
-    ? asOutfitInspectionResult(detail) : null;
-  const directory = invocation.label === "vrcforge_list_directory" || invocation.label === "list_directory"
-    ? asDirectoryResult(detail) : null;
-  const title = directory ? i18n.t("agent.timeline.listDirectory") : invocation.kind === "command"
-    ? "Shell"
-    : invocation.kind === "file_edit"
-      ? "File edit"
-      : invocation.kind === "subagent"
-        ? "Sub-agent"
-        : "Tool";
-  const status = normalizedStatus === "prepared" ? i18n.t("chat.runtimePhase.preparing") : stoppedLabel || (danger
-    ? i18n.t("skillStatus.failed")
-    : running
-      ? pendingResult ? i18n.t("chat.runtimeTerminal.operationAwaitingResult") : invocation.status
-      : succeeded ? i18n.t("step.done") : invocation.status);
-  return (
-    <div
-      data-agent-invocation-output-card
-      className="min-w-0 overflow-hidden rounded-lg border border-border bg-muted/70"
-    >
-      <div className="px-2 pb-1 pt-1.5 text-chat-detail leading-5 text-muted-foreground">{title}</div>
-      <div className="app-scrollbar max-h-[208px] overflow-auto overscroll-contain px-2 py-2 font-mono text-chat-detail leading-5 text-muted-foreground select-text">
-        {(!directory || danger) && !titleInPlainLanguage
-          ? <div className="whitespace-pre-wrap break-words">{invocation.label}</div> : null}
-        {danger ? (
-          <>
-            <ToolFailure kind={shellOutput || invocation.kind === "command" ? "shell" : invocation.kind === "file_edit" ? "write" : "skill"}
-              diagnostic={detailValue} tool={invocation.label} />
-            {shellOutput?.stdout ? <OutputBlock label={i18n.t("shell.output")} value={shellOutput.stdout} /> : null}
-            {shellOutput?.stderr ? <OutputBlock label={i18n.t("shell.errorOutput")} value={shellOutput.stderr} danger /> : null}
-          </>
-        ) : pendingResult ? (
-          <>
-            <p className="whitespace-normal font-sans">{i18n.t("chat.runtimeTerminal.operationAwaitingResult")}</p>
-            <ToolDiagnostics value={detailValue} />
-          </>
-        ) : internalControl ? <ToolDiagnostics value={detailValue} /> : directory ? (
-          <>
-            <DirectoryToolResult result={invocation.pagination ? { ...directory, hasMore: false } : directory} />
-            <ToolDiagnostics value={detail} />
-          </>
-        ) : inspection ? (
-          <div className="mt-3 font-sans">
-            <OutfitInspectionEvidence inspection={inspection} />
-            <ToolDiagnostics value={detail} />
-          </div>
-        ) : <pre className="mt-3 whitespace-pre">{detail !== undefined ? formatPayload(detail)
-          : invocation.summary || (invocation.kind === "command" ? `$ ${invocation.label}` : "-")}</pre>}
-      </div>
-      <div
-        className={cn(
-          "flex items-center justify-end gap-1.5 px-2 py-1.5 text-chat-detail leading-5",
-          danger ? "text-destructive" : running ? "text-warning" : "text-muted-foreground",
-        )}
-      >
-        {danger ? <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" /> : stoppedLabel ? <CircleStop className="h-3.5 w-3.5" aria-hidden="true" /> : succeeded ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : null}
-        <span>{status}</span>
-      </div>
-    </div>
-  );
-}
-
-function ToolDiagnostics({ value }: { value?: unknown }) {
-  const enabled = useContext(ToolDiagnosticsContext);
-  if (!enabled || value == null || value === "") return null;
-  return <details data-chat-tool-diagnostics className="text-xs">
-    <summary className="cursor-pointer">{i18n.t("chat.toolFailure.diagnostics")}</summary>
-    <pre className="whitespace-pre-wrap break-words">{formatPayload(value)}</pre>
-  </details>;
-}
-
-function ToolFailure({ kind, diagnostic, tool }: { kind: "shell" | "vision" | "skill" | "write"; diagnostic?: unknown; tool?: string }) {
-  const record = diagnostic && typeof diagnostic === "object" ? diagnostic as { errorCode?: unknown; code?: unknown } : undefined;
-  const code = record?.errorCode ?? record?.code;
-  const fallback = i18n.t(`chat.toolFailure.${tool === "vrcforge_read_conversation" ? "conversationHistory" : kind}`);
-  const explanation = typeof code === "string" ? i18n.t(chatRunErrorKey(code), { defaultValue: fallback }) : fallback;
-  return <>
-    <p className="my-2 whitespace-normal font-sans">{explanation}</p>
-    <UnityWriteOwnerDetails receipt={diagnostic} />
-    <ToolDiagnostics value={diagnostic} />
-  </>;
-}
-
-function UnityWriteOwnerDetails({ receipt }: { receipt: unknown }) {
-  const titles = useContext(ChatLinkTitlesContext);
-  const result = asRecord(receipt);
-  const cause = asRecord(result?.cause);
-  const owner = asRecord(result?.writeOwner) ?? asRecord(asRecord(result?.editorState)?.writeOwner)
-    ?? asRecord(cause?.writeOwner) ?? asRecord(asRecord(cause?.editorState)?.writeOwner);
-  if (!owner) return null;
-  const t = i18n.t;
-  const unknown = t("chat.unityWriteOwner.unknown");
-  const value = (entry: unknown) => typeof entry === "string" && entry ? entry : undefined;
-  const chatId = value(owner.chatId);
-  const tool = value(owner.tool);
-  const displayKey = tool && runtimeToolDisplayNameKey(tool);
-  const label = displayKey ? t(displayKey) : tool?.replace(/^vrcforge_(?:unity_)?/, "").replace(/_/g, " ") || unknown;
-  return <div data-unity-write-owner className="space-y-1 font-sans">
-    <p>{t("chat.unityWriteOwner.heading")}</p>
-    <DataLine label={t("chat.unityWriteOwner.chat")} value={(chatId && (titles?.get(chatId) || chatId)) || value(owner.sessionId) || unknown} />
-    <DataLine label={t("chat.unityWriteOwner.turn")} value={value(owner.turnId) ?? unknown} />
-    <DataLine label={t("chat.unityWriteOwner.operation")} value={label} />
-    <DataLine label={t("chat.unityWriteOwner.since")} value={formatLocalMessageTime(value(owner.startedAt), i18n.resolvedLanguage) || unknown} />
-  </div>;
-}
-
 function workBatchIcon(kind: TimelineBatchKind): "shell" | "skill" | "plan" {
   if (kind === "command") return "shell";
   if (kind === "tool" || kind === "file_edit" || kind === "subagent") return "skill";
@@ -1217,22 +1034,16 @@ function buildAgentTimelineRowsFromSteps({
   t: typeof i18n.t;
 }): ReactNode[] {
   const rows: ReactNode[] = [];
-  const countSteps = (kind: string) => steps.filter(({ step }) => normalizeAgentStepKind(step.kind || "", step.tool || "") === kind).length;
+  const countSteps = (kind: string) => steps.filter(({ normalizedKind }) => normalizedKind === kind).length;
   const visionStepCount = countSteps("vision");
   const shellStepCount = countSteps("shell");
   const skillStepCount = countSteps("skill");
   const writeStepCount = countSteps("write");
-  for (const { step, sourceIndex } of steps) {
-    const rawKind = (step.kind || "").toLowerCase();
-    const normalizedKind = normalizeAgentStepKind(rawKind, step.tool || "");
+  for (const entry of steps) {
+    const { step, sourceIndex, normalizedKind } = entry;
     const rowKey = `${normalizedKind}-${sourceIndex}`;
-    if ((step.detailRef && !["assistant", "approval", "plan"].includes(normalizedKind))
-      || isToolDirectoryInvocation(step.tool || "")) {
-      const invocation: TimelineInvocation = {
-        id: rowKey, kind: normalizedKind === "shell" ? "command" : normalizedKind === "write" ? "file_edit" : "tool",
-        label: step.tool || step.kind || "Tool", status: step.status || "", summary: step.summary || "",
-        startedAt: "", completedAt: "", detailRef: step.detailRef,
-      };
+    const invocation = stepInvocation(entry);
+    if (invocation) {
       rows.push(renderDirectTimelineInvocation(invocation, step.result, {}));
       continue;
     }
@@ -1319,6 +1130,7 @@ function buildAgentTimelineRowsFromSteps({
             <>
               <DataLine label={t("shell.elapsed")} value={formatDuration(stepShellResult.durationSeconds)} />
               <OutputBlock label={t("shell.output")} value={stepShellResult.stdout} />
+              {stepShellResult.stdoutTruncated || stepShellResult.stderrTruncated ? <span>{t("agent.timeline.toolResultTruncated")}</span> : null}
               {stepShellResult.stderr ? <OutputBlock label={t("shell.errorOutput")} value={stepShellResult.stderr} danger /> : null}
             </>
           ) : stepResult !== undefined ? <PayloadOutputBlock label={t("skills.data")} value={stepResult} /> : null}
@@ -1336,6 +1148,7 @@ function buildAgentTimelineRowsFromSteps({
       rows.push(
         <RunRow key={rowKey} icon="skill" title={stepSkillTool} statusTone={detailedSkill ? skillTone(detailedSkill) : stepStatusTone(stepSkillStatus)} statusLabel={displaySkillStatus(stepSkillStatus)}>
           <DataLine label={t("skills.tool")} value={stepSkillTool} mono />
+          <ToolInput value={step.arguments ?? step.input ?? step.params ?? step.paramsSummary ?? detailedSkill?.paramsSummary} />
           {detailedSkill?.category ? <DataLine label={t("skills.category")} value={detailedSkill.category} /> : null}
           {step.error || detailedSkill?.error ? <ToolFailure kind="skill" diagnostic={[(step.error || detailedSkill?.error), step.summary].filter(Boolean).join("\n")} /> : null}
           {stepResult !== undefined ? <PayloadOutputBlock label={t("skills.data")} value={stepResult} /> : null}
@@ -1533,6 +1346,7 @@ function buildLegacyAgentTimelineRows({
           <>
             <DataLine label={t("shell.elapsed")} value={formatDuration(shellExecutionResult.durationSeconds)} />
             <OutputBlock label={t("shell.output")} value={shellExecutionResult.stdout} />
+            {shellExecutionResult.stdoutTruncated || shellExecutionResult.stderrTruncated ? <span>{t("agent.timeline.toolResultTruncated")}</span> : null}
             {shellExecutionResult.stderr ? <OutputBlock label={t("shell.errorOutput")} value={shellExecutionResult.stderr} danger /> : null}
           </>
         ) : null}
@@ -1549,6 +1363,7 @@ function buildLegacyAgentTimelineRows({
         statusLabel={displaySkillStatus(skill.status)}
       >
         <DataLine label={t("skills.tool")} value={skill.tool || "-"} mono />
+        <ToolInput value={skill.paramsSummary} />
         {skill.category ? <DataLine label={t("skills.category")} value={skill.category} /> : null}
         {skill.error ? <ToolFailure kind="skill" diagnostic={skill.error} /> : null}
         {skill.result !== undefined ? <PayloadOutputBlock label={t("skills.data")} value={skill.result} /> : null}
@@ -1594,61 +1409,6 @@ function buildLegacyAgentTimelineRows({
     );
   }
   return rows;
-}
-
-export function normalizeAgentSteps(steps: AgentRuntimeResponse["steps"]): OrderedAgentStep[] {
-  return (steps || [])
-    .map((step, sourceIndex) => ({ step: step as AgentTimelineStep, sourceIndex }))
-    .filter(({ step }) => step.historical !== true)
-    .sort((left, right) => {
-    const leftIndex = typeof left.step.index === "number" ? left.step.index : Number.MAX_SAFE_INTEGER;
-    const rightIndex = typeof right.step.index === "number" ? right.step.index : Number.MAX_SAFE_INTEGER;
-    if (leftIndex !== rightIndex) {
-      return leftIndex - rightIndex;
-    }
-    return left.sourceIndex - right.sourceIndex;
-    });
-}
-
-function normalizeAgentStepKind(kind: string, tool = ""): string {
-  const normalizedKind = kind.toLowerCase();
-  const normalizedTool = tool.toLowerCase();
-  if (isStepKindAnswer(kind)) {
-    return "assistant";
-  }
-  if (normalizedKind.includes("reason") || normalizedKind.includes("think")) {
-    return "reasoning";
-  }
-  if (normalizedKind.includes("vision") || normalizedTool.includes("vision")) {
-    return "vision";
-  }
-  if (normalizedKind.includes("approval")) {
-    return "approval";
-  }
-  if (normalizedKind.includes("write")) {
-    return "write";
-  }
-  if (normalizedKind.includes("result")) {
-    return "result";
-  }
-  if (normalizedKind.includes("error")) {
-    return "shellError";
-  }
-  if (normalizedKind.includes("shell") || normalizedTool.includes("shell")) {
-    return "shell";
-  }
-  if (normalizedKind.includes("skill") || normalizedKind.includes("tool")) {
-    return "skill";
-  }
-  if (normalizedKind.includes("plan") || normalizedKind.includes("next")) {
-    return "plan";
-  }
-  return normalizedKind || "unknown";
-}
-
-function isStepKindError(kind?: string): boolean {
-  const normalized = (kind || "").toLowerCase();
-  return normalized.includes("error");
 }
 
 function renderPlanReplyRow(
@@ -1723,6 +1483,7 @@ export function RunRow({
     <div className="min-w-0 text-muted-foreground" style={timelineOrder !== undefined ? { order: timelineOrder } : undefined}>
       <button
         type="button"
+        data-activity-toggle
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
         className="group/run flex min-h-8 w-full min-w-0 items-center gap-2 rounded-md px-1 py-1 text-left transition-colors hover:text-foreground focus-visible:text-foreground"
@@ -1780,7 +1541,6 @@ export function WorkSegmentRow({
   controlledOpen,
   onOpenChange,
   processHeader = false,
-  scrollable = false,
   children,
   collapsedContent,
 }: {
@@ -1796,7 +1556,6 @@ export function WorkSegmentRow({
   controlledOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
   processHeader?: boolean;
-  scrollable?: boolean;
   children?: ReactNode | (() => ReactNode);
   collapsedContent?: ReactNode;
 }) {
@@ -1806,6 +1565,7 @@ export function WorkSegmentRow({
     <div className="min-w-0 text-muted-foreground">
       <button
         type="button"
+        data-activity-toggle
         aria-expanded={open}
         aria-disabled={forceOpen || undefined}
         disabled={forceOpen}
@@ -1846,11 +1606,7 @@ export function WorkSegmentRow({
         <div
           className={cn(
             kind === "tool" ? "relative mt-1 pl-6 before:pointer-events-none before:absolute before:inset-y-0 before:left-[11px] before:border-l before:border-border/70 before:content-['']" : "mt-1.5 space-y-1.5",
-            scrollable && "app-scrollbar max-h-[8.5rem] overflow-y-auto overscroll-y-contain pr-1",
           )}
-          role={scrollable ? "region" : undefined}
-          aria-label={scrollable ? summaryMeta : undefined}
-          tabIndex={scrollable ? 0 : undefined}
           data-agent-process-content
         >
           {typeof children === "function" ? children() : children}
@@ -1938,21 +1694,6 @@ function displaySkillStatus(status: string): string {
   return labels[status] || status || "-";
 }
 
-function asAgentShellResult(value: unknown): AgentShellResult | undefined {
-  if (!value || typeof value !== "object") {
-    return undefined;
-  }
-  const candidate = value as Partial<AgentShellResult>;
-  return typeof candidate.ok === "boolean"
-    && typeof candidate.command === "string"
-    && typeof candidate.exitCode === "number"
-    && typeof candidate.durationSeconds === "number"
-    && typeof candidate.stdout === "string"
-    && typeof candidate.stderr === "string"
-    ? candidate as AgentShellResult
-    : undefined;
-}
-
 // Keep serialization inside mounted detail components. Folded rows do not need
 // a formatted copy of potentially large tool results on every parent render.
 function PayloadOutputBlock({ label, value }: { label: string; value: unknown }) {
@@ -1961,16 +1702,6 @@ function PayloadOutputBlock({ label, value }: { label: string; value: unknown })
 
 function PayloadDataLine({ label, value }: { label: string; value: unknown }) {
   return <DataLine label={label} value={formatPayload(value)} />;
-}
-
-export function formatPayload(value: unknown): string {
-  if (value === null || value === undefined) return "-";
-  if (typeof value === "string") return value;
-  try {
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return String(value);
-  }
 }
 
 export function formatDuration(totalSeconds: number): string {

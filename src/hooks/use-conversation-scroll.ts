@@ -225,6 +225,16 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     resize.current = undefined;
   }, []);
 
+  // Expanding work is an explicit reading action. Anchor before the new content
+  // changes the virtual row height, even when the short transcript was pinned.
+  const beginReading = useCallback(() => {
+    const scroll = active.current;
+    if (!scroll?.pinned || scroll.key !== chatKey) return;
+    scroll.pinned = false;
+    captureReadingPosition(scroll);
+    setPinned(false);
+  }, [chatKey, captureReadingPosition]);
+
   const scrollToBottom = useCallback(() => {
     const scroll = active.current;
     if (!scroll || scroll.key !== chatKey) return;
@@ -280,5 +290,5 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     return true;
   }, [chatKey, captureReadingPosition, scrollToMessage]);
 
-  return { pinned, onScroll, scrollToBottom, revealItem };
+  return { pinned, onScroll, scrollToBottom, revealItem, beginReading };
 }

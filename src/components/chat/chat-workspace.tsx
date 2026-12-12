@@ -284,7 +284,7 @@ export function ChatWorkspace({
   forkCheckpointId,
   deepLinkAnchor,
   onDeepLinkAnchorMissing,
-  onRevealConversationItem,
+  onInspectActivity, onRevealConversationItem,
   onForkItem,
   focusInput = false,
   onCancelReply,
@@ -431,6 +431,7 @@ export function ChatWorkspace({
   forkCheckpointId?: string;
   deepLinkAnchor?: { chatId: string; messageId: string; sequence: number };
   onDeepLinkAnchorMissing?: () => void;
+  onInspectActivity?: () => void;
   onRevealConversationItem: ComponentProps<typeof ChatHistoryViewport>["onRevealConversationItem"];
   onForkItem?: (itemId: string) => void;
   focusInput?: boolean;
@@ -948,6 +949,7 @@ export function ChatWorkspace({
       const automaticWait = item.type === "agent" ? automaticTurnWaitStage(item.response, subAgentTasks || [], runtimeRuns) : null;
       const sharedProcess = options?.roundSharedProcess ?? (round ? buildRoundSharedProcess(round, false)
         .segments[round.members.indexOf(item as ChatProcessRound["members"][number])] : undefined);
+      const historyPage = readOnlyHistory ? undefined : historyTimelinePageFor?.(item);
       const questionPreparing = questionRuntime
         && (runtimeActive === undefined || questionRuntime.runtimeContinuation?.status === "queued");
       const initialUser = !options?.suppressInitialUser && turnId ? steeringProjection.initialUsersByTurnId.get(turnId) : undefined;
@@ -978,7 +980,9 @@ export function ChatWorkspace({
             item={item}
             developerOptionsEnabled={developerOptionsEnabled}
             sharedProcess={sharedProcess}
-            historyTimelinePage={readOnlyHistory ? undefined : historyTimelinePageFor?.(item)}
+            historyTimelinePage={historyPage}
+            historyOpen={historyPage && expandedProcesses[historyPage.key]}
+            onHistoryOpenChange={historyPage ? open => setExpandedProcesses(current => ({ ...current, [historyPage.key]: open })) : undefined}
             timelineQuestions={turnId ? steeringProjection.questionMessages.get(turnId) : undefined}
             activeSubAgentEvents={activeSubAgentEvents}
             automaticWait={automaticWait}
@@ -1146,6 +1150,7 @@ export function ChatWorkspace({
           scopeKey={conversationRenderScope} markers={navigationMarkers}
           onLoadTurn={onLoadNavigationTurn} onPreviewTurn={onPreviewNavigationTurn}
           deepLinkAnchor={conversationPending ? undefined : deepLinkAnchor}
+          onInspectActivity={onInspectActivity}
           onDeepLinkAnchorMissing={onDeepLinkAnchorMissing} onRevealConversationItem={onRevealConversationItem}
           conversationEndRef={conversationEndRef} conversationViewportRef={conversationViewportRef}
           onConversationMouseUp={readOnlyHistory ? undefined : onConversationMouseUp}

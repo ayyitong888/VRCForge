@@ -144,6 +144,27 @@ export function buildRuntimeStepResultQueues(
   return queues;
 }
 
+/** Pair each displayed tool occurrence with its persisted full result in occurrence order. */
+export function pairRuntimeInvocationResults(
+  entries: readonly TimelinePresentationEntry[],
+  steps: AgentRuntimeResponse["steps"] = [],
+): Map<string, unknown> {
+  const queues = buildRuntimeStepResultQueues(steps);
+  const paired = new Map<string, unknown>();
+  for (const entry of entries) {
+    const invocations = entry.type === "batch" ? entry.invocations
+      : entry.type === "subagent_dispatch" ? [entry.invocation] : [];
+    for (const invocation of invocations) {
+      if (!invocation.actionId) continue;
+      const queue = queues.get(invocation.actionId);
+      if (!queue?.length) continue;
+      paired.set(invocation.id, queue.shift());
+      if (!queue.length) queues.delete(invocation.actionId);
+    }
+  }
+  return paired;
+}
+
 const GENERAL_AGENT_TOOL_IDS = new Set([
   "vrcforge_list_directory",
   "vrcforge_read_text_file",

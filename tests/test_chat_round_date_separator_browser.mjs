@@ -457,13 +457,6 @@ try {
   assert.equal(await page.locator('[data-question-answer="opening-q"] [data-chat-question-prompt]').isVisible(), true,
     "the opening question keeps its prompt visible without interaction");
 
-  for (const phase of ["preparing", "waiting_for_model", "running_tool", "waiting_for_approval", "verifying"]) {
-    await render([{ ...stream("status-spacing", start), phase, text: "Complete the requested editor action, then reply so the inspection can continue." }]);
-    const body = await page.locator("[data-conversation-streaming-turn]").boundingBox();
-    const status = await page.locator("[data-chat-current-activity]").boundingBox();
-    const gap = status.y - body.y - body.height;
-    assert.ok(Math.abs(gap - 12) <= 1, `${phase}: compact activity spacing should be 12 px (gap=${gap})`);
-  }
   await render([user("first", start), stream("running", nextDay, "first")]);
   assert.equal(await separators.count(), 0, "first task and its long-running model request have no between-task separator");
   await render([user("first", start), agent("pending", later, "needs_user_action", "first"),
@@ -584,6 +577,13 @@ try {
     if (process.env.VRCFORGE_TASK_EVIDENCE_DIR) {
       await page.locator("main").screenshot({path:process.env.VRCFORGE_TASK_EVIDENCE_DIR + "/question-task-continuation.png"});
     }
+  }
+  for (const phase of ["preparing", "waiting_for_model", "running_tool", "waiting_for_approval", "verifying"]) {
+    await render([{ ...stream("status-spacing", start), phase, text: "Complete the requested editor action, then reply so the inspection can continue." }]);
+    const body = await page.locator("[data-conversation-streaming-turn] [data-chat-quote-content]").boundingBox();
+    const status = await page.locator("[data-chat-current-activity]").boundingBox();
+    const gap = status.y - body.y - body.height;
+    assert.ok(Math.abs(gap - 12) <= 1, `${phase}: compact activity spacing should be 12 px (gap=${gap})`);
   }
   assert.deepEqual(errors, [], "real ChatWorkspace renders without browser errors");
   }

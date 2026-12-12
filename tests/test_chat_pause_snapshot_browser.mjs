@@ -20,9 +20,11 @@ const { outputFiles: [bundle] } = await build({
         projectPrefsReady:true,projectPaths:paths,customProjectPaths:paths,activeProjectPath:'',
         setActiveProjectPath:noop,setActiveView:noop,setError:noop,expandProjectGroup:noop,initialChatState:initial});
       window.sessions=sessions;
+      const [diagnostics, setDiagnostics] = React.useState(false);
+      window.setDiagnostics = setDiagnostics;
       return <>{sessions.sidebarChats.map(chat=><button key={chat.id} onClick={()=>sessions.openChat(chat)}>{chat.title}</button>)}
         <main data-loaded-item-count={sessions.displayChat?.items.length}>
-          {sessions.displayChat?.items.map(item=><ConversationCard key={item.id} item={item}/>)}
+          {sessions.displayChat?.items.map(item=><ConversationCard key={item.id} item={item} developerOptionsEnabled={diagnostics}/>)}
         </main></>;
     }
     void initializeI18n().then(()=>createRoot(document.getElementById('root')).render(<Fixture/>));
@@ -99,8 +101,15 @@ async function openPaused(page) {
   const reloaded = page.locator("main [data-vrcforge-agent-client-turn=retained-model-statuses]");
   await reloaded.locator("[data-chat-quote-content]").getByText(original).waitFor();
   assert.equal(await page.locator("main [data-chat-quote-content]").count(), 1);
-  assert.equal(await reloaded.getByRole("alert").innerText(), "Provider returned 404.");
-  await reloaded.getByRole("status").getByText("jobId: retained-job").waitFor();
+  const alert = reloaded.getByRole("alert");
+  const status = reloaded.getByRole("status");
+  assert.match(await alert.innerText(), /interrupted this message/);
+  assert.equal(await reloaded.locator("[data-chat-tool-diagnostics]").count(), 0);
+  await page.evaluate(() => window.setDiagnostics(true));
+  for (const channel of [alert, status]) await channel.locator("summary").click();
+  assert.equal(JSON.parse(await alert.locator("pre").innerText()).message, "Provider returned 404.");
+  assert.equal(JSON.parse(await status.locator("pre").innerText()).pollTarget.arguments.jobId, "retained-job");
+  await page.evaluate(() => window.setDiagnostics(false));
 }
 try {
   browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });

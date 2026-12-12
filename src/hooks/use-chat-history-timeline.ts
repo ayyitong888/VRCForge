@@ -8,9 +8,10 @@ import { normalizeAgentRuntimeTimelineEvent } from "../lib/chat-streaming";
 type TimelineBackfill = {
   version: number;
   events: ChatTimelineEvent[];
-  cursors: number[];
+  started: boolean;
   next: number;
-  complete: boolean;
+  terminal: boolean;
+  atTail: boolean;
   request?: AbortController;
   failedCursor?: number;
 };
@@ -20,11 +21,8 @@ export type HistoryTimelinePage = {
   loading: boolean;
   failed: boolean;
   complete: boolean;
-  hasPrevious: boolean;
   loadFirst: () => void;
   loadMore: () => void;
-  loadPrevious: () => void;
-  release: () => void;
   subscribe: (listener: () => void) => () => void;
   getVersion: () => number;
   project: (item: ConversationItem) => ConversationItem;
@@ -42,7 +40,7 @@ function receiptOwner(item: ConversationItem, chat: ChatThread | null) {
   return { sessionId, clientTurnId, turnId, source, key: JSON.stringify([item.id, sessionId, clientTurnId, turnId, source?.projectPath]) };
 }
 
-/** One visible ledger page per expanded receipt. Only cursor positions survive a page turn. */
+/** Retain the read-only prefix across virtual row remounts. Leaving the chat cancels outstanding reads. */
 export function useChatHistoryTimeline(endpoint: string, connected: boolean, chat: ChatThread | null) {
   const scope = JSON.stringify([endpoint, connected, chat?.id, chat?.projectPath, chat?.sessionId]);
   const pages = useMemo(() => new Map<string, TimelineBackfill>(), [scope]);
@@ -82,7 +80,7 @@ function createTimelinePage(
     let page = pages.get(key);
     if (page?.request) return;
     if (!page) {
-      page = { version: 0, events: [], cursors: [], next: 0, complete: false };
+      page = { version: 0, events: [], started: false, next: 0, terminal: false, atTail: false };
       pages.set(key, page);
     }
     const request = new AbortController();
@@ -98,12 +96,11 @@ function createTimelinePage(
         page.failedCursor = cursor;
         return;
       }
-      page.complete = !loaded.hasMore && !isActiveRuntimeRunStatus(loaded.run.status);
-      if (!loaded.events.length && page.cursors.length && cursor === page.next && loaded.nextSequence === cursor) return;
-      // Legacy durable steps have an ordinal but no recorded event time.
-      page.events = loaded.events.flatMap(event => normalizeAgentRuntimeTimelineEvent(event, true) || []);
-      const previous = page.cursors.indexOf(cursor);
-      page.cursors = previous < 0 ? [...page.cursors, cursor] : page.cursors.slice(0, previous + 1);
+      page.terminal = !loaded.hasMore && !isActiveRuntimeRunStatus(loaded.run.status);
+      page.atTail = !loaded.hasMore;
+      // An invocation can start on one page and finish on the next.
+      page.events.push(...loaded.events.flatMap(event => normalizeAgentRuntimeTimelineEvent(event, true) || []));
+      page.started = true;
       page.next = loaded.nextSequence;
     } catch {
       if (!request.signal.aborted) page.failedCursor = cursor;
@@ -118,8 +115,7 @@ function createTimelinePage(
     key: JSON.stringify([scope, key]),
     get loading() { return Boolean(pages.get(key)?.request); },
     get failed() { return pages.get(key)?.failedCursor !== undefined; },
-    get complete() { return pages.get(key)?.complete ?? false; },
-    get hasPrevious() { return (pages.get(key)?.cursors.length || 0) > 1; },
+    get complete() { return pages.get(key)?.atTail ?? false; },
     getVersion: () => pages.get(key)?.version ?? 0,
     subscribe: notify => {
       let observers = listeners.get(key);
@@ -132,29 +128,21 @@ function createTimelinePage(
     },
     project: item => {
       const page = pages.get(key);
-      if (!page?.cursors.length || item.type !== "agent") return item;
+      if (!page?.started || item.type !== "agent") return item;
       const preview = item.timeline || materializeRuntimeTimeline(item.response);
       const pageIds = new Set(page.events.map(event => event.id));
       const visible = preview.filter(event => pageIds.has(event.id) || isFinalAssistantTimelineEvent(event));
-      const timeline = sortAndDedupeTimelineEvents([...page.events, ...visible]);
+      const timeline = sortAndDedupeTimelineEvents([...visible, ...page.events]);
       const { timeline: _legacy, ...response } = item.response;
       return { ...item, response, timeline };
     },
-    loadFirst: () => { if (!pages.get(key)?.cursors.length) void load(0); },
+    loadFirst: () => {
+      const page = pages.get(key);
+      if (!page || (page.atTail && !page.terminal && page.failedCursor === undefined)) void load(page?.next ?? 0);
+    },
     loadMore: () => {
       const page = pages.get(key);
-      if (!page?.complete || page.failedCursor !== undefined) void load(page?.failedCursor ?? page?.next ?? 0);
-    },
-    loadPrevious: () => {
-      const cursors = pages.get(key)?.cursors;
-      if (cursors && cursors.length > 1) void load(cursors[cursors.length - 2]);
-    },
-    release: () => {
-      const page = pages.get(key);
-      if (!page) return;
-      pages.delete(key);
-      page.request?.abort();
-      redraw();
+      if (!page?.atTail || page.failedCursor !== undefined) void load(page?.failedCursor ?? page?.next ?? 0);
     },
   };
 }

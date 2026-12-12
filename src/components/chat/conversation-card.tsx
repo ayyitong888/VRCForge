@@ -24,7 +24,7 @@ import { agentRelaySource, displayedUserMessageText, goalTriggerFromLegacy } fro
 import type { ApprovalActionState, ChatAttachment, ConversationItem } from "../../lib/chat-types";
 import { isSelectedTextAttachment } from "../../lib/chat-types";
 import { elapsedSecondsSince, providerWaitingWindow, type AgentRuntimePhase } from "../../lib/chat-streaming";
-import { copyableAgentDialogueText, includesQuestionText } from "../../lib/conversation-utils";
+import { copyableAgentDialogueText, formatPayload, includesQuestionText } from "../../lib/conversation-utils";
 import { projectVisionFailureNotice } from "../../lib/vision-failure-notice";
 import { isActiveRuntimeRunStatus, isInterruptedRuntimeTurn } from "../../lib/runtime-run-status";
 import type { PathToSkillOperationSummary } from "../../lib/path-to-skill-context";
@@ -37,7 +37,7 @@ import { ChatImagePreview } from "./chat-image-preview";
 import { DataLine } from "../ui/data-line";
 import { OutputBlock } from "../ui/output-block";
 import { ChatMarkdown, ChatResourceImageContext } from "./chat-markdown";
-import { ChatToolDetail } from "./chat-tool-detail";
+import { ChatToolDetail, ToolDiagnosticsContext } from "./chat-tool-detail";
 import { UserActionSummaryDetails } from "./agent-question-card";
 import { ChatDeepLink } from "./chat-deep-link";
 import { chatDeepLink } from "../../lib/chat-deep-link";
@@ -45,7 +45,7 @@ import { ComposerToolLabel } from "./composer-tool-label";
 import type { TimelineQuestionMessage } from "../../lib/chat-steering-projection";
 import type { ChatResourceImageContext as ChatResourceImageContextValue } from "../../lib/api/chat-resource-image";
 import { AttachmentStrip } from "./composer";
-import { RunRow, SharedTurnContinuationAnchor, SharedTurnProcessHeader, TimelineApprovalRuns, ToolDiagnosticsContext, buildAgentTimelineRows, buildDurableTimelineRows, formatPayload, type SharedTurnProcess } from "./conversation-timeline";
+import { RunRow, SharedTurnContinuationAnchor, SharedTurnProcessHeader, TimelineApprovalRuns, buildAgentTimelineRows, buildDurableTimelineRows, type SharedTurnProcess } from "./conversation-timeline";
 import { useRuntimeTurnValue } from "../../lib/live-chat-turn";
 
 const UNFINISHED_TURN_STATES = new Set([
@@ -71,24 +71,42 @@ export function ConversationCard(props: CardProps) {
 }
 
 function HistoricalConversationCard(props: CardProps & { historyTimelinePage: HistoryTimelinePage }) {
-  const [expanded, setExpanded] = useState(false);
-  const open = props.sharedProcess?.open ?? (props.runtimeActive || expanded);
-  useEffect(() => {
-    if (props.steeringRevealSequence !== undefined) setExpanded(true);
-  }, [props.steeringRevealSequence]);
-  return open ? <ExpandedHistoryCard {...props} onHistoryOpenChange={setExpanded} />
-    : <ConversationCardView {...props} historyOpen={false} onHistoryOpenChange={setExpanded} />;
-}
-
-function ExpandedHistoryCard(props: CardProps & { historyTimelinePage: HistoryTimelinePage }) {
   const page = props.historyTimelinePage;
+  const [localOpen, setLocalOpen] = useState(false);
+  const setOpen = props.onHistoryOpenChange ?? setLocalOpen;
+  const open = props.sharedProcess?.open ?? (props.runtimeActive || (props.historyOpen ?? localOpen));
+  useEffect(() => {
+    if (props.steeringRevealSequence !== undefined) setOpen(true);
+  }, [props.steeringRevealSequence]);
   const version = useSyncExternalStore(page.subscribe, page.getVersion, page.getVersion);
   useEffect(() => {
-    page.loadFirst();
-    return page.release;
-  }, [page.key]);
-  const item = useMemo(() => page.project(props.item), [props.item, page, version]);
-  return <ConversationCardView {...props} item={item.type === "agent" ? item : props.item} historyOpen />;
+    if (open) page.loadFirst();
+  }, [open, page.key]);
+  const item = useMemo(() => open ? page.project(props.item) : props.item, [open, props.item, page, version]);
+  return <ConversationCardView {...props} item={item.type === "agent" ? item : props.item}
+    historyOpen={open} onHistoryOpenChange={setOpen} />;
+}
+
+// This marker observes the existing history viewport. Only the viewport controls scroll position.
+function TimelineContinuation({ page }: { page: HistoryTimelinePage }) {
+  const { t } = useTranslation();
+  const marker = useRef<HTMLDivElement>(null);
+  const { loading, failed, complete } = page;
+  useEffect(() => {
+    const target = marker.current;
+    if (!target || loading || failed || complete) return;
+    const observer = new IntersectionObserver(entries => {
+      if (target.isConnected && !page.failed && entries.some(entry => entry.isIntersecting)) page.loadMore();
+    }, { root: target.closest("[data-chat-history-scroll]"), rootMargin: "240px 0px" });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [page, loading, failed, complete, page.getVersion()]);
+  if (failed) return <Button type="button" variant="ghost" size="sm" onClick={page.loadMore}>
+    {t("chat.retryProcessHistory")}
+  </Button>;
+  return complete ? null : <div ref={marker} className="min-h-px text-xs text-muted-foreground" role="status">
+    {loading && t("common.loading")}
+  </div>;
 }
 
 function ConversationCardView({
@@ -211,42 +229,9 @@ function ConversationCardView({
   const inlineQuestions = pendingQuestions.length > 0 || sourceItem.id.startsWith("question-continuation:");
   const live = useRuntimeTurnValue(sourceItem, current =>
     current.type === "streaming" && !inlineQuestions ? current.timeline : current);
-  const received = live && !Array.isArray(live) ? live : sourceItem.type === "streaming"
+  const item = live && !Array.isArray(live) ? live : sourceItem.type === "streaming"
     ? { ...sourceItem, timeline: live } : sourceItem;
   const { t } = useTranslation();
-  // An in-flight stream can still own unacknowledged events. Page its visible work even before the receipt exists.
-  const ownedTimeline = received.type === "agent" || received.type === "streaming" ? received.timeline : undefined;
-  const [workStart, setWorkStart] = useState<number>();
-  const pageSize = 200;
-  const longWork = Boolean(ownedTimeline && ownedTimeline.length > pageSize + 1);
-  const tailStart = Math.max(0, (ownedTimeline?.length ?? 0) - pageSize);
-  const start = Math.min(workStart ?? tailStart, tailStart);
-  const localTimeline = useMemo(() => {
-    if (!longWork || !ownedTimeline) return;
-    const events = ownedTimeline.slice(start, start + pageSize);
-    if (sourceItem.type === "agent") {
-      for (let i = ownedTimeline.length - 1; i >= 0; i--) {
-        if (!isFinalAssistantTimelineEvent(ownedTimeline[i])) continue;
-        if (!events.includes(ownedTimeline[i])) events.push(ownedTimeline[i]);
-        break;
-      }
-    }
-    return events;
-  }, [ownedTimeline, longWork, start, sourceItem.type]);
-  const item = useMemo(() => {
-    if (!localTimeline) return received;
-    if (received.type === "streaming") return { ...received, timeline: localTimeline };
-    if (received.type !== "agent") return received;
-    const ids = new Set(localTimeline.map(event => event.payload.messageId));
-    const plan = received.response.plan;
-    return { ...received, timeline: localTimeline, response: { ...received.response, timeline: localTimeline,
-      plan: plan.publicMessages ? { ...plan, publicMessages: plan.publicMessages.filter(message =>
-        ids.has(message.id) || message.phase === "final_answer") } : plan } };
-  }, [received, localTimeline]);
-  const workNavigation = useMemo(() => longWork && <div>
-    {start > 0 && <Button type="button" variant="ghost" size="sm" onClick={() => setWorkStart(Math.max(0, start - pageSize))}>{t("chat.previousProcessHistory")}</Button>}
-    {start < tailStart && <Button type="button" variant="ghost" size="sm" onClick={() => setWorkStart(start + pageSize >= tailStart ? undefined : start + pageSize)}>{t("chat.loadMoreProcessHistory")}</Button>}
-  </div>, [longWork, start, tailStart, t]);
   const agentItem = item.type === "agent" ? item : undefined;
   const response = useMemo(() => agentItem && projectRuntimeResponseForDisplay(responseWithItemTimeline(agentItem), key => t(key), retiredLoopPause),
     [agentItem, t, retiredLoopPause]);
@@ -269,18 +254,9 @@ function ConversationCardView({
   } : response, [response, ownsQuestionCard, showsQuestionHistory]);
   const visionFailure = useMemo(() => response ? projectVisionFailureNotice(response, key => t(key)) : null, [response, t]);
   const pageVersion = historyTimelinePage?.getVersion();
-  const processSupplement = useMemo(() => workNavigation || (historyTimelinePage ? (
-      <>
-        {agentProcessSupplement}
-        {historyTimelinePage.hasPrevious && <Button type="button" variant="ghost" size="sm" onClick={historyTimelinePage.loadPrevious} disabled={historyTimelinePage.loading}>
-          {t("chat.previousProcessHistory")}
-        </Button>}
-        {(!historyTimelinePage.complete || historyTimelinePage.failed) && <Button type="button" variant="ghost" size="sm" onClick={historyTimelinePage.loadMore} disabled={historyTimelinePage.loading}>
-          {t(historyTimelinePage.loading ? "common.loading"
-            : historyTimelinePage.failed ? "chat.retryProcessHistory" : "chat.loadMoreProcessHistory")}
-        </Button>}
-      </>
-    ) : agentProcessSupplement), [workNavigation, historyTimelinePage, pageVersion, agentProcessSupplement, t]);
+  const processSupplement = useMemo(() => historyTimelinePage ? (
+    <>{agentProcessSupplement}<TimelineContinuation page={historyTimelinePage} /></>
+  ) : agentProcessSupplement, [historyTimelinePage, pageVersion, agentProcessSupplement]);
   const questionRows = useMemo(() => timelineQuestions?.map(({ kind, answer, timestamp }) => {
     if (kind === "ask") {
       const prompt = answer.question || "";
@@ -716,7 +692,7 @@ function ConversationCardView({
 
   const streamingRows = isStreaming ? buildDurableTimelineRows(item.timeline, undefined, [], {
     presentation,
-    processSupplement: workNavigation || undefined,
+    processSupplement,
     live: runtimeActive ?? true,
     renderElapsed: true,
     processTitleElapsed: elapsedSecondsSince(streamingCreatedAt, streamingNowMs),
@@ -822,8 +798,8 @@ function ConversationCardView({
             preferTooltipBelow
             createdAt={showReplyActions && !approvalWaitWithoutReply ? assistantReplyTimestamp(item) : undefined}
             memoryUsage={response.memoryUsage}
-            onCopy={showReplyActions && (copyableReply || response.timelineTruncated || longWork) && onCopyItem ? () =>
-              onCopyItem(longWork && received.type === "agent" ? received : { ...item, response }) : undefined}
+            onCopy={showReplyActions && (copyableReply || response.timelineTruncated) && onCopyItem ? () =>
+              onCopyItem({ ...item, response }) : undefined}
             onFork={forkableReply && onForkItem ? () => onForkItem(item.id) : undefined}
             onRetry={showReplyActions && canRetry && !isInterruptedRuntimeTurn(response) ? () => onRetryItem?.(item.id) : undefined}
             onEdit={showReplyActions && canEdit ? () => onEditItem?.(item.id) : undefined}

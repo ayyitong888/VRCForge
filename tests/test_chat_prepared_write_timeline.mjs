@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { buildTimelinePresentation } from "../src/lib/chat-timeline-presentation.ts";
+import { build } from "esbuild";
+
+const bundle = await build({ entryPoints: ["src/lib/chat-timeline-presentation.ts"],
+  bundle: true, write: false, platform: "node", format: "esm" });
+const { buildTimelinePresentation, pairRuntimeInvocationResults } = await import(
+  "data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
 
 const event = (id, sequence, kind, payload) => ({ id, sequence, kind, payload, timestamp: new Date(2026, 0, 1, 0, 0, sequence).toISOString() });
 const invocations = (events) => buildTimelinePresentation(events).entries.flatMap((entry) => entry.type === "batch" ? entry.invocations : []);
@@ -23,6 +28,19 @@ const repeated = invocations([
 assert.deepEqual(repeated.map((row) => row.status), ["failed", "executed"], "reused action IDs retain separate occurrences");
 const pending = invocations([event("pending", 0, "tool_call", { actionId: "new", status: "prepared" })]);
 assert.equal(pending[0].status, "prepared", "absence of result cannot imply a successful write");
+const repeatedPresentation = buildTimelinePresentation([
+  event("first", 0, "tool_call", { actionId: "duplicate", tool: "tool_a", status: "completed" }),
+  event("second", 1, "tool_call", { actionId: "duplicate", tool: "tool_b", status: "completed" }),
+  event("third", 2, "tool_call", { actionId: "missing", tool: "tool_c", status: "completed" }),
+]);
+const fullResults = pairRuntimeInvocationResults(repeatedPresentation.entries, [
+  { actionId: "duplicate", result: { occurrence: 1 } },
+  { actionId: "duplicate", result: { occurrence: 2 } },
+  { actionId: "unused", result: { occurrence: 3 } },
+]);
+const repeatedEntries = repeatedPresentation.entries.flatMap((entry) => entry.type === "batch" ? entry.invocations : []);
+assert.deepEqual(repeatedEntries.map(({ id }) => fullResults.get(id)), [{ occurrence: 1 }, { occurrence: 2 }, undefined],
+  "tool detail occurrences pair by action id and retain full result order");
 if (process.env.VRCFORGE_CURRENT_TURN_REPLAY_PATH) {
   const replay = JSON.parse(await readFile(process.env.VRCFORGE_CURRENT_TURN_REPLAY_PATH, "utf8"));
   let checked = 0;

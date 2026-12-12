@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
-const [app, workspace, card, timeline, timelinePresentation, projection, noticeHook] = await Promise.all([
+const [app, workspace, card, timelineRows, timelinePresentation, projection, noticeHook] = await Promise.all([
   readFile(resolve(root, "src", "App.tsx"), "utf8"),
   readFile(resolve(root, "src", "components", "chat", "chat-workspace.tsx"), "utf8"),
   readFile(resolve(root, "src", "components", "chat", "conversation-card.tsx"), "utf8"),
@@ -12,6 +12,9 @@ const [app, workspace, card, timeline, timelinePresentation, projection, noticeH
   readFile(resolve(root, "src", "lib", "conversation-utils.ts"), "utf8"),
   readFile(resolve(root, "src", "hooks", "use-transient-failure-notice.ts"), "utf8"),
 ]);
+
+const timeline = [timelineRows, ...await Promise.all(["agent-timeline-steps.ts", "chat-tool-detail.tsx"]
+  .map(file => readFile(resolve(root, "src/components/chat", file), "utf8")))].join("\n");
 
 assert.match(card, /editingText/);
 assert.match(card, /onEditItemSave/);
@@ -28,12 +31,12 @@ assert.match(timeline, /data-agent-invocation-output-card/);
 assert.match(timeline, /max-h-\[208px\] overflow-auto overscroll-contain/);
 assert.match(timeline, /whitespace-pre-wrap break-words/);
 assert.match(timeline, /response\.steps/);
-assert.match(timeline, /buildRuntimeStepResultQueues\(steps\)/);
+assert.match(timelinePresentation, /buildRuntimeStepResultQueues\(steps\)/);
 assert.match(timeline, /detail !== undefined[\s\S]*formatPayload\(detail\)/, "expanded completed invocations must render the full stored step result instead of the bounded timeline summary");
 assert.match(timeline, /detailCard/);
 assert.match(timeline, /<Check className="h-3\.5 w-3\.5"/);
 assert.match(timelinePresentation, /"tool_call"|"tool_result"|"file_edit"|"command"|"subagent"/);
-assert.match(timeline, /for \(const \{ step, sourceIndex \} of steps\)/);
+assert.match(timeline, /const \{ step, sourceIndex, normalizedKind \} = entry/);
 assert.match(timeline, /return left\.sourceIndex - right\.sourceIndex/);
 assert.match(timeline, /step\.tool \|\| skill\?\.tool/);
 assert.match(timeline, /step\.status \|\| skill\?\.status/);
@@ -47,26 +50,21 @@ assert.doesNotMatch(card, /localIdle|keywordPlannerHint|deterministic-local/);
 assert.doesNotMatch(timeline, /deterministic-local/);
 assert.doesNotMatch(timeline, /planner\.local/);
 
-const copyBindings = card.match(/onCopy=\{copyableReply \? \(\) => onCopyItem\?\.\(\{ \.\.\.item, response \}\) : undefined\}/g) || [];
-assert.equal(copyBindings.length, 1, "the natural-language agent card must bind copy once");
-assert.match(card, /copyableAgentDialogueText\(response\)/);
-assert.match(card, /onCopy=\{copyableReply \? \(\) => onCopyItem\?\.\(\{ \.\.\.item, response \}\) : undefined\}/);
-assert.match(card.slice(card.indexOf('if (item.type === "user")'), card.indexOf('if (item.type === "error")')), /onCopy=\{\(\) => onCopyItem\?\.\(item\)\}/);
+// test_chat_interleaved_timeline_browser clicks the actual user and agent
+// actions and checks the complete dialogue while two tool outputs are open.
 assert.doesNotMatch(card.slice(card.indexOf('if \(item.type === "result"\)'), card.indexOf('if \(item.type === "approval_revision"\)')), /onCopy=/);
 assert.doesNotMatch(card.slice(card.indexOf('if \(item.type === "approval_revision"\)'), card.indexOf('if \(item.type === "compact"\)')), /onCopy=/);
-assert.doesNotMatch(card.slice(card.indexOf('if \(item.type === "subagent"\)'), card.indexOf("const response =")), /onCopy=/);
+assert.doesNotMatch(card.slice(card.indexOf('if \(item.type === "subagent"\)'), card.indexOf("const isStreaming =")), /onCopy=/);
 assert.match(card, /if \(item\.type === "timeline_event"\)/);
-assert.match(card, /buildDurableTimelineRows\(\[item\.event\], undefined, "", \[\], \{ live: true \}\)/);
-const timelineEventBranch = card.slice(card.indexOf('if (item.type === "timeline_event")'), card.indexOf("const response ="));
+assert.match(card, /buildDurableTimelineRows\(\[item\.event\], undefined, \[\], \{ live: true \}\)/);
+const timelineEventBranch = card.slice(card.indexOf('if (item.type === "timeline_event")'), card.indexOf("const isStreaming ="));
 assert.doesNotMatch(timelineEventBranch, /MessageActions|createdAt/, "an event row must not receive its own chat-message timestamp");
-const agentBranch = card.slice(card.indexOf("const response ="));
-assert.match(agentBranch, /<MessageActions\s+createdAt=\{item\.completedAt \|\| response\.completedAt\}/, "the Agent card shows only a backend-confirmed terminal time");
-
-assert.match(projection, /event\.kind === "planner" \|\| event\.kind === "assistant"/);
-assert.match(projection, /visibleTimelineProse\.join\("\\n\\n"\)/);
+const agentBranch = card.slice(card.indexOf("const isStreaming ="));
+assert.match(agentBranch, /createdAt=\{showReplyActions && !approvalWaitWithoutReply \? assistantReplyTimestamp\(item\)/,
+  "only the reply owner shows the terminal or recorded final message time");
 assert.doesNotMatch(projection, /`Tool:|`Command:|`Write:/);
 assert.match(projection, /export function copyableAgentDialogueText/);
-assert.match(projection, /if \(item\.type === "user"\)[\s\S]*return item\.text/);
+assert.match(projection, /if \(item\.type === "user"[\s\S]*return item\.text/);
 assert.doesNotMatch(
   projection.slice(projection.indexOf("export function conversationItemText"), projection.indexOf("export function latestConversationItemId")),
   /item\.type === "result"|item\.type === "approval_revision"|item\.type === "subagent"/,
