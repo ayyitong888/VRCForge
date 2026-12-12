@@ -34,14 +34,11 @@ assert.doesNotMatch(hook, /notifyAppUpdate|app-update-notifications|setTimeout|s
 // A successful newer-version result surfaces as an in-app dialog, never a
 // Windows system notification and never a permission request.
 assert.match(app, /const \[appUpdatePrompt, setAppUpdatePrompt\] = useState<AppUpdatePromptState \| null>\(null\);/);
-assert.match(app, /listen\("vrcforge-tray-check-update"/);
-assert.match(app, /checkForAppUpdateNow/);
-const trayUpdateListener = app.slice(
-  app.indexOf('listen("vrcforge-tray-check-update"'),
-  app.indexOf("unlistenTrayCheckUpdate = unlisten"),
-);
-assert.match(trayUpdateListener, /if \(result\.shouldNotify\)/);
-assert.doesNotMatch(trayUpdateListener, /setAppUpdatePrompt\(\{ source: "tray", result: null \}\)/);
+const tray = fs.readFileSync("src/app/shell/use-tray-and-quit.ts", "utf8");
+assert.match(app, /useTrayAndQuit\(\{[^]*?checkForAppUpdateNow,[^]*?showUpdate: \(result\) => setAppUpdatePrompt\(\{ source: "tray", result \}\)/);
+assert.match(tray, /subscribe\("vrcforge-tray-check-update"/);
+assert.match(tray, /if \(active && result\.shouldNotify\) latest\.current\.showUpdate\(result\)/);
+assert.doesNotMatch(app, /setAppUpdatePrompt\(\{ source: "tray", result: null \}\)/);
 assert.match(app, /setAutomaticUpdateCheckEnabled/);
 assert.match(preferences, /AUTOMATIC_UPDATE_CHECK_DISABLED_KEY = "vrcforge_automatic_update_check_disabled"/);
 assert.match(preferences, /loadAutomaticUpdateCheckEnabled/);

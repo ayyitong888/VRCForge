@@ -6,7 +6,7 @@ import { chatDeepLink, ChatLinkTitlesContext, OpenChatLinkContext } from "./lib/
 import { agentRelaySource, displayedUserMessageText, goalRunTrigger, isAgentRelayInput, replayInputIdentity } from "./lib/chat-relay-presentation";
 import { conversationQuoteFromSelection, dismissConversationQuoteOnOutsidePointerDown } from "./lib/chat-selection-quote";
 import { hasRecentConnectorSelfTest } from "./lib/connector-verification";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
 import { useDesktopEvents } from "./app/desktop-events";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -114,7 +114,7 @@ import { presentApproval } from "./lib/approval-presentation";
 import type { RuntimePendingItem, RuntimePendingItemTarget } from "./components/runtime/runtime-pending-items";
 import { approvalBelongsToRuntimeScope, filterQuestionsForRuntimeScope, pendingApprovalOwner, pendingApprovalReviewTarget, pendingQuestionReviewTargets, questionBelongsToRuntimeScope, questionContinuationOwner, runtimeProgressOwner, runtimeReviewTargets, runtimeTurnItemForChat } from "./lib/runtime-scope";
 import { replyToSessionHandoff } from "./lib/api/session-handoff";
-import { flushChatsBeforeQuit } from "./lib/app-quit";
+import { useTrayAndQuit } from "./app/shell/use-tray-and-quit";
 import {
   DEVELOPER_OPTIONS_ENABLED_KEY,
   loadAutomaticUpdateCheckEnabled,
@@ -365,8 +365,6 @@ export default function App() {
   const conversationEndRef = useRef<HTMLDivElement | null>(null);
   const conversationViewportRef = useRef<TranscriptViewportHandle>(null);
   const scrollToConversationMessage = useCallback((itemId: string) => Boolean(conversationViewportRef.current?.scrollToMessage(itemId)), []);
-  const persistChatsNowRef = useRef<() => Promise<void>>(async () => undefined);
-  const quitRequestedRef = useRef(false);
   const projectInitRef = useRef(false);
   const refreshRuntimeRunsRef = useRef<(includeEvents?: boolean, target?: string) => Promise<void>>(async () => undefined);
   const pendingApprovalsRef = useRef<AgentApproval[]>([]);
@@ -697,7 +695,6 @@ export default function App() {
     seedLinkedConversationDraft, reserveUnityCapture, removeUnityCapture, beginSubmission, beginRetainedSubmission } = composerDraft;
   const readComposerInput = () => readComposerDraft().input;
   const readComposerAttachments = () => readComposerDraft().attachments;
-  persistChatsNowRef.current = persistChatsNow;
   const {
     openChat, openChatById, openPersistedChat, openLinkedChat, openCreatedConversation, forkConversation,
     navigationOnlyChatId, activateWorkspace, markLinkedDraft,
@@ -2017,80 +2014,19 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [runtimeConnected, endpoint, activeProjectPath, bootstrap?.health.deferredDiagnostics]);
 
-  useEffect(() => {
-    if (!isTauriRuntime()) {
-      return;
-    }
-    let active = true;
-    let unlistenTrayOpenChat: (() => void) | undefined;
-    let unlistenTrayCheckUpdate: (() => void) | undefined;
-    let unlistenTrayQuit: (() => void) | undefined;
-    void listen("vrcforge-tray-open-chat", () => {
+  useTrayAndQuit({
+    hasActiveChat: Boolean(activeChatId),
+    showChat: () => {
       setActiveView("chat");
       setError("");
-      if (!activeChatId) {
-        openTemporaryChat();
-      }
-    })
-      .then((unlisten) => {
-        if (active) {
-          unlistenTrayOpenChat = unlisten;
-        } else {
-          unlisten();
-        }
-      })
-      .catch(() => undefined);
-    void listen("vrcforge-tray-check-update", () => {
-      void (async () => {
-        try {
-          const result = await checkForAppUpdateNow();
-          if (result.shouldNotify) {
-            setAppUpdatePrompt({ source: "tray", result });
-          }
-        } catch {
-          // Manual checks share the same quiet background policy as startup.
-        }
-      })();
-    })
-      .then((unlisten) => {
-        if (active) {
-          unlistenTrayCheckUpdate = unlisten;
-        } else {
-          unlisten();
-        }
-      })
-      .catch(() => undefined);
-    void listen("vrcforge-app-quit-requested", () => {
-      if (quitRequestedRef.current) return;
-      quitRequestedRef.current = true;
-      void flushChatsBeforeQuit(
-        persistChatsNowRef.current,
-        () => invoke("confirm_app_quit").then(() => undefined),
-      ).then((result) => {
-        if (result === "persistence_failed") {
-          quitRequestedRef.current = false;
-          reportChatSaveError(new Error(t("chat.sessionSaveFailed")));
-        }
-      }).catch(() => {
-        quitRequestedRef.current = false;
-        setError(t("chat.sessionSaveFailed"));
-      });
-    })
-      .then((unlisten) => {
-        if (active) {
-          unlistenTrayQuit = unlisten;
-        } else {
-          unlisten();
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-      unlistenTrayOpenChat?.();
-      unlistenTrayCheckUpdate?.();
-      unlistenTrayQuit?.();
-    };
-  }, [activeChatId, chats, checkForAppUpdateNow]);
+    },
+    openTemporaryChat,
+    checkForAppUpdateNow,
+    showUpdate: (result) => setAppUpdatePrompt({ source: "tray", result }),
+    flush: persistChatsNow,
+    reportSaveFailure: () => reportChatSaveError(new Error(t("chat.sessionSaveFailed"))),
+    reportQuitFailure: () => setError(t("chat.sessionSaveFailed")),
+  });
 
   useEffect(() => {
     setSubAgentError("");

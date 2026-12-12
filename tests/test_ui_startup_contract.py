@@ -226,12 +226,13 @@ def test_main_window_close_hides_to_tray_while_explicit_quit_stops_backend() -> 
     assert "prepare_app_quit," in source
     assert "confirm_app_quit," in source
     app_source = _read("src/App.tsx")
-    assert 'listen("vrcforge-app-quit-requested"' in app_source
-    assert "flushChatsBeforeQuit(" in app_source
-    assert "persistChatsNowRef.current" in app_source
+    tray = _read("src/app/shell/use-tray-and-quit.ts")
+    assert 'subscribe("vrcforge-app-quit-requested"' in tray
+    assert "flushChatsBeforeQuit(latest.current.flush," in tray
+    assert "flush: persistChatsNow," in app_source.split("useTrayAndQuit({", 1)[1].split("\n  });", 1)[0]
     assert 'reportChatSaveError(new Error(t("chat.sessionSaveFailed")))' in app_source
     assert "window.hide()" in source[source.index("fn confirm_app_quit"):source.index("fn shutdown_and_exit_app")]
-    assert 'invoke("confirm_app_quit")' in app_source
+    assert 'invoke("confirm_app_quit")' in tray
     quit_commands = source[prepare_start:lifecycle_end]
     assert "Duration::from_millis" not in quit_commands
     assert "thread::sleep" not in quit_commands
