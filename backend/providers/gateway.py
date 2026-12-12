@@ -131,6 +131,21 @@ def openai_auth(gateway: Gateway | None, transport: Any, key: str, *, streaming:
             "organization": "", "project": "", "default_headers": {"Authorization": ""}}
 
 
+def openai_client(factory, gateway: Gateway | None, key: str, *, streaming: bool, **kwargs) -> Any:
+    kwargs.update(openai_auth(gateway, kwargs["http_client"], key, streaming=streaming))
+    if streaming:
+        import openai
+        # Custom factories and SDKs without labelled frames keep their own protocol.
+        options = getattr(openai, "RequestOptions", None)
+        if (factory is getattr(openai, "Client", None)
+                and "synthesize_event_and_data" in getattr(options, "__annotations__", {})):
+            from backend.providers.openai_stream import LabeledOpenAI
+            client = LabeledOpenAI(**kwargs)
+            client.secret_values = (key, *(value for _, value in gateway.headers)) if gateway else (key,)
+            return client
+    return factory(**kwargs)
+
+
 def anthropic_auth(gateway: Gateway | None, transport: Any, key: str, *, streaming: bool = False) -> dict:
     _bind_transport(gateway, transport, "messages", key, streaming)
     if gateway is None:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from backend.providers.errors import raise_for_reported_error, reported_error
-from backend.providers.gateway import Gateway, anthropic_auth, google_gateway_client, google_stream_options, openai_auth
+from backend.providers.gateway import Gateway, anthropic_auth, google_gateway_client, google_stream_options, openai_client
 
 import argparse
 import base64
@@ -3170,6 +3170,7 @@ def request_openai_compatible_plan_with_metadata(
     try:
         from openai import OpenAI
         import httpx
+        from backend.providers.stream_http import StreamLabelError
     except ImportError as exc:
         raise RuntimeError(
             "The 'openai' package is not installed. Run pip install -r requirements.txt and try again."
@@ -3187,15 +3188,13 @@ def request_openai_compatible_plan_with_metadata(
         ]
 
     http_client = httpx.Client(follow_redirects=False, timeout=_httpx_timeout(httpx))
-    retry_kwargs = _llm_sdk_retry_kwargs(settings)
-    retry_kwargs.update(_openrouter_transport_kwargs(settings))
     gateway = settings.gateway if settings.llm_provider == "custom" else None
-    client = OpenAI(
-        **openai_auth(gateway, http_client, settings.llm_api_key if gateway else settings.llm_api_key or "ollama",
-                      streaming=stream_callback is not None and not image_paths),
+    client = openai_client(
+        OpenAI, gateway, settings.llm_api_key if gateway else settings.llm_api_key or "ollama",
+        streaming=stream_callback is not None and not image_paths,
         base_url=settings.llm_base_url,
         http_client=http_client,
-        **retry_kwargs,
+        **(_llm_sdk_retry_kwargs(settings) | _openrouter_transport_kwargs(settings)),
     )
     watcher_stop = threading.Event()
     if cancel_event is not None:
@@ -3392,6 +3391,11 @@ def request_openai_compatible_plan_with_metadata(
                 get_value(response_choices[0], "finish_reason")
             ) == "length" else {},
         )
+    except StreamLabelError as exc:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("Native Chat stream cancelled.") from None
+        exc.stream_started = received_chunk
+        raise
     except ProviderTokenLimitError:
         raise
     except Exception as exc:  # noqa: BLE001

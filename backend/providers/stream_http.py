@@ -21,6 +21,44 @@ class StreamHTTPError(RuntimeError):
         self.response_format = response_format
 
 
+class StreamLabelError(RuntimeError):
+    """A labelled SSE failure, with no invented HTTP error status."""
+
+    def __init__(self, fields: dict, secrets: tuple[str, ...]):
+        super().__init__("Provider sent an error event.")
+        self.body = safe_error_fields(fields, secrets)
+        headers = fields.get("headers")
+        if isinstance(headers, dict):
+            self.headers = {
+                name.lower(): _safe_text(str(value), secrets, 80)
+                for name, value in headers.items()
+                if name.lower() in {"retry-after", "x-no-more-retry", "x-retry-metadata", "x-should-retry"}
+            }
+        if type(fields.get("status_code")) is int:
+            self.stream_error_status_code = fields["status_code"]
+
+
+def _safe_text(value: str, secrets: tuple[str, ...], limit: int) -> str:
+    for secret in secrets:
+        if secret:
+            value = value.replace(secret, "[redacted]")
+    text = redact_credential_text(value)
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def safe_error_fields(fields: dict, secrets: tuple[str, ...]) -> dict:
+    body = {}
+    for name, limit in (("code", 100), ("status", 100), ("type", 100), ("message", 500)):
+        value = fields.get(name)
+        if isinstance(value, str) and value.strip():
+            body[name] = _safe_text(value, secrets, limit)
+        elif name == "code" and type(value) is int:
+            body[name] = value
+    if fields.get("retryable") is False:
+        body["retryable"] = False
+    return body
+
+
 def _inspect(chunks: Iterable[bytes], status: int, secrets: tuple[str, ...]) -> None:
     data = bytearray()
     remaining = 64 * 1024
@@ -49,19 +87,7 @@ def _inspect(chunks: Iterable[bytes], status: int, secrets: tuple[str, ...]) -> 
     if not isinstance(error, (dict, str)) or not error:
         return
     fields = error if isinstance(error, dict) else {**document, "message": error}
-    body = {}
-    for name, limit in (("code", 100), ("status", 100), ("type", 100), ("message", 500)):
-        value = fields.get(name)
-        if isinstance(value, str) and value.strip():
-            for secret in secrets:
-                if secret:
-                    value = value.replace(secret, "[redacted]")
-            text = redact_credential_text(value)
-            body[name] = text if len(text) <= limit else text[:limit - 1] + "…"
-        elif name == "code" and type(value) is int:
-            body[name] = value
-    if fields.get("retryable") is False:
-        body["retryable"] = False
+    body = safe_error_fields(fields, secrets)
     # Provider text belongs in the receipt, never in the exception string
     # consulted by SDK compatibility checks for a second request.
     raise StreamHTTPError(status, body, "Provider returned an error document instead of an event stream.")

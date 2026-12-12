@@ -8,7 +8,7 @@ credential, and never executes a returned tool call.
 from __future__ import annotations
 
 from backend.providers.errors import reported_error
-from backend.providers.gateway import Gateway, openai_auth
+from backend.providers.gateway import Gateway, openai_client
 
 import json
 import threading
@@ -208,8 +208,7 @@ class _ResponsesRequestBase:
             follow_redirects=False,
             timeout=httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0),
         )
-        kwargs.update(openai_auth(self._gateway, kwargs["http_client"], self._api_key, streaming=streaming))
-        return OpenAI(**kwargs)
+        return openai_client(OpenAI, self._gateway, self._api_key, streaming=streaming, **kwargs)
 
     def _empty_completion_error(self) -> str:
         return f"{self._provider_label} returned no message or planner action."
