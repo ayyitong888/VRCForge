@@ -6,7 +6,7 @@ import ts from "typescript";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const source = await readFile(path.join(root, "src/hooks/use-context-compaction-controller.ts"), "utf8");
+const source = await readFile(path.join(root, "src/features/chat/turns/use-context-compaction-controller.ts"), "utf8");
 const implementation = source.slice(source.indexOf("type CompactTrigger"));
 const compactionSource = await readFile(path.join(root, "src/lib/context-compaction.ts"), "utf8");
 const invalidationStart = compactionSource.indexOf("export function invalidateCompactedWindowUsage");
@@ -156,9 +156,10 @@ function makeHarness(chat, persistChatsNow) {
     compactAgentHistory: (...args) => harness.compactAgentHistoryState.promise(...args),
     compactAgentHistoryState: {},
   };
-  harness.render = (guard) => {
+  harness.render = (guard, ports = {}) => {
     cursor = 0;
     return controllerModule.useContextCompactionController({
+      readContextChat: harness.read ?? (async () => structuredClone(chat)),
       getChatById: () => structuredClone(chat),
       updateChat: (_id, updater) => Object.assign(chat, updater(chat)),
       updateChatIfRevision: (_id, expected, updater) => {
@@ -170,6 +171,7 @@ function makeHarness(chat, persistChatsNow) {
       persistChatsNow,
       setError: (message) => { harness.lastError = message; },
       hasUnresolvedRuntimeState: guard,
+      ...ports,
     });
   };
   globalThis.__compactionHarness = harness;
@@ -299,6 +301,7 @@ test("latest guard callback observed during compaction await prevents replacemen
   harness.compactAgentHistoryState.promise = () => summaryPromise;
   const first = harness.render(() => false);
   const pending = first.compactChat(request());
+  await Promise.resolve();
   harness.render(() => true);
   resolveSummary({ summary: "summary", summaryDigest: "digest", entryCount: 2 });
   const outcome = await pending;
@@ -489,4 +492,66 @@ test("late abort after compactor response prevents the commit", async () => {
   assert.equal(outcome.status, "cancelled");
   assert.equal(chat.sessionId, "session-old");
   assert.deepEqual(chat.items.map((item) => item.id), rawIds);
+});
+
+test("manual reads reserve only their own chat and Stop cancels before provider dispatch", async () => {
+  const chat = makeChat();
+  const harness = makeHarness(chat, async () => assert.fail("cancelled work cannot save"));
+  let release;
+  const pendingRead = new Promise(resolve => { release = resolve; });
+  let reads = 0, sends = 0;
+  harness.read = async () => {
+    reads++;
+    await pendingRead;
+    return structuredClone(chat);
+  };
+  harness.compactAgentHistoryState.promise = async () => { sends++; return { summary: "late" }; };
+  const owner = harness.render(() => false);
+  const first = owner.compactChat(request());
+  const duplicate = owner.compactChat(request());
+  owner.cancelCompaction(chat.id);
+  release();
+  assert.equal((await first).status, "cancelled");
+  assert.equal((await duplicate).status, "skipped");
+  assert.equal(reads, 1);
+  assert.equal(sends, 0);
+  assert.deepEqual(chat, makeChat());
+});
+
+test("an edited A rejects its late summary while B stays busy and saves only B", async () => {
+  const a = makeChat(), b = { ...makeChat(), id: "chat-2", sessionId: "other" };
+  const chats = new Map([[a.id, a], [b.id, b]]);
+  const saved = [], replies = new Map();
+  const harness = makeHarness(a, async id => { saved.push(id); });
+  harness.compactAgentHistoryState.promise = (_, payload) =>
+    new Promise(resolve => replies.set(payload.sessionId, resolve));
+  const updateChat = (id, fn) => {
+    const chat = chats.get(id);
+    Object.assign(chat, fn(chat), { revision: chat.revision + 1 });
+    return true;
+  };
+  const ports = {
+    readContextChat: async id => structuredClone(chats.get(id)),
+    getChatById: id => chats.get(id), updateChat,
+    updateChatIfRevision: (id, rev, fn) => chats.get(id).revision === rev && updateChat(id, fn),
+  };
+  const first = harness.render(undefined, ports);
+  const pendingA = first.compactChat(request());
+  const second = harness.render(undefined, ports);
+  assert.equal(second.isCompacting(b.id), false);
+  const pendingB = second.compactChat({ ...request(), chatId: b.id });
+  await Promise.resolve();
+  updateChat(a.id, chat => ({ ...chat, items: [...chat.items, { id: "edit", type: "user", text: "keep" }] }));
+  replies.get(a.sessionId)({ summary: "stale" });
+  assert.equal((await pendingA).status, "failed");
+  assert.equal(a.compaction.failureClass, "stale_snapshot");
+  assert.equal(a.items.at(-1).text, "keep");
+  assert.equal(a.items.some(item => item.type === "compact"), false);
+  assert.equal(second.isCompacting(a.id), false);
+  assert.equal(second.isCompacting(b.id), true);
+  replies.get(b.sessionId)({ summary: "only B" });
+  assert.equal((await pendingB).status, "applied");
+  assert.equal(b.items.at(-1).detail, "only B");
+  assert.deepEqual(saved, [b.id]);
+  assert.equal(second.isCompacting(b.id), false);
 });

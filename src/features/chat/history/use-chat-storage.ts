@@ -1207,7 +1207,10 @@ export function useChatStorage({
       const cached = cacheChatContextUsageFast({
         ...(items === updated.items ? updated : { ...updated, items }),
       });
-      return order && !cached.contextUsageCache && updated.contextUsageCache
+      // An unloaded receipt can still describe this window, but never the one before a new handoff.
+      const newBoundary = updated.compaction?.status === "applied"
+        && (chat.compaction?.status !== "applied" || updated.compaction.generation !== chat.compaction.generation);
+      return order && !newBoundary && !cached.contextUsageCache && updated.contextUsageCache
         ? { ...cached, contextUsageCache: updated.contextUsageCache } : cached;
     });
     if (!changed) {

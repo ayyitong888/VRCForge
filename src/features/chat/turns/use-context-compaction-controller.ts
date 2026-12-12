@@ -1,19 +1,15 @@
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { compactAgentHistory, type AgentContextUsage, type ChatHistoryEntry, type CompactAgentHistoryResponse } from "../lib/api";
-import type { ChatCompactionState, ChatThread, ConversationItem } from "../lib/chat-types";
+import { compactAgentHistory, type AgentContextUsage, type ChatHistoryEntry, type CompactAgentHistoryResponse } from "../../../lib/api";
+import type { ChatCompactionState, ChatThread, ConversationItem } from "../../../lib/chat-types";
 import {
   contextPressureRatio,
   boundedCompactionAttempts,
   boundedCompactionLatencyMs,
   boundedCompactionSummaryCharacters,
   mergeCompactionProviderUsage,
-} from "../lib/chat-compaction-state";
-import { stripTransientConversationItems } from "../lib/chat-thread";
-import {
-  collectCompactedAttachmentReferences,
-  mergeCompactedAttachmentReferences,
-} from "../lib/attachment-payloads";
+} from "../../../lib/chat-compaction-state";
+import { stripTransientConversationItems } from "../../../lib/chat-thread";
 import {
   estimateIncomingContextTokens,
   estimateTextTokens,
@@ -27,15 +23,14 @@ import {
   CONTEXT_COMPACTION_HARD_LIMIT_RATIO,
   CONTEXT_AUTO_COMPACT_RATIO,
   type ContextCompactionBudgetDecision,
-} from "../lib/context-compaction";
-import { buildChatHistory, latestAgentContextUsage, visibleAgentDialogueText } from "../lib/conversation-utils";
-import type { PrepareTurnContextInput, PreparedTurnContext } from "./use-chat-run-controller";
+} from "../../../lib/context-compaction";
+import { buildChatHistory, latestAgentContextUsage, visibleAgentDialogueText } from "../../../lib/conversation-utils";
+import type { PrepareTurnContextInput, PreparedTurnContext } from "../../../hooks/use-chat-run-controller";
 
 type CompactTrigger = "manual" | "auto";
 type CompactPhase = "standalone" | "pre_turn" | "mid_turn";
 
 type CompactRequest = {
-  snapshot?: ChatThread;
   chatId: string;
   endpoint: string;
   trigger: CompactTrigger;
@@ -55,7 +50,7 @@ type CompactOutcome = {
 };
 
 type UseContextCompactionControllerParams = {
-  readContextChat?: (chatId: string, signal?: AbortSignal) => Promise<ChatThread | undefined>;
+  readContextChat: (chatId: string, signal?: AbortSignal) => Promise<ChatThread | undefined>;
   getChatById: (chatId: string) => ChatThread | undefined;
   updateChat: (chatId: string, updater: (chat: ChatThread) => ChatThread) => boolean;
   updateChatIfRevision: (
@@ -68,11 +63,6 @@ type UseContextCompactionControllerParams = {
   hasUnresolvedRuntimeState?: (chatId: string, sessionId: string, allowPendingApproval?: boolean) => boolean;
 };
 
-type ActiveCompactionJob = {
-  generation: string;
-  controller: AbortController;
-};
-
 export function useContextCompactionController({
   readContextChat,
   getChatById,
@@ -83,7 +73,7 @@ export function useContextCompactionController({
   hasUnresolvedRuntimeState,
 }: UseContextCompactionControllerParams) {
   const { t, i18n } = useTranslation();
-  const jobsRef = useRef(new Map<string, ActiveCompactionJob>());
+  const jobsRef = useRef(new Map<string, AbortController>());
   const hasUnresolvedRuntimeStateRef = useRef(hasUnresolvedRuntimeState);
   hasUnresolvedRuntimeStateRef.current = hasUnresolvedRuntimeState;
   const [activeJobCount, setActiveJobCount] = useState(0);
@@ -93,18 +83,34 @@ export function useContextCompactionController({
   }
 
   function cancelCompaction(chatId: string) {
-    jobsRef.current.get(chatId)?.controller.abort();
+    jobsRef.current.get(chatId)?.abort();
   }
 
-  async function compactChat(request: CompactRequest): Promise<CompactOutcome> {
-    if (jobsRef.current.has(request.chatId)) {
-      return { status: "skipped" };
+  async function runCompaction(request: CompactRequest, prepared?: ChatThread): Promise<CompactOutcome> {
+    const jobs = jobsRef.current;
+    if (jobs.has(request.chatId)) return { status: "skipped" };
+    const controller = new AbortController();
+    const unlinkAbort = forwardAbort(request.signal, controller);
+    jobs.set(request.chatId, controller);
+    syncActiveJobCount();
+    try {
+      const snapshot = prepared ?? await readContextChat(request.chatId, controller.signal);
+      if (controller.signal.aborted) return { status: "cancelled" };
+      if (!snapshot) return { status: "skipped" };
+      return await compactSnapshot(request, snapshot, controller);
+    } catch (cause) {
+      if (controller.signal.aborted) return { status: "cancelled" };
+      throw cause;
+    } finally {
+      unlinkAbort();
+      jobs.delete(request.chatId);
+      syncActiveJobCount();
     }
-    const snapshot = request.snapshot ?? (readContextChat
-      ? await readContextChat(request.chatId, request.signal) : getChatById(request.chatId));
-    if (!snapshot) {
-      return { status: "skipped" };
-    }
+  }
+
+  async function compactSnapshot(
+    request: CompactRequest, snapshot: ChatThread, controller: AbortController,
+  ): Promise<CompactOutcome> {
     const allowPendingApproval = request.trigger === "manual";
     if (hasUnresolvedRuntimeStateRef.current?.(request.chatId, snapshot.sessionId, allowPendingApproval)) {
       return { status: "skipped" };
@@ -218,8 +224,6 @@ export function useContextCompactionController({
       if (request.trigger === "manual") setError(t("compact.noContent"));
       return { status: "skipped", decision, chat: snapshot };
     }
-    const controller = new AbortController();
-    const unlinkAbort = forwardAbort(request.signal, controller);
     const priorCompactionUsage = previousCompactionUsage(snapshot.compaction);
     const beforeTokens = decision.projectedTokens ?? estimateHistoryTokens(history);
     const prefireHit = request.trigger === "auto"
@@ -247,12 +251,9 @@ export function useContextCompactionController({
       providerUsage: priorCompactionUsage,
     };
     if (!updateChatIfRevision(request.chatId, snapshotRevision, (chat) => ({ ...chat, compaction: startState }))) {
-      unlinkAbort();
       return { status: "skipped", decision };
     }
     const workingRevision = snapshotRevision + 1;
-    jobsRef.current.set(request.chatId, { generation, controller });
-    syncActiveJobCount();
     let failureClassOverride: string | undefined;
     let compactionProviderUsage = priorCompactionUsage;
     let compactionResponseReceived = false;
@@ -353,7 +354,6 @@ export function useContextCompactionController({
       };
       const committed = updateChatIfRevision(request.chatId, workingRevision, (chat) => ({
         ...chat,
-        ...applyCompactedAttachmentReferences(chat, snapshotItems, appliedItems),
         sessionId: payload.nativeApplied ? chat.sessionId : "",
         // The compaction projection preserves source rows and appends its
         // marker. Keep unloaded source rows on disk.
@@ -374,8 +374,7 @@ export function useContextCompactionController({
           ...chat,
           sessionId: snapshot.sessionId,
           items: chat.items.filter(item => item.id !== generation),
-          attachmentPayloads: chat.attachmentPayloads,
-          compactedAttachmentRefs: snapshot.compactedAttachmentRefs,
+          contextUsageCache: snapshot.contextUsageCache,
           compaction: {
             ...startState,
             providerUsage: compactionProviderUsage,
@@ -410,25 +409,17 @@ export function useContextCompactionController({
         compactionProviderUsage,
       );
       return { status: cancelled ? "cancelled" : "failed", decision, chat: getChatById(request.chatId) };
-    } finally {
-      unlinkAbort();
-      const active = jobsRef.current.get(request.chatId);
-      if (active?.generation === generation) {
-        jobsRef.current.delete(request.chatId);
-        syncActiveJobCount();
-      }
     }
   }
 
   async function prepareTurnContext(input: PrepareTurnContextInput): Promise<PreparedTurnContext | null> {
-    const chat = readContextChat ? await readContextChat(input.chatId, input.signal) : getChatById(input.chatId);
+    const chat = await readContextChat(input.chatId, input.signal);
     if (!chat) {
       return null;
     }
     if (input.pinnedSessionId) return { baseItems: chat.items, sessionId: chat.sessionId,
       attachmentPayloads: chat.attachmentPayloads, compactedAttachmentRefs: chat.compactedAttachmentRefs };
-    const outcome = await compactChat({
-      snapshot: chat,
+    const outcome = await runCompaction({
       chatId: input.chatId,
       endpoint: input.endpoint,
       trigger: "auto",
@@ -439,13 +430,14 @@ export function useContextCompactionController({
       incomingText: input.turn.text,
       incomingAttachments: input.turn.attachments,
       signal: input.signal,
-    });
+    }, chat);
     if (outcome.status === "cancelled") {
       throw new Error(t("compact.cancelled"));
     }
     const live = getChatById(input.chatId);
-    const latest = readContextChat && live && live.revision !== chat.revision
-      ? await readContextChat(input.chatId, input.signal) : readContextChat ? chat : live;
+    if (!live) return null;
+    const latest = live.revision !== chat.revision
+      ? await readContextChat(input.chatId, input.signal) : chat;
     if (!latest) return null;
     if (outcome.status === "applied" && !latest.sessionId && latest.compaction?.afterTokens !== undefined
       && latest.compaction.contextLimit !== undefined
@@ -500,8 +492,10 @@ export function useContextCompactionController({
   }
 
   return {
-    compacting: activeJobCount > 0,
-    compactChat,
+    anyCompacting: activeJobCount > 0,
+    isCompacting: (chatId: string) => jobsRef.current.has(chatId),
+    compactChat: (request: Pick<CompactRequest, "chatId" | "endpoint" | "provider" | "model" | "contextLimit" | "signal">) =>
+      runCompaction({ ...request, trigger: "manual", phase: "standalone" }),
     prepareTurnContext,
     cancelCompaction,
   };
@@ -526,24 +520,6 @@ function buildReplacementItems(
   const durable = stripTransientConversationItems(items);
   return projectRuntimeCompactionItems(durable, new Set(durable.map((item) => item.id)), compactItem,
     (response) => Boolean(visibleAgentDialogueText(response))).items;
-}
-
-function applyCompactedAttachmentReferences(
-  chat: ChatThread,
-  sourceItems: readonly ConversationItem[],
-  replacementItems: readonly ConversationItem[],
-): Pick<ChatThread, "attachmentPayloads" | "compactedAttachmentRefs"> {
-  const retainedIds = new Set(replacementItems.map((item) => item.id));
-  const removedItems = sourceItems.filter((item) => !retainedIds.has(item.id));
-  const attachmentPayloads = { ...(chat.attachmentPayloads || {}) };
-  const compactedAttachmentRefs = mergeCompactedAttachmentReferences(
-    chat.compactedAttachmentRefs,
-    collectCompactedAttachmentReferences(removedItems, attachmentPayloads),
-  );
-  return {
-    attachmentPayloads: Object.keys(attachmentPayloads).length ? attachmentPayloads : undefined,
-    compactedAttachmentRefs,
-  };
 }
 
 function estimateHistoryTokens(history: ChatHistoryEntry[]): number {

@@ -903,7 +903,7 @@ async function configureLoopbackProvider(cdp, port) {
 
 async function staticContract(report) {
   const files = [
-    "src/hooks/use-context-compaction-controller.ts", "src/hooks/use-chat-run-controller.ts", "src/lib/chat-compaction-state.ts",
+    "src/features/chat/turns/use-context-compaction-controller.ts", "src/hooks/use-chat-run-controller.ts", "src/lib/chat-compaction-state.ts",
     "src/lib/context-compaction.ts", "context_compaction.py", "backend/agent/loop.py", "backend/transport/http/turns.py", "src-tauri/src/commands.rs",
     "src/lib/attachment-payloads.ts", "src/lib/chat-thread.ts",
   ];

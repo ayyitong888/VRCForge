@@ -9,7 +9,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sourcePath = path.join(root, "src/lib/attachment-payloads.ts");
 const chatSessionsSource = await readFile(path.join(root, "src/features/chat/history/stored-chat.ts"), "utf8");
 const chatThreadSource = await readFile(path.join(root, "src/lib/chat-thread.ts"), "utf8");
-const compactionControllerSource = await readFile(path.join(root, "src/hooks/use-context-compaction-controller.ts"), "utf8");
+const compactionControllerSource = await readFile(path.join(root, "src/features/chat/turns/use-context-compaction-controller.ts"), "utf8");
 const chatRunControllerSource = await readFile(path.join(root, "src/hooks/use-chat-run-controller.ts"), "utf8");
 const appSource = await readFile(path.join(root, "src/App.tsx"), "utf8");
 const attachmentIngestSource = await readFile(path.join(root, "src/lib/attachment-ingest.ts"), "utf8");
@@ -237,12 +237,40 @@ test("a compacted attachment reference survives restart-shaped history and expli
   assert.match(missing.attachments[0].error, /missing or corrupt/i);
 });
 
-test("manual and runtime compaction capture refs only on their successful replacement paths", () => {
-  assert.match(compactionControllerSource, /applyCompactedAttachmentReferences\(chat, snapshotItems, appliedItems\)/);
-  assert.match(compactionControllerSource, /attachmentPayloads: snapshot\.attachmentPayloads/);
-  assert.match(compactionControllerSource, /compactedAttachmentRefs: snapshot\.compactedAttachmentRefs/);
-  assert.match(chatRunControllerSource, /collectCompactedAttachmentReferences\(\s*durableItems\.filter\(\(item\) => marker\.summarizedItemIds\?\.includes\(item\.id\)\)/);
-  assert.match(chatRunControllerSource, /chat\?\.compactedAttachmentRefs/);
+test("manual compaction preserves attachment bodies and legacy refs on success and rollback", async () => {
+  const { useContextCompactionController } = await import("./fixtures/compaction-controller.mjs");
+  for (const fail of [false, true]) {
+    const vault = {};
+    const attachment = payloads.persistAttachmentReference(textAttachment(), vault);
+    const refs = payloads.collectCompactedAttachmentReferences([
+      { type: "user", attachments: [textAttachment({ id: "archived", text: "older contents" })] },
+    ], vault);
+    const chat = { id: "owner", revision: 0, sessionId: "old", attachmentPayloads: vault, compactedAttachmentRefs: refs,
+      items: [{ id: "input", type: "user", text: "read notes", attachments: [attachment] },
+        { id: "old", type: "agent", response: { plan: { publicMessages: [{ phase: "final_answer", text: "first" }] } } },
+        { id: "latest", type: "agent", response: { plan: { publicMessages: [{ phase: "final_answer", text: "last" }] } } }] };
+    const before = structuredClone(chat);
+    const saves = [];
+    globalThis.__budgetHarness = { compact: async () => ({ ok: true, summary: "handoff" }) };
+    const update = (id, fn) => Object.assign(chat, fn(chat), { revision: chat.revision + 1 });
+    const owner = useContextCompactionController({
+      readContextChat: async () => structuredClone(chat), getChatById: () => chat, updateChat: update,
+      updateChatIfRevision: (id, revision, fn) => revision === chat.revision && update(id, fn),
+      persistChatsNow: async () => {
+        saves.push(structuredClone(chat));
+        if (fail && saves.length === 1) throw new Error("fixture save failed");
+      },
+    });
+    assert.equal((await owner.compactChat({ chatId: chat.id, endpoint: "fixture" })).status, fail ? "failed" : "applied");
+    assert.deepEqual(saves.map(row => row.compaction.status), fail ? ["applied", "failed"] : ["applied"]);
+    assert.deepEqual(chat.items.filter(item => item.type !== "compact"), before.items);
+    assert.equal(chat.items.filter(item => item.type === "compact").length, fail ? 0 : 1);
+    assert.equal(chat.sessionId, fail ? "old" : "");
+    for (const row of [...saves, chat]) {
+      assert.deepEqual(row.attachmentPayloads, before.attachmentPayloads);
+      assert.deepEqual(row.compactedAttachmentRefs, before.compactedAttachmentRefs);
+    }
+  }
 });
 
 test("successful visible-only history replacement starts a fresh runtime session", () => {

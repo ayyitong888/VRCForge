@@ -63,6 +63,7 @@ import { ConversationCard } from "./src/components/chat/conversation-card";
 import { ComposerLinkInput } from "./src/components/chat/composer-link-input";
 import { chatInputPredictionOwner, useChatInputPrediction } from "./src/hooks/use-chat-input-prediction";
 
+import { persistAttachmentReference, collectCompactedAttachmentReferences } from "./src/lib/attachment-payloads";
 const chat = { id: "chat-fixture", sessionId: "session-fixture", projectPath: "", items: [], title: "Existing chat" };
 let persistCalls = 0;
 let releasePersist;
@@ -136,6 +137,18 @@ function Harness() {
 window.__events = [];
 window.__errors = [];
 window.__storageErrors = [];
+window.__attachmentState = () => ({vault: chat.attachmentPayloads, refs: chat.compactedAttachmentRefs,
+  inputs: chat.items.filter(i => i.attachments?.length), markers: chat.items.filter(i => i.type === "compact")});
+window.__seedAttachments = () => {
+  const vault = {};
+  const note = { id: "note", name: "note.txt", size: 4, type: "text/plain", payloadKind: "text", text: "note" };
+  chat.attachmentPayloads = vault;
+  chat.compactedAttachmentRefs = collectCompactedAttachmentReferences([
+    { type: "user", attachments: [{ ...note, id: "old", text: "old" }] },
+  ], vault);
+  chat.items.unshift({ id: "original", type: "user", text: "read", attachments: [persistAttachmentReference(note, vault)] });
+  return window.__attachmentState();
+};
 window.__items = () => materializeLiveTurns(chat).items;
 window.__providerRequests = [];
 window.__completedReplies = [];
@@ -242,6 +255,20 @@ try {
   assert.deepEqual(await page.evaluate(() => window.__completedReplies),
     ["foreground-first", "foreground-conflict", "applied-auto-approval", "waiting-for-approval"],
     "both completed model replies reach prediction, regardless of approval status");
+
+  const initial = await page.evaluate(() => window.__seedAttachments());
+  for (const applied of [false, true]) {
+    const id = "runtime-compact-" + applied;
+    assert.equal(await page.evaluate(({ applied, id }) => {
+      window.__nextResponse = { contextCompaction: { applied, summary: "runtime handoff" } };
+      return window.__submit(id, "continue");
+    }, { applied, id }), "started");
+    await page.waitForFunction(id => window.__items().some(item => item.response?.clientTurnId === id), id);
+    const { markers, ...attachments } = await page.evaluate(() => window.__attachmentState());
+    assert.deepEqual({ ...attachments, markers: [] }, initial);
+    assert.equal(markers.length, applied ? 1 : 0);
+    if (applied) assert.equal(markers[0].detail, "runtime handoff");
+  }
 
   const { parent: waiting, continuation, lifecycle, events, user, terminal } = subagentReplay;
   await page.evaluate(({ waiting, user }) => {

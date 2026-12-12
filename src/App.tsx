@@ -91,7 +91,8 @@ import { useComposerDraft } from "./hooks/use-composer-draft";
 import { chatInputPredictionOwner, clearInputPredictionCache, predictionTurnForChat } from "./hooks/use-chat-input-prediction";
 import { cancelOwnerPrediction, isCurrentPredictionGeneration, predictionActivityTime, releasePredictionEndpoint, scheduleInputPrediction } from "./lib/input-prediction-scheduler";
 import { useConversationScroll } from "./hooks/use-conversation-scroll";
-import { useContextCompactionController } from "./hooks/use-context-compaction-controller";
+import { composerContextUsage } from "./features/chat/turns/composer-context-usage";
+import { useContextCompactionController } from "./features/chat/turns/use-context-compaction-controller";
 import { useDoctorWorkspace } from "./features/doctor/use-doctor-workspace";
 import { useDoctorStartupPrompt } from "./features/doctor/use-doctor-startup-prompt";
 import { useBackgroundGoalRuns } from "./hooks/use-background-goal-runs";
@@ -140,12 +141,10 @@ import { runtimeActivityCancelTarget, runtimeActivityOwner, useRuntimeTurnActivi
 import { isExternalRuntimeStream, markRuntimeStreamStopping } from "./lib/runtime-stream-owner";
 import {
   buildChatHistory,
-  buildChatContextUsage,
   cloneChatAttachments,
   conversationItemText,
   isRetryableConversationItem,
   pendingConversationRetry,
-  latestAgentContextUsage,
   latestConversationItemId,
   MAX_FILES_PER_MESSAGE,
   MAX_QUOTES_PER_MESSAGE,
@@ -158,7 +157,7 @@ import { resolveContextLimit } from "./lib/context-compaction";
 import { applyContextPressureReceipt } from "./lib/chat-compaction-state";
 import { thinkingTraceLabel } from "./lib/provider-ui";
 import { questionAnswerItem } from "./lib/question-answer";
-import type { ChatAttachment, ComposerAction, ComposerActionId, ContextUsage, ConversationItem } from "./lib/chat-types";
+import type { ChatAttachment, ComposerAction, ComposerActionId, ConversationItem } from "./lib/chat-types";
 import { executionModeLabel, permissionVisualState } from "./lib/permission-ui";
 import { resolveComputerUseAccentHex } from "./lib/computer-use-visuals";
 import { normalizeProjectPathKey, projectKey, shortPath } from "./lib/project-path";
@@ -909,7 +908,8 @@ export default function App() {
       && (item.parentChatId === chatId || item.parentSessionId === targetSessionId));
   };
   const {
-    compacting,
+    anyCompacting,
+    isCompacting,
     compactChat: runContextCompaction,
     prepareTurnContext,
     cancelCompaction,
@@ -970,7 +970,8 @@ export default function App() {
     ),
     bindRuntimeProviderConnection,
   });
-  const localActivitySending = chatRunSending || compacting;
+  const compacting = isCompacting(activeChatId);
+  const localActivitySending = chatRunSending || anyCompacting;
   const visibleQueued = useMemo(
     () => queued.filter((turn) => turn.chatId === activeChat?.id),
     [activeChat?.id, queued],
@@ -1074,8 +1075,7 @@ export default function App() {
   const activeTodoIds = useMemo(() => runtimeConnected
     ? activeRuntimeTodoIds(agentProgress, displayChat, runtimeRuns, selectedForegroundTurn?.clientTurnId)
     : undefined, [runtimeConnected, agentProgress, displayChat, runtimeRuns, selectedForegroundTurn?.clientTurnId]);
-  const selectedCompaction = compacting && activeChat?.compaction?.status === "compacting";
-  const sending = Boolean(selectedForegroundTurn || selectedCompaction || activeRuntimeCancelTarget);
+  const sending = Boolean(selectedForegroundTurn || compacting || activeRuntimeCancelTarget);
   const predictionChat = activeChat ?? displayChat;
   const latestPredictionReply = useMemo(() => predictionChat && inputPredictionEnabled
     ? predictionTurnForChat(endpoint, predictionChat, scopedAgentQuestions, pendingApprovalItems) : undefined,
@@ -1189,7 +1189,7 @@ export default function App() {
     notificationsEnabled: backgroundGoalNotificationsEnabled,
     onGoalDelivery: async (goal, delivery) => {
       const targetChat = await loadChatOwner(delivery.chatId).catch(() => undefined);
-      if (!targetChat || compacting) {
+      if (!targetChat || isCompacting(targetChat.id)) {
         return "retry";
       }
       // 唤醒后的续跑走原聊天的可见运行队列，不能误投到当前打开的聊天。
@@ -1468,34 +1468,12 @@ export default function App() {
   const fallbackContextWindow = apiConfig?.contextWindowSource === "default"
     ? undefined : apiConfig?.effectiveContextWindow ?? apiConfig?.contextWindow;
   const selectedContextWindow = resolveContextLimit(fallbackContextModel, fallbackContextWindow);
-  const contextChat = activeChat ?? displayChat;
-  const contextItems = contextChat?.items;
-  const latestContextUsage = useMemo(() => contextItems && latestAgentContextUsage(contextItems), [contextItems]);
-  const contextUsage = useMemo(() => {
-    if (!apiConfig && !smokeMode) {
-      return undefined;
-    }
-    let stream: Extract<ConversationItem, { type: "streaming" }> | undefined;
-    const items = contextChat?.items || [];
-    for (let index = items.length - 1; index >= 0; index -= 1) {
-      const item = items[index];
-      if (item.type === "streaming" && !item.forkInherited) {
-        stream = item;
-        break;
-      }
-    }
-    const live = stream?.contextUsage;
-    const usage = buildChatContextUsage(
-      live ?? latestContextUsage,
-      contextChat,
-      live?.provider || providerSnapshot.provider,
-      live?.model || providerSnapshot.model,
-      fallbackContextModel,
-      t,
-      fallbackContextWindow,
-    );
-    return stream && !live && usage?.source === "provider_usage" ? { ...usage, previousTurn: true } : usage;
-  }, [apiConfig, contextChat, fallbackContextModel, fallbackContextWindow, latestContextUsage, providerSnapshot.model, providerSnapshot.provider, smokeMode, t]);
+  // A reopened chat may have only persisted metadata until its first edit.
+  const contextFacts = activeChat ?? displayChat;
+  const contextUsage = useMemo(() => apiConfig || smokeMode
+    ? composerContextUsage(activeChat?.items, contextFacts, providerSnapshot.provider, providerSnapshot.model, fallbackContextModel, t, fallbackContextWindow)
+    : undefined,
+  [apiConfig, activeChat, contextFacts, fallbackContextModel, fallbackContextWindow, providerSnapshot.model, providerSnapshot.provider, smokeMode, t]);
   const compactDebugEntries = useMemo(
     () =>
       (activeChat?.items || [])
@@ -2494,8 +2472,7 @@ export default function App() {
       setError(t("compact.busy"));
       return;
     }
-    const owner = await loadChatOwner(activeChatId).catch(() => undefined);
-    if (!owner || (!owner.items.length && !owner.sessionId)) {
+    if (!activeChatId) {
       setError(t("compact.noContent"));
       return;
     }
@@ -2508,14 +2485,12 @@ export default function App() {
       targetEndpoint = readyEndpoint;
     }
     await runContextCompaction({
-      chatId: owner.id,
+      chatId: activeChatId,
       endpoint: targetEndpoint,
-      trigger: "manual",
-      phase: "standalone",
       provider: providerSnapshot.provider,
       model: providerSnapshot.model,
       contextLimit: selectedContextWindow.known ? selectedContextWindow.limit : undefined,
-    });
+    }).catch(reportChatSaveError);
   }
 
   async function createGoalFromSlash(raw: string) {
@@ -2807,7 +2782,7 @@ export default function App() {
       void stopObservedRuntimeTurn(activeRuntimeCancelTarget, "user_stop");
       return;
     }
-    if (selectedCompaction && activeChatId) {
+    if (compacting && activeChatId) {
       cancelCompaction(activeChatId);
     }
   }
@@ -3843,7 +3818,7 @@ export default function App() {
               onRemoveAttachment={removeAttachment}
               developerOptionsEnabled={developerOptionsEnabled}
               contextUsage={contextUsage}
-              compaction={activeChat?.compaction}
+              compaction={contextFacts?.compaction}
               onCancelCompaction={activeChatId ? () => cancelCompaction(activeChatId) : undefined}
               onRetryCompaction={activeChatId ? () => void compactChat() : undefined}
               onNewConversationWithHandoff={displayChat ? openNewConversationWithHandoff : undefined}

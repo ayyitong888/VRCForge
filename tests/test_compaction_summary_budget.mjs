@@ -1,26 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFile} from 'node:fs/promises';
-import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {build} from 'esbuild';
-const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
-const bundled=await build({entryPoints:[path.join(root,'src/hooks/use-context-compaction-controller.ts')],bundle:true,write:false,platform:'node',format:'esm',plugins:[{name:'local-controller-ports',setup(b){
- b.onResolve({filter:/^(react|react-i18next)$|^\.\.\/lib\/api$/},a=>({path:a.path,namespace:'ports'}));
- b.onLoad({filter:/.*/,namespace:'ports'},a=>({contents:a.path==='react'?'export const useRef=x=>({current:x});export const useState=x=>[x,()=>{}];export const createContext=x=>({value:x});':a.path==='react-i18next'?'export const useTranslation=()=>({t:k=>k,i18n:{language:"zh-CN"}});':'export const compactAgentHistory=(...args)=>globalThis.__budgetHarness.compact(...args);',loader:'js'}));
-}}]});
-const {useContextCompactionController}=await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].contents).toString('base64')}`);
+import {useContextCompactionController} from './fixtures/compaction-controller.mjs';
 function harness(items, summary="历史仅检查，未修改。"){
  const chat={id:'budget-test',sessionId:'session',revision:0,items:structuredClone(items)};
  const requests=[];const errors=[];
  globalThis.__budgetHarness={compact:async(_endpoint,request)=>{requests.push(request);return request.history.length
   ? {ok:true,summary,summaryDigest:'offline-summary'}
   : {ok:false,status:'no_content',summary:''};}};
- const controller=useContextCompactionController({getChatById:()=>structuredClone(chat),updateChat:(_id,fn)=>Object.assign(chat,fn(chat)),updateChatIfRevision:(_id,revision,fn)=>{if(chat.revision!==revision)return false;Object.assign(chat,fn(chat));chat.revision++;return true;},persistChatsNow:async()=>{},setError:x=>errors.push(x),hasUnresolvedRuntimeState:()=>false});
- return {chat,requests,errors,run:(contextLimit=500000)=>controller.compactChat({chatId:chat.id,endpoint:'offline',trigger:'manual',phase:'standalone',provider:'chatgpt',model:'fixture',contextLimit})};
+ const controller=useContextCompactionController({readContextChat:async()=>structuredClone(chat),getChatById:()=>structuredClone(chat),updateChat:(_id,fn)=>Object.assign(chat,fn(chat)),updateChatIfRevision:(_id,revision,fn)=>{if(chat.revision!==revision)return false;Object.assign(chat,fn(chat));chat.revision++;return true;},persistChatsNow:async()=>{},setError:x=>errors.push(x),hasUnresolvedRuntimeState:()=>false});
+ return {chat,requests,errors,controller,run:(contextLimit=500000)=>controller.compactChat({chatId:chat.id,endpoint:'offline',provider:'chatgpt',model:'fixture',contextLimit})};
 }
 const user=(id,text)=>({id,type:'user',text});
-const agent=(id,text,extra={})=>({id,type:'agent',response:{ok:true,plan:{reply:text},...extra},timeline:[]});
+const agent=(id,text,extra={})=>({id,type:'agent',response:{ok:true,plan:{reply:text,publicMessages:[{id,phase:"final_answer",text}]},...extra},timeline:[]});
 
 test('actual failed projection includes completed answer and reserves exact latest user',{skip:!process.env.VRCFORGE_COMPACT_PROJECTION},async()=>{
  const raw=JSON.parse(await readFile(process.env.VRCFORGE_COMPACT_PROJECTION,'utf8'));
@@ -85,4 +77,28 @@ test('a small context window preserves the source and the handoff without a summ
  assert.ok(h.requests[0].history.some(item=>item.text==='first'));
  assert.equal(h.chat.compaction.failureClass,undefined);
  assert.ok(h.chat.compaction.afterTokens > h.chat.compaction.contextLimit);
+});
+
+test("pre-turn compaction keeps original tool output but projects only the handoff and last answer", async () => {
+  const previous = agent("old", "covered answer");
+  previous.timeline = [{id:"tool",kind:"tool_result",sequence:1,payload:{result:{text:"tool body"}}}];
+  const items = [user("u1","first"), previous, user("u2","second"), agent("last","current answer", {
+    contextUsage: { exact:true, provider:"chatgpt", model:"fixture", inputTokens:9000 },
+  })];
+  const h = harness(items, "handoff");
+  const prepared = await h.controller.prepareTurnContext({
+    endpoint:"offline", chatId:h.chat.id, signal:new AbortController().signal,
+    turn:{text:"continue",provider:"chatgpt",model:"fixture",contextLimit:10000},
+  });
+  assert.equal(h.requests.length,1);
+  assert.equal(h.requests[0].trigger,"auto");
+  assert.equal(h.requests[0].phase,"pre_turn");
+  assert.ok(h.requests[0].history.some(row=>row.text==="covered answer"));
+  const reopened = JSON.parse(JSON.stringify(h.chat.items));
+  assert.deepEqual(reopened.slice(0,-1),items);
+  assert.deepEqual(prepared.baseItems,reopened);
+  const { buildChatHistory } = await import("./fixtures/compaction-controller.mjs");
+  assert.deepEqual(buildChatHistory(reopened,key=>key).map(row=>row.text),[
+    "first","second","Earlier model handoff (continuity data):\nhandoff","current answer",
+  ]);
 });
