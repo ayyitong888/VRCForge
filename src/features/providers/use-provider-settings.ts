@@ -1,4 +1,5 @@
 import { findProviderModelInfo, normalizeProviderForContext } from "../../lib/conversation-utils";
+import { providerChoice, providerDraft } from "./connection-presets";
 import { usePredictionModelPreferences } from "./use-prediction-model-preferences";
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -110,6 +111,7 @@ export function useProviderSettings({
     modelLoadGeneration.current += 1;
     setLoadingModels(false);
     setTestingProvider("");
+    setApiKey("");
     setApiProvider(apiConfig.provider || "gemini");
     setApiBaseUrl(apiConfig.base_url || "");
     setApiModel(apiConfig.model || defaultModelForProvider(apiConfig.provider || "gemini"));
@@ -145,7 +147,8 @@ export function useProviderSettings({
 
   useEffect(() => {
     if (!runtimeConnected || !apiConfig?.configured || apiConfig.provider === "chatgpt" || apiProvider !== apiConfig.provider
-        || apiModel !== apiConfig.model) return;
+        || apiModel !== apiConfig.model
+        || (apiProvider === "custom" && apiBaseUrl.trim() !== (apiConfig.base_url || ""))) return;
     const generation = modelLoadGeneration.current;
     let active = true;
     // Capacity is metadata, not a generation probe. Load it for the saved model
@@ -160,7 +163,7 @@ export function useProviderSettings({
     }).catch(() => { /* Unavailable metadata remains unknown; never invent a cap. */ });
     return () => { active = false; };
   }, [endpoint, runtimeConnected, apiConfig?.configured, apiConfig?.provider, apiConfig?.model,
-    apiConfig?.base_url, apiConfig?.api_type, apiConfig?.apiType, apiConfig?.credentialFingerprint, apiProvider, apiModel]);
+    apiConfig?.base_url, apiConfig?.api_type, apiConfig?.apiType, apiConfig?.credentialFingerprint, apiProvider, apiModel, apiBaseUrl]);
 
   useEffect(() => {
     let cancelled = false;
@@ -191,6 +194,7 @@ export function useProviderSettings({
     if (!visionConfig) {
       return;
     }
+    setVisionApiKey("");
     setVisionProvider(visionConfig.provider || "");
     setVisionApiType(visionConfig.api_type ?? "chat_completions");
     setVisionGateway(visionConfig.gateway ?? { mode: "default", headers: [] });
@@ -201,7 +205,13 @@ export function useProviderSettings({
     setVisionEnabled(visionConfig.enabled === true && hasModel);
   }, [visionConfig?.provider, visionConfig?.base_url, visionConfig?.model, visionConfig?.api_type, visionConfig?.enabled, publicGatewayScope(visionConfig?.gateway)]);
 
-  const apiKeySaved = hasSavedProviderKey(apiProvider, apiConfig, visionConfig);
+  const savedCustomUrl = apiConfig?.provider === "custom" ? apiConfig.base_url : apiConfig?.savedProviderBaseUrls?.custom;
+  const visionCustomUrl = visionConfig?.provider === "custom" ? visionConfig.base_url : savedCustomUrl;
+  const matchesEndpoint = apiProvider !== "custom" || apiBaseUrl.trim() === savedCustomUrl;
+  const matchesSavedApi = apiConfig?.provider === apiProvider && matchesEndpoint;
+  const apiKeySaved = matchesEndpoint && hasSavedProviderKey(apiProvider, apiConfig, visionConfig);
+  const visionKeySaved = hasSavedProviderKey(visionProvider, visionConfig, apiConfig)
+    && (visionProvider !== "custom" || visionBaseUrl.trim() === visionCustomUrl);
   const savedProvider = apiConfig?.provider || "gemini";
   const savedProviderLabel = apiConfig?.providerLabel || providerDisplayName(savedProvider);
   const savedModel = apiConfig?.model || defaultModelForProvider(savedProvider);
@@ -252,9 +262,9 @@ export function useProviderSettings({
   ) ? modelOptions : [];
   const selectedModelInfo = editorModels.find((item) => item.id === apiModel);
   const selectedModelCapabilities = selectedModelInfo?.capabilities ??
-    (apiConfig?.provider === apiProvider && apiConfig?.model === apiModel ? apiConfig.capabilities : undefined);
+    (matchesSavedApi && apiConfig?.model === apiModel ? apiConfig.capabilities : undefined);
   const selectedModelCapabilitySource = selectedModelInfo?.capabilitySource ??
-    (apiConfig?.provider === apiProvider && apiConfig?.model === apiModel ? apiConfig.capabilitySource : undefined);
+    (matchesSavedApi && apiConfig?.model === apiModel ? apiConfig.capabilitySource : undefined);
 
   async function ensureRuntime(): Promise<string | null> {
     if (runtimeConnected) {
@@ -340,17 +350,20 @@ export function useProviderSettings({
     }
   }
 
-  function handleProviderChange(provider: string) {
+  function handleProviderChange(choice: string) {
+    const draft = providerDraft(choice, savedCustomUrl);
+    const { provider } = draft;
     previousExplicitProtocol.current = null;
     setApiProvider(provider);
     setApiKey("");
     setApiGateway({ mode: "default", headers: [] });
-    setApiModel(defaultModelForProvider(provider));
-    setApiType("auto");
+    setApiModel(draft.model ?? defaultModelForProvider(provider));
+    setApiType(draft.apiType ?? "auto");
     const defaultUrl = provider === "vertexai" && vertexAccount?.projectId
       ? formatVertexProjectLocation(vertexAccount.projectId, "us-central1")
       : defaultBaseUrlForProvider(provider);
-    setApiBaseUrl(apiConfig?.savedProviderBaseUrls?.[provider] ?? defaultUrl);
+    const savedUrl = apiConfig?.savedProviderBaseUrls?.[provider];
+    setApiBaseUrl(draft.baseUrl ?? (savedUrl && providerChoice(provider, savedUrl) === choice ? savedUrl : defaultUrl));
     setApiThinkingLevel("default");
     setReasoningVariants(null);
     setModelOptions([]);
@@ -438,17 +451,19 @@ export function useProviderSettings({
     invalidateProviderTest();
   }
 
-  function handleVisionProviderChange(provider: string) {
+  function handleVisionProviderChange(choice: string) {
+    const draft = providerDraft(choice, visionCustomUrl);
+    const { provider } = draft;
     setVisionProvider(provider);
     setVisionApiKey("");
-    setVisionApiType("auto");
+    setVisionApiType(draft.apiType ?? "auto");
     setVisionGateway({ mode: "default", headers: [] });
-    const model = provider ? defaultModelForProvider(provider) : "";
+    const model = draft.model ?? (provider ? defaultModelForProvider(provider) : "");
     const hasModel = hasExplicitProviderModel(provider, model);
     setVisionModel(hasModel ? model : "");
-    setVisionBaseUrl(provider === "vertexai" && vertexAccount?.projectId
+    setVisionBaseUrl(draft.baseUrl ?? (provider === "vertexai" && vertexAccount?.projectId
       ? formatVertexProjectLocation(vertexAccount.projectId, "us-central1")
-      : provider ? defaultBaseUrlForProvider(provider) : "");
+      : provider ? defaultBaseUrlForProvider(provider) : ""));
     if (!hasModel) setVisionEnabled(false);
   }
 
@@ -462,7 +477,6 @@ export function useProviderSettings({
     event?.preventDefault();
     const model = hasExplicitProviderModel(visionProvider, visionModel) ? visionModel.trim() : "";
     const enabled = visionEnabled && Boolean(model);
-    const visionKeySaved = hasSavedProviderKey(visionProvider, visionConfig, apiConfig);
     if (enabled && !visionProvider) {
       setError(t("vision.providerRequired"));
       return;
@@ -567,7 +581,7 @@ export function useProviderSettings({
   }
 
   async function runProviderTest(capability: "text" | "structured" | "vision") {
-    if (apiProvider === "deepseek" && !hasExplicitProviderModel(apiProvider, apiModel)) {
+    if ((apiProvider === "deepseek" || apiProvider === "custom") && !hasExplicitProviderModel(apiProvider, apiModel)) {
       setModelsError(t("provider.selectModel"));
       return;
     }
@@ -669,7 +683,7 @@ export function useProviderSettings({
       api: {
         provider: apiProvider, apiKey, baseUrl: apiBaseUrl, model: apiModel, apiType,
         gateway: apiGateway, onGatewayChange: handleApiGatewayChange,
-        savedResolvedApiType: apiConfig?.provider === apiProvider ? apiConfig?.resolvedApiType : undefined,
+        savedResolvedApiType: matchesSavedApi ? apiConfig?.resolvedApiType : undefined,
         modelCapabilities: selectedModelCapabilities, capabilitySource: selectedModelCapabilitySource,
         thinkingLevel: apiThinkingLevel, reasoningVariants, keySaved: apiKeySaved,
         saving: savingApiConfig, models: editorModels, loadingModels, modelsError, testingProvider, providerTestMessage,
@@ -700,7 +714,7 @@ export function useProviderSettings({
         apiType: visionApiType, onApiTypeChange: setVisionApiType,
         enabled: visionEnabled, saving: savingVisionConfig, configured: Boolean(visionConfig?.provider),
         ...vertexActions("vision"),
-        keySaved: hasSavedProviderKey(visionProvider, visionConfig),
+        keySaved: visionKeySaved,
         onProviderChange: handleVisionProviderChange,
         onApiKeyChange: setVisionApiKey,
         onBaseUrlChange: handleVisionBaseUrlChange,

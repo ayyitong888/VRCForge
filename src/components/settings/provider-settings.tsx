@@ -1,4 +1,5 @@
 import { Card } from "../ui/card";
+import { connectionPresets, providerChoice } from "../../features/providers/connection-presets";
 import { hasExplicitProviderModel, supportedApiTypeOptions } from "../../lib/provider-protocol-options";
 import { Check, Eye, Loader2, MessageSquare, RefreshCw } from "lucide-react";
 import type { FormEvent, ReactNode } from "react";
@@ -115,6 +116,11 @@ function GatewayAuthentication({ value, onChange, disabled }: { value: ProviderG
   );
 }
 
+function PresetHint({ choice }: { choice: string }) {
+  if (choice !== "azure" && choice !== "qwen") return null;
+  return <p className="text-xs text-muted-foreground">{i18n.t(choice === "azure" ? "provider.azureHint" : "provider.qwenHint")}</p>;
+}
+
 function apiProviderOptions() {
   return [
     { value: "gemini", label: "Google AI Studio" },
@@ -124,6 +130,7 @@ function apiProviderOptions() {
     { value: "openrouter", label: "OpenRouter" },
     { value: "ollama", label: "Ollama" },
     { value: "vertexai", label: "Vertex AI" },
+    ...connectionPresets,
     { value: "custom", label: i18n.t("provider.customEndpoint") },
   ];
 }
@@ -167,6 +174,8 @@ export function ProviderSetup({
   onSubmit,
 }: ProviderSetupProps) {
   const mainProviderOptions = [...apiProviderOptions(), { value: "chatgpt", label: "ChatGPT" }];
+  const choice = providerChoice(provider, baseUrl);
+  const incomplete = provider === "custom" && /[{}]/.test(baseUrl);
   const requiresBaseUrl = PROVIDERS_REQUIRING_BASE_URL.includes(provider);
   const selectedModelInfo = models.find((item) => item.id === model);
   const catalogEfforts = selectedModelInfo?.reasoningEfforts;
@@ -192,7 +201,7 @@ export function ProviderSetup({
   const modelChoices = models.filter((item) => hasExplicitProviderModel(provider, item.id));
   const hasModelList = modelChoices.length > 0;
   const missingModel = !hasExplicitProviderModel(provider, model);
-  const testingBlocked = !runtimeConnected || saving || Boolean(testingProvider) || (provider === "deepseek" && missingModel);
+  const testingBlocked = incomplete || !runtimeConnected || saving || Boolean(testingProvider) || ((provider === "deepseek" || provider === "custom") && missingModel);
   const readyForModel = Boolean(apiKey.trim() || keySaved || !providerNeedsApiKey(provider)
     || (provider === "custom" && gateway.mode === "none"));
   const saveHint = missingModel && readyForModel ? i18n.t("provider.chooseModelToSave")
@@ -205,7 +214,7 @@ export function ProviderSetup({
       <Card className="p-4">
         <SettingsFieldLabel label={i18n.t("provider.apiProvider")} heading onboardingTarget="connection">
           <AppSelect
-            value={provider}
+            value={choice}
             onValueChange={(value) => onProviderChange(value)}
             className="w-full"
             options={mainProviderOptions}
@@ -220,7 +229,7 @@ export function ProviderSetup({
       <div className="grid gap-4">
         <SettingsFieldLabel label={i18n.t("provider.apiProvider")} heading onboardingTarget="connection">
           <AppSelect
-            value={provider}
+            value={choice}
             onValueChange={(value) => onProviderChange(value)}
             className="w-full"
             options={mainProviderOptions}
@@ -233,6 +242,7 @@ export function ProviderSetup({
             ))}
           </div>
         </SettingsFieldLabel>
+        <PresetHint choice={choice} />
         {provider === "vertexai" ? (
           <VertexAccountSettings onboarding
             configured={vertexAccountConfigured} saving={vertexAccountSaving}
@@ -246,7 +256,7 @@ export function ProviderSetup({
                 autoCorrect="off"
                 autoCapitalize="off"
                 value={apiKey}
-                disabled={credentialsLocked}
+                disabled={credentialsLocked || incomplete}
                 onChange={(event) => onApiKeyChange(event.target.value)}
                 type="password"
                 placeholder={keySaved ? i18n.t("provider.savedKeyHint") : i18n.t("provider.apiKeyPlaceholder")}
@@ -294,7 +304,7 @@ export function ProviderSetup({
             </label>
           </div>
         ) : null}
-        <SettingsFieldLabel label={i18n.t("provider.model")} onboardingTarget="model">
+        <SettingsFieldLabel label={i18n.t(choice === "azure" ? "provider.deployment" : "provider.model")} onboardingTarget="model">
           <div className="flex min-w-0 items-center gap-2">
             {hasModelList && provider !== "custom" ? (
               <AppSelect
@@ -329,7 +339,7 @@ export function ProviderSetup({
               className="shrink-0"
               onClick={onLoadModels}
               data-onboarding-provider="models-refresh"
-              disabled={!runtimeConnected || loadingModels || saving}
+              disabled={incomplete || !runtimeConnected || loadingModels || saving}
             >
               {loadingModels ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
               {i18n.t("provider.refreshModels")}
@@ -391,7 +401,7 @@ export function ProviderSetup({
           {testingProvider === "vision" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Eye className="h-4 w-4" />}
           {i18n.t("provider.testVision")}
         </Button>
-        <Button disabled={!runtimeConnected || saving || hasUnsupportedReasoningVariant || !readyForModel || missingModel} type="submit">
+        <Button disabled={incomplete || !runtimeConnected || saving || hasUnsupportedReasoningVariant || !readyForModel || missingModel} type="submit">
           {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
           {i18n.t("common.save")}
         </Button>
@@ -421,10 +431,12 @@ export function VisionProfileSetup({
   onSubmit,
   onClear,
 }: VisionProfileSetupProps) {
+  const choice = providerChoice(provider, baseUrl);
+  const incomplete = provider === "custom" && /[{}]/.test(baseUrl);
   const requiresBaseUrl = PROVIDERS_REQUIRING_BASE_URL.includes(provider);
   const missingModel = !hasExplicitProviderModel(provider, model);
   const saveDisabled =
-    !runtimeConnected || saving || Boolean(enabled && !missingModel && providerNeedsApiKey(provider)
+    incomplete || !runtimeConnected || saving || Boolean(enabled && !missingModel && providerNeedsApiKey(provider)
       && !apiKey.trim() && !keySaved && !(provider === "custom" && gateway.mode === "none"));
 
   return (
@@ -449,7 +461,7 @@ export function VisionProfileSetup({
         </label>
         <SettingsFieldLabel label={i18n.t("provider.apiProvider")}>
           <AppSelect
-            value={provider}
+            value={choice}
             onValueChange={(value) => onProviderChange(value)}
             className="w-full"
             options={[
@@ -458,6 +470,7 @@ export function VisionProfileSetup({
             ]}
           />
         </SettingsFieldLabel>
+        <PresetHint choice={choice} />
         {provider ? (
           <>
             {provider === "vertexai" ? (
@@ -472,6 +485,7 @@ export function VisionProfileSetup({
                     spellCheck={false}
                     autoCorrect="off"
                     autoCapitalize="off"
+                    disabled={incomplete}
                     value={apiKey}
                     onChange={(event) => onApiKeyChange(event.target.value)}
                     type="password"
@@ -513,7 +527,7 @@ export function VisionProfileSetup({
                 />
               </SettingsFieldLabel>
             ) : null}
-            <SettingsFieldLabel label={i18n.t("provider.model")}>
+            <SettingsFieldLabel label={i18n.t(choice === "azure" ? "provider.deployment" : "provider.model")}>
               <Input
                 spellCheck={false}
                 autoCorrect="off"

@@ -36,7 +36,7 @@ const [typesSource, hookSource] = await Promise.all([
 assert.match(typesSource, /savedKeyProviders\?: string\[\]/);
 assert.ok(hookSource.includes("hasSavedProviderKey(apiProvider, apiConfig, visionConfig)"));
 assert.ok(hookSource.includes("hasSavedProviderKey(visionProvider, visionConfig, apiConfig)"));
-assert.ok(hookSource.includes("hasSavedProviderKey(visionProvider, visionConfig)"));
+// Both editors exercise saved-key hints and endpoint changes in test_custom_protocol_browser.mjs.
 assert.ok(!hookSource.includes("setApiKey(apiConfig.api_key"));
 assert.ok(!hookSource.includes("setVisionApiKey(visionConfig.api_key"));
 
