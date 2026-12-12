@@ -1085,6 +1085,49 @@ def test_expanded_history_uses_each_invocations_original_detail_source(chat_stor
         assert detail.json()["step"]["result"] == {"value": value}
 
 
+def test_summary_only_tool_results_keep_their_own_input_and_error(chat_store):
+    client, path, *_ = chat_store
+    events = []
+    def add(kind, action, **data):
+        events.append({"id": str(len(events)), "sequence": len(events), "kind": kind,
+                       "payload": {"tool": "reader", "actionId": action, **data}})
+    add("tool_result", "a", status="not_executed", summary="Dispatch declined")
+    add("tool_call", "b", arguments={"path": "one", "_private": 1})
+    add("tool_result", "b", status="failed", summary="Rejected")
+    add("tool_call", "b", arguments={"path": "two"})
+    add("tool_result", "b", status="failed", summary="Read failed", error="Detailed failure")
+    add("tool_result", "c", status="completed")
+    item = {"type": "agent", "id": "row", "timeline": events, "response": {
+        "plan": {"summary": "Done", "planner": "test", "shellNeeded": False}}}
+    write_store(path, [{"id": "chat", "title": "Chat", "items": [item]}])
+
+    def read(event, **extra):
+        return client.post("/api/app/agent/tool-detail", json={
+            "chatId": "chat", "itemId": "row", "eventId": event, **extra})
+    assert read("0").json()["step"] == events[0]["payload"]
+    assert read("2").json()["step"] == {**events[2]["payload"], "arguments": {"path": "one"}}
+    assert read("4").json()["step"] == {**events[4]["payload"], "arguments": {"path": "two"}}
+    assert read("5").status_code == read("missing").status_code == read("0", stepIndex=99).status_code == 404
+
+
+def test_ledger_rejection_without_step_keeps_public_call_input(tmp_path):
+    from backend.application.runtime_timeline import read_tool_detail
+    from tests.test_agent_runtime_run_ledger import make_ledger
+
+    ledger, _ = make_ledger(tmp_path)
+    owner = {"sessionId": "s", "clientTurnId": "client", "turnId": "turn"}
+    for kind, extra in [("tool_call", {"chatToolInput": {"path": "requested"}}), ("tool_result", {})]:
+        payload = {"actionId": "one", "tool": "reader"}
+        if kind == "tool_result":
+            payload.update(status="not_executed", summary="Request declined")
+        ledger.append({**owner, "event": "runtime_turn_timeline_event", **extra,
+                       "timelineEvent": {"id": kind, "kind": kind, "payload": payload}})
+    ledger.append({**owner, "event": "runtime_turn_completed", "status": "completed", "steps": []})
+    detail = read_tool_detail({**owner, "eventId": "tool_result"}, runtime_ledger=lambda: ledger,
+                              live_tool_step=lambda: None)
+    assert detail["step"] == {**payload, "arguments": {"path": "requested"}}
+
+
 def test_old_timeline_only_tool_detail_and_trimmed_public_message_patch(chat_store):
     client, path, *_ = chat_store
     owner = {"sessionId": "s", "clientTurnId": "reused", "turnId": "server"}

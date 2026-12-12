@@ -23,8 +23,8 @@ createRoot(document.getElementById('root')).render(<Harness/>);
   if(process.env.VRCFORGE_NOTIFICATION_BASELINE_HOOK) b.onLoad({filter:/use-runtime-workspace\.ts$/},async()=>({loader:'ts',contents:await readFile(process.env.VRCFORGE_NOTIFICATION_BASELINE_HOOK,'utf8')}));
   b.onResolve({filter:/^react-i18next$/},()=>({path:'i18n',namespace:'fixture'}));
   b.onResolve({filter:/notification-sound-delivery$/},()=>({path:'sound',namespace:'fixture'}));
-  b.onResolve({filter:/^(?:\.\.\/){1,2}lib\/api$/},a=>/use-runtime-(workspace|snapshot)\.ts$/.test(a.importer)?{path:'api',namespace:'fixture'}:undefined);
-  b.onResolve({filter:/^\.\.\/lib\/api\/agent-runtime$/},a=>/use-runtime-(workspace|snapshot)\.ts$/.test(a.importer)?{path:'receipt',namespace:'fixture'}:undefined);
+  b.onResolve({filter:/^(?:\.\.\/){1,2}lib\/api$/},a=>/use-runtime-(workspace|snapshot|notifications)\.ts$/.test(a.importer)?{path:'api',namespace:'fixture'}:undefined);
+  b.onResolve({filter:/^(?:\.\.\/){1,2}lib\/api\/agent-runtime$/},a=>/use-runtime-(workspace|snapshot|notifications)\.ts$/.test(a.importer)?{path:'receipt',namespace:'fixture'}:undefined);
   b.onLoad({filter:/.*/,namespace:'fixture'},a=>({loader:'js',contents:a.path==='i18n'?`const t=k=>k;export const useTranslation=()=>({t});`:
     a.path==='sound'?`export const playNotificationSoundOnce=async(...args)=>{window.calls.push({sound:args});return true;};`:
     a.path==='receipt'?`export const fetchAgentRuns=async(...args)=>{window.calls.push({ledger:args});return structuredClone(window.fixture.snapshot.runs);};export const fetchAgentTurnResponse=async(...args)=>{window.calls.push({receipt:args});return structuredClone(window.fixture.receipt);};`:

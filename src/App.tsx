@@ -8,7 +8,6 @@ import { conversationQuoteFromSelection, dismissConversationQuoteOnOutsidePointe
 import { hasRecentConnectorSelfTest } from "./lib/connector-verification";
 import { isTauri } from "@tauri-apps/api/core";
 import { useDesktopEvents } from "./app/desktop-events";
-import { listen } from "@tauri-apps/api/event";
 import {
   Camera,
   Copy,
@@ -95,8 +94,8 @@ import { useConversationScroll } from "./hooks/use-conversation-scroll";
 import { useContextCompactionController } from "./hooks/use-context-compaction-controller";
 import { useDoctorWorkspace } from "./features/doctor/use-doctor-workspace";
 import { useDoctorStartupPrompt } from "./features/doctor/use-doctor-startup-prompt";
-import { useBackgroundGoalRuns } from "./hooks/use-background-goal-runs";
-import { useTaskbarUnreadBadge } from "./hooks/use-taskbar-unread-badge";
+import { useBackgroundGoalRuns } from "./features/attention/use-background-goal-runs";
+import { useTaskbarUnreadBadge } from "./features/attention/use-taskbar-unread-badge";
 import { parseGoalWakeDirective } from "./hooks/use-goal-wake";
 import { projectDeleteDialogMode, useProjectManagement } from "./hooks/use-project-management";
 import { useProviderSettings } from "./features/providers/use-provider-settings";
@@ -111,7 +110,6 @@ import { useSkillsWorkspaceController } from "./features/skills/use-skills-works
 import { useTransientFailureNotice } from "./hooks/use-transient-failure-notice";
 import { useWindowTheme } from "./features/theme/use-window-theme";
 import { TEMP_CHATS_COLLAPSE_KEY, type ActiveView } from "./lib/app-view";
-import { presentApproval } from "./lib/approval-presentation";
 import { runtimePendingItems } from "./features/runtime/runtime-pending-items";
 import { approvalBelongsToRuntimeScope, filterQuestionsForRuntimeScope, pendingApprovalOwner, pendingApprovalReviewTarget, pendingQuestionReviewTargets, questionBelongsToRuntimeScope, questionContinuationOwner, runtimeProgressOwner, runtimeReviewTargets, runtimeTurnItemForChat } from "./lib/runtime-scope";
 import { replyToSessionHandoff } from "./lib/api/session-handoff";
@@ -159,10 +157,8 @@ import { isVrcForgeUnityToolsReady } from "./lib/unity-readiness";
 import { buildEmptyProjectState, chatSidebarActivity } from "./lib/sidebar-view";
 import { localizeRuntimeHealthMessage } from "./lib/runtime-workspace-view";
 import { resolveRuntimeAuthorizationStatus } from "./lib/runtime-authorization-status";
-import {
-  parseApprovalNotificationAction,
-  showApprovalNotification,
-} from "./lib/approval-notifications";
+import { useApprovalNotifications } from "./features/attention/use-approval-notifications";
+import { useNotificationActions } from "./features/attention/use-notification-actions";
 import { displaySubAgentStatus, subAgentStatusTone } from "./lib/subagent-ui";
 import {
   createMarkdownSmokeChatState,
@@ -171,10 +167,6 @@ import {
 } from "./lib/markdown-smoke";
 import { delegateMaterials, parseDelegateCommand } from "./lib/subagent-delegate";
 import { isMergedAdopted, isParentDeliveryPending, subAgentAdoptedHistoryItem } from "./lib/subagent-merge";
-import {
-  AGENT_QUESTION_NOTIFICATION_ACTION_EVENT,
-  parseAgentQuestionNotificationAction,
-} from "./lib/agent-question-notifications";
 import { combineSubAgentLists, latestSubAgentTask, pickSubAgentName, reconcileSelectedSubAgent, reconcileSubAgentList, updateSubAgentList } from "./lib/subagent-state";
 import {
   AgentApproval,
@@ -198,7 +190,6 @@ import {
   fetchAgentDesktopActions,
   fetchAgentGoals,
   fetchAgentMemory,
-  fetchAgentApprovals,
   fetchAgentQuestions,
   fetchSubAgent,
   fetchSubAgents,
@@ -341,9 +332,6 @@ export default function App() {
   const scrollToConversationMessage = useCallback((itemId: string) => Boolean(conversationViewportRef.current?.scrollToMessage(itemId)), []);
   const projectInitRef = useRef(false);
   const refreshRuntimeRunsRef = useRef<(includeEvents?: boolean, target?: string) => Promise<void>>(async () => undefined);
-  const pendingApprovalsRef = useRef<AgentApproval[]>([]);
-  const knownApprovalNotificationIdsRef = useRef<Set<string>>(new Set());
-  const exhaustedApprovalNotificationIdsRef = useRef<Set<string>>(new Set());
   const subAgentTasksRef = useRef<SubAgentTask[]>(initialSubAgentTask ? [initialSubAgentTask] : []);
   const previousChatRunSendingRef = useRef<{ endpoint: string; sending: boolean } | null>(null);
   const subAgentListRequestRef = useRef(0);
@@ -1240,158 +1228,13 @@ export default function App() {
     loadCheckpoints,
     reloadChatStorageState,
   });
-  pendingApprovalsRef.current = projectPendingApprovalItems;
-
-  useEffect(() => {
-    if (agentApprovals === null) {
-      return;
-    }
-    const pendingIds = new Set(pendingApprovalItems.map((approval) => approval.id));
-    for (const approvalId of knownApprovalNotificationIdsRef.current) {
-      if (!pendingIds.has(approvalId)) {
-        knownApprovalNotificationIdsRef.current.delete(approvalId);
-      }
-    }
-    for (const approvalId of exhaustedApprovalNotificationIdsRef.current) {
-      if (!pendingIds.has(approvalId)) {
-        exhaustedApprovalNotificationIdsRef.current.delete(approvalId);
-      }
-    }
-    for (const approval of pendingApprovalItems) {
-      if (
-        knownApprovalNotificationIdsRef.current.has(approval.id) ||
-        exhaustedApprovalNotificationIdsRef.current.has(approval.id) ||
-        !isTauriRuntime()
-      ) {
-        continue;
-      }
-      knownApprovalNotificationIdsRef.current.add(approval.id);
-      const presentation = presentApproval(approval, t);
-      const notify = () =>
-        showApprovalNotification(
-          approval,
-          t("approval.notificationTitle"),
-          t("approval.notificationBody", { summary: presentation.notificationSummary }),
-        );
-      void notify().catch(() =>
-        new Promise<void>((resolve) => window.setTimeout(resolve, 1_500))
-          .then(() => {
-            if (!pendingApprovalsRef.current.some((item) => item.id === approval.id)) {
-              knownApprovalNotificationIdsRef.current.delete(approval.id);
-              return;
-            }
-            return notify();
-          })
-          .catch((cause) => {
-            knownApprovalNotificationIdsRef.current.delete(approval.id);
-            exhaustedApprovalNotificationIdsRef.current.add(approval.id);
-            setError(actionErrorMessage("appActionError.notifyApproval", cause));
-          }),
-        );
-    }
-  }, [agentApprovals, pendingApprovalItems, actionErrorMessage, t]);
-
-  useEffect(() => {
-    if (!isTauriRuntime()) {
-      return;
-    }
-    let active = true;
-    let unlistenQuestionAction: (() => void) | null = null;
-    void listen<unknown>(AGENT_QUESTION_NOTIFICATION_ACTION_EVENT, (event) => {
-      const action = parseAgentQuestionNotificationAction(event.payload);
-      if (!action || !active) return;
-      let chat = sidebarChats.find((item) => item.id === action.chatId);
-      void (async () => {
-        let question = agentQuestions.find((item) => item.questionId === action.questionId);
-        if (!question || !chat) {
-          const result = await fetchAgentQuestions(endpoint, {
-            sessionId: chat?.sessionId,
-            projectRoot: chat?.projectPath || undefined,
-            includeAnswered: true,
-            limit: 1000,
-          });
-          question = result.questions.find((item) => item.questionId === action.questionId);
-          if (!chat && question?.sessionId) {
-            chat = sidebarChats.find((item) => item.sessionId === question?.sessionId);
-          }
-        }
-        if (!active || !question) return;
-        upsertAgentQuestion(question, true);
-        const questionSessionId = String(question.sessionId || "").trim();
-        const chatSessionId = String(chat?.sessionId || "").trim();
-        if (!questionSessionId || !chat || !chatSessionId || questionSessionId !== chatSessionId) {
-          if (!chat) setActiveView("chat");
-          return;
-        }
-        if (question.status === "pending") {
-          const owner = questionContinuationOwner(activityOwners, question) ?? await loadQuestionOwner(question);
-          if (active && owner && !owner.archived) openQuestionReview(owner, question.questionId);
-        }
-      })().catch((cause) => active && setError(actionErrorMessage("appActionError.openQuestion", cause)));
-    })
-      .then((unlisten) => {
-        if (active) {
-          unlistenQuestionAction = unlisten;
-        } else {
-          unlisten();
-        }
-      })
-      .catch((cause) => active && setError(actionErrorMessage("appActionError.questionNotificationLink", cause)));
-    return () => {
-      active = false;
-      unlistenQuestionAction?.();
-    };
-  }, [agentQuestions, sidebarChats, activityOwners, endpoint, openRuntimeChat, setActiveView, setError, actionErrorMessage]);
-
-  useEffect(() => {
-    if (!isTauriRuntime()) {
-      return;
-    }
-    let active = true;
-    let unlistenAction: (() => void) | null = null;
-    void listen<unknown>("vrcforge-approval-notification-action", (event) => {
-      const action = parseApprovalNotificationAction(event.payload);
-      if (!action || !active) {
-        return;
-      }
-      void (async () => {
-        // A native toast is only a wake/deep-link hint. Re-read the backend
-        // authority before exposing the card so a stale local event can never
-        // resurrect a decision that completed in another window/process.
-        const latest = await fetchAgentApprovals(endpoint);
-        if (!active) {
-          return;
-        }
-        setAgentApprovals(latest.approvals);
-        const approval = latest.approvals.find(
-          (item) => item.id === action.approvalId && String(item.status || "").trim().toLowerCase() === "pending",
-        );
-        if (!approval) {
-          setError(t("approval.notificationExpired"));
-          return;
-        }
-        if (!openPendingApprovalOwner(approval)) {
-          setError(t("approval.notificationFailed"));
-        }
-      })().catch((cause) => {
-        if (active) {
-          setError(actionErrorMessage("approval.notificationFailed", cause));
-        }
-      });
-    })
-      .then((unlisten) => {
-        if (active) {
-          unlistenAction = unlisten;
-        } else {
-          unlisten();
-        }
-      })
-      .catch((cause) => active && setError(actionErrorMessage("appActionError.approvalNotificationLink", cause)));
-    return () => {
-      active = false;
-      unlistenAction?.();
-    };
-  }, [endpoint, openPendingApprovalOwner, actionErrorMessage, t]);
+  useApprovalNotifications(agentApprovals, pendingApprovalItems, projectPendingApprovalItems, cause =>
+    setError(actionErrorMessage("appActionError.notifyApproval", cause)));
+  useNotificationActions(endpoint, {
+    sidebarChats, activityOwners, agentQuestions, loadQuestionOwner, upsertAgentQuestion,
+    openQuestionReview, showChat: () => setActiveView("chat"),
+    applyApprovals: setAgentApprovals, openPendingApprovalOwner, setError, actionErrorMessage,
+  });
   const fallbackContextModel = apiConfig?.contextWindowSource ? undefined : currentModelInfo;
   const fallbackContextWindow = apiConfig?.contextWindowSource === "default"
     ? undefined : apiConfig?.effectiveContextWindow ?? apiConfig?.contextWindow;

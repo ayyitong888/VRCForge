@@ -1380,6 +1380,7 @@
     "editorSection": "建立 / 編輯 Skill"
   },
   "skillStatus": {
+    "notExecuted": "未執行",
     "executed": "已執行",
     "loaded": "已載入",
     "failed": "失敗",

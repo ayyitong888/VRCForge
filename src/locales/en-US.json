@@ -1383,6 +1383,7 @@
     "editorSection": "Create / edit Skill"
   },
   "skillStatus": {
+    "notExecuted": "Not executed",
     "executed": "Executed",
     "loaded": "Loaded",
     "failed": "Failed",

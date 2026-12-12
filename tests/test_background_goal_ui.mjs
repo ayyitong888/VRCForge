@@ -7,7 +7,7 @@ import { assertLocaleKeysAndPlaceholders, flattenLocale } from "./fixtures/local
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (relative) => fs.readFileSync(path.join(root, relative), "utf8");
 
-const hook = read("src/hooks/use-background-goal-runs.ts");
+const hook = read("src/features/attention/use-background-goal-runs.ts");
 const notification = read("src/lib/background-goal-notifications.ts");
 const card = read("src/components/chat/background-goal-catch-up-card.tsx");
 const runController = read("src/hooks/use-chat-run-controller.ts");

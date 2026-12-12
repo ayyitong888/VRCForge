@@ -8,7 +8,8 @@ from typing import Any
 from backend.sessions import transcripts
 from backend.sessions.runs import AgentRuntimeRunLedger
 from chat_display_projection import (
-    EVENT_DETAIL_FIELDS, detail_step, display_events, pick, project_timeline, response_events, run_owner, stored_steps,
+    EVENT_DETAIL_FIELDS, detail_step, display_events, paired_tool_calls, pick, project_timeline, public_tool_input,
+    response_events, run_owner, stored_steps,
 )
 
 
@@ -43,21 +44,33 @@ def read_tool_detail(
     else:
         raise LookupError("Tool invocation identity is missing.")
     index = request.get("stepIndex")
-    embedded = {}
-    if event_id := request.get("eventId"):
-        event = next((row for row in events if row.get("id") == event_id), None)
-        if event is not None:
-            payload = event.get("payload") or {}
-            embedded = pick(payload, EVENT_DETAIL_FIELDS)
-        if index is None:
-            projected = display_events(events, stored_steps(response), {"turnId": request.get("turnId", "")})
-            display = next((row for row in projected if row.get("id") == event_id), {})
-            index = display.get("payload", {}).get("detailRef", {}).get("stepIndex")
-    if index is not None:
-        return {"ok": True, "step": {**embedded, **detail_step(response, index)}}
-    if embedded:
-        return {"ok": True, "step": {**pick(payload, "actionId tool status summary"), **embedded}}
-    raise LookupError("Tool invocation was not found.")
+    if not (event_id := request.get("eventId")):
+        return {"ok": True, "step": detail_step(response, index)}
+    event = next((row for row in events if row.get("id") == event_id), None)
+    if event is None:
+        raise LookupError("Tool invocation was not found.")
+    projected = display_events(events, stored_steps(response), {"turnId": request.get("turnId", "")})
+    display = next(row for row in projected if row.get("id") == event_id)
+    bound = display["payload"].get("detailRef", {}).get("stepIndex")
+    if index is not None and index != bound:
+        raise LookupError("Tool step does not match the event.")
+    payload = event.get("payload") or {}
+    embedded = pick(payload, EVENT_DETAIL_FIELDS)
+    # Some requests end before dispatch. Their public receipt is the only
+    # evidence, and must never be promoted to a successful tool result.
+    receipt = event.get("kind") == "tool_result" and payload.get("status") in (
+        "failed", "not_executed", "denied", "rejected", "error",
+    ) and payload.get("summary")
+    if bound is None and not embedded and not receipt:
+        raise LookupError("Tool invocation was not found.")
+    step = detail_step(response, bound) if bound is not None else pick(payload, "actionId tool status summary")
+    fields = "arguments params paramsSummary input"
+    if not pick(step, fields) and not pick(embedded, fields):
+        call = paired_tool_calls(events).get(event_id, {})
+        embedded.update(pick(call.get("payload"), fields))
+    for key in pick(embedded, fields):
+        embedded[key] = public_tool_input(embedded[key])
+    return {"ok": True, "step": {**embedded, **step}}
 
 
 def read_timeline(

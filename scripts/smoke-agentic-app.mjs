@@ -92,7 +92,17 @@ assertSourceContract(
 );
 assertSourceContract(
   path.join(root, "src", "App.tsx"),
-  ["showApprovalNotification", "vrcforge-approval-notification-action", "scopedPendingApprovals", "presentApproval"],
+  ["useApprovalNotifications(agentApprovals, pendingApprovalItems", "useNotificationActions(endpoint", "scopedPendingApprovals"],
+  "The application must connect approval delivery and notification navigation.",
+);
+assertSourceContract(
+  path.join(root, "src", "features", "attention", "use-approval-notifications.ts"),
+  ["showApprovalNotification", "presentApproval"],
+  "Approval notifications must use the bounded presentation.",
+);
+assertSourceContract(
+  path.join(root, "src", "features", "attention", "use-notification-actions.ts"),
+  ["vrcforge-approval-notification-action", "openPendingApprovalOwner"],
   "Desktop notification and chat approval wiring must remain connected.",
 );
 assertSourceContract(

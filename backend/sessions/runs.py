@@ -951,9 +951,13 @@ class AgentRuntimeRunLedger:
                 continue
             if row.get("event") == "runtime_turn_timeline_event" and isinstance(row.get("timelineEvent"), dict):
                 event = row["timelineEvent"]
-                timeline.append(event)
                 if "chatToolInput" in row:
                     inputs[event["id"]] = row["chatToolInput"]
+                    if live_event:
+                        # A rejected call may have no chatToolStep link. Keep its
+                        # public input on the detail read only, never on replay.
+                        event = {**event, "payload": {**(event.get("payload") or {}), "arguments": row["chatToolInput"]}}
+                timeline.append(event)
                 link = row.get("chatToolStep")
                 if isinstance(link, dict):
                     links[event["id"]] = link
