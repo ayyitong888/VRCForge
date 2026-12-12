@@ -15,6 +15,7 @@ const bundle = await build({
       import { createRoot } from "react-dom/client";
       import { initializeI18n } from "./src/i18n";
       import { DoctorWorkspace } from "./src/components/doctor/doctor-workspace";
+      import { useDoctorFixController } from "./src/features/doctor/use-doctor-fix-controller";
       const checks = Array.from({ length: 10 }, (_, index) => ({
         id: "warning." + index, title: "Warning " + index, status: "warning", howToFix: "Review warning " + index,
       }));
@@ -25,10 +26,19 @@ const bundle = await build({
       });
       function Fixture() {
         const [developerOptionsEnabled, setDeveloperOptionsEnabled] = useState(false);
+        const [projectPath, setProject] = useState("A");
+        window.setProject = setProject;
+        const doctor = useDoctorFixController({
+          endpoint: "fixture", projectPath,
+          onRefresh: async () => { window.refreshed = projectPath; },
+          onMessage: message => { window.message = message; },
+          onError: message => { window.error = message; },
+        });
+        window.runFix = () => doctor.fixCheck("late-error");
         window.setDoctorDevMode = setDeveloperOptionsEnabled;
         return <DoctorWorkspace
-          report={{ ok: false, checks }} loading={false} message="" messageTone="warn" fixingCheckId=""
-          lastFixResult={null} chatRecoveries={[]} chatPersistenceBlocked={false} resolvingChatStorageConflict={false}
+          report={{ ok: false, checks, version: projectPath }} loading={false} message="" messageTone="warn" fixingCheckId=""
+          lastFixResult={doctor.lastFixResult} chatRecoveries={[]} chatPersistenceBlocked={false} resolvingChatStorageConflict={false}
           exportingSupportBundle={false} developerOptionsEnabled={developerOptionsEnabled}
           onRefresh={() => {}} onFix={() => { window.repaired = true; }}
           onResolveChatConflict={() => {}} onOpenSettings={() => {}} onExportSupportBundle={() => {}}
@@ -61,6 +71,19 @@ try {
   await page.evaluate(() => window.setDoctorDevMode(true));
   await page.getByText("INTERNAL_TRACE_42", { exact: false }).waitFor();
   await page.getByText("vrcforge doctor --fix late-error", { exact: true }).waitFor();
+  await page.evaluate(() => {
+    window.__TAURI_INTERNALS__ = { invoke: () => new Promise(resolve => { window.finishFix = resolve; }) };
+    window.pendingFix = window.runFix();
+    window.setProject("B");
+  });
+  await page.getByText("B", { exact: true }).waitFor();
+  await page.evaluate(async () => {
+    window.finishFix({ checkId: "late-error", status: "repaired", phases: [] });
+    await window.pendingFix;
+  });
+  assert.equal(await page.evaluate(() => window.refreshed), undefined, "A late repair must not refresh the previous project");
+  assert.equal(await page.evaluate(() => window.message || window.error), "");
+  assert.equal(await page.getByText("Repaired", { exact: true }).count(), 0);
 } finally {
   await browser.close();
 }

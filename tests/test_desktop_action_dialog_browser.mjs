@@ -7,7 +7,7 @@ const bundle = await build({
     import { createRoot } from "react-dom/client";
     import { initializeI18n } from "./src/i18n";
     import { useCheckpointWorkspaceController } from "./src/hooks/use-checkpoint-workspace-controller";
-    import { useDoctorFixController } from "./src/hooks/use-doctor-fix-controller";
+    import { useDoctorFixController } from "./src/features/doctor/use-doctor-fix-controller";
     import { CheckpointWorkspace } from "./src/components/checkpoints/checkpoint-workspace";
     import { DoctorWorkspace } from "./src/components/doctor/doctor-workspace";
     const noop = () => {};

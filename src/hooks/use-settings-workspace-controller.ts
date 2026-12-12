@@ -35,7 +35,6 @@ type UseSettingsWorkspaceControllerParams = {
   startRuntime: () => Promise<string | null>;
   refresh: (target?: string) => Promise<void>;
   setError: (message: string) => void;
-  setDoctorMessage: (message: string) => void;
 };
 
 export function useSettingsWorkspaceController({
@@ -46,7 +45,6 @@ export function useSettingsWorkspaceController({
   startRuntime,
   refresh,
   setError,
-  setDoctorMessage,
 }: UseSettingsWorkspaceControllerParams) {
   const { t } = useTranslation();
   const [diagnosticsStatus, setDiagnosticsStatus] = useState<DiagnosticsStatus | null>(null);
@@ -231,7 +229,6 @@ export function useSettingsWorkspaceController({
 
   async function createSupportBundle() {
     setExportingSupportBundle(true);
-    setDoctorMessage("");
     setError("");
     try {
       let targetEndpoint = endpoint;
@@ -244,9 +241,9 @@ export function useSettingsWorkspaceController({
       }
       const payload = await exportSupportBundle(targetEndpoint, { logLimit: 200 });
       const successMessage = t("settings.supportBundleExported", { path: payload.bundlePath });
-      setDoctorMessage(successMessage);
       setDiagnosticsMessage(successMessage);
       void loadDiagnostics(targetEndpoint);
+      return successMessage;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {

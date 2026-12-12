@@ -1,6 +1,7 @@
-import { useCallback, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { fixDoctorCheck, type DoctorFixMode, type DoctorFixResult } from "../lib/api";
+import { fixDoctorCheck, type DoctorFixMode, type DoctorFixResult } from "../../lib/api";
+import { normalizeProjectPathKey } from "../../lib/project-path";
 
 type UseDoctorFixControllerParams = {
   endpoint: string;
@@ -21,10 +22,19 @@ export function useDoctorFixController({
   const [fixingCheckId, setFixingCheckId] = useState("");
   const [lastFixResult, setLastFixResult] = useState<DoctorFixResult | null>(null);
 
+  const projectKey = normalizeProjectPathKey(projectPath);
+  const generation = useRef(0);
+  useLayoutEffect(() => {
+    setFixingCheckId("");
+    setLastFixResult(null);
+    return () => { generation.current++; };
+  }, [endpoint, projectKey]);
+
   const fixCheck = useCallback(async (checkId: string, mode: DoctorFixMode = "safe") => {
     if (fixingCheckId) {
       return;
     }
+    const started = generation.current;
     setFixingCheckId(checkId);
     setLastFixResult(null);
     onMessage("", "ok");
@@ -34,14 +44,17 @@ export function useDoctorFixController({
         mode,
         projectPath,
       });
+      if (started !== generation.current) return;
       setLastFixResult(result);
       await onRefresh(result);
+      if (started !== generation.current) return;
       const tone = doctorFixTone(result.status);
       onMessage(t(`doctor.fixStatus.${result.status}`, { defaultValue: result.status }), tone);
     } catch (cause) {
+      if (started !== generation.current) return;
       onError(cause instanceof Error ? cause.message : String(cause), checkId);
     } finally {
-      setFixingCheckId("");
+      if (started === generation.current) setFixingCheckId("");
     }
   }, [endpoint, fixingCheckId, onError, onMessage, onRefresh, projectPath, t]);
 

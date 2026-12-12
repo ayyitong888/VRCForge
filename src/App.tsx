@@ -41,9 +41,6 @@ import { ChatWorkspace } from "./components/chat/chat-workspace";
 import type { TranscriptViewportHandle } from "./components/chat/chat-transcript-viewport";
 import { ChatToolEndpoint } from "./components/chat/chat-tool-detail";
 import { readChatDialogueForCopy } from "./hooks/use-chat-history-timeline";
-const DoctorWorkspace = lazy(() =>
-  import("./components/doctor/doctor-workspace").then((module) => ({ default: module.DoctorWorkspace })),
-);
 import type { ModelSettingsPanel } from "./components/settings/settings-workspace";
 const SettingsWorkspace = lazy(() =>
   import("./components/settings/settings-workspace").then((module) => ({ default: module.SettingsWorkspace })),
@@ -107,8 +104,8 @@ import { chatInputPredictionOwner, clearInputPredictionCache, predictionTurnForC
 import { cancelOwnerPrediction, isCurrentPredictionGeneration, predictionActivityTime, releasePredictionEndpoint, scheduleInputPrediction } from "./lib/input-prediction-scheduler";
 import { useConversationScroll } from "./hooks/use-conversation-scroll";
 import { useContextCompactionController } from "./hooks/use-context-compaction-controller";
-import { useDoctorFixController } from "./hooks/use-doctor-fix-controller";
-import { useDoctorStartupPrompt } from "./hooks/use-doctor-startup-prompt";
+import { useDoctorWorkspace } from "./features/doctor/use-doctor-workspace";
+import { useDoctorStartupPrompt } from "./features/doctor/use-doctor-startup-prompt";
 import { useBackgroundGoalRuns } from "./hooks/use-background-goal-runs";
 import { useTaskbarUnreadBadge } from "./hooks/use-taskbar-unread-badge";
 import { parseGoalWakeDirective } from "./hooks/use-goal-wake";
@@ -165,7 +162,6 @@ import {
   cloneChatAttachments,
   conversationItemText,
   findProviderModelInfo,
-  formatPayload,
   isRetryableConversationItem,
   pendingConversationRetry,
   latestAgentContextUsage,
@@ -222,7 +218,6 @@ import {
   ProjectSnapshot,
   AdvancedSettingsState,
   acknowledgeSubAgentHandoff,
-  DoctorReport,
   answerAgentQuestion,
   cancelSubAgent,
   createAgentGoal,
@@ -230,7 +225,6 @@ import {
   createSubAgent,
   fetchBootstrap,
   fetchRuntimeContinuations,
-  fetchDoctor,
   ExecutionMode,
   PermissionState,
   fetchAgentDesktopActions,
@@ -459,12 +453,6 @@ export default function App() {
   const messageEditSaveInFlightRef = useRef(false);
   const messageEditSnapshotRef = useRef<{ draft: EditingMessageDraft | null; chatId: string; busy: boolean }>({ draft: null, chatId: "", busy: false });
   const [selectionMenu, setSelectionMenu] = useState<{ x: number; y: number; text: string } | null>(null);
-  const [doctorSnapshot, setDoctorSnapshot] = useState<{ scope: string; report: DoctorReport } | null>(null);
-  const doctorRequestRef = useRef(0);
-  const doctorScopeRef = useRef("");
-  const [loadingDoctor, setLoadingDoctor] = useState(false);
-  const [doctorMessage, setDoctorMessage] = useState("");
-  const [doctorMessageTone, setDoctorMessageTone] = useState<"ok" | "warn" | "danger">("ok");
   const [startupIssue, setStartupIssue] = useState("");
   const conversationEndRef = useRef<HTMLDivElement | null>(null);
   const conversationViewportRef = useRef<TranscriptViewportHandle>(null);
@@ -631,7 +619,6 @@ export default function App() {
     startRuntime,
     refresh,
     setError,
-    setDoctorMessage,
   });
   const {
     skillNames,
@@ -977,9 +964,6 @@ export default function App() {
     ? workspaceChat.projectType || (workspaceProjectPath ? "unity" : "general")
     : activeProjectType;
   const workspaceUnityProjectPath = workspaceProjectType === "unity" ? workspaceProjectPath : "";
-  const doctorScope = JSON.stringify([endpoint, normalizeProjectPathKey(workspaceUnityProjectPath)]);
-  doctorScopeRef.current = doctorScope;
-  const doctorReport = doctorSnapshot?.scope === doctorScope ? doctorSnapshot.report : null;
   useDashboardProjectSelection({
     endpoint,
     runtimeConnected,
@@ -2641,12 +2625,6 @@ export default function App() {
     }
     void reconcileSubAgentHandoffs(subAgentList.tasks);
   }, [runtimeConnected, endpoint, subAgentList, chats.length]);
-
-  useEffect(() => {
-    if (activeView === "doctor" && runtimeConnected) {
-      void loadDoctor();
-    }
-  }, [activeView, runtimeConnected, endpoint, workspaceUnityProjectPath]);
 
   function refreshStartupInBackground(target: string, options: { refreshProjects?: boolean } = {}) {
     void refreshStartupWithMetrics(target, options).catch((cause) => {
@@ -4406,12 +4384,6 @@ export default function App() {
     setShowOnboardingLanguageGate(false);
   }
 
-  async function openDoctor() {
-    setActiveView("doctor");
-    setError("");
-    if (!runtimeConnected || activeView === "doctor") await loadDoctor();
-  }
-
   async function retryStartupOrHealth() {
     if (hasStartupIssue || !runtimeConnected) {
       await startRuntime({ retry: true });
@@ -4425,65 +4397,27 @@ export default function App() {
     }
   }
 
-  async function loadDoctor(target = endpoint) {
-    const request = ++doctorRequestRef.current;
-    const isCurrent = () => doctorScopeRef.current === doctorScope && doctorRequestRef.current === request;
-    setLoadingDoctor(true);
-    setDoctorMessage("");
-    setDoctorMessageTone("ok");
-    try {
-      let targetEndpoint = target;
-      if (!runtimeConnected && target === endpoint) {
-        const readyEndpoint = await startRuntime();
-        if (!readyEndpoint) {
-          return;
-        }
-        targetEndpoint = readyEndpoint;
-      }
-      const payload = await fetchDoctor(targetEndpoint, workspaceUnityProjectPath);
-      if (!isCurrent()) return;
-      setDoctorSnapshot({ scope: doctorScope, report: payload });
-      setStartupIssue("");
-    } catch (cause) {
-      if (isCurrent()) setError(actionErrorMessage("appActionError.loadDoctor", cause));
-    } finally {
-      if (isCurrent()) setLoadingDoctor(false);
-    }
-  }
-
-  async function refreshDoctorAndChatRecovery() {
-    if (chatPersistenceBlocked || chatRecoveries.length > 0) {
-      try {
-        await reloadChatStorageState();
-      } catch (cause) {
-        reportChatSaveError(cause);
-        return;
-      }
-    }
-    await loadDoctor();
-  }
-
-  const { fixingCheckId, lastFixResult, fixCheck } = useDoctorFixController({
+  const { openDoctor, loadingDoctor, doctorWorkspace } = useDoctorWorkspace({
+    active: activeView === "doctor",
+    showDoctor: () => setActiveView("doctor"),
     endpoint,
     projectPath: workspaceUnityProjectPath,
-    onRefresh: async (result) => {
-      if (result.checkId === "session.storage") {
-        await reloadChatStorageState();
-      }
-      await loadDoctor();
-      await refreshWithRetry(endpoint);
-    },
-    onMessage: (message, tone) => {
-      setDoctorMessage(message);
-      setDoctorMessageTone(tone);
-    },
-    onError: (message, checkId) => {
-      if (checkId === "session.storage") {
-        if (message) reportChatSaveError(new Error(message));
-        return;
-      }
-      setError(message);
-    },
+    runtimeConnected,
+    startRuntime,
+    clearStartupIssue: () => setStartupIssue(""),
+    refreshWithRetry,
+    setError,
+    actionErrorMessage,
+    chatRecoveries,
+    chatPersistenceBlocked,
+    resolvingChatStorageConflict,
+    reloadChatStorageState,
+    resolveChatStorageConflict,
+    reportChatSaveError,
+    exportingSupportBundle,
+    createSupportBundle,
+    developerOptionsEnabled,
+    openGeneralSettings: () => openSettingsSection("general"),
   });
 
   const projectChatWorkspace = activeView === "chat" && Boolean(activeChat?.projectPath);
@@ -4572,7 +4506,7 @@ export default function App() {
             setProjectModalError("");
             setShowProjectModal(true);
           }}
-          onOpenDoctor={() => void openDoctor()}
+          onOpenDoctor={openDoctor}
           onOpenSkills={() => void openSkills()}
           onOpenCheckpoints={() => void openCheckpoints()}
           onOpenSettings={() => openSettingsSection("general")}
@@ -4727,7 +4661,7 @@ export default function App() {
             chatStorageNeedsDoctor={chatStorageError?.kind === "blocked" || chatStorageError?.kind === "conflict"}
             persistentNotice={recoveryNotice}
             onToggleTheme={() => setTheme(theme === "dark" ? "light" : "dark")}
-            onOpenDoctor={() => void openDoctor()}
+            onOpenDoctor={openDoctor}
             onRetryStartupOrHealth={() => void retryStartupOrHealth()}
             onDismissDoctorPrompt={dismissDoctorPrompt}
             onDismissError={() => error ? setError("") : setChatRunError("", activeChatId)}
@@ -4755,44 +4689,7 @@ export default function App() {
 
           {activeView === "doctor" ? (
             <Suspense fallback={<WorkspacePanelLoadingFallback />}>
-              <DoctorWorkspace
-                key={doctorScope}
-                report={doctorReport}
-                loading={loadingDoctor}
-                message={doctorMessage}
-                messageTone={doctorMessageTone}
-                fixingCheckId={fixingCheckId}
-                lastFixResult={lastFixResult}
-                chatRecoveries={chatRecoveries}
-                chatPersistenceBlocked={chatPersistenceBlocked}
-                resolvingChatStorageConflict={resolvingChatStorageConflict}
-                exportingSupportBundle={exportingSupportBundle}
-                developerOptionsEnabled={developerOptionsEnabled}
-                onRefresh={() => void refreshDoctorAndChatRecovery()}
-                onFix={(checkId, mode) => {
-                  if (doctorReport) void fixCheck(checkId, mode);
-                }}
-                onResolveChatConflict={() => {
-                  void resolveChatStorageConflict().catch((cause) => {
-                    reportChatSaveError(cause);
-                  });
-                }}
-                onOpenSettings={() => openSettingsSection("general")}
-                onExportSupportBundle={() => void createSupportBundle()}
-                onCopy={() => {
-                  if (!doctorReport) {
-                    return;
-                  }
-                  void navigator.clipboard
-                    .writeText(JSON.stringify(doctorReport, null, 2))
-                    .then(() => {
-                      setDoctorMessage(t("doctor.copiedSummary"));
-                      setDoctorMessageTone("ok");
-                    })
-                    .catch((cause) => setError(actionErrorMessage("appActionError.copyDoctor", cause)));
-                }}
-                formatPayload={formatPayload}
-              />
+              {doctorWorkspace}
             </Suspense>
           ) : activeView === "skills" ? (
             <Suspense fallback={<WorkspacePanelLoadingFallback />}>
@@ -5134,7 +5031,7 @@ export default function App() {
               onApprove={approveShell}
               onReject={rejectShell}
               onModifyApproval={modifyApprovalInComposer}
-              onOpenDoctor={() => void openDoctor()}
+              onOpenDoctor={openDoctor}
               runtimeRuns={runtimeRuns}
               onSaveOperationAsSkill={(summary) => void openSkillsWithCapturedPath(summary)}
               onAcceptHandoff={acceptSessionHandoff}

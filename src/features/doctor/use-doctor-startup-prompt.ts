@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import type { AppHealth } from "../lib/api";
-import { normalizeProjectPathKey } from "../lib/project-path";
+import type { AppHealth } from "../../lib/api";
+import { normalizeProjectPathKey } from "../../lib/project-path";
 
 const UNITY_HEALTH_COMPONENTS = new Set([
   "selectedUnityProject", "unityPluginInstalled", "mcpPackageConfigured",

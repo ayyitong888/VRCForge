@@ -32,7 +32,6 @@ const bundle = await build({
         const [endpoint, setEndpoint] = useState(location.origin + "/hang");
         const [activeView, setActiveView] = useState("chat");
         const [error, setError] = useState("");
-        const [doctorMessage, setDoctorMessage] = useState("");
         const controller = useSettingsWorkspaceController({
           endpoint,
           runtimeConnected: true,
@@ -41,7 +40,6 @@ const bundle = await build({
           startRuntime: async () => endpoint,
           refresh: async () => {},
           setError,
-          setDoctorMessage,
         });
 
         window.fixture = {
@@ -64,7 +62,6 @@ const bundle = await build({
           <div data-testid="diagnostics-loading">{String(controller.loadingDiagnostics)}</div>
           <div data-testid="notes-loaded">{String(controller.agentNotesLoaded)}</div>
           <div data-testid="error">{error}</div>
-          <div data-testid="doctor-message">{doctorMessage}</div>
         </main>;
       }
 

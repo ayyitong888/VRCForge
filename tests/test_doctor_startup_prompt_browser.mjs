@@ -31,7 +31,7 @@ const bundle = await build({
       import { useState } from "react";
       import { createRoot } from "react-dom/client";
       import { WorkspaceHeader } from "./src/components/workspace/workspace-header";
-      import { useDoctorStartupPrompt } from "./src/hooks/use-doctor-startup-prompt";
+      import { useDoctorStartupPrompt } from "./src/features/doctor/use-doctor-startup-prompt";
       import { initializeI18n } from "./src/i18n";
       const noop = () => {};
       function Fixture() {

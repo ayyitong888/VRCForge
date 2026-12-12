@@ -14,7 +14,7 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),loader:"tsx",contents:
  function Fixture(){
   const c=useSettingsWorkspaceController({endpoint:location.origin,runtimeConnected:true,activeProjectPath:'',
    setActiveView:()=>{},startRuntime:async()=>location.origin,refresh:async()=>{},
-   setError:e=>window.errors.push(e),setDoctorMessage:()=>{}});
+   setError:e=>window.errors.push(e)});
   useEffect(()=>{void c.loadConnectors()},[]);
   return <CheckpointStoragePanel status={c.connectorStatus} loading={c.loadingConnectors} isDesktop={false}
    limitInput={c.checkpointArchiveLimitInput} onLimitInputChange={c.setCheckpointArchiveLimitInput}

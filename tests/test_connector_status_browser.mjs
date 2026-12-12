@@ -15,7 +15,7 @@ const fixture = [
   'function Fixture() {',
   '  const [status, setStatus] = useState(null);',
   '  const settings = useSettingsWorkspaceController({ endpoint: location.origin, runtimeConnected: true,',
-  '    activeProjectPath: "project-a", setActiveView() {}, startRuntime() {}, refresh() {}, setError() {}, setDoctorMessage() {} });',
+  '    activeProjectPath: "project-a", setActiveView() {}, startRuntime() {}, refresh() {}, setError() {} });',
   '  window.setConnectorStatus = setStatus;',
   '  return <ExternalAgentConnectorsPanel status={settings.connectorStatus || status} loading={settings.loadingConnectors} runtimeConnected={true}',
   '    message="" selectedProjectPath="project-a" onCopy={(text) => window.copies.push(text)}',
