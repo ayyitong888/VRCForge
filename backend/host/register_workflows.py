@@ -438,8 +438,8 @@ def register_unity_workflows(
         write=False,
     )
     registry.register_tool(
-        "vrcforge_get_avatar_upload_status",
-        "When to use: poll one existing VRChat avatar upload job by its exact jobId and return the Core result unchanged, including build/upload phases and remote commit uncertainty. When NOT to use: do not start or retry an upload, guess a jobId, change visibility, or restore local files. Negative example: do not call it with an avatar path before vrcforge_build_and_upload_avatar returns a jobId.",
+        unity_build.AVATAR_UPLOAD_STATUS_TOOL,
+        "When to use: poll one existing VRChat avatar upload job by its exact jobId and report its Core build/upload phase and remote commit uncertainty. When NOT to use: do not start or retry an upload, guess a jobId, change visibility, or restore local files. Negative example: do not call it with an avatar path before vrcforge_build_and_upload_avatar returns a jobId.",
         "read/debug",
         unity_build.get_avatar_upload_status_sync,
         polling=True,

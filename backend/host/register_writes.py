@@ -475,7 +475,10 @@ def register_writes(
         "vrcforge_build_and_upload_avatar",
         "When to use: after exact readiness and an explicit visibility-aware confirmation, build and upload one exact avatar through the public VRChat SDK, then poll vrcforge_get_avatar_upload_status. When NOT to use: do not auto-retry, silently fall back between public/private, run private SDK-panel Auto Fix, upload an ambiguous avatar, or claim local checkpoints can undo remote changes. Negative example: do not call it for local Build & Test.",
         "critical",
-        unity_build.build_and_upload_avatar_sync,
+        unity_job_status.AsyncJobWriter(
+            unity_build.build_and_upload_avatar_sync,
+            registry.external_catalog.tool_by_name(unity_build.AVATAR_UPLOAD_STATUS_TOOL),
+        ),
         requires_approved_execution_context=True,
         approved_execution_plan_builder=unity_build.build_and_upload_avatar_execution_plan,
     )

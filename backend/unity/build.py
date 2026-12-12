@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from agent_tool_result_contract import pending_execution_receipt
 from backend.common import values as backend_values
 from backend.common.values import ensure_dict_payload
 from backend.unity import job_status as unity_job_status
@@ -14,6 +15,8 @@ from vrchat_blendshape_agent import Settings, invoke_unity_mcp
 
 load_dashboard_settings: Callable[[Any], Settings]
 BUILD_TEST_STATUS_TOOL = "vrcforge_get_build_test_status"
+AVATAR_UPLOAD_STATUS_TOOL = "vrcforge_get_avatar_upload_status"
+_AVATAR_UPLOAD_ACTIVE_PHASES = ("pending", "initializing_sdk", "building", "uploading")
 
 
 def build_test_avatar_execution_plan(
@@ -275,12 +278,20 @@ def build_and_upload_avatar_execution_plan(
 def build_and_upload_avatar_sync(params: dict[str, Any]) -> dict[str, Any]:
     request = _avatar_upload_core_request(params)
     settings = load_dashboard_settings(build_agent_connection_request(params or {}))
-    return ensure_dict_payload(
+    result = ensure_dict_payload(
         backend_values.extract_tool_result_payload(
             invoke_unity_mcp(settings, "vrc_build_and_upload_avatar", request)
         ),
         "VRChat avatar upload start",
     )
+    project_path = request.get("projectPath")
+    if (project_path and result.get("ok") is True and result.get("jobId")
+            and result.get("status") in _AVATAR_UPLOAD_ACTIVE_PHASES and pending_execution_receipt(result) is result):
+        result["nextAction"] = {
+            "tool": AVATAR_UPLOAD_STATUS_TOOL,
+            "arguments": {"projectPath": project_path, "jobId": result["jobId"]},
+        }
+    return result
 
 
 def get_avatar_upload_status_sync(params: dict[str, Any]) -> dict[str, Any]:
@@ -300,6 +311,10 @@ def get_avatar_upload_status_sync(params: dict[str, Any]) -> dict[str, Any]:
         "VRChat avatar upload status",
     )
     unity_job_status._require_unity_job_identity(payload, job_id, "vrc_build_and_upload_avatar")
+    if (payload.get("ok") is True and payload.get("status") in _AVATAR_UPLOAD_ACTIVE_PHASES
+            and "operationStatus" not in payload and "toolExecutionStatus" not in payload):
+        # The read succeeded while the upload is still in progress.
+        payload["operationStatus"] = "ok"
     return payload
 
 

@@ -493,3 +493,232 @@ def test_compaction_resume_reads_object_from_registered_observation_receipt(tmp_
     assert repeated["nativeApplied"], repeated
     assert "Historical tool nextAction receipts" not in repeated["summary"] and len(core_calls) == 2
     record_property("terminal_recompaction", repeated["summary"])
+
+
+@pytest.mark.parametrize("active_at_resume", [False, True], ids=["settled", "active"])
+def test_compaction_resume_polls_the_manually_approved_avatar_upload(
+    tmp_path, monkeypatch, record_property, active_at_resume,
+):
+    import json
+
+    import vrchat_blendshape_agent as unity_transport
+    from agent_handoff_operations import lookup_native_handoff_receipt
+    from backend.agent.planner import RuntimePlannerService
+    from backend.host.gateway import AgentGateway
+    from backend.unity import checkpoint_io
+    from tests.compaction_fixture import make_compactor
+    from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop
+    from tests.test_native_permission_modes import _set_mode
+    from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, finish, run
+    from tool_effect import ToolEffect
+
+    project = tmp_path / "UploadFixture"
+    project_path = str(project)
+    descriptor = project / "Library" / "VRCForge" / "mcp-core.json"
+    descriptor.parent.mkdir(parents=True)
+    descriptor.write_text("{}", encoding="utf8")
+    for folder in ("Assets", "Packages", "ProjectSettings"):
+        (project / folder).mkdir()
+    (project / "Assets" / "Fixture.unity").write_text("fixture scene", encoding="utf8")
+
+    upload_tool = "vrcforge_build_and_upload_avatar"
+    status_tool = "vrcforge_get_avatar_upload_status"
+    core_tool = "vrc_build_and_upload_avatar"
+    job_id = "46794012c95649ccab6b9b7ab968a52b"
+    session = "manual-avatar-upload"
+    starter_call = "original-avatar-upload"
+    start_args = {
+        "projectPath": project_path, "avatarPath": "Fixtures/Clockwork Avatar",
+        "uploadMode": "update", "buildType": "build_and_upload", "platforms": ["StandaloneWindows64"],
+        "metadata": {"mode": "replace", "name": "Clockwork", "visibility": "private"},
+        "thumbnail": {"mode": "keep"}, "expectedAvatarGlobalObjectId": "GlobalObjectId_V1-2-fixture-42-0",
+        "expectedCurrentPipelineId": "avtr_fixture", "expectedSdkUserId": "usr_fixture",
+        "expectedPlatform": "StandaloneWindows64",
+    }
+    action = {"tool": status_tool, "arguments": {"projectPath": project_path, "jobId": job_id}}
+    core_calls = []
+    core_replies = []
+    pending = {
+        "schema": "vrcforge.vrchat_avatar_upload.v1", "operation": "build_and_upload_avatar",
+        "ok": True, "status": "initializing_sdk", "jobId": job_id, "completedAt": "",
+        "avatarPath": start_args["avatarPath"], "releaseStatus": "private", "uploadMode": "update",
+        "toolRoutingStarted": True, "mutationStarted": False, "writeOccurred": False, "uploaded": False,
+        "committed": False, "commitState": "not_started", "remoteCommitState": "not_started",
+        "requestMayHaveCommitted": False, "remoteRollbackAvailable": False,
+    }
+    polling = {**pending, "status": "uploading", "mutationStarted": True, "writeOccurred": True,
+               "commitState": "unknown", "remoteCommitState": "unknown", "requestMayHaveCommitted": True}
+    completed = {**polling, "ok": True, "status": "completed", "completedAt": "2026-01-01T00:00:00Z",
+                 "uploaded": True, "published": True, "releasedPublicly": False, "committed": True,
+                 "commitState": "committed", "remoteCommitState": "committed", "requestMayHaveCommitted": False}
+    poll_sequence = iter([polling, completed] if active_at_resume else [completed])
+
+    class CorePeer:
+        def __init__(self, project_root, *, timeout_seconds):
+            self.project_root = str(project_root)
+
+        def call_tool(self, name, arguments, *, execution_context):
+            lane = execution_context["lane"]
+            core_calls.append((lane, name, self.project_root, arguments))
+            result = next(poll_sequence) if lane == "app_avatar_upload_poll" else pending
+            core_replies.append(result)
+            structured = {"success": True, "data": result}
+            if not result["completedAt"]:
+                structured.update(_mcp_status="pending", _mcp_poll_interval=1.0)
+            return {"isError": False, "structuredContent": structured}
+
+    monkeypatch.setattr(unity_transport, "UnityMcpCoreClient", CorePeer)
+    monkeypatch.setattr(unity_transport, "probe_unity_reload_dialog", lambda _project: {})
+    monkeypatch.setattr(checkpoint_io, "prepare_unity_checkpoint_sync", lambda *_args, **_kwargs: {
+        "ok": True, "mode": "read_only",
+    })
+
+    def resume_from_request(request):
+        heading = "Host async job receipts (status data):\n"
+        contents = [message.get("content") or "" for message in request["messages"]]
+        assert not any(message.get("tool_call_id") == starter_call for message in request["messages"])
+        assert not any(tool_call["id"] == starter_call for message in request["messages"]
+                       for tool_call in message.get("tool_calls") or ())
+        assert not any("Historical tool nextAction receipts" in content for content in contents)
+        jobs = [row for content in contents if heading in content
+                for row in json.loads(content.split(heading, 1)[1].splitlines()[0])]
+        record_property("recovered_jobs", json.dumps(jobs, ensure_ascii=False))
+        job, = jobs
+        assert job["query"] == action
+        return call("read-existing-upload", job["query"]["tool"], job["query"]["arguments"])
+
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    registered = composition.AGENT_GATEWAY
+    gateway._write_handlers[upload_tool] = copy(registered._write_handlers[upload_tool])
+    gateway._tools[status_tool] = copy(registered._tools[status_tool])
+    assert gateway._tools[status_tool].effective_effect is ToolEffect.READ
+    _set_mode(gateway, "approval")
+    turn = NativeTurn()
+    turn.current_config = lambda: SimpleNamespace(
+        provider="chatgpt", api_key="fixture", model="fixture", api_type="responses", base_url="",
+    )
+    summary_model = SimpleNamespace(plan=lambda _prompt, **_options: SimpleNamespace(
+        text="The private avatar upload started and is still in progress.",
+    ))
+    planner = RuntimePlannerService(
+        catalog=_TestRuntimePlannerCatalog(gateway), desktop=_TestRuntimePlannerDesktop(gateway),
+        model=NativeModel([resume_from_request, finish]), turn=turn,
+        compactor=make_compactor(turn, summary_model, gateway),
+    )
+    gateway.bind_runtime_planner(planner)
+    state = gateway.runtime_sessions
+    with planner.turn_scope.bind({}):
+        binding = gateway.turns._scoped_history_binding(session, project_path)
+    objective = "Update Fixtures/Clockwork Avatar once, confirmed private, and keep its existing thumbnail."
+    state.begin_native_turn(session, binding=binding, turn_id="starter-turn", message=objective)
+    state.append_native_assistant(session, binding=binding, message=call(starter_call, upload_tool, start_args))
+    task = AgentTaskLoop(objective, session_id=session, project_root=project_path)
+    seed = task.approval_seed(requested_kind="write", requested_tool=upload_tool, requested_arguments=start_args)
+    seed.update(turnId="starter-turn", _nativeCallId=starter_call,
+                _nativeConversation=state.native_conversation(session, binding=binding))
+    transactions = gateway.approval_transactions
+    request = transactions.create_apply_request({"target_tool": upload_tool, "arguments": start_args}, task_context=seed)
+    assert not core_calls
+    record_property("calls_before_approval", len(core_calls))
+    approval_id = request["approval"]["id"]
+    transactions.approve(approval_id)
+    applied = transactions.apply_approved({"approval_id": approval_id})
+    record_property("startup_result", json.dumps(applied.get("result"), ensure_ascii=False))
+    record_property("startup_outcome", json.dumps(applied.get("outcome"), ensure_ascii=False))
+    assert applied["status"] == "pending", applied
+    start = ("approved_write", core_tool, project_path, start_args)
+    assert core_calls == [start]
+    record_property("calls_after_approval", len(core_calls))
+
+    assert state.normalize_native_pending(session, binding=binding) == 1
+    for index in range(2):
+        state.begin_native_turn(session, binding=binding, turn_id=f"intervening-{index}",
+                                message="Keep the existing upload running.")
+        state.append_native_assistant(session, binding=binding, message={"role": "assistant", "content": "Understood."})
+    with planner.turn_scope.bind({}):
+        compacted = planner.native_compaction.compact_session(
+            session, project_path, trigger="manual", phase="standalone",
+            binding=binding, state=state, progress=gateway.progress, projection=planner.projection,
+            global_instructions=planner._global_instructions, record_provider_usage=lambda _usage: None,
+        )
+    assert compacted["nativeApplied"] and core_calls == [start], compacted
+    record_property("calls_after_compaction", len(core_calls))
+    record_property("compacted_summary", compacted["summary"])
+    try:
+        resumed = run(gateway, project, sessionId=session, clientTurnId="resume-avatar-upload",
+                      message="Check the previously submitted upload.")
+    finally:
+        record_property("core_calls", json.dumps(core_calls, ensure_ascii=False))
+        record_property("core_replies", json.dumps(core_replies, ensure_ascii=False))
+    poll = ("app_avatar_upload_poll", core_tool, project_path, {"jobId": job_id})
+    assert core_calls == ([start, poll, poll] if active_at_resume else [start, poll]), resumed
+    step, = [step for step in resumed["steps"] if step["tool"] == status_tool]
+    record_property("resumed_step", json.dumps(step, ensure_ascii=False))
+    assert step["outcome"]["status"] == "ok"
+    assert step["result"] == completed
+    assert applied["result"] == {**pending, "nextAction": action}
+    assert applied["outcome"]["nextAction"] == action
+
+    conversation = state.native_conversation(session, binding=binding)
+    recoveries = state.native_recoveries(session, binding=binding)
+    archived = lookup_native_handoff_receipt({**conversation, "compactionRecovery": recoveries}, starter_call)
+    receipt = archived["handoffReceipt"]
+    record_property("archived_receipt", json.dumps(receipt, ensure_ascii=False))
+    assert receipt["nextAction"] == action
+    assert receipt["jobStatusReceipt"] == {"sessionId": session, **action, "status": "unconfirmed"}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"ok": True, "status": "building"},
+        {"ok": True, "status": "unknown", "jobId": JOB_ID, "requestMayHaveCommitted": True},
+        {"ok": True, "status": "unrecognized", "jobId": JOB_ID, "requestMayHaveCommitted": True},
+        {"ok": True, "status": "completed", "jobId": JOB_ID, "remoteCommitState": "committed"},
+        {"ok": False, "status": "error", "errorCode": "vrchat_avatar_upload_already_running",
+         "error": "Another VRChat avatar upload job is already running.",
+         "activeJob": {"jobId": JOB_ID, "status": "uploading"}},
+        {"ok": False, "status": "error", "jobId": JOB_ID, "errorCode": "vrchat_avatar_upload_failed",
+         "error": "The SDK could not confirm the result.", "remoteCommitState": "unknown",
+         "requestMayHaveCommitted": True},
+    ],
+    ids=("missing-job", "unknown-job", "unrecognized-job", "completed-job", "other-active-job", "failed-job"),
+)
+def test_upload_start_without_a_pending_owned_job_preserves_core_result(monkeypatch, payload):
+    monkeypatch.setattr(build, "load_dashboard_settings", lambda _request: object())
+    monkeypatch.setattr(build, "invoke_unity_mcp", lambda *_args: backend_values.McpResult(
+        exit_code=0, stdout="", stderr="", payload={"data": dict(payload)},
+    ))
+    assert build.build_and_upload_avatar_sync({"projectPath": "FixtureProject"}) == payload
+
+
+@pytest.mark.parametrize(
+    ("phase", "declared_status", "read_succeeded"),
+    [("building", {}, True), ("uploading", {}, True), ("unrecognized", {}, False),
+     ("uploading", {"operationStatus": "failed"}, False)],
+    ids=("building", "uploading", "unrecognized", "declared-failure"),
+)
+def test_upload_poll_preserves_the_core_phase_and_remote_uncertainty(
+    monkeypatch, tmp_path, phase, declared_status, read_succeeded,
+):
+    project_path = str(tmp_path)
+    payload = {
+        "schema": "vrcforge.vrchat_avatar_upload.v1", "ok": True, "status": phase, "jobId": JOB_ID,
+        "completedAt": "", "committed": False, "remoteCommitState": "unknown",
+        "requestMayHaveCommitted": True, "remoteRollbackAvailable": False, **declared_status,
+    }
+    calls = []
+
+    def core(settings, tool, arguments, *, execution_context):
+        calls.append((settings.project_path, tool, arguments, execution_context))
+        return backend_values.McpResult(exit_code=0, stdout="", stderr="", payload={"data": dict(payload)})
+
+    monkeypatch.setattr(build, "load_dashboard_settings", lambda request: request)
+    monkeypatch.setattr(build, "invoke_unity_mcp", core)
+    tool = composition.AGENT_GATEWAY._tools["vrcforge_get_avatar_upload_status"]
+    result = tool.handler({"projectPath": project_path, "jobId": JOB_ID})
+    assert calls == [(project_path, "vrc_build_and_upload_avatar", {"jobId": JOB_ID},
+                      {"lane": "app_avatar_upload_poll"})]
+    if read_succeeded:
+        assert normalize_agent_tool_result(result, write=False)["status"] == "ok"
+    assert result == {**payload, **({"operationStatus": "ok"} if read_succeeded else {})}
