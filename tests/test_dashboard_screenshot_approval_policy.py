@@ -15,7 +15,7 @@ from tests.external_mcp_approval_support import target_effect_verified
 from dashboard_api_models import VisionAuditMultiRequest
 from backend.host import composition
 import backend.unity.results as unity_results
-from prepared_unity_execution import PREPARED_UNITY_EXECUTION_ARGUMENT_KEY, prepared_call
+from prepared_unity_execution import PREPARED_UNITY_EXECUTION_ARGUMENT_KEY, install_prepared_calls, prepared_call
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -95,7 +95,7 @@ def test_single_capture_preparer_freezes_only_the_fixed_dashboard_output_path() 
     expected_path = str((unity_results.DASHBOARD_ARTIFACTS_DIR / "latest" / "vision_capture.png").resolve())
     assert tool_name == "vrc_capture_scene_view"
     assert arguments["outputPath"] == expected_path
-    assert arguments["setRotation"] is False
+    assert arguments["setRotation"] is True
     assert preview["outputPaths"] == [expected_path]
 
 
@@ -344,6 +344,28 @@ def test_single_capture_handler_accepts_windows_slash_normalization_and_requires
     assert result["ok"] is True
     assert Path(result["imagePath"]) == output_path.resolve()
     assert target_effect_verified(result)
+
+
+def test_existing_single_capture_approval_keeps_its_frozen_scene_view(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(unity_results, "DASHBOARD_ARTIFACTS_DIR", tmp_path)
+    prepared, _preview = unity_capture.prepare_capture_screenshot_request({}, None)
+    tool, arguments = prepared_call(prepared)
+    target = "Archive/Older Target"
+    old_arguments = {**arguments, "avatarPath": target, "setRotation": False}
+    prepared.pop(PREPARED_UNITY_EXECUTION_ARGUMENT_KEY)
+    old_prepared = install_prepared_calls({**prepared, "avatar_path": target}, [(tool, old_arguments)], {})
+    dispatched = []
+
+    def core_peer(_settings, tool_name, kwargs, *, preserve_tool_error):
+        dispatched.append((tool_name, kwargs))
+        return backend_values.McpResult(exit_code=1, stdout="", stderr="", payload={"data": {
+            "ok": False, "status": "failed", "error": "offline fixture",
+        }})
+
+    monkeypatch.setattr(unity_capture, "load_dashboard_settings", lambda _request: SimpleNamespace())
+    monkeypatch.setattr(unity_capture, "invoke_unity_mcp", core_peer)
+    unity_capture.capture_avatar_screenshot_approved_sync(old_prepared)
+    assert dispatched == [(tool, old_arguments)]
 
 
 def test_single_capture_handler_strips_execution_target_before_request_validation(tmp_path, monkeypatch) -> None:
