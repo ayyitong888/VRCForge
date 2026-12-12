@@ -44,6 +44,7 @@ const response = {
 };
 
 const translations = {
+  "chat.runtimeTerminal.providerUnexpectedHtml": "RETURNED_HTML",
   "chat.runtimeTerminal.noProgressMessage": "LOCALIZED_NO_PROGRESS_FAILED_NOT_COMPLETE",
   "chat.runtimeTerminal.previousResultsKept": "RESULTS_KEPT",
   "chat.runtimeTerminal.noOperationsStarted": "NO_OPERATIONS_STARTED",
@@ -59,6 +60,9 @@ const translations = {
 };
 const localized = projectRuntimeResponseForDisplay(response, (key) => translations[key] || key);
 for (const [channel, code, detail, expected] of [
+  ["businessStatus", "context_compaction_failed", { statusCode: 503, providerCode: "pool_paused",
+    providerMessage: "Service unavailable.", body: "omit-private" }, "HTTP 503 · pool_paused\nService unavailable."],
+  ["businessStatus", "provider_request_failed", { statusCode: 200, responseFormat: "html" }, "HTTP 200\nRETURNED_HTML"],
   ["hardError", "provider_rate_limited", { statusCode: 429 }, "HTTP 429\nLOCALIZED_PROVIDER_RATE_LIMITED"],
   ["hardError", "provider_server_error", { statusCode: 503, providerCode: "service_stopped",
     providerMessage: 'Service unavailable: click "Start service".' }, 'HTTP 503 · service_stopped\nService unavailable: click "Start service".'],

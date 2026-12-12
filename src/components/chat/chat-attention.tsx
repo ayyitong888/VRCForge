@@ -10,6 +10,7 @@ import { ChatForkCheckpointNotice } from "./chat-fork-boundary";
 import { ActionDialog } from "../ui/action-dialog";
 import { Button } from "../ui/button";
 import { chatCompactionStatusForDisplay, contextPressureRatio } from "../../lib/chat-compaction-state";
+import { providerNoticeText } from "../../lib/chat-timeline-presentation";
 import { chatDeepLink } from "../../lib/chat-deep-link";
 import type { ReactNode } from "react";
 import type { AttentionView } from "./chat-presentation";
@@ -203,6 +204,8 @@ function CompactionStatus({ state, onCancel, onRetry }: {
     return null;
   }
   const active = state.status === "ready" || state.status === "compacting";
+  const detail = state.status === "failed" || state.status === "suppressed"
+    ? providerNoticeText(state.providerError, t) : "";
   const label =
     state.status === "prefire"
       ? t("compact.prefire")
@@ -222,7 +225,7 @@ function CompactionStatus({ state, onCancel, onRetry }: {
       role={state.status === "failed" ? "alert" : "status"}
     >
       {active ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary" /> : <AlertTriangle className="h-3.5 w-3.5 shrink-0" />}
-      <span className="min-w-0 flex-1">{label}</span>
+      <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">{detail ? label + "\n" + detail : label}</span>
       {state.status === "compacting" && onCancel ? (
         <button
           type="button"

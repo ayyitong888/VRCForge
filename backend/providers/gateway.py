@@ -113,29 +113,51 @@ def gateway_args(config: Any) -> dict:
     return {"gateway": config.gateway} if config.provider == "custom" else {}
 
 
-def openai_auth(gateway: Gateway | None, transport: Any, key: str) -> dict:
+def _bind_transport(gateway: Gateway | None, transport: Any, protocol: str, key: str, streaming: bool) -> None:
+    if gateway is not None:
+        gateway.bind(transport, protocol, key)
+    hooks = getattr(transport, "event_hooks", None) if streaming else None
+    callbacks = hooks.get("response") if isinstance(hooks, dict) else None
+    if isinstance(callbacks, list):
+        from backend.providers.stream_http import stream_error_hook
+        callbacks.append(stream_error_hook(key, gateway.headers if gateway else ()))
+
+
+def openai_auth(gateway: Gateway | None, transport: Any, key: str, *, streaming: bool = False) -> dict:
+    _bind_transport(gateway, transport, "openai", key, streaming)
     if gateway is None:
         return {"api_key": key}
-    gateway.bind(transport, "openai", key)
     return {"api_key": "", "admin_api_key": "", "_enforce_credentials": False,
             "organization": "", "project": "", "default_headers": {"Authorization": ""}}
 
 
-def anthropic_auth(gateway: Gateway | None, transport: Any, key: str) -> dict:
+def anthropic_auth(gateway: Gateway | None, transport: Any, key: str, *, streaming: bool = False) -> dict:
+    _bind_transport(gateway, transport, "messages", key, streaming)
     if gateway is None:
         return {"api_key": key}
-    gateway.bind(transport, "messages", key)
     return {"api_key": "", "auth_token": ""}
 
 
-def google_gateway_client(key: str, options: Any, gateway: Gateway) -> Any:
+def google_stream_options(key: str = "") -> Any:
+    from google.genai import types
+    from backend.providers.stream_http import stream_error_hook
+    return types.HttpOptions(client_args={"event_hooks": {"response": [stream_error_hook(key)]}})
+
+
+def google_gateway_client(key: str, options: Any, gateway: Gateway | None, *, streaming: bool = False) -> Any:
     from google import genai
 
+    if gateway is None:
+        return genai.Client(api_key=key, **({"http_options": google_stream_options(key)} if streaming else {}))
     if options.httpx_async_client is not None:
         gateway.bind(options.httpx_async_client, "generate_content", key)
     else:
         # Let Client.close() own and close its synchronous HTTP pool.
-        options.client_args["event_hooks"] = gateway.hooks("generate_content", key)
+        hooks = gateway.hooks("generate_content", key)
+        if streaming:
+            from backend.providers.stream_http import stream_error_hook
+            hooks["response"].append(stream_error_hook(key, gateway.headers))
+        options.client_args["event_hooks"] = hooks
     if key:
         return genai.Client(vertexai=False, api_key=key, http_options=options)
 

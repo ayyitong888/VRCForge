@@ -1,5 +1,5 @@
 import type { SubAgentTask } from "./api/sub-agents";
-import type { AgentApproval, AgentRuntimeResponse, RuntimeBusinessStatus, RuntimeToolPagination } from "./api/types";
+import type { AgentApproval, AgentRuntimeResponse, RuntimeBusinessStatus, RuntimeProviderDetail, RuntimeToolPagination } from "./api/types";
 import type { ChatTimelineEvent, ConversationItem } from "./chat-types";
 import { normalizeRuntimeToolPagination, normalizeSubAgentTimelineMetadata, normalizeTimelineAuthorRole, normalizeTimelineCaptures } from "./chat-streaming";
 
@@ -364,22 +364,32 @@ function hasTerminalResult(response: AgentRuntimeResponse): boolean {
       && step.result != null && terminal.test(step.status || "")));
 }
 
-function providerNoticeText(
-  response: AgentRuntimeResponse, status: RuntimeBusinessStatus, translate: RuntimePresentationTranslator,
-  fallback?: string,
+export function compactionProviderDetail(detail?: RuntimeProviderDetail): RuntimeProviderDetail | undefined {
+  if (!detail) return undefined;
+  const facts: RuntimeProviderDetail = {};
+  if (typeof detail.statusCode === "number") facts.statusCode = detail.statusCode;
+  if (typeof detail.providerCode === "string") facts.providerCode = detail.providerCode;
+  if (typeof detail.providerMessage === "string") facts.providerMessage = detail.providerMessage;
+  if (detail.responseFormat === "html") facts.responseFormat = "html";
+  return Object.keys(facts).length ? facts : undefined;
+}
+
+export function providerNoticeText(
+  detail: RuntimeProviderDetail | undefined, translate: RuntimePresentationTranslator,
+  fallback?: string, response?: AgentRuntimeResponse,
 ): string {
-  const detail = status.detail;
-  if (!detail || !response.plan.plannerFailure) return "";
+  if (!detail || (response && !response.plan.plannerFailure)) return "";
   const identifiers = [
     detail.statusCode && "HTTP " + detail.statusCode,
     detail.streamStatusCode && "SSE " + detail.streamStatusCode,
     detail.providerCode,
     detail.retryAfter && "Retry-After: " + detail.retryAfter,
   ].filter(Boolean).join(" · ");
-  if (!identifiers && !detail.providerMessage) return "";
+  if (!identifiers && !detail.providerMessage && detail.responseFormat !== "html") return "";
   return [
-    hasTerminalResult(response) && translate("chat.runtimeTerminal.previousResultsKept"),
-    identifiers, detail.providerMessage || (!detail.providerCode && fallback),
+    response && hasTerminalResult(response) && translate("chat.runtimeTerminal.previousResultsKept"),
+    identifiers, detail.providerMessage || (detail.responseFormat === "html"
+      ? translate("chat.runtimeTerminal.providerUnexpectedHtml") : !detail.providerCode && fallback),
   ].filter(Boolean).join("\n");
 }
 
@@ -388,7 +398,7 @@ function runtimeBusinessNoticeText(
   status: RuntimeBusinessStatus,
   translate: RuntimePresentationTranslator,
 ): string {
-  const upstream = providerNoticeText(response, status, translate);
+  const upstream = providerNoticeText(status.detail, translate, undefined, response);
   if (upstream) return upstream;
   switch (status.code) {
     case "write_readback_pending":
@@ -444,7 +454,7 @@ export function projectRuntimeResponseForDisplay(
       const key = RUNTIME_FAILURE_MESSAGE_KEYS[hardError.code] || chatRunErrorKey(hardError.code);
       const localized = translate(key);
       const fallback = localized === key ? translate("chat.runError") : localized;
-      return { code: hardError.code, text: providerNoticeText(response, hardError, translate, fallback) || fallback,
+      return { code: hardError.code, text: providerNoticeText(hardError.detail, translate, fallback, response) || fallback,
         hardError: true, diagnostics: hardError };
     })();
     return { ...response, terminalNotice: hardNotice || businessNotice, ...(hardNotice && businessNotice ? { businessNotice } : {}) };

@@ -372,11 +372,11 @@ class NativeBudget:
                 if not (coverage.get("selectedInputComplete") is True
                         and ensure_dict(result.get("completeness")).get("sourceRecoveryComplete") is True
                         and result.get("fidelity") != "fallback"):
-                    metadata["failureClass"] = result.get("fallbackReason")
+                    metadata.update(compaction_handoff.runtime_compaction_failure(result))
                     raise ValueError("incomplete_summarizer_input")
             summary = str(result.get("summary") or "").strip()
             if not summary or result.get("ok") is False:
-                metadata["failureClass"] = result.get("fallbackReason")
+                metadata.update(compaction_handoff.runtime_compaction_failure(result))
                 raise ValueError("empty_summary")
             recovery = normalize_compaction_recovery(result["recovery"]) if "recovery" in result else None
             candidate_runtime_messages = native_recovery_request(

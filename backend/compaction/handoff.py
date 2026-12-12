@@ -6,6 +6,7 @@ from typing import Mapping, Sequence
 from backend.common import values
 from backend.common.values import ensure_dict
 from backend.context import observations
+from backend.providers.errors import upstream_detail
 from agent_runtime_input import RuntimeInputSource
 from agent_runtime_session_state import model_handoff_payload
 
@@ -117,9 +118,16 @@ def native_handoff_retained_evidence(messages: list[dict[str, object]]) -> list[
             if call_id in latest or call_id in preflights]
 
 
+def runtime_compaction_failure(result: Mapping[str, object]) -> dict[str, object]:
+    return runtime_compaction_audit_view({
+        "failureClass": result.get("fallbackReason"),
+        "providerError": result.get("providerError"),
+    })
+
+
 def runtime_compaction_audit_view(value: dict[str, object] | None) -> dict[str, object]:
     source = ensure_dict(value)
-    return {
+    audit = {
         key: source.get(key)
         for key in (
             "schema",
@@ -153,12 +161,23 @@ def runtime_compaction_audit_view(value: dict[str, object] | None) -> dict[str, 
         )
         if source.get(key) not in (None, "")
     }
+    error = ensure_dict(source.get("providerError"))
+    if error and audit.get("failureClass") and audit["failureClass"] != "cancelled":
+        # A compactor port can supply an arbitrary dictionary. Only reproject public facts.
+        detail = upstream_detail({
+            "statusCode": error.get("statusCode"), "streamErrorStatusCode": error.get("streamStatusCode"),
+            "streamErrorCode": error.get("providerCode"), "streamErrorMessage": error.get("providerMessage"),
+            "responseFormat": error.get("responseFormat"), "retryAfter": error.get("retryAfter"),
+        })
+        if detail:
+            audit["providerError"] = detail
+    return audit
 
 
 def runtime_compaction_cancelled_view(value: dict[str, object] | None) -> dict[str, object]:
     source = ensure_dict(value)
     return {
-        **{key: item for key, item in source.items() if key not in {"summary", "suppressionReason", "pressure"}},
+        **{key: item for key, item in source.items() if key not in {"summary", "suppressionReason", "pressure", "providerError"}},
         "applied": False,
         "failureClass": "cancelled",
         "blocked": False,

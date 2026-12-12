@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from backend.providers.errors import reported_error
-from backend.providers.gateway import Gateway, anthropic_auth, google_gateway_client, openai_auth
+from backend.providers.errors import raise_for_reported_error, reported_error
+from backend.providers.gateway import Gateway, anthropic_auth, google_gateway_client, google_stream_options, openai_auth
 
 import argparse
 import base64
@@ -383,6 +383,10 @@ def _native_anthropic_response(
                     visible_text.append(value)
     finish_raw = get_value(response, "stop_reason")
     finish = _provider_finish_reason(finish_raw)
+    if calls and finish not in {"tool_calls", "length"}:
+        if not finish:
+            raise ConnectionError("Messages tool response is missing stop_reason.")
+        raise reported_error("Messages", {"code": str(finish_raw)})
     is_truncated = finish == "max_tokens" or finish == "length"
     receipt: dict[str, Any] = {"role": "assistant", "content": (streamed_text or "".join(visible_text)) or None,
                                "tool_calls": calls}
@@ -554,6 +558,10 @@ def _native_gemini_response(settings: Settings, response: Any, *, source: str = 
             replay_parts.append(dict(part) if isinstance(part, Mapping) else part.model_dump(mode="json", exclude_none=True))
     finish_raw = get_value(candidate, "finish_reason") or get_value(candidate, "finishReason")
     finish = _provider_finish_reason(finish_raw)
+    if calls and finish not in {"stop", "length"}:
+        if not finish:
+            raise ConnectionError("GenerateContent tool response is missing finishReason.")
+        raise reported_error("GenerateContent", {"code": str(getattr(finish_raw, "value", finish_raw))})
     receipt: dict[str, Any] = {"role": "assistant", "content": "".join(visible_text) or None,
                                "tool_calls": calls}
     if calls or replay_parts:
@@ -2454,14 +2462,10 @@ def request_gemini_plan_with_metadata(
     generate_config = build_gemini_generate_config(settings, genai_types) if genai_types is not None else None
     if native_mode:
         generate_config = _google_native_config(settings, genai_types, generate_config, native_system, native_tools or ())
-    client_kwargs: dict[str, Any] = {"api_key": settings.llm_api_key}
-    if normalize_provider_name(settings.llm_provider) == "custom":
-        if genai_types is None:
-            raise RuntimeError("The installed google-genai package does not expose custom endpoint options.")
-        options = genai_types.HttpOptions(**custom_gemini_http_options(settings.llm_base_url))
-        client = google_gateway_client(settings.llm_api_key, options, settings.gateway)
-    else:
-        client = genai.Client(**client_kwargs)
+    custom = normalize_provider_name(settings.llm_provider) == "custom"
+    options = genai_types.HttpOptions(**custom_gemini_http_options(settings.llm_base_url)) if custom else None
+    client = google_gateway_client(settings.llm_api_key, options, settings.gateway if custom else None,
+                                   streaming=native_mode and stream_callback is not None)
     watcher_stop, watcher = _start_provider_cancel_watcher(client, cancel_event, name="vrcforge-gemini-cancel")
     try:
         if cancel_event is not None and cancel_event.is_set():
@@ -2580,7 +2584,8 @@ def request_vertex_ai_plan_with_metadata(
         generate_config = _google_native_config(settings, genai_types, generate_config, native_system, native_tools or ())
     try:
         from backend.providers.vertex_account import vertex_client
-        client = vertex_client(project, location)
+        options = google_stream_options() if native_mode and stream_callback is not None else None
+        client = vertex_client(project, location, http_options=options)
         watcher_stop, watcher = _start_provider_cancel_watcher(client, cancel_event, name="vrcforge-vertex-cancel")
         try:
             if cancel_event is not None and cancel_event.is_set():
@@ -3186,7 +3191,8 @@ def request_openai_compatible_plan_with_metadata(
     retry_kwargs.update(_openrouter_transport_kwargs(settings))
     gateway = settings.gateway if settings.llm_provider == "custom" else None
     client = OpenAI(
-        **openai_auth(gateway, http_client, settings.llm_api_key if gateway else settings.llm_api_key or "ollama"),
+        **openai_auth(gateway, http_client, settings.llm_api_key if gateway else settings.llm_api_key or "ollama",
+                      streaming=stream_callback is not None and not image_paths),
         base_url=settings.llm_base_url,
         http_client=http_client,
         **retry_kwargs,
@@ -3202,6 +3208,27 @@ def request_openai_compatible_plan_with_metadata(
         watcher.start()
     else:
         watcher = None
+
+    def checked_choices(response: Any) -> list[Any]:
+        choices = get_value(response, "choices") or []
+        choice = choices[0] if choices else None
+        # Inspect only protocol fields, never assistant content or tool arguments.
+        parts = (response, choice, get_value(choice, "delta"), get_value(choice, "message"))
+        raise_for_reported_error(provider_display_name(settings.llm_provider), *parts)
+        finish = str(get_value(choice, "finish_reason") or "").lower()
+        if get_value(response, "type") == "error" or finish in {"error", "failed"}:
+            detail = {}
+            for part in parts:
+                code, message = get_value(part, "code"), get_value(part, "message")
+                if type(code) in (str, int) and code != "":
+                    detail.setdefault("code", code)
+                if isinstance(message, str) and message.strip():
+                    detail.setdefault("message", message)
+            if detail:
+                raise reported_error(provider_display_name(settings.llm_provider), detail)
+            raise RuntimeError(f"Chat completion reported {('finish_reason=' + finish) if finish else 'an error'}.")
+        return choices
+
     try:
         request_payload = build_openai_compatible_request_payload(
             settings, user_content, native_messages=native_messages, native_tools=native_tools
@@ -3214,26 +3241,23 @@ def request_openai_compatible_plan_with_metadata(
             native_finish_reason = ""
             usage_event: Any = None
             response_model = ""
+            received_chunk = False
 
             def consume_stream(stream: Any) -> None:
-                nonlocal usage_event, native_finish_reason, response_model
+                nonlocal usage_event, native_finish_reason, response_model, received_chunk
                 terminal_seen = False
                 for event in stream:
                     if cancel_event is not None and cancel_event.is_set():
                         raise RuntimeError("Native Chat stream cancelled.")
-                    error = get_value(event, "error")
-                    if error:
-                        raise reported_error(provider_display_name(settings.llm_provider), error)
+                    received_chunk = True
+                    choices = checked_choices(event)
                     if get_value(event, "usage") is not None:
                         usage_event = event
                     response_model = actual_response_model(event) or response_model
-                    choices = get_value(event, "choices") or []
                     if not choices:
                         continue
                     finish_reason = get_value(choices[0], "finish_reason")
                     if finish_reason is not None:
-                        if str(finish_reason).lower() in {"error", "failed"}:
-                            raise RuntimeError(f"{provider_display_name(settings.llm_provider)} stream reported finish_reason={finish_reason}.")
                         terminal_seen = True
                         native_finish_reason = str(finish_reason)
                     delta = get_value(choices[0], "delta")
@@ -3323,31 +3347,22 @@ def request_openai_compatible_plan_with_metadata(
                 consume_stream(stream)
                 return completed_stream_response()
             except Exception as exc:  # noqa: BLE001
-                if native_mode and (chunks or native_tool_calls or native_reasoning_content):
+                if received_chunk:
                     raise
-                if not chunks and stream_options_are_unsupported(exc):
+                if stream_options_are_unsupported(exc):
                     usage_event = None
                     try:
                         stream = client.chat.completions.create(**request_payload, stream=True)
                         consume_stream(stream)
                         return completed_stream_response()
                     except Exception as compatible_stream_exc:  # noqa: BLE001
-                        if native_mode or chunks or not should_retry_without_streaming(compatible_stream_exc, settings):
+                        if native_mode or received_chunk or not should_retry_without_streaming(compatible_stream_exc, settings):
                             raise
                         exc = compatible_stream_exc
                 if native_mode or not should_retry_without_streaming(exc, settings):
                     raise
         response = client.chat.completions.create(**request_payload)
-        response_error = get_value(response, "error")
-        if response_error:
-            raise reported_error(provider_display_name(settings.llm_provider), response_error)
-        response_choices = get_value(response, "choices") or []
-        if response_choices:
-            response_finish = get_value(response_choices[0], "finish_reason")
-            if str(response_finish or "").lower() in {"error", "failed"}:
-                raise RuntimeError(
-                    f"{provider_display_name(settings.llm_provider)} returned finish_reason={response_finish}."
-                )
+        response_choices = checked_choices(response)
         if native_mode:
             if cancel_event is not None and cancel_event.is_set():
                 raise RuntimeError("Native Chat request cancelled.")
@@ -3449,7 +3464,8 @@ def request_anthropic_plan_with_metadata(
 
     http_client = httpx.Client(follow_redirects=False)
     client_kwargs: dict[str, Any] = {
-        **anthropic_auth(settings.gateway if settings.llm_provider == "custom" else None, http_client, settings.llm_api_key),
+        **anthropic_auth(settings.gateway if settings.llm_provider == "custom" else None, http_client, settings.llm_api_key,
+                         streaming=stream_callback is not None and not image_paths),
         "http_client": http_client,
         **_llm_sdk_retry_kwargs(settings),
     }
@@ -3479,7 +3495,7 @@ def request_anthropic_plan_with_metadata(
             raise RuntimeError("Messages request cancelled.")
         if stream_callback is not None and not image_paths:
             chunks: list[str] = []
-            final_message: Any = None
+            message_stopped = False
             active_blocks: dict[int, dict[str, Any]] = {}
             completed_blocks: set[int] = set()
             with client.messages.stream(**request_payload) as stream:
@@ -3487,6 +3503,8 @@ def request_anthropic_plan_with_metadata(
                     if cancel_event is not None and cancel_event.is_set():
                         raise RuntimeError("Messages stream cancelled.")
                     event_type = str(get_value(event, "type") or "")
+                    if event_type == "message_stop":
+                        message_stopped = True
                     index_value = get_value(event, "index")
                     index = int(index_value) if isinstance(index_value, int) else -1
                     delta = get_value(event, "delta")
@@ -3515,6 +3533,8 @@ def request_anthropic_plan_with_metadata(
                     stream_callback(text)
                 final_message = stream.get_final_message()
             if native_mode:
+                if not message_stopped and any(block.get("name") for block in active_blocks.values()):
+                    raise ConnectionError("Messages tool stream ended before message_stop.")
                 partial_calls: list[dict[str, Any]] = []
                 completed_content: list[dict[str, Any]] = []
                 raw_tool_arguments: dict[str, str] = {}

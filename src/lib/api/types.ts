@@ -676,7 +676,8 @@ export type RuntimeOutputTruncation = {
   extensions: number;
 };
 
-type RuntimeProviderDetail = {
+export type RuntimeProviderDetail = {
+  responseFormat?: "html";
   statusCode?: number;
   streamStatusCode?: number;
   providerCode?: string;
@@ -847,6 +848,7 @@ export type AgentRuntimeResponse = RuntimeTurnLineage & {
     latencyMs?: number;
     retainedSummaryCharacters?: number;
     failureClass?: string;
+    providerError?: RuntimeProviderDetail;
     suppressionReason?: string;
     blocked?: boolean;
     pressure?: boolean;

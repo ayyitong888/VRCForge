@@ -6,7 +6,7 @@ import { mergeRuntimeTimelines, stripTransientConversationItems, materializeRunt
 import { applyContextPressureReceipt, boundedCompactionAttempts, boundedCompactionSummaryCharacters } from "../../../lib/chat-compaction-state";
 import { fingerprintCompactionSource, mergeCompactionRecovery, projectRuntimeCompactionItems } from "../../../lib/context-compaction";
 import { buildChatHistory, collectCompactionRecovery, visibleAgentDialogueText } from "../../../lib/conversation-utils";
-import { chatTurnFields } from "../../../lib/chat-timeline-presentation";
+import { chatTurnFields, compactionProviderDetail } from "../../../lib/chat-timeline-presentation";
 import type { QueuedTurn } from "./turn-types";
 import type { prepareTurnRequest } from "./prepare-turn-request";
 
@@ -210,6 +210,7 @@ export function applyRuntimeResponseToChat(current: ChatThread, {
         runtimeCompaction.retainedSummaryCharacters,
       ),
       failureClass,
+      providerError: status === "failed" ? compactionProviderDetail(runtimeCompaction.providerError) : undefined,
       suppressionReason: status === "suppressed"
         ? boundedRuntimeReason(runtimeCompaction.suppressionReason) || failureClass
         : undefined,

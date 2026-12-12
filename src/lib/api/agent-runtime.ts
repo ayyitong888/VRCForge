@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { hasTauriInternals, invokeTauriWithAbort, requestJson } from "./http";
 import { AgentTurnDeliveryUnconfirmedError, ApiError } from "./http";
-import type { ChatTimelineSource, ChatToolDetailRef, AgentMode, SubAgentRoute, AgentApproval, AgentApprovalExecution, AgentContextUsage, AgentDesktopAction, AgentGoal, AgentGoalBackgroundAcknowledgement, AgentGoalBackgroundState, AgentGoalDelivery, AgentMemory, AgentMessageAttachment, AgentProgress, AgentQuestion, AgentRuntimeContinuation, AgentRuntimeResponse, AgentRuntimeRun, AgentRuntimeRunLedger, AgentTurnResponseRecovery, CompactionRecoveryEntry, DesktopBridgeStatus, DesktopRuntimeSnapshot } from "./types";
+import type { ChatTimelineSource, ChatToolDetailRef, AgentMode, SubAgentRoute, AgentApproval, AgentApprovalExecution, AgentContextUsage, AgentDesktopAction, AgentGoal, AgentGoalBackgroundAcknowledgement, AgentGoalBackgroundState, AgentGoalDelivery, AgentMemory, AgentMessageAttachment, AgentProgress, AgentQuestion, AgentRuntimeContinuation, AgentRuntimeResponse, AgentRuntimeRun, AgentRuntimeRunLedger, AgentTurnResponseRecovery, CompactionRecoveryEntry, RuntimeProviderDetail, DesktopBridgeStatus, DesktopRuntimeSnapshot } from "./types";
 import type { ChatTimelineEvent } from "../chat-types";
 
 /** Finite model-turn budget required for unattended/background delivery. */
@@ -70,6 +70,7 @@ export type AgentHistoryCompactionDetails = {
   providerAttempts?: number;
   failureClass?: string;
   fallbackReason?: string;
+  providerError?: RuntimeProviderDetail;
   recovery?: CompactionRecoveryEntry | CompactionRecoveryEntry[];
 };
 

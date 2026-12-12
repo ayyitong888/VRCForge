@@ -1015,6 +1015,7 @@
       "providerAuthFailedMessage": "Reconnect your account in Settings or check that your account can use this model.",
       "providerRequestFailedStatus": "Couldn’t process the message",
       "providerRequestFailedMessage": "Try a shorter message or choose a different model below the chat.",
+      "providerUnexpectedHtml": "The provider returned an HTML page instead of a model response.",
       "missingFinalAnswerNotice": "The reply ended early. You can send a message to continue.",
       "checkpointRestoreFailedMessage": "Check your project and backup before trying to restore again.",
       "checkpointRestoreFailedStatus": "Couldn’t restore the project"

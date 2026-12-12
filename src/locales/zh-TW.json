@@ -1013,6 +1013,7 @@
       "providerAuthFailedMessage": "請在設定中重新連接帳號，或檢查所選模型的存取權限。",
       "providerRequestFailedStatus": "訊息處理失敗",
       "providerRequestFailedMessage": "可以簡化訊息或在聊天底部換一個模型，再傳一次。",
+      "providerUnexpectedHtml": "模型服務傳回了 HTML 網頁，未收到模型回覆。",
       "missingFinalAnswerNotice": "沒有收到完整答覆。可以傳訊息繼續。",
       "checkpointRestoreFailedMessage": "請檢查目前的專案和備份，再決定是否重新還原。",
       "checkpointRestoreFailedStatus": "無法還原"

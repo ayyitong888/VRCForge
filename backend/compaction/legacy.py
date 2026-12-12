@@ -305,12 +305,12 @@ class LegacyBudget:
             }
             metadata["attempts"] = compaction_budget.bounded_runtime_compaction_integer(result.get("providerAttempts"), 16)
             if ensure_dict(result.get("completeness")).get("summarizerInputComplete") is False:
-                metadata["failureClass"] = result.get("fallbackReason")
+                metadata.update(compaction_handoff.runtime_compaction_failure(result))
                 raise ValueError("incomplete_summarizer_input")
             recovery = normalize_compaction_recovery(result["recovery"]) if "recovery" in result else None
             summary = str(ensure_dict(result).get("summary") or "").strip()
             if not summary or result.get("ok") is False:
-                metadata["failureClass"] = result.get("fallbackReason")
+                metadata.update(compaction_handoff.runtime_compaction_failure(result))
                 raise ValueError("empty_summary")
             retained_suffix = retained_history[len(blocks["legacyRows"]) + 1:]
 

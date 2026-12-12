@@ -14,6 +14,43 @@ function harness(items, summary="历史仅检查，未修改。"){
 const user=(id,text)=>({id,type:'user',text});
 const agent=(id,text,extra={})=>({id,type:'agent',response:{ok:true,plan:{reply:text,publicMessages:[{id,phase:"final_answer",text}]},...extra},timeline:[]});
 
+const providerError = { statusCode: 503, providerCode: "pool_paused", providerMessage: "Service unavailable." };
+
+test("manual compaction retains the public provider failure without changing chat history", async () => {
+  const items = [user("u", "Keep my request"), agent("old", "Earlier text"), user("latest", "Continue")];
+  const h = harness(items);
+  globalThis.__budgetHarness.compact = async () => ({
+    ok: false, summary: "", fallbackReason: "provider_error",
+    providerError: { ...providerError, body: "omit-body", headers: { private: "omit-header" } },
+  });
+  assert.equal((await h.run()).status, "failed");
+  assert.equal(h.chat.compaction.failureClass, "provider_error");
+  assert.deepEqual(h.chat.compaction.providerError, providerError);
+  assert.deepEqual(h.chat.items, items);
+});
+
+test("a blocked pre-turn request reports the same upstream failure to the sender", async () => {
+  const items = [user("u", "Keep my request"), agent("old", "Earlier text"), user("latest", "Continue"),
+    agent("last", "Recent reply", { contextUsage: { exact: true, provider: "chatgpt", model: "fixture", inputTokens: 9900 } })];
+  const h = harness(items);
+  globalThis.__budgetHarness.compact = async () => ({ ok: false, summary: "", failureClass: "provider_error", providerError });
+  await assert.rejects(h.controller.prepareTurnContext({
+    endpoint: "offline", chatId: h.chat.id, signal: new AbortController().signal,
+    turn: { text: "continue", provider: "chatgpt", model: "fixture", contextLimit: 10000 },
+  }), /HTTP 503 · pool_paused\nService unavailable\./);
+  assert.deepEqual(h.chat.items, items);
+});
+
+test("a usable local fallback remains applied without a provider failure banner", async () => {
+  const h = harness([user("u", "Keep my request"), agent("old", "Earlier text"), user("latest", "Continue")]);
+  globalThis.__budgetHarness.compact = async () => ({
+    ok: true, summary: "Local summary.", fidelity: "fallback", fallbackReason: "provider_error", providerError,
+  });
+  assert.equal((await h.run()).status, "applied");
+  assert.equal(h.chat.compaction.providerError, undefined);
+  assert.equal(h.chat.items.at(-1).detail, "Local summary.");
+});
+
 test("five user statements and a completed reply survive handoff projection", async () => {
   const users = Array.from({ length: 5 }, (_, index) => user("u" + index, "Instruction " + index + " — 原文"));
   const items = [...users, agent("covered", "Completed work"), agent("latest", "Exact final reply")];

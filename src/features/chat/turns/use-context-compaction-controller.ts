@@ -10,6 +10,7 @@ import {
   mergeCompactionProviderUsage,
 } from "../../../lib/chat-compaction-state";
 import { stripTransientConversationItems } from "../../../lib/chat-thread";
+import { compactionProviderDetail, providerNoticeText } from "../../../lib/chat-timeline-presentation";
 import {
   estimateIncomingContextTokens,
   estimateTextTokens,
@@ -255,6 +256,7 @@ export function useContextCompactionController({
     }
     const workingRevision = snapshotRevision + 1;
     let failureClassOverride: string | undefined;
+    let providerError: ChatCompactionState["providerError"];
     let compactionProviderUsage = priorCompactionUsage;
     let compactionResponseReceived = false;
 
@@ -296,7 +298,8 @@ export function useContextCompactionController({
 
       const summary = String(payload.summary || "").trim();
       if (!summary) {
-        failureClassOverride = "empty_summary";
+        failureClassOverride = payload.failureClass || payload.fallbackReason || "empty_summary";
+        if (payload.providerError) providerError = compactionProviderDetail(payload.providerError);
         throw new Error("Compaction returned an empty summary.");
       }
       const replacementItems = buildReplacementItems(snapshotItems, {
@@ -397,7 +400,7 @@ export function useContextCompactionController({
           unavailableReason: "provider_usage_missing",
         });
       }
-      const cancelled = controller.signal.aborted;
+      const cancelled = controller.signal.aborted || failureClassOverride === "cancelled";
       const failureClass = cancelled ? "cancelled" : failureClassOverride || classifyCompactionFailure(cause);
       markLatestGeneration(
         request.chatId,
@@ -407,6 +410,7 @@ export function useContextCompactionController({
         cancelled ? t("compact.cancelled") : t("compact.failed"),
         undefined,
         compactionProviderUsage,
+        cancelled ? undefined : providerError,
       );
       return { status: cancelled ? "cancelled" : "failed", decision, chat: getChatById(request.chatId) };
     }
@@ -446,7 +450,8 @@ export function useContextCompactionController({
       throw new Error(t("compact.contextSendLimit"));
     }
     if (outcome.status === "failed" && outcome.decision?.level === "hard-limit") {
-      throw new Error(t("compact.failed"));
+      const detail = outcome.chat?.compaction?.providerError;
+      throw new Error((detail && providerNoticeText(detail, t)) || t("compact.failed"));
     }
     if (outcome.status === "skipped" && outcome.decision?.level === "hard-limit") {
       throw new Error(t("compact.failed"));
@@ -468,6 +473,7 @@ export function useContextCompactionController({
     message: string,
     afterTokens?: number,
     providerUsage?: AgentContextUsage,
+    providerError?: ChatCompactionState["providerError"],
   ) {
     updateChat(chatId, (chat) => {
       if (chat.compaction?.generation !== generation) {
@@ -486,6 +492,7 @@ export function useContextCompactionController({
           failureClass,
           suppressionReason: status === "suppressed" ? failureClass : undefined,
           message,
+          providerError,
         },
       };
     });

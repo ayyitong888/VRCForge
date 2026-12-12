@@ -109,6 +109,64 @@ def test_temporary_unavailable_keeps_one_outer_budget_and_retry_after():
     assert plan["plannerFailure"]["retryAttempts"] == 5
 
 
+@pytest.mark.parametrize("field,code", [
+    ("code", "insufficient_quota"), ("type", "insufficient_quota"),
+    ("code", "billing_limit_reached"), ("code", "project_spend_limit_exceeded"),
+    ("code", "credit_balance_exhausted"),
+])
+def test_credit_failure_is_not_a_short_term_rate_limit(field, code):
+    plan, calls, waits = execute(failure({"error": {field: code, "message": "Credits unavailable."}}, 429))
+    assert calls == 1 and not waits
+    assert plan["hardError"]["code"] == "provider_credit"
+    assert plan["hardError"]["detail"]["providerMessage"] == "Credits unavailable."
+    assert not plan["plannerFailure"]["retryable"]
+
+
+def test_short_limit_still_retries_without_inference_from_message():
+    _, calls, waits = execute(failure({"code": "rate_limit_exceeded", "message": "quota for this minute"}, 429))
+    assert calls == 6 and len(waits) == 5
+
+
+@pytest.mark.parametrize("location", ["error", "response", "event"])
+def test_failed_stream_preserves_nested_case_insensitive_retry_directive(location):
+    from responses_native_protocol import stream_failure
+
+    error = {"code": "rate_limited", "message": "Wait for more traffic capacity"}
+    response = {"status": "failed", "error": error}
+    event = {"type": "response.failed", "response": response}
+    {"event": event, "response": response, "error": error}[location]["headers"] = {"Retry-After": "14"}
+    exc = stream_failure(event, "Custom")
+    exc.stream_started = False
+    plan, calls, waits = execute(exc)
+    assert calls == 1 and not waits
+    assert plan["hardError"]["detail"]["retryAfter"] == "14"
+
+
+@pytest.mark.parametrize("code", ["UNAVAILABLE", "UNAUTHENTICATED"])
+def test_structured_api_error_details_survive_an_http_success(code):
+    exc = RuntimeError("SDK exception wrapper")
+    exc.response = httpx.Response(200, json={})
+    exc.details = {"error": {"code": 503, "status": code, "message": "Backend refused the request."}}
+    detail = failures.planner_provider_error_details(exc)
+    from backend.providers.errors import upstream_detail
+    assert upstream_detail(detail) == {"statusCode": 200, "providerCode": code,
+                                      "providerMessage": "Backend refused the request."}
+
+
+@pytest.mark.parametrize("wrap", [True, False])
+def test_failed_response_without_type_cannot_be_overwritten_by_later_success(wrap):
+    error = {"code": "queue_stopped", "message": "Unavailable until restarted."}
+    event = {"response": {"status": "failed", "error": error}} if wrap else {"error": error}
+    adapter = OpenAIResponsesAdapter(api_key="offline", base_url="https://example.invalid")
+    with pytest.raises(RuntimeError) as failure_info:
+        adapter._consume_stream(iter([
+            {"type": "response.output_text.delta", "delta": "partial"}, event,
+            {"type": "response.completed", "response": {"status": "completed", "output": []}},
+        ]), lambda _: None, planner_mode=True)
+    assert failure_info.value.stream_error_message == error["message"]
+    assert failure_info.value.stream_started
+
+
 @pytest.mark.parametrize("event", [
     {"type": "error", "code": "search_failed", "message": "No worker accepted the request"},
     {"type": "response.failed", "response": {"status_code": 502,

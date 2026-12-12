@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import re
 import sys
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 from typing import Mapping
 from urllib.error import HTTPError
 
@@ -14,6 +12,7 @@ from backend.common import redaction
 from backend.compaction import budget as compaction_budget
 from backend.context import observations
 from backend.providers import errors as provider_errors
+from backend.providers.errors import provider_no_more_retry
 from backend.tools import schemas as planner_schemas
 from credential_redaction import redact_credential_text
 from provider_runtime_adapters import ProviderResponseError, ProviderTokenLimitError
@@ -37,6 +36,12 @@ def _loaded_exception_types(module_name: str, *attr_names: str) -> tuple[type[Ba
 def blocked_compaction_plan(compaction: dict[str, object] | None, *,
                             phase: str, planner_label: str = "", cancelled: bool = False) -> dict[str, object]:
     failure = (compaction or {}).get("failureClass")
+    if compaction and "providerError" in compaction:
+        from backend.compaction.handoff import runtime_compaction_audit_view
+
+        compaction = runtime_compaction_audit_view(compaction)
+        if cancelled or compaction.get("applied") or failure == "suppressed_after_attempt":
+            compaction.pop("providerError", None)
     if cancelled or failure == "cancelled":
         code = "cancelled"
     elif failure == "suppressed_after_attempt":
@@ -53,7 +58,10 @@ def blocked_compaction_plan(compaction: dict[str, object] | None, *,
         code = "context_compaction_failed"
     plan = planner_failure_plan(cause_code=code, phase=phase, planner_label=planner_label)
     plan["contextCompaction"] = compaction
-    plan["summary"] = (plan.get("hardError") or plan["businessStatus"])["message"]
+    notice = plan.get("hardError") or plan["businessStatus"]
+    if detail := (compaction or {}).get("providerError"):
+        notice["detail"] = {**notice.get("detail", {}), **detail}
+    plan["summary"] = notice["message"]
     if code in {"cancelled", "context_compaction_required"}:
         plan["nextStep"] = code
     return plan
@@ -329,6 +337,8 @@ def planner_failure_code(exc: Exception) -> str:
         return "provider_not_found"
     if status_code == 408:
         return "provider_timeout"
+    if provider_errors.credit_exhausted(exc):
+        return "provider_credit"
     if status_code == 429:
         return "provider_rate_limited"
     overloaded = stream_error_code in {
@@ -404,53 +414,8 @@ def provider_retry_reason(exc: Exception) -> str:
     return ""
 
 
-def _retry_headers(exc: Exception) -> dict[str, str]:
-    source = provider_errors.transport_error(exc)
-    body = provider_errors.response_body(exc)
-    result = {}
-    for headers in (provider_errors.error_fields(body).get("headers"),
-                    body.get("headers") if isinstance(body, Mapping) else None,
-                    getattr(source, "headers", None), getattr(getattr(source, "response", None), "headers", None)):
-        if isinstance(headers, Mapping):
-            for name, value in headers.items():
-                if isinstance(name, str) and name.lower() in {"x-retry-metadata", "x-no-more-retry", "x-should-retry", "retry-after"}:
-                    result[name.lower()] = str(value).strip()
-    return result
-
-
-def _retry_after(headers: Mapping[str, str]) -> float | None:
-    value = headers.get("retry-after")
-    if not value:
-        return None
-    try:
-        return float(value)
-    except ValueError:
-        try:
-            return (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()
-        except (ValueError, TypeError, OverflowError):
-            return None
-
-
-def provider_no_more_retry(exc: Exception) -> bool:
-    if bool(getattr(exc, "no_more_retry", False)):
-        return True
-    headers = _retry_headers(exc)
-    # A server's minimum delay must not be shortened to fit the interactive wait limit.
-    if (headers.get("x-retry-metadata", "").upper() == "NO_MORE_RETRY"
-            or headers.get("x-no-more-retry", "").lower() in {"1", "true", "yes"}
-            or headers.get("x-should-retry", "").lower() == "false"
-            or (_retry_after(headers) or 0) > 5):
-        return True
-    fields = provider_errors.error_fields(provider_errors.response_body(exc))
-    code = str(getattr(exc, "stream_error_code", None) or fields.get("code") or "").casefold()
-    # Only a structured terminal state can suppress an otherwise transient
-    # failure. Free text (including quoted user input) is not a retry directive.
-    return (fields.get("retryable") is False or code in {"no_more_retry", "no-more-retry"}
-            or bool(re.search(r"(?:^|[._:-])(?:disabled|stopped)$", code)))
-
-
 def provider_retry_delay(exc: Exception, attempt: int) -> float:
-    retry_after = _retry_after(_retry_headers(exc))
+    retry_after = provider_errors.retry_after_seconds(provider_errors.retry_headers(exc))
     if retry_after is not None:
         return min(5.0, max(0.1, retry_after))
     return min(2.0, 0.25 * (2 ** max(0, attempt - 1)))
@@ -473,7 +438,9 @@ def planner_provider_error_details(exc: Exception | None) -> dict[str, object]:
         details["body"] = redaction.copy_planner_value(dict(body))
     elif isinstance(body, str) and body:
         details["body"] = redact_credential_text(body)
-    if headers := _retry_headers(exc):
+    if getattr(provider_errors.transport_error(exc), "response_format", None) == "html":
+        details["responseFormat"] = "html"
+    if headers := provider_errors.retry_headers(exc):
         retry_after = headers.get("retry-after")
         if retry_after is not None:
             details["retryAfter"] = str(retry_after)[:40]

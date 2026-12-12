@@ -41,7 +41,7 @@ class TurnCompletion:
                     "phase": failure.get("phase"), "retryAttempts": failure.get("retryAttempts", 0),
                     **{key: failure[key] for key in ("retryDecision", "transportPhase") if key in failure},
                     **{key: detail[key] for key in ("statusCode", "providerCode", "providerMessage",
-                                                    "streamStatusCode", "retryAfter") if key in detail},
+                                                    "streamStatusCode", "retryAfter", "responseFormat") if key in detail},
                 }, essential=True)
             except Exception:  # A diagnostic sink cannot suppress the original error.
                 pass

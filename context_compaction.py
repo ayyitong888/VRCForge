@@ -14,6 +14,7 @@ from typing import Any, Callable, Collection, Mapping, Sequence
 
 from agent_receipt_facts import PACKAGE_TOOLS, PREFAB_TOOLS, avatar_descriptor_binding_facts, extract_receipt_facts
 from backend.compaction import completion_facts
+from backend.providers import errors as provider_errors
 
 from agent_handoff_graph import (
     HANDOFF_EDIT_CONTRACT,
@@ -1377,14 +1378,16 @@ def compaction_provider_error_kind(exc: Exception) -> tuple[str, bool]:
     message_status_match = re.search(r"\b(400|401|402|403|404|408|413|422|429|5\d\d)\b", message)
     if status_code is None and message_status_match:
         status_code = int(message_status_match.group(1))
+    if status_code in {401, 403}:
+        return "provider_auth", False
+    if status_code == 402 or provider_errors.credit_exhausted(exc):
+        return "provider_credit", False
+    if provider_errors.provider_no_more_retry(exc):
+        return "provider_error", False
     if status_code in {None, 400, 422} and any(term in message for term in (
             "context length", "context window", "context_length_exceeded", "maximum context")):
         return "provider_size", False
-    if status_code in {400, 401, 402, 403, 404, 413, 422}:
-        if status_code in {401, 403}:
-            return "provider_auth", False
-        if status_code == 402:
-            return "provider_credit", False
+    if status_code in {400, 404, 413, 422}:
         if status_code == 413:
             return "provider_size", False
         return "provider_request", False
@@ -1885,6 +1888,7 @@ def compact_context(
     within_request = planned_all if handoff else bool(prompts) and max(request_estimates) <= request_budget
     attempts = 0
     fallback_reason = "provider_unavailable"
+    provider_error = None
     summary = ""
     complete_summary = ""
     summary_source = "fallback"
@@ -1954,6 +1958,7 @@ def compact_context(
                     page_attempts = 0
                     continue
                 if not retryable or page_attempts >= MAX_PROVIDER_ATTEMPTS:
+                    provider_error = provider_errors.public_error_detail(exc)
                     break
                 sleep(0.05 * (2 ** (page_attempts - 1)))
                 continue
@@ -2171,6 +2176,8 @@ def compact_context(
     }
     if fallback_reason:
         result["fallbackReason"] = fallback_reason
+        if provider_error:
+            result["providerError"] = provider_error
     if native_narrative and summary:
         result["handoffNarrative"] = True
         if guidance_sources:

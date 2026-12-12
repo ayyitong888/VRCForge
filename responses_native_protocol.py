@@ -393,7 +393,7 @@ def stream_response(
                 stream_started = True
                 if activity_callback is not None:
                     activity_callback({"kind": "reasoning_activity"})
-            if event_type in {"error", "response.error", "response.failed"} or _value(terminal_response, "error"):
+            if is_failed_stream_event(event):
                 raise stream_failure(event, provider_label)
             if event_type == "response.incomplete":
                 details = _value(terminal_response, "incomplete_details") if terminal_response is not None else None
@@ -815,10 +815,16 @@ def _normalized_usage_details(value: Any) -> dict[str, Any]:
     return {key: copy.deepcopy(_value(value, key)) for key in keys if _value(value, key) is not None}
 
 
+def is_failed_stream_event(event: Any) -> bool:
+    response = _value(event, "response")
+    return bool(_value(event, "type") in {"error", "response.error", "response.failed"}
+                or _value(event, "error") or _value(response, "error") or _value(response, "status") == "failed")
+
+
 def stream_failure(event: Any, provider_label: str) -> RuntimeError:
     response = _value(event, "response")
     error = _value(response, "error") or _value(event, "error") or event
-    code = str(_value(error, "code") or "").strip()[:100]
+    code = str(_value(error, "code") or _value(event, "code") or "").strip()[:100]
     message = str(error if isinstance(error, str) else _value(error, "message") or "").strip()
     detail = ": ".join(part for part in (code, message[:240]) if part)
     suffix = f" ({detail})" if detail else ""
@@ -842,15 +848,15 @@ def stream_failure(event: Any, provider_label: str) -> RuntimeError:
             # not the HTTP response status returned by the SDK transport.
             setattr(failure, "stream_error_status_code", status_code)
             break
-    headers = _value(response, "headers") or _value(event, "headers")
-    if isinstance(headers, Mapping):
-        safe_headers = {}
-        for key in ("retry-after", "x-no-more-retry", "x-retry-metadata", "x-should-retry"):
-            value = headers.get(key)
-            if value is not None:
-                safe_headers[key] = str(value)[:80]
-        if safe_headers:
-            setattr(failure, "headers", safe_headers)
+    safe_headers = {}
+    for source in (error, response, event):
+        headers = _value(source, "headers")
+        if isinstance(headers, Mapping):
+            for key, value in headers.items():
+                if isinstance(key, str) and key.lower() in {"retry-after", "x-no-more-retry", "x-retry-metadata", "x-should-retry"}:
+                    safe_headers[key.lower()] = str(value)[:80]
+    if safe_headers:
+        failure.headers = safe_headers
     return failure
 
 

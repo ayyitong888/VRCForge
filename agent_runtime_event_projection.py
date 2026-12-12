@@ -199,7 +199,7 @@ def project_provider_failure(source: Mapping[str, Any], displayed: dict[str, Any
     saved = source[channel].get("detail")
     detail = upstream_detail(error)
     if isinstance(saved, Mapping):
-        for key in ("statusCode", "providerCode", "providerMessage", "streamStatusCode", "retryAfter"):
+        for key in ("statusCode", "providerCode", "providerMessage", "streamStatusCode", "retryAfter", "responseFormat"):
             if key in saved:
                 detail[key] = saved[key]
     if detail:

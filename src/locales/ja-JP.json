@@ -1013,6 +1013,7 @@
       "providerAuthFailedMessage": "設定でアカウントをつなぎ直すか、このモデルを使えるか確認してください。",
       "providerRequestFailedStatus": "メッセージを処理できませんでした",
       "providerRequestFailedMessage": "メッセージを短くするか、チャットの下で別のモデルを選んでください。",
+      "providerUnexpectedHtml": "モデルからの応答の代わりに HTML ページが返されました。",
       "missingFinalAnswerNotice": "返信が途中で終わりました。メッセージを送って続けられます。",
       "checkpointRestoreFailedMessage": "プロジェクトとバックアップを確認してから、復元をやり直すか決めてください。",
       "checkpointRestoreFailedStatus": "復元できませんでした"

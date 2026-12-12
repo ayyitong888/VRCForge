@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 import sys
+import pytest
 
 from vrchat_blendshape_agent import (
     LlmPlanResponse,
@@ -150,7 +151,8 @@ def test_google_native_incomplete_function_is_discarded_with_its_id():
     assert result.truncation["discardedToolCalls"][0]["reason"] == "tool_call_truncated"
 
 
-def test_messages_stream_executes_only_calls_with_content_block_stop(monkeypatch):
+@pytest.mark.parametrize("terminated,reason", [(True, "max_tokens"), (False, "max_tokens"), (False, "tool_use")])
+def test_messages_stream_executes_only_calls_with_content_block_stop(monkeypatch, terminated, reason):
     events = []
     final_blocks = []
     for index, name in enumerate(("read", "scan", "broken", "unclosed")):
@@ -164,6 +166,10 @@ def test_messages_stream_executes_only_calls_with_content_block_stop(monkeypatch
         if index < 3:
             events.append({"type": "content_block_stop", "index": index})
 
+    events.append({"type": "message_delta", "delta": {"stop_reason": reason}})
+    if terminated:
+        events.append({"type": "message_stop"})
+
     class FakeStream:
         def __enter__(self):
             self._events = iter(events)
@@ -176,7 +182,7 @@ def test_messages_stream_executes_only_calls_with_content_block_stop(monkeypatch
             return False
 
         def get_final_message(self):
-            return {"content": final_blocks, "stop_reason": "max_tokens", "usage": {}, "model": "claude-test"}
+            return {"content": final_blocks, "stop_reason": reason, "usage": {}, "model": "claude-test"}
 
     class FakeMessages:
         def stream(self, **payload):
@@ -210,11 +216,19 @@ def test_messages_stream_executes_only_calls_with_content_block_stop(monkeypatch
     config.gemini_thinking_level = ""
     config.llm_base_url = ""
     config.llm_sdk_max_retries = 0
-    result = request_anthropic_plan_with_metadata(
-        config, "", stream_callback=lambda _text: None,
-        native_messages=[{"role": "user", "content": "work"}],
-        native_tools=[{"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}],
-    )
+    def request():
+        return request_anthropic_plan_with_metadata(
+            config, "", stream_callback=lambda _text: None,
+            native_messages=[{"role": "user", "content": "work"}],
+            native_tools=[{"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}],
+        )
+
+    if not terminated:
+        with pytest.raises(RuntimeError, match="message_stop") as failure:
+            request()
+        assert isinstance(failure.value.__cause__, ConnectionError)
+        return
+    result = request()
     assert result.finish_reason == "length"
     assert [call["id"] for call in result.assistant_message["tool_calls"]] == ["call-0", "call-1", "call-2"]
     assert result.assistant_message["tool_calls"][2]["function"]["arguments"] == '{"path":'

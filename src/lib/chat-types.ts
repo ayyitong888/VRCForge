@@ -1,4 +1,4 @@
-import type { ChatToolDetailRef, AgentContextUsage, AgentMode, AgentRuntimeResponse, AgentShellResult, CompactionRecoveryEntry, RuntimeToolPagination, RuntimeTurnLineage, SubAgentRoute, SubAgentTask } from "./api";
+import type { ChatToolDetailRef, AgentContextUsage, AgentMode, AgentRuntimeResponse, AgentShellResult, CompactionRecoveryEntry, RuntimeProviderDetail, RuntimeToolPagination, RuntimeTurnLineage, SubAgentRoute, SubAgentTask } from "./api";
 import type { AgentRuntimePhase } from "./chat-streaming";
 
 export const SELECTED_TEXT_ATTACHMENT_NAME = "Selected text";
@@ -128,6 +128,7 @@ export type ChatCompactionState = {
   completedAt?: string;
   failureClass?: string;
   message?: string;
+  providerError?: RuntimeProviderDetail;
   /** Aggregated provider usage for compact attempts; never feeds contextUsageCache. */
   providerUsage?: AgentContextUsage;
 };

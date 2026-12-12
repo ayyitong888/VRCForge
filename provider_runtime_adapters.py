@@ -189,7 +189,7 @@ class _ResponsesRequestBase:
     def get_models(self) -> list[dict[str, Any]]:
         return []
 
-    def _client(self) -> Any:
+    def _client(self, *, streaming: bool = False) -> Any:
         kwargs: dict[str, Any] = {"api_key": self._api_key, "base_url": self._base_url}
         if self._max_retries is not None:
             kwargs["max_retries"] = self._max_retries
@@ -208,7 +208,7 @@ class _ResponsesRequestBase:
             follow_redirects=False,
             timeout=httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=10.0),
         )
-        kwargs.update(openai_auth(self._gateway, kwargs["http_client"], self._api_key))
+        kwargs.update(openai_auth(self._gateway, kwargs["http_client"], self._api_key, streaming=streaming))
         return OpenAI(**kwargs)
 
     def _empty_completion_error(self) -> str:
@@ -240,7 +240,7 @@ class _ResponsesRequestBase:
             payload["reasoning"] = {"effort": request.reasoning_effort}
         if request.max_output_tokens is not None:
             payload["max_output_tokens"] = request.max_output_tokens
-        client = self._client()
+        client = self._client(streaming=request.stream_callback is not None or request.mode == "probe")
         watcher_stop = threading.Event()
         cancel_watcher: threading.Thread | None = None
         if request.cancel_event is not None:
@@ -277,7 +277,7 @@ class _ResponsesRequestBase:
                         planner_mode=request.mode == "planner",
                     )
                 except RuntimeError as exc:
-                    if attempt != 0 or str(exc) != self._empty_completion_error():
+                    if request.mode == "probe" or attempt != 0 or str(exc) != self._empty_completion_error():
                         raise
             raise AssertionError("bounded Responses retry loop exhausted unexpectedly")
         finally:
@@ -406,7 +406,7 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
         if max_output_tokens is not None:
             payload["max_output_tokens"] = max_output_tokens
         response = stream_response(
-            self._client(), payload, cancel_event=cancel_event,
+            self._client(streaming=True), payload, cancel_event=cancel_event,
             stream_callback=stream_callback, activity_callback=stream_activity_callback,
             error_factory=ProviderResponseError, provider_label=self._provider_label,
         )
@@ -500,7 +500,7 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
         return json.dumps(arguments, ensure_ascii=False)
 
     def _consume_stream(self, stream: Any, callback: Callable[[str], None], *, planner_mode: bool, activity_callback: Callable[[dict[str, Any]], None] | None = None) -> ProviderRuntimeResponse:
-        from responses_native_protocol import stream_failure
+        from responses_native_protocol import is_failed_stream_event, stream_failure
 
         text_parts: list[str] = []
         tool_args: list[str] = []
@@ -530,7 +530,7 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
             if (event_type in {"response.function_call_arguments.delta", "response.function_call_arguments.done"}
                     or _value(_value(event, "item"), "type") in {"function_call", "reasoning"}):
                 stream_started = True
-            if event_type in {"error", "response.error", "response.failed"}:
+            if is_failed_stream_event(event):
                 failure = stream_failure(event, self._provider_label)
                 failure.stream_started = stream_started
                 raise failure
@@ -570,9 +570,7 @@ class _ResponsesProtocolAdapter(_ResponsesRequestBase):
                     event_type == "response.incomplete"
                     and str(_value(incomplete_details, "reason") or "").strip().lower() == "max_output_tokens"
                 )
-                if _value(final_response, "error") or (not truncated and (
-                    event_type == "response.incomplete" or _value(final_response, "status") == "failed"
-                )):
+                if event_type == "response.incomplete" and not truncated:
                     failure = stream_failure(event, self._provider_label)
                     failure.stream_started = stream_started
                     raise failure
