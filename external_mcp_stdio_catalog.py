@@ -119,7 +119,8 @@ class StdioToolCatalogue:
         # None shows a whole leaf; sets only select displayed definitions.
         self.displayed_tools: dict[str, set[str] | None] = {}
         self.tool_list_revision = 0
-        self.catalogue_backend_unavailable = False
+        self.poll_list_revisions = False
+        self._catalogue_disconnected = False
         # Each loaded leaf gets one handle per exposure until it unloads.
         self.activations: dict[tuple[str, str], _Activation] = {}
 
@@ -327,9 +328,19 @@ class StdioToolCatalogue:
         return tools
 
     def manifest_items(self, layer: str, names: list[str] | None = None) -> list[Mapping[str, Any]]:
-        manifest = self.bridge.manifest(layer, ["*"], names)
+        try:
+            manifest = self.bridge.manifest(layer, ["*"], names)
+        except OSError:
+            self._catalogue_disconnected = True
+            self.poll_list_revisions = False
+            raise
         if not isinstance(manifest, Mapping) or not isinstance(manifest.get("tools"), list):
             raise ValueError("Backend tool inventory is unavailable.")
+        if self._catalogue_disconnected:
+            # The first successful inventory after disconnection is the first
+            # point at which the router can refresh its notification baseline.
+            self._catalogue_disconnected = False
+            self.poll_list_revisions = True
         return [
             item for item in manifest["tools"]
             if isinstance(item, Mapping)
@@ -506,31 +517,23 @@ class StdioToolCatalogue:
         tools.extend(self.block_controls())
         tools.extend(self.prompt_controls())
         tools.extend(self.activation_tools(requested_exposure))
+        lookup_names = params.get("_lookupToolNames")
+        if not isinstance(lookup_names, list):
+            lookup_names = None
+        # Only STDIO owns these controls. Activated calls look up their actual
+        # target in invoke_activated_tool before dispatch.
+        self.poll_list_revisions = False
+        if lookup_names and len(lookup_names) == 1 and any(item["name"] == lookup_names[0] for item in tools):
+            return tools
         try:
-            # This authenticated, fresh manifest already checks availability.
-            # Full preflight remains an explicit tool, not two extra catalog reads.
-            lookup_names = params.get("_lookupToolNames")
-            manifest_tools = self.manifest_items(requested_exposure, lookup_names if isinstance(lookup_names, list) else None)
+            manifest_tools = self.manifest_items(requested_exposure, lookup_names)
         except Exception:
-            self.catalogue_backend_unavailable = True
-            # A per-call catalogue lookup is an authorization precondition:
-            # preserve backend availability failures so the standard router
-            # cannot misreport them as a missing/excluded Tool.  Plain
-            # tools/list remains usable offline and continues to expose only
-            # local discovery controls.
-            local_tool_names = {
-                str(item.get("name") or "")
-                for item in tools
-                if isinstance(item, Mapping)
-            }
-            if (
-                isinstance(lookup_names, list)
-                and lookup_names
-                and any(str(name) not in local_tool_names for name in lookup_names)
-            ):
+            # Only plain discovery can proceed offline. A target lookup is an
+            # authorization precondition and must preserve the backend error.
+            if lookup_names:
                 raise
             return tools
-        self.catalogue_backend_unavailable = False
+        self.poll_list_revisions = True
         for item in manifest_tools:
             name = str(item.get("name") or "").strip()
             block = self.item_owner(item)

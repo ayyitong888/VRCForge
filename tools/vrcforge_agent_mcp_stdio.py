@@ -686,11 +686,12 @@ class VRCForgeBridge:
             params["toolBlocks"] = list(tool_blocks)
         if tool_names is not None:
             params["_meta"] = {"io.vrcforge/toolNames": list(tool_names)}
-        return self._mcp_request(
-            "tools/list",
-            params,
-            token=token,
-        )
+        try:
+            return self._mcp_request("tools/list", params, token=token)
+        except OSError:
+            # A reconnected Gateway may have different resource and prompt lists.
+            self._response_list_revisions = None
+            raise
 
     def resources(self, *, cursor: str = "", page_size: int = 100) -> dict[str, Any]:
         token = self.require_token()
@@ -1019,8 +1020,8 @@ def run_stdio_server(
         return callback(uri)
 
     def resource_generation() -> int | None:
-        if catalogue.catalogue_backend_unavailable:
-            return None
+        if not catalogue.poll_list_revisions:
+            return (getattr(bridge, "_response_list_revisions", None) or {}).get("resources")
         callback = getattr(bridge, "resource_generation", None)
         return int(callback()) if callable(callback) else 0
 
@@ -1055,8 +1056,8 @@ def run_stdio_server(
         return projected
 
     def prompt_generation() -> str | None:
-        if catalogue.catalogue_backend_unavailable:
-            return None
+        if not catalogue.poll_list_revisions:
+            return (getattr(bridge, "_response_list_revisions", None) or {}).get("prompts")
         callback = getattr(bridge, "prompt_generation", None)
         return str(callback()) if callable(callback) else ""
 

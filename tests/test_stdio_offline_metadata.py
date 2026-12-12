@@ -21,7 +21,7 @@ def _router(monkeypatch, tmp_path):
     monkeypatch.setattr(bridge, "require_token", lambda: "fixture-token")
     calls = []
 
-    online = {"value": False, "resources": 0, "prompts": 0}
+    online = {"value": False, "resources": 0, "prompts": 0, "lookups": []}
 
     def request(*_args, **kwargs):
         calls.append(kwargs.get("payload", {}).get("method"))
@@ -29,7 +29,14 @@ def _router(monkeypatch, tmp_path):
         if not online["value"]:
             raise urllib.error.URLError("offline fixture")
         if method == "tools/list":
-            return {"result": {"tools": []}}
+            names = kwargs["payload"]["params"]["_meta"].get("io.vrcforge/toolNames")
+            online["lookups"].append(names)
+            return {"result": {"tools": [{
+                "name": "vrcforge_bind_execution_target", "inputSchema": {"type": "object"},
+                "_meta": {"toolBlock": "core", "permission": "ReadOnly"},
+            }]}}
+        if method == "tools/call":
+            return {"result": {"structuredContent": {"ok": True}}}
         if method == "resources/list":
             online["resources"] += 1
             return {"result": {"resources": [], "resourceGeneration": online["resources"]}}
@@ -90,5 +97,21 @@ def test_real_bridge_same_session_recovers_revision_notifications(monkeypatch, t
         "notifications/resources/list_changed",
         "notifications/prompts/list_changed",
     }
-    assert calls.count("resources/list") == 2
-    assert calls.count("prompts/list") == 2
+    # Reconnection is known only after discovery has fetched its catalogue.
+    assert online["lookups"] == [None, None]
+    assert calls.count("resources/list") == calls.count("prompts/list") == 1
+
+    calls.clear()
+    result = router.handle({
+        "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+        "params": {"name": "vrcforge_bind_execution_target", "arguments": {}},
+    })
+    assert not result["result"]["isError"]
+    assert online["lookups"][-1] == ["vrcforge_bind_execution_target"]
+    assert calls == [
+        "tools/list", "resources/list", "prompts/list", "tools/call", "resources/list", "prompts/list",
+    ]
+    assert {item["method"] for item in router.drain_notifications()} == {
+        "notifications/resources/list_changed",
+        "notifications/prompts/list_changed",
+    }
