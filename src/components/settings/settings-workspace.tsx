@@ -1,7 +1,7 @@
 import { Card } from "../ui/card";
 import { version as appVersion } from "../../../package.json";
 import { RefreshCw } from "lucide-react";
-import { type ComponentProps, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ComponentProps, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { SettingsSection } from "../../lib/app-view";
 import { focusSettingsSearchResult, type SettingsSearchSelection } from "../../lib/settings-search";
@@ -22,7 +22,6 @@ import { ChatSettingsSection } from "./chat-settings-section";
 import { PermissionsSettingsSection } from "./permissions-settings-section";
 import { DeveloperSettingsSection } from "./developer-settings-section";
 import { InstructionsSettingsSection } from "./instructions-settings-section";
-import { ModelsSettingsSection } from "./models-settings-section";
 
 export type ModelSettingsPanel = "subscription" | "api";
 
@@ -47,7 +46,12 @@ type SettingsWorkspaceProps = {
   permissions: Omit<ComponentProps<typeof PermissionsSettingsSection>, "runtimeConnected">;
   developer: Omit<ComponentProps<typeof DeveloperSettingsSection>, "diagnosticsStatus" | "savingAdvancedSettings" | "runtimeConnected">;
   instructions: ComponentProps<typeof InstructionsSettingsSection>;
-  models: Omit<ComponentProps<typeof ModelsSettingsSection>, "active" | "visibleProvider" | "setProviderPanel" | "endpoint" | "runtimeConnected" | "developerOptionsEnabled">;
+  apiProvider: string;
+  renderModels: (navigation: {
+    active: boolean;
+    visibleProvider: ModelSettingsPanel;
+    setProviderPanel: (panel: ModelSettingsPanel) => void;
+  }) => ReactNode;
   diagnostics: {
     diagnosticsStatus: DiagnosticsStatus | null;
     diagnosticsMessage: string;
@@ -85,9 +89,8 @@ export function SettingsWorkspace({
   onDeveloperOptionsChange,
   selectedProjectPath,
   memoryReviewRefreshSignal = 0,
-  general, chat, permissions, developer, instructions, models, diagnostics, connectors, storage,
+  general, chat, permissions, developer, instructions, apiProvider, renderModels, diagnostics, connectors, storage,
 }: SettingsWorkspaceProps) {
-  const { apiProvider } = models;
   const { t } = useTranslation();
   const settingsRoot = useRef<HTMLDivElement>(null);
   const focusedSearchSelection = useRef<SettingsSearchSelection | null>(null);
@@ -199,15 +202,7 @@ export function SettingsWorkspace({
           <PermissionsSettingsSection {...permissions} runtimeConnected={runtimeConnected} />
         ) : null}
 
-        <ModelsSettingsSection
-          {...models}
-          active={visibleSection === "models"}
-          visibleProvider={visibleProvider}
-          setProviderPanel={setProviderPanel}
-          endpoint={endpoint}
-          runtimeConnected={runtimeConnected}
-          developerOptionsEnabled={developerOptionsEnabled}
-        />
+        {renderModels({ active: visibleSection === "models", visibleProvider, setProviderPanel })}
 
         {visibleSection === "developer" && developerOptionsEnabled ? (
           <DeveloperSettingsSection

@@ -68,6 +68,19 @@ type VisionProfileSetupProps = {
   onClear: () => void;
 };
 
+function apiProviderOptions() {
+  return [
+    { value: "gemini", label: "Google AI Studio" },
+    { value: "anthropic", label: "Anthropic" },
+    { value: "openai", label: "OpenAI" },
+    { value: "deepseek", label: "DeepSeek" },
+    { value: "openrouter", label: "OpenRouter" },
+    { value: "ollama", label: "Ollama" },
+    { value: "vertexai", label: "Vertex AI" },
+    { value: "custom", label: i18n.t("provider.customEndpoint") },
+  ];
+}
+
 const PROVIDERS_REQUIRING_BASE_URL = ["openai", "deepseek", "openrouter", "ollama", "vertexai", "custom"];
 export function ProviderSetup({
   credentialsLocked = false,
@@ -103,6 +116,7 @@ export function ProviderSetup({
   onThinkingLevelChange,
   onSubmit,
 }: ProviderSetupProps) {
+  const mainProviderOptions = [...apiProviderOptions(), { value: "chatgpt", label: "ChatGPT" }];
   const requiresBaseUrl = PROVIDERS_REQUIRING_BASE_URL.includes(provider);
   const selectedModelInfo = models.find((item) => item.id === model);
   const catalogEfforts = selectedModelInfo?.reasoningEfforts;
@@ -143,17 +157,7 @@ export function ProviderSetup({
             value={provider}
             onValueChange={(value) => onProviderChange(value)}
             className="w-full"
-            options={[
-              { value: "gemini", label: "Google AI Studio" },
-              { value: "anthropic", label: "Anthropic" },
-              { value: "openai", label: "OpenAI" },
-              { value: "deepseek", label: "DeepSeek" },
-              { value: "openrouter", label: "OpenRouter" },
-              { value: "ollama", label: "Ollama" },
-              { value: "vertexai", label: "Vertex AI" },
-              { value: "custom", label: i18n.t("provider.customEndpoint") },
-              { value: "chatgpt", label: "ChatGPT" },
-            ]}
+            options={mainProviderOptions}
           />
         </SettingsFieldLabel>
       </Card>
@@ -168,17 +172,7 @@ export function ProviderSetup({
             value={provider}
             onValueChange={(value) => onProviderChange(value)}
             className="w-full"
-            options={[
-              { value: "gemini", label: "Google AI Studio" },
-              { value: "anthropic", label: "Anthropic" },
-              { value: "openai", label: "OpenAI" },
-              { value: "deepseek", label: "DeepSeek" },
-              { value: "openrouter", label: "OpenRouter" },
-              { value: "ollama", label: "Ollama" },
-              { value: "vertexai", label: "Vertex AI" },
-              { value: "custom", label: i18n.t("provider.customEndpoint") },
-              { value: "chatgpt", label: "ChatGPT" },
-            ]}
+            options={mainProviderOptions}
           />
           <div className="mt-2 flex flex-wrap gap-1.5">
             {capabilities.map((capability) => (
@@ -388,14 +382,7 @@ export function VisionProfileSetup({
             className="w-full"
             options={[
               { value: "", label: i18n.t("vision.notConfigured") },
-              { value: "gemini", label: "Google AI Studio" },
-              { value: "anthropic", label: "Anthropic" },
-              { value: "openai", label: "OpenAI" },
-              { value: "deepseek", label: "DeepSeek" },
-              { value: "openrouter", label: "OpenRouter" },
-              { value: "ollama", label: "Ollama" },
-              { value: "vertexai", label: "Vertex AI" },
-              { value: "custom", label: i18n.t("provider.customEndpoint") },
+              ...apiProviderOptions(),
             ]}
           />
         </SettingsFieldLabel>

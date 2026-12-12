@@ -28,16 +28,15 @@ assert.equal(keyState.hasSavedProviderKey(" GEMINI ", providerHistory), true);
 assert.equal(keyState.hasSavedProviderKey("deepseek", providerHistory), false);
 assert.equal(keyState.hasSavedProviderKey("", providerHistory), false);
 
-const [typesSource, hookSource, workspaceSource] = await Promise.all([
+const [typesSource, hookSource] = await Promise.all([
   read("src/lib/api/types.ts"),
-  read("src/hooks/use-provider-settings.ts"),
-  read("src/components/settings/models-settings-section.tsx"),
+  read("src/features/providers/use-provider-settings.ts"),
 ]);
 
 assert.match(typesSource, /savedKeyProviders\?: string\[\]/);
 assert.ok(hookSource.includes("hasSavedProviderKey(apiProvider, apiConfig, visionConfig)"));
 assert.ok(hookSource.includes("hasSavedProviderKey(visionProvider, visionConfig, apiConfig)"));
-assert.ok(workspaceSource.includes("hasSavedProviderKey(visionProvider, visionConfig)"));
+assert.ok(hookSource.includes("hasSavedProviderKey(visionProvider, visionConfig)"));
 assert.ok(!hookSource.includes("setApiKey(apiConfig.api_key"));
 assert.ok(!hookSource.includes("setVisionApiKey(visionConfig.api_key"));
 

@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const app = await readFile(path.join(root, "src/App.tsx"), "utf8");
-const providerHook = await readFile(path.join(root, "src/hooks/use-provider-settings.ts"), "utf8");
+const providerHook = await readFile(path.join(root, "src/features/providers/use-provider-settings.ts"), "utf8");
 
 const effectMatch = app.match(
   /useEffect\(\(\) => \{\s*(if \(showOnboarding && onboardingMinimized && providerSetupGuide && providerReadyForOnboarding\) \{[\s\S]*?\n\s*\})\s*\}, \[showOnboarding, onboardingMinimized, providerSetupGuide, providerReadyForOnboarding\]\);/,

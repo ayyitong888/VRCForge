@@ -13,7 +13,7 @@ const bundle = await build({
     import i18n from "i18next";
     import {initReactI18next} from "react-i18next";
     import en from "./src/locales/en-US.json";
-    import {useProviderSettings} from "./src/hooks/use-provider-settings";
+    import {useProviderSettings} from "./src/features/providers/use-provider-settings";
     i18n.use(initReactI18next).init({lng:"en-US",resources:{"en-US":{translation:en}}});
     function Fixture() {
       const query = new URLSearchParams(location.search);
@@ -22,16 +22,16 @@ const bundle = await build({
           api_type:query.get("protocol") || "auto",configured:true,apiKeyRequired:true,apiKeyPresent:true},
         startRuntime:async()=>location.origin,refresh:async()=>{},setError:()=>{}});
       return <main>
-        <input data-testid="model" value={hook.apiModel} onChange={e=>hook.setApiModel(e.target.value)}/>
-        <div data-testid="protocol">{hook.apiType}</div>
-        <div data-testid="error">{hook.modelsError}</div>
-        <div data-testid="loading">{String(hook.loadingModels)}</div>
-        <button data-testid="auto-on" onClick={()=>hook.handleProtocolAutoNegotiationChange(true)}>on</button>
-        <button data-testid="auto-off" onClick={()=>hook.handleProtocolAutoNegotiationChange(false)}>off</button>
-        <button data-testid="provider-change" onClick={()=>hook.handleProviderChange("gemini")}>provider</button>
-        <button data-testid="refresh" onClick={()=>void hook.loadModels()}>refresh</button>
-        <button data-testid="test" onClick={()=>void hook.runProviderTest("text")}>test</button>
-        <button data-testid="save" onClick={()=>void hook.saveApiProvider()}>save</button>
+        <input data-testid="model" value={hook.editor.api.model} onChange={e=>hook.editor.api.onModelChange(e.target.value)}/>
+        <div data-testid="protocol">{hook.editor.api.apiType}</div>
+        <div data-testid="error">{hook.editor.api.modelsError}</div>
+        <div data-testid="loading">{String(hook.editor.api.loadingModels)}</div>
+        <button data-testid="auto-on" onClick={()=>hook.editor.api.onProtocolAutoNegotiationChange(true)}>on</button>
+        <button data-testid="auto-off" onClick={()=>hook.editor.api.onProtocolAutoNegotiationChange(false)}>off</button>
+        <button data-testid="provider-change" onClick={()=>hook.editor.api.onProviderChange("gemini")}>provider</button>
+        <button data-testid="refresh" onClick={()=>void hook.editor.api.onLoadModels()}>refresh</button>
+        <button data-testid="test" onClick={()=>void hook.editor.api.onTestProvider("text")}>test</button>
+        <button data-testid="save" onClick={()=>void hook.editor.api.onSubmit()}>save</button>
       </main>;
     }
     createRoot(document.getElementById("root")).render(<Fixture/>);

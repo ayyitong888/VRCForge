@@ -1,21 +1,19 @@
-import { Card } from "../ui/card";
+import { Card } from "../../components/ui/card";
 import { ChevronDown, Eye, Sparkles } from "lucide-react";
-import type { FormEvent } from "react";
+import type { ProviderEditor } from "./use-provider-settings";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { fetchReasoningVariants } from "../../lib/api";
-import type { ProviderModelInfo, ProviderApiType, ProviderReasoningVariants, VisionConfig } from "../../lib/api";
-import { hasSavedProviderKey } from "../../lib/provider-key-state";
 import { cn } from "../../lib/utils";
-import { Badge } from "../ui/badge";
-import { Button } from "../ui/button";
-import { InputPredictionModelSetting } from "./input-prediction-model-setting";
-import { ProviderSetup, VisionProfileSetup } from "./provider-settings";
-import { ChatGptOAuthSettings } from "../../features/chatgpt-oauth/settings";
-import type { ChatGptOAuthModel } from "../../features/chatgpt-oauth/api";
-import { AppSelect } from "../ui/app-select";
+import { Badge } from "../../components/ui/badge";
+import { Button } from "../../components/ui/button";
+import { InputPredictionModelSetting } from "../../components/settings/input-prediction-model-setting";
+import { ProviderSetup, VisionProfileSetup } from "../../components/settings/provider-settings";
+import { ChatGptOAuthSettings } from "../chatgpt-oauth/settings";
+import type { ChatGptOAuthModel } from "../chatgpt-oauth/api";
+import { AppSelect } from "../../components/ui/app-select";
 
-import type { ModelSettingsPanel } from "./settings-workspace";
+import type { ModelSettingsPanel } from "../../components/settings/settings-workspace";
 
 type Props = {
   active: boolean;
@@ -24,125 +22,26 @@ type Props = {
   endpoint: string;
   developerOptionsEnabled: boolean;
   runtimeConnected: boolean;
-  providerConfigurationLocked?: boolean;
-  inputPredictionModel: string;
-  effectiveInputPredictionModel: string;
-  inputPredictionApiType: ProviderApiType;
-  inputPredictionReasoningEffort: string;
-  onInputPredictionReasoningChange: (effort: string) => void;
-  inputPredictionProvider?: string;
-  inputPredictionModelOptions: ProviderModelInfo[];
-  onSaveInputPredictionModel: (model: string) => void;
-  apiProvider: string;
-  apiKey: string;
-  apiBaseUrl: string;
-  apiModel: string;
-  apiType: ProviderApiType;
-  savedResolvedApiType?: Exclude<ProviderApiType, "auto">;
-  contextWindowRefreshKey?: string;
-  selectedModelCapabilities?: readonly string[];
-  selectedModelCapabilitySource?: string;
-  apiThinkingLevel: string;
-  reasoningVariants: ProviderReasoningVariants | null;
-  apiKeySaved: boolean;
-  apiConnectionSaved?: boolean;
-  savingApiConfig: boolean;
-  modelOptions: ProviderModelInfo[];
-  loadingModels: boolean;
-  modelsError: string;
-  testingProvider: string;
-  providerTestMessage: string;
-  providerTestPassed: boolean;
-  visionConfig?: VisionConfig;
-  visionProvider: string;
-  visionApiKey: string;
-  visionBaseUrl: string;
-  visionModel: string;
-  visionEnabled: boolean;
-  savingVisionConfig: boolean;
-  onLoadModels: () => void;
-  onProviderTest: (capability: "text" | "structured" | "vision") => void;
-  onProviderConfigChanged: () => Promise<void> | void;
-  onProviderChange: (value: string) => void;
-  onApiKeyChange: (value: string) => void;
-  onApiBaseUrlChange: (value: string) => void;
-  onApiModelChange: (value: string) => void;
-  onProtocolAutoNegotiationChange: (enabled: boolean) => void;
-  onApiTypeChange: (value: ProviderApiType) => void;
-  onApiThinkingLevelChange: (value: string) => void;
-  onSaveApiProvider: (event?: FormEvent) => void;
-  onVisionProviderChange: (value: string) => void;
-  onVisionApiKeyChange: (value: string) => void;
-  onVisionBaseUrlChange: (value: string) => void;
-  onVisionModelChange: (value: string) => void;
-  onVisionEnabledChange: (value: boolean) => void;
-  onSaveVisionProfile: (event?: FormEvent) => void;
-  onClearVisionProfile: () => void;
+  editor: ProviderEditor;
+  chatRunSending: boolean;
+  contextLimit?: number;
 };
 
 export function ModelsSettingsSection({
-  active, visibleProvider, setProviderPanel,
-  endpoint,
-  developerOptionsEnabled,
-  runtimeConnected,
-  providerConfigurationLocked = false,
-  inputPredictionModel = "",
-  effectiveInputPredictionModel = "",
-  inputPredictionApiType = "auto",
-  inputPredictionReasoningEffort = "",
-  onInputPredictionReasoningChange,
-  inputPredictionProvider,
-  inputPredictionModelOptions = [],
-  onSaveInputPredictionModel,
-  apiProvider,
-  apiKey,
-  apiBaseUrl,
-  apiModel,
-  apiType,
-  savedResolvedApiType,
-  contextWindowRefreshKey,
-  selectedModelCapabilities,
-  selectedModelCapabilitySource,
-  apiThinkingLevel,
-  reasoningVariants,
-  apiKeySaved,
-  apiConnectionSaved,
-  savingApiConfig,
-  modelOptions,
-  loadingModels,
-  modelsError,
-  testingProvider,
-  providerTestMessage,
-  providerTestPassed,
-  visionConfig,
-  visionProvider,
-  visionApiKey,
-  visionBaseUrl,
-  visionModel,
-  visionEnabled,
-  savingVisionConfig,
-  onLoadModels,
-  onProviderTest,
-  onProviderConfigChanged,
-  onProviderChange,
-  onApiKeyChange,
-  onApiBaseUrlChange,
-  onApiModelChange,
-  onProtocolAutoNegotiationChange,
-  onApiTypeChange,
-  onApiThinkingLevelChange,
-  onSaveApiProvider,
-  onVisionProviderChange,
-  onVisionApiKeyChange,
-  onVisionBaseUrlChange,
-  onVisionModelChange,
-  onVisionEnabledChange,
-  onSaveVisionProfile,
-  onClearVisionProfile,
+  active, visibleProvider, setProviderPanel, endpoint, developerOptionsEnabled,
+  runtimeConnected, editor, chatRunSending, contextLimit,
 }: Props) {
+  const { api, oauth, vision, visionActive } = editor;
+  const {
+    inputPredictionModel, effectiveInputPredictionModel, inputPredictionApiType,
+    inputPredictionReasoningEffort, onInputPredictionReasoningChange, inputPredictionProvider,
+    inputPredictionModelOptions, onSaveInputPredictionModel,
+  } = editor.prediction;
+  const providerConfigurationLocked = chatRunSending || editor.runtimeLocked;
+  const contextWindowRefreshKey = JSON.stringify([...editor.contextWindow, contextLimit]);
   const { t } = useTranslation();
   const [activeChatGptModels, setActiveChatGptModels] = useState<ChatGptOAuthModel[]>([]);
-  const completionProvider = inputPredictionProvider ?? apiProvider;
+  const completionProvider = inputPredictionProvider;
   const completionModelOptions = completionProvider === "chatgpt"
     ? activeChatGptModels.map(({ id, name }) => ({ id, label: name }))
     : inputPredictionModelOptions;
@@ -167,7 +66,6 @@ export function ModelsSettingsSection({
     : completionCatalogEfforts !== undefined
       ? [...new Set([...(completionApiModel?.reasoningDisabledSupported ? ["none"] : []), ...completionCatalogEfforts])]
       : completionVariants?.scope === completionReasoningScope ? completionVariants.efforts : [];
-  const visionKeySaved = hasSavedProviderKey(visionProvider, visionConfig);
   if (!active) return null;
   return (
     <section className="pb-6">
@@ -196,20 +94,13 @@ export function ModelsSettingsSection({
       </div>
       <div className="mt-4 min-w-0">
         <div id="subscription-model-settings" data-settings-panel="account" hidden={visibleProvider !== "subscription"}
-          data-onboarding-provider={visibleProvider === "subscription" && apiProvider === "chatgpt" ? "connection" : undefined}>
+          data-onboarding-provider={visibleProvider === "subscription" && api.provider === "chatgpt" ? "connection" : undefined}>
           <ChatGptOAuthSettings
             credentialsLocked={providerConfigurationLocked}
             endpoint={endpoint}
             runtimeConnected={runtimeConnected}
-            apiProvider={apiProvider}
-            apiModel={apiModel}
-            savingApiConfig={savingApiConfig}
-            testingProvider={testingProvider}
-            providerTestMessage={providerTestMessage}
-            providerTestPassed={providerTestPassed}
+            {...oauth}
             developerOptionsEnabled={developerOptionsEnabled}
-            onTestProvider={onProviderTest}
-            onProviderConfigChanged={onProviderConfigChanged}
             onActiveModelsChange={setActiveChatGptModels}
             contextWindowVisible={visibleProvider === "subscription"}
             contextWindowRefreshKey={contextWindowRefreshKey}
@@ -219,37 +110,11 @@ export function ModelsSettingsSection({
           {visibleProvider === "api" ? (
             <ProviderSetup
               endpoint={endpoint}
-              credentialsLocked={providerConfigurationLocked && Boolean(apiConnectionSaved || apiKeySaved)}
-              provider={apiProvider}
-              apiKey={apiKey}
-              baseUrl={apiBaseUrl}
-              model={apiModel}
-              apiType={apiType}
-              savedResolvedApiType={savedResolvedApiType}
+              {...api}
+              credentialsLocked={providerConfigurationLocked && (editor.apiConnectionSaved || api.keySaved)}
               contextWindowRefreshKey={contextWindowRefreshKey}
-              modelCapabilities={selectedModelCapabilities}
-              capabilitySource={selectedModelCapabilitySource}
-              thinkingLevel={apiThinkingLevel}
-              reasoningVariants={reasoningVariants}
-              saving={savingApiConfig}
-              models={modelOptions}
-              loadingModels={loadingModels}
-              modelsError={modelsError}
-              testingProvider={testingProvider}
-              providerTestMessage={providerTestMessage}
               runtimeConnected={runtimeConnected}
-              keySaved={apiKeySaved}
-              providerPickerOnly={apiProvider === "chatgpt"}
-              onLoadModels={onLoadModels}
-              onTestProvider={onProviderTest}
-              onProviderChange={onProviderChange}
-              onApiKeyChange={onApiKeyChange}
-              onBaseUrlChange={onApiBaseUrlChange}
-              onModelChange={onApiModelChange}
-              onProtocolAutoNegotiationChange={onProtocolAutoNegotiationChange}
-              onApiTypeChange={onApiTypeChange}
-              onThinkingLevelChange={onApiThinkingLevelChange}
-              onSubmit={onSaveApiProvider}
+              providerPickerOnly={api.provider === "chatgpt"}
             />
           ) : null}
         </div>
@@ -258,31 +123,14 @@ export function ModelsSettingsSection({
         <summary className="flex min-w-0 cursor-pointer list-none flex-wrap items-center gap-2 rounded-md py-3 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
           <Eye className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           <span>{t("settings.visionProfile")}</span>
-          <Badge tone={visionConfig?.configured && visionConfig.enabled ? "ok" : "muted"} className="h-6 shrink-0">
-            {t(visionConfig?.configured && visionConfig.enabled ? "vision.statusActive" : "settings.visionUsesChatModel")}
+          <Badge tone={visionActive ? "ok" : "muted"} className="h-6 shrink-0">
+            {t(visionActive ? "vision.statusActive" : "settings.visionUsesChatModel")}
           </Badge>
           <ChevronDown className="ml-auto h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-150 ease-out-quart group-open:rotate-180" aria-hidden="true" />
         </summary>
         <div className="border-t border-border py-4">
           <p className="mb-4 text-sm text-muted-foreground">{t("settings.visionProfileDesc")}</p>
-          <VisionProfileSetup
-            provider={visionProvider}
-            apiKey={visionApiKey}
-            baseUrl={visionBaseUrl}
-            model={visionModel}
-            enabled={visionEnabled}
-            saving={savingVisionConfig}
-            runtimeConnected={runtimeConnected}
-            keySaved={visionKeySaved}
-            configured={Boolean(visionConfig?.provider)}
-            onProviderChange={onVisionProviderChange}
-            onApiKeyChange={onVisionApiKeyChange}
-            onBaseUrlChange={onVisionBaseUrlChange}
-            onModelChange={onVisionModelChange}
-            onEnabledChange={onVisionEnabledChange}
-            onSubmit={onSaveVisionProfile}
-            onClear={onClearVisionProfile}
-          />
+          <VisionProfileSetup {...vision} runtimeConnected={runtimeConnected} />
         </div>
       </Card>
       <Card as="details" className="group mt-3 px-4" data-settings-panel="input-prediction-model">

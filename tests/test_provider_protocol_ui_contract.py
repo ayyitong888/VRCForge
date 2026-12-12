@@ -5,7 +5,7 @@ from pathlib import Path
 
 def test_provider_ui_separates_auto_negotiation_from_real_models() -> None:
     settings = Path("src/components/settings/provider-settings.tsx").read_text(encoding="utf-8")
-    hook = Path("src/hooks/use-provider-settings.ts").read_text(encoding="utf-8")
+    hook = Path("src/features/providers/use-provider-settings.ts").read_text(encoding="utf-8")
     api = Path("src/lib/api/app.ts").read_text(encoding="utf-8")
 
     assert 'id: "deepseek-auto"' not in settings

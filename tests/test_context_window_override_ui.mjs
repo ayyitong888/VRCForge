@@ -12,7 +12,7 @@ test("both model settings panels share exact window editing and keep the default
     read("src/components/settings/provider-settings.tsx"),
     read("src/features/chatgpt-oauth/settings.tsx"),
     read("src/components/settings/model-context-window-setting.tsx"),
-    read("src/hooks/use-provider-settings.ts"),
+    read("src/features/providers/use-provider-settings.ts"),
     read("src/App.tsx"),
     read("src/lib/api/app.ts"),
   ]);
@@ -28,13 +28,7 @@ test("both model settings panels share exact window editing and keep the default
   assert.match(app, /contextWindowSource === "default"\s*\? undefined : apiConfig\?\.effectiveContextWindow/);
 });
 
-test("DeepSeek remains selectable in both main and dedicated vision lanes", async () => {
-  const [settings, zh] = await Promise.all([
-    read("src/components/settings/provider-settings.tsx"),
-    read("src/locales/zh-CN.json"),
-  ]);
-
-  // Both main-provider entry points and the dedicated vision lane use this option.
-  assert.equal((settings.match(/\{ value: "deepseek", label: "DeepSeek" \}/g) || []).length, 3);
+test("the dedicated vision description does not assume DeepSeek lacks vision", async () => {
+  const zh = await read("src/locales/zh-CN.json");
   assert.doesNotMatch(zh, /主模型无法识图（如 DeepSeek）/);
 });

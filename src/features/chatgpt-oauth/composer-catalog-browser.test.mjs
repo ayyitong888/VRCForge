@@ -17,7 +17,7 @@ const bundle = await build({
       import i18n from "i18next";
       import { initReactI18next } from "react-i18next";
       import english from "./src/locales/en-US.json";
-      import { useProviderSettings } from "./src/hooks/use-provider-settings";
+      import { useProviderSettings } from "./src/features/providers/use-provider-settings";
       import { ChatGptOAuthComposerReasoningControl } from "./src/features/chatgpt-oauth/composer-reasoning-control";
       await i18n.use(initReactI18next).init({ lng: "en-US", resources: { "en-US": { translation: english } } });
       const endpoint = location.origin;

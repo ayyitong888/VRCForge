@@ -17,7 +17,7 @@ const bundle = await build({
     import { initializeI18n } from "./src/i18n";
     import { ProviderSetup, VisionProfileSetup } from "./src/components/settings/provider-settings";
     import { ChatGptOAuthSettings } from "./src/features/chatgpt-oauth/settings";
-    import { useProviderSettings } from "./src/hooks/use-provider-settings";
+    import { useProviderSettings } from "./src/features/providers/use-provider-settings";
 
     function Fixture() {
       const [apiConfig, setApiConfig] = useState(${JSON.stringify(saved)});
@@ -28,33 +28,15 @@ const bundle = await build({
         setVisionConfig(payload.visionConfig);
       };
       useEffect(() => { void refresh(); }, []);
-      const h = useProviderSettings({
+      const { editor: h } = useProviderSettings({
         endpoint: location.origin, runtimeConnected: true, apiConfig, visionConfig, startRuntime: async () => location.origin,
         refresh, setError: console.error,
       });
       return <>
-        <section id="api"><ProviderSetup
-          endpoint={location.origin}
-          provider={h.apiProvider} apiKey={h.apiKey} baseUrl={h.apiBaseUrl} model={h.apiModel}
-          apiType={h.apiType} savedResolvedApiType={apiConfig.resolvedApiType}
-          thinkingLevel={h.apiThinkingLevel} reasoningVariants={h.reasoningVariants}
-          saving={h.savingApiConfig} models={h.modelOptions} loadingModels={h.loadingModels}
-          modelsError={h.modelsError} testingProvider={h.testingProvider} providerTestMessage={h.providerTestMessage}
-          runtimeConnected keySaved={h.apiKeySaved} onLoadModels={h.loadModels} onTestProvider={h.runProviderTest}
-          onProviderChange={h.handleProviderChange} onApiKeyChange={h.setApiKey} onBaseUrlChange={h.setApiBaseUrl}
-          onModelChange={h.setApiModel} onProtocolAutoNegotiationChange={h.handleProtocolAutoNegotiationChange}
-          onApiTypeChange={h.setApiType}
-          onThinkingLevelChange={h.setApiThinkingLevel} onSubmit={h.saveApiProvider} /></section>
-        <section id="oauth"><ChatGptOAuthSettings endpoint={location.origin} runtimeConnected apiProvider={h.apiProvider}
-          apiModel={h.apiModel} savingApiConfig={h.savingApiConfig} testingProvider={h.testingProvider}
-          providerTestMessage="" providerTestPassed={false} developerOptionsEnabled={false}
-          onTestProvider={h.runProviderTest} onProviderConfigChanged={refresh} /></section>
-        <section id="vision"><VisionProfileSetup
-          provider={h.visionProvider} apiKey={h.visionApiKey} baseUrl={h.visionBaseUrl} model={h.visionModel}
-          enabled={h.visionEnabled} saving={h.savingVisionConfig} runtimeConnected keySaved={visionConfig?.apiKeyPresent}
-          onProviderChange={h.handleVisionProviderChange} onApiKeyChange={h.setVisionApiKey}
-          onBaseUrlChange={h.setVisionBaseUrl} onModelChange={h.setVisionModel} onEnabledChange={h.setVisionEnabled}
-          onSubmit={h.saveVisionProfile} onClear={h.clearVisionProfile} /></section>
+        <section id="picker"><ProviderSetup {...h.api} provider="chatgpt" providerPickerOnly /></section>
+        <section id="api"><ProviderSetup {...h.api} endpoint={location.origin} runtimeConnected /></section>
+        <section id="oauth"><ChatGptOAuthSettings {...h.oauth} endpoint={location.origin} runtimeConnected developerOptionsEnabled={false} /></section>
+        <section id="vision"><VisionProfileSetup {...h.vision} runtimeConnected /></section>
       </>;
     }
     void initializeI18n().then(() => createRoot(document.getElementById("root")).render(<Fixture />));
@@ -131,6 +113,13 @@ try {
   const page = await browser.newPage({ locale: "en-US" });
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   const api = page.locator("#api");
+  for (const selector of ["#picker", "#api", "#vision"]) {
+    const picker = page.locator(selector).getByRole("combobox").first();
+    await picker.click();
+    await page.getByRole("option", { name: "DeepSeek", exact: true }).waitFor();
+    assert.equal(await page.getByRole("option", { name: "ChatGPT", exact: true }).count(), selector === "#vision" ? 0 : 1);
+    await page.keyboard.press("Escape");
+  }
   const capacity = api.getByRole("textbox", { name: "Context window in tokens" });
   const apiSaveWindow = api.getByRole("button", { name: "Save context window" });
   const apiResetWindow = api.getByRole("button", { name: "Restore automatic window" });

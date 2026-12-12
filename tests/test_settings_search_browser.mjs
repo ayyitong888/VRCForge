@@ -20,6 +20,7 @@ import tw from './src/locales/zh-TW.json';
 import ja from './src/locales/ja-JP.json';
 import { AppSidebar } from './src/components/sidebar/app-sidebar';
 import { useSettingsNavigation } from './src/hooks/use-settings-navigation';
+import { ModelsSettingsSection } from './src/features/providers/models-settings-section';
 import { SettingsWorkspace } from './src/components/settings/settings-workspace';
 import { DEFAULT_THEME_CUSTOMIZATION } from './src/lib/theme-customization';
 import { loadInputPredictionModels, persistInputPredictionModels } from './src/lib/app-preferences';
@@ -40,15 +41,6 @@ const props = {
  storage:{status:null,loading:false,isDesktop:false,limitInput:'0',onLimitInputChange:mutate,onSaveLimit:mutate,onOpenFolder:mutate,onPickDirectory:mutate,onDeleteSelected:mutate,onRelocate:mutate},
  instructions:{agentNotes:'fixture-private-notes',agentNotesLoaded:true,agentNotesPath:'',notesMessage:'',savingNotes:false,onSaveNotes:mutate,onAgentNotesChange:mutate},
 };
-const modelDefaults = {
- apiKey:'fixture-secret-value',apiBaseUrl:'',apiType:'openai',apiKeySaved:false,savingApiConfig:false,
- loadingModels:false,modelsError:'',testingProvider:'',providerTestMessage:'',providerTestPassed:false,
- visionApiKey:'',visionBaseUrl:'',visionModel:'',savingVisionConfig:false,
- onLoadModels:mutate,onProviderTest:mutate,onProviderConfigChanged:mutate,onProviderChange:mutate,onApiKeyChange:mutate,
- onApiBaseUrlChange:mutate,onProtocolAutoNegotiationChange:mutate,onApiTypeChange:mutate,onInputPredictionReasoningChange:mutate,
- onVisionProviderChange:mutate,onVisionApiKeyChange:mutate,onVisionBaseUrlChange:mutate,onVisionModelChange:mutate,
- onVisionEnabledChange:mutate,onSaveVisionProfile:mutate,onClearVisionProfile:mutate,
-};
 function Fixture() {
  const [developer,setDeveloper] = useState(false);
  const {activeSettingsSection:section,settingsSearchSelection:selection,openSettingsSection,selectSettingsSearchResult:select} =
@@ -67,20 +59,33 @@ function Fixture() {
   projectItems={[]} chatSidebar={{temporaryChats:[],testChats:[],projectChatsByPath:new Map()}}
   onOpenSettingsSection={openSettingsSection} onSelectSettingsSearchResult={select} onBackFromSettings={()=>{}} />
  <SettingsWorkspace {...props} runtimeConnected={running} activeSection={section} developerOptionsEnabled={developer}
-  searchSelection={selection} onSectionChange={openSettingsSection} models={{
-   ...modelDefaults, apiConnectionSaved:apiProvider === 'openai', providerConfigurationLocked:running,
-   modelOptions:[{id:'a-model'},{id:'b-model'}], apiModel:model, apiThinkingLevel:"high",
-   inputPredictionProvider:apiProvider, inputPredictionModel:predictionModels[apiProvider] || "",
-   inputPredictionModelOptions:apiProvider === "custom" ? [] : [{id:'api-fast',label:'API Fast'}],
-   onSaveInputPredictionModel:model=>{
-    const next = {...predictionModels,[apiProvider]:model};
-    setPredictionModels(next);
-    persistInputPredictionModels(next);
-   },
-   reasoningVariants:{variants:[{key:'high',displayKey:'provider.reasoning_high'},{key:'low',displayKey:'provider.reasoning_low'}]},
-   onApiModelChange:model=>{window.pickedModel=model;setModel(model);},onApiThinkingLevelChange:effort=>{window.pickedEffort=effort;},
-   onSaveApiProvider:e=>{e.preventDefault();window.savedSelection=true;},apiProvider,visionProvider,visionEnabled,
-  }}/>
+  searchSelection={selection} onSectionChange={openSettingsSection} apiProvider={apiProvider}
+  renderModels={navigation=><ModelsSettingsSection {...navigation} endpoint={location.origin}
+   runtimeConnected={running} developerOptionsEnabled={developer} chatRunSending={running} editor={{
+    apiConnectionSaved:apiProvider === 'openai', runtimeLocked:running, contextWindow:[],
+    api:{provider:apiProvider, apiKey:'fixture-secret-value',baseUrl:'',apiType:'openai',keySaved:false,saving:false,
+      loadingModels:false,modelsError:'',testingProvider:'',providerTestMessage:'',
+      models:[{id:'a-model'},{id:'b-model'}], model, thinkingLevel:"high",
+      reasoningVariants:{variants:[{key:'high',displayKey:'provider.reasoning_high'},{key:'low',displayKey:'provider.reasoning_low'}]},
+      onLoadModels:mutate,onTestProvider:mutate,onProviderChange:mutate,onApiKeyChange:mutate,
+      onBaseUrlChange:mutate,onProtocolAutoNegotiationChange:mutate,onApiTypeChange:mutate,
+      onModelChange:model=>{window.pickedModel=model;setModel(model);},onThinkingLevelChange:effort=>{window.pickedEffort=effort;},
+      onSubmit:e=>{e.preventDefault();window.savedSelection=true;}},
+    oauth:{apiProvider,apiModel:model,savingApiConfig:false,testingProvider:'',providerTestMessage:'',providerTestPassed:false,
+      onTestProvider:mutate,onProviderConfigChanged:mutate},
+    vision:{provider:visionProvider, enabled:visionEnabled,apiKey:'',baseUrl:'',model:'',saving:false,
+      onProviderChange:mutate,onApiKeyChange:mutate,onBaseUrlChange:mutate,onModelChange:mutate,
+      onEnabledChange:mutate,onSubmit:mutate,onClear:mutate},
+    prediction:{effectiveInputPredictionModel:"",inputPredictionReasoningEffort:"",inputPredictionApiType:"auto",
+      inputPredictionProvider:apiProvider,inputPredictionModel:predictionModels[apiProvider] || "",
+      inputPredictionModelOptions:apiProvider === "custom" ? [] : [{id:'api-fast',label:'API Fast'}],
+      onInputPredictionReasoningChange:mutate,
+      onSaveInputPredictionModel:model=>{
+        const next = {...predictionModels,[apiProvider]:model};
+        setPredictionModels(next);
+        persistInputPredictionModels(next);
+      }},
+   }}/>} />
  </div>;
 }
 createRoot(document.getElementById('root')).render(<Fixture/>);

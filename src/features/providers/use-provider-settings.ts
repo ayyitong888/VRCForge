@@ -1,3 +1,5 @@
+import { findProviderModelInfo, normalizeProviderForContext } from "../../lib/conversation-utils";
+import { usePredictionModelPreferences } from "./use-prediction-model-preferences";
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -10,10 +12,10 @@ import {
   testProviderCapability,
   updateApiConfig,
   updateVisionConfig,
-} from "../lib/api";
-import { defaultBaseUrlForProvider, defaultModelForProvider, providerDisplayName, providerNeedsApiKey } from "../lib/provider-ui";
-import { hasSavedProviderKey } from "../lib/provider-key-state";
-import { hasExplicitProviderModel, protocolForModelChange, supportedApiTypeOptions } from "../lib/provider-protocol-options";
+} from "../../lib/api";
+import { defaultBaseUrlForProvider, defaultModelForProvider, providerDisplayName, providerNeedsApiKey } from "../../lib/provider-ui";
+import { hasSavedProviderKey } from "../../lib/provider-key-state";
+import { hasExplicitProviderModel, protocolForModelChange, supportedApiTypeOptions } from "../../lib/provider-protocol-options";
 
 type ApiConfig = AppBootstrap["apiConfig"];
 type VisionConfig = AppBootstrap["visionConfig"];
@@ -180,10 +182,10 @@ export function useProviderSettings({
   }, [visionConfig?.provider, visionConfig?.base_url, visionConfig?.model, visionConfig?.enabled]);
 
   const apiKeySaved = hasSavedProviderKey(apiProvider, apiConfig, visionConfig);
-  const savedProvider = apiConfig?.provider || apiProvider;
+  const savedProvider = apiConfig?.provider || "gemini";
   const savedProviderLabel = apiConfig?.providerLabel || providerDisplayName(savedProvider);
-  const savedModel = apiConfig?.model || apiModel || defaultModelForProvider(savedProvider);
-  const savedBaseUrl = apiConfig?.base_url || apiBaseUrl;
+  const savedModel = apiConfig?.model || defaultModelForProvider(savedProvider);
+  const savedBaseUrl = apiConfig?.base_url || "";
   const providerConfigured = runtimeConnected && apiConfig?.configured === true;
   const providerSnapshot: ProviderSnapshot = {
     provider: savedProvider,
@@ -191,7 +193,7 @@ export function useProviderSettings({
     model: savedModel,
   };
   const persistedProviderFingerprint = apiConfig
-    ? providerFingerprint({ provider: apiConfig.provider || "gemini", baseUrl: apiConfig.base_url || "", model: apiConfig.model || defaultModelForProvider(apiConfig.provider || "gemini"), apiType: apiConfig.api_type || apiConfig.apiType || "auto" })
+    ? providerFingerprint({ provider: savedProvider, baseUrl: savedBaseUrl, model: savedModel, apiType: apiConfig.api_type || apiConfig.apiType || "auto" })
     : "";
   const persistedProviderConfigured = apiConfig?.configured === true;
   const credentialFingerprint = apiConfig?.credentialFingerprint;
@@ -524,61 +526,79 @@ export function useProviderSettings({
     && apiConfig?.credentialFingerprint !== undefined
     && providerTestCredentialFingerprint === apiConfig.credentialFingerprint;
 
+  const predictionProvider = normalizeProviderForContext(savedProvider);
+  const savedModels = modelOptionsScope
+    && normalizeProviderForContext(modelOptionsScope.provider) === predictionProvider
+    && modelOptionsScope.baseUrl.trim() === savedBaseUrl.trim() ? modelOptions : [];
+  const prediction = usePredictionModelPreferences(predictionProvider, savedModel);
+
   return {
-    apiProvider,
-    setApiProvider,
-    apiKey,
-    setApiKey: handleApiKeyChange,
-    apiBaseUrl,
-    setApiBaseUrl: handleApiBaseUrlChange,
-    apiModel,
-    setApiModel: handleApiModelChange,
-    apiType,
-    setApiType: handleApiTypeChange,
-    selectedModelCapabilities,
-    selectedModelCapabilitySource,
-    apiThinkingLevel,
-    setApiThinkingLevel: handleApiThinkingLevelChange,
-    reasoningVariants,
-    apiKeySaved,
-    savingApiConfig,
-    modelOptions,
-    modelOptionsScope,
-    loadingModels,
-    modelsError,
-    testingProvider,
-    providerTestMessage,
+    providerConfigured,
+    providerSnapshot,
+    currentModelInfo: findProviderModelInfo(savedModels, savedModel),
+    effectivePredictionModel: prediction.effectiveInputPredictionModel,
+    predictionReasoningEffort: prediction.inputPredictionReasoningEffort,
     providerConnectedAt,
     providerRuntimeConnectedAt: runtimeProviderEvidence?.scope === runtimeProviderScope ? runtimeProviderEvidence.connectedAt : 0,
     bindRuntimeProviderConnection,
-    providerTestPassed: providerTestPassed && providerTestFingerprint === providerFingerprint({ provider: apiProvider, baseUrl: apiBaseUrl, model: apiModel, apiType }) && providerTestEndpoint === endpoint,
     providerTestPassedForPersistedConfig: persistedProviderTestPassed,
     providerReadyForOnboarding: persistedProviderTestPassed,
-    visionProvider,
-    setVisionProvider,
-    visionApiKey,
-    setVisionApiKey,
-    visionBaseUrl,
-    setVisionBaseUrl,
-    visionModel,
-    setVisionModel: handleVisionModelChange,
-    visionEnabled,
-    setVisionEnabled,
-    savingVisionConfig,
-    savedProviderLabel,
-    savedBaseUrl,
-    providerConfigured,
-    providerSnapshot,
-    saveApiProvider,
-    handleProviderChange,
-    handleProtocolAutoNegotiationChange,
-    handleVisionProviderChange,
-    saveVisionProfile,
-    clearVisionProfile,
-    loadModels,
-    runProviderTest,
+    providerTestAttempted: Boolean(providerTestMessage.trim()),
+    testAgentConnection: () => void runProviderTest("text"),
+    editor: {
+      runtimeLocked: Boolean(apiConfig?.runtimeLocked),
+      contextWindow: [apiConfig?.contextWindowSource, apiConfig?.effectiveContextWindow, apiConfig?.contextWindow],
+      prediction: {
+        ...prediction,
+        inputPredictionApiType: apiConfig?.api_type ?? apiConfig?.apiType ?? "auto",
+        inputPredictionProvider: savedProvider,
+        inputPredictionModelOptions: savedModels,
+      },
+      apiConnectionSaved: Boolean(apiConfig?.configured && apiConfig.provider === apiProvider
+        || apiConfig?.savedProviderBaseUrls?.[apiProvider] !== undefined),
+      api: {
+        provider: apiProvider, apiKey, baseUrl: apiBaseUrl, model: apiModel, apiType,
+        savedResolvedApiType: apiConfig?.provider === apiProvider ? apiConfig?.resolvedApiType : undefined,
+        modelCapabilities: selectedModelCapabilities, capabilitySource: selectedModelCapabilitySource,
+        thinkingLevel: apiThinkingLevel, reasoningVariants, keySaved: apiKeySaved,
+        saving: savingApiConfig, models: modelOptions, loadingModels, modelsError, testingProvider, providerTestMessage,
+        onLoadModels: () => void loadModels(),
+        onTestProvider: runProviderTest,
+        onProviderChange: handleProviderChange,
+        onApiKeyChange: handleApiKeyChange,
+        onBaseUrlChange: handleApiBaseUrlChange,
+        onModelChange: handleApiModelChange,
+        onProtocolAutoNegotiationChange: handleProtocolAutoNegotiationChange,
+        onApiTypeChange: handleApiTypeChange,
+        onThinkingLevelChange: handleApiThinkingLevelChange,
+        onSubmit: saveApiProvider,
+      },
+      oauth: {
+        apiProvider, apiModel, savingApiConfig, testingProvider, providerTestMessage,
+        providerTestPassed: providerTestPassed && providerTestFingerprint === providerFingerprint({
+          provider: apiProvider, baseUrl: apiBaseUrl, model: apiModel, apiType,
+        }) && providerTestEndpoint === endpoint,
+        onTestProvider: runProviderTest,
+        onProviderConfigChanged: () => refresh(endpoint),
+      },
+      visionActive: Boolean(visionConfig?.configured && visionConfig.enabled),
+      vision: {
+        provider: visionProvider, apiKey: visionApiKey, baseUrl: visionBaseUrl, model: visionModel,
+        enabled: visionEnabled, saving: savingVisionConfig, configured: Boolean(visionConfig?.provider),
+        keySaved: hasSavedProviderKey(visionProvider, visionConfig),
+        onProviderChange: handleVisionProviderChange,
+        onApiKeyChange: setVisionApiKey,
+        onBaseUrlChange: setVisionBaseUrl,
+        onModelChange: handleVisionModelChange,
+        onEnabledChange: setVisionEnabled,
+        onSubmit: saveVisionProfile,
+        onClear: clearVisionProfile,
+      },
+    },
   };
 }
+
+export type ProviderEditor = ReturnType<typeof useProviderSettings>["editor"];
 
 function providerFingerprint(config: { provider: string; baseUrl: string; model: string; apiType: ProviderApiType }): string {
   return [config.provider, config.baseUrl.trim(), config.model.trim(), config.apiType].join("\u001f");

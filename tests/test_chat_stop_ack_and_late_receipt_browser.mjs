@@ -41,7 +41,7 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),loader:'tsx',contents:
 import React,{useRef,useState,useCallback} from 'react';
 import {createRoot} from 'react-dom/client';
 import {useChatRunController} from './src/hooks/use-chat-run-controller';
-import {useProviderSettings} from './src/hooks/use-provider-settings';
+import {useProviderSettings} from './src/features/providers/use-provider-settings';
 import {resolveRuntimeAuthorizationStatus} from './src/lib/runtime-authorization-status';
 import {AgentTurnDeliveryUnconfirmedError} from './src/lib/api/http';
 import {ConversationCard} from './src/components/chat/conversation-card';
@@ -97,7 +97,7 @@ function Harness(){
 createRoot(document.getElementById('root')).render(<Harness/>);
 `},bundle:true,write:false,format:'iife',jsx:'automatic',platform:'browser',plugins:[{name:'isolated-stop-receipt-api',setup(b){
  b.onResolve({filter:/^react-i18next$/},()=>({path:'translation',namespace:'fixture'}));
- b.onResolve({filter:/^\.\.\/lib\/api$/},a=>/use-(chat-run-controller|provider-settings)\.ts$/.test(a.importer)?{path:'api',namespace:'fixture'}:undefined);
+ b.onResolve({filter:/^(?:\.\.\/){1,2}lib\/api$/},a=>/use-(chat-run-controller|provider-settings)\.ts$/.test(a.importer)?{path:'api',namespace:'fixture'}:undefined);
  b.onResolve({filter:/^\.\.\/lib\/api\/agent-runtime$/},a=>a.importer.endsWith('use-chat-run-controller.ts')?{path:'constants',namespace:'fixture'}:a.importer.endsWith('use-runtime-turn-activity.ts')?{path:'api',namespace:'fixture'}:undefined);
  b.onLoad({filter:/.*/,namespace:'fixture'},a=>({loader:'js',contents:a.path==='translation'?"export const useTranslation=()=>({t:k=>k}); export const initReactI18next={type:'3rdParty',init(){}};":a.path==='constants'?'export const DEFAULT_BACKGROUND_MAX_AGENTIC_TURNS=12;':api}));
 }}]});

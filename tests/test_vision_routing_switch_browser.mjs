@@ -26,7 +26,6 @@ export const defaultModelForProvider = () => "gpt-4.1-mini";
 export const providerDisplayName = (provider) => provider;
 export const providerNeedsApiKey = (provider) => provider === "openai";
 export const providerCapabilities = () => [];`,
-  "context-compaction": `export const resolveContextLimit = () => ({ known: false });`,
   badge: `import React from "react"; export const Badge = ({ children, ...props }) => <span {...props}>{children}</span>;`,
   button: `import React from "react"; export const Button = ({ children, ...props }) => <button {...props}>{children}</button>;`,
 };
@@ -34,7 +33,8 @@ export const providerCapabilities = () => [];`,
 const plugin = {
   name: "vision-test-mocks",
   setup(buildApi) {
-    buildApi.onResolve({ filter: /(?:^|[\\/])(?:i18n|react-i18next|api|provider-ui|context-compaction|badge|button)$/ }, (args) => {
+    buildApi.onResolve({ filter: /(?:^|[\\/])(?:i18n|react-i18next|api|provider-ui|badge|button)$/ }, (args) => {
+      if (args.path.endsWith("/api") && !args.importer.endsWith("use-provider-settings.ts")) return;
       const key = args.path.split(/[\\/]/).pop();
       return { path: key, namespace: "vision-test-mock" };
     });
@@ -50,7 +50,7 @@ const entry = `
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { VisionProfileSetup } from "./src/components/settings/provider-settings";
-import { useProviderSettings } from "./src/hooks/use-provider-settings";
+import { useProviderSettings } from "./src/features/providers/use-provider-settings";
 
 function Fixture() {
   const [visionConfig, setVisionConfig] = React.useState({
@@ -68,19 +68,8 @@ function Fixture() {
     globalThis.__reloadVision = (patch) => setVisionConfig((current) => ({ ...current, ...patch }));
   }, []);
   return <>
-    <VisionProfileSetup
-      provider={settings.visionProvider} apiKey={settings.visionApiKey}
-      baseUrl={settings.visionBaseUrl} model={settings.visionModel}
-      enabled={settings.visionEnabled} saving={settings.savingVisionConfig}
-      runtimeConnected keySaved configured
-      onProviderChange={settings.handleVisionProviderChange}
-      onApiKeyChange={settings.setVisionApiKey}
-      onBaseUrlChange={settings.setVisionBaseUrl}
-      onModelChange={settings.setVisionModel}
-      onEnabledChange={settings.setVisionEnabled}
-      onSubmit={settings.saveVisionProfile} onClear={settings.clearVisionProfile}
-    />
-    <pre data-state>{JSON.stringify({ enabled: settings.visionEnabled, error })}</pre>
+    <VisionProfileSetup {...settings.editor.vision} runtimeConnected keySaved configured />
+    <pre data-state>{JSON.stringify({ enabled: settings.editor.vision.enabled, error })}</pre>
   </>;
 }
 createRoot(document.getElementById("root")).render(<Fixture />);

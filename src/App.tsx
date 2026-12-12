@@ -44,6 +44,9 @@ import { readChatDialogueForCopy } from "./hooks/use-chat-history-timeline";
 const SettingsWorkspace = lazy(() =>
   import("./components/settings/settings-workspace").then((module) => ({ default: module.SettingsWorkspace })),
 );
+const ModelsSettingsSection = lazy(() =>
+  import("./features/providers/models-settings-section").then((module) => ({ default: module.ModelsSettingsSection })),
+);
 const ChatImagePreview = lazy(() =>
   import("./components/chat/chat-image-preview").then((module) => ({ default: module.ChatImagePreview })),
 );
@@ -108,7 +111,7 @@ import { useBackgroundGoalRuns } from "./hooks/use-background-goal-runs";
 import { useTaskbarUnreadBadge } from "./hooks/use-taskbar-unread-badge";
 import { parseGoalWakeDirective } from "./hooks/use-goal-wake";
 import { projectDeleteDialogMode, useProjectManagement } from "./hooks/use-project-management";
-import { useProviderSettings } from "./hooks/use-provider-settings";
+import { useProviderSettings } from "./features/providers/use-provider-settings";
 import { useRuntimeWorkspace } from "./hooks/use-runtime-workspace";
 import { useScopedUnityReadiness } from "./hooks/use-scoped-unity-readiness";
 import { activeRuntimeTodoIds } from "./lib/runtime-todo-activity";
@@ -133,11 +136,7 @@ import {
   loadDeveloperOptionsEnabled,
   loadRunningEnterAction,
   loadInputPredictionEnabled,
-  loadInputPredictionModels,
-  loadInputPredictionReasoning,
   persistInputPredictionEnabled,
-  persistInputPredictionModels,
-  persistInputPredictionReasoning,
   loadThemePreference,
   persistAutomaticUpdateCheckEnabled,
   persistRunningEnterAction,
@@ -160,7 +159,6 @@ import {
   buildChatContextUsage,
   cloneChatAttachments,
   conversationItemText,
-  findProviderModelInfo,
   isRetryableConversationItem,
   pendingConversationRetry,
   latestAgentContextUsage,
@@ -168,7 +166,6 @@ import {
   MAX_FILES_PER_MESSAGE,
   MAX_QUOTES_PER_MESSAGE,
   messageAttachmentCounts,
-  normalizeProviderForContext,
   selectedTextAttachment,
 } from "./lib/conversation-utils";
 import { ingestChatAttachment } from "./lib/attachment-ingest";
@@ -375,8 +372,6 @@ export default function App() {
   const [reviewTurnReveal, setReviewTurnReveal] = useState<{ chatId: string; clientTurnId?: string; turnId?: string } | null>(null);
   const [runningEnterAction, setRunningEnterAction] = useState(loadRunningEnterAction);
   const [inputPredictionEnabled, setInputPredictionEnabled] = useState(loadInputPredictionEnabled);
-  const [inputPredictionModels, setInputPredictionModels] = useState(loadInputPredictionModels);
-  const [inputPredictionReasoning, setInputPredictionReasoning] = useState(loadInputPredictionReasoning);
   const [developerOptionsEnabled, setDeveloperOptionsEnabled] = useState(() => loadDeveloperOptionsEnabled());
   const actionErrorMessage = useCallback((key: string, cause: unknown, values?: Record<string, string>) => {
     if (developerOptionsEnabled) console.warn(key, cause);
@@ -518,55 +513,19 @@ export default function App() {
     ?? ""
   ).trim();
   const {
-    apiProvider,
-    apiKey,
-    setApiKey,
-    apiBaseUrl,
-    setApiBaseUrl,
-    apiModel,
-    setApiModel,
-    apiType,
-    setApiType,
-    selectedModelCapabilities,
-    selectedModelCapabilitySource,
-    apiThinkingLevel,
-    setApiThinkingLevel,
-    reasoningVariants,
-    apiKeySaved,
-    savingApiConfig,
-    modelOptions,
-    modelOptionsScope,
-    loadingModels,
-    modelsError,
-    testingProvider,
-    providerTestMessage,
-    providerTestPassed,
+    editor: providerEditor,
+    providerSnapshot,
+    providerConfigured,
+    currentModelInfo,
+    effectivePredictionModel,
+    predictionReasoningEffort,
     providerTestPassedForPersistedConfig,
     providerConnectedAt,
     providerRuntimeConnectedAt,
     bindRuntimeProviderConnection,
     providerReadyForOnboarding,
-    visionProvider,
-    visionApiKey,
-    setVisionApiKey,
-    visionBaseUrl,
-    setVisionBaseUrl,
-    visionModel,
-    setVisionModel,
-    visionEnabled,
-    setVisionEnabled,
-    savingVisionConfig,
-    savedBaseUrl,
-    providerConfigured,
-    providerSnapshot,
-    saveApiProvider,
-    handleProviderChange,
-    handleProtocolAutoNegotiationChange,
-    handleVisionProviderChange,
-    saveVisionProfile,
-    clearVisionProfile,
-    loadModels,
-    runProviderTest,
+    testAgentConnection,
+    providerTestAttempted,
   } = useProviderSettings({
     endpoint,
     runtimeConnected,
@@ -1295,11 +1254,6 @@ export default function App() {
     : undefined, [runtimeConnected, agentProgress, displayChat, runtimeRuns, selectedForegroundTurn?.clientTurnId]);
   const selectedCompaction = compacting && activeChat?.compaction?.status === "compacting";
   const sending = Boolean(selectedForegroundTurn || selectedCompaction || activeRuntimeCancelTarget);
-  const predictionProvider = normalizeProviderForContext(providerSnapshot.provider);
-  const inputPredictionModel = inputPredictionModels[predictionProvider] || "";
-  const effectivePredictionModel = inputPredictionModel || providerSnapshot.model;
-  const predictionReasoningKey = JSON.stringify([predictionProvider, effectivePredictionModel]);
-  const predictionReasoningEffort = inputPredictionReasoning[predictionReasoningKey] || "";
   const predictionChat = activeChat ?? displayChat;
   const latestPredictionReply = useMemo(() => predictionChat && inputPredictionEnabled
     ? predictionTurnForChat(endpoint, predictionChat, scopedAgentQuestions, pendingApprovalItems) : undefined,
@@ -1688,16 +1642,6 @@ export default function App() {
       unlistenAction?.();
     };
   }, [endpoint, openPendingApprovalOwner, actionErrorMessage, t]);
-  const currentModelInfo = useMemo(
-    () => {
-      const modelScopeMatches =
-        modelOptionsScope &&
-        normalizeProviderForContext(modelOptionsScope.provider) === normalizeProviderForContext(providerSnapshot.provider) &&
-        modelOptionsScope.baseUrl.trim() === savedBaseUrl.trim();
-      return modelScopeMatches ? findProviderModelInfo(modelOptions, providerSnapshot.model) : undefined;
-    },
-    [modelOptions, modelOptionsScope, providerSnapshot.model, providerSnapshot.provider, savedBaseUrl],
-  );
   const fallbackContextModel = apiConfig?.contextWindowSource ? undefined : currentModelInfo;
   const fallbackContextWindow = apiConfig?.contextWindowSource === "default"
     ? undefined : apiConfig?.effectiveContextWindow ?? apiConfig?.contextWindow;
@@ -4546,8 +4490,8 @@ export default function App() {
           workspaceSummary={workspaceDiff}
           activeDesktopActions={activeDesktopActions}
           refreshUnityStatus={hasScopedUnityProject ? scopedUnityReadiness.refresh : refreshUnityStatus}
-          onTestAgentConnection={() => void runProviderTest("text")}
-          providerTestAttempted={Boolean(providerTestMessage.trim())}
+          onTestAgentConnection={testAgentConnection}
+          providerTestAttempted={providerTestAttempted}
           developerOptionsEnabled={developerOptionsEnabled}
           onOpenPendingApprovals={() => {
             const target = pendingApprovalReviewTarget(projectPendingApprovalItems, activityOwners, activeChatId);
@@ -4725,79 +4669,18 @@ export default function App() {
                   compactDebugEntries,
                   onComputerUseChange: (enabled) => void saveAdvancedSettings({ computerUseEnabled: enabled }),
                 }}
-                models={{
-                  providerConfigurationLocked: chatRunSending || Boolean(apiConfig?.runtimeLocked),
-                  inputPredictionModel,
-                  effectiveInputPredictionModel: effectivePredictionModel,
-                  inputPredictionApiType: apiConfig?.api_type ?? apiConfig?.apiType ?? "auto",
-                  inputPredictionReasoningEffort: predictionReasoningEffort,
-                  onInputPredictionReasoningChange: (effort) => {
-                    const next = { ...inputPredictionReasoning };
-                    if (effort) next[predictionReasoningKey] = effort;
-                    else delete next[predictionReasoningKey];
-                    setInputPredictionReasoning(next);
-                    persistInputPredictionReasoning(next);
-                  },
-                  inputPredictionProvider: providerSnapshot.provider,
-                  inputPredictionModelOptions: modelOptionsScope
-                    && normalizeProviderForContext(modelOptionsScope.provider) === predictionProvider
-                    && modelOptionsScope.baseUrl.trim() === savedBaseUrl.trim() ? modelOptions : [],
-                  onSaveInputPredictionModel: (model) => {
-                    const next = { ...inputPredictionModels };
-                    if (model) next[predictionProvider] = model;
-                    else delete next[predictionProvider];
-                    setInputPredictionModels(next);
-                    persistInputPredictionModels(next);
-                  },
-                  apiProvider,
-                  apiKey,
-                  apiBaseUrl,
-                  apiModel,
-                  apiType,
-                  savedResolvedApiType: apiConfig?.provider === apiProvider ? apiConfig?.resolvedApiType : undefined,
-                  contextWindowRefreshKey: JSON.stringify([
-                    apiConfig?.contextWindowSource, apiConfig?.effectiveContextWindow, apiConfig?.contextWindow,
-                    contextUsage?.limitKnown ? contextUsage.limit : undefined,
-                  ]),
-                  selectedModelCapabilities,
-                  selectedModelCapabilitySource,
-                  apiThinkingLevel,
-                  reasoningVariants,
-                  apiKeySaved,
-                  apiConnectionSaved: Boolean(apiConfig?.configured && apiConfig.provider === apiProvider || apiConfig?.savedProviderBaseUrls?.[apiProvider] !== undefined),
-                  savingApiConfig,
-                  modelOptions,
-                  loadingModels,
-                  modelsError,
-                  testingProvider,
-                  providerTestMessage,
-                  providerTestPassed,
-                  visionConfig,
-                  visionProvider,
-                  visionApiKey,
-                  visionBaseUrl,
-                  visionModel,
-                  visionEnabled,
-                  savingVisionConfig,
-                  onLoadModels: () => void loadModels(),
-                  onProviderTest: (capability) => void runProviderTest(capability),
-                  onProviderConfigChanged: () => refresh(endpoint),
-                  onProviderChange: handleProviderChange,
-                  onApiKeyChange: setApiKey,
-                  onApiBaseUrlChange: setApiBaseUrl,
-                  onApiModelChange: setApiModel,
-                  onProtocolAutoNegotiationChange: handleProtocolAutoNegotiationChange,
-                  onApiTypeChange: setApiType,
-                  onApiThinkingLevelChange: setApiThinkingLevel,
-                  onSaveApiProvider: saveApiProvider,
-                  onVisionProviderChange: handleVisionProviderChange,
-                  onVisionApiKeyChange: setVisionApiKey,
-                  onVisionBaseUrlChange: setVisionBaseUrl,
-                  onVisionModelChange: setVisionModel,
-                  onVisionEnabledChange: setVisionEnabled,
-                  onSaveVisionProfile: saveVisionProfile,
-                  onClearVisionProfile: () => void clearVisionProfile(),
-                }}
+                apiProvider={providerEditor.api.provider}
+                renderModels={(navigation) => (
+                  <ModelsSettingsSection
+                    {...navigation}
+                    editor={providerEditor}
+                    endpoint={endpoint}
+                    runtimeConnected={runtimeConnected}
+                    developerOptionsEnabled={developerOptionsEnabled}
+                    chatRunSending={chatRunSending}
+                    contextLimit={contextUsage?.limitKnown ? contextUsage.limit : undefined}
+                  />
+                )}
               />
             </Suspense>
           ) : (
