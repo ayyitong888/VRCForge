@@ -203,6 +203,86 @@ def test_native_todo_uses_earlier_receipts_and_completes_before_next_model_reque
     assert reopened.progress.list(session_id="native-session")["items"][0]["status"] == "completed"
 
 
+@pytest.mark.parametrize(("updated_check", "shared_runtime", "saved", "expected"), [
+    ({}, False, False, True),
+    ({}, False, True, True),
+    ({"tool": "vrcforge_read_text_file"}, False, False, True),
+    ({}, True, False, True),
+    ({"tool": "inspect_header"}, True, False, False),
+    ({"tool": "vrcforge_read_text_file"}, True, False, False),
+    ({"arguments": {"path": "different-part.txt"}}, False, False, False),
+    ({"result": {"status": "ok"}}, False, False, False),
+    ({"result": {"outcomeStatus": "ok"}}, False, False, False),
+])
+def test_native_todo_matches_the_executed_projection_and_same_turn_result(
+    tmp_path, updated_check, shared_runtime, saved, expected,
+):
+    from dataclasses import replace
+
+    from backend.agent.planner import RuntimePlannerService
+    from tests.test_dashboard_server import _TestRuntimePlannerCatalog, _TestRuntimePlannerDesktop
+    from tests.test_native_runtime_gateway import NativeModel, NativeTurn, call, run
+
+    gateway = AgentGateway(tmp_path / "config.json", tmp_path / "audit")
+    read = "vrcforge_read_text_file"
+    wire = "measure_segment"
+    update = "vrcforge_progress_update"
+    args = {"path": "fixture-part.txt"}
+    check = {"tool": wire, "arguments": args, "result": {"text": "fixture measurement"}, **updated_check}
+    scope = {"sessionId": "native-session", "projectRoot": str(tmp_path)}
+    invoked = []
+    gateway.register_tool(read, "Read a fixture segment.", "read/debug",
+                          lambda params: invoked.append(params) or {"ok": True, "text": "fixture measurement"}, write=False)
+    gateway.register_tool(update, "Update the fixture TODO.", "plan/preview",
+                          lambda params: gateway.progress_writes.update(params["progressId"], params), effect="session")
+
+    class Catalog(_TestRuntimePlannerCatalog):
+        def read(self, *args, **kwargs):
+            snapshot = super().read(*args, **kwargs)
+
+            def projections(tools):
+                for tool in tools:
+                    if tool.name != read:
+                        yield tool
+                        continue
+                    yield replace(tool, name=wire)
+                    if shared_runtime:
+                        yield replace(tool, name="inspect_header")
+
+            return replace(snapshot, visible_tools=tuple(projections(snapshot.visible_tools)),
+                           routable_tools=tuple(projections(snapshot.routable_tools)))
+
+    gateway.progress_writes.replace({**scope, "items": [{
+        "id": "measure", "title": "Measure the fixture segment", "status": "in_progress",
+        **({"completionChecks": [check]} if saved else {}),
+    }]})
+    model = NativeModel([
+        call("read-first", wire, {**args, "pageChars": 32}),
+        call("read-again", wire, {**args, "pageChars": 64}),
+        call("record-check", update, {
+            "progressId": "measure", "status": "completed",
+            **({} if saved else {"completionChecks": [check]}),
+        }),
+        {"role": "assistant", "content": "Fixture checked."},
+    ])
+    planner = RuntimePlannerService(catalog=Catalog(gateway), desktop=_TestRuntimePlannerDesktop(gateway),
+                                    model=model, turn=NativeTurn())
+    gateway.bind_runtime_planner(planner)
+
+    result = run(gateway, tmp_path)
+    item = gateway.progress.find("measure", scope)
+    assert [params["pageChars"] for params in invoked] == [32, 64]
+    first, duplicate = [step for step in result["steps"] if step["tool"] == read]
+    assert first["actionId"] != duplicate["actionId"] and first["outcome"]["status"] == "ok"
+    update_step, = [step for step in result["steps"] if step["tool"] == update]
+    if expected:
+        assert update_step["status"] == "executed"
+        assert item["status"] == "completed" and item["completionEvidence"] == {"0": first["actionId"]}
+    else:
+        assert update_step["status"] == "failed" and "unverified completionChecks" in update_step["error"]
+        assert item["status"] == "in_progress" and not item.get("completionEvidence")
+
+
 def test_todo_only_counts_committed_verified_writes_and_explicit_visual_pass(tmp_path):
     from agent_progress_evidence import accepted_receipt
 

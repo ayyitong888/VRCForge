@@ -105,6 +105,11 @@ def accepted_receipt(
     return receipt
 
 
+def scoped_completion_receipts(receipts, progress_id):
+    return [receipt for receipt in receipts
+            if not receipt.get("reviewedTodoIds") or progress_id in receipt["reviewedTodoIds"]]
+
+
 def matched_checks(checks: list[dict[str, Any]], evidence: dict[str, str],
                    receipts: list[dict[str, Any]], *, page_coverage: dict | None = None,
                    rechecked_questions: tuple[dict[str, str], ...] = ()) -> dict[str, str]:
@@ -120,7 +125,8 @@ def matched_checks(checks: list[dict[str, Any]], evidence: dict[str, str],
                     (check["arguments"].keys() | check["result"].keys())):
                 # An unlinked card cannot satisfy an unrelated TODO's bare pass selector.
                 continue
-            if (receipt["tool"] == check["tool"] and _contains(receipt["arguments"], check["arguments"])
+            if (check["tool"] in receipt.get("completionTools", (receipt["tool"],))
+                    and _contains(receipt["arguments"], check["arguments"])
                     and _contains(receipt["result"], check["result"])):
                 matched[key] = receipt["id"]
                 break

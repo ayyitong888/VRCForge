@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import ntpath
+from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime, timezone
 
 from agent_progress_evidence import accepted_receipt, matched_checks
@@ -20,6 +22,7 @@ from backend.tasks.todo_gates import (
 from backend.tasks.todo_pointer import WARDROBE_POINTER_ID, WARDROBE_SCAN_TOOL, pointer_stale, todo_pointer_read_call
 from backend.tasks.todo_wardrobe_evidence import ANIMATION_BINDINGS, FX_SCAN, wardrobe_effect_groups
 from backend.tools.avatar_arguments import AVATAR_ARGUMENTS, AVATAR_PATH, avatar_path_argument
+from backend.tools.contracts import resolve_catalog_tool
 
 
 _CODE = "todo_pointer_read_required"
@@ -197,6 +200,32 @@ def progress_scope_steps(tool, params, task_loop, steps):
     if cited_progress_refs(progress_investigation_uses(params)):
         return (*task_loop.historical_steps(), *steps)
     return tuple(steps)
+
+
+@contextmanager
+def bind_completion_receipts(progress, tool, receipts):
+    if not receipts or not tool.startswith("vrcforge_progress_"):
+        yield
+        return
+    token = progress.turn.set(replace(progress.turn.get(), completion_receipts=tuple(receipts)))
+    try:
+        yield
+    finally:
+        progress.turn.reset(token)
+
+
+def project_completion_receipt(receipt, plan, read_catalog):
+    """Preserve the executed projection when a runtime tool has several projections."""
+    runtime = receipt["tool"]
+    display = plan.get("writeDisplayTool") or plan.get("skillDisplayTool")
+    catalog = read_catalog() if display else ()
+    projection = resolve_catalog_tool(catalog, display or runtime)
+    if projection and projection.runtime_name == runtime:
+        canonical = resolve_catalog_tool(catalog, runtime)
+        names = (projection.name, runtime) if canonical == projection else (projection.name,)
+    else:
+        names = () if any(tool.runtime_name == runtime for tool in catalog) else (runtime,)
+    return {**receipt, "completionTools": names}
 
 
 def check_pre_write_pointer_gate(

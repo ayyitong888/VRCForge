@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from agent_progress_evidence import completion_checks
+from agent_progress_evidence import completion_checks, matched_checks, scoped_completion_receipts
 from backend.common.values import ensure_list
 from backend.tasks import todo_gates, todo_milestones
 from backend.tools.contracts import AgentGatewayError
@@ -47,7 +47,7 @@ def validate_requirements(requested: dict[str, set[str]], session_id: str, graph
 
 
 def bind_completion(entry: dict[str, Any], values: dict[str, Any], previous: dict[str, Any],
-                    receipt_facts: list[dict[str, Any]]) -> dict[str, str] | None:
+                    receipt_facts: list[dict[str, Any]], receipts=()) -> dict[str, str] | None:
     defer_save = values.get("deferSceneSave")
     if defer_save is not None and not isinstance(defer_save, bool):
         raise AgentGatewayError("deferSceneSave must be a boolean.", status_code=400)
@@ -77,6 +77,12 @@ def bind_completion(entry: dict[str, Any], values: dict[str, Any], previous: dic
             for index, check in enumerate(checks):
                 if "tool" in check and check in prior and (ref := old_evidence.get(str(prior.index(check)))):
                     evidence[str(index)] = ref
+        if receipts and "completionChecks" in values and entry["status"] not in {"cancelled", "deleted"}:
+            scoped = scoped_completion_receipts(receipts, entry["progressId"])
+            eligible = todo_gates.eligible_completion_receipts(
+                scoped, set(ensure_list(previous.get("rejectedVisualActionIds"))), pending_reviews,
+            )
+            evidence = matched_checks(checks, evidence, eligible)
         todo_milestones.settle_checks(checks, evidence, entry.get("milestones"))
         entry.update(completionChecks=checks, completionEvidence=evidence)
         if previous.get("completionPages"):

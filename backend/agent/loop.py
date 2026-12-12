@@ -17,7 +17,7 @@ import time
 from copy import deepcopy
 from contextlib import nullcontext
 from datetime import datetime, timezone
-from functools import partial
+from functools import cache, partial
 from itertools import count
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -921,6 +921,8 @@ def run_turn_body(
     first_plan: dict[str, Any] | None = None
     todo_receipts: list[dict[str, Any]] = []
     todo_tools = self.progress.completion_tools(session_id, project_root)
+    completion_catalog = cache(lambda layer: self.runtime_planner.catalog_view.read(
+        layer, project_context_active=bool(project_root), tools_only=True).routable_tools)
     last_plan: dict[str, Any] = {}
     iterations = 0
     substantive_progress = False
@@ -2391,7 +2393,9 @@ def run_turn_body(
                     legacy_progress_graph=legacy_progress_graph, progress_binding=native_binding,
                     progress_steps=todo_gate_hooks.progress_scope_steps(step_tool, step_params, task_loop, steps),
                     progress_epoch=native_turn.compaction_epoch() if step_tool in {"vrcforge_progress_update", "vrcforge_progress_replace"} else 0,
-                ), (bind_memory_tool_context(project_root, memory_request_text, tuple(memory_user_texts)) if step_tool in MEMORY_TOOL_NAMES else nullcontext()), (
+                ), todo_gate_hooks.bind_completion_receipts(self.progress, step_tool, todo_receipts), (
+                    bind_memory_tool_context(project_root, memory_request_text, tuple(memory_user_texts)) if step_tool in MEMORY_TOOL_NAMES else nullcontext()
+                ), (
                     bind_tool_result_context(session_id, turn_id, project_root, [*model_context_steps, *steps],
                                              snapshot_lookup=self.tool_results.scan_store.lookup if project_root else None,
                                              handoff_lookup=partial(turn_recovery.read_handoff_record, history),
@@ -2657,9 +2661,10 @@ def run_turn_body(
                 if step_tool in PROJECT_MEMORY_TOOLS:
                     steps[-1]["receiptId"] = goal_receipt_id
                 self.goal.record_acceptance(acceptance_goal_id, acceptance_scope, {**receipt, "id": goal_receipt_id})
-            todo_receipts.append(receipt)
-            if step_tool in todo_tools:
-                self.progress.advance(session_id, project_root, [receipt])
+            todo_receipt = todo_gate_hooks.project_completion_receipt(receipt, plan, partial(completion_catalog, runtime_exposure_layer))
+            todo_receipts.append(todo_receipt)
+            if todo_tools.intersection(todo_receipt["completionTools"]):
+                self.progress.advance(session_id, project_root, [todo_receipt])
         if (step_tool in {"vrcforge_progress_replace", "vrcforge_progress_create",
                           "vrcforge_progress_update", "vrcforge_progress_delete"}
                 and step_timeline_outcome.get("status") == "ok"):
