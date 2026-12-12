@@ -209,7 +209,7 @@ def test_user_requested_temporary_chat_is_not_overwritten_by_authoritative_proje
 
 def test_app_approval_actions_keep_the_pending_items_exact_project_scope() -> None:
     hook = (
-        REPO_ROOT / "src" / "hooks" / "use-approval-execution.ts"
+        REPO_ROOT / "src" / "features" / "approvals" / "use-approval-execution.ts"
     ).read_text(encoding="utf-8")
 
     assert "const approvalScope = scopeForApproval(approval.id);" in hook

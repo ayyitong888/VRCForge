@@ -29,7 +29,7 @@ const bundle = await build({
     import { ChatWorkspace } from "./src/components/chat/chat-workspace";
     import { PendingApprovalsStrip } from "./src/components/approvals/pending-approvals-strip";
     import { RightRuntimeSidebar } from "./src/features/runtime/runtime-sidebar";
-    import { useApprovalExecution } from "./src/hooks/use-approval-execution";
+    import { useApprovalExecution } from "./src/features/approvals/use-approval-execution";
     import { pendingApprovalOwner, pendingApprovalReviewTarget, pendingQuestionReviewTargets, runtimeProgressOwner } from "./src/lib/runtime-scope";
     import { initializeI18n, setLocale } from "./src/i18n";
     const chat = ${JSON.stringify(chat)};
@@ -65,7 +65,7 @@ const bundle = await build({
       window.showTestApproval = () => setApprovals([approval]);
       const execution = useApprovalExecution({
         endpoint: location.origin, activeRuntimeProjectPath: chat.projectPath,
-        activeChatId: chat.id, activeView: "chat",
+        checkpointsVisible: false,
         pendingApprovalItems: approvals, externalApprovalItems: [],
         setRuntimeNotice: noop, setError: (error) => { window.approvalError = error; },
         appendToChat: noop, chatIdForSessionId: () => chat.id,

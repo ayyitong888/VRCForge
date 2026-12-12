@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (relative) => fs.readFileSync(path.join(root, relative), "utf8");
 
-const hook = read("src/hooks/use-approval-execution.ts");
+const hook = read("src/features/approvals/use-approval-execution.ts");
 const types = read("src/lib/chat-types.ts");
 const apiTypes = read("src/lib/api/types.ts");
 const runtimeApi = read("src/lib/api/agent-runtime.ts");
