@@ -9,6 +9,7 @@ image channel.
 
 from __future__ import annotations
 
+from backend.providers import errors as provider_errors
 from backend.providers.gateway import Gateway, gateway_args, anthropic_auth, google_gateway_client, openai_auth
 
 import base64
@@ -210,12 +211,16 @@ class ProviderVisionService:
         if config is None:
             return {"status": "unconfigured", "reason": reason}
 
+        route = {
+            "provider": config.provider,
+            "providerLabel": self._policy.provider_display_name(config.provider),
+            "model": config.model,
+            "source": source,
+        }
         try:
             text, usage = self._runner.run(config, prompt, images)
             if not text.strip():
-                raise RuntimeError(
-                    f"{self._policy.provider_display_name(config.provider)} returned an empty vision analysis."
-                )
+                raise RuntimeError(f"{route['providerLabel']} returned an empty vision analysis.")
         except Exception as exc:  # noqa: BLE001 - provider failures are a typed visual result.
             error_type, retryable, retain_images = classify_vision_provider_error(exc)
             return {
@@ -224,20 +229,9 @@ class ProviderVisionService:
                 "errorType": error_type,
                 "retryable": retryable,
                 "retainImages": retain_images,
-                "provider": config.provider,
-                "providerLabel": self._policy.provider_display_name(config.provider),
-                "model": config.model,
-                "source": source,
+                **route,
             }
-        return {
-            "status": "analyzed",
-            "text": text,
-            "provider": config.provider,
-            "providerLabel": self._policy.provider_display_name(config.provider),
-            "model": config.model,
-            "source": source,
-            "usage": usage,
-        }
+        return {"status": "analyzed", "text": text, **route, "usage": usage}
 
     def model_supports_vision(self, provider: str, model: str) -> bool:
         """Return an informational name hint; routing never rejects unknown models."""
@@ -256,7 +250,7 @@ class ProviderVisionService:
 
 
 def bounded_provider_error_text(exc: Exception, limit: int = 500) -> str:
-    text = " ".join(str(exc).split()) or type(exc).__name__
+    text = " ".join((provider_errors.public_error_text(exc) or str(exc)).split()) or type(exc).__name__
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
@@ -265,6 +259,8 @@ def classify_vision_provider_error(exc: Exception) -> tuple[str, bool, bool]:
 
     if isinstance(exc, VisionInputError):
         return "input_invalid", False, False
+    if provider_errors.provider_no_more_retry(exc):
+        return "provider_rejected", False, False
 
     status_code: int | None = None
     for candidate in (
@@ -470,6 +466,7 @@ class ProviderVisionSdkRunner:
                 for mime, payload in decoded
             ]]
             response = client.responses.create(model=config.model, input=[{"role": "user", "content": content}])
+            provider_errors.raise_for_reported_error(config.provider, response)
             return str(response.output_text or "").strip(), extract_openai_usage(response)
         message_content: list[dict[str, Any]] = [
             {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{payload}"}}
@@ -492,12 +489,11 @@ class ProviderVisionSdkRunner:
             vision_kwargs["temperature"] = 0
             vision_kwargs["max_tokens"] = 1024
         response = client.chat.completions.create(**vision_kwargs)
-        choices = getattr(response, "choices", []) or []
-        text = ""
-        if choices:
-            message_obj = getattr(choices[0], "message", None)
-            text = str(getattr(message_obj, "content", "") or "").strip()
-        return text, extract_openai_usage(response)
+        choices = getattr(response, "choices", None)
+        choice = choices[0] if choices else None
+        message = getattr(choice, "message", None)
+        provider_errors.raise_for_reported_error(config.provider, response, choice, message)
+        return str(getattr(message, "content", "") or "").strip(), extract_openai_usage(response)
 
 
 def default_provider_vision_sdk_ports() -> ProviderVisionSdkPorts:
@@ -562,7 +558,10 @@ def _default_openai_client(api_key: str, base_url: str | None, timeout: float, *
         raise RuntimeError("The openai package is not installed.") from exc
     import httpx
     transport = httpx.Client(follow_redirects=False)
-    return OpenAI(**openai_auth(gateway, transport, api_key), base_url=base_url, timeout=timeout, http_client=transport)
+    return OpenAI(
+        **openai_auth(gateway, transport, api_key), base_url=base_url, timeout=timeout,
+        http_client=transport, max_retries=0,
+    )
 
 
 def split_image_data_url(data_url: str) -> tuple[str, str]:

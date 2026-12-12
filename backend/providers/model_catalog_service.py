@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from backend.providers import errors as provider_errors
 from backend.providers.gateway import Gateway, gateway_args, openai_auth
 
 import json
@@ -306,6 +307,7 @@ class ProviderModelCatalogService:
                 "Base URL is empty. Enter a provider API endpoint before loading models."
             )
         base_url = endpoint_for_protocol(config.base_url, config.api_type or "chat_completions", provider=config.provider)
+        label = self._policy.provider_display_name(config.provider)
         client = self._sdk.openai_client(
             config.api_key if config.provider == "custom" else config.api_key or "ollama",
             base_url,
@@ -313,12 +315,11 @@ class ProviderModelCatalogService:
         )
         try:
             response = client.models.list()
-            return self.normalize_provider_model_list(response, self._policy.provider_display_name(config.provider))
+            provider_errors.raise_for_reported_error(label, response)
+            return self.normalize_provider_model_list(response, label)
         except Exception as exc:  # noqa: BLE001
-            raise RuntimeError(
-                f"{self._policy.provider_display_name(config.provider)} "
-                f"model list request failed: {exc}"
-            ) from exc
+            detail = provider_errors.public_error_text(exc) or str(exc)
+            raise RuntimeError(f"{label} model list request failed: {detail}") from exc
         finally:
             if callable(close := getattr(client, "close", None)):
                 close()
@@ -391,10 +392,7 @@ class ProviderModelCatalogService:
 
         models_by_id: dict[str, dict[str, Any]] = {}
         for item in items:
-            if isinstance(item, dict):
-                model_id = item.get("id") or item.get("name")
-            else:
-                model_id = getattr(item, "id", None) or getattr(item, "name", None)
+            model_id = self.read_model_attr(item, "id") or self.read_model_attr(item, "name")
             if not model_id:
                 continue
             normalized_id = str(model_id).strip()
@@ -565,7 +563,8 @@ def _default_openai_client(api_key: str, base_url: str, timeout: float, *, gatew
         ) from exc
     import httpx
     transport = httpx.Client(follow_redirects=False)
-    return OpenAI(**openai_auth(gateway, transport, api_key), base_url=base_url, timeout=timeout, http_client=transport)
+    return OpenAI(**openai_auth(gateway, transport, api_key), base_url=base_url,
+                  timeout=timeout, http_client=transport, max_retries=0)
 
 
 def _default_google_ai_studio_client(api_key: str) -> Any:

@@ -8,8 +8,11 @@ before any provider output has been observed.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, Iterable
+
+from backend.providers.errors import error_fields, response_body
 
 
 DEEPSEEK_AUTO_MODEL = "deepseek-auto"
@@ -121,7 +124,9 @@ def is_explicit_protocol_compatibility_error(error: BaseException) -> bool:
 
     for current in _error_chain(error):
         status = _status_code(current)
-        if status in {404, 405, 415, 501}:
+        if status == 404 and isinstance(current, Exception):
+            return not _identifies_resource(current)
+        if status in {405, 415, 501}:
             return True
         if status != 400:
             continue
@@ -136,6 +141,19 @@ def is_explicit_protocol_compatibility_error(error: BaseException) -> bool:
             "generatecontent is not supported",
         )):
             return True
+    return False
+
+
+def _identifies_resource(error: Exception) -> bool:
+    # A missing model or deployment does not imply a missing API route.
+    # Interpret only structured identifiers, never the provider's prose.
+    fields = error_fields(response_body(error))
+    for key in ("code", "type", "param"):
+        value = fields.get(key) or getattr(error, key, None)
+        if isinstance(value, str):
+            identifier = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", value).casefold()
+            if re.search(r"(?:^|[._:-])(?:model|deployment|resource)(?:$|[._:-])", identifier):
+                return True
     return False
 
 

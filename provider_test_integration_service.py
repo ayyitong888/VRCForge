@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from backend.providers.gateway import Gateway, gateway_args, anthropic_auth, google_gateway_client, openai_auth
+from backend.providers import errors as provider_errors
+from backend.providers.gateway import Gateway, gateway_args, anthropic_auth, google_gateway_client, google_stream_options, openai_auth
 
 import json
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Protocol
@@ -132,6 +134,10 @@ class ProviderTestIntegrationService:
     ) -> None:
         self._ports = ports
         self._probe = probe
+        # This runner is also used by approval review, chat titles and MCP selection.
+        self._test_probe = (
+            partial(probe.probe, connectivity_test=True) if isinstance(probe, ProviderTextProbeRunner) else probe.probe
+        )
 
     def run(self, request: ProviderTestRequestPort) -> dict[str, Any]:
         capability = request.capability
@@ -193,7 +199,7 @@ class ProviderTestIntegrationService:
         )
         fingerprint = vertex_fingerprint() if config.provider == "vertexai" else config.gateway.fingerprint(config.api_key) if config.api_key or config.provider == "custom" else ""
         attempts: list[dict[str, Any]] = []
-        successful: list[tuple[Any, str, bool]] = []
+        successful: tuple[Any, str] | None = None
         for candidate in candidates:
             candidate_config = replace(
                 config,
@@ -202,21 +208,24 @@ class ProviderTestIntegrationService:
                 api_type=candidate.api_type,
             )
             try:
-                text = self._probe.probe(
+                text = self._test_probe(
                     candidate_config,
                     prompt,
                     structured=capability == "structured",
                 )
-                structured_ok = self._structured_ok(text) if capability == "structured" else True
+                verified = (
+                    self._structured_ok(text) if capability == "structured"
+                    else isinstance(text, str) and bool(text.strip())
+                )
                 attempts.append(
                     {
                         "model": candidate.model,
                         "apiType": candidate.api_type,
-                        "status": "verified" if structured_ok else "failed",
+                        "status": "verified" if verified else "failed",
                     }
                 )
-                if structured_ok:
-                    successful.append((candidate, text, structured_ok))
+                if verified:
+                    successful = candidate, text
                 break
             except Exception as exc:  # noqa: BLE001
                 compatibility_error = is_explicit_protocol_compatibility_error(exc)
@@ -229,19 +238,20 @@ class ProviderTestIntegrationService:
                             if compatibility_error
                             else "failed"
                         ),
-                        "message": config.gateway.redact(self._bounded_probe_error(exc, config.api_key), config.api_key),
+                        "message": self._bounded_probe_error(exc, config),
                     }
                 )
                 if not compatibility_error:
                     break
-        if not successful:
-            first_message = next(
-                (str(item.get("message") or "") for item in attempts if item.get("message")),
-                "Provider responded, but structured JSON did not validate.",
+        if successful is None:
+            failure = attempts[-1].get("message")
+            validation_message = (
+                "Provider responded, but structured JSON did not validate." if capability == "structured"
+                else "Provider responded, but returned no usable text for the text test."
             )
             return {
                 "ok": False,
-                "status": "error" if any(item.get("message") for item in attempts) else "warning",
+                "status": "error" if failure else "warning",
                 "capability": capability,
                 "provider": config.provider,
                 "providerLabel": provider_label,
@@ -249,12 +259,12 @@ class ProviderTestIntegrationService:
                 "apiType": descriptor["apiType"],
                 "resolvedApiType": descriptor["resolvedApiType"],
                 "attempts": attempts,
-                "message": first_message,
+                "message": failure or validation_message,
             }
-        recommended, text, structured_ok = successful[0]
+        recommended, text = successful
         return {
-            "ok": structured_ok,
-            "status": "ok" if structured_ok else "warning",
+            "ok": True,
+            "status": "ok",
             "capability": capability,
             "provider": config.provider,
             "providerLabel": provider_label,
@@ -264,11 +274,7 @@ class ProviderTestIntegrationService:
             "recommendedModel": recommended.model,
             "recommendedApiType": recommended.api_type,
             "attempts": attempts,
-            "message": (
-                "Provider test succeeded."
-                if structured_ok
-                else "Provider responded, but structured JSON did not validate."
-            ),
+            "message": "Provider test succeeded.",
             "responsePreview": config.gateway.redact(text, config.api_key)[:240],
             "credentialFingerprint": fingerprint,
         }
@@ -281,11 +287,24 @@ class ProviderTestIntegrationService:
             return False
 
     @staticmethod
-    def _bounded_probe_error(error: BaseException, api_key: str) -> str:
-        message = str(error)[:500]
-        if api_key:
-            message = message.replace(api_key, "[redacted]")
-        return message
+    def _bounded_probe_error(error: Exception, config: ProviderApiConfig) -> str:
+        source = provider_errors.transport_error(error)
+        response = getattr(source, "response", None)
+        status = getattr(source, "status_code", None) or getattr(response, "status_code", None)
+        if "text/html" in getattr(response, "headers", {}).get("content-type", "").lower():
+            message = f"HTTP {status} · Provider returned an HTML page."
+        else:
+            message = provider_errors.public_error_text(error)
+        if not message:
+            if status:
+                message = f"HTTP {status}"
+            elif isinstance(error, (TypeError, json.JSONDecodeError)):
+                message = "Provider test could not read the response format."
+            else:
+                message = str(error)
+        if delay := provider_errors.retry_headers(error).get("retry-after"):
+            message = f"{message} · Retry-After: {delay}"
+        return config.gateway.redact(message, config.api_key)[:500]
 
     def probe_text(
         self,
@@ -307,6 +326,7 @@ class ProviderTextProbeRunner:
     ) -> None:
         self._policy = policy
         self._sdk = sdk or default_provider_probe_sdk_ports()
+        self._test_options = {"connectivity_test": True} if sdk is None else {}
 
     def probe(
         self,
@@ -317,9 +337,11 @@ class ProviderTextProbeRunner:
         cancel_event: Any | None = None,
         instructions: str | None = None,
         max_output_tokens: int | None = None,
+        connectivity_test: bool = False,
     ) -> str:
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("Provider review was cancelled.")
+        options = self._test_options if connectivity_test else {}
         self._policy.validate_provider_api_key(config.api_key)
         _requested_api_type, resolved_api_type = self._policy.normalize_provider_api_type(
             config.provider,
@@ -337,7 +359,7 @@ class ProviderTextProbeRunner:
                     **({"fast_mode": True} if config.chatgpt_fast_mode else {}),
                 )
             else:
-                adapter = self._sdk.responses_adapter(config.api_key, config.base_url, **gateway_args(config))
+                adapter = self._sdk.responses_adapter(config.api_key, config.base_url, **gateway_args(config), **options)
             response = adapter.send_request(
                 self._policy.runtime_request_factory(
                     model=config.model,
@@ -365,7 +387,7 @@ class ProviderTextProbeRunner:
                 vertex_location = self._policy.resolve_vertex_project_location(
                     config.base_url
                 )
-            client = self._sdk.google_client(config, vertex_location)
+            client = self._sdk.google_client(config, vertex_location, **options)
             with _cancellable_probe_client(client, cancel_event):
                 generate_kwargs: dict[str, Any] = {
                     "model": config.model,
@@ -379,6 +401,8 @@ class ProviderTextProbeRunner:
                     if generate_config is not None:
                         generate_kwargs["config"] = generate_config
                 response = client.models.generate_content(**generate_kwargs)
+                if connectivity_test:
+                    return getattr(response, "text", None) or ""
                 return str(getattr(response, "text", "") or response)
         if resolved_api_type == "messages":
             base_url = (
@@ -386,7 +410,7 @@ class ProviderTextProbeRunner:
                 if config.base_url
                 else ""
             )
-            client = self._sdk.anthropic_client(config.api_key, base_url, **gateway_args(config))
+            client = self._sdk.anthropic_client(config.api_key, base_url, **gateway_args(config), **options)
             with _cancellable_probe_client(client, cancel_event):
                 request_payload = self._policy.build_anthropic_request_payload(
                     settings,
@@ -394,8 +418,12 @@ class ProviderTextProbeRunner:
                 )
                 response = client.messages.create(**request_payload)
                 parts = getattr(response, "content", []) or []
-                texts = [str(getattr(part, "text", "") or "") for part in parts]
-                return "\n".join(text for text in texts if text).strip()
+                if connectivity_test:
+                    _check_probe_document(response, *parts)
+                texts = [getattr(part, "text", "") or "" for part in parts]
+                if connectivity_test:
+                    texts = [text for text in texts if isinstance(text, str)]
+                return "\n".join(str(text) for text in texts if text).strip()
         if not config.base_url.strip() and config.provider not in {"openai"}:
             raise RuntimeError("Base URL is empty.")
         kwargs = self._policy.build_openai_compatible_request_payload(
@@ -411,15 +439,19 @@ class ProviderTextProbeRunner:
         client = self._sdk.openai_client(
             config.api_key if config.provider == "custom" else config.api_key or "ollama",
             config.base_url or None,
-            30.0, **gateway_args(config),
+            30.0, **gateway_args(config), **options,
         )
         with _cancellable_probe_client(client, cancel_event):
             response = client.chat.completions.create(**kwargs)
             choices = getattr(response, "choices", []) or []
-            if not choices:
+            choice = choices[0] if choices else None
+            message = getattr(choice, "message", None)
+            if connectivity_test:
+                _check_probe_document(response, choice, message)
+            content = getattr(message, "content", "") or ""
+            if connectivity_test and not isinstance(content, str):
                 return ""
-            message = getattr(choices[0], "message", None)
-            return str(getattr(message, "content", "") or "")
+            return str(content)
 
     def probe_settings(self, config: ProviderApiConfig) -> Any:
         return self._policy.settings_factory(
@@ -445,6 +477,12 @@ class ProviderTextProbeRunner:
         )
 
 
+def _check_probe_document(response: Any, *parts: Any) -> None:
+    if isinstance(response, str):
+        raise RuntimeError("Provider returned a non-JSON document instead of a model response.")
+    provider_errors.raise_for_reported_error("Provider", response, *parts)
+
+
 def default_provider_probe_sdk_ports() -> ProviderProbeSdkPorts:
     return ProviderProbeSdkPorts(
         responses_adapter=_default_responses_adapter,
@@ -455,15 +493,18 @@ def default_provider_probe_sdk_ports() -> ProviderProbeSdkPorts:
     )
 
 
-def _default_responses_adapter(api_key: str, base_url: str, *, gateway: Gateway | None = None) -> ResponsesAdapterPort:
+def _default_responses_adapter(api_key: str, base_url: str, *, gateway: Gateway | None = None,
+                               connectivity_test: bool = False) -> ResponsesAdapterPort:
     from provider_runtime_adapters import OpenAIResponsesAdapter
 
-    return OpenAIResponsesAdapter(api_key=api_key, base_url=base_url, gateway=gateway)
+    return OpenAIResponsesAdapter(api_key=api_key, base_url=base_url, gateway=gateway,
+                                  max_retries=0 if connectivity_test else None)
 
 
 def _default_google_client(
     config: ProviderApiConfig,
     vertex_location: tuple[str, str] | None,
+    *, connectivity_test: bool = False,
 ) -> Any:
     try:
         from google import genai
@@ -473,7 +514,7 @@ def _default_google_client(
         if vertex_location is None:
             raise RuntimeError("Vertex AI project and location are unavailable.")
         project, location = vertex_location
-        return vertex_client(project, location)
+        return vertex_client(project, location, http_options=google_stream_options() if connectivity_test else None)
     if config.provider == "custom":
         try:
             from google.genai import types as genai_types
@@ -481,8 +522,9 @@ def _default_google_client(
             raise RuntimeError("The installed google-genai package does not expose custom endpoint options.") from exc
         return google_gateway_client(
             config.api_key, genai_types.HttpOptions(**custom_gemini_http_options(config.base_url)), config.gateway,
+            streaming=connectivity_test,
         )
-    return genai.Client(api_key=config.api_key)
+    return genai.Client(api_key=config.api_key, **({"http_options": google_stream_options(config.api_key)} if connectivity_test else {}))
 
 
 def _default_google_types() -> Any:
@@ -496,7 +538,8 @@ def _default_google_types() -> Any:
     return genai_types
 
 
-def _default_anthropic_client(api_key: str, base_url: str, *, gateway: Gateway | None = None) -> Any:
+def _default_anthropic_client(api_key: str, base_url: str, *, gateway: Gateway | None = None,
+                              connectivity_test: bool = False) -> Any:
     try:
         import anthropic
         import httpx
@@ -509,6 +552,8 @@ def _default_anthropic_client(api_key: str, base_url: str, *, gateway: Gateway |
     }
     if base_url:
         kwargs["base_url"] = base_url
+    if connectivity_test:
+        kwargs["max_retries"] = 0
     return anthropic.Anthropic(**kwargs)
 
 
@@ -517,6 +562,7 @@ def _default_openai_client(
     base_url: str | None,
     timeout: float,
     *, gateway: Gateway | None = None,
+    connectivity_test: bool = False,
 ) -> Any:
     from provider_runtime_adapters import ensure_openai_resources_loaded
 
@@ -527,7 +573,8 @@ def _default_openai_client(
     except ImportError as exc:
         raise RuntimeError("The openai package is not installed.") from exc
     transport = httpx.Client(follow_redirects=False)
-    return OpenAI(**openai_auth(gateway, transport, api_key), base_url=base_url, timeout=timeout, http_client=transport)
+    options = {"max_retries": 0} if connectivity_test else {}
+    return OpenAI(**openai_auth(gateway, transport, api_key), base_url=base_url, timeout=timeout, http_client=transport, **options)
 
 
 @contextmanager
