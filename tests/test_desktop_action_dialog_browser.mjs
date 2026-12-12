@@ -13,7 +13,7 @@ const bundle = await build({
     const noop = () => {};
     window.calls = [];
     const checkpoint = {id:"adjust-1", label:"Face A", kind:"face", status:"ready"};
-    const recovery = {id:"recovery-1", checkpointId:"base-1", targetTool:"Apply materials"};
+    const recovery = {id:"recovery-1", checkpointId:"base-1", targetTool:"Apply materials", status:"needs_recovery", needsUserAttention:true};
     window.__TAURI_INTERNALS__ = {invoke: async (command, {request}={}) => {
       window.calls.push({command,request});
       return {ok:true, checkpoint, checkId:"service", status:"repaired", checkpoints:[], recoveries:[]};
@@ -47,7 +47,7 @@ try {
   await page.locator("summary").filter({hasText:"Adjustment Timeline"}).first().click();
   for (const [label, command] of [
     ["Rename checkpoint","update_adjustment_checkpoint"], ["Overwrite checkpoint","overwrite_adjustment_checkpoint"],
-    ["Delete checkpoint","delete_adjustment_checkpoint"], ["Mark as resolved","resolve_interrupted_apply_recovery"],
+    ["Delete checkpoint","delete_adjustment_checkpoint"], ["Dismiss reminder","resolve_interrupted_apply_recovery"],
     ["Force fix","fix_doctor_check"],
   ]) {
     const trigger = page.getByRole("button", { name: label, exact: true });
@@ -68,7 +68,10 @@ try {
     const calls = await page.evaluate(c => window.calls.filter(x=>x.command===c),command);
     assert.equal(calls.length,1,command);
     if (command === "update_adjustment_checkpoint") assert.equal(calls[0].request.body.label,"Face B");
-    if (command === "resolve_interrupted_apply_recovery") assert.equal(calls[0].request.preview,false);
+    if (command === "resolve_interrupted_apply_recovery") {
+      assert.equal(calls[0].request.recoveryId,"recovery-1");
+      assert.equal(calls[0].request.preview,false);
+    }
     if (command === "fix_doctor_check") assert.equal(calls[0].request.mode,"force");
   }
   assert.deepEqual(errors, []);

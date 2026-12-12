@@ -49,7 +49,29 @@ const bundle = await build({
     import { initializeI18n } from "./src/i18n";
     import { CheckpointWorkspace } from "./src/components/checkpoints/checkpoint-workspace";
     import { DoctorWorkspace } from "./src/components/doctor/doctor-workspace";
+    import { useWorkspaceLayout } from "./src/app/shell/use-workspace-layout";
+    import { LayoutSplitter } from "./src/components/workspace/layout-splitter";
+    import { Composer } from "./src/components/chat/composer";
     const noop = () => {};
+    function ChatLayout() {
+      const layout = useWorkspaceLayout({rightSidebarVisible:true, subAgentSidebarActive:false,
+        keepRightSidebarOpen:false, modalOverlayActive:false});
+      const [input, setInput] = React.useState("");
+      const splitter = (side, value, max) => <LayoutSplitter side={side} value={value} min={0} max={max}
+        title={side} onPointerDown={event => layout.startLayoutResize(side, event)} />;
+      return <div className="grid h-screen" style={{gridTemplateColumns:layout.workspaceGridColumns}}>
+        {!layout.leftSidebarCollapsed && <><aside/>{splitter("left",layout.effectiveLeftPaneWidth,layout.leftPaneMaximum)}</>}
+        <section className="min-w-0">
+          <Composer input={input} setInput={setInput} sending={false} onSwitchMode={noop}
+            onSubmit={event => {event.preventDefault(); window.sent.push(input);}} />
+        </section>
+        {!layout.rightSidebarCollapsed && <>{splitter("right",layout.effectiveRightPaneWidth,layout.rightPaneMaximum)}<aside/></>}
+      </div>;
+    }
+    window.showChat = () => {
+      window.sent = [];
+      createRoot(document.querySelector("#chat")).render(<ChatLayout />);
+    };
     const checkpoint = ${JSON.stringify(checkpoint)};
     const paneStyle = { width: 654, height: 800, display: "flex" };
     void initializeI18n().then(() => createRoot(document.getElementById("root")).render(<>
@@ -129,6 +151,44 @@ try {
       console.error(`FAIL: ${failures.at(-1)}`);
     }
   }
+  await page.setViewportSize({width:1480, height:900});
+  await page.evaluate(() => {
+    document.querySelector("#root").hidden = true;
+    document.body.appendChild(document.createElement("main")).id = "chat";
+    window.showChat();
+  });
+  const handles = page.locator("[data-layout-splitter]");
+  const widths = () => handles.evaluateAll(nodes => nodes.map(node => Number(node.ariaValueNow)));
+  await handles.last().waitFor();
+  const [left, right] = await widths();
+  await page.setViewportSize({width:700, height:900});
+  await handles.first().waitFor({state:"detached", timeout:3000});
+  await page.setViewportSize({width:1480, height:900});
+  await handles.last().waitFor({timeout:3000});
+  assert.deepEqual(await widths(), [left, right]);
+  for (const [handle, delta] of [[handles.first(), 40], [handles.last(), -50]]) {
+    const box = await handle.boundingBox();
+    const x = box.x + box.width / 2;
+    await page.mouse.move(x, 300);
+    await page.mouse.down();
+    await page.mouse.move(x + delta, 300);
+    await page.mouse.up();
+  }
+  assert.deepEqual(await widths(), [left + 40, right + 50]);
+  await page.setViewportSize({width:700, height:900});
+  // Dragging records an explicit preference, so collapse these panes manually.
+  await page.keyboard.press("Control+b");
+  await page.keyboard.press("Control+Alt+b");
+  await handles.first().waitFor({state:"detached", timeout:3000});
+  await page.locator("#chat textarea").fill("narrow");
+  await page.locator("[data-composer-send]").click({timeout:3000});
+  assert.deepEqual(await page.evaluate(() => window.sent), ["narrow"]);
+  await page.setViewportSize({width:1480, height:900});
+  await page.keyboard.press("Control+b");
+  await page.keyboard.press("Control+Alt+b");
+  await handles.last().waitFor({timeout:3000});
+  assert.deepEqual(await widths(), [left + 40, right + 50]);
+  console.log("PASS: narrow send and independent sidebar widths after resize");
   assert.deepEqual(pageErrors, [], "workspace fixture must render without errors");
   assert.equal(failures.length, 0, failures.join("\n"));
 } finally {
