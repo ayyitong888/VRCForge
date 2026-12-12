@@ -1,6 +1,5 @@
-import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type FormEvent, lazy, useEffect, useMemo, useRef, useState } from "react";
 import type { TFunction } from "i18next";
-import type { ActiveView } from "../lib/app-view";
 import {
   blockSkillPackage,
   checkSkills,
@@ -19,7 +18,7 @@ import {
   uninstallSkillPackage,
   updateSkill,
   writePathToSkill,
-} from "../lib/api";
+} from "../../lib/api";
 import type {
   AgentSkill,
   AgentSkillCheck,
@@ -27,17 +26,21 @@ import type {
   PathToSkillCaptureRequest,
   PathToSkillCaptureResult,
   SkillPackageEntry,
-} from "../lib/api";
-import type { PathToSkillDraftSeed, PathToSkillOperationSummary } from "../lib/path-to-skill-context";
-import { LatestForegroundRequestGate } from "../lib/request-priority";
-import { emptySkillDraft } from "../lib/skill-draft";
+} from "../../lib/api";
+import type { PathToSkillDraftSeed, PathToSkillOperationSummary } from "../../lib/path-to-skill-context";
+import { LatestForegroundRequestGate } from "../../lib/request-priority";
+import { emptySkillDraft } from "../../lib/skill-draft";
+
+const SkillsWorkspace = lazy(() =>
+  import("../../components/skills/skills-workspace").then((module) => ({ default: module.SkillsWorkspace })),
+);
 
 type UseSkillsWorkspaceControllerParams = {
   endpoint: string;
   runtimeConnected: boolean;
   bootstrapSkills: AgentSkill[];
-  activeView: ActiveView;
-  setActiveView: (view: ActiveView) => void;
+  isSkillsActive: boolean;
+  showSkills: () => void;
   startRuntime: () => Promise<string | null>;
   refresh: (target?: string) => Promise<void>;
   setError: (message: string) => void;
@@ -50,8 +53,8 @@ export function useSkillsWorkspaceController({
   endpoint,
   runtimeConnected,
   bootstrapSkills,
-  activeView,
-  setActiveView,
+  isSkillsActive,
+  showSkills,
   startRuntime,
   refresh,
   setError,
@@ -73,10 +76,11 @@ export function useSkillsWorkspaceController({
   const skillRegistryRequestGateRef = useRef(new LatestForegroundRequestGate());
 
   const skills = useMemo(() => skillRegistry?.skills ?? bootstrapSkills, [bootstrapSkills, skillRegistry]);
+  const skillNames = useMemo(() => skills.map((skill) => skill.name), [skills]);
   const skillCount = skillRegistry?.count ?? skills.length;
 
   useEffect(() => {
-    if (!runtimeConnected || activeView !== "skills") {
+    if (!runtimeConnected || !isSkillsActive) {
       return;
     }
     let active = true;
@@ -107,14 +111,14 @@ export function useSkillsWorkspaceController({
       active = false;
       window.clearInterval(timer);
     };
-  }, [activeView, endpoint, runtimeConnected]);
+  }, [isSkillsActive, endpoint, runtimeConnected]);
 
   async function openSkills(options?: { preserveCapturedPath?: boolean }) {
     const registryToken = skillRegistryRequestGateRef.current.beginForeground();
     if (!options?.preserveCapturedPath) {
       setPathToSkillDraftSeed(null);
     }
-    setActiveView("skills");
+    showSkills();
     setError("");
     try {
       let targetEndpoint = endpoint;
@@ -507,40 +511,57 @@ export function useSkillsWorkspaceController({
     }
   }
 
+  function renderSkillsWorkspace({ selectedUnityProjectPath, onRefreshApprovals }: {
+    selectedUnityProjectPath: string;
+    onRefreshApprovals: () => void;
+  }) {
+    return (
+      <SkillsWorkspace
+        endpoint={endpoint}
+        skills={skills}
+        skillCount={skillCount}
+        skillCheck={skillCheck}
+        selectedSkillName={selectedSkillName}
+        draft={skillDraft}
+        saving={savingSkill}
+        onSelect={selectSkill}
+        onNew={newSkill}
+        onCheck={runSkillCheck}
+        onDraftChange={setSkillDraft}
+        onSave={saveSkill}
+        onDelete={removeSelectedSkill}
+        packages={skillPackages}
+        packageStore={skillPackageStore}
+        packagesLoading={loadingSkillPackages}
+        packageMessage={skillPackageMessage}
+        packageError={skillPackageError}
+        packageGovernance={skillPackageGovernance}
+        packageAudit={skillPackageAudit}
+        pathToSkillDraftSeed={pathToSkillDraftSeed}
+        onRefreshPackages={() => void loadSkillPackages()}
+        onPreflightPackage={preflightVskPackage}
+        onImportPackage={importVskPackage}
+        onExportPackage={exportVskPackage}
+        onSetPackageEnabled={setVskPackageEnabled}
+        onUninstallPackage={uninstallVskPackage}
+        onSetSafeMode={setVskPackageSafeMode}
+        onTrustSigner={trustVskPackageSigner}
+        onRevokeSigner={revokeVskPackageSigner}
+        onBlockPackage={blockVskPackage}
+        onPreviewPathToSkill={previewCapturedPath}
+        onWritePathToSkill={writeCapturedPath}
+        selectedUnityProjectPath={selectedUnityProjectPath}
+        onRefreshApprovals={onRefreshApprovals}
+      />
+    );
+  }
+
   return {
-    skills,
-    skillCount,
-    skillCheck,
-    selectedSkillName,
-    skillDraft,
-    savingSkill,
-    skillPackages,
-    skillPackageStore,
-    skillPackageGovernance,
-    skillPackageAudit,
-    loadingSkillPackages,
-    skillPackageMessage,
-    skillPackageError,
-    pathToSkillDraftSeed,
+    skillNames,
+    renderSkillsWorkspace,
     openSkills,
     openSkillsWithCapturedPath,
-    loadSkillPackages,
     preflightVskPackage,
     importVskPackage,
-    exportVskPackage,
-    previewCapturedPath,
-    writeCapturedPath,
-    setVskPackageEnabled,
-    uninstallVskPackage,
-    setVskPackageSafeMode,
-    trustVskPackageSigner,
-    revokeVskPackageSigner,
-    blockVskPackage,
-    selectSkill,
-    newSkill,
-    runSkillCheck,
-    saveSkill,
-    removeSelectedSkill,
-    setSkillDraft,
   };
 }

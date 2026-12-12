@@ -10,9 +10,9 @@ const { outputFiles } = await build({
   stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
     import React from "react";
     import { createRoot } from "react-dom/client";
-    import { useSkillsWorkspaceController } from "./src/hooks/use-skills-workspace-controller";
+    import { useSkillsWorkspaceController } from "./src/features/skills/use-skills-workspace-controller";
     function Skills() {
-      useSkillsWorkspaceController({ runtimeConnected: true, endpoint: "local", activeView: "skills", bootstrapSkills: [] });
+      useSkillsWorkspaceController({ runtimeConnected: true, endpoint: "local", isSkillsActive: true, bootstrapSkills: [] });
       return null;
     }
     createRoot(document.getElementById("root")).render(<Skills />);

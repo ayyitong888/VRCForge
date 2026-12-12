@@ -89,9 +89,6 @@ const ProjectPickerModal = lazy(() =>
 );
 import type { ChatThread, ProjectType } from "./lib/chat-types";
 import { normalizeSubAgentRoute, resolveAgentMode } from "./lib/agent-mode";
-const SkillsWorkspace = lazy(() =>
-  import("./components/skills/skills-workspace").then((module) => ({ default: module.SkillsWorkspace })),
-);
 import { VskOpenDialog } from "./components/skills/vsk-open-dialog";
 const SubAgentPanel = lazy(() =>
   import("./components/subagents/sub-agent-panel").then((module) => ({ default: module.SubAgentPanel })),
@@ -127,7 +124,7 @@ import { activeRuntimeTodoIds } from "./lib/runtime-todo-activity";
 import { projectAgentQuestionContinuation, questionContinuationCancelTarget, questionContinuationDisplay, questionContinuationStatus, runtimeContinuationKey, type RuntimeTurnEvent, useQuestionContinuationActivity, useRuntimeTurnContinuationDelivery } from "./hooks/use-runtime-turn-continuation";
 import { useSettingsWorkspaceController } from "./hooks/use-settings-workspace-controller";
 import { useSessionHandoff } from "./hooks/use-session-handoff";
-import { useSkillsWorkspaceController } from "./hooks/use-skills-workspace-controller";
+import { useSkillsWorkspaceController } from "./features/skills/use-skills-workspace-controller";
 import { useTransientFailureNotice } from "./hooks/use-transient-failure-notice";
 import { useThemeCustomization } from "./hooks/use-theme-customization";
 import { TEMP_CHATS_COLLAPSE_KEY, type ActiveView, type SettingsSection } from "./lib/app-view";
@@ -641,46 +638,18 @@ export default function App() {
     setDoctorMessage,
   });
   const {
-    skills,
-    skillCount,
-    skillCheck,
-    selectedSkillName,
-    skillDraft,
-    savingSkill,
-    skillPackages,
-    skillPackageStore,
-    skillPackageGovernance,
-    skillPackageAudit,
-    loadingSkillPackages,
-    skillPackageMessage,
-    skillPackageError,
-    pathToSkillDraftSeed,
+    skillNames,
+    renderSkillsWorkspace,
     openSkills,
     openSkillsWithCapturedPath,
-    loadSkillPackages,
     preflightVskPackage,
     importVskPackage,
-    exportVskPackage,
-    previewCapturedPath,
-    writeCapturedPath,
-    setVskPackageEnabled,
-    uninstallVskPackage,
-    setVskPackageSafeMode,
-    trustVskPackageSigner,
-    revokeVskPackageSigner,
-    blockVskPackage,
-    selectSkill,
-    newSkill,
-    runSkillCheck,
-    saveSkill,
-    removeSelectedSkill,
-    setSkillDraft,
   } = useSkillsWorkspaceController({
     endpoint,
     runtimeConnected,
     bootstrapSkills: bootstrap?.agentManifest?.skills ?? [],
-    activeView,
-    setActiveView,
+    isSkillsActive: activeView === "skills",
+    showSkills: () => setActiveView("skills"),
     startRuntime,
     refresh,
     setError,
@@ -3753,10 +3722,7 @@ export default function App() {
       return;
     }
     if (message === "/delegate" || message.startsWith("/delegate ")) {
-      const command = parseDelegateCommand(
-        message,
-        skills.map((skill) => skill.name),
-      );
+      const command = parseDelegateCommand(message, skillNames);
       const { materials, unsupported } = delegateMaterials(composerAttachments, command);
       if (unsupported.length) {
         setError(t("subagent.delegateUnsupportedAttachments", { names: unsupported.join(", ") }));
@@ -4870,43 +4836,10 @@ export default function App() {
             </Suspense>
           ) : activeView === "skills" ? (
             <Suspense fallback={<WorkspacePanelLoadingFallback />}>
-              <SkillsWorkspace
-                endpoint={endpoint}
-                skills={skills}
-                skillCount={skillCount}
-                skillCheck={skillCheck}
-                selectedSkillName={selectedSkillName}
-                draft={skillDraft}
-                saving={savingSkill}
-                onSelect={selectSkill}
-                onNew={newSkill}
-                onCheck={runSkillCheck}
-                onDraftChange={setSkillDraft}
-                onSave={saveSkill}
-                onDelete={removeSelectedSkill}
-                packages={skillPackages}
-                packageStore={skillPackageStore}
-                packagesLoading={loadingSkillPackages}
-                packageMessage={skillPackageMessage}
-                packageError={skillPackageError}
-                packageGovernance={skillPackageGovernance}
-                packageAudit={skillPackageAudit}
-                pathToSkillDraftSeed={pathToSkillDraftSeed}
-                onRefreshPackages={() => void loadSkillPackages()}
-                onPreflightPackage={preflightVskPackage}
-                onImportPackage={importVskPackage}
-                onExportPackage={exportVskPackage}
-                onSetPackageEnabled={setVskPackageEnabled}
-                onUninstallPackage={uninstallVskPackage}
-                onSetSafeMode={setVskPackageSafeMode}
-                onTrustSigner={trustVskPackageSigner}
-                onRevokeSigner={revokeVskPackageSigner}
-                onBlockPackage={blockVskPackage}
-                onPreviewPathToSkill={previewCapturedPath}
-                onWritePathToSkill={writeCapturedPath}
-                selectedUnityProjectPath={workspaceUnityProjectPath}
-                onRefreshApprovals={() => void refreshSilently()}
-              />
+              {renderSkillsWorkspace({
+                selectedUnityProjectPath: workspaceUnityProjectPath,
+                onRefreshApprovals: () => void refreshSilently(),
+              })}
             </Suspense>
           ) : activeView === "checkpoints" ? (
             <Suspense fallback={<WorkspacePanelLoadingFallback />}>

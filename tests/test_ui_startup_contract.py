@@ -360,7 +360,7 @@ def test_startup_shell_paints_before_loading_app_and_global_styles() -> None:
 def test_app_bootstrap_defers_heavy_catalog_and_hydrates_skills_asynchronously() -> None:
     app = _read("src/App.tsx")
     api = _read("src/lib/api/app.ts")
-    skills = _read("src/hooks/use-skills-workspace-controller.ts")
+    skills = _read("src/features/skills/use-skills-workspace-controller.tsx")
     commands = _read("src-tauri/src/commands.rs")
 
     startup_refresh = app[
