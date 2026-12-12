@@ -732,7 +732,8 @@ function interleavedTimelineEntries(
     const invocation = invocationsByFirstEvent.get(event.id);
     if (!invocation) continue;
     if (invocation.kind === "subagent") {
-      if (["failed", "error", "rejected", "cancelled", "canceled", "interrupted"].includes(invocation.status.toLowerCase())) {
+      const receipt = event.kind === "tool_result" && (invocation.detailRef || event.payload.summary?.trim());
+      if (receipt || ["failed", "error", "denied", "not_executed", "rejected", "cancelled", "canceled", "interrupted"].includes(invocation.status.toLowerCase())) {
         flushBatch();
         entries.push({ type: "subagent_dispatch", id: event.id, startedAt: event.timestamp, invocation });
       }

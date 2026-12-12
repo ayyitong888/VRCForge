@@ -20,7 +20,21 @@ const receipts = ["not_executed", "failed", "failed"].map((status, index) => ({
   payload:{tool:"reader", status, actionId:"repeat", summary:"notice-"+index,
     detailRef:{chatId:"chat",itemId:"row",eventId:"receipt-"+index}}
 }));
+const child = ["delegate_subagent", "resume_subagent", "wait_for_subagent", "resume_subagent", "wait_for_subagent", "wait_for_subagent"].map((name, i) => ({
+  ...events[0], id:"child-"+i, sequence:i+1, timestamp:new Date((i+1)*1000).toISOString(),
+  payload:{tool:"vrcforge_"+name, status:["ok","completed","waiting","not_executed","failed","ok"][i],
+    detailRef:{chatId:"chat",itemId:"row",eventId:"child-"+i}}
+}));
+const start = (id, ms) => ({id:"subagent-event-"+id+"-1",kind:"subagent",timestamp:new Date(ms).toISOString(),
+  payload:{status:"started",dispatchBatchId:"parallel",label:id}});
 function Fixture() {
+  const [children, showChildren] = useState(false);
+  if (children) return <ChatToolEndpoint.Provider value="http://fixture.local">
+    {buildDurableTimelineRows([start("one",500),child[0],start("two",1500),...child.slice(1)], 1, [],
+      {live:true,onOpenSubAgent:id=>window.opened=id})}</ChatToolEndpoint.Provider>;
+  return <><button id="children" onClick={()=>showChildren(true)}>children</button><Ordinary/></>;
+}
+function Ordinary() {
   const [history, open] = useState(false);
   const [shown, show] = useState(true);
   return <ChatToolEndpoint.Provider value="http://fixture.local"><button id="switch" onClick={()=>show(v=>!v)}>switch</button>
@@ -116,6 +130,34 @@ try {
   await output.getByText("specific-error", {exact:true}).waitFor();
   assert.match(await page.locator("body").innerText(), /specific-input/);
   assert.deepEqual(await page.evaluate(() => window.reads.slice(4)), ["receipt-0","receipt-1","receipt-2","receipt-2"]);
+  await page.evaluate(() => {
+    window.reads = [];
+    window.fetch = async (_, options) => {
+      const {eventId} = JSON.parse(options.body);
+      window.reads.push(eventId);
+      return new Response(JSON.stringify({ok:true,step:{arguments:{task:"input-"+eventId},result:{message:"output-"+eventId},
+        providerConfig:{apiKey:"private-sentinel"}}}));
+    };
+  });
+  await page.locator("#children").click();
+  assert.equal(await rows.count(), 6);
+  const group = page.locator("[data-subagent-start-group]");
+  assert.equal(await page.locator("[data-subagent-activity]").count(), 2);
+  await group.getByText("two",{exact:true}).click();
+  assert.equal(await page.evaluate(() => window.opened), "two");
+  assert.deepEqual(await page.evaluate(() => window.reads), []);
+  for (const [i, title] of [/Delegate/, /Resume/, /Wait.*Waiting/, /Resume.*Not executed/, /Wait.*Failed/, /^Wait for sub-agent$/].entries()) {
+    const row = rows.nth(i);
+    assert.match(await row.textContent(), title);
+    await row.click();
+    await output.getByText("output-child-"+i,{exact:false}).waitFor();
+    const visible = await page.locator("body").innerText();
+    assert.ok(visible.includes("input-child-"+i));
+    assert.doesNotMatch(visible, /private-sentinel/);
+    assert.doesNotMatch(visible, /Couldn’t|Check the task in/);
+    await row.click();
+  }
+  assert.deepEqual(await page.evaluate(() => window.reads), ["child-0","child-1","child-2","child-3","child-4","child-5"]);
   console.log(`PASS two repeated action IDs, close/reopen, switch and late responses. 2 MiB detail display ${elapsed.toFixed(1)} ms after delivery, ${retained} retained parsed steps after GC.`);
 } finally {
   await browser.close();

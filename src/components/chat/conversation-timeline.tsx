@@ -579,10 +579,12 @@ export function buildDurableTimelineRows(
   const includeAssistant = options.includeAssistant !== false;
   const turnElapsed = options.processTitleElapsed ?? elapsedSeconds ?? presentation.elapsedSeconds;
   const finalAssistant = [...presentation.entries].reverse().find(isFinalAssistantPresentationEntry);
+  const groupedStarts = new Set<string>();
   for (let index = 0; index < presentation.entries.length; index++) {
     const entry = presentation.entries[index];
     appendMessagesBefore(entry.startedAt);
     if (entry.type === "subagent") {
+      if (groupedStarts.has(entry.id)) continue;
       flushToolCalls();
       const start = entry.event;
       if (start.payload.status === "started" && start.payload.dispatchBatchId && subAgentTimelineTaskId(start) && options.onOpenSubAgent) {
@@ -590,6 +592,8 @@ export function buildDurableTimelineRows(
         const nextUser = interleavedMessages[nextInterleavedMessage];
         for (let nextIndex = index + 1; nextIndex < presentation.entries.length; nextIndex++) {
           const next = presentation.entries[nextIndex];
+          // A receipt can arrive between parallel starts. Keep its own place in the process.
+          if (next.type === "subagent_dispatch" && stepStatusTone(next.invocation.status) === "ok") continue;
           if (next.type !== "subagent" || next.event.payload.status !== "started" || !subAgentTimelineTaskId(next.event)
             || next.event.payload.dispatchBatchId !== start.payload.dispatchBatchId
             || next.event.turnId !== start.turnId || next.event.clientTurnId !== start.clientTurnId || next.event.sessionId !== start.sessionId
@@ -598,7 +602,7 @@ export function buildDurableTimelineRows(
         }
         if (starts.length > 1) {
           processRows.push(<SubAgentStartRow key={entry.id} events={starts} onOpen={options.onOpenSubAgent} />);
-          index += starts.length - 1;
+          for (const member of starts) groupedStarts.add(member.id);
           continue;
         }
       }
@@ -608,15 +612,7 @@ export function buildDurableTimelineRows(
     if (entry.type === "subagent_dispatch") {
       flushToolCalls();
       processInvocations.push(entry.invocation);
-      const resuming = entry.invocation.label === "vrcforge_resume_subagent";
-      const cannotResume = resuming && entry.invocation.summary === "this sub-agent role does not support history resume.";
-      processRows.push(<RunRow key={entry.id} icon="subagent"
-        title={i18n.t(resuming ? "chat.childResumeFailed" : "chat.childStartFailed")}
-        statusTone={stepStatusTone(entry.invocation.status)} statusLabel="">
-        <p>{i18n.t(cannotResume ? "chat.childCannotResume" : "chat.childDispatchHelp")}</p>
-        {entry.invocation.detailRef ? <LoadedInvocationOutput invocation={entry.invocation} locator={entry.invocation.detailRef} />
-          : <ToolDiagnostics value={invocationResults.get(entry.invocation.id) ?? entry.invocation.summary} />}
-      </RunRow>);
+      processRows.push(<SubAgentReceipt key={entry.id} invocation={entry.invocation} detail={invocationResults.get(entry.id)} />);
       continue;
     }
     if (entry.type === "context_compaction") {
@@ -760,6 +756,27 @@ function SubAgentTimelineRow({ event, activeStatus, onOpenSubAgent }: {
       </button>
     ) : <div className="flex min-h-7 w-fit max-w-full flex-wrap items-center gap-x-2 gap-y-1 px-1 text-muted-foreground">{content}</div>}
   </div>;
+}
+
+function SubAgentReceipt({ invocation, detail }: { invocation: TimelineInvocation; detail: unknown }) {
+  const { t } = useTranslation();
+  const status = invocation.status.toLowerCase();
+  const resume = invocation.label === "vrcforge_resume_subagent";
+  const wait = invocation.label === "vrcforge_wait_for_subagent";
+  const failed = ["failed", "error", "denied"].includes(status);
+  const cannotResume = resume && invocation.summary === "this sub-agent role does not support history resume.";
+  const title = wait ? t("chat.childWait") : failed ? t(resume ? "chat.childResumeFailed" : "chat.childStartFailed")
+    : t(resume ? "chat.childResume" : "chat.childDelegate");
+  const statusLabel = status === "not_executed" ? t("skillStatus.notExecuted")
+    : failed ? (wait ? t("skillStatus.failed") : "")
+    : ["waiting", "pending", "running", "started"].includes(status) ? t("chat.runtimeTerminal.operationAwaitingResult")
+    : stepStatusTone(status) === "ok" ? "" : invocation.status;
+  return <RunRow icon="subagent" title={title} statusTone={stepStatusTone(status)} statusLabel={statusLabel} detailCard>
+    {failed && !wait && <p>{t(cannotResume ? "chat.childCannotResume" : "chat.childDispatchHelp")}</p>}
+    {invocation.detailRef ? <LoadedInvocationOutput invocation={invocation} locator={invocation.detailRef} />
+      : <ToolInvocationOutput invocation={invocation} detail={detail}
+          failureBody={invocation.summary && !cannotResume ? <p>{invocation.summary}</p> : null} />}
+  </RunRow>;
 }
 
 function renderFinalAssistantRow(entry: Extract<TimelinePresentationEntry, { type: "assistant" }>, questionActions?: ReactNode): ReactNode {
