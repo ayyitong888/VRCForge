@@ -9,6 +9,11 @@ import type { useChatSessions } from "../../hooks/use-chat-sessions";
 import { isParentDeliveryPending } from "../../lib/subagent-merge";
 import { combineSubAgentLists, latestSubAgentTask, reconcileSelectedSubAgent, reconcileSubAgentList, updateSubAgentList } from "../../lib/subagent-state";
 
+export function isRunningChildOf(task: SubAgentTask, chatId: string, sessionId: string): boolean {
+  return ["queued", "running", "cancelling"].includes(task.status)
+    && (task.parentChatId === chatId || (Boolean(sessionId) && task.parentSessionId === sessionId));
+}
+
 type TaskInputs = Pick<ReturnType<typeof useChatSessions>, "loadChatOwner"> & {
   endpoint: string;
   runtimeConnected: boolean;
@@ -331,9 +336,8 @@ export function useSubAgentTasks({
       },
       reportSubAgentActionError,
     },
-    hasRunningChild: (chatId: string, sessionId: string) => subAgentTasksRef.current.some((task) =>
-      ["queued", "running", "cancelling"].includes(task.status)
-        && (task.parentChatId === chatId || task.parentSessionId === sessionId)),
+    hasRunningChild: (chatId: string, sessionId: string) => subAgentTasksRef.current.some(
+      (task) => isRunningChildOf(task, chatId, sessionId)),
     hasPendingChildDelivery: (sessionId: string) => subAgentTasksRef.current.some(
       (task) => task.parentSessionId === sessionId && isParentDeliveryPending(task)),
     refreshListOnOpen: () => { if (subAgentListError) void loadSubAgents(true); },

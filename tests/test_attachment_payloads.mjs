@@ -12,12 +12,16 @@ const chatThreadSource = await readFile(path.join(root, "src/lib/chat-thread.ts"
 const compactionControllerSource = await readFile(path.join(root, "src/features/chat/turns/use-context-compaction-controller.ts"), "utf8");
 const requestSource = await readFile(path.join(root, "src/features/chat/turns/prepare-turn-request.ts"), "utf8");
 const chatRunControllerSource = await readFile(path.join(root, "src/features/chat/turns/turn-receipt.ts"), "utf8");
-const appSource = await readFile(path.join(root, "src/App.tsx"), "utf8");
 const attachmentIngestSource = await readFile(path.join(root, "src/lib/attachment-ingest.ts"), "utf8");
 const rustCommandsSource = await readFile(path.join(root, "src-tauri/src/commands.rs"), "utf8");
 const { outputFiles: [bundle] } = await build({
   stdin: {
-    contents: 'export * as payloads from "./attachment-payloads"; export * as chatThreads from "./chat-thread";',
+    contents: `
+      export { hasUnresolvedTurnWork } from "../features/chat/turns/turn-ownership";
+      export { isRunningChildOf } from "../features/subagents/use-sub-agent-tasks";
+      export * as payloads from "./attachment-payloads";
+      export * as chatThreads from "./chat-thread";
+    `,
     resolveDir: path.dirname(sourcePath),
   },
   bundle: true,
@@ -25,7 +29,7 @@ const { outputFiles: [bundle] } = await build({
   format: "esm",
   platform: "node",
 });
-const { payloads, chatThreads } = await import(`data:text/javascript;base64,${Buffer.from(bundle.contents).toString("base64")}`);
+const { payloads, chatThreads, hasUnresolvedTurnWork, isRunningChildOf } = await import(`data:text/javascript;base64,${Buffer.from(bundle.contents).toString("base64")}`);
 
 test("desktop vault upload uses bounded chunks and aborts abandoned sessions", () => {
   assert.match(attachmentIngestSource, /file\.slice\(offset, Math\.min\(file\.size, offset \+ chunkSize\)\)/);
@@ -300,11 +304,54 @@ test("compaction guard reads the latest callback before and after provider await
   assert.match(compactionControllerSource.slice(beforeAwait), /hasUnresolvedRuntimeStateRef\.current\?\.\(request\.chatId, latestBeforeCommit\.sessionId, allowPendingApproval\)/);
 });
 
-test("compaction guard ignores terminal needs_user_action history and scopes active work", async () => {
-  const childTasks = await readFile(path.join(root, "src/features/subagents/use-sub-agent-tasks.ts"), "utf8");
-  assert.doesNotMatch(appSource, /\["running", "queued", "cancelling", "needs_user_action"\]/);
-  assert.match(appSource, /\["running", "queued", "cancelling", "waiting_for_model", "waiting_for_tool"\]/);
-  assert.match(appSource, /hasRunningChild\(chatId, targetSessionId\)/);
-  assert.match(childTasks, /task\.parentChatId === chatId \|\| task\.parentSessionId === sessionId/);
-  assert.doesNotMatch(appSource, /const owns = \(item: any\)/);
+function unresolved(work, allowPendingApproval = false) {
+  return hasUnresolvedTurnWork({
+    chatId: "A", sessionId: "session-A", projectRoot: "project-A",
+    agentApprovals: [], agentQuestions: [], runtimeRuns: [], activeDesktopActions: [],
+    hasRunningChild: () => false, ...work,
+  }, allowPendingApproval);
+}
+
+test("terminal needs_user_action history stays editable while live turns block replacement", () => {
+  const running = (status) => unresolved({ runtimeRuns: [{ sessionId: "session-A", status }] });
+  assert.equal(running("needs_user_action"), false);
+  for (const status of ["running", "queued", "cancelling", "waiting_for_model", "waiting_for_tool"]) {
+    assert.equal(running(status), true, status);
+  }
+});
+
+test("only pending approvals allow manual native compaction", () => {
+  const approval = (status) => ({ agentApprovals: [{ status, taskContext: { sessionId: "session-A" } }] });
+  assert.equal(unresolved(approval("pending")), true);
+  assert.equal(unresolved(approval("pending"), true), false);
+  for (const status of ["approved", "applying"]) assert.equal(unresolved(approval(status), true), true);
+  assert.equal(unresolved({ agentApprovals: [{ status: "pending", task_context: { chat_id: "A" } }] }), true);
+});
+
+test("pending questions follow the target session and project even after switching chats", () => {
+  const question = { status: "pending", sessionId: "session-A", projectRoot: "project-A" };
+  const blocked = (changes) => unresolved({ agentQuestions: [{ ...question, ...changes }] }, true);
+  assert.equal(blocked({}), true);
+  assert.equal(blocked({ status: "answered" }), false);
+  assert.equal(blocked({ sessionId: "session-B" }), false);
+  assert.equal(blocked({ projectRoot: "project-B" }), false);
+});
+
+test("chat and runtime session identifiers cannot claim each other's work", () => {
+  assert.equal(unresolved({ activeDesktopActions: [{ sessionId: "A" }] }), false);
+  assert.equal(unresolved({ activeDesktopActions: [{ sessionId: "session-A" }] }), true);
+  assert.equal(unresolved({ runtimeRuns: [{ status: "running", chatId: "session-A" }] }), false);
+  assert.equal(unresolved({ runtimeRuns: [{ status: "running", session_id: "session-A" }] }), true);
+  assert.equal(unresolved({ agentApprovals: [{ status: "applying", taskContext: { sessionId: "A" } }] }), false);
+});
+
+test("two unassigned sessions do not share a running child", () => {
+  const blocked = (task, sessionId = "") => unresolved({
+    sessionId, hasRunningChild: (id, session) => isRunningChildOf({ status: "running", ...task }, id, session),
+  });
+  assert.equal(blocked({ parentChatId: "B", parentSessionId: "" }), false);
+  assert.equal(blocked({ parentChatId: "A", parentSessionId: "" }), true);
+  assert.equal(blocked({ parentSessionId: "session-A", status: "queued" }, "session-A"), true);
+  assert.equal(blocked({ parentChatId: "A", status: "cancelling" }), true);
+  assert.equal(blocked({ parentChatId: "A", status: "completed" }), false);
 });

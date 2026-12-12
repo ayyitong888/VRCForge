@@ -1,4 +1,6 @@
-import type { AgentRuntimeResponse } from "../../../lib/api/types";
+import { asRecord } from "../../../lib/runtime-parsing";
+import { questionBelongsToRuntimeScope, type RuntimeScope } from "../../../lib/runtime-scope";
+import type { AgentApproval, AgentDesktopAction, AgentQuestion, AgentRuntimeRun, AgentRuntimeResponse } from "../../../lib/api/types";
 import type { AgentRuntimeFollowup } from "../../../lib/api/agent-runtime";
 import { AgentTurnDeliveryUnconfirmedError } from "../../../lib/api/http";
 import { isUnstartedChat } from "../../../lib/chat-thread";
@@ -48,4 +50,36 @@ export function resolveFollowupRestoreOwner(
 
 export function followsChatSession(chat: ChatThread, queuedSessionId?: string): boolean {
   return !queuedSessionId || queuedSessionId === chat.sessionId || isUnstartedChat(chat);
+}
+
+type TurnWork = RuntimeScope & {
+  chatId: string;
+  agentApprovals: readonly AgentApproval[] | null;
+  agentQuestions: readonly AgentQuestion[];
+  runtimeRuns: readonly AgentRuntimeRun[];
+  activeDesktopActions: readonly AgentDesktopAction[];
+  hasRunningChild: (chatId: string, sessionId: string) => boolean;
+};
+
+export function hasUnresolvedTurnWork({
+  chatId, sessionId: targetSessionId, projectRoot, agentApprovals, agentQuestions,
+  runtimeRuns, activeDesktopActions, hasRunningChild,
+}: TurnWork, allowPendingApproval = false): boolean {
+  const runtimeScope = { sessionId: targetSessionId, projectRoot };
+  const matchesOwner = (record: Record<string, unknown> | null) =>
+    (Boolean(chatId) && (record?.chatId === chatId || record?.chat_id === chatId))
+    || (Boolean(targetSessionId) && (record?.sessionId === targetSessionId || record?.session_id === targetSessionId));
+  const owns = (item: unknown) => {
+    const record = asRecord(item);
+    return matchesOwner(record) || matchesOwner(asRecord(record?.taskContext ?? record?.task_context));
+  };
+  if ((agentApprovals ?? []).some((item) => (
+    item.status === "approved" || item.status === "applying" || (!allowPendingApproval && item.status === "pending")
+  ) && owns(item))) return true;
+  if (agentQuestions.some((item) => item.status === "pending"
+    && questionBelongsToRuntimeScope(item, runtimeScope, { requireSession: true })
+    && owns(item))) return true;
+  if (runtimeRuns.some((item) => ["running", "queued", "cancelling", "waiting_for_model", "waiting_for_tool"].includes(String(item.status || "")) && owns(item))) return true;
+  if (activeDesktopActions.some(owns)) return true;
+  return hasRunningChild(chatId, targetSessionId);
 }
