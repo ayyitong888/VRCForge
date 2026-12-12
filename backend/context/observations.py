@@ -917,7 +917,20 @@ def native_result_observation(render_information, inputs, step: Mapping[str, obj
             if isinstance(result.get(key), list):
                 observation[key] = deepcopy(result[key])
     if step.get("tool") == "vrcforge_load_internal_tool_block" and result.get("schema") == "vrcforge.internal_tool_search.v1":
-        observation["toolSearch"] = deepcopy(result)
+        search = deepcopy(result)
+        observation["toolSearch"] = search
+        if search.get("ok") is True and isinstance(search.get("matches"), list):
+            rows = [m for m in search["matches"] if isinstance(m, dict) and isinstance(m.get("requiredTools"), list)]
+            for row in rows:
+                if not row["requiredTools"]:
+                    row.pop("companionScope", None)
+            pairs = [row for row in rows if row["requiredTools"]]
+            if len(pairs) > 1 and "companionScope" not in search:
+                scope = pairs[0].get("companionScope")
+                if isinstance(scope, str) and scope and all(row.get("companionScope") == scope for row in pairs):
+                    search["companionScope"] = scope
+                    for row in pairs:
+                        del row["companionScope"]
     if step.get("tool") == "vrcforge_load_internal_tool_block" and result.get("status") == "reused":
         observation["reuseLoadedTools"] = {"block": result.get("block"), "selectedTools": result.get("selectedTools"), "definitionSource": "existing_session_history"}
     if (step.get("tool") == "vrcforge_load_internal_tool_block" and result.get("ok") is True

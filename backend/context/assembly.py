@@ -164,6 +164,8 @@ def complete_model_information(
         and step.get("status") not in {"failed", "error", "rejected"}
         and ensure_dict(step.get("outcome")).get("status") not in {"failed", "needs_user_action"}
     ):
+        if native_contract and result.get("schema") == "vrcforge.internal_tool_search.v1":
+            return "; ".join([*fields, *causal_fields])
         receipt: dict[str, object] = {"ok": True, "snapshotScope": "after_this_action"}
         for key in ("status", "block", "selectionMode"):
             value = result.get(key)
