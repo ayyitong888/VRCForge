@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dirname, "..");
 const [app, workspace, card, timelineRows, timelinePresentation, projection, noticeHook] = await Promise.all([
   readFile(resolve(root, "src", "App.tsx"), "utf8"),
-  readFile(resolve(root, "src", "components", "chat", "chat-workspace.tsx"), "utf8"),
+  readFile(resolve(root, "src", "components", "chat", "chat-history.tsx"), "utf8"),
   readFile(resolve(root, "src", "components", "chat", "conversation-card.tsx"), "utf8"),
   readFile(resolve(root, "src", "components", "chat", "conversation-timeline.tsx"), "utf8"),
   readFile(resolve(root, "src", "lib", "chat-timeline-presentation.ts"), "utf8"),
@@ -77,9 +77,13 @@ assert.match(app, /showTransientNotice\("error", "copy"/);
 const viewport = await readFile(resolve(root, "src/components/chat/chat-history-viewport.tsx"), "utf8");
 assert.match(viewport, /data-chat-history-scroll/);
 assert.match(viewport, /className="app-scrollbar h-full overflow-auto[^"]*"[\s\S]*data-chat-history-scroll/);
-assert.match(workspace, /data-chat-composer-dock/);
+const dock = await readFile(resolve(root, "src", "components", "chat", "chat-input-dock.tsx"), "utf8");
+assert.match(dock, /data-chat-composer-dock/);
+const layout = await readFile(resolve(root, "src/components/chat/chat-workspace.tsx"), "utf8");
+assert.match(app, /history=\{\s*<ChatHistory\b/);
+assert.match(app, /dock=\{\s*<ChatInputDock\b/);
 assert.ok(
-  workspace.includes("<ChatHistoryViewport") && workspace.indexOf("<ChatHistoryViewport") < workspace.lastIndexOf("data-chat-composer-dock"),
+  layout.includes("{history}") && layout.indexOf("{history}") < layout.lastIndexOf("{dock}"),
   "the independently scrollable history must remain above the fixed decision/composer dock",
 );
 // test_conversation_scroll_browser.mjs exercises manual reading, same-item

@@ -70,8 +70,23 @@ for (const [originalMode, agentMode, sourceRoute] of [
 }
 const sessions = readFileSync("src/features/chat/history/stored-chat.ts", "utf8");
 assert.match(sessions, /planMode: chat\.planMode === true/);
-assert.match(app, /planMode=\{resolveAgentMode\(displayChat\?\.agentMode, displayChat\?\.planMode\) === "plan"\}/, "indicator is scoped to active chat");
-assert.match(app, /onAgentModeChange=\{\(agentMode\) =>/);
+assert.match(app, /composerModes\(displayChat,/, "indicator is scoped to the displayed chat");
+const modeBundle = await build({ entryPoints: ["src/components/chat/composer-options.ts"], bundle: true, write: false, format: "esm", platform: "node" });
+const { composerModes } = await import("data:text/javascript;base64," + Buffer.from(modeBundle.outputFiles[0].text).toString("base64"));
+const changes = [];
+const first = composerModes({ planMode: true }, patch => changes.push(patch));
+const second = composerModes({ agentMode: "orchestrator" }, patch => changes.push(patch));
+assert.equal(first.planMode, true);
+assert.equal(second.planMode, false);
+assert.equal(second.agentMode, "orchestrator");
+first.onAgentModeChange("orchestrator");
+second.onPlanModeChange(true);
+second.onSubAgentRouteChange(undefined);
+assert.deepEqual(changes, [
+  { agentMode: "orchestrator", planMode: false },
+  { agentMode: "plan", planMode: true },
+  { subAgentRoute: undefined },
+]);
 const controller = readFileSync("src/features/chat/turns/use-chat-run-controller.ts", "utf8");
 assert.match(controller, /const requestedMode = resolveAgentMode\(turn\.agentMode, turn\.planMode\)/, "turn mode is resolved before steering");
 assert.match(controller, /resolveAgentMode\(ownerTurn\?\.agentMode, ownerTurn\?\.planMode\) === requestedMode/, "different mode must enqueue instead of steering current turn");

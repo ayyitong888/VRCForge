@@ -32,18 +32,34 @@ import {initializeI18n} from './src/i18n';
 const host = document.querySelector('main');
 const root = createRoot(host);
 window.ready = initializeI18n();
+import {ChatPresentation} from ${JSON.stringify(path.join(root, "src/components/chat/chat-presentation.tsx"))};
 import {ChatWorkspace} from ${JSON.stringify(path.join(root, "src/components/chat/chat-workspace.tsx"))};
+import {ChatHistory} from ${JSON.stringify(path.join(root, "src/components/chat/chat-history.tsx"))};
+import {ChatInputDock} from ${JSON.stringify(path.join(root, "src/components/chat/chat-input-dock.tsx"))};
+import {ChatAttention} from ${JSON.stringify(path.join(root, "src/components/chat/chat-attention.tsx"))};
 window.render = function render(questions=[],approvals=[],hasHistory=true,sending=false,pendingReplyQuestionId=''){
   let stoppedQuestionId=''; let ordinaryStopCount=0; globalThis.__questionDockComposerProps=undefined;
-  flushSync(() => root.render(React.createElement(ChatWorkspace,{
-  sessionHandoffSourceChatId: "chat", reviewQuestionReveal: questions[0] && {questionId: questions[0].questionId},
-  onConversationScroll:()=>{},
-  input:'Keep my draft',sending,queueAllowed:sending,conversation:hasHistory?[{id:'old',type:'user',text:'Earlier conversation'}]:[],
-  queued:[],agentQuestions:questions,runtimeRuns:[],scopedPendingApprovals:approvals,approvalActions:{},activeGoal:null,
-  pendingReplyQuestionId,onReplyInChat:()=>{},onCancelReply:()=>{},focusInput:Boolean(pendingReplyQuestionId),
-  attachments:[],commands:[],actions:[],projects:[],backgroundGoalDeliveries:[],backgroundGoalProviderWarnings:[],
-  pendingApprovalForResponse:()=>null,onAnswerQuestion:()=>{},onStopQuestionContinuation:(question)=>{stoppedQuestionId=question.questionId;},onStop:()=>{ordinaryStopCount++;},
-})));
+  const conversation=hasHistory?[{id:'old',type:'user',text:'Earlier conversation'}]:[];
+  flushSync(() => root.render(React.createElement(ChatPresentation,{
+    conversation,sessionHandoffSourceChatId:"chat",runtimeRuns:[],agentQuestions:questions,editingItemId:"",
+    onAnswerQuestion:()=>{},onDismissQuestion:()=>{},reviewQuestionReveal:questions[0]&&{questionId:questions[0].questionId},
+    pendingReplyQuestionId,onReplyInChat:()=>{},
+  },({history,dock,attention})=>React.createElement(ChatWorkspace,{
+    history:React.createElement(ChatHistory,{view:history,projectPromptTitle:"",hasQueue:false,sending,
+      backgroundGoalDeliveries:[],backgroundGoalProviderWarnings:[],onBackgroundGoalCatchUpRendered:()=>{},
+      onBackgroundGoalProviderWarningsRendered:()=>{},onBackgroundGoalCatchUpDismiss:()=>{},onBeginReading:()=>{},
+      onRevealConversationItem:()=>{},conversationEndRef:null,onConversationMouseUp:()=>{},onConversationScroll:()=>{},
+      showScrollToBottom:false,onScrollToBottom:()=>{},pendingApprovalForResponse:()=>null,approvalActions:{},
+      latestRetryableItemId:"",latestEditableUserItemId:"",editingText:"",editingAttachments:[],
+      onEditItemChangeText:()=>{},onEditItemRemoveAttachment:()=>{},onCopyItem:async()=>false,onRetryItem:()=>{},
+      onEditItem:()=>{},onEditItemSave:()=>{},onEditItemCancel:()=>{},onApprove:()=>{},onReject:()=>{},
+      onModifyApproval:()=>{},onOpenDoctor:()=>{},onSaveOperationAsSkill:()=>{}}),
+    dock:React.createElement(ChatInputDock,{
+    view:dock,input:'Keep my draft',setInput:()=>{},sending,queueAllowed:sending,onSubmit:()=>{},onStop:()=>{ordinaryStopCount++;},
+    onStopQuestionContinuation:question=>{stoppedQuestionId=question.questionId;},attachments:[],commands:[],actions:[],projects:[],
+    scopedPendingApprovals:approvals,approvalActions:{},onApprove:()=>{},onReject:()=>{},onModifyApproval:()=>{},
+    attention:React.createElement(ChatAttention,{view:attention,activeGoal:null,onChangeGoalStatus:async()=>{},onCancelReply:()=>{}}),
+  })}))));
   const {sending:busy, stopDisabled, questionPromptVisible, submissionBlocked, onStop} = globalThis.__questionDockComposerProps;
   window.stopComposer = () => {onStop();return {stoppedQuestionId, ordinaryStopCount};};
   return {html:host.innerHTML,composer:{sending:busy,stopDisabled,questionPromptVisible,submissionBlocked}};
@@ -54,14 +70,13 @@ try {
   const bundle = await build({ stdin: { contents: entry, resolveDir: root, sourcefile: "question-dock-entry.mjs" },
     write: false, bundle: true, format: "iife", platform: "browser", jsx: "automatic",
     plugins: [{ name: "dock-ports", setup(plugin) {
-      plugin.onResolve({ filter: /.*/ }, args => ["chat-workspace.tsx", "chat-input-dock.tsx"].includes(path.basename(args.importer)) && mocks[args.path]
+      plugin.onResolve({ filter: /.*/ }, args => ["chat-presentation.tsx", "chat-history.tsx", "chat-workspace.tsx", "chat-input-dock.tsx", "chat-approval.tsx", "chat-attention.tsx"].includes(path.basename(args.importer)) && mocks[args.path]
         ? { path: args.path, namespace: "dock" } : undefined);
       plugin.onLoad({ filter: /.*/, namespace: "dock" }, args => ({ contents: `import React from 'react';${mocks[args.path]}`, resolveDir: root }));
       if (process.env.QUESTION_DOCK_COUNTERFACTUAL === "1") {
-        plugin.onLoad({ filter: /chat-workspace\.tsx$/ }, async args => ({
+        plugin.onLoad({ filter: /chat-presentation\.tsx$/ }, async args => ({
           contents: (await fs.readFile(args.path, "utf8"))
-            .replaceAll('questionContinuationDisplay(question) !== "settled"', 'Boolean(question.runtimeContinuation) || question.status === "pending"')
-            .replace('{composer}', '{pendingQuestionPrompts.length ? null : composer}'), loader: "tsx",
+            .replaceAll('questionContinuationDisplay(question) !== "settled"', 'Boolean(question.runtimeContinuation) || question.status === "pending"'), loader: "tsx",
         }));
       }
     } }],

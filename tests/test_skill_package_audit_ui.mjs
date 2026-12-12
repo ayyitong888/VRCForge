@@ -18,7 +18,7 @@ const chatCardSource = await readFile(
   "utf8",
 );
 const chatWorkspaceSource = await readFile(
-  new URL("../src/components/chat/chat-workspace.tsx", import.meta.url),
+  new URL("../src/components/chat/chat-history.tsx", import.meta.url),
   "utf8",
 );
 const appSource = await readFile(

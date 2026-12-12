@@ -68,7 +68,14 @@ const ProjectPickerModal = lazy(() =>
   import("./components/project/project-picker-modal").then((module) => ({ default: module.ProjectPickerModal })),
 );
 import type { ChatThread, ProjectType } from "./lib/chat-types";
-import { normalizeSubAgentRoute, resolveAgentMode } from "./lib/agent-mode";
+import { composerModes, composerProjects, composerProvider } from "./components/chat/composer-options";
+import { historyNavigation } from "./components/chat/history-navigation";
+import { ChatHistory, historyEditing, historyGoalRecaps } from "./components/chat/chat-history";
+import { ChatPresentation } from "./components/chat/chat-presentation";
+import { ChatInputDock, draftInput, deliveryControls } from "./components/chat/chat-input-dock";
+import { ChatAttention } from "./components/chat/chat-attention";
+import { PendingQueue } from "./components/chat/pending-queue";
+import { SessionHandoffSend } from "./components/chat/session-handoff-send";
 import { VskOpenDialog } from "./components/skills/vsk-open-dialog";
 const SubAgentPanel = lazy(() =>
   import("./components/subagents/sub-agent-panel").then((module) => ({ default: module.SubAgentPanel })),
@@ -605,7 +612,7 @@ export default function App() {
     false,
   );
   const { read: readComposerDraft, setInput, setAttachments, reserveAttachmentAppend, seedNewConversationDraft,
-    seedLinkedConversationDraft, reserveUnityCapture, removeUnityCapture, beginSubmission, beginRetainedSubmission } = composerDraft;
+    seedLinkedConversationDraft, reserveUnityCapture, beginSubmission, beginRetainedSubmission } = composerDraft;
   const readComposerInput = () => readComposerDraft().input;
   const readComposerAttachments = () => readComposerDraft().attachments;
   const {
@@ -726,6 +733,11 @@ export default function App() {
 
   const conversation = displayChat?.items ?? [];
   const visibleChat = displayChat ?? previewChat;
+  const historyPages = {
+    historyTimelinePageFor, chatNavigationTurns,
+    onLoadNavigationTurn: loadChatNavigationTurn, onPreviewNavigationTurn: previewChatNavigationTurn,
+    conversationEndRef, conversationViewportRef,
+  };
   const conversationScroll = useConversationScroll({
     chatKey: `${endpoint}\n${activeChatId || ""}`,
     endRef: conversationEndRef,
@@ -1005,12 +1017,7 @@ export default function App() {
     }) || null;
   }, [activeChat?.sessionId, activeChatId, agentGoals, sessionId]);
   refreshRuntimeRunsRef.current = refreshRuntimeRuns;
-  const {
-    state: backgroundGoalState,
-    onCatchUpRendered: onBackgroundGoalCatchUpRendered,
-    onProviderWarningsRendered: onBackgroundGoalProviderWarningsRendered,
-    dismissCatchUp: dismissBackgroundGoalCatchUp,
-  } = useBackgroundGoalRuns({
+  const backgroundGoals = useBackgroundGoalRuns({
     endpoint,
     runtimeConnected,
     chatAvailable,
@@ -1090,7 +1097,7 @@ export default function App() {
   useTaskbarUnreadBadge({
     chats,
     runs: runtimeRuns,
-    deliveries: backgroundGoalState?.unread,
+    deliveries: backgroundGoals.state?.unread,
     approvals: runtimeConnected && bootstrap?.approvalsState?.ok !== false ? bootstrap?.approvals : undefined,
     externalConfirmationCount: externalMcpApprovalItems.length,
     pendingQuestionIds: questionReview.questionIds,
@@ -1245,21 +1252,20 @@ export default function App() {
   const retryCandidateId = visibleActionIds.retry;
   const latestRetryableItemId = displayChat && retryCandidateId
     && !pendingConversationRetry(displayChat, retryCandidateId, activeSubAgentTasks, runtimeRuns) ? retryCandidateId : "";
-  const { addComposerFiles, removeAttachment, addQuote, hasPendingFiles, validateMessageAttachmentCounts } = useComposerAttachments({
+  const composerFiles = useComposerAttachments({
     scope: composerDraft.scope, setAttachments, reserveAttachmentAppend, endpoint, developerOptionsEnabled,
     activeChatId, ensureActiveChat, readComposerAttachments, showTransientFailure, actionErrorMessage,
     replySessionId: pendingReplyQuestionId ? agentQuestions.find(q => q.questionId === pendingReplyQuestionId)?.sessionId : undefined,
     cancelPrediction: () => cancelPrediction(),
   });
-  const {
-    editingMessage, editConversationMessage, editPendingConversationTurn, cancelMessageEdit,
-    updateEditingMessageText, removeEditingMessageAttachment, saveMessageEdit, retryConversationItem, editSaveDisabledReason,
-  } = useMessageEdit({
+  const { addQuote, hasPendingFiles, validateMessageAttachmentCounts } = composerFiles;
+  const messageEdit = useMessageEdit({
     endpoint, activeChatId, sending, compacting, hasQueue: visibleQueued.length > 0, runtimeRuns, subAgentTasks, providerSnapshot,
     getChatById, readContextChat, loadChatOwner, isChatRunActive, hasUnresolvedRuntimeState,
     editQueuedTurn, runTurnNow, validateMessageAttachmentCounts, setInput, reserveAttachmentAppend,
     setRuntimeNotice, setError, actionErrorMessage,
   });
+  const { editingMessage, editPendingConversationTurn } = messageEdit;
   const { inputPredictionEnabled, onInputPredictionChange } = usePredictionPreference(endpoint);
   const { predictionOptions, beginPredictionSubmission, cancelPrediction, onPredictionResume } = useComposerPrediction({
     endpoint, activeChatId, chat: activeChat ?? displayChat, getChatById,
@@ -2130,6 +2136,23 @@ export default function App() {
     openGeneralSettings: () => openSettingsSection("general"),
   });
 
+  const composerCommands = {
+    commands: slashCommands, actions: composerActions, onAction: runExplicitWorkspaceAction,
+    permission, onSwitchMode: switchMode,
+  };
+  const approvalDecisions = {
+    approvalActions, onApprove: approveShell, onReject: rejectShell, onModifyApproval: modifyApprovalInComposer,
+  };
+  const openModelSettings = () => openSettingsSection("models", providerSnapshot.provider === "chatgpt" ? "subscription" : "api");
+  const cancelQuestionReply = () => setPendingQuestionReply(null);
+  const handoff = handoffSendOpen ? (
+    <SessionHandoffSend
+      endpoint={endpoint} sourceChatId={displayChat?.id || activeChatId}
+      targetChats={sessionHandoff.targetChats} targetProjects={sessionHandoff.targetProjects}
+      open={handoffSendOpen} onOpenChange={setHandoffSendOpen}
+      beforeSend={sessionHandoff.beforeSend} onCreated={sessionHandoff.onCreated}
+    />
+  ) : null;
   const projectChatWorkspace = activeView === "chat" && Boolean(activeChat?.projectPath);
   function openSubAgentWorkspace() {
     setSubAgentSidebarOpen(true);
@@ -2196,7 +2219,7 @@ export default function App() {
           loadingProjects={managingProjects || scanningProjects}
           projectItems={sidebarProjectItems}
           chatSidebar={runtimeAwareChatSidebar}
-          backgroundGoalUnreadByChat={backgroundGoalState?.unreadByChat || {}}
+          backgroundGoalUnreadByChat={backgroundGoals.state?.unreadByChat || {}}
           runtimeReviewUnreadChatIds={runtimeReviewUnreadChatIds}
           emptyProjectState={emptyProjectState}
           collapsedProjects={collapsedProjects}
@@ -2484,194 +2507,131 @@ export default function App() {
               />
             </Suspense>
           ) : (
-            <ChatWorkspace
-              projectPromptTitle={projectPromptTitle}
-              subAgentTasks={activeSubAgentTasks}
-              onOpenSubAgent={(taskId) => void inspectSubAgentTask(taskId)}
-              conversationPending={activeChatPending}
-              conversationPendingMessage={t("common.loading")}
-              historyTimelinePageFor={historyTimelinePageFor}
-              chatNavigationTurns={chatNavigationTurns} onLoadNavigationTurn={loadChatNavigationTurn} onPreviewNavigationTurn={previewChatNavigationTurn}
-              composerDraftStore={composerDraft.store}
-              composerDraftScope={composerDraft.scope}
-              setInput={setInput}
-              prediction={{ options: predictionOptions }}
-              sending={sending}
-              stopRequested={Boolean(selectedForeground?.stopRequested) || activeChat?.items.some((item) => item.type === "streaming" && item.stopRequested)}
-              queueAllowed={(Boolean(selectedForegroundTurn) || pendingParentWorkSessionIds.has(activeChat?.sessionId || ""))
-                && !selectedForeground?.stopRequested}
-              runningEnterAction={runningEnterAction}
-              permission={permission}
-              onSubmit={submitMessage}
-              onQueue={() => void submitMessage(undefined, "queue")}
-              onSteerNow={() => void submitMessage(undefined, "steer")}
-              onStop={() => stopInteractiveActivity()}
-              onResumeQueue={chatQueue.resume}
-              onCancelQueue={chatQueue.cancel}
-              onEditQueuedTurn={editPendingConversationTurn}
-              onRemoveQueuedTurn={chatQueue.remove}
-              onSteerQueuedTurn={chatQueue.steer}
-              onSwitchMode={switchMode}
-              onOpenChatById={openChatById}
-              forkedFromChatId={displayChat?.forkedFromChatId}
-              forkSourceTitle={displayChat?.forkSourceTitle}
-              forkPointMessageId={displayChat?.forkPointMessageId}
-              forkCheckpointId={displayChat?.forkCheckpointId}
-              deepLinkAnchor={displayChat?.id === deepLinkAnchor?.chatId ? deepLinkAnchor : undefined}
-              onDeepLinkAnchorMissing={notifyDeepLinkAnchorMissing}
-              onBeginReading={conversationScroll.beginReading}
-              onRevealConversationItem={conversationScroll.revealItem}
-              onForkItem={activeChatId && !previewChat ? (itemId) => void forkConversation(activeChatId, itemId) : undefined}
-              commands={slashCommands}
-              agentMode={resolveAgentMode(displayChat?.agentMode, displayChat?.planMode)}
-              subAgentRoute={displayChat?.subAgentRoute}
-              subAgentRouteEndpoint={endpoint}
-              mainProvider={providerSnapshot.provider}
-              savedProviderBaseUrls={apiConfig?.savedProviderBaseUrls}
-              planMode={resolveAgentMode(displayChat?.agentMode, displayChat?.planMode) === "plan"}
-              onRemoveUnityCapture={removeUnityCapture}
-              onAgentModeChange={(agentMode) => {
-                const patch = { agentMode, planMode: agentMode === "plan" };
-                if (!activeChatId) {
-                  updateChat(ensureActiveChat(), (chat) => ({ ...chat, ...patch }));
-                  return;
-                }
-                void loadChatOwner(activeChatId).then((chat) => {
-                  if (chat) updateChat(chat.id, (current) => ({ ...current, ...patch }));
-                }).catch(reportChatSaveError);
-              }}
-              onSubAgentRouteChange={(subAgentRoute) => {
-                const normalized = normalizeSubAgentRoute(subAgentRoute);
-                if (!activeChatId) {
-                  updateChat(ensureActiveChat(), (chat) => ({ ...chat, subAgentRoute: normalized }));
-                  return;
-                }
-                void loadChatOwner(activeChatId).then((chat) => {
-                  if (chat) updateChat(chat.id, (current) => ({ ...current, subAgentRoute: normalized }));
-                }).catch(reportChatSaveError);
-              }}
-              onPlanModeChange={(planMode) => {
-                const patch = { agentMode: (planMode ? "plan" : "execute") as ChatThread["agentMode"], planMode };
-                if (!activeChatId) {
-                  updateChat(ensureActiveChat(), (chat) => ({ ...chat, ...patch }));
-                  return;
-                }
-                void loadChatOwner(activeChatId).then((chat) => {
-                  if (chat) updateChat(chat.id, (current) => ({ ...current, ...patch }));
-                }).catch(reportChatSaveError);
-              }}
-              actions={composerActions}
-              onAction={runExplicitWorkspaceAction}
-              disabledReason={activeChatPending || hasPendingFiles() ? t("common.loading") : pendingReplyQuestionId ? "" : chatDisabledReason}
-              onAttachFiles={(files) => void addComposerFiles(files)}
-              onRemoveAttachment={removeAttachment}
-              developerOptionsEnabled={developerOptionsEnabled}
-              contextUsage={contextUsage}
-              compaction={contextFacts?.compaction}
-              onCancelCompaction={activeChatId ? () => cancelCompaction(activeChatId) : undefined}
-              onRetryCompaction={activeChatId ? () => void compactChat() : undefined}
-              onNewConversationWithHandoff={displayChat ? openNewConversationWithHandoff : undefined}
-              handoffSourceChatId={(draftHandoffSource?.draftChatId ?? "") === activeChatId
-                && (!activeChat || isUnstartedChat(activeChat)) && draftHandoffSource?.projectPath === activeProjectPath
-                ? draftHandoffSource.chatId : undefined}
-              selectedContextLimit={selectedContextWindow.known ? selectedContextWindow.limit : undefined}
-              model={providerSnapshot.model}
-              providerReasoningEndpoint={providerSnapshot.provider === "chatgpt" ? endpoint : undefined}
-              providerReasoningCredentialFingerprint={apiConfig?.credentialFingerprint}
-              providerReasoningLevel={apiConfig?.thinking_level || ""}
-              onProviderReasoningActivated={() => refresh(endpoint)}
-              onOpenModelSettings={() => openSettingsSection("models", providerSnapshot.provider === "chatgpt" ? "subscription" : "api")}
-              activeGoal={activeAgentGoal}
-              onChangeGoalStatus={changeGoalStatus}
-              goalEndpoint={endpoint}
-              resourceImageEndpoint={endpoint}
-              resourceChatId={activeChatId || undefined}
-              runtimeSessionId={sessionId || undefined}
-              resourceProjectPath={workspaceProjectPath || undefined}
-              projects={projectItems.map((project) => ({
-                key: projectKey(project),
-                name: project.name || shortPath(project.path || ""),
-              }))}
-              onBindProject={bindProject}
+            <ChatPresentation
               conversation={previewChat?.items ?? conversation}
               readOnlyHistory={Boolean(previewChat)}
-              attachmentPayloads={displayChat?.attachmentPayloads}
-              queued={visibleQueued}
+              sessionHandoffSourceChatId={displayChat?.id || activeChatId}
+              resourceChatId={activeChatId || undefined}
+              resourceImageEndpoint={endpoint}
+              resourceProjectPath={workspaceProjectPath || undefined}
+              runtimeSessionId={sessionId || undefined}
+              runtimeRuns={runtimeRuns}
+              subAgentTasks={activeSubAgentTasks}
+              editingItemId={editingMessage?.chatId === activeChatId ? editingMessage.itemId : ""}
               agentQuestions={scopedAgentQuestions}
               dismissedQuestionIds={dismissedQuestionIds}
-              backgroundGoalDeliveries={
-                activeChatId
-                  ? (backgroundGoalState?.recent || []).filter((delivery) => delivery.chatId === activeChatId)
-                  : []
-              }
-              backgroundGoalProviderWarnings={backgroundGoalState?.providerWarnings || []}
-              onBackgroundGoalCatchUpRendered={onBackgroundGoalCatchUpRendered}
-              onBackgroundGoalProviderWarningsRendered={onBackgroundGoalProviderWarningsRendered}
-              onBackgroundGoalCatchUpDismiss={dismissBackgroundGoalCatchUp}
+              pendingReplyQuestionId={pendingReplyQuestionId}
+              reviewQuestionReveal={reviewQuestionReveal?.chatId === displayChat?.id ? reviewQuestionReveal : null}
               onAnswerQuestion={questionAnswerActions.answerFromCard}
               onDismissQuestion={(questionId) => {
                 setDismissedQuestionIds((current) => new Set(current).add(questionId));
                 setReviewQuestionReveal((current) => current?.questionId === questionId ? null : current);
               }}
               onReopenQuestion={openQuestionFromChat}
-              reviewQuestionReveal={reviewQuestionReveal?.chatId === displayChat?.id ? reviewQuestionReveal : null}
               onReplyInChat={replyToAgentQuestionInComposer}
-              focusInput={Boolean(pendingReplyQuestionId)}
-              pendingReplyQuestionId={pendingReplyQuestionId}
-              onCancelReply={() => setPendingQuestionReply(null)}
               onQuestionSpeechDismissed={(questionId) => {
                 setPendingQuestionReply((current) => current?.chatId === activeChatId && current.questionId === questionId ? null : current);
               }}
-              onStopQuestionContinuation={stopRuntimeQuestionContinuation}
-              conversationEndRef={conversationEndRef}
-              conversationViewportRef={conversationViewportRef}
-              onConversationMouseUp={handleConversationMouseUp}
-              onConversationScroll={(scrollElement, edge) => {
-                conversationScroll.onScroll(scrollElement, edge);
-                if (selectionMenu) {
-                  clearSelectionMenu();
-                }
-              }}
-              showScrollToBottom={!conversationScroll.pinned}
-              onScrollToBottom={conversationScroll.scrollToBottom}
-              pendingApprovalForResponse={pendingApprovalForResponse}
-              scopedPendingApprovals={pendingApprovalItems}
-              approvalReveal={approvalReveal?.chatId === displayChat?.id ? approvalReveal : null}
-              approvalActions={approvalActions}
-              editingItemId={editingMessage?.chatId === activeChatId ? editingMessage.itemId : ""}
-              editingText={editingMessage?.draftText || ""}
-              editSaveDisabledReason={editSaveDisabledReason}
-              editingAttachments={editingMessage?.draftAttachments || []}
-              onEditItemChangeText={updateEditingMessageText}
-              onEditItemRemoveAttachment={removeEditingMessageAttachment}
-              latestRetryableItemId={latestRetryableItemId}
-              latestEditableUserItemId={latestEditableUserItemId}
-              onCopyItem={copyConversationItem}
-              onRetryItem={retryConversationItem}
-              onEditItem={editConversationMessage}
-              onEditItemSave={saveMessageEdit}
-              onEditItemCancel={cancelMessageEdit}
-              onApprove={approveShell}
-              onReject={rejectShell}
-              onModifyApproval={modifyApprovalInComposer}
-              onOpenDoctor={openDoctor}
-              runtimeRuns={runtimeRuns}
-              onSaveOperationAsSkill={(summary) => void openSkillsWithCapturedPath(summary)}
-              onAcceptHandoff={sessionHandoff.accept}
-              onDismissHandoff={sessionHandoff.dismiss}
-              onPauseHandoff={sessionHandoff.pause}
-              onResumeHandoff={sessionHandoff.resume}
-              onReplyHandoff={sessionHandoff.reply}
-              handoffBusyId={sessionHandoff.busyId}
-              sessionHandoffEndpoint={endpoint}
-              sessionHandoffSourceChatId={displayChat?.id || activeChatId}
-              sessionHandoffTargetChats={sessionHandoff.targetChats}
-              sessionHandoffTargetProjects={sessionHandoff.targetProjects}
-              handoffSendOpen={handoffSendOpen}
-              onHandoffSendOpenChange={setHandoffSendOpen}
-              beforeHandoffSend={sessionHandoff.beforeSend}
-              onHandoffCreated={sessionHandoff.onCreated}
-            />
+            >
+              {({ history, dock, attention }) => (
+                <ChatWorkspace
+                  history={
+                    <ChatHistory
+                      view={history} handoff={handoff} hasQueue={visibleQueued.length > 0}
+                      {...historyEditing(messageEdit)}
+                      {...historyNavigation(displayChat, deepLinkAnchor, conversationScroll, selectionMenu ? clearSelectionMenu : undefined)}
+                      {...approvalDecisions}
+                      projectPromptTitle={projectPromptTitle}
+                      conversationPending={activeChatPending}
+                      {...historyPages}
+                      onDeepLinkAnchorMissing={notifyDeepLinkAnchorMissing}
+                      onConversationMouseUp={handleConversationMouseUp}
+                      onOpenChatById={openChatById}
+                      onOpenSubAgent={(taskId) => void inspectSubAgentTask(taskId)}
+                      onForkItem={activeChatId && !previewChat ? (itemId) => void forkConversation(activeChatId, itemId) : undefined}
+                      attachmentPayloads={displayChat?.attachmentPayloads}
+                      sending={sending}
+                      developerOptionsEnabled={developerOptionsEnabled}
+                      pendingApprovalForResponse={pendingApprovalForResponse}
+                      latestRetryableItemId={latestRetryableItemId}
+                      latestEditableUserItemId={latestEditableUserItemId}
+                      onCopyItem={copyConversationItem}
+                      onOpenDoctor={openDoctor}
+                      onSaveOperationAsSkill={(summary) => void openSkillsWithCapturedPath(summary)}
+                      {...historyGoalRecaps(activeChatId, backgroundGoals)}
+                      handoffBusyId={sessionHandoff.busyId}
+                      onAcceptHandoff={sessionHandoff.accept}
+                      onDismissHandoff={sessionHandoff.dismiss}
+                      onPauseHandoff={sessionHandoff.pause}
+                      onResumeHandoff={sessionHandoff.resume}
+                      onReplyHandoff={sessionHandoff.reply}
+                    />
+                  }
+                  dock={
+                    <ChatInputDock
+                      view={dock}
+                      attention={
+                        <ChatAttention
+                          view={attention} handoff={handoff} onCancelReply={cancelQuestionReply}
+                          onOpenModelSettings={openModelSettings}
+                          conversationPending={activeChatPending}
+                          forkCheckpointId={displayChat?.forkCheckpointId}
+                          compaction={contextFacts?.compaction}
+                          onCancelCompaction={activeChatId ? () => cancelCompaction(activeChatId) : undefined}
+                          onRetryCompaction={activeChatId ? () => void compactChat() : undefined}
+                          onNewConversationWithHandoff={displayChat ? openNewConversationWithHandoff : undefined}
+                          handoffSourceChatId={(draftHandoffSource?.draftChatId ?? "") === activeChatId
+                            && (!activeChat || isUnstartedChat(activeChat)) && draftHandoffSource?.projectPath === activeProjectPath
+                            ? draftHandoffSource.chatId : undefined}
+                          selectedContextLimit={selectedContextWindow.known ? selectedContextWindow.limit : undefined}
+                          activeGoal={activeAgentGoal}
+                          onChangeGoalStatus={changeGoalStatus}
+                        />
+                      }
+                      queue={visibleQueued.length ? (running) => (
+                        <PendingQueue
+                          queued={visibleQueued} sending={running}
+                          onResumeQueue={chatQueue.resume}
+                          onCancelQueue={chatQueue.cancel}
+                          onEditQueuedTurn={editPendingConversationTurn}
+                          onRemoveQueuedTurn={chatQueue.remove}
+                          onSteerQueuedTurn={chatQueue.steer}
+                        />
+                      ) : undefined}
+                      {...approvalDecisions}
+                      {...composerCommands}
+                      {...composerProvider(endpoint, providerSnapshot, apiConfig, refresh)}
+                      {...composerModes(displayChat, (patch) => {
+                        if (!activeChatId) {
+                          updateChat(ensureActiveChat(), chat => ({ ...chat, ...patch }));
+                          return;
+                        }
+                        void loadChatOwner(activeChatId).then(chat => {
+                          if (chat) updateChat(chat.id, current => ({ ...current, ...patch }));
+                        }).catch(reportChatSaveError);
+                      })}
+                      projects={composerProjects(projectItems)} onBindProject={bindProject}
+                      onCancelReply={cancelQuestionReply} onOpenModelSettings={openModelSettings}
+                      scopedPendingApprovals={pendingApprovalItems}
+                      approvalReveal={approvalReveal?.chatId === displayChat?.id ? approvalReveal : null}
+                      {...draftInput(composerDraft, composerFiles, predictionOptions, pendingReplyQuestionId)}
+                      {...deliveryControls({
+                        sending, foreground: selectedForeground, activeChat,
+                        pendingParentWork: pendingParentWorkSessionIds.has(activeChat?.sessionId || ""),
+                        submitMessage, stopInteractiveActivity,
+                      })}
+                      runningEnterAction={runningEnterAction}
+                      onStopQuestionContinuation={stopRuntimeQuestionContinuation}
+                      disabledReason={activeChatPending || hasPendingFiles() ? t("common.loading") : pendingReplyQuestionId ? "" : chatDisabledReason}
+                      developerOptionsEnabled={developerOptionsEnabled}
+                      contextUsage={contextUsage}
+                      activeGoal={activeAgentGoal}
+                      goalEndpoint={endpoint}
+                    />
+                  }
+                />
+              )}
+            </ChatPresentation>
           )}
         </section>
         {rightSidebarVisible && !rightSidebarCollapsed ? (

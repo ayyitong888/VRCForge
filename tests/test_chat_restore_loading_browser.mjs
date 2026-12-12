@@ -25,6 +25,10 @@ const bundled = await build({
 import React, { useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { ChatWorkspace } from "./src/components/chat/chat-workspace";
+import { ChatPresentation } from "./src/components/chat/chat-presentation";
+import { ChatHistory } from "./src/components/chat/chat-history";
+import { ChatAttention } from "./src/components/chat/chat-attention";
+import { ChatInputDock } from "./src/components/chat/chat-input-dock";
 import { initializeI18n } from "./src/i18n";
 import { buildChatHistory } from "./src/lib/conversation-utils";
 const noop = () => {};
@@ -40,34 +44,43 @@ function Fixture() {
     : [];
   window.getModelHistory = () => buildChatHistory(conversation, (key) => key);
   const pending = scenario === "cold" || scenario === "warm";
-  return <ChatWorkspace
-    projectPromptTitle="New task welcome"
-    conversationPending={pending}
-    conversationPendingMessage="Loading selected conversation…"
-    input={draft} setInput={setDraft} sending={false} queueAllowed={false}
-    onSubmit={noop} onSwitchMode={noop} commands={[]} actions={[]} onAction={noop} disabledReason={pending ? "Loading" : ""}
-    attachments={[]} onAttachFiles={noop} onRemoveAttachment={noop}
-    providerLabel="" model="" activeGoal={null} onChangeGoalStatus={noop} goalEndpoint=""
-    projects={[]} onBindProject={noop} conversation={conversation} queued={[]}
-    compaction={reminder.compaction} resourceChatId={reminder.chatId} readOnlyHistory={scenario === "warm" || reminder.preview}
-    selectedContextLimit={reminder.selectedContextLimit}
-    onNewConversationWithHandoff={() => { window.handoffCount = (window.handoffCount || 0) + 1; }}
-    onOpenModelSettings={() => { window.modelSettingsCount = (window.modelSettingsCount || 0) + 1; }}
-    onRetryCompaction={() => { window.manualCompactCount = (window.manualCompactCount || 0) + 1; }}
-    agentQuestions={[]} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
-    onBackgroundGoalCatchUpRendered={noop} onBackgroundGoalProviderWarningsRendered={noop}
-    onBackgroundGoalCatchUpDismiss={noop} onAnswerQuestion={noop}
-    conversationEndRef={conversationEndRef} onConversationMouseUp={noop} onConversationScroll={noop}
-    showScrollToBottom={false} onScrollToBottom={noop} pendingApprovalForResponse={() => null}
-    approvalActions={{}} latestRetryableItemId="warm-user" latestEditableUserItemId="warm-user"
-    editingItemId="" editingText="" editingAttachments={[]} onEditItemChangeText={noop}
-    onEditItemRemoveAttachment={noop} onCopyItem={noop} onRetryItem={noop} onEditItem={noop}
-    onEditItemSave={noop} onEditItemCancel={noop} scopedPendingApprovals={[]}
-    onApprove={noop} onReject={noop} onModifyApproval={noop} onOpenDoctor={noop}
-    runtimeRuns={[]} onSaveOperationAsSkill={noop}
-    sessionHandoffEndpoint="" sessionHandoffSourceChatId="" sessionHandoffTargetChats={[]}
-    handoffSendOpen={false} onHandoffSendOpenChange={noop}
-  />;
+  return <ChatPresentation
+        conversation={conversation} resourceChatId={reminder.chatId}
+        readOnlyHistory={scenario === "warm" || reminder.preview} agentQuestions={[]} onAnswerQuestion={noop}
+        editingItemId="" runtimeRuns={[]} sessionHandoffSourceChatId=""
+      >
+        {({ history, dock, attention }) => (
+          <ChatWorkspace
+            history={<ChatHistory view={history} hasQueue={false}
+              projectPromptTitle="New task welcome" conversationPending={pending}
+              conversationPendingMessage="Loading selected conversation…" sending={false} backgroundGoalDeliveries={[]}
+              backgroundGoalProviderWarnings={[]} onBackgroundGoalCatchUpRendered={noop}
+              onBackgroundGoalProviderWarningsRendered={noop} onBackgroundGoalCatchUpDismiss={noop}
+              conversationEndRef={conversationEndRef} onConversationMouseUp={noop} onConversationScroll={noop}
+              showScrollToBottom={false} onScrollToBottom={noop} pendingApprovalForResponse={() => null}
+              approvalActions={{}} latestRetryableItemId="warm-user" latestEditableUserItemId="warm-user" editingText=""
+              editingAttachments={[]} onEditItemChangeText={noop} onEditItemRemoveAttachment={noop} onCopyItem={noop}
+              onRetryItem={noop} onEditItem={noop} onEditItemSave={noop} onEditItemCancel={noop} onApprove={noop}
+              onReject={noop} onModifyApproval={noop} onOpenDoctor={noop} onSaveOperationAsSkill={noop}
+            />}
+            dock={<ChatInputDock view={dock}
+              input={draft} setInput={setDraft} sending={false} queueAllowed={false} onSubmit={noop} onSwitchMode={noop}
+              commands={[]} actions={[]} onAction={noop} disabledReason={pending ? "Loading" : ""} attachments={[]}
+              onAttachFiles={noop} onRemoveAttachment={noop} model="" activeGoal={null} goalEndpoint="" projects={[]}
+              onBindProject={noop}
+              onOpenModelSettings={() => { window.modelSettingsCount = (window.modelSettingsCount || 0) + 1; }}
+              approvalActions={{}} scopedPendingApprovals={[]} onApprove={noop} onReject={noop} onModifyApproval={noop}
+              attention={<ChatAttention view={attention}
+                conversationPending={pending} activeGoal={null} onChangeGoalStatus={noop} compaction={reminder.compaction}
+                selectedContextLimit={reminder.selectedContextLimit}
+                onNewConversationWithHandoff={() => { window.handoffCount = (window.handoffCount || 0) + 1; }}
+                onOpenModelSettings={() => { window.modelSettingsCount = (window.modelSettingsCount || 0) + 1; }}
+                onRetryCompaction={() => { window.manualCompactCount = (window.manualCompactCount || 0) + 1; }}
+              />}
+            />}
+          />
+        )}
+      </ChatPresentation>;
 }
 void initializeI18n().then(() => createRoot(document.getElementById("root")).render(<Fixture />));
 `,

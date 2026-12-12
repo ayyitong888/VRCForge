@@ -35,6 +35,9 @@ const bundle = await build({
     import React, { useState } from "react";
     import { createRoot } from "react-dom/client";
     import { ChatWorkspace } from "./src/components/chat/chat-workspace";
+    import { ChatPresentation } from "./src/components/chat/chat-presentation";
+    import { ChatHistory } from "./src/components/chat/chat-history";
+    import { ChatInputDock } from "./src/components/chat/chat-input-dock";
     import { RuntimePendingItems } from "./src/components/runtime/runtime-pending-items";
     import { pendingQuestionReviewTargets } from "./src/lib/runtime-scope";
     import { projectRuntimeResponseForDisplay } from "./src/lib/chat-timeline-presentation";
@@ -58,15 +61,23 @@ const bundle = await build({
         <div id="right-sidebar"><RuntimePendingItems items={answers.targets.map(({chat, question}) => ({
           id:question.questionId, kind:"question", title:question.question, chatTitle:chat.id, onOpen:noop,
         }))} /></div>
-        <ChatWorkspace input={input} setInput={setInput} sending={false} queueAllowed={false}
-          onSubmit={event => { event?.preventDefault(); window.chatRequests.push(input); }}
-          onSwitchMode={noop} commands={[]} actions={[]} attachments={[]} projects={[]}
-          activeGoal={null} disabledReason="" conversation={items} queued={[]} runtimeRuns={[]}
-          runtimeSessionId={response.sessionId} agentQuestions={questions} backgroundGoalDeliveries={[]}
-          backgroundGoalProviderWarnings={[]} scopedPendingApprovals={[]}
-          approvalActions={{}} pendingApprovalForResponse={() => null}
-          onAnswerQuestion={question => window.questionRequests.push(question.questionId)}
-          sessionHandoffSourceChatId={chatId} onConversationScroll={noop} onConversationMouseUp={noop} />
+        <ChatPresentation conversation={items} sessionHandoffSourceChatId={chatId} runtimeRuns={[]} agentQuestions={questions}
+          runtimeSessionId={response.sessionId} editingItemId="" onAnswerQuestion={question => window.questionRequests.push(question.questionId)}
+          onDismissQuestion={noop} onReplyInChat={noop}>
+          {({history,dock})=><ChatWorkspace history={<ChatHistory view={history} projectPromptTitle="" hasQueue={false} sending={false}
+            backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]} onBackgroundGoalCatchUpRendered={noop}
+            onBackgroundGoalProviderWarningsRendered={noop} onBackgroundGoalCatchUpDismiss={noop} onBeginReading={noop}
+            onRevealConversationItem={noop} conversationEndRef={null} onConversationMouseUp={noop} onConversationScroll={noop}
+            showScrollToBottom={false} onScrollToBottom={noop} pendingApprovalForResponse={()=>null} approvalActions={{}}
+            latestRetryableItemId="" latestEditableUserItemId="" editingText="" editingAttachments={[]}
+            onEditItemChangeText={noop} onEditItemRemoveAttachment={noop} onCopyItem={async()=>false} onRetryItem={noop}
+            onEditItem={noop} onEditItemSave={noop} onEditItemCancel={noop} onApprove={noop} onReject={noop}
+            onModifyApproval={noop} onOpenDoctor={noop} onSaveOperationAsSkill={noop}/>}
+            dock={<ChatInputDock view={dock} input={input} setInput={setInput} sending={false} queueAllowed={false}
+              onSubmit={event => { event?.preventDefault(); window.chatRequests.push(input); }}
+              onSwitchMode={noop} commands={[]} actions={[]} attachments={[]} projects={[]} activeGoal={null} disabledReason=""
+              scopedPendingApprovals={[]} approvalActions={{}} onApprove={noop} onReject={noop} onModifyApproval={noop}/>} />}
+        </ChatPresentation>
       </>;
     }
     void initializeI18n().then(() => setLocale("zh-CN")).then(() =>

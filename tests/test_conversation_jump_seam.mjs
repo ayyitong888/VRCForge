@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 // send/followup/create tool results must offer an open-conversation jump.
 const card = await readFile(new URL("../src/components/chat/conversation-card.tsx", import.meta.url), "utf8");
 const timeline = await readFile(new URL("../src/components/chat/chat-tool-detail.tsx", import.meta.url), "utf8");
-const workspace = await readFile(new URL("../src/components/chat/chat-workspace.tsx", import.meta.url), "utf8");
+const workspace = await readFile(new URL("../src/components/chat/chat-history.tsx", import.meta.url), "utf8");
 const app = await readFile(new URL("../src/App.tsx", import.meta.url), "utf8");
 const types = await readFile(new URL("../src/lib/chat-types.ts", import.meta.url), "utf8");
 

@@ -18,6 +18,8 @@ const output = await build({
     import React, {useState,useRef} from 'react';
     import {createRoot} from 'react-dom/client';
     import {ChatWorkspace} from './src/components/chat/chat-workspace';
+    import {ChatPresentation} from './src/components/chat/chat-presentation';
+    import {ChatHistory} from './src/components/chat/chat-history';
     import {initReactI18next} from 'react-i18next';
     import i18n from './src/i18n';
     import messages from './src/locales/zh-CN.json';
@@ -50,23 +52,24 @@ const output = await build({
       ${editHandler}
       window.finishRuntime=()=>setSending(false);
       window.originalChat=chat;
-      return <main className="flex h-screen flex-col bg-workspace"><ChatWorkspace
-        input={input} setInput={noop} sending={sending} queueAllowed={false} onSubmit={noop} onSwitchMode={noop}
-        conversation={chat.items} sessionHandoffSourceChatId={chat.id} latestEditableUserItemId="user" latestRetryableItemId=""
-        editingItemId={editingMessage?.itemId||''} editingText={editingMessage?.draftText||''} editingAttachments={[]}
-        onEditItem={editConversationMessage} onEditItemChangeText={text=>setEditingMessage(current=>({...current,draftText:text}))}
-        onEditItemCancel={cancelMessageEdit} onEditItemSave={saveMessageEdit}
-        editSaveDisabledReason={savingMessageEdit||sending?'busy':''}
-        queued={[]} agentQuestions={[]} runtimeRuns={[]} scopedPendingApprovals={[]} approvalActions={{}} activeGoal={null}
-        attachments={[]} commands={[]} actions={[]} projects={[]} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
-        pendingApprovalForResponse={()=>null} onAnswerQuestion={noop} onStopQuestionContinuation={noop}
-        onConversationMouseUp={noop} onConversationScroll={noop} onCopyItem={noop} onRetryItem={noop}
-      /></main>;
+      return <main className="flex h-screen flex-col bg-workspace"><ChatPresentation conversation={chat.items} sessionHandoffSourceChatId={chat.id}
+        runtimeRuns={[]} agentQuestions={[]} editingItemId={editingMessage?.itemId||''} onAnswerQuestion={noop} onDismissQuestion={noop}>
+        {({history})=><ChatWorkspace history={<ChatHistory view={history} projectPromptTitle="" hasQueue={false} sending={sending}
+          latestEditableUserItemId="user" latestRetryableItemId="" editingText={editingMessage?.draftText||''} editingAttachments={[]}
+          onEditItem={editConversationMessage} onEditItemChangeText={text=>setEditingMessage(current=>({...current,draftText:text}))}
+          onEditItemCancel={cancelMessageEdit} onEditItemSave={saveMessageEdit} editSaveDisabledReason={savingMessageEdit||sending?'busy':''}
+          backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]} onBackgroundGoalCatchUpRendered={noop}
+          onBackgroundGoalProviderWarningsRendered={noop} onBackgroundGoalCatchUpDismiss={noop} onBeginReading={noop}
+          onRevealConversationItem={noop} conversationEndRef={null} onConversationMouseUp={noop} onConversationScroll={noop}
+          showScrollToBottom={false} onScrollToBottom={noop} pendingApprovalForResponse={()=>null} approvalActions={{}}
+          onEditItemRemoveAttachment={noop} onCopyItem={async()=>false} onRetryItem={noop} onApprove={noop} onReject={noop}
+          onModifyApproval={noop} onOpenDoctor={noop} onSaveOperationAsSkill={noop}/>} dock={null}/>}
+      </ChatPresentation></main>;
     }
     createRoot(document.getElementById('root')).render(<Fixture/>);
   ` }, bundle: true, write: false, format: "iife", platform: "browser", jsx: "automatic",
   plugins: baseline ? [{name:"owned-baseline",setup(plugin){
-    plugin.onLoad({filter:/[\\/]components[\\/]chat[\\/](chat-workspace|conversation-card)\.tsx$/},args=>({
+    plugin.onLoad({filter:/[\\/]components[\\/]chat[\\/]conversation-card\.tsx$/},args=>({
       contents:readFileSync(resolve(baseline,"src/components/chat",args.path.split(/[\\/]/).at(-1)),"utf8"),loader:"tsx",resolveDir:resolve(root,"src/components/chat"),
     }));
   }}] : [],

@@ -18,6 +18,10 @@ const bundled = await build({ stdin: { resolveDir: root, loader: "tsx", contents
 import React, {useCallback, useState, useRef} from 'react';
 import {createRoot} from 'react-dom/client';
 import {ChatWorkspace} from './src/components/chat/chat-workspace';
+import { ChatPresentation } from "./src/components/chat/chat-presentation";
+import { ChatHistory } from "./src/components/chat/chat-history";
+import { ChatAttention } from "./src/components/chat/chat-attention";
+import { ChatInputDock } from "./src/components/chat/chat-input-dock";
 import {useChatHistoryPages} from './src/hooks/use-chat-history-pages';
 import {useConversationScroll} from './src/hooks/use-conversation-scroll';
 import {initializeI18n} from './src/i18n';
@@ -62,20 +66,39 @@ function Fixture(){
  window.markdownPreview=()=>setItems([user(1),answer(1),user(2),{...answer(2),response:{ok:true,clientTurnId:'turn-2',plan:{nextStep:'done',...publicReply(2,'## Result\\n\\n**Fixed** and \`verified\`.\\n\\n![no image request](https://example.invalid/paid-image.png)')},timeline:[]}}]);
  window.long=()=>setItems(Array.from({length:260},(_,i)=>[user(i),answer(i)]).flat());
  window.restoreRun=(status,sessionId='fixture-session')=>{setItems([user(5),{...answer(5),response:{...answer(5).response,sessionId:'fixture-session',timeline:[{id:'tool-start',sequence:0,kind:'tool_call',payload:{actionId:'read-5',tool:'vrcforge_read_text_file',status:'started'}}]}}]);setRuns([{sessionId,clientTurnId:'turn-5',status}]);};
- return <><output id='pinned' className='sr-only'>{String(scroll.pinned)}</output><ChatWorkspace
- input={draft} setInput={setDraft} sending={false} queueAllowed={false} onSubmit={noop} onSwitchMode={noop}
- commands={[]} actions={[]} onAction={noop} disabledReason='' attachments={[]} onAttachFiles={noop} onRemoveAttachment={noop}
- providerLabel='' model='' activeGoal={null} onChangeGoalStatus={noop} goalEndpoint='' projects={[]} onBindProject={noop}
- conversation={paged ? pages.chat?.items ?? [] : items} chatNavigationTurns={paged ? pages.navigationTurns : undefined}
- onBeginReading={scroll.beginReading} onLoadNavigationTurn={pages.loadAround} onPreviewNavigationTurn={pages.previewAround}
- queued={[]} agentQuestions={[]} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
- onBackgroundGoalCatchUpRendered={noop} onBackgroundGoalProviderWarningsRendered={noop} onBackgroundGoalCatchUpDismiss={noop} onAnswerQuestion={noop}
- conversationEndRef={endRef} conversationViewportRef={viewportRef} deepLinkAnchor={anchor} onRevealConversationItem={scroll.revealItem}
- onConversationMouseUp={noop} onConversationScroll={scroll.onScroll} showScrollToBottom={!scroll.pinned} onScrollToBottom={scroll.scrollToBottom}
- pendingApprovalForResponse={()=>null} approvalActions={{}} latestRetryableItemId='' latestEditableUserItemId='' editingItemId='' editingText='' editingAttachments={[]}
- onEditItemChangeText={noop} onEditItemRemoveAttachment={noop} onCopyItem={noop} onRetryItem={noop} onEditItem={noop} onEditItemSave={noop} onEditItemCancel={noop}
- scopedPendingApprovals={[]} onApprove={noop} onReject={noop} onModifyApproval={noop} onOpenDoctor={noop} runtimeRuns={runs} runtimeSessionId='fixture-session' onSaveOperationAsSkill={noop}
- sessionHandoffEndpoint='' sessionHandoffSourceChatId={chat} sessionHandoffTargetChats={[]} handoffSendOpen={false} onHandoffSendOpenChange={noop}/></>;
+ return <><output id='pinned' className='sr-only'>{String(scroll.pinned)}</output><ChatPresentation
+        conversation={paged ? pages.chat?.items ?? [] : items} agentQuestions={[]} onAnswerQuestion={noop}
+        editingItemId='' runtimeRuns={runs} runtimeSessionId='fixture-session' sessionHandoffSourceChatId={chat}
+      >
+        {({ history, dock, attention }) => (
+          <ChatWorkspace
+            history={<ChatHistory view={history} hasQueue={false}
+              sending={false} chatNavigationTurns={paged ? pages.navigationTurns : undefined}
+              onBeginReading={scroll.beginReading} onLoadNavigationTurn={pages.loadAround}
+              onPreviewNavigationTurn={pages.previewAround} backgroundGoalDeliveries={[]}
+              backgroundGoalProviderWarnings={[]} onBackgroundGoalCatchUpRendered={noop}
+              onBackgroundGoalProviderWarningsRendered={noop} onBackgroundGoalCatchUpDismiss={noop}
+              conversationEndRef={endRef} conversationViewportRef={viewportRef} deepLinkAnchor={anchor}
+              onRevealConversationItem={scroll.revealItem} onConversationMouseUp={noop}
+              onConversationScroll={scroll.onScroll} showScrollToBottom={!scroll.pinned}
+              onScrollToBottom={scroll.scrollToBottom} pendingApprovalForResponse={()=>null} approvalActions={{}}
+              latestRetryableItemId='' latestEditableUserItemId='' editingText='' editingAttachments={[]}
+              onEditItemChangeText={noop} onEditItemRemoveAttachment={noop} onCopyItem={noop} onRetryItem={noop}
+              onEditItem={noop} onEditItemSave={noop} onEditItemCancel={noop} onApprove={noop} onReject={noop}
+              onModifyApproval={noop} onOpenDoctor={noop} onSaveOperationAsSkill={noop}
+            />}
+            dock={<ChatInputDock view={dock}
+              input={draft} setInput={setDraft} sending={false} queueAllowed={false} onSubmit={noop} onSwitchMode={noop}
+              commands={[]} actions={[]} onAction={noop} disabledReason='' attachments={[]} onAttachFiles={noop}
+              onRemoveAttachment={noop} model='' activeGoal={null} goalEndpoint='' projects={[]} onBindProject={noop}
+              approvalActions={{}} scopedPendingApprovals={[]} onApprove={noop} onReject={noop} onModifyApproval={noop}
+              attention={<ChatAttention view={attention}
+                activeGoal={null} onChangeGoalStatus={noop}
+              />}
+            />}
+          />
+        )}
+      </ChatPresentation></>;
 }
 void initializeI18n().then(()=>createRoot(document.getElementById('root')).render(<React.StrictMode><Fixture/></React.StrictMode>));
 ` }, bundle: true, write: false, format: "iife", jsx: "automatic", platform: "browser" });

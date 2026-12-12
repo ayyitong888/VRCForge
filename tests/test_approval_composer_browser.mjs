@@ -27,6 +27,10 @@ const bundle = await build({
     import React, { useState } from "react";
     import { createRoot } from "react-dom/client";
     import { ChatWorkspace } from "./src/components/chat/chat-workspace";
+import { ChatPresentation } from "./src/components/chat/chat-presentation";
+import { ChatHistory } from "./src/components/chat/chat-history";
+import { ChatAttention } from "./src/components/chat/chat-attention";
+import { ChatInputDock } from "./src/components/chat/chat-input-dock";
     import { PendingApprovalsStrip } from "./src/components/approvals/pending-approvals-strip";
     import { RightRuntimeSidebar } from "./src/features/runtime/runtime-sidebar";
     import { useApprovalExecution } from "./src/features/approvals/use-approval-execution";
@@ -73,23 +77,39 @@ const bundle = await build({
         loadCheckpoints: async () => { window.checkpointsRefreshed = (window.checkpointsRefreshed || 0) + 1; },
         reloadChatStorageState: async () => false,
       });
-      return <div className="flex min-h-0 flex-1"><ChatWorkspace
-        input={input} setInput={setInput} inputSuggestion="Check the result" sending={false} queueAllowed={false}
-        onSubmit={(event) => { event?.preventDefault(); window.composerSubmitted++; }}
-        onSwitchMode={noop} commands={[]} actions={[]} attachments={[]} projects={[]}
-        activeGoal={null} disabledReason="" conversation={history} queued={[]} runtimeRuns={[]}
-        agentQuestions={questions} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
-        runtimeSessionId={chat.sessionId} reviewQuestionReveal={reviewQuestionReveal}
+      return <div className="flex min-h-0 flex-1"><ChatPresentation
+        conversation={history} runtimeRuns={[]} agentQuestions={questions} runtimeSessionId={chat.sessionId}
+        reviewQuestionReveal={reviewQuestionReveal}
         onReopenQuestion={(questionId) => setReviewQuestionReveal({questionId})}
-        pendingReplyQuestionId={pendingReplyQuestionId} onReplyInChat={setPendingReplyQuestionId} focusInput={Boolean(pendingReplyQuestionId)}
-        onCancelReply={() => setPendingReplyQuestionId("")} onDismissQuestion={() => setReviewQuestionReveal(null)}
+        pendingReplyQuestionId={pendingReplyQuestionId} onReplyInChat={setPendingReplyQuestionId}
+        onDismissQuestion={() => setReviewQuestionReveal(null)}
         onAnswerQuestion={(id, option) => { window.answeredOption = option; setQuestions([]); }}
-        scopedPendingApprovals={approvals} approvalActions={execution.approvalActions}
-        pendingApprovalForResponse={execution.pendingApprovalForResponse}
-        onApprove={execution.approveShell} onReject={execution.rejectShell}
-        onModifyApproval={execution.modifyApprovalInComposer}
-        sessionHandoffSourceChatId={chat.id} onConversationScroll={noop} onConversationMouseUp={noop}
-      />
+        sessionHandoffSourceChatId={chat.id}
+      >
+        {({ history, dock, attention }) => (
+          <ChatWorkspace
+            history={<ChatHistory view={history} hasQueue={false}
+              sending={false} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
+              approvalActions={execution.approvalActions} pendingApprovalForResponse={execution.pendingApprovalForResponse}
+              onApprove={execution.approveShell} onReject={execution.rejectShell}
+              onModifyApproval={execution.modifyApprovalInComposer} onConversationScroll={noop}
+              onConversationMouseUp={noop}
+            />}
+            dock={<ChatInputDock view={dock}
+              input={input} setInput={setInput} inputSuggestion="Check the result" sending={false} queueAllowed={false}
+              onSubmit={(event) => { event?.preventDefault(); window.composerSubmitted++; }} onSwitchMode={noop}
+              commands={[]} actions={[]} attachments={[]} projects={[]} activeGoal={null} disabledReason=""
+              focusInput={Boolean(pendingReplyQuestionId)} onCancelReply={() => setPendingReplyQuestionId("")}
+              scopedPendingApprovals={approvals} approvalActions={execution.approvalActions}
+              onApprove={execution.approveShell} onReject={execution.rejectShell}
+              onModifyApproval={execution.modifyApprovalInComposer}
+              attention={<ChatAttention view={attention}
+                activeGoal={null} onCancelReply={() => setPendingReplyQuestionId("")}
+              />}
+            />}
+          />
+        )}
+      </ChatPresentation>
         <div style={{width:320,flexShrink:0}}><RightRuntimeSidebar runtimeConnected loadingUnityStatus={false} workspaceProjectLabel="Fixture"
           workspaceProjectType="general" projectWorkspace authorizationStatus={{source:"none",status:"unknown"}}
           agentProgress={[]} userAttachmentSources={[]} approvalsLoaded pendingApprovals={approvals.length}
@@ -128,16 +148,30 @@ const bundle = await build({
       };
       return <div className="flex min-h-0 flex-1">
         <output data-fixture-active-chat>{active}</output>
-        <ChatWorkspace input="" setInput={noop} sending={false} queueAllowed={false} onSubmit={noop}
-          onSwitchMode={noop} commands={[]} actions={[]} attachments={[]} projects={[]}
-          activeGoal={null} disabledReason="" conversation={[]} queued={[]} runtimeRuns={[]}
-          agentQuestions={questions.filter((question) => question.sessionId === active + "-session")}
-          backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]} scopedPendingApprovals={[]}
-          reviewQuestionReveal={reviewQuestionReveal?.chatId === active ? reviewQuestionReveal : null}
-          approvalActions={{}} pendingApprovalForResponse={() => null}
-          onAnswerQuestion={noop} onDismissQuestion={() => setReviewQuestionReveal(null)}
-          sessionHandoffSourceChatId={active} onConversationScroll={noop} onConversationMouseUp={noop}
-        />
+        <ChatPresentation
+        conversation={[]} runtimeRuns={[]}
+        agentQuestions={questions.filter((question) => question.sessionId === active + "-session")}
+        reviewQuestionReveal={reviewQuestionReveal?.chatId === active ? reviewQuestionReveal : null}
+        onAnswerQuestion={noop} onDismissQuestion={() => setReviewQuestionReveal(null)}
+        sessionHandoffSourceChatId={active}
+      >
+        {({ history, dock, attention }) => (
+          <ChatWorkspace
+            history={<ChatHistory view={history} hasQueue={false}
+              sending={false} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]} approvalActions={{}}
+              pendingApprovalForResponse={() => null} onConversationScroll={noop} onConversationMouseUp={noop}
+            />}
+            dock={<ChatInputDock view={dock}
+              input="" setInput={noop} sending={false} queueAllowed={false} onSubmit={noop} onSwitchMode={noop}
+              commands={[]} actions={[]} attachments={[]} projects={[]} activeGoal={null} disabledReason=""
+              scopedPendingApprovals={[]} approvalActions={{}}
+              attention={<ChatAttention view={attention}
+                activeGoal={null}
+              />}
+            />}
+          />
+        )}
+      </ChatPresentation>
         <div style={{ width: 320, flexShrink: 0 }}><RightRuntimeSidebar runtimeConnected loadingUnityStatus={false}
           workspaceProjectLabel="Fixture" workspaceProjectType="unity" projectWorkspace authorizationStatus={{ source:"none", status:"unknown" }}
           agentProgress={[{ progressId: "step", title: "Inspect the fixture", sessionId: chats[1].sessionId, projectRoot: chats[1].projectPath }]}

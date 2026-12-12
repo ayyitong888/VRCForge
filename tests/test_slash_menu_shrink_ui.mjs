@@ -5,9 +5,8 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dirname, "..");
 const read = (path) => readFile(resolve(root, path), "utf8");
 
-const [app, workspace, sender, en, zhCn, zhTw, ja] = await Promise.all([
+const [app, sender, en, zhCn, zhTw, ja] = await Promise.all([
   read("src/App.tsx"),
-  read("src/components/chat/chat-workspace.tsx"),
   read("src/components/chat/session-handoff-send.tsx"),
   read("src/locales/en-US.json"),
   read("src/locales/zh-CN.json"),
@@ -28,13 +27,12 @@ assert.doesNotMatch(app, /list\.push\(\{ name: skill\.name/, "skills must not be
 assert.match(app, /name: "handoff", title: t\("chat\.slashHandoff"\)/);
 assert.match(app, /message === "\/handoff" \|\| message\.startsWith\("\/handoff "\)/);
 assert.match(app, /setHandoffSendOpen\(\(current\) => !current\)/);
-assert.match(app, /handoffSendOpen=\{handoffSendOpen\}/);
-assert.match(app, /onHandoffSendOpenChange=\{setHandoffSendOpen\}/);
+assert.match(app, /handoff=\{handoff\}/);
 
 // The always-on send-handoff card above the chat is hidden by default and
 // renders only when opened through the slash command.
-assert.match(workspace, /handoffSendOpen \? \([\s\S]*?<SessionHandoffSend/);
-assert.match(workspace, /onOpenChange=\{onHandoffSendOpenChange\}/);
+assert.match(app, /const handoff = handoffSendOpen \? \([\s\S]*?<SessionHandoffSend/);
+assert.match(app, /open=\{handoffSendOpen\}\s*onOpenChange=\{setHandoffSendOpen\}/);
 assert.match(sender, /open=\{open\}/);
 assert.match(sender, /onToggle=\{\(event\) => onOpenChange\?\.\(event\.currentTarget\.open\)\}/);
 

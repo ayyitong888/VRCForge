@@ -69,16 +69,33 @@ assertSourceContract(
   path.join(root, "src", "components", "chat", "chat-input-dock.tsx"),
   [
     "pendingReplyQuestion",
-    "approvalBlocks",
-    "ScopedPendingApprovalCard",
-    "submissionBlocked: !pendingReplyQuestion",
+    "submissionBlocked={!pendingReplyQuestion",
+    "data-chat-composer-dock",
+    "composerDraftStore: draftStore",
+    "queue?.(composerSending)",
+    "approvalBlocks={approvalBlocks}",
   ],
-  "Pending approvals and reply mode must be composed by the chat input dock.",
+  "The chat input dock must retain draft, question, queue, submission, and dock behavior.",
 );
 assertSourceContract(
   path.join(root, "src", "components", "chat", "chat-workspace.tsx"),
-  ["data-empty-chat-content", "data-chat-composer-dock", "<ChatInputDock"],
-  "The existing workspace and composer dock must remain mounted around the extracted input owner.",
+  ["history: ReactNode", "dock: ReactNode", "{history}", "{dock}"],
+  "The chat workspace must compose only the history and input presentations.",
+);
+assertSourceContract(
+  path.join(root, "src", "components", "chat", "chat-history.tsx"),
+  ["data-empty-chat-content", "<ChatHistoryViewport"],
+  "The extracted chat history owner must retain its empty and scrollable states.",
+);
+assertSourceContract(
+  path.join(root, "src", "components", "chat", "chat-approval.tsx"),
+  ["<ScopedPendingApprovalCard", "onModifyApproval={onModifyApproval}"],
+  "Scoped approval actions must remain in the approval owner.",
+);
+assertSourceContract(
+  path.join(root, "src", "App.tsx"),
+  ["<ChatPresentation", "<ChatWorkspace", "<ChatHistory", "<ChatInputDock", "<ChatAttention", "history=", "dock="],
+  "App must compose chat history, attention, and input at their actual feature boundaries.",
 );
 assertSourceContract(
   path.join(root, "src", "components", "chat", "chat-history-viewport.tsx"),

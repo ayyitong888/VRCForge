@@ -153,7 +153,7 @@ def test_active_desktop_safety_state_survives_scope_changes_without_loading_hist
 
 def test_runtime_ledger_leaves_chat_while_capture_and_subagent_paths_remain() -> None:
     app = _read("src/App.tsx")
-    chat = _read("src/components/chat/chat-workspace.tsx")
+    chat = _read("src/components/chat/chat-history.tsx")
     activity = _read("src/components/runtime/runtime-activity-panel.tsx")
     sidebar = _read("src/features/runtime/runtime-sidebar.tsx")
 
