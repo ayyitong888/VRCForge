@@ -7,7 +7,7 @@ from typing import Any
 
 from agent_progress_evidence import completion_checks
 from backend.common.values import ensure_list
-from backend.tasks import todo_gates
+from backend.tasks import todo_gates, todo_milestones
 from backend.tools.contracts import AgentGatewayError
 
 
@@ -46,7 +46,8 @@ def validate_requirements(requested: dict[str, set[str]], session_id: str, graph
         raise AgentGatewayError("Link requirements to a concrete TODO item, not a group of tasks.", status_code=400)
 
 
-def bind_completion(entry: dict[str, Any], values: dict[str, Any], previous: dict[str, Any]) -> dict[str, str] | None:
+def bind_completion(entry: dict[str, Any], values: dict[str, Any], previous: dict[str, Any],
+                    receipt_facts: list[dict[str, Any]]) -> dict[str, str] | None:
     defer_save = values.get("deferSceneSave")
     if defer_save is not None and not isinstance(defer_save, bool):
         raise AgentGatewayError("deferSceneSave must be a boolean.", status_code=400)
@@ -59,16 +60,35 @@ def bind_completion(entry: dict[str, Any], values: dict[str, Any], previous: dic
     checks = previous.get("completionChecks")
     if "completionChecks" in values:
         try:
-            checks = completion_checks(values["completionChecks"])
+            checks = completion_checks(values["completionChecks"], allow_milestones=True)
         except ValueError as exc:
             raise AgentGatewayError(str(exc), status_code=400) from exc
+    entry["milestones"] = todo_milestones.merge(
+        previous.get("milestones"), receipt_facts,
+        todo_milestones.cited_refs({"investigation": entry.get("investigation") or previous.get("investigation") or {}}),
+        entry.get("harnessChecks"), checks or (),
+    )
     if checks:
-        unchanged = checks == previous.get("completionChecks")
-        evidence = dict(previous.get("completionEvidence") or {}) if unchanged else {}
+        prior = previous.get("completionChecks") or []
+        unchanged = checks == prior
+        old_evidence = previous.get("completionEvidence") or {}
+        evidence = dict(old_evidence) if unchanged else {}
+        if not unchanged and any("subtaskId" in check for check in checks):
+            for index, check in enumerate(checks):
+                if "tool" in check and check in prior and (ref := old_evidence.get(str(prior.index(check)))):
+                    evidence[str(index)] = ref
+        todo_milestones.settle_checks(checks, evidence, entry.get("milestones"))
         entry.update(completionChecks=checks, completionEvidence=evidence)
         if previous.get("completionPages"):
             entry["completionPages"] = previous["completionPages"] if unchanged else {}
-        if (not pending_reviews and entry["status"] != "deleted" and not todo_gates.has_open_checks(entry)
+        if (previous.get("status") == "blocked" and entry["status"] in (*todo_gates.ACTIVE_STATUSES, "completed")
+                and set(evidence.values()) - set(old_evidence.values())
+                and (remaining := todo_milestones.open_subtasks(checks, evidence))):
+            entry["status"] = "blocked"
+            return {"progressId": entry["progressId"],
+                    "reason": "Unresolved subtasks: " + ", ".join(check["subtaskId"] for check in remaining)}
+        if (not pending_reviews and not entry.get("pendingTrial") and entry["status"] != "deleted"
+                and not todo_gates.has_open_checks(entry)
                 and all(evidence.get(str(index)) for index in range(len(checks)))):
             entry["status"] = "completed"
             return None

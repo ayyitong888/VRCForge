@@ -72,6 +72,7 @@ INVESTIGATION_SCHEMA = {
                        "properties": {key: {"type": "string"} for key in CANDIDATE_FIELDS}}},
         "lastAttempt": {"type": "object", "properties": {
             **{key: {"type": "string"} for key in ATTEMPT_FIELDS},
+            "disposition": {"type": "string", "description": "For asset trials cite a fresh same-target observation for effective. Use combining on a committed write to continue one step on that target under the same currentQuestion. A failed trial requires verified recovery, recheck or explicit visual acceptance."},
             "deliveryRefs": {"type": "array", "items": {"type": "string"}, "description": "Artifacts delivered by this action."}}},
         "useOutcomes": {"type": "array", "description": "Report the observed effect of trying a historical clue. effective includes ruling out an explanation. Use ineffective for an opposed observation and unconfirmed when the effect is unknown. Include your note and cite the action and observation when available. Execution status and source attribution are recorded separately.", "items": {
             "type": "object", "properties": {key: {"type": ["string", "null"]} for key in USE_OUTCOME_FIELDS},
@@ -1284,15 +1285,22 @@ _PROGRESS_ITEM_PROPERTIES = {
     },
     "completionChecks": {
         "type": "array", "minItems": 1, "maxItems": 16,
-        "description": "All required acceptance receipts. The runtime completes the item once every check matches.",
+        "description": "Use exact tool selectors or bind each independent blocker to a unique subtaskId and an exact milestone target and capability. All checks must match.",
         "items": {
-            "type": "object", "additionalProperties": False, "required": ["tool"],
+            "type": "object", "additionalProperties": False,
             "properties": {
                 "tool": {"type": "string", "minLength": 1, "description": "Exact runtime tool name."},
                 "arguments": {"type": "object", "description": "Expected call arguments, matched by exact values for the fields provided."},
                 "result": {"type": "object", "description": "Expected receipt fields, matched by exact values for the fields provided."},
+                "subtaskId": {"type": "string", "pattern": r"\S", "description": "Stable within this TODO, including after reordering."},
+                "target": {"type": "string", "pattern": r"\S"},
+                "capability": {"type": "string", "pattern": r"\S"},
             },
-            "anyOf": [{"required": ["arguments"]}, {"required": ["result"]}],
+            "anyOf": [
+                {"required": ["tool"], "anyOf": [{"required": ["arguments"]}, {"required": ["result"]}],
+                 "not": {"anyOf": [{"required": [key]} for key in ("subtaskId", "target", "capability")]}},
+                {"required": ["subtaskId", "target", "capability"], "maxProperties": 3},
+            ],
         },
     },
 }

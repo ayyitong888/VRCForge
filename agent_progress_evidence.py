@@ -20,13 +20,26 @@ def step_refs(step):
             (step.get("resultRead") or {}).get("resultRef"), (step.get("modelInformationRead") or {}).get("resultRef")} - {None}
 
 
-def completion_checks(value: Any) -> list[dict[str, Any]]:
+def completion_checks(value: Any, *, allow_milestones: bool = False) -> list[dict[str, Any]]:
     if not isinstance(value, list) or not 1 <= len(value) <= 16:
         raise ValueError("completionChecks must contain 1 to 16 receipt checks.")
     checks = []
+    ids, bindings = set(), set()
+    milestone_fields = {"subtaskId", "target", "capability"}
     for check in value:
         if not isinstance(check, dict):
             raise ValueError("Each completion check must name a tool and its expected arguments or result.")
+        if allow_milestones and milestone_fields.intersection(check):
+            if check.keys() != milestone_fields or not all(isinstance(v, str) and v.strip() for v in check.values()):
+                raise ValueError("A milestone check requires exactly subtaskId, target and capability.")
+            check = {key: value.strip() for key, value in check.items()}
+            binding = check["target"], check["capability"]
+            if check["subtaskId"] in ids or binding in bindings:
+                raise ValueError("Each subtaskId and target/capability pair must be unique within the TODO.")
+            ids.add(check["subtaskId"])
+            bindings.add(binding)
+            checks.append(check)
+            continue
         tool = str(check.get("tool") or "").strip()
         selectors = {key: check.get(key, {}) for key in ("arguments", "result")}
         if (not tool or len(tool) > 160 or not all(isinstance(part, dict) for part in selectors.values())
@@ -99,7 +112,7 @@ def matched_checks(checks: list[dict[str, Any]], evidence: dict[str, str],
     matched = dict(evidence)
     for index, check in enumerate(checks):
         key = str(index)
-        if key in matched:
+        if key in matched or "subtaskId" in check:
             continue
         for receipt in receipts:
             if (receipt.get("visualAcceptance") and not (receipt.get("reviewedTodoIds") or rechecked_questions)
@@ -142,7 +155,7 @@ def project_legacy_visual_feedback(item: dict[str, Any]) -> None:
         for index, (old, current) in enumerate(zip(old_checks, checks)):
             slot = str(index)
             action = review.get("previousCompletionEvidence", {}).get(slot)
-            if not action or old != current:
+            if not action or old != current or "subtaskId" in old:
                 continue
             if action in reviewed or any(
                 selector.get("question") == review.get("question") or selector.get("questionId") == review["questionId"]

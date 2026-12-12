@@ -6,6 +6,9 @@ import json
 import threading
 from pathlib import Path
 
+import pytest
+
+from agent_native_history_store import NativeHistoryStore
 from backend.context.native import retained_tool_definitions
 from agent_runtime_native_turn import NativeRuntimeTurn
 from agent_runtime_session_state import (
@@ -19,6 +22,7 @@ from backend.tools.contracts import PlannerCatalogSnapshot, PlannerTool
 from backend.agent.contracts import PlannerTurnMetadata
 from backend.agent.planner import RuntimePlannerService
 from backend.context.instructions import _merged_slot_context
+from responses_native_protocol import build_responses_input
 from tests.test_native_context_compaction import Compactor, fixture, plan, runtime_contexts
 from tests.test_native_context_guard import _Desktop, _NativeModel, _Turn
 from tests.test_runtime_planner_service import FakeCatalog
@@ -65,6 +69,72 @@ def test_retrieved_clues_change_only_after_the_last_observation():
         assert not any(view.get("mechanismWarnings") for view in views)
     assert all(prefix == prefixes[0] for prefix in prefixes)
     assert json.dumps(history) == before
+
+
+def _retrieval(label):
+    return {"historicalClues": [{"clueId": label, "revision": "1"}],
+            "mechanismWarnings": [{"warning": label}]}
+
+
+def _skill_page():
+    source = {"name": "guide", "file": "SKILL.md", "version": "1"}
+    return {"sources": [source], "deliveries": [
+        {**source, "start": 0, "end": 6, "totalChars": 6, "text": "needle"}]}
+
+
+def _send_knowledge(planner, model, turn, store, related):
+    with planner.turn_scope.bind({}):
+        result = planner.plan_agent_turn("Continue checking", {}, {"relatedContext": related}, native_turn=turn)
+    assert result["nextStep"] == "done"
+    wire = build_responses_input(model.requests[-1]["messages"])
+    views = runtime_contexts({"messages": wire}, "relatedContext")
+    last_exchange = max(i for i, row in enumerate(wire) if row.get("role") != "developer")
+    tail = runtime_contexts({"messages": wire[last_exchange + 1:]}, "relatedContext")
+    for key in ("historicalClues", "mechanismWarnings"):
+        expected = [related[key]] if key in related else []
+        assert [view[key] for view in views if key in view] == expected
+        assert [view[key] for view in tail if key in view] == expected
+    assert [page for view in views for page in view.get("deliveries", [])] == related.get("deliveries", [])
+    files = [path for path in store.directory.rglob("*") if path.is_file()]
+    assert files
+    for path in files:
+        raw = path.read_bytes()
+        assert b"historicalClues" not in raw and b"mechanismWarnings" not in raw
+    return runtime_contexts(store.load("s", "b")["native"], "relatedContext")
+
+
+def test_native_storage_keeps_skill_delivery_without_current_retrieval(tmp_path):
+    store = NativeHistoryStore(tmp_path)
+    _, planner, model, turn = fixture(prior=False, store=store, limit=500_000)
+    static = _skill_page()
+    assert _send_knowledge(planner, model, turn, store, {**static, **_retrieval("first")}) == [static]
+
+
+def test_consecutive_native_retrieval_never_leaves_object_or_empty_source_shells(tmp_path):
+    store = NativeHistoryStore(tmp_path)
+    state, planner, model, turn = fixture(prior=False, store=store, limit=500_000)
+    for index, dynamic in enumerate((_retrieval("first"), _retrieval("second"), {})):
+        if index:
+            turn = NativeRuntimeTurn(state, planner.projection.observe_result, "s", f"next-{index}", "b",
+                                     "Continue checking", [], None, None, None, client_turn_id=f"ui-{index}")
+        related = {"sources": [], "objects": [{"kind": "avatarPath", "value": "A"}], **dynamic}
+        assert _send_knowledge(planner, model, turn, store, related) == []
+
+
+@pytest.mark.parametrize("with_skill", [False, True])
+def test_native_compaction_reload_keeps_only_static_knowledge(tmp_path, with_skill):
+    store = NativeHistoryStore(tmp_path)
+    _, planner, model, turn = fixture(Compactor(), store=store)
+    static = _skill_page() if with_skill else {"sources": [], "objects": [], "toolHints": []}
+    expected = [static] if with_skill else []
+    assert _send_knowledge(planner, model, turn, store, {**static, **_retrieval("before")}) == expected
+    assert turn.compaction["applied"] is True
+    reopened = NativeHistoryStore(tmp_path)
+    state = AgentRuntimeSessionState(AgentRuntimeSessionStatePorts(threading.RLock(), reopened))
+    assert state.native_conversation("s", binding="b") == turn.snapshot()
+    resumed = NativeRuntimeTurn(state, planner.projection.observe_result, "s", "resumed", "b",
+                                "Continue checking", [], None, None, None, client_turn_id="ui-resumed")
+    assert _send_knowledge(planner, model, resumed, reopened, {**static, **_retrieval("after")}) == expected
 
 
 def _planner_with_tools(tools: tuple[PlannerTool, ...], *, compactor=None, limit: int | None = 500_000):
@@ -428,7 +498,7 @@ def test_related_context_suppresses_empty_oscillating_shells_and_keeps_new_deliv
     )
     assert len(_context_payloads(req2["messages"], "relatedContext")) == 1
 
-    # Step 3: actionable loadCall, historicalClues, or new source MUST emit.
+    # Step 3: an actionable loadCall or a new source MUST emit.
     req3, _ = native_context.build_native_plan_request(planner.projection,
         history,
         observe={"relatedContext": {

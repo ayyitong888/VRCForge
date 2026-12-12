@@ -66,11 +66,11 @@ def _experiment(tmp_path, disposition="ineffective", tool=MATERIAL):
              "outcome": {"committed": True, "status": "done", "checkpointId": "cp1"},
              "result": {"ok": True, "verified": True, "committed": True, "materialAssetPath": QUEUE["materialAssetPath"],
                         "propertyChanges": QUEUE["propertyChanges"],
-                        "before": {"state": {"rawRenderQueue": 2465,
+                        "before": {"sharedImpact": {"loadedRendererSlots": [{"rendererPath": LAYER}]},
+                                   "state": {"rawRenderQueue": 2465,
                                              "properties": [{"name": "_Threshold", "value": 0.5}]}},
                         "after": {"rawRenderQueue": 1999}}}
-    capture = {"actionId": "photo", "tool": "vrcforge_capture_screenshot", "kind": "read",
-               "result": {"ok": True}, "outcome": {"status": "done"}}
+    capture = _photo("photo")
     token = domain.turn.set(ProgressTurn(SCOPE["sessionId"], SCOPE["projectRoot"], "", None, (probe, capture)))
     try:
         domain.update("fit", {**SCOPE, "investigation": {"lastAttempt": {
@@ -141,3 +141,175 @@ def test_a_failed_trial_cannot_be_dropped_or_settled_by_a_note(tmp_path):
     domain.update("fit", {**SCOPE, "investigation": {"lastAttempt": {
         "actionRef": "invented", "disposition": "effective"}}}, ProgressEvidence())
     assert _blocked(domain)
+
+
+LAYER = "Avatar/Outfit/Layer"
+
+
+def _write(action, tool=MATERIAL, *, checkpoint="cp1", scalar_only=False):
+    if tool == MATERIAL:
+        before = {"rawRenderQueue": 2465, "properties": [{"name": "_Threshold", "value": 0.5}]}
+        data = {"materialAssetPath": QUEUE["materialAssetPath"],
+                "propertyChanges": [{"propertyName": "_Threshold", "value": 0.3}],
+                "before": {"state": before, "sharedImpact": {"loadedRendererSlots": [{"rendererPath": LAYER}]}},
+                "after": {"rawRenderQueue": 2465 if scalar_only else 1999,
+                          "properties": [{"name": "_Threshold", "value": 0.3}]}}
+    elif tool == SHAPES:
+        key = {"rendererPath": LAYER, "blendshapeName": "Heel", "targetWeight": 100}
+        data = {"avatarPath": "Avatar", "appliedAdjustments": [key], "readbackVerified": True,
+                "editReceipt": {"applied": [{**key, "previousWeight": 12}]}}
+    else:
+        data = {"clipPath": "Assets/Look.anim", "bindingPath": "Outfit/Layer", "animatorRootPath": "Avatar"}
+    return {"tool": tool, "actionId": action, "kind": "write", "status": "done",
+            "harnessObservedAt": "2026-01-01T10:00:00+00:00",
+            "outcome": {"committed": True, "status": "done", "checkpointId": checkpoint},
+            "result": {"ok": True, "committed": True, "verified": True, **data}}
+
+
+def _photo(ref, path=LAYER, second=2, region="foot"):
+    return {"tool": "vrcforge_capture_screenshot", "actionId": ref, "kind": "read", "status": "done",
+            "receiptId": f"turn:frame-{second}", "harnessObservedAt": f"2026-01-01T10:00:0{second}+00:00",
+            "result": {"ok": True, "readbackVerified": True, "captureId": f"frame-{second}",
+                       "cameraEvidence": {"targetPath": path}, "focusRegion": region},
+            "outcome": {"status": "done"}}
+
+
+def _record(domain, *steps, verdict="ineffective", question="Check the heel fit"):
+    token = domain.turn.set(ProgressTurn(SCOPE["sessionId"], SCOPE["projectRoot"], "", None, steps))
+    try:
+        return domain.update("fit", {**SCOPE, "investigation": {"currentQuestion": question,
+            "lastAttempt": {"actionRef": steps[-1]["actionId"], "disposition": verdict}}}, ProgressEvidence())["progress"]
+    finally:
+        domain.turn.reset(token)
+
+
+def _fit(domain):
+    _seed(domain, [{"id": "fit", "title": "Inspect fit", "status": "in_progress"}])
+    return domain
+
+
+@pytest.mark.parametrize("verdict", ["failed", "ineffective", "rejected"])
+def test_new_observation_must_recheck_the_failed_trial_target(tmp_path, verdict):
+    domain = _fit(_domain(tmp_path))
+    _record(domain, _write("material"), _photo("before", "Avatar"), verdict=verdict)
+    domain = _domain(tmp_path)
+    for unrelated in (_photo("old", second=1), _photo("other", "Avatar/Outfit/Hat", 3),
+                      _photo("elsewhere", "AnotherAvatar", 4), _photo("wrong-region", "Avatar", 5, "chest")):
+        _record(domain, unrelated, verdict="effective")
+        assert _blocked(domain)
+    # Identical camera arguments may reuse an action ID. The receipt identifies this occurrence.
+    _record(domain, _photo("before", "Avatar", 6), verdict="effective")
+    assert not _blocked(_domain(tmp_path))
+
+
+def test_unverified_or_unrelated_first_photo_cannot_adopt_or_reopen_a_failed_group(tmp_path):
+    domain = _fit(_domain(tmp_path))
+    material = _write("material")
+    photo = _photo("wrong", "Avatar/Other")
+    _record(domain, material, photo, verdict="effective")
+    assert _blocked(domain)
+    _record(domain, _photo("recheck", second=3), verdict="failed")
+    _record(domain, material, verdict="combining")
+    assert _blocked(domain, MATERIAL, QUEUE | {"renderQueue": 2200})
+    forged = _photo("not-verified", second=4)
+    forged["result"]["readbackVerified"] = False
+    _record(domain, forged, verdict="effective")
+    assert _blocked(domain)
+    read = {"tool": "vrcforge_inspect_material_properties", "actionId": "read", "outcome": {"status": "done"},
+            "harnessObservedAt": "2026-01-01T10:00:05Z", "result": {"ok": True, "materialAssetPath": "Assets/Other.mat"}}
+    _record(domain, read, verdict="effective")
+    assert _blocked(domain)
+    read["result"]["materialAssetPath"] = QUEUE["materialAssetPath"]
+    _record(domain, read, verdict="effective")
+    assert not _blocked(domain)
+
+
+def test_only_an_authenticated_approval_of_the_actual_trial_adopts_it(tmp_path):
+    gateway = _full_auto_gateway(tmp_path)
+    domain = _fit(gateway.progress)
+    write = _write("material")
+    _record(domain, write, _photo("before"))
+    gateway.progress_writes.update("fit", {**SCOPE, "summary": "The user said to keep this.",
+        "investigation": {"feedbackRefs": ["invented"], "lastAttempt": {
+            "actionRef": "material", "disposition": "user_confirmed"}}})
+    assert _blocked(domain)
+    for step in (_write("unrelated"), write):
+        args = {"kind": "visual_checkpoint", "question": f"Keep the change from {step['actionId']}?",
+                "reviewedTodoIds": ["fit"], "reviewedActionIds": [step["actionId"]]}
+        gateway.turns._prepare_runtime_visual_checkpoint(args, SCOPE["sessionId"], SCOPE["projectRoot"],
+                                                         [step], [], client_turn_id="client")
+        q = gateway.questions.create({**SCOPE, **args, "_runtimeTaskSeed": {
+            "requestedTool": "vrcforge_ask_user", "requestedArguments": args}})["question"]
+        assert _blocked(domain)
+        gateway.questions.answer(q["questionId"], {**SCOPE, "answer": "Keep", "resolution": "pass", "settleOnly": True})
+        assert bool(_blocked(domain)) == (step is not write)
+
+
+def test_scalar_only_and_no_checkpoint_allow_only_verified_original_values(tmp_path):
+    domain = _fit(_domain(tmp_path))
+    _record(domain, _write("scalar", checkpoint="", scalar_only=True), _photo("check"))
+    restore = {"materialAssetPath": QUEUE["materialAssetPath"], "propertyChanges": QUEUE["propertyChanges"]}
+    assert _blocked(domain)
+    assert not _blocked(domain, MATERIAL, restore)
+    assert _blocked(domain, MATERIAL, {**restore, "renderQueue": 2300})
+    domain.settle_trial(SCOPE["sessionId"], SCOPE["projectRoot"], {
+        "tool": MATERIAL, "kind": "write", "outcome": {"status": "done", "committed": True},
+        "result": {"ok": True, **restore, "verified": True, "after": {"rawRenderQueue": 2465,
+            "properties": [{"name": "_Threshold", "value": 0.5}]}}})
+    assert not _blocked(domain)
+
+
+def _restore(domain, cp):
+    domain.settle_trial(SCOPE["sessionId"], SCOPE["projectRoot"], {
+        "tool": "vrcforge_restore_checkpoint", "kind": "write", "outcome": {"status": "done"},
+        "result": {"ok": True, "checkpointId": cp, "restored": True}})
+
+
+@pytest.mark.parametrize("adopt", [True, False])
+def test_composite_trial_is_bound_to_one_hypothesis_and_settles_as_a_group(tmp_path, adopt):
+    domain = _fit(_domain(tmp_path))
+    first = _write("material")
+    _record(domain, first, verdict="combining")
+    args = {"avatarPath": "Avatar", "adjustments": [
+        {"renderer_path": LAYER, "blendshape_name": "Heel", "target_weight": 100}]}
+    assert _blocked(domain, SHAPES, {**args, "adjustments": [
+        {**args["adjustments"][0], "renderer_path": "Avatar/Other"}]})
+    assert not _blocked(domain, SHAPES, args)
+    second = _write("shape", SHAPES, checkpoint="cp2")
+    domain.settle_trial(SCOPE["sessionId"], SCOPE["projectRoot"], {**second, "arguments": args})
+    domain = _domain(tmp_path)
+    assert _blocked(domain)["result"]["checkpointId"] == "cp2"
+    _record(domain, _photo("verify"), verdict="effective" if adopt else "failed")
+    if not adopt:
+        _restore(domain, "cp2")
+        assert _blocked(domain)["result"]["checkpointId"] == "cp1"
+        _restore(domain, "cp1")
+    assert not _blocked(_domain(tmp_path))
+
+
+def test_two_writes_before_one_observation_preserve_each_rollback_and_original_weight(tmp_path):
+    domain = _fit(_domain(tmp_path))
+    _record(domain, _write("material"), _write("shape", SHAPES, checkpoint=""), _photo("verify"))
+    blocked = _blocked(domain)["result"]
+    original = blocked["originalValues"]
+    assert original["adjustments"] == [{"renderer_path": LAYER, "blendshape_name": "Heel", "target_weight": 12}]
+    assert not _blocked(domain, SHAPES, original)
+    assert _blocked(domain, SHAPES, {**original, "adjustments": [{**original["adjustments"][0], "target_weight": 10}]})
+    for weight in (10, 12):
+        reverted = _write("revert", SHAPES)
+        reverted["result"]["appliedAdjustments"][0]["targetWeight"] = weight
+        reverted["result"]["editReceipt"]["after"] = [{"rendererPath": LAYER, "blendshapeName": "Heel", "weight": weight}]
+        domain.settle_trial(SCOPE["sessionId"], SCOPE["projectRoot"], reverted)
+        assert _blocked(domain)["result"]["trialActionId"] == ("shape" if weight == 10 else "material")
+    _restore(domain, "cp1")
+    assert not _blocked(domain)
+
+
+def test_missing_curve_checkpoint_exposes_a_real_exit_without_fabricating_a_restore(tmp_path):
+    domain = _fit(_domain(tmp_path))
+    _record(domain, _write("curve", CURVE, checkpoint=""), _photo("verify"))
+    blocked = _blocked(domain)["result"]
+    assert "originalValues" not in blocked and "checkpoint " not in blocked["summary"].lower()
+    assert "effective" in blocked["summary"] and "reviewedActionIds" in blocked["summary"]
+    _record(domain, _photo("confirm", second=3), verdict="effective")
+    assert not _blocked(domain)

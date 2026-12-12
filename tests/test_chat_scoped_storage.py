@@ -8,7 +8,7 @@ import asyncio
 import json
 from unittest.mock import AsyncMock, Mock
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
 
 import pytest
 from fastapi import BackgroundTasks
@@ -587,6 +587,70 @@ def test_single_save_replays_committed_receipt_without_repeating_side_effects(ch
     vault.retain.assert_not_called()
     distinct = client.post("/api/app/chats/single", json={**body, "chatSaveId": "different-save"})
     assert distinct.status_code == 409, distinct.text
+
+
+@pytest.mark.parametrize("evicted", [False, True], ids=["receipt-hit", "receipt-evicted"])
+def test_late_single_save_after_retry_preserves_newer_message(chat_store, monkeypatch, evicted):
+    client, app_path, *_ = chat_store
+    write_store(app_path, [{"id": "selected", "title": "Initial", "items": [user("initial")]}])
+    endpoint = "/api/app/chats/single"
+
+    def append_request(message):
+        loaded = client.get("/api/app/chats", params={"chatId": "selected", "full": "1"}).json()
+        body = patch_request(loaded, title=message)
+        body.update(chatOriginId="queue", chatSaveId=message)
+        body["chatPatch"]["itemOrder"].append(message)
+        body["chatPatch"]["newItems"][message] = user(message)
+        return body
+
+    original = append_request("A")
+    entered, release = Event(), Event()
+    commit = transcripts.commit_single_chat
+
+    def pause_first_a(request):
+        if request.chat_save_id == "A" and not entered.is_set():
+            entered.set()
+            assert release.wait(timeout=30), "Original A was never released"
+        return commit(request)
+
+    monkeypatch.setattr(transcripts, "commit_single_chat", pause_first_a)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(client.post, endpoint, json=original)
+        try:
+            assert entered.wait(timeout=10), "Original A did not reach commit"
+            retry = client.post(endpoint, json=original)
+            assert retry.status_code == 200, retry.text
+            newer = client.post(endpoint, json=append_request("B"))
+            assert newer.status_code == 200, newer.text
+            [saved_b] = json.loads(app_path.read_bytes())["chats"]
+            assert saved_b["title"] == "B"
+            assert saved_b["items"] == [user("initial"), user("A"), user("B")]
+            if evicted:
+                # B is the first of the 32 saves that displace A.
+                revisions = newer.json()["sourceRevisions"]
+                for index in range(31):
+                    assert ("queue", "A") in transcripts.CHAT_SAVE_RECEIPTS
+                    other = f"other-{index}"
+                    saved = client.post(endpoint, json={
+                        "chatId": other, "chat": {"id": other, "items": [user(other)]},
+                        "chatOriginId": "queue", "chatSaveId": other,
+                        "sourceRevisions": revisions,
+                    })
+                    assert saved.status_code == 200, saved.text
+                    revisions = saved.json()["sourceRevisions"]
+                assert ("queue", "A") not in transcripts.CHAT_SAVE_RECEIPTS
+        finally:
+            release.set()
+        late = pending.result(timeout=10)
+
+    if evicted:
+        assert late.status_code == 409, late.text
+        assert late.json()["detail"]["code"] == "chat_store_snapshot_changed"
+    else:
+        assert late.status_code == 200, late.text
+        assert late.json() == retry.json()
+    stored = json.loads(app_path.read_bytes())["chats"]
+    assert [chat for chat in stored if chat["id"] == "selected"] == [saved_b]
 
 
 def test_single_save_returns_receipt_before_notifications(chat_store, monkeypatch):

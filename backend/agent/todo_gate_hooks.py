@@ -7,8 +7,10 @@ import ntpath
 from datetime import datetime, timezone
 
 from agent_progress_evidence import accepted_receipt, matched_checks
+from agent_receipt_facts import extract_receipt_facts
 from backend.agent.wardrobe_auto_checks import attach_wardrobe_auto_checks
 from backend.common.values import ensure_dict, ensure_list, utc_now_iso
+from backend.compaction.completion_facts import RUNTIME_READ
 from backend.context.engram_graph import derive_suspicion_checks, measured_regions_for_write, objection_regions, regions_in
 from backend.tasks import asset_trials, questions as question_tasks
 from backend.tasks.progress import cited_progress_refs, progress_investigation_uses
@@ -122,12 +124,17 @@ def attach_write_checks(progress, session_id, project_root, receipt, steps=()):
         progress.publish(session_id, project_root)
 
 
+def _settle_trial(progress, session_id, project_root, step, receipt):
+    if session_id and receipt and receipt["tool"] in asset_trials.PROBES | {asset_trials.RESTORE}:
+        progress.settle_trial(session_id, project_root, {**receipt, "actionId": step.get("actionId"),
+                                                         "harnessObservedAt": step.get("harnessObservedAt")})
+
+
 def attach_resumed_write_checks(progress, session_id, project_root, step, arguments, steps):
     receipt = accepted_receipt(step["tool"], "write", step["actionId"], arguments,
                                step["result"], step["outcome"], status="applied")
     attach_write_checks(progress, session_id, project_root, receipt, steps)
-    if receipt and receipt["tool"] in (asset_trials.RESTORE, asset_trials.MATERIAL):
-        progress.settle_trial(session_id, project_root, receipt)
+    _settle_trial(progress, session_id, project_root, step, receipt)
     attach_wardrobe_auto_checks(progress, session_id, project_root, receipt, step.get("harnessObservedAt") or utc_now_iso(),
                                 known_wardrobe_switch=_is_wardrobe_switch(receipt, steps))
 
@@ -392,7 +399,8 @@ def attach_pointer_warning(step_payload, loop_step, warning):
 
 def retain_evidence_step(step, arguments, observed_at):
     """Retain selectors excluded from the public step, without copying arguments wholesale."""
-    if step["kind"] != "write" and not is_evidence_observation(step["tool"]) and step["tool"] != "vrcforge_scan_wardrobe":
+    if (step["kind"] != "write" and not is_evidence_observation(step["tool"])
+            and step["tool"] not in ("vrcforge_scan_wardrobe", asset_trials.MATERIAL_READ)):
         return
     step["harnessObservedAt"] = datetime.fromisoformat(observed_at).astimezone(timezone.utc).isoformat()
     selectors = {key: arguments[key] for key in _RECEIPT_ARGUMENTS if isinstance(arguments.get(key), str)}
@@ -418,8 +426,9 @@ def _is_wardrobe_switch(receipt, steps):
 def after_tool_result(progress, native_turn, session_id, project_root, step, receipt, arguments, observed_at, todo_items,
                       *, requested_arguments, steps=()):
     retain_evidence_step(step, arguments, observed_at)
-    if session_id and receipt and receipt["tool"] in (asset_trials.RESTORE, asset_trials.MATERIAL):
-        progress.settle_trial(session_id, project_root, receipt)
+    if receipt and receipt["tool"] == RUNTIME_READ:
+        receipt["milestones"] = extract_receipt_facts([{**step, "receiptId": receipt["id"]}])
+    _settle_trial(progress, session_id, project_root, step, receipt)
     attach_write_checks(progress, session_id, project_root, receipt, steps)
     attach_wardrobe_auto_checks(progress, session_id, project_root, receipt, step.get("harnessObservedAt") or observed_at,
                                 known_wardrobe_switch=_is_wardrobe_switch(receipt, steps))

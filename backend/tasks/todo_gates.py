@@ -11,6 +11,7 @@ from agent_progress_evidence import accepted_receipt, step_refs
 from backend.common.values import ensure_dict
 from backend.tasks.asset_trials import require_retained
 from backend.context.engram_graph import IMPACT_TOOL
+from backend.tasks.todo_milestones import latest_facts, open_subtasks
 from backend.tasks.todo_regional_geometry import (
     deformation_allows_completion, matches_geometry_region, measured_layer_paths, regional_geometry_evidence,
 )
@@ -39,6 +40,7 @@ class HarnessCheck(WardrobeCheckFields):
     status: Literal["open", "verified"]
     evidenceRef: NotRequired[str]
     verifiedAtEpoch: NotRequired[int]
+    verifiedAt: NotRequired[str]
     observedAfter: NotRequired[str]
     blendshapeNames: NotRequired[list[str]]
     authorChestDefaults: NotRequired[dict[str, Any]]
@@ -95,7 +97,7 @@ def validate_harness_state(state: HarnessTodoState) -> HarnessTodoState:
                 or check.get("origin") != "harness" or check.get("status") not in ("open", "verified")
                 or any(not _nonempty_text(check.get(key)) for key in _CHECK_REQUIRED)
                 or any(key in check and not _nonempty_text(check[key]) for key in (
-                    "region", "avatarPath", "rendererPath", "targetPath", "pointerId", "evidenceRef", "observedAfter", "wardrobeParameter"))
+                    "region", "avatarPath", "rendererPath", "targetPath", "pointerId", "evidenceRef", "observedAfter", "verifiedAt", "wardrobeParameter"))
                 or ("blendshapeNames" in check and (not isinstance(names := check["blendshapeNames"], list)
                     or not names or not all(_nonempty_text(name) for name in names)))
                 or any(key in check and not isinstance(check[key], dict)
@@ -187,7 +189,7 @@ def revoke_harness_visual_checks(entry, rejected: set[str]) -> list[HarnessCheck
     checks = _checks(entry)
     if not any(check.get("evidenceRef") in rejected for check in checks):
         return None
-    return [{**{key: value for key, value in check.items() if key not in {"evidenceRef", "verifiedAtEpoch"}},
+    return [{**{key: value for key, value in check.items() if key not in {"evidenceRef", "verifiedAtEpoch", "verifiedAt"}},
              "status": "open"} if check.get("evidenceRef") in rejected else check for check in checks]
 
 
@@ -201,7 +203,7 @@ def require_no_open_terminal(entry: Mapping[str, Any]) -> None:
         )
     evidence = ensure_dict(entry.get("completionEvidence"))
     if entry.get("status") == "completed" and any(
-        check["tool"] == _DEFORMATION and not evidence.get(str(index))
+        check.get("tool") == _DEFORMATION and not evidence.get(str(index))
         for index, check in enumerate(entry.get("completionChecks") or ())
     ):
         raise AgentGatewayError("Missing TODO evidence: accepted regional geometry measurement.", status_code=409)
@@ -268,22 +270,22 @@ def project_lean_active_todo(
         pointer = item.get("pointerId")
         if pointer and status in (*ACTIVE_STATUSES, "pending", "blocked"):
             view["pointerId"] = pointer
-        if milestones := item.get("milestones"):
-            from backend.tasks.todo_milestones import latest_facts
-            if compact_milestones := latest_facts(milestones):
-                view["milestones"] = compact_milestones
+        if compact_milestones := latest_facts(item.get("milestones")):
+            view["milestones"] = compact_milestones
+        evidence = ensure_dict(item.get("completionEvidence"))
+        blockers = open_subtasks(item.get("completionChecks") or (), evidence)
+        if blockers:
+            view["completionChecks"] = blockers
         if status == "completed":
             refs = [check.get("evidenceRef") for check in checks if check["status"] == "verified"]
-            evidence = item.get("completionEvidence")
-            if isinstance(evidence, Mapping):
-                refs.extend(evidence.values())
+            refs.extend(evidence.values())
             view["evidence"] = list(dict.fromkeys(ref for ref in refs if _nonempty_text(ref)))
         elif status in ACTIVE_STATUSES:
             view["pointerStale"] = pointer_stale(item, compaction_epoch)
             view["harnessChecks"] = [{key: check[key] for key in _COMPACT_CHECK_FIELDS if key in check}
                                      for check in checks]
         elif status in {"pending", "blocked"}:
-            view["openChecksCount"] = sum(check["status"] == "open" for check in checks)
+            view["openChecksCount"] = len(blockers) + sum(check["status"] == "open" for check in checks)
         projected.append(view)
     return projected
 
@@ -579,11 +581,13 @@ def verify_harness_checks_evidence(entry, previous, evidence, *, submitted=None)
         return
     steps, epoch = evidence()
     receipts = list(_recorded_receipts(steps, previous.get("createdAt") or ""))
+    observed_at = {receipt["id"]: receipt["observedAt"] for receipt in receipts}
     verified, missing = {}, []
     for check in checks:
         if check["checkId"] in open_checks:
             if ref := _harness_evidence_ref(check, receipts, rejected):
-                verified[check["checkId"]] = {**check, "status": "verified", "evidenceRef": ref, "verifiedAtEpoch": epoch}
+                verified[check["checkId"]] = {**check, "status": "verified", "evidenceRef": ref, "verifiedAtEpoch": epoch,
+                                              **({"verifiedAt": observed_at[ref]} if observed_at.get(ref) else {})}
             else:
                 missing.append(f"{check['checkId']} ({check['requiredEvidenceKind']})")
         elif check["requiredEvidenceKind"] == "region_closeup_capture":

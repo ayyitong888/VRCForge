@@ -316,13 +316,13 @@ class NativeBudget:
                         row.setdefault("previousReply", exchange["assistant"])
                         break
             retained_tail = handoff_provider_messages(blocks["messages"])
-            if related_context:
+            if view := native_context.persistent_knowledge_view(related_context, retained_tail):
                 # Compaction can drop the earlier host observation that supplied the
                 # selected page, after the first projection had deduplicated it.
                 current = next((row for row in reversed(current_context)
                                 if "relatedContext" in context_instructions._owned_runtime_context(row)), None)
                 payload = context_instructions._owned_runtime_context(current) if current else {}
-                payload["relatedContext"] = context_instructions._knowledge_for_messages(related_context, retained_tail)
+                payload["relatedContext"] = view
                 content = NATIVE_RUNTIME_CONTEXT_PREFIX + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
                 if current:
                     current["content"] = content

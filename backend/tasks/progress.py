@@ -17,6 +17,7 @@ from atomic_file_replace import iter_jsonl_generations
 from backend.common.records import EventJournal
 from backend.common.redaction import redact_sensitive
 from backend.common.values import ensure_dict, ensure_list, summarize_text
+from backend.compaction.completion_facts import RUNTIME_READ
 from backend.tasks import asset_trials, todo_gates, todo_milestones, todo_pointer, todo_progress_state
 from backend.tools.contracts import AgentGatewayError
 from external_tool_result_contract import INCOMPLETE_OPERATION_STATES, is_mcp_error_status, receipt_operation_status
@@ -184,7 +185,7 @@ class AgentProgressDomain:
                 "progressId": progress_id,
                 "instanceId": previous.get("instanceId") if previous else "todo:" + (self._new_progress_id() if supplied_id else progress_id),
                 "title": title,
-                "summary": summarize_text(str(item.get("summary") or item.get("description") or ""), 1000),
+                "summary": summarize_text(str(item.get("summary", item.get("description", previous.get("summary"))) or ""), 1000),
                 "status": status,
                 "order": int(item.get("order") if isinstance(item.get("order"), int) else index),
                 "owner": summarize_text(str(item.get("owner") or "agent"), 80),
@@ -195,13 +196,8 @@ class AgentProgressDomain:
             todo_gates.bind_harness_state(entry, previous)
             todo_gates.verify_harness_checks_evidence(entry, previous, evidence.harness)
             self._bind_todo_investigation(entry, item, evidence, previous, scope=(session_id, project_root))
-            if pending := todo_progress_state.bind_completion(entry, item, previous):
+            if pending := todo_progress_state.bind_completion(entry, item, previous, evidence.receipt_facts):
                 completion_pending.append(pending)
-            entry["milestones"] = todo_milestones.merge(
-                previous.get("milestones"), evidence.receipt_facts,
-                todo_milestones.cited_refs({"investigation": entry.get("investigation") or previous.get("investigation") or {}}),
-                entry.get("harnessChecks"),
-            )
             if links := todo_progress_state.bind_requirements(entry, item, previous):
                 requested_requirements[entry["progressId"]] = links
             normalized_items.append(entry)
@@ -258,7 +254,7 @@ class AgentProgressDomain:
             "order": int(params.get("order")) if isinstance(params.get("order"), int) else 0,
         }
         self._bind_todo_investigation(event, params, evidence, {})
-        pending = todo_progress_state.bind_completion(event, params, {})
+        pending = todo_progress_state.bind_completion(event, params, {}, evidence.receipt_facts)
         requested_requirements = todo_progress_state.bind_requirements(event, params, {})
         if requested_requirements:
             todo_progress_state.validate_requirements({progress_id: requested_requirements}, event["sessionId"], evidence.graph)
@@ -297,12 +293,7 @@ class AgentProgressDomain:
         todo_gates.bind_harness_state(event, existing, harness)
         todo_gates.verify_harness_checks_evidence(event, existing, evidence.harness, submitted=params.get("checkObservation"))
         self._bind_todo_investigation(event, params, evidence, existing)
-        pending = todo_progress_state.bind_completion(event, params, existing)
-        event["milestones"] = todo_milestones.merge(
-            existing.get("milestones"), evidence.receipt_facts,
-            todo_milestones.cited_refs({"investigation": event.get("investigation") or existing.get("investigation") or {}}),
-            event.get("harnessChecks"),
-        )
+        pending = todo_progress_state.bind_completion(event, params, existing, evidence.receipt_facts)
         requested_requirements = todo_progress_state.bind_requirements(event, params, existing)
         if requested_requirements:
             todo_progress_state.validate_requirements({progress_id: requested_requirements}, event["sessionId"], evidence.graph)
@@ -347,18 +338,19 @@ class AgentProgressDomain:
             and project_key(str(item.get("projectRoot") or "")) == normalized_root
         ]
 
-    def settle_trial(self, session_id, project_root, receipt):
+    def settle_trial(self, session_id, project_root, receipt=None, *, question=None):
         with self._lock:
             for item in self._write_scope(session_id, project_root):
-                if (trial := item.get("pendingTrial")) and asset_trials.restored(trial, receipt):
+                trial = item.get("pendingTrial")
+                if trial and (updated := asset_trials.settle(item, trial, receipt, question)) is not trial:
                     self.journal.append(self.log_path, "vrcforge.agent_progress.v1", {
                         "event": "progress_updated", "progressId": item["progressId"],
-                        "sessionId": session_id, "projectRoot": item["projectRoot"], "pendingTrial": None,
+                        "sessionId": session_id, "projectRoot": item["projectRoot"], "pendingTrial": updated,
                     })
 
     def completion_tools(self, session_id: str, project_root: str) -> set[str]:
         return {
-            check["tool"] for item in self.scoped_todos(session_id, project_root)
+            check.get("tool", RUNTIME_READ) for item in self.scoped_todos(session_id, project_root)
             if item.get("status") in {"pending", "in_progress", "running", "blocked"}
             for check in item.get("completionChecks", [])
         }
@@ -395,28 +387,31 @@ class AgentProgressDomain:
                 if not scoped_receipts:
                     continue
                 checks = item.get("completionChecks") or []
-                added_milestones = todo_milestones.merge(
-                    item.get("milestones"), (milestone_facts or {}).get(item["progressId"], ()),
-                    {row.get("receiptId") for row in (milestone_facts or {}).get(item["progressId"], ())},
-                )
-                milestones_changed = added_milestones != item.get("milestones", [])
                 pending_reviews = ensure_list(item.get("pendingVisualReviewIds"))
                 remaining_reviews = [review for review in pending_reviews if review != settles_visual_question_id]
                 review_settled = remaining_reviews != pending_reviews
+                stale_ids = set(ensure_list(item.get("rejectedVisualActionIds")))
+                fresh_receipts = todo_gates.eligible_completion_receipts(
+                    scoped_receipts, stale_ids, pending_reviews and not review_settled)
+                facts = [*(milestone_facts or {}).get(item["progressId"], ()),
+                         *todo_milestones.matching_receipt_facts(checks, fresh_receipts)]
+                added_milestones = todo_milestones.append_receipt_facts(
+                    item.get("milestones"), facts, {receipt["id"] for receipt in fresh_receipts},
+                )
+                milestones_changed = added_milestones != item.get("milestones", [])
                 if ((not checks and not review_settled and not milestones_changed)
                         or item.get("status") not in {"pending", "in_progress", "running", "blocked"}):
                     continue
                 previous = ensure_dict(item.get("completionEvidence"))
                 previous_pages = ensure_dict(item.get("completionPages"))
                 pages = dict(previous_pages)
-                stale_ids = set(ensure_list(item.get("rejectedVisualActionIds")))
-                fresh_receipts = todo_gates.eligible_completion_receipts(
-                    scoped_receipts, stale_ids, pending_reviews and not review_settled)
                 evidence = matched_checks(checks, previous, fresh_receipts, page_coverage=pages,
                                           rechecked_questions=rechecked_questions if review_settled else ())
+                todo_milestones.settle_checks(checks, evidence, added_milestones)
                 if evidence == previous and pages == previous_pages and not review_settled and not milestones_changed:
                     continue
-                complete = checks and len(evidence) == len(checks) and not remaining_reviews and not todo_gates.has_open_checks(item)
+                complete = (checks and len(evidence) == len(checks) and not remaining_reviews
+                            and not item.get("pendingTrial") and not todo_gates.has_open_checks(item))
                 self.journal.append(self.log_path, "vrcforge.agent_progress.v1", {
                     "event": "progress_updated",
                     "progressId": item["progressId"],
@@ -477,7 +472,7 @@ class AgentProgressDomain:
                     continue
                 question_checks = {
                     str(index) for index, check in enumerate(checks)
-                    if (set(question_ref) & (check["arguments"].keys() | check["result"].keys()))
+                    if "tool" in check and (set(question_ref) & (check["arguments"].keys() | check["result"].keys()))
                     and matched_checks([check], {}, [asked])
                 }
                 visual_refs = visual_actions | set(reviewed_action_ids)

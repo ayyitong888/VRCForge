@@ -36,7 +36,7 @@ RUNTIME_TASK_WORKFLOW_INSTRUCTION = (
     "When the user changes the scope of an active TODO, use one progress_update to change both its title "
     "and summary before the next related action. "
     "At completion recheck unchecked TODOs against current evidence. In Full Permission this reminder leaves the reply available. "
-    "Use completionChecks only for known tools and exact target arguments or result fields. Reuse matching receipts. "
+    "Use completionChecks for exact tool selectors or independent subtaskIds bound to a milestone target and capability. Reuse matching receipts. "
     "When the user reports a new difference after completed work, keep the completed TODO and open or update a corrective one for the same target. "
     "Reference the earlier action in lastAttempt. Give the corrective TODO its own expected outcome and bind checks for it when known. "
     "Register the tool's exact acceptance checks as soon as they become known. Only matching receipts complete an item. "

@@ -1,0 +1,126 @@
+"""A scoped runtime read settles one blocker of a compound TODO."""
+import pytest
+
+from agent_progress_evidence import accepted_receipt
+from agent_receipt_facts import extract_receipt_facts
+from backend.agent.todo_gate_hooks import after_tool_result
+from backend.tasks.progress import ProgressEvidence
+from backend.tasks.todo_gates import mark_pointer_stale_on_compaction
+from backend.tools.contracts import AgentGatewayError
+from backend.tools.schemas import validate_planner_tool_arguments
+from context_compaction import compact_context
+from tests.test_context_compaction_native_facts import _runtime_readback
+from tests.test_todo_dual_gates_and_epoch import apply, capture, check, step as wardrobe_step
+from tests.test_todo_lean_and_readonly import SCOPE, _domain, _seed
+from unity_tool_schema_projection import canonical_unity_read_tool_input_schema
+
+
+FACE = {"subtaskId": "face", "target": "Avatar", "capability": "face_tracking"}
+WARDROBE = {"subtaskId": "outfit", "target": "Avatar",
+            "capability": "harness:visual_review:wardrobe_roundtrip_readback"}
+OLD_TEXT = "安装面捕受阻。衣柜切回待验。"
+CARD = {"id": "mixed", "title": "安装面捕与衣装衣柜", "status": "blocked",
+        "summary": OLD_TEXT, "completionChecks": [FACE, WARDROBE]}
+
+
+def test_progress_schema_supports_independent_blockers_without_weakening_tool_checks():
+    for operation, values in (("replace", {"items": [CARD]}), ("create", CARD), ("update", CARD)):
+        schema = canonical_unity_read_tool_input_schema("vrcforge_progress_" + operation)
+        assert validate_planner_tool_arguments(schema, values)["ok"]
+    for invalid in ({"subtaskId": "face", "target": "Avatar"}, {"tool": "read"},
+                    {**FACE, "tool": "read", "result": {"ok": True}}):
+        assert not validate_planner_tool_arguments(schema, {"id": "mixed", "completionChecks": [invalid]})["ok"]
+
+
+def test_compound_replay_retains_wardrobe_across_two_compactions_and_reordering(tmp_path):
+    domain = _domain(tmp_path)
+    _seed(domain, [CARD, {"id": "legacy", "title": CARD["title"], "summary": OLD_TEXT, "status": "blocked"}])
+    step = _runtime_readback()
+    assert step["tool"] in domain.completion_tools(*SCOPE.values())
+    receipt = accepted_receipt(step["tool"], step["kind"], step["actionId"], {}, step["result"],
+                               step["outcome"], status=step["status"])
+    after_tool_result(domain, None, *SCOPE.values(), step, receipt, {}, step["harnessObservedAt"], [],
+                      requested_arguments={})
+    domain.advance(*SCOPE.values(), [receipt])
+    row = domain.find("mixed", SCOPE)
+    assert row["completionEvidence"] == {"0": step["actionId"]}
+    assert row["milestones"] == extract_receipt_facts([step])
+    assert row["status"] == "blocked" and row["summary"] == OLD_TEXT
+    assert domain.find("legacy", SCOPE)["summary"] == OLD_TEXT
+    assert domain.find("legacy", SCOPE)["status"] == "blocked"
+    _seed(domain, [{"id": "mixed", "title": CARD["title"], "completionChecks": [WARDROBE, FACE]}])
+    prior = None
+    for epoch in (1, 2):
+        row = _domain(tmp_path).find("mixed", SCOPE)
+        assert row["completionEvidence"] == {"1": step["actionId"]}
+        [view] = mark_pointer_stale_on_compaction([row], [], epoch)
+        assert view["status"] == "blocked" and view["openChecksCount"] == 1
+        assert view["completionChecks"] == [WARDROBE]
+        prior = compact_context([{"role": "user", "text": "请继续"}], handoff=True, native_narrative=True,
+                                todo_items=[row], prior_handoff=prior and prior["machineHandoff"],
+                                summarizer=lambda _: "继续验收衣柜。")
+        assert prior["completionFactCount"] == 1 and step["actionId"] in prior["summary"]
+    domain.update("mixed", SCOPE, ProgressEvidence(), harness={"harnessChecks": [check("wardrobe_roundtrip_readback")]})
+    def change(ref, before, after):
+        return wardrobe_step("vrcforge_gesture_manager_set_parameter", ref, {
+            "parameterName": "Outfit", "managerPath": "manager", "beforeValue": before,
+            "afterValue": after, "readbackVerified": True,
+        }, write=True)
+    steps = [apply(), change("switch", 2, 3), capture("away"), change("return", 3, 2), capture("switchback")]
+    final = domain.update("mixed", {**SCOPE, "status": "completed"},
+                          ProgressEvidence(harness=lambda: (steps, 2)))["progress"]
+    assert final["status"] == "completed"
+    assert final["completionEvidence"] == {"0": "switchback", "1": step["actionId"]}
+    assert final["milestones"][-1]["observedAt"] == steps[-1]["harnessObservedAt"]
+    assert final["summary"] == OLD_TEXT
+
+
+def test_cited_milestone_is_exact_and_revocable_and_never_substitutes_for_a_tool_check(tmp_path):
+    domain = _domain(tmp_path)
+    tool = {"tool": "verify", "arguments": {"path": "outfit.asset"}}
+    _seed(domain, [{**CARD, "completionChecks": [FACE, WARDROBE, tool]}])
+    [fact] = extract_receipt_facts([_runtime_readback()])
+    def cite(candidate):
+        return domain.update("mixed", {**SCOPE, "investigation": {"deliveryRefs": [candidate["receiptId"]]}},
+                             ProgressEvidence(receipt_facts=[candidate]))["progress"]
+    assert not cite({**fact, "target": "Other", "receiptId": "wrong-target"})["completionEvidence"]
+    assert not cite({**fact, "capability": "other", "receiptId": "wrong-capability"})["completionEvidence"]
+    assert cite(fact)["completionEvidence"] == {"0": fact["receiptId"]}
+    revoked = {**fact, "status": "invalidated", "receiptId": "removed", "observedAt": "2026-12-11T11:00:00Z"}
+    assert not cite(revoked)["completionEvidence"]
+    assert not cite({**fact, "receiptId": "stale"})["completionEvidence"]
+    with pytest.raises(AgentGatewayError, match="unverified completionChecks"):
+        domain.update("mixed", {**SCOPE, "status": "completed"}, ProgressEvidence())
+    with pytest.raises(AgentGatewayError, match="subtaskId"):
+        domain.update("mixed", {**SCOPE, "completionChecks": [FACE, {**WARDROBE, "subtaskId": "face"}]},
+                      ProgressEvidence())
+
+
+def test_partial_receipt_survives_a_premature_close_without_claiming_focus(tmp_path):
+    domain = _domain(tmp_path)
+    _seed(domain, [CARD, {"id": "review", "title": "验收", "status": "in_progress"}])
+    [fact] = extract_receipt_facts([_runtime_readback()])
+    result = domain.update("mixed", {**SCOPE, "status": "completed",
+                           "investigation": {"deliveryRefs": [fact["receiptId"]]}},
+                           ProgressEvidence(receipt_facts=[fact]))
+    assert result["progress"]["status"] == "blocked"
+    assert result["progress"]["completionEvidence"] == {"0": fact["receiptId"]}
+    assert "outfit" in result["completionPending"][0]["reason"]
+    assert domain.find("review", SCOPE)["status"] == "in_progress"
+
+
+def test_created_card_uses_only_cited_facts_and_keeps_matching_tool_evidence_after_reorder(tmp_path):
+    domain = _domain(tmp_path)
+    [fact] = extract_receipt_facts([_runtime_readback()])
+    tool = {"tool": "verify", "arguments": {"path": "outfit.asset"}}
+    row = domain.create({**SCOPE, "title": CARD["title"], "status": "blocked",
+                         "completionChecks": [FACE, WARDROBE, tool],
+                         "investigation": {"deliveryRefs": [fact["receiptId"]]}},
+                        ProgressEvidence(receipt_facts=[fact, {**fact, "receiptId": "uncited",
+                                                              "capability": WARDROBE["capability"]}]))["progress"]
+    assert row["completionEvidence"] == {"0": fact["receiptId"]}
+    domain.advance(*SCOPE.values(), [{**tool, "id": "readback", "result": {}}])
+    reordered = domain.update(row["progressId"], {**SCOPE, "completionChecks": [tool, WARDROBE, FACE]},
+                              ProgressEvidence())["progress"]
+    assert reordered["completionEvidence"] == {"0": "readback", "2": fact["receiptId"]}
+    assert reordered["status"] == "blocked"

@@ -181,6 +181,9 @@ class ProgressWrites:
         question_id = str(question.get("questionId") or "")
         tool = str(seed.get("requestedTool") or "")
         settles = str(question.get("rechecksQuestionId") or "")
+        if question_id and question.get("reviewedActionIds") and question.get("reviewedTodoIds"):
+            self.progress.settle_trial(str(question.get("sessionId") or ""), str(question.get("projectRoot") or ""),
+                                       question=question)
         if not question_id or not (tool or settles):
             return
         receipt = {"id": question_id, "tool": tool, "source": "authenticated_question_answer",

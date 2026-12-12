@@ -50,17 +50,30 @@ def append_receipt_facts(previous: Any, candidates: Sequence[Any], refs: set[str
     return rows
 
 
-def append_verified_harness_facts(previous: Any, checks: Any) -> list[dict[str, Any]]:
-    rows = [fact for row in previous if (fact := _fact(row))] if isinstance(previous, list) else []
+def _slots(checks):
+    return {(check["target"], check["capability"]): str(index)
+            for index, check in enumerate(checks) if "subtaskId" in check}
+
+
+def open_subtasks(checks, evidence):
+    return [check for index, check in enumerate(checks)
+            if "subtaskId" in check and not evidence.get(str(index))]
+
+
+def merge(previous, candidates, refs, checks, completion_checks) -> list[dict[str, Any]]:
+    rows = append_receipt_facts(previous, candidates, refs)
+    bindings = _slots(completion_checks)
     known = {(row.get("receiptId"), row.get("target"), row["capability"], row["status"]) for row in rows}
     for check in checks if isinstance(checks, list) else ():
         if not isinstance(check, Mapping) or check.get("origin") != "harness" or check.get("status") != "verified":
             continue
-        receipt_id, observed_at = check.get("evidenceRef"), check.get("observedAfter")
+        receipt_id, observed_at = check.get("evidenceRef"), check.get("verifiedAt") or check.get("observedAfter")
         kind = check.get("requiredEvidenceKind")
         if not all(isinstance(value, str) and value.strip() for value in (receipt_id, observed_at, kind)):
             continue
         capability = f"harness:{check.get('region') or check.get('category')}:{kind}"
+        if not check.get("observedAfter") and (check.get("avatarPath"), capability) not in bindings:
+            continue
         row = {"kind": "completion", "capability": capability, "status": "completed",
                "observedAt": observed_at, "receiptId": receipt_id, "source": "verified_harness_check"}
         if isinstance(check.get("avatarPath"), str) and check["avatarPath"].strip():
@@ -76,13 +89,34 @@ def latest_facts(facts: Any) -> list[dict[str, Any]]:
     rows = [fact for row in facts if (fact := _fact(row))] if isinstance(facts, list) else []
     latest = {}
     for row in rows:
-        latest[(row.get("target"), row.get("property") or row["capability"])] = row
+        key = row.get("target"), row["capability"]
+        if prior := latest.get(key):
+            try:
+                if datetime.fromisoformat(row["observedAt"]) < datetime.fromisoformat(prior["observedAt"]):
+                    continue
+            except (TypeError, ValueError):
+                pass  # Older journal entries can lack a comparable timestamp. Retain journal order.
+        latest[key] = row
     return list(latest.values())
 
 
-def merge(previous: Any, candidates: Sequence[Any], refs: set[str], harness_checks: Any = None) -> list[dict[str, Any]]:
-    rows = append_receipt_facts(previous, candidates, refs)
-    return append_verified_harness_facts(rows, harness_checks)
+def settle_checks(checks, evidence, milestones) -> None:
+    """Rebuild only milestone-backed slots. A newer invalidation reopens its own blocker."""
+    bindings = _slots(checks)
+    if not bindings:
+        return
+    for slot in bindings.values():
+        evidence.pop(slot, None)
+    for fact in latest_facts(milestones):
+        slot = bindings.get((fact.get("target"), fact["capability"]))
+        if slot is not None and fact["status"] == "completed":
+            evidence[slot] = fact["receiptId"]
+
+
+def matching_receipt_facts(checks, receipts):
+    bindings = _slots(checks)
+    return [fact for receipt in receipts for fact in receipt.get("milestones", ())
+            if fact.get("receiptId") == receipt["id"] and (fact.get("target"), fact.get("capability")) in bindings]
 
 
 def visual_review_fact(*, todo_id: str, target: str = "", question_id: str, status: str,

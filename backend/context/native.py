@@ -119,6 +119,31 @@ def project_native_resume_reads(messages, read_catalog: Callable[[], tool_contra
             {**graph, "resumeReadCalls": calls}, ensure_ascii=False, separators=(",", ":"))
 
 
+def persistent_knowledge_view(related, messages):
+    """Keep durable guidance only. The provider projection owns current retrieval."""
+    if not related:
+        return {}
+    view = context_instructions._knowledge_for_messages(related, messages)
+    view = {key: value for key, value in view.items() if key not in {"historicalClues", "mechanismWarnings"}}
+    has_payload = (
+        view.get("deliveries") or view.get("catalog")
+        or any(isinstance(item, Mapping) and item.get("stage") == "current_sources"
+               for item in values.ensure_list(view.get("diagnostics")))
+        or any(isinstance(h, Mapping) and h.get("loadCall") is not None for h in values.ensure_list(view.get("toolHints")))
+    )
+    if not has_payload and not view.get("sources"):
+        return {}
+    prior = [rc for item in messages
+             if isinstance(rc := context_instructions._owned_runtime_context(item).get("relatedContext"), Mapping)]
+    if view in prior:
+        return {}
+    if not has_payload:
+        prior_sources = [src for rc in prior for src in values.ensure_list(rc.get("sources"))]
+        if all(src in prior_sources for src in values.ensure_list(view.get("sources"))):
+            return {}
+    return view
+
+
 def build_native_plan_request(
     inputs, messages, *, observe, exposure_layer, project_context_active,
     project_path, internal_tool_blocks, global_instructions, project_instructions,
@@ -417,33 +442,9 @@ def build_native_plan_request(
                 turn_position = len(projected_messages) - 1
             else:
                 turn_context_message = last_slot_context("runtimeContextTurn") or ""
-    if related := observe.get("relatedContext"):
-        view = context_instructions._knowledge_for_messages(related, projected_messages)
+    if view := persistent_knowledge_view(observe.get("relatedContext"), projected_messages):
         knowledge_message = marker + json.dumps({"relatedContext": view}, ensure_ascii=False, separators=(",", ":"))
-        prior_knowledge = [
-            (context_instructions._owned_runtime_context(item).get("relatedContext"), item["content"])
-            for item in projected_messages if "relatedContext" in context_instructions._owned_runtime_context(item)
-        ]
-        prior_contents = {content for _, content in prior_knowledge}
-        prior_sources = {
-            json.dumps(src, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-            for rc, _ in prior_knowledge if isinstance(rc, Mapping)
-            for src in values.ensure_list(rc.get("sources"))
-        }
-        current_sources = {
-            json.dumps(src, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-            for src in values.ensure_list(view.get("sources"))
-        }
-        has_new_payload = bool(
-            view.get("deliveries") or view.get("historicalClues") or view.get("catalog")
-            or any(isinstance(item, Mapping) and item.get("stage") == "current_sources"
-                   for item in values.ensure_list(view.get("diagnostics")))
-            or any(isinstance(h, Mapping) and h.get("loadCall") is not None for h in values.ensure_list(view.get("toolHints")))
-        )
-        if knowledge_message not in prior_contents and (
-            has_new_payload or bool(current_sources - prior_sources)
-        ):
-            projected_messages.append(native_runtime_observation(knowledge_message))
+        projected_messages.append(native_runtime_observation(knowledge_message))
     if not child_read_only and blocks is not None and any(model_handoff_payload(row) is not None for row in messages):
         retained_definitions = retained_tool_definitions(projected_messages)
         loaded_definitions = loaded_native_tool_definitions(selected)
