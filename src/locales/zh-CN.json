@@ -1778,6 +1778,7 @@
     "resultUnavailable": "无法加载任务结果。如果仍需要该结果，请重新运行任务。",
     "parentContinuation": "父任务回灌",
     "parentTaskSource": "主助手委派",
+    "retryAsNewTask": "作为新任务重试",
     "retryTaskSource": "重新执行",
     "revision": "修订版本",
     "lastUpdated": "最近更新",

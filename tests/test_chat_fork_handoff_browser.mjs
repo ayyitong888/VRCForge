@@ -34,6 +34,9 @@ const parentBefore = JSON.stringify(parent);
 const chats = [parent];
 const requests = [];
 let missingFork = false;
+let holdHandoff = false;
+let releaseHandoff;
+let omitCreatedHandoffChat = false;
 const unexpected = [];
 let checkpoints = [{ id: "checkpoint-later" }];
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -57,6 +60,7 @@ import { useChatSessions } from "./src/hooks/use-chat-sessions";
 import { useComposerDraft } from "./src/hooks/use-composer-draft";
 import { useConversationScroll } from "./src/hooks/use-conversation-scroll";
 import { useChatNavigation } from "./src/app/navigation/use-chat-navigation";
+import { useSessionHandoff } from "./src/hooks/use-session-handoff";
 import { OpenChatLinkContext, parseVrcforgeDeepLink } from "./src/lib/chat-deep-link";
 import { initializeI18n } from "./src/i18n";
 const noop = () => {};
@@ -90,6 +94,24 @@ function Fixture() {
         sessionStorage.setItem("selected", entry.id);
       },
     });
+  const sessionHandoff = useSessionHandoff(location.origin, {
+    activeChatId: chat?.id || sessions.activeChatId,
+    displayChat: chat,
+    getChatById: sessions.getChatById,
+    loadChatOwner: sessions.loadChatOwner,
+    readReleasedChatItems: sessions.readReleasedChatItems,
+    reportChatSaveError: setError,
+    sidebarChats: sessions.sidebarChats,
+    titleFallback: "Current session",
+    projectItems: ownedProjects.map((path, index) => ({ path, name: index ? "Other fixture project" : "Fixture project" })),
+    persistChatsNow: sessions.persistChatsNow,
+    openCreatedConversation: async (...args) => {
+      await openCreated(...args);
+      window.lastHandoffOpen = args[0];
+    },
+    closeSend: () => setHandoffOpen(false),
+    updateChat: sessions.updateChat,
+  });
   const openLink = async (uri) => {
     const link = parseVrcforgeDeepLink(uri);
     if (link?.kind === "fork") return fork(link.chatId, link.messageId, true);
@@ -141,10 +163,11 @@ function Fixture() {
       onEditItemSave={noop} onEditItemCancel={noop} scopedPendingApprovals={[]}
       onApprove={noop} onReject={noop} onModifyApproval={noop} onOpenDoctor={noop}
       runtimeRuns={[]} onSaveOperationAsSkill={noop}
-      sessionHandoffEndpoint={location.origin} sessionHandoffSourceChatId={chat?.id || ""} sessionHandoffTargetChats={[]}
-      sessionHandoffTargetProjects={[{ path: ownedProjects[1], title: "Other fixture project" }]}
-      beforeHandoffSend={sessions.persistChatsNow}
-      onHandoffCreated={(id) => { setHandoffOpen(false); void openCreated(id); }}
+      sessionHandoffEndpoint={location.origin} sessionHandoffSourceChatId={chat?.id || ""}
+      sessionHandoffTargetChats={sessionHandoff.targetChats}
+      sessionHandoffTargetProjects={sessionHandoff.targetProjects}
+      beforeHandoffSend={sessionHandoff.beforeSend}
+      onHandoffCreated={sessionHandoff.onCreated}
       handoffSendOpen={handoffOpen} onHandoffSendOpenChange={setHandoffOpen}
     />
   </OpenChatLinkContext.Provider>;
@@ -204,6 +227,9 @@ const server = createServer(async (request, response) => {
     for await (const chunk of request) raw += chunk;
     const body = JSON.parse(raw);
     requests.push(body);
+    if (url.pathname.endsWith("/send") && holdHandoff) {
+      await new Promise((resolve) => { releaseHandoff = resolve; });
+    }
     let child;
     if (url.pathname.endsWith("/fork")) {
       if (missingFork) {
@@ -231,6 +257,10 @@ const server = createServer(async (request, response) => {
         kind: "handoff", initialHandoff: true, status: "materialized", sourceChatId: parentId,
         handoffSource: "user", summary: { goal: body.payload.goal },
       }], body.projectPath ?? project);
+    }
+    if (url.pathname.endsWith("/send") && omitCreatedHandoffChat) {
+      json({ ok: true, chatId: "missing-created-handoff" });
+      return;
     }
     chats.push(child);
     json({ ok: true, chatId: child.id, chatLink: `vrcforge://chat/${child.id}` });
@@ -349,6 +379,32 @@ try {
   await card.getByRole("link").click();
   await waitChat(parentId);
   assert.equal(await page.locator("#view-only").innerText(), parentId);
+  await page.getByRole("button", { name: "Open handoff" }).click();
+  if (!await handoffForm.getByRole("button", { name: "Create with handoff" }).count()) {
+    await handoffForm.getByRole("combobox").first().click();
+    await page.getByRole("option", { name: "New conversation", exact: true }).click();
+  }
+  const delayedText = "Create a handoff whose target cannot be opened.";
+  await handoffForm.locator("textarea").fill(delayedText);
+  holdHandoff = true;
+  omitCreatedHandoffChat = true;
+  const beforeDelayedHandoff = requests.length;
+  const sendRequest = page.waitForRequest((entry) => entry.url().endsWith("/api/app/session-handoff/send"));
+  await handoffForm.getByRole("button", { name: "Create with handoff" }).click();
+  await sendRequest;
+  await page.evaluate(() => window.openFixtureChatLink(`vrcforge://chat/branch-latest`));
+  await waitChat("branch-latest");
+  assert.equal(typeof releaseHandoff, "function");
+  releaseHandoff();
+  holdHandoff = false;
+  await page.waitForFunction(() => window.lastHandoffOpen === "missing-created-handoff");
+  assert.equal(await page.locator("#storage-error").innerText(), "", "late navigation errors must not surface in another chat");
+  assert.equal(await page.locator("#current-chat").innerText(), "branch-latest",
+    "a delayed creation receipt cannot navigate away from the chat opened while the request was pending");
+  assert.equal(requests.slice(beforeDelayedHandoff).length, 1,
+    "a created target that cannot be opened is not retried as a second handoff");
+  await page.evaluate((id) => window.openFixtureChatLink("vrcforge://chat/" + id), parentId);
+  await waitChat(parentId);
   missingFork = true;
   const beforeFork = requests.length;
   await page.evaluate(id => window.forkTwice(id), parentId);
@@ -360,6 +416,7 @@ try {
   assert.deepEqual(errors, []);
   console.log("PASS Edge one-step handoff, fork cuts, parent deep link, checkpoint notice, and cold draft reload");
 } finally {
+  releaseHandoff?.();
   await browser?.close();
   server.closeAllConnections();
   await new Promise((done) => server.close(done));

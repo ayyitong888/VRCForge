@@ -28,8 +28,8 @@ export function SessionHandoffSend({
   targetProjects?: Array<{ path: string; title: string }>;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
-  beforeSend?: () => Promise<void>;
-  onCreated?: (chatId: string) => void;
+  beforeSend?: (sourceChatId: string) => Promise<void>;
+  onCreated?: (chatId: string, sourceChatId: string) => void;
 }) {
   const { t } = useTranslation();
   const [targetChatId, setTargetChatId] = useState("");
@@ -54,7 +54,7 @@ export function SessionHandoffSend({
     if (!sourceChatId || !selectedTargetId || !boundedGoal || status === "sending") return;
     setStatus("sending");
     try {
-      if (createNew) await beforeSend?.();
+      await beforeSend?.(sourceChatId);
       const projectPath = projectSelection === "general" ? "" : targetProjects.find(
         (project) => `project:${project.path}` === projectSelection,
       )?.path;
@@ -77,7 +77,7 @@ export function SessionHandoffSend({
       }
       setGoal("");
       setStatus("sent");
-      if (createNew && receipt.chatId) onCreated?.(receipt.chatId);
+      if (createNew && receipt.chatId) onCreated?.(receipt.chatId, sourceChatId);
     } catch {
       setStatus("failed");
     }

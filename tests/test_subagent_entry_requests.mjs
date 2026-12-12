@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import ts from "typescript";
 
 const root=resolve(import.meta.dirname,"..");
-const text=process.argv.includes("--baseline")?execFileSync("git",["show","HEAD:src/App.tsx"],{cwd:root,encoding:"utf8"}):await readFile(resolve(root,"src/App.tsx"),"utf8");
+const text=process.argv.includes("--baseline")?execFileSync("git",["show","HEAD:src/App.tsx"],{cwd:root,encoding:"utf8"}):await readFile(resolve(root,"src/features/subagents/create-sub-agent.ts"),"utf8");
 const source=ts.createSourceFile("App.tsx",text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const functions=new Map();
 function visit(node){if(ts.isFunctionDeclaration(node)&&node.name)functions.set(node.name.text,node.getText(source));ts.forEachChild(node,visit)}
@@ -14,7 +14,7 @@ let request,error;
 const noop=()=>{};
 const parent={id:"parent-chat",sessionId:"parent-session",projectPath:"C:/fixture-project",title:"Parent"};
 const environment={
-  activeChat:parent,activeProjectPath:"C:/unrelated-sidebar-project",workspaceProjectPath:parent.projectPath,outfitPackagePath:"",endpoint:"http://127.0.0.1:8098",runtimeConnected:true,
+  activeChatId:parent.id,beginCreation:()=>{error=""},taskCreated:noop,activeChat:parent,activeProjectPath:"C:/unrelated-sidebar-project",workspaceProjectPath:parent.projectPath,outfitPackagePath:"",endpoint:"http://127.0.0.1:8098",runtimeConnected:true,
   pickSubAgentName:()=>"Reviewer",setActiveView:noop,setError:noop,setSubAgentError:value=>{error=value},
   clearSelectionMenu:noop,setSelectedSubAgentPanelOpen:noop,ensureActiveChat:()=>parent.id,
   subAgentParentChatRef:{current:parent.id},subAgentSelectionIntentRef:{current:""},
@@ -42,4 +42,4 @@ assert.deepEqual(request.selectedMaterials,[{content:{text:"Selected source exce
 assert.equal(request.params.selectedText,undefined,"selected context has one canonical request field");
 assert.equal(request.params.projectPath,parent.projectPath,"selection delegation uses the same chat workspace");
 assert.equal(request.parentSessionId,"parent-session");
-console.log("PASS: real App entry functions route natural delegation and selected context to LLM child; explicit tool delegation and scoped context preserved.");
+console.log("PASS: subagent entry functions route natural delegation and selected context to LLM child; explicit tool delegation and scoped context preserved.");

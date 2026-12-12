@@ -17,6 +17,9 @@ const posts = [];
 const merges = [];
 const handoffs = [];
 const resumes = [];
+const acknowledgements = [];
+const parentChatSaves = [];
+let releaseParentSave;
 const detailReads = [];
 const date = "2026-10-28T10:00:00Z";
 const chatA = { id: "surface-A", sessionId: "surface-session-A", title: "Surface A", projectPath: "", projectType: "general", createdAt: date, updatedAt: date, revision: 0, items: [] };
@@ -135,6 +138,11 @@ const bootstrap = {
 };
 let tasks = [taskA];
 let detail = taskA;
+if (issue === "parent-delivery") {
+  detail = { ...taskA, id: "delivery-task", status: "completed", handoffStatus: "handoff_pending", revision: 7,
+    events: [{ event: "completed", revision: 7, timestamp: date, data: { summary: "Full substantive report for the parent." } }] };
+  tasks = [detail];
+}
 let alternateDetail = null;
 let heldResume = null;
 let resumeResult = null;
@@ -185,7 +193,7 @@ const backend = createHttpServer(async (req, res) => {
   if (url.pathname === "/api/app/chats") {
     if (req.method === "GET") {
       if (url.searchParams.get("catalog")) return respond({ ok: true, entries: catalog, sources: [], recoveries: [],
-        pendingChatIds: catalogOnly ? [] : fixtureChats.map((chat) => chat.id) });
+        pendingChatIds: issue === "parent-delivery" ? [chatB.id] : catalogOnly ? [] : fixtureChats.map((chat) => chat.id) });
       const selected = url.searchParams.get("chatId");
       if (issue === "runtime-review" && selected === chatB.id) {
         reviewHistoryReads += 1;
@@ -196,6 +204,24 @@ const backend = createHttpServer(async (req, res) => {
         sources: [], recoveries: [], pendingChatIds: [], chatDigests, chatMetadataShapes });
     }
     return respond({ ok: true, count: 2, path: "fixture.json", chatDigests, chatMetadataShapes });
+  }
+  if (["parent-delivery", "handoff-catalog"].includes(issue) && url.pathname === "/api/app/chats/single" && req.method === "POST") {
+    const record = JSON.parse(await readBody(req));
+    parentChatSaves.push(record);
+    if (issue === "parent-delivery" && parentChatSaves.length === 1) return respond({ detail: "Fixture parent save failed" }, 500);
+    if (issue === "parent-delivery" && parentChatSaves.length === 2) await new Promise((resolve) => {
+      releaseParentSave = resolve;
+      pending.push(resolve);
+    });
+    const stored = fixtureChats.find((chat) => chat.id === record.chatId);
+    const patch = record.chatPatch;
+    if (patch) {
+      const entries = new Map(stored.items.map((item) => [item.id, item]));
+      stored.items = patch.itemOrder.map((id) => patch.newItems[id] ?? entries.get(id));
+    } else if (record.chat) {
+      stored.items = record.chat.items;
+    }
+    return respond({ ok: true, count: 1, path: "fixture.json", chatDigests, chatMetadataShapes });
   }
   if (url.pathname === "/api/app/chats/single") return respond({ ok: true, count: 1, path: "fixture.json", chatDigests, chatMetadataShapes });
   if (issue === "goal-status") {
@@ -245,6 +271,13 @@ const backend = createHttpServer(async (req, res) => {
     merges.push(JSON.parse(await readBody(req)));
     return respond({ detail: "Fixture revision conflict" }, 409);
   }
+  if (url.pathname.endsWith("/handoff-ack") && req.method === "POST") {
+    const body = JSON.parse(await readBody(req));
+    acknowledgements.push({ id: url.pathname.split("/").at(-2), ...body });
+    detail = { ...detail, handoffStatus: "materialized", revision: 8 };
+    tasks = tasks.map((task) => task.id === detail.id ? detail : task);
+    return respond({ ok: true, task: detail });
+  }
   if (url.pathname.endsWith("/resume")) {
     resumes.push(JSON.parse(await readBody(req)));
     heldResume = () => respond({ ok: true, task: resumeResult });
@@ -277,6 +310,7 @@ async function waitFor(predicate, label) {
 
 const baselineModules = new Set([
   "src/App.tsx", "src/components/subagents/sub-agent-sidebar.tsx", "src/hooks/use-composer-draft.ts",
+  "src/components/subagents/sub-agent-workspace-surface.tsx", "src/hooks/use-session-handoff.ts",
   "src/lib/api/sub-agents.ts", "src/lib/subagent-delegate.ts", "src/lib/subagent-state.ts",
   ...(issue === "model-settings-entry" ? ["src/components/settings/settings-workspace.tsx", "src/hooks/use-settings-workspace-controller.ts"] : []),
   ...(issue === "runtime-review" ? [
@@ -330,7 +364,7 @@ try {
     page.on("console", (message) => {
       if (message.type() === "error" && !message.text().startsWith("Failed to load resource")) console.error(message.text());
     });
-    await page.addInitScript(({ desktop, base, startupUrl, linkProjectPath, composerLinkFixture, reviewFixture, noticeFixture, theme, palette }) => {
+    await page.addInitScript(({ desktop, base, startupUrl, linkProjectPath, composerLinkFixture, reviewFixture, parentDeliveryFixture, handoffCatalogFixture, noticeFixture, theme, palette }) => {
       localStorage.setItem("vrcforge_onboarded", "true");
       localStorage.setItem("vrcforge-locale", "en-US");
       localStorage.setItem("vrcforge_startup_animation", "false");
@@ -353,6 +387,7 @@ try {
         metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
         transformCallback(callback) { callbacks.set(++nextId, callback); return nextId; },
         async invoke(command, args) {
+          const request = args?.request || {};
           if (command === "fetch_runtime_continuations") window.continuationReads = (window.continuationReads || 0) + 1;
           if (command === "send_agent_message") window.messageWrites = (window.messageWrites || 0) + 1;
           if (command === "plugin:event|listen") { listeners.set(++nextId, args); return nextId; }
@@ -360,6 +395,16 @@ try {
           if (command === "take_pending_vsk_paths") return [];
           if (command === "plugin:deep-link|get_current") return startupUrl ? [startupUrl] : [];
           if (command === "fetch_agent_memory_review") return { ok: true, runStatus: { state: "idle" }, candidates: [] };
+          if (command === "save_chat_record" && (parentDeliveryFixture || handoffCatalogFixture)) {
+            const response = await fetch(base + "/api/app/chats/single", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request.body) });
+            if (!response.ok) throw new Error("Fixture parent save failed");
+            return response.json();
+          }
+          if (command === "acknowledge_sub_agent_handoff") {
+            const response = await fetch(base + `/api/app/sub-agents/${encodeURIComponent(request.id)}/handoff-ack`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request.body) });
+            if (!response.ok) throw new Error("Fixture ACK failed");
+            return response.json();
+          }
           if (noticeFixture && command === "chatgpt_oauth_status") return {
             accounts: [{ id: "fixture-account", connected: true }], activeAccountId: "fixture-account", activeModel: "fixture",
           };
@@ -370,7 +415,6 @@ try {
           if (command === "fetch_project_prefs" && linkProjectPath) return {
             ok: true, customPaths: [linkProjectPath], customProjects: [{ path: linkProjectPath, projectType: "unity" }],
           };
-          const request = args?.request || {};
           if ((composerLinkFixture || reviewFixture) && command === "save_chat_record") {
             const { chatId } = request.body;
             return { ok: true, chatDigests: { [chatId]: "0".repeat(64) }, chatMetadataShapes: { [chatId]: { id: true } } };
@@ -406,7 +450,7 @@ try {
           return (await fetch(base + path)).json();
         },
       };
-    }, { desktop, base, startupUrl, composerLinkFixture: issue === "chat-composer-link", reviewFixture: issue === "runtime-review", noticeFixture: ["composer-notification", "model-settings-entry"].includes(issue),
+    }, { desktop, base, startupUrl, composerLinkFixture: issue === "chat-composer-link", reviewFixture: issue === "runtime-review", parentDeliveryFixture: issue === "parent-delivery", handoffCatalogFixture: issue === "handoff-catalog", noticeFixture: ["composer-notification", "model-settings-entry"].includes(issue),
       linkProjectPath: ["chat-links", "chat-composer-link", "app-tooltips"].includes(issue) ? chatC.projectPath : ["handoff-catalog", "sidebar"].includes(issue) ? chatA.projectPath : "",
       theme: options.theme, palette: options.palette });
     await page.route("**/*", async (route) => {
@@ -773,12 +817,39 @@ try {
     await page.close();
   }
 
+  if (issue === "parent-delivery") {
+    const page = await open(true, "vrcforge://chat/surface-B");
+    await page.getByText("Surface B", { exact: true }).first().waitFor();
+    await waitFor(() => releaseParentSave, "a failed background save must be retried");
+    assert.equal(acknowledgements.length, 0, "a rejected parent save must not ACK the child task");
+    assert.ok(parentChatSaves[0].chat?.id === chatA.id || parentChatSaves[0].chatId === chatA.id,
+      "the save targets the task's parent chat while another chat is visible");
+    releaseParentSave();
+    await waitFor(() => acknowledgements.length === 1, "the pending report should be retried and ACKed after a successful save");
+    assert.deepEqual(acknowledgements, [{ id: detail.id, expectedRevision: 7 }],
+      "ACK uses the task revision only after the parent save succeeds");
+    const savedRecords = parentChatSaves.filter((save) => save.chatId === chatA.id);
+    const savedPatch = savedRecords.at(-1)?.chatPatch;
+    const delivered = Object.values(savedPatch?.newItems || {}).filter((item) => item.id === `subagent-event-${detail.id}-7`);
+    assert.equal(delivered.length, 1, `the parent history contains one report despite the save retry. Writes: ${JSON.stringify(parentChatSaves)}`);
+    assert.equal(delivered[0].event.payload.summary, "Full substantive report for the parent.");
+    assert.equal(savedPatch.itemOrder.filter((id) => id === delivered[0].id).length, 1, "the durable parent order includes the completed report event");
+    const foregroundSaves = parentChatSaves.filter((save) => save.chatId === chatB.id);
+    assert.equal(foregroundSaves.some((save) => Object.values(save.chatPatch?.newItems || {}).some((item) => item.id === delivered[0].id)), false,
+      "the foreground chat storage has no copy of the parent report");
+    assert.equal(merges.length, 0, "saving an event never adopts the child");
+    assert.equal(await page.getByText("Surface B", { exact: true }).first().isVisible(), true,
+      "background delivery leaves the foreground chat selected");
+    await page.close();
+  }
+
   if (issue === "handoff-catalog") {
     const page = await open(true, "vrcforge://chat/surface-A");
     await page.getByText("Surface A", { exact: true }).first().waitFor();
     const composer = page.locator("[data-chat-composer-dock] textarea:not([disabled])").first();
+    await waitFor(() => parentChatSaves.some((save) => save.chatId === chatA.id), "the source chat must finish loading its child event");
     await composer.fill("/handoff");
-    await composer.press("Enter");
+    await page.locator('[data-composer-slash-command="handoff"]').click();
     await composer.press("Enter");
     const form = page.locator("[data-session-handoff-send][open] form");
     const target = form.getByRole("combobox");
@@ -787,14 +858,16 @@ try {
     const values = await listbox.getByRole("option").evaluateAll(options => options.map(option => option.dataset.value));
     assert.ok(values.includes("handoff-1"), "existing first target is available");
     for (const id of ["surface-A", "surface-B", "surface-C"]) assert.ok(!values.includes(id), `out-of-scope or source chat ${id} is absent`);
-    assert.ok(values.includes("handoff-33"), `33rd same-project target is missing from ${values.length - 1} choices`);
-    assert.deepEqual(values.slice(1).sort(), handoffTargets.map(chat => chat.id).sort());
+    assert.ok(values.includes("handoff-33"), `33rd same-project target is missing from ${values.length - 2} choices`);
+    assert.deepEqual(values.slice(0, 2), ["", "__new_handoff_conversation__"]);
+    assert.deepEqual(values.slice(2).sort(), handoffTargets.map(chat => chat.id).sort());
     await selectAppOption(target, "handoff-33");
     await form.locator("textarea").fill("Continue the isolated handoff");
     await form.getByRole("button", { name: "Send", exact: true }).click();
     await form.getByText("Handoff sent.").waitFor();
     assert.deepEqual(handoffs.map(({ sourceChatId, targetChatId, payload }) => [sourceChatId, targetChatId, payload.goal]),
       [["surface-A", "handoff-33", "Continue the isolated handoff"]]);
+    assert.equal(acknowledgements.length, 0, "ordinary chat handoff never acknowledges a child task");
     console.log("PASS handoff: all same-project targets selectable and one exact submission acknowledged");
   }
 

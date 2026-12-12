@@ -2,7 +2,7 @@ import { chatModelName } from "../../lib/chat-model-name";
 import { Ban, Check, Loader2, ArrowLeft, ArrowUp, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { fetchAgentQuestions, type AgentQuestion, type SubAgentTask } from "../../lib/api";
+import { fetchAgentQuestions, type AgentQuestion, type SubAgentRole, type SubAgentTask } from "../../lib/api";
 import { filterQuestionsForRuntimeScope } from "../../lib/runtime-scope";
 import { elapsedSecondsSince } from "../../lib/chat-streaming";
 import type { ConversationItem } from "../../lib/chat-types";
@@ -19,16 +19,18 @@ import { subAgentInspectionConclusion } from "./sub-agent-inspection-report";
 import { SubAgentMark } from "./sub-agent-panel";
 import { useConversationScroll } from "../../hooks/use-conversation-scroll";
 
-export function SubAgentWorkspaceSurface({ tasks, selected, endpoint = "", developerOptionsEnabled = false,
-  onCancel, onResume, onMerge, busyTaskIds, onClose, onCloseSidebar, onCopyItem, onOpenChatById, emptyMessage, timelineCache,
+export function SubAgentWorkspaceSurface({ tasks, roles, selected, endpoint = "", developerOptionsEnabled = false,
+  onCancel, onRetry, onResume, onMerge, busyTaskIds, onClose, onCloseSidebar, onCopyItem, onOpenChatById, emptyMessage, timelineCache,
   questions = [], onLoadQuestion, onAnswerQuestion, onDismissQuestion, onStopQuestionContinuation,
 }: {
   tasks: SubAgentTask[];
+  roles?: SubAgentRole[];
   selected: SubAgentTask | null;
   emptyMessage?: string;
   timelineCache?: SubAgentTimelineCache;
   endpoint?: string;
   developerOptionsEnabled?: boolean;
+  onRetry: (taskId: string) => void;
   onCancel: (taskId: string) => void;
   onResume: (taskId: string, question: string) => Promise<boolean>;
   onMerge: (task: SubAgentTask, decision: "adopted" | "dismissed") => void;
@@ -73,7 +75,7 @@ export function SubAgentWorkspaceSurface({ tasks, selected, endpoint = "", devel
   const currentRead = readTurn?.taskId === activeTask?.id && readTurn?.endpoint === endpoint ? readTurn : undefined;
   const activeModel = activeTask && (subAgentConversationModel(activeTask) || currentRead?.model);
   const modelDisplay = activeTask ? subAgentModelDisplay(activeTask, currentRead?.model) : undefined;
-  const roleLabel = activeTask?.role ? subAgentRoleLabel(activeTask.role) : "";
+  const roleLabel = activeTask?.role ? subAgentRoleLabel(activeTask.role, roles) : "";
   const localExecution = activeTask?.handler && activeTask.handler !== "llm_readonly" && activeTask.handler !== "llm_worker" && !activeTask.childSessionId;
   const executionLabel = chatModelName(activeModel, modelDisplay?.assignedProvider) || t(localExecution ? "subagent.modelNotUsed"
     : activeTask && isActiveSubAgentStatus(activeTask.status) ? "subagent.modelPending" : "subagent.modelNotRecorded");
@@ -84,6 +86,7 @@ export function SubAgentWorkspaceSurface({ tasks, selected, endpoint = "", devel
   const conversationEndRef = useRef<HTMLDivElement>(null);
   const { onScroll } = useConversationScroll({ chatKey: activeThread?.id || "", endRef: conversationEndRef });
   const canCancel = activeTask ? canCancelSubAgentTask(activeTask) : false;
+  const canRetry = activeTask?.status === "failed" && !activeTask.mergeDecision;
   const canResume = activeTask ? canResumeSubAgentTask(activeTask) : false;
   const canAdopt = activeTask ? canAdoptSubAgentResult(activeTask) : false;
   const canDismiss = activeTask ? canDismissSubAgentResult(activeTask) : false;
@@ -160,7 +163,7 @@ export function SubAgentWorkspaceSurface({ tasks, selected, endpoint = "", devel
           <div ref={conversationEndRef} />
           </div>
         </div>
-          {canResume || canCancel || canAdopt || canDismiss ? <div className="shrink-0 px-4 pb-3 pt-2">
+          {canResume || canRetry || canCancel || canAdopt || canDismiss ? <div className="shrink-0 px-4 pb-3 pt-2">
             {canResume && activeTask ? (
               <form className="chat-composer-shell mx-auto mb-2 w-full max-w-3xl" onSubmit={(event) => void submitResume(event)}>
                 <div className="chat-composer-frame p-3">
@@ -202,6 +205,11 @@ export function SubAgentWorkspaceSurface({ tasks, selected, endpoint = "", devel
               </form>
             ) : null}
             <div className="flex flex-wrap justify-end gap-2">
+              {canRetry ? (
+                <Button type="button" variant="ghost" size="xs" disabled={actionBusy} onClick={() => onRetry(activeTask.id)}>
+                  {t("subagent.retryAsNewTask")}
+                </Button>
+              ) : null}
               {canCancel && activeTask ? (
                 <Button type="button" variant="ghost" size="xs" disabled={actionBusy} onClick={() => onCancel(activeTask.id)}>
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
