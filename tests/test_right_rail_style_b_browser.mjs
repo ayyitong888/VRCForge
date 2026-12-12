@@ -14,7 +14,7 @@ const [theme, bundle] = await Promise.all([
       import i18n from "i18next";
       import { initReactI18next } from "react-i18next";
       import en from "./src/locales/en-US.json";
-      import { RightRuntimeSidebar } from "./src/components/runtime/runtime-sidebar";
+      import { RightRuntimeSidebar } from "./src/features/runtime/runtime-sidebar";
       const noop = () => {};
       function Fixture() {
         const [{ stage, unity }, setScene] = useState({ stage: "empty", unity: false });

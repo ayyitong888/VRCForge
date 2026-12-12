@@ -8,7 +8,7 @@ const [app, sidebar, titlebar, header, rightRail] = await Promise.all([
   readFile(resolve(root, "src", "components", "sidebar", "app-sidebar.tsx"), "utf8"),
   readFile(resolve(root, "src", "components", "workspace", "desktop-titlebar.tsx"), "utf8"),
   readFile(resolve(root, "src", "components", "workspace", "workspace-header.tsx"), "utf8"),
-  readFile(resolve(root, "src", "components", "runtime", "runtime-sidebar.tsx"), "utf8"),
+  readFile(resolve(root, "src", "features", "runtime", "runtime-sidebar.tsx"), "utf8"),
 ]);
 
 assert.doesNotMatch(sidebar, /PanelLeftClose|PanelLeftOpen|onToggleSidebar/);

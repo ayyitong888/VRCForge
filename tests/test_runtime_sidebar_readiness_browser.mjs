@@ -3,12 +3,14 @@ import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { build } from "esbuild";
+import postcss from "postcss";
+import tailwind from "tailwindcss";
 
 const bundle = await build({
   stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
     import React, { useState } from "react";
     import { createRoot } from "react-dom/client";
-    import { RightRuntimeSidebar } from "./src/components/runtime/runtime-sidebar";
+    import { RightRuntimeSidebar } from "./src/features/runtime/runtime-sidebar";
     import { AgentQuestionCard } from "./src/components/chat/agent-question-card";
     import { useScopedUnityReadiness } from "./src/hooks/use-scoped-unity-readiness";
     import { pendingQuestionReviewTargets, filterQuestionsForRuntimeScope, runtimeReviewTargets, runtimeTurnItemForChat } from "./src/lib/runtime-scope";
@@ -67,6 +69,7 @@ const bundle = await build({
   bundle: true, write: false, platform: "browser", format: "iife", jsx: "automatic",
 });
 const { chromium } = createRequire(import.meta.url)(process.env.VRCFORGE_PLAYWRIGHT_PATH || "playwright");
+const css = await postcss([tailwind("tailwind.config.ts")]).process("@tailwind base; @tailwind utilities;", { from: undefined });
 const server = createServer((_, response) => {
   response.setHeader("Content-Type", "text/html; charset=utf-8");
   response.end('<main id="root"></main>');
@@ -77,6 +80,7 @@ try {
   browser = await chromium.launch({ headless: true, channel: process.env.VRCFORGE_BROWSER_CHANNEL || "msedge" });
   const page = await browser.newPage({ viewport: { width: 300, height: 600 } });
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  await page.addStyleTag({ content: css.css });
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
   const show = (...args) => page.evaluate((sidebarArgs) => window.showSidebar(...sidebarArgs), args);
   await show("blocked", 1);
@@ -84,6 +88,21 @@ try {
   await blocked.waitFor({ timeout: 4000 });
   assert.match(await blocked.innerText(), /Unity is connected.*Avatar tools are unavailable/);
   assert.match(await blocked.innerText(), /Switch to Unity and check whether the project is still loading or waiting for you to respond/);
+  const blockedGeometry = await page.evaluate(() => {
+    const notice = document.querySelector('[data-unity-readiness="blocked"]');
+    const approval = document.querySelector('[data-vrcforge-status="approval"]');
+    return {
+      notice: notice.getBoundingClientRect().toJSON(),
+      approval: approval.getBoundingClientRect().toJSON(),
+      noticeScrollWidth: notice.scrollWidth,
+      noticeClientWidth: notice.clientWidth,
+    };
+  });
+  assert.ok(blockedGeometry.notice.bottom <= blockedGeometry.approval.top
+    || blockedGeometry.approval.bottom <= blockedGeometry.notice.top,
+    `the wrapped readiness notice must not overlap the adjacent approval row at 300px: ${JSON.stringify(blockedGeometry)}`);
+  assert.ok(blockedGeometry.noticeScrollWidth <= blockedGeometry.noticeClientWidth,
+    "readiness text must stay within the sidebar at 300px");
   assert.equal(await blocked.locator("details").evaluate((element) => element.open), false);
   const details = page.getByRole("button", { name: "Environment details" });
   assert.equal(await details.getAttribute("aria-expanded"), "false");
@@ -113,6 +132,10 @@ try {
   assert.match(await unavailable.innerText(), /Not connected to Unity yet/);
   await show("checking", 0);
   await page.locator('[data-unity-readiness="checking"]').waitFor();
+  const checking = page.locator('[data-unity-readiness="checking"]');
+  assert.match(await checking.innerText(), /Checking the Unity connection/);
+  assert.ok(await checking.evaluate((element) => element.scrollWidth <= element.clientWidth),
+    "the checking message must stay within the sidebar at 300px");
   assert.equal(await page.getByRole("alert").count(), 0);
   await show("ready", 1, "general", true);
   await approval.click();

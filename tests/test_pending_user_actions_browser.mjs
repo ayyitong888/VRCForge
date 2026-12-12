@@ -5,10 +5,6 @@ import { build } from "esbuild";
 import postcss from "postcss";
 import tailwind from "tailwindcss";
 
-const app = readFileSync("src/App.tsx", "utf8");
-const start = app.indexOf("  const pendingItemsByChat =");
-const projection = app.slice(start, app.indexOf("  const selectedForeground =", start));
-assert.ok(projection.includes("const pendingRuntimeItems"), "use the app's actual inbox projection");
 const replay = process.env.VRCFORGE_PENDING_TODO_REPLAY;
 const todos = replay ? JSON.parse(readFileSync(replay, "utf8")) : [
   { progressId: "done", status: "completed", title: "Finished project task" },
@@ -20,7 +16,8 @@ const bundle = await build({
     import { useState } from "react";
     import { createRoot } from "react-dom/client";
     import { useTranslation } from "react-i18next";
-    import { RightRuntimeSidebar } from "./src/components/runtime/runtime-sidebar";
+    import { runtimePendingItems } from "./src/features/runtime/runtime-pending-items";
+    import { RightRuntimeSidebar } from "./src/features/runtime/runtime-sidebar";
     import { pendingApprovalOwner, pendingQuestionReviewTargets, runtimeProgressOwner } from "./src/lib/runtime-scope";
     import { initializeI18n } from "./src/i18n";
     const noop = () => {};
@@ -44,10 +41,13 @@ const bundle = await build({
       const openRuntimeChat = owner => setActive(owner.id);
       const openQuestionReview = (chat, id) => { openRuntimeChat(chat); setOpened(id); };
       const openPendingApprovalOwner = entry => { openRuntimeChat(pendingApprovalOwner(entry, activityOwners)); setOpened(entry.id); };
-      const presentApproval = entry => ({ title: entry.title });
       window.finishDecisions = () => setHandled(true);
       window.showProjectWorkspace = () => setProjectWorkspace(true);
-      ${projection}
+      const pendingRuntimeItems = runtimePendingItems({
+        t, questions: questionReview.targets, approvals: agentApprovals, runtimeReviews: [],
+        approvalOwner: entry => pendingApprovalOwner(entry, activityOwners),
+        openQuestionReview, openPendingApprovalOwner, openRunReview: noop,
+      });
       return <><output id="opened">{active}:{opened}</output><main className="h-[480px] w-80">
         <RightRuntimeSidebar workspaceProjectLabel="Fixture" workspaceProjectType="unity" projectWorkspace={projectWorkspace}
           runtimeConnected authorizationStatus={{ source:"none", status:"unknown" }}

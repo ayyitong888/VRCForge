@@ -9,7 +9,7 @@ const [app, workspace, workbench, runtimeSidebar, appSidebar, workspaceHeader, s
   read("src/App.tsx"),
   read("src/components/chat/chat-workspace.tsx"),
   read("src/components/runtime/project-workbench-sections.tsx"),
-  read("src/components/runtime/runtime-sidebar.tsx"),
+  read("src/features/runtime/runtime-sidebar.tsx"),
   read("src/components/sidebar/app-sidebar.tsx"),
   read("src/components/workspace/workspace-header.tsx"),
   read("src/components/subagents/sub-agent-sidebar.tsx"),

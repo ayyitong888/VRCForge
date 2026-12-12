@@ -11,7 +11,7 @@ const runController = read("src/hooks/use-chat-run-controller.ts");
 const projectPicker = read("src/components/project/project-picker-modal.tsx");
 const projectManagement = read("src/hooks/use-project-management.ts");
 const app = read("src/App.tsx");
-const runtimeSidebar = read("src/components/runtime/runtime-sidebar.tsx");
+const runtimeSidebar = read("src/features/runtime/runtime-sidebar.tsx");
 const projectSections = read("src/components/runtime/project-workbench-sections.tsx");
 const projects = read("backend/workspace/projects.py");
 

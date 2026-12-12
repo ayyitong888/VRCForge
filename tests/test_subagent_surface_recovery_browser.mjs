@@ -280,9 +280,10 @@ const baselineModules = new Set([
   "src/lib/api/sub-agents.ts", "src/lib/subagent-delegate.ts", "src/lib/subagent-state.ts",
   ...(issue === "model-settings-entry" ? ["src/components/settings/settings-workspace.tsx", "src/hooks/use-settings-workspace-controller.ts"] : []),
   ...(issue === "runtime-review" ? [
-    "src/components/runtime/runtime-sidebar.tsx", "src/components/runtime/runtime-sidebar-ui.tsx",
+    "src/features/runtime/runtime-sidebar.tsx", "src/components/runtime/runtime-sidebar-ui.tsx",
     "src/components/runtime/runtime-pending-items.tsx", "src/components/runtime/project-workbench-sections.tsx",
-    "src/hooks/use-runtime-workspace.ts", "src/lib/runtime-attention.ts", "src/lib/runtime-scope.ts",
+    "src/hooks/use-runtime-workspace.ts", "src/features/runtime/use-runtime-snapshot.ts",
+    "src/features/runtime/runtime-pending-items.ts", "src/lib/runtime-attention.ts", "src/lib/runtime-scope.ts",
   ] : []),
   ...(["chat-links", "external-chat-link"].includes(issue) ? ["src/components/chat/chat-markdown.tsx", "src/components/sidebar/sidebar-menus.tsx", "src/hooks/use-chat-deep-links.ts"] : []),
   ...(issue === "composer-notification" ? ["src/components/chat/conversation-card.tsx", "src/components/ui/transient-failure-toast.tsx"] : []),

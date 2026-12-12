@@ -17,7 +17,7 @@ const fixture = await build({
     import { initReactI18next } from "react-i18next";
     import en from "./src/locales/en-US.json";
     import zh from "./src/locales/zh-CN.json";
-    import { RightRuntimeSidebar } from "./src/components/runtime/runtime-sidebar";
+    import { RightRuntimeSidebar } from "./src/features/runtime/runtime-sidebar";
     import { PendingApprovalsStrip } from "./src/components/approvals/pending-approvals-strip";
     import { ScopedPendingApprovalCard } from "./src/components/approvals/scoped-pending-approval-card";
     i18n.use(initReactI18next).init({

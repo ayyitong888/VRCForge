@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 const root = process.cwd();
 const source = await readFile('src/hooks/use-runtime-workspace.ts', 'utf8');
 const start = source.indexOf('  function notifyPendingAgentQuestions(');
-const end = source.indexOf('  function clearScopedRuntimeProjection(', start);
+const end = source.indexOf('  async function refreshUnityStatus(', start);
 assert(start > 0 && end > start);
 const directory = await mkdtemp(path.resolve('local-review/notification-failure-test-'));
 const bundle = await build({ stdin: { resolveDir: root, loader: 'ts', contents: `

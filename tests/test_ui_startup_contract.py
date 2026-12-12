@@ -23,7 +23,7 @@ def test_startup_restores_project_without_activating_historical_chat() -> None:
 
 
 def test_project_chat_uses_a_lazy_workbench_while_quick_chat_keeps_the_status_surface() -> None:
-    source = _read("src/components/runtime/runtime-sidebar.tsx")
+    source = _read("src/features/runtime/runtime-sidebar.tsx")
     workbench = _read("src/components/runtime/project-workbench-sections.tsx")
     app = _read("src/App.tsx")
 
@@ -92,16 +92,16 @@ def test_project_chat_uses_a_lazy_workbench_while_quick_chat_keeps_the_status_su
 
 
 def test_project_without_a_session_does_not_load_or_poll_historical_runtime_activity() -> None:
-    source = _read("src/hooks/use-runtime-workspace.ts")
+    source = _read("src/features/runtime/use-runtime-snapshot.ts")
     app = _read("src/App.tsx")
 
     assert source.count("!sessionId.trim()") >= 2
     assert "rightSidebarCollapsed" not in source
-    assert "if (!requestSessionId.trim())" in source
-    no_session = source.index("if (!requestSessionId.trim())")
-    fetch_snapshot = source.index("let snapshot = await fetchRuntimeSnapshotOnce(snapshotKey, target, params)", no_session)
+    assert "if (!sessionId.trim())" in source
+    no_session = source.index("if (!sessionId.trim())", source.index("async function refreshRuntimeRuns"))
+    fetch_snapshot = source.index("let snapshot = await fetchDesktopRuntimeSnapshot(target, params)", no_session)
     assert no_session < fetch_snapshot
-    assert "setAgentApprovals(null)" not in source[no_session:fetch_snapshot]
+    assert "applyApprovals(null)" not in source[no_session:fetch_snapshot]
     assert "setAgentApprovals(null);\n  }, [activeRuntimeProjectPath]" not in app
     assert "bootstrap.approvalsState?.ok !== false" in app
     assert "? bootstrap.approvals ?? []" in app
@@ -124,7 +124,7 @@ def test_project_without_a_session_does_not_load_or_poll_historical_runtime_acti
 
 
 def test_active_desktop_safety_state_survives_scope_changes_without_loading_history() -> None:
-    source = _read("src/hooks/use-runtime-workspace.ts")
+    source = _read("src/features/runtime/use-runtime-snapshot.ts")
 
     clear_definition = source.index("function clearScopedRuntimeProjection(keepActiveQuestions = false)")
     scope_layout = source.index("useLayoutEffect(() =>", clear_definition)
@@ -142,10 +142,10 @@ def test_active_desktop_safety_state_survives_scope_changes_without_loading_hist
     runtime_refresh = source.index("async function refreshRuntimeRuns", active_refresh)
     active_body = source[active_refresh:runtime_refresh]
     assert "fetchActiveAgentDesktopActions(target)" in active_body
-    assert "fetchRuntimeSnapshotOnce" not in active_body
+    assert "fetchDesktopRuntimeSnapshot" not in active_body
 
-    no_session = source.index("if (!requestSessionId.trim())", runtime_refresh)
-    snapshot_fetch = source.index("let snapshot = await fetchRuntimeSnapshotOnce(snapshotKey, target, params)", no_session)
+    no_session = source.index("if (!sessionId.trim())", runtime_refresh)
+    snapshot_fetch = source.index("let snapshot = await fetchDesktopRuntimeSnapshot(target, params)", no_session)
     no_session_body = source[no_session:snapshot_fetch]
     assert "await refreshActiveDesktopActionState(showError, target)" in no_session_body
     assert "setActiveDesktopActions([])" not in no_session_body
@@ -155,7 +155,7 @@ def test_runtime_ledger_leaves_chat_while_capture_and_subagent_paths_remain() ->
     app = _read("src/App.tsx")
     chat = _read("src/components/chat/chat-workspace.tsx")
     activity = _read("src/components/runtime/runtime-activity-panel.tsx")
-    sidebar = _read("src/components/runtime/runtime-sidebar.tsx")
+    sidebar = _read("src/features/runtime/runtime-sidebar.tsx")
 
     assert "<RuntimeActivityPanel" not in app
     assert "<SubAgentPanel" in app

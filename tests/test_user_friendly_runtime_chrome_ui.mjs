@@ -8,7 +8,7 @@ const read = (path) => readFile(resolve(root, path), "utf8");
 const [app, menu, sidebar, authorization, zhCN, zhTW, enUS, jaJP] = await Promise.all([
   read("src/App.tsx"),
   read("src/components/common/text-edit-context-menu.tsx"),
-  read("src/components/runtime/runtime-sidebar.tsx"),
+  read("src/features/runtime/runtime-sidebar.tsx"),
   read("src/lib/runtime-authorization-status.ts"),
   read("src/locales/zh-CN.json"),
   read("src/locales/zh-TW.json"),

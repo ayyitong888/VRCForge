@@ -33,7 +33,7 @@ assert.equal(items[0].status, "in_progress");
 const bundle = await build({
   stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
     import { createRoot } from "react-dom/client";
-    import { RightRuntimeSidebar } from "./src/components/runtime/runtime-sidebar";
+    import { RightRuntimeSidebar } from "./src/features/runtime/runtime-sidebar";
     import { initializeI18n } from "./src/i18n";
     import { activeRuntimeTodoIds } from "./src/lib/runtime-todo-activity";
 

@@ -8,7 +8,7 @@ const source = readFileSync(new URL("../src/lib/runtime-authorization-status.ts"
 const appSource = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
 const providerHookSource = readFileSync(new URL("../src/features/providers/use-provider-settings.ts", import.meta.url), "utf8");
 const oauthSource = readFileSync(new URL("../src/features/chatgpt-oauth/settings.tsx", import.meta.url), "utf8");
-const sidebarSource = readFileSync(new URL("../src/components/runtime/runtime-sidebar.tsx", import.meta.url), "utf8");
+const sidebarSource = readFileSync(new URL("../src/features/runtime/runtime-sidebar.tsx", import.meta.url), "utf8");
 const sectionsSource = readFileSync(new URL("../src/components/runtime/project-workbench-sections.tsx", import.meta.url), "utf8");
 const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },

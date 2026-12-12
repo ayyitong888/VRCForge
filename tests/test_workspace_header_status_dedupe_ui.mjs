@@ -5,7 +5,7 @@ const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf
 const app = read("src/App.tsx");
 const header = read("src/components/workspace/workspace-header.tsx");
 const composer = read("src/components/chat/composer.tsx");
-const rightRail = read("src/components/runtime/runtime-sidebar.tsx");
+const rightRail = read("src/features/runtime/runtime-sidebar.tsx");
 
 for (const duplicate of [
   "permissionFullAuto",

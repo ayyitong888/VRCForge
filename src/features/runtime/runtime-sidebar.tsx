@@ -6,12 +6,12 @@ import type { AgentDesktopAction, AgentProgress, WorkspaceDiffSummary } from "..
 import type { ProjectType } from "../../lib/chat-types";
 import { runtimeAuthorizationLabelKey, runtimeAuthorizationMessageKey, type RuntimeAuthorizationStatus } from "../../lib/runtime-authorization-status";
 import { cn } from "../../lib/utils";
-import { InlineAlert } from "../ui/inline-alert";
-import { AgentTodoPanel } from "./agent-todo-panel";
-import { CoreVersionNotice } from "./core-version-notice";
-import { RuntimeInfoRow, RuntimeSection, StatusDot } from "./runtime-sidebar-ui";
-import { RuntimePendingItems, type RuntimePendingItem } from "./runtime-pending-items";
-import { ProjectWorkbenchSections, type UserAttachmentSource } from "./project-workbench-sections";
+import { InlineAlert } from "../../components/ui/inline-alert";
+import { AgentTodoPanel } from "../../components/runtime/agent-todo-panel";
+import { CoreVersionNotice } from "../../components/runtime/core-version-notice";
+import { RuntimeInfoRow, RuntimeSection, StatusDot } from "../../components/runtime/runtime-sidebar-ui";
+import { RuntimePendingItems, type RuntimePendingItem } from "../../components/runtime/runtime-pending-items";
+import { ProjectWorkbenchSections, type UserAttachmentSource } from "../../components/runtime/project-workbench-sections";
 
 type ComponentStatus = { status: string; message?: string; detail?: unknown } | null | undefined;
 
@@ -55,7 +55,6 @@ export function RightRuntimeSidebar({
   onTestAgentConnection,
   providerTestAttempted,
   developerOptionsEnabled = false,
-  onHideSidebar: _onHideSidebar,
   onOpenPendingApprovals,
   localizeHealthMessage,
 }: {
@@ -80,7 +79,6 @@ export function RightRuntimeSidebar({
   userAttachmentSources: UserAttachmentSource[];
   onLocateUserAttachmentSource?: (source: UserAttachmentSource) => void;
   onOpenUserAttachmentSource?: (source: UserAttachmentSource) => void;
-  approvalsLoaded: boolean;
   pendingApprovals: number;
   hasExternalPendingApprovals?: boolean;
   approvalPanel?: ReactNode;
@@ -91,7 +89,6 @@ export function RightRuntimeSidebar({
   onTestAgentConnection?: () => void | Promise<void>;
   providerTestAttempted: boolean;
   developerOptionsEnabled?: boolean;
-  onHideSidebar?: () => void;
   onOpenPendingApprovals: () => void;
   localizeHealthMessage: (message?: string) => string;
 }) {

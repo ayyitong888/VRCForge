@@ -12,7 +12,7 @@ const entry = `
 import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AgentQuestionCard } from ${JSON.stringify(path.join(root, "src/components/chat/agent-question-card.tsx"))};
-import { RightRuntimeSidebar } from ${JSON.stringify(path.join(root, "src/components/runtime/runtime-sidebar.tsx"))};
+import { RightRuntimeSidebar } from ${JSON.stringify(path.join(root, "src/features/runtime/runtime-sidebar.tsx"))};
 function Fixture() {
   const [question, setQuestion] = useState({ questionId: "visual-1", kind: "visual_checkpoint", status: "pending", question: "Inspect the preview", options: [
     { id: "pass", label: "Pass" }, { id: "fail", label: "Fail" }, { id: "uncertain", label: "Uncertain" }, { id: "later", label: "Later" },

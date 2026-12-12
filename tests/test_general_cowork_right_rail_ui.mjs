@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dirname, "..");
 const [app, sidebar, sections, enUS, zhCN, zhTW, jaJP, runtimeUi, pending, todo, subAgents] = await Promise.all([
   readFile(resolve(root, "src", "App.tsx"), "utf8"),
-  readFile(resolve(root, "src", "components", "runtime", "runtime-sidebar.tsx"), "utf8"),
+  readFile(resolve(root, "src", "features", "runtime", "runtime-sidebar.tsx"), "utf8"),
   readFile(resolve(root, "src", "components", "runtime", "project-workbench-sections.tsx"), "utf8"),
   readFile(resolve(root, "src", "locales", "en-US.json"), "utf8",
   ),

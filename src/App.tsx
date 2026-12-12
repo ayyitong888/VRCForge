@@ -111,7 +111,7 @@ import { useTransientFailureNotice } from "./hooks/use-transient-failure-notice"
 import { useWindowTheme } from "./features/theme/use-window-theme";
 import { TEMP_CHATS_COLLAPSE_KEY, type ActiveView } from "./lib/app-view";
 import { presentApproval } from "./lib/approval-presentation";
-import type { RuntimePendingItem, RuntimePendingItemTarget } from "./components/runtime/runtime-pending-items";
+import { runtimePendingItems } from "./features/runtime/runtime-pending-items";
 import { approvalBelongsToRuntimeScope, filterQuestionsForRuntimeScope, pendingApprovalOwner, pendingApprovalReviewTarget, pendingQuestionReviewTargets, questionBelongsToRuntimeScope, questionContinuationOwner, runtimeProgressOwner, runtimeReviewTargets, runtimeTurnItemForChat } from "./lib/runtime-scope";
 import { replyToSessionHandoff } from "./lib/api/session-handoff";
 import { useTrayAndQuit } from "./app/shell/use-tray-and-quit";
@@ -235,7 +235,7 @@ const AsyncAppSidebar = lazy(() =>
   import("./components/sidebar/app-sidebar").then((module) => ({ default: module.AppSidebar })),
 );
 const AsyncRightRuntimeSidebar = lazy(() =>
-  import("./components/runtime/runtime-sidebar").then((module) => ({ default: module.RightRuntimeSidebar })),
+  import("./features/runtime/runtime-sidebar").then((module) => ({ default: module.RightRuntimeSidebar })),
 );
 
 function SidebarPlaceholder({ side }: { side: "left" | "right" }) {
@@ -976,31 +976,22 @@ export default function App() {
   );
   const {
     workspaceDiff,
-    loadingWorkspaceDiff,
-    workspaceDiffError,
-    workspaceDiffReviewOpen,
-    loadingWorkspaceDiffPatch,
     loadingUnityStatus,
     runtimeRuns,
     runtimeAttention,
     desktopActions,
     activeDesktopActions,
-    desktopBridge,
     cancellingDesktopActionIds,
     agentGoals,
     agentProgress,
     agentQuestions,
     notifyPendingAgentQuestions,
-    agentMemory,
     memoryReviewUnreadCount,
     memoryReviewNeedsAttention,
     unityRefreshError,
-    runtimeNotice,
     setRuntimeNotice,
     refreshUnityStatus,
-    refreshWorkspaceDiff,
     refreshRuntimeRuns,
-    toggleWorkspaceDiffReview,
     prependDesktopAction,
     cancelDesktopAction,
     upsertAgentGoal,
@@ -1064,40 +1055,19 @@ export default function App() {
     const owner = runtimeProgressOwner(progress, activityOwners);
     if (owner) openRuntimeChat(owner);
   };
-  const pendingItemsByChat = new Map<string, RuntimePendingItem[]>();
-  const addPendingItem = (chat: ChatThread, item: RuntimePendingItemTarget) => {
-    const items = pendingItemsByChat.get(chat.id) ?? [];
-    items.push({ ...item, chatTitle: chat.title || t("header.currentSession") });
-    pendingItemsByChat.set(chat.id, items);
-  };
-  for (const { chat, question } of questionReview.targets) {
-    const kind = question.kind === "visual_checkpoint" ? "acceptance" : question.sourceTool === "call_user" ? "userAction" : "question";
-    addPendingItem(chat, {
-      id: `question:${question.questionId}`, kind, title: question.question || question.header || t("questionCard.label"),
-      onOpen: () => openQuestionReview(chat, question.questionId),
-    });
-  }
-  for (const approval of agentApprovals ?? []) {
-    const owner = pendingApprovalOwner(approval, activityOwners);
-    if (owner && !owner.archived) addPendingItem(owner, {
-      id: `approval:${approval.id}`, kind: "approval", title: presentApproval(approval, t).title,
-      onOpen: () => openPendingApprovalOwner(approval),
-    });
-  }
-  for (const { chat, run, kind } of runtimeReviews) {
-    addPendingItem(chat, {
-      id: `review:${chat.id}:${run.turnId}`, kind: "runtimeReview", reviewKind: kind,
-      onOpen: () => {
-        openRuntimeChat(chat);
-        setReviewTurnReveal({ chatId: chat.id, clientTurnId: run.clientTurnId, turnId: run.turnId });
-        if (!runtimeTurnItemForChat(chat, run)) void readContextChat(chat.id).then(owner => {
-          const item = runtimeTurnItemForChat(owner, run);
-          if (item) return openPersistedChat(chat.id, item.id);
-        }).catch(reportChatSaveError);
-      },
-    });
-  }
-  const pendingRuntimeItems = [...pendingItemsByChat.values()].flat();
+  const pendingRuntimeItems = runtimePendingItems({
+    t, questions: questionReview.targets, approvals: agentApprovals ?? [], runtimeReviews,
+    approvalOwner: (approval) => pendingApprovalOwner(approval, activityOwners),
+    openQuestionReview, openPendingApprovalOwner,
+    openRunReview: (chat, run) => {
+      openRuntimeChat(chat);
+      setReviewTurnReveal({ chatId: chat.id, clientTurnId: run.clientTurnId, turnId: run.turnId });
+      if (!runtimeTurnItemForChat(chat, run)) void readContextChat(chat.id).then(owner => {
+        const item = runtimeTurnItemForChat(owner, run);
+        if (item) return openPersistedChat(chat.id, item.id);
+      }).catch(reportChatSaveError);
+    },
+  });
   const selectedForeground = foreground.find(({ turn }) => turn.chatId === activeChatId);
   const selectedForegroundTurn = selectedForeground?.turn;
   const activeTodoIds = useMemo(() => runtimeConnected
@@ -3567,7 +3537,6 @@ export default function App() {
           userAttachmentSources={userAttachmentSources}
           onLocateUserAttachmentSource={locateUserAttachmentSource}
           onOpenUserAttachmentSource={openUserAttachmentSource}
-          approvalsLoaded={agentApprovals !== null || externalMcpApprovalItems.length > 0}
           pendingApprovals={pendingApprovalInbox.length}
           hasExternalPendingApprovals={externalMcpApprovalItems.length > 0}
           approvalPanel={pendingApprovalPanelOpen ? (
