@@ -99,6 +99,7 @@ import { clearInputPredictionCache } from "./hooks/use-chat-input-prediction";
 import { useComposerPrediction, usePredictionPreference } from "./hooks/use-composer-prediction";
 import { useConversationScroll } from "./hooks/use-conversation-scroll";
 import { composerContextUsage } from "./features/chat/turns/composer-context-usage";
+import { hasUnresolvedTurnWork } from "./features/chat/turns/turn-ownership";
 import { useContextCompactionController } from "./features/chat/turns/use-context-compaction-controller";
 import { useDoctorWorkspace } from "./features/doctor/use-doctor-workspace";
 import { useDoctorStartupPrompt } from "./features/doctor/use-doctor-startup-prompt";
@@ -120,7 +121,7 @@ import { useTransientFailureNotice } from "./hooks/use-transient-failure-notice"
 import { useWindowTheme } from "./features/theme/use-window-theme";
 import { TEMP_CHATS_COLLAPSE_KEY, type ActiveView } from "./lib/app-view";
 import { runtimePendingItems } from "./features/runtime/runtime-pending-items";
-import { approvalBelongsToRuntimeScope, filterQuestionsForRuntimeScope, pendingApprovalOwner, pendingApprovalReviewTarget, pendingQuestionReviewTargets, questionBelongsToRuntimeScope, questionContinuationOwner, runtimeProgressOwner, runtimeReviewTargets, runtimeTurnItemForChat } from "./lib/runtime-scope";
+import { approvalBelongsToRuntimeScope, filterQuestionsForRuntimeScope, pendingApprovalOwner, pendingApprovalReviewTarget, pendingQuestionReviewTargets, questionContinuationOwner, runtimeProgressOwner, runtimeReviewTargets, runtimeTurnItemForChat } from "./lib/runtime-scope";
 import { useTrayAndQuit } from "./app/shell/use-tray-and-quit";
 import {
   DEVELOPER_OPTIONS_ENABLED_KEY,
@@ -785,35 +786,11 @@ export default function App() {
     setApprovalReveal({ chatId: owner.id, approvalId: approval.id });
     return true;
   }, [activityOwners, expandRightSidebar, openRuntimeChat]);
-  const hasUnresolvedRuntimeState = (chatId: string, targetSessionId: string, allowPendingApproval = false): boolean => {
-    const asRecord = (value: unknown): Record<string, unknown> | undefined => (
-      typeof value === "object" && value !== null ? value as Record<string, unknown> : undefined
-    );
-    const owns = (item: unknown) => {
-      const record = asRecord(item);
-      const taskContext = asRecord(record?.taskContext ?? record?.task_context);
-      const scopedValues = [
-        record?.sessionId,
-        record?.session_id,
-        record?.chatId,
-        record?.chat_id,
-        taskContext?.sessionId,
-        taskContext?.session_id,
-        taskContext?.chatId,
-        taskContext?.chat_id,
-      ].filter((value): value is string => typeof value === "string");
-      return scopedValues.includes(chatId) || (Boolean(targetSessionId) && scopedValues.includes(targetSessionId));
-    };
-    if ((agentApprovals ?? []).some((item) => (
-      item.status === "approved" || item.status === "applying" || (!allowPendingApproval && item.status === "pending")
-    ) && owns(item))) return true;
-    if (agentQuestions.some((item) => item.status === "pending"
-      && questionBelongsToRuntimeScope(item, runtimeScope, { requireSession: true })
-      && owns(item))) return true;
-    if (runtimeRuns.some((item) => ["running", "queued", "cancelling", "waiting_for_model", "waiting_for_tool"].includes(String(item.status || "")) && owns(item))) return true;
-    if (activeDesktopActions.some((item) => owns(item))) return true;
-    return hasRunningChild(chatId, targetSessionId);
-  };
+  const hasUnresolvedRuntimeState = (chatId: string, targetSessionId: string, allowPendingApproval = false) =>
+    hasUnresolvedTurnWork({
+      chatId, sessionId: targetSessionId, projectRoot: getChatById(chatId)?.projectPath ?? "",
+      agentApprovals, agentQuestions, runtimeRuns, activeDesktopActions, hasRunningChild,
+    }, allowPendingApproval);
   const {
     anyCompacting,
     isCompacting,
