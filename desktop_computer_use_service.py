@@ -495,7 +495,11 @@ class DesktopComputerUseService:
             image_note += "; " + ", ".join(image_identity)
         return self._ports.run_vision_analysis(
             f"{self._text(message, 1200)}\nImage: {image_note}. "
-            "Usually 1-3 lines: visible facts, blockers, uncertainty. Coordinates use image pixels; no guesses. "
+            "Usually 1-3 lines: visible facts, blockers, uncertainty. Transcribe only relevant text. "
+            "Occlusion needs visible overlap cutting off each object's own edge, not just its container. "
+            "Adjacent regions don't count. Don't guess hidden content. "
+            "Report popups separately. Blocked input needs modal evidence. "
+            "Give coordinates only on request. Coordinates use image pixels. "
             "Full detail if requested.",
             [attachment],
         )

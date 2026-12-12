@@ -915,15 +915,23 @@ class DesktopExecutorTests(unittest.TestCase):
                     "operation": "screenshot", "artifactPath": str(metadata_path), "id": "metadata.png",
                 }},
             }}
-            popup_vision = gateway.desktop.desktop_action_vision_analysis(
-                "Inspect the open popup", popup_inspection
-            )
+            popup_request = "Inspect the open popup in detail and give pixel coordinates."
+            popup_vision = gateway.desktop.desktop_action_vision_analysis(popup_request, popup_inspection)
             self.assertEqual(popup_vision["status"], "analyzed")
             self.assertEqual(len(prompts), 4, "a generated owned-popup image should reach vision once")
             popup_attachment = desktop_screenshot_attachment(popup_path, allowed_root=capture_dir)
             self.assertEqual(seen[-1]["id"], popup_attachment["id"])
             self.assertIn("windowHandle=43", prompts[-1])
             self.assertIn("screenshotId=popup.png", prompts[-1])
+            self.assertEqual(prompts[-1].splitlines()[0], popup_request)
+            for request in (prompt, prompts[-1]):
+                with self.subTest(request=request.splitlines()[0]):
+                    self.assertIn("each object's own edge", request)
+                    self.assertIn("not just its container", request)
+                    self.assertIn("Adjacent regions", request)
+                    self.assertIn("modal evidence", request)
+                    self.assertIn("only relevant text", request)
+                    self.assertIn("coordinates only on request", request)
 
             unbound_menu = {"status": "completed", "result": {
                 "operation": "inspect_window",
