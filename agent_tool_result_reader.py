@@ -512,6 +512,37 @@ def collection_manifest(value: object, sanitize: Callable[[object, int], str], p
     return rows
 
 
+def nested_collection_manifest(value: object, sanitize: Callable[[object, int], str],
+                               collections: list[dict[str, Any]], removed_facts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    compact = lambda item: json.dumps(item, ensure_ascii=False, separators=(",", ":"))
+    # Pointers sit inside observation JSON and are escaped again in the provider context.
+    escaped = lambda item: len(json.dumps(json.dumps(compact(item), ensure_ascii=False, separators=(",", ":")),
+                                          ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    removed = compact(removed_facts).encode("utf-8")
+    removed_escaped = escaped(removed_facts)
+    rows, seen = [], {row.get("jsonPointer") for row in collections if isinstance(row, Mapping)}
+    for parent in collections:
+        if (not isinstance(parent, Mapping) or parent.get("type") != "array"
+                or type(parent.get("count")) is not int or parent["count"] != 1
+                or not isinstance(parent.get("jsonPointer"), str)):
+            continue
+        try:
+            items = _select(value, parent["jsonPointer"], sanitize)
+        except (ValueError, PermissionError, TypeError):
+            continue
+        if not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict):
+            continue
+        for row in collection_manifest(items[0], sanitize, _pointer(parent["jsonPointer"], "0")):
+            proposed = collections + rows + [row]
+            addition = rows + [row]
+            if (row["type"] != "array" or row["jsonPointer"] in seen or len(proposed) > 12 or _size(proposed) > 1600
+                    or len(compact(addition).encode("utf-8")) > len(removed) or escaped(addition) > removed_escaped):
+                continue
+            rows.append(row)
+            seen.add(row["jsonPointer"])
+    return collections + rows
+
+
 def result_continuation(session_id: str, turn_id: str, project_root: str, step: Mapping[str, Any],
                         sanitize: Callable[[object, int], str]) -> dict[str, Any]:
     if not eligible_result(str(step.get("tool") or ""), step.get("result")):

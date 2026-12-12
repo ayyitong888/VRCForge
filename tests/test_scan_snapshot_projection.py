@@ -6,7 +6,10 @@ import uuid
 
 import pytest
 
-from agent_tool_result_reader import bind_tool_result_context, read_tool_result, result_continuation
+from agent_tool_result_reader import (
+    bind_tool_result_context, collection_manifest, observation_result_continuation,
+    read_tool_result, result_continuation, scan_result_summary,
+)
 from backend.context.observations import sanitize_planner_observation_text as sanitize
 
 
@@ -22,6 +25,37 @@ def scan_step():
                             "scope": "current_turn", "freshness": "unverified",
                             "scanScope": {"tool": step["tool"], "dependencyCoverage": "unverified"}}
     return step
+
+
+def serialized_native_scan(step, *, baseline=False):
+    output = observations.native_result_observation(context_assembly.complete_model_information, None, step)
+    if baseline:
+        summary = scan_result_summary(step, sanitize)
+        summary["fields"], continuation = observation_result_continuation(step, summary["fields"], sanitize)
+        summary["sourceCompleteness"] = observations.model_source_completeness(step) + summary["sourceCompleteness"]
+        control = {key: step[key] for key in ("kind", "status", "actionId") if key in step}
+        if facts := observations._planner_operation_facts(step.get("outcome", {})):
+            control["outcome"] = facts
+        output["observation"] = (json.dumps(control, ensure_ascii=False, separators=(",", ":"))
+                                 + "; scanSummary=" + json.dumps(summary, ensure_ascii=False, separators=(",", ":"))
+                                 + "; resultContinuation=" + json.dumps(continuation, ensure_ascii=False, separators=(",", ":")))
+    return json.dumps(output, ensure_ascii=False, separators=(",", ":"))
+
+
+def serialized_native_request(screen):
+    from backend.context.budget import estimate_runtime_context_tokens
+    from responses_native_protocol import build_responses_input
+
+    output = json.dumps({"observations": [json.loads(screen)]}, ensure_ascii=False)
+    request = json.dumps(build_responses_input([{"role": "tool", "tool_call_id": "call-1", "content": output}]),
+                         ensure_ascii=False, separators=(",", ":"))
+    return request, estimate_runtime_context_tokens(request)
+
+
+def projected_manifest(step):
+    output = json.loads(serialized_native_scan(step))
+    continuation = json.loads(output["observation"].split("; resultContinuation=", 1)[1])
+    return continuation["collections"]
 
 
 def test_scan_observation_is_summary_and_ref_not_inline_detail():
@@ -90,6 +124,96 @@ def test_scan_that_raced_a_write_is_not_presented_as_usable_summary():
     text = observations.llm_loop_step_observation(context_assembly.complete_model_information, None, step)
     assert '"expired":true' in text and '"status":"snapshot"' in text and '"stale":true' in text
     assert "mutation_during_scan" in text
+
+
+@pytest.mark.parametrize(("tool_name", "parent_name", "child_name"), [
+    ("vrcforge_scan_blendshapes", "catalog/list~", "values/one~"),
+    ("vrcforge_scan_wardrobe", "inventory", "choices"),
+])
+def test_scan_observation_spends_duplicate_budget_on_nested_pointer_and_keeps_pages_reachable(
+    tool_name, parent_name, child_name,
+):
+    step = scan_step()
+    step["tool"] = tool_name
+    step["result"] = {"ok": True, "truncated": True, "captureComplete": False,
+        "itemCount": 27, "totalItems": 27, "hasMore": True,
+        parent_name: [{child_name: list(range(27))}]}
+    step["resultRead"] = result_continuation("session", "turn", "project", step, sanitize)
+    facts = observations.model_source_completeness(step)
+    reordered = copy.deepcopy(facts)
+    reordered[0] = {key: reordered[0][key] for key in reversed(list(reordered[0]))}
+    reordered[0]["facts"] = {key: reordered[0]["facts"][key] for key in reversed(list(reordered[0]["facts"]))}
+    step["modelInformation"] = {"retainedBy": "agent_tool_result_reader", "payload": {"sourceCompleteness": reordered}}
+    original_reader = copy.deepcopy(step["resultRead"])
+
+    before = serialized_native_scan(step, baseline=True)
+    after = serialized_native_scan(step)
+    before_request, before_tokens = serialized_native_request(before)
+    after_request, after_tokens = serialized_native_request(after)
+    assert len(after.encode("utf-8")) <= len(before.encode("utf-8"))
+    assert len(after_request.encode("utf-8")) <= len(before_request.encode("utf-8"))
+    assert after_tokens <= before_tokens
+
+    output = json.loads(after)
+    message = output["observation"]
+    summary = json.loads(message.split("; scanSummary=", 1)[1].split("; resultContinuation=", 1)[0])
+    continuation = json.loads(message.split("; resultContinuation=", 1)[1])
+    assert summary["sourceCompleteness"] == facts
+    escape = lambda name: name.replace("~", "~0").replace("/", "~1")
+    pointer = f"/{escape(parent_name)}/0/{escape(child_name)}"
+    assert {row["jsonPointer"]: row["count"] for row in continuation["collections"]}[pointer] == 27
+    assert step["resultRead"] == original_reader
+
+    with bind_tool_result_context("session", "turn", "project", [step]):
+        request = {"resultRef": original_reader["resultRef"], "jsonPointer": pointer, "offset": 0, "limit": 20}
+        values = []
+        while True:
+            page = read_tool_result(request, sanitize=sanitize)
+            values.extend(row["value"] for row in page["items"])
+            if not page["hasMore"]:
+                break
+            request = page["nextRequest"]["arguments"]
+    assert values == list(range(27))
+
+
+def test_scan_observation_rejects_quote_heavy_hints_and_preserves_bool_number_difference():
+    step = scan_step()
+    quoted_name = "x" + '"' * 17
+    step["result"] = {"ok": True, "truncated": True, "captureComplete": False,
+        "recognitionCoverage": {"candidateEnumerationComplete": False}, "groups": [{quoted_name: [{}, {}]}]}
+    step["resultRead"] = result_continuation("session", "turn", "project", step, sanitize)
+    step["modelInformation"] = {"payload": {"sourceCompleteness": observations.model_source_completeness(step)}}
+    before = serialized_native_scan(step, baseline=True)
+    after = serialized_native_scan(step)
+    before_request, before_tokens = serialized_native_request(before)
+    after_request, after_tokens = serialized_native_request(after)
+    assert len(after.encode("utf-8")) <= len(before.encode("utf-8"))
+    assert len(after_request.encode("utf-8")) <= len(before_request.encode("utf-8"))
+    assert after_tokens <= before_tokens
+    proposed = collection_manifest(step["result"]["groups"][0], sanitize, "/groups/0")
+    compact = lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    escape_twice = lambda value: len(json.dumps(json.dumps(compact(value), ensure_ascii=False, separators=(",", ":")),
+                                                ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    removed_facts = observations.model_source_completeness(step)
+    assert len(compact(proposed).encode("utf-8")) <= len(compact(removed_facts).encode("utf-8"))
+    assert escape_twice(proposed) > escape_twice(removed_facts)
+    assert not any(row["jsonPointer"].startswith("/groups/0/") for row in projected_manifest(step))
+
+    step["status"] = "partial"
+    step["result"] = {"ok": True, "truncated": True}
+    step["resultRead"] = result_continuation("session", "turn", "project", step, sanitize)
+    step["outcome"] = {"status": "partial", "what": "partial capture", "why": "more source data remains",
+                        "next": {"action": "read", "offset": 2}}
+    step["modelInformation"]["payload"]["sourceCompleteness"] = [
+        {"jsonPointer": "", "facts": {"truncated": 1}}]
+    output = json.loads(serialized_native_scan(step))
+    message = output["observation"]
+    summary = json.loads(message.split("; scanSummary=", 1)[1].split("; resultContinuation=", 1)[0])
+    facts = summary["sourceCompleteness"]
+    assert len(facts) == 2 and facts[0]["facts"]["truncated"] is True
+    assert type(facts[1]["facts"]["truncated"]) is int and facts[1]["facts"]["truncated"] == 1
+    assert output["status"] == "partial" and output["what"] == "partial capture"
+    assert output["why"] == "more source data remains" and output["next"]["offset"] == 2
 
 
 def test_validated_scan_new_observation_overrides_turn_only_descriptor_without_rewriting_source():

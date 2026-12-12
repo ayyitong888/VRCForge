@@ -1014,7 +1014,15 @@ def llm_loop_step_observation(render_information, inputs, step: dict[str, object
     if scan_summary is not None:
         scan_summary["fields"], scan_continuation = observation_result_continuation(
             step, scan_summary["fields"], sanitize_planner_observation_text)
-        scan_summary["sourceCompleteness"] = model_source_completeness(step) + scan_summary["sourceCompleteness"]
+        source_facts, old_facts = model_source_completeness(step), scan_summary["sourceCompleteness"]
+        if source_facts and json.dumps(source_facts, sort_keys=True) == json.dumps(old_facts, sort_keys=True):
+            if isinstance(scan_continuation.get("collections"), list):
+                from agent_tool_result_reader import nested_collection_manifest
+                scan_continuation["collections"] = nested_collection_manifest(
+                    step.get("result"), sanitize_planner_observation_text, scan_continuation["collections"], old_facts)
+            scan_summary["sourceCompleteness"] = source_facts
+        else:
+            scan_summary["sourceCompleteness"] = source_facts + old_facts
         control = {key: step[key] for key in ("kind", "status", "actionId") if key in step}
         if facts := _planner_operation_facts(ensure_dict(step.get("outcome"))):
             control["outcome"] = facts
