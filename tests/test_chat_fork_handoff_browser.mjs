@@ -127,7 +127,7 @@ function Fixture() {
       resourceChatId={chat?.id} runtimeSessionId={chat?.sessionId}
       forkedFromChatId={chat?.forkedFromChatId} forkSourceTitle={chat?.forkSourceTitle} forkPointMessageId={chat?.forkPointMessageId} forkCheckpointId={chat?.forkCheckpointId}
       deepLinkAnchor={deepLinkAnchor} onDeepLinkAnchorMissing={() => setMissingAnchorNotices((count) => count + 1)}
-      onRevealDeepLinkItem={conversationScroll.revealItem}
+      onRevealConversationItem={conversationScroll.revealItem}
       onForkItem={(id) => void fork(chat.id, id)} onOpenChatById={openChatById}
       lookupChatTitle={(id) => sessions.sidebarChats.find((chat) => chat.id === id)?.title}
       agentQuestions={[]} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}

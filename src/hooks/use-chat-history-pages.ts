@@ -395,18 +395,27 @@ export function useChatHistoryPages(
   }, [owner, page?.navigationTurns, partialOwnerOrder]);
 
   const previewAround = useCallback(async (itemId: string, signal: AbortSignal) => {
-    if (sourceProjectPath === undefined && !local) return "";
-    const items = local ? owner?.items : (await readPage(endpoint, chatId, sourceProjectPath!,
-      JSON.stringify([chatId, itemId, "around"]), signal)).chat.items;
-    const target = items?.find(item => item.id === itemId);
-    if (target?.type !== "user" || !target.clientTurnId || signal.aborted) return "";
-    for (let i = (items?.length ?? 0) - 1; i >= 0; i--) {
-      const reply = items![i];
-      if (reply.type === "agent" && reply.response.clientTurnId === target.clientTurnId) {
-        return agentReplyPreviewText(responseWithItemTimeline(reply)).trim().slice(0, 600);
+    if (sourceProjectPath === undefined && !local) return;
+    let page = local ? undefined : await readPage(endpoint, chatId, sourceProjectPath!,
+      JSON.stringify([chatId, itemId, "around"]), signal);
+    let items = page?.chat.items ?? owner?.items ?? [];
+    const target = items.find(item => item.id === itemId);
+    if (!target || (target.type !== "user" && target.type !== "question_answer") || signal.aborted) return;
+    const prompt = target.text.trim();
+    if (target.type !== "user" || !target.clientTurnId) return { prompt, answer: "" };
+    // A large prompt can consume the whole byte budget of its page. Continue
+    // only this turn's read, without committing pages to the visible window.
+    while (!signal.aborted) {
+      for (let i = items.length - 1; i >= 0; i--) {
+        const reply = items[i];
+        if (reply.type === "agent" && reply.response.clientTurnId === target.clientTurnId) {
+          return { prompt, answer: agentReplyPreviewText(responseWithItemTimeline(reply)).trim() };
+        }
       }
+      if (!page?.after || items.some(item => item.type === "user" && item.id !== itemId)) return { prompt, answer: "" };
+      page = await readPage(endpoint, chatId, sourceProjectPath!, page.after, signal);
+      items = page.chat.items;
     }
-    return "";
   }, [local, owner, endpoint, chatId, sourceProjectPath]);
 
   async function loadAround(itemId: string) {

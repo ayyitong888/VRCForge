@@ -41,12 +41,15 @@ function LongMessages() {
 function Fixture() {
   const [id,setId] = useState("one");
   const [version,revision] = useState(0);
-  const page = useChatHistoryPages(location.origin, id, "", null, String(version), true, true, console.error);
+  const [settings, setSettings] = useState(false);
+  window.settings = setSettings;
+  const viewport = useRef(null);
+  const page = useChatHistoryPages(location.origin, settings ? "" : id, "", null, String(version), true, true, console.error);
   const endRef = useRef(null);
   const [scroller,setScroller]=useState(null);
   const scroll = useConversationScroll({chatKey: id, endRef, loadOlder: page.hasOlder ? page.loadOlder : undefined,
     loadNewer: page.hasNewer ? page.loadNewer : undefined, loadLatest: page.loadLatest, rememberAnchor:page.rememberAnchor,
-    pageCommit:page.pageCommit});
+    pageCommit:page.pageCommit, scrollToMessage: id => viewport.current?.scrollToMessage(id)});
   const items = page.chat?.items ?? [];
   window.actions = page.visibleActionIds;
   window.read = () => items.map(item => Number(item.id));
@@ -55,9 +58,10 @@ function Fixture() {
   window.latest = scroll.scrollToBottom;
   const rows=items.map(item=>({key:item.id,messageIds:[item.id],element:<div data-conversation-item-id={item.id}
       style={{height:60+(Number(item.id)%4)*10}}>{item.text}</div>}));
+  if (settings || !items.length) return null;
   return <main ref={setScroller} data-chat-history-scroll style={{height:250,overflow:"auto"}}
     onScroll={e=>scroll.onScroll(e.currentTarget)}><section>
-    {scroller && <ChatTranscriptViewport key={id} rows={rows} scroller={scroller}/>}
+    {scroller && <ChatTranscriptViewport ref={viewport} key={id} rows={rows} scroller={scroller}/>}
     <div ref={endRef}/></section></main>;
 }
 void initializeI18n().then(()=>createRoot(document.getElementById("root")).render(location.search ? <LongMessages/> : <Fixture/>));
@@ -138,6 +142,71 @@ try {
   await page.evaluate(()=>window.change("one"));
   await page.waitForFunction(()=>window.read().at(-1)===144);
   assert.equal(requests.slice(calls).filter(q=>q.chatId==="one").length,0,"warm return reuses the latest page");
+  // Remount the actual bounded list after a scroll larger than its overscan.
+  // The saved pixel position in a 36-row window is meaningless in an around page.
+  {
+    const old = await read();
+    await history.evaluate(el => el.scrollTop = 170);
+    await page.waitForTimeout(100);
+    const text = history.locator('[data-conversation-item-id="' + old[3] + '"]');
+    const box = await text.boundingBox();
+    await page.mouse.move(box.x + 1, box.y + 8);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 120, box.y + 8, {steps: 8});
+    await page.mouse.up();
+    assert.equal(await page.evaluate(() => getSelection().toString()), "message " + old[3]);
+    await history.evaluate(el => el.scrollTop = 0);
+    await page.waitForFunction(first => window.read()[0] < first, old[0]);
+    await page.waitForTimeout(180);
+    assert.equal(await page.evaluate(() => getSelection().toString()), "message " + old[3],
+      "prepending keeps the browser selection in the shared row");
+    assert.equal(await history.evaluate((el, id) => Math.round(
+      el.querySelector('[data-conversation-item-id="' + id + '"]').getBoundingClientRect().top - el.getBoundingClientRect().top
+    ), old[0]), 0, "measuring variable-height rows must not move the selected page");
+  }
+  for (let i = 0; i < 2; i++) {
+    const first = (await read())[0];
+    await history.evaluate(el => el.scrollTop = 0);
+    await page.waitForFunction(first => window.read()[0] < first, first);
+    await page.waitForTimeout(100);
+  }
+  const visible = () => history.evaluate(el => {
+    const top = el.getBoundingClientRect().top;
+    const row = [...el.querySelectorAll("[data-conversation-item-id]")].find(r =>
+      r.getBoundingClientRect().bottom > top && r.getBoundingClientRect().top < top + el.clientHeight);
+    return row && [row.dataset.conversationItemId, Math.round(row.getBoundingClientRect().top - top)];
+  });
+  await history.evaluate(el => el.scrollTop = 1820);
+  await page.waitForTimeout(150);
+  await history.evaluate(el => el.scrollTop = 380);
+  await page.waitForTimeout(150);
+  const reading = await visible();
+  assert.ok(reading && Number(reading[0]) < 133);
+  await history.evaluate(el => {
+    const row = el.querySelector("[data-conversation-item-id]");
+    row.style.height = (row.offsetHeight + 92) + "px";
+  });
+  await page.waitForTimeout(180);
+  assert.deepEqual(await visible(), reading, "late growth above an unpinned reader preserves the visible row and offset");
+  await history.evaluate(el => el.style.display = "none");
+  await page.waitForTimeout(120);
+  await history.evaluate(el => el.style.display = "");
+  await page.waitForTimeout(180);
+  assert.deepEqual(await visible(), reading, "zero-size layout cannot overwrite the reading anchor");
+  await page.evaluate(() => window.settings(true));
+  await history.waitFor({state:"detached"});
+  await page.evaluate(() => window.settings(false));
+  await history.waitFor();
+  await page.waitForTimeout(180);
+  assert.deepEqual(await visible(), reading, "return from settings restores the same message and offset after repaging");
+  await page.evaluate(() => window.change("two"));
+  await page.waitForFunction(() => window.read().length > 0);
+  await page.evaluate(() => window.change("one"));
+  await page.waitForTimeout(180);
+  assert.deepEqual(await visible(), reading, "switching chats retains the old reading position");
+  await page.evaluate(() => window.latest());
+  await page.waitForFunction(()=>window.read().at(-1)===144);
+  calls=requests.length;
   await page.clock.install();
   await page.evaluate(()=>window.change("two"));
   await page.clock.fastForward(42_000);

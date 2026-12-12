@@ -68,7 +68,7 @@ function Fixture(){
  onLoadNavigationTurn={pages.loadAround} onPreviewNavigationTurn={pages.previewAround}
  queued={[]} agentQuestions={[]} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
  onBackgroundGoalCatchUpRendered={noop} onBackgroundGoalProviderWarningsRendered={noop} onBackgroundGoalCatchUpDismiss={noop} onAnswerQuestion={noop}
- conversationEndRef={endRef} conversationViewportRef={viewportRef} deepLinkAnchor={anchor} onRevealDeepLinkItem={scroll.revealItem}
+ conversationEndRef={endRef} conversationViewportRef={viewportRef} deepLinkAnchor={anchor} onRevealConversationItem={scroll.revealItem}
  onConversationMouseUp={noop} onConversationScroll={scroll.onScroll} showScrollToBottom={!scroll.pinned} onScrollToBottom={scroll.scrollToBottom}
  pendingApprovalForResponse={()=>null} approvalActions={{}} latestRetryableItemId='' latestEditableUserItemId='' editingItemId='' editingText='' editingAttachments={[]}
  onEditItemChangeText={noop} onEditItemRemoveAttachment={noop} onCopyItem={noop} onRetryItem={noop} onEditItem={noop} onEditItemSave={noop} onEditItemCancel={noop}
@@ -89,13 +89,13 @@ const server = createServer((req, res) => {
   const url = new URL(req.url, "http://127.0.0.1");
   if (url.pathname === "/api/app/chats") {
     const cursor = JSON.parse(url.searchParams.get("before"));
-    const start = cursor ? persisted.findIndex(item => item.id === cursor[1]) : persisted.length - 12;
-    const page = persisted.slice(start, start + 12);
+    const start = cursor ? persisted.findIndex(item => item.id === cursor[1]) + Number(cursor[2] === "after") : persisted.length - 12;
+    const page = persisted.slice(start, start + (cursor?.[1] === "p-17" && cursor[2] === "around" ? 1 : 12));
     navigationReads.push(cursor);
     res.setHeader("Content-Type","application/json");
     res.end(JSON.stringify({ok:true,chats:[{id:"persisted",sessionId:"fixture",projectPath:"",items:page}],
       hasOlder:start>0,nextBefore: start ? JSON.stringify(["persisted",page[0].id]) : null,
-      nextAfter:start+12 < persisted.length ? JSON.stringify(["persisted",page.at(-1).id,"after"]) : null,
+      nextAfter:start+page.length < persisted.length ? JSON.stringify(["persisted",page.at(-1).id,"after"]) : null,
       navigationTurns:persisted.filter(item=>item.type==="user").map(item=>({id:item.id,preview:item.text}))}));
     return;
   }
@@ -164,6 +164,10 @@ try {
   const currentBeforeHover = await rail.locator('[aria-current="location"]').getAttribute("data-chat-position-marker");
   await marks.nth(30).hover();
   await page.waitForFunction(() => document.querySelector('[data-chat-position-preview]')?.textContent?.includes("Prompt 30:"));
+  await page.waitForFunction(() => {
+    const ticks = document.querySelectorAll("[data-chat-position-marker] span");
+    return [30,31,32,33].every(i => ticks[i].offsetWidth > ticks[i+1].offsetWidth);
+  });
   const previewBox = await preview.boundingBox();
   await page.mouse.move(previewBox.x + previewBox.width / 2, previewBox.y + previewBox.height / 2);
   await page.waitForTimeout(220);
@@ -175,6 +179,7 @@ try {
     const card = document.querySelector('[data-chat-position-preview]');
     return card && card.scrollHeight > card.clientHeight;
   });
+  assert.equal((await preview.textContent()).split("Long preview text").length - 1, 120, "a preview keeps the entire answer");
   const scrollBeforePreviewWheel = await scroller.evaluate(e => e.scrollTop);
   const longPreviewBox = await preview.boundingBox();
   await page.mouse.move(longPreviewBox.x + longPreviewBox.width / 2, longPreviewBox.y + longPreviewBox.height / 2);
@@ -319,14 +324,39 @@ try {
   await page.evaluate(() => window.paged());
   await page.waitForFunction(() => document.querySelectorAll("[data-chat-position-marker]").length === 80);
   assert.equal(await page.locator('[data-conversation-item-id="p-3"]').count(), 0);
+  await marks.nth(17).hover();
+  await page.waitForFunction(() => document.querySelector("[data-chat-position-preview]")?.textContent.includes("Archived answer 17"));
+  assert.ok(navigationReads.some(cursor => cursor?.[1] === "p-17" && cursor[2] === "after"));
+  assert.equal(await page.locator('[data-conversation-item-id="p-17"]').count(), 0, "a split preview leaves the main window alone");
   const remote = rail.getByRole("button",{name:/Archived prompt 3$/});
   await remote.hover();
   await page.waitForFunction(() => document.querySelector("[data-chat-position-preview]")?.textContent.includes("Archived answer 3"));
   assert.equal(await page.locator('[data-conversation-item-id="p-3"]').count(), 0, "hover only loads the off-window preview");
+  const delayed = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  await page.route("**/api/app/chats?**", async route => {
+    const cursor = JSON.parse(new URL(route.request().url()).searchParams.get("before"));
+    if (cursor?.[1] === "p-19") {
+      started.resolve();
+      await delayed.promise;
+    }
+    await route.continue();
+  });
+  await marks.nth(19).hover();
+  await started.promise;
   await remote.press("Enter");
+  delayed.resolve();
   await page.locator('[data-conversation-item-id="p-3"]').waitFor();
   await page.waitForFunction(()=>document.querySelector("[data-chat-position-marker][aria-current=location]")?.getAttribute("aria-label")?.includes("Archived prompt 3"));
   assert.equal(await page.locator('[data-conversation-item-id="p-79"]').count(), 0, "jump replaces the tail with the target page");
+  await page.waitForFunction(() => {
+    const node = document.querySelector('[data-conversation-item-id="p-3"]');
+    const container = document.querySelector("[data-chat-history-scroll]");
+    return node && Math.abs(node.getBoundingClientRect().top - container.getBoundingClientRect().top) < 2;
+  });
+  await marks.nth(3).hover();
+  await page.waitForFunction(() => document.querySelector("[data-chat-position-preview]")?.textContent.includes("Archived answer 3"));
+  assert.doesNotMatch(await preview.textContent(), /Archived answer 19/);
   assert.ok(navigationReads.some(cursor => cursor?.[1] === "p-3" && cursor[2] === "around"));
   assert.deepEqual(errors, []);
   console.log("PASS: workspace rail, 80 turns, click and keyboard jump, reading position, streaming follow, chat switch, narrow layout; restored running summaries stay open until terminal.");

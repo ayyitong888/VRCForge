@@ -9,6 +9,9 @@ type ActiveScroll = {
   height: number;
   viewport: number;
   order: string[];
+  restoring?: boolean;
+  frame?: number;
+  awaitingRows?: boolean;
 };
 type PageLoad = (commitToken: object) => Promise<boolean>;
 
@@ -53,27 +56,44 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
   const selectingLatest = useRef<object>();
   const [pinned, setPinned] = useState(true);
 
-  const captureReadingPosition = useCallback((scroll: ActiveScroll) => {
+  const captureReadingPosition = useCallback(function capture(scroll: ActiveScroll, retry = true) {
     const { node } = scroll;
+    if (!node.clientHeight || !node.clientWidth) return;
     scroll.top = node.scrollTop;
     scroll.height = node.scrollHeight;
     scroll.viewport = node.clientHeight;
     const entries = scroll.pinned ? [] : Array.from(node.querySelectorAll<HTMLElement>(itemSelector));
-    scroll.order = entries.map(item => item.dataset.conversationItemId!);
+
     const top = node.getBoundingClientRect().top;
     const anchor = entries.find(item => {
       const rect = item.getBoundingClientRect();
-      return rect.height > 0 && rect.bottom > top;
+      return rect.height > 0 && rect.bottom > top && rect.top < top + node.clientHeight;
     });
+    // A fast native scroll can arrive before Virtuoso mounts the new range.
+    // Never replace a valid page cursor with an empty or offscreen row.
+    if (!anchor && !scroll.pinned && scrollToMessage) {
+      scroll.awaitingRows = retry;
+      if (retry) {
+        if (scroll.frame) cancelAnimationFrame(scroll.frame);
+        scroll.frame = requestAnimationFrame(() => {
+          if (active.current === scroll) capture(scroll, false);
+        });
+      }
+      return;
+    }
+    scroll.awaitingRows = false;
+    scroll.order = entries.map(item => item.dataset.conversationItemId!);
     const anchorId = anchor?.dataset.conversationItemId;
     positions.current.set(scroll.key, { top: scroll.top, pinned: scroll.pinned, anchorId,
       offset: anchor ? anchor.getBoundingClientRect().top - top : undefined });
     rememberAnchor?.(anchorId);
-  }, [rememberAnchor]);
+  }, [rememberAnchor, scrollToMessage]);
 
   const onScroll = useCallback((node: HTMLDivElement, edge?: "older" | "newer") => {
     const scroll = active.current;
     if (!scroll || scroll.key !== chatKey || scroll.node !== node) return;
+    if (!node.clientHeight || !node.clientWidth) return;
+    if (scroll.restoring && !edge) return;
     if (scroll.pinned && !edge && (selectingLatest.current || scroll.height !== node.scrollHeight || scroll.viewport !== node.clientHeight)) {
       // Virtual row measurement can change both the range and the position
       // before the browser sends its scroll event. Keep following the tail.
@@ -82,6 +102,10 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
     }
     const remaining = Math.max(0, node.scrollHeight - node.clientHeight - node.scrollTop);
     const delta = readerMovement(scroll, remaining);
+    // Virtuoso compensates a prepend and subsequent size estimates with a
+    // scrollBy equal to the range change. Keep the reader's original anchor
+    // until ResizeObserver can measure it against the committed layout.
+    if (!edge && delta < 0 && delta === node.scrollHeight - scroll.height) return;
     const edgeLoad = edge === "older" ? loadOlder : edge === "newer" ? loadNewer : undefined;
     // Events from our own corrections report the position already recorded.
     if (!edgeLoad && !delta) return;
@@ -104,18 +128,39 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
   const reconcile = (scroll: ActiveScroll, pageCommitted = false) => {
     // A native scroll can move the viewport before its scroll event runs. Read
     // the movement before a parent layout pass or ResizeObserver corrects it.
+    if (!scroll.node.clientHeight || !scroll.node.clientWidth) {
+      scroll.restoring = !scroll.pinned;
+      return;
+    }
     if (!pageCommitted) onScroll(scroll.node);
     const { node } = scroll;
     if (scroll.pinned) {
       moveScroll(scroll, node.scrollHeight);
       return;
     }
+    if (scroll.awaitingRows) return;
     const saved = positions.current.get(scroll.key);
-    if (!saved?.anchorId) return;
+    if (!saved?.anchorId) {
+      scroll.restoring = false;
+      return;
+    }
     // If the page commits before a native scroll event is delivered, apply
     // that movement to the last offset measured against the previous rows.
     const movement = pageCommitted ? readerMovement(scroll, node.scrollHeight - node.clientHeight - node.scrollTop) : 0;
     let anchor = findItem(node, saved.anchorId);
+    if (scroll.restoring) {
+      if (!anchor && scrollToMessage?.(saved.anchorId)) {
+        if (scroll.frame) cancelAnimationFrame(scroll.frame);
+        scroll.frame = requestAnimationFrame(() => {
+          if (active.current !== scroll) return;
+          scroll.restoring = false;
+          scroll.top = node.scrollTop;
+          resize.current?.();
+        });
+        return;
+      }
+      scroll.restoring = false;
+    }
     if (!anchor) {
       // When the bounded window evicts this message, prefer the closest
       // surviving message from the previous window in reading order.
@@ -156,7 +201,7 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
       selectingLatest.current = undefined;
       const saved = positions.current.get(chatKey);
       scroll = { key: chatKey, node, pinned: saved?.pinned ?? true, top: node.scrollTop,
-        height: node.scrollHeight, viewport: node.clientHeight, order: [] };
+        height: node.scrollHeight, viewport: node.clientHeight, order: [], restoring: Boolean(saved?.anchorId) };
       active.current = scroll;
       moveScroll(scroll, scroll.pinned ? node.scrollHeight : saved?.top ?? 0);
       setPinned(scroll.pinned);
@@ -190,22 +235,48 @@ export function useConversationScroll({ chatKey, endRef, loadOlder, loadNewer, l
       const finish = () => { if (selectingLatest.current === selection) selectingLatest.current = undefined; };
       void loadLatest(selection).then(finish, finish);
     }
+    if (scroll.frame) cancelAnimationFrame(scroll.frame);
+    scroll.restoring = false;
     scroll.pinned = true;
     moveScroll(scroll, scroll.node.scrollHeight);
     captureReadingPosition(scroll);
     setPinned(true);
   }, [chatKey, loadNewer, loadLatest, captureReadingPosition]);
 
-  const revealItem = useCallback((itemId: string) => {
+  const revealItem = useCallback((itemId: string, turnAnchor?: HTMLElement) => {
     const scroll = active.current;
     if (!scroll || scroll.key !== chatKey) return false;
-    const target = findItem(scroll.node, itemId);
-    if (!target && !scrollToMessage?.(itemId)) return false;
+    // Rail alignment is a deliberate jump, never a wheel movement that
+    // should issue another page request or take focus from the keyboard.
+    if (turnAnchor) {
+      if (!scroll.node.contains(turnAnchor)) return false;
+      if (scroll.frame) cancelAnimationFrame(scroll.frame);
+      scroll.restoring = false;
+      scroll.pinned = false;
+      const offset = turnAnchor.getBoundingClientRect().top - scroll.node.getBoundingClientRect().top;
+      moveScroll(scroll, scroll.node.scrollTop + offset);
+      captureReadingPosition(scroll);
+      setPinned(false);
+      return true;
+    }
+    let attempts = 0;
+    const focus = () => {
+      if (active.current !== scroll) return;
+      const target = findItem(scroll.node, itemId);
+      if (!target) {
+        if (++attempts <= 30) scroll.frame = requestAnimationFrame(focus);
+        return;
+      }
+      target.scrollIntoView({ block: "center" });
+      target.focus({ preventScroll: true });
+      captureReadingPosition(scroll);
+    };
+    if (!findItem(scroll.node, itemId) && !scrollToMessage?.(itemId)) return false;
+    if (scroll.frame) cancelAnimationFrame(scroll.frame);
+    scroll.restoring = false;
     scroll.pinned = false;
-    target?.scrollIntoView({ block: "center" });
-    target?.focus({ preventScroll: true });
-    captureReadingPosition(scroll);
     setPinned(false);
+    focus();
     return true;
   }, [chatKey, captureReadingPosition, scrollToMessage]);
 

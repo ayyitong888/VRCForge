@@ -15,7 +15,8 @@ export type ChatPositionMarker = {
 type ChatPositionRailProps = {
   markers: ChatPositionMarker[];
   onLoadTurn?: (id: string) => Promise<boolean>;
-  onPreviewTurn?: (id: string, signal: AbortSignal) => Promise<string>;
+  onPreviewTurn?: (id: string, signal: AbortSignal) => Promise<{ prompt: string; answer: string } | undefined>;
+  onAlignTurn: (id: string, anchor: HTMLElement) => boolean;
   onRevealTurn?: (id: string) => boolean;
   scrollContainerRef: RefObject<HTMLDivElement | null>;
   scopeKey?: string;
@@ -30,7 +31,7 @@ function clamp(value: number, minimum: number, maximum: number): number {
   return Math.min(Math.max(value, minimum), Math.max(minimum, maximum));
 }
 
-export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", onLoadTurn, onPreviewTurn, onRevealTurn }: ChatPositionRailProps) {
+export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", onLoadTurn, onPreviewTurn, onRevealTurn, onAlignTurn }: ChatPositionRailProps) {
   const { t } = useTranslation();
   const [currentKey, setCurrentKey] = useState<string | null>(null);
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
@@ -49,7 +50,7 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", o
   }, []);
   const latestMarkers = useRef(markers);
   latestMarkers.current = markers;
-  const [remotePreview, setRemotePreview] = useState<{ id: string; text: string }>();
+  const [remotePreview, setRemotePreview] = useState<{ id: string; prompt: string; answer: string }>();
   const previewId = useId();
   const visible = markers.length >= 2;
 
@@ -114,7 +115,7 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", o
   const markerLabels = useMemo(() => markers.map((marker, index) => ({
     ...marker,
     index: index + 1,
-    label: t("chat.jumpToTurn", { index: index + 1, preview: marker.preview }),
+    label: t("chat.jumpToTurn", { index: index + 1, preview: marker.preview.slice(0, 96) }),
   })), [markers, t]);
 
   const clearPreviewCloseTimer = useCallback(() => {
@@ -139,13 +140,14 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", o
     setRemotePreview(undefined);
     if (!remoteId || !onPreviewTurn) return;
     const controller = new AbortController();
-    void onPreviewTurn(remoteId, controller.signal).then(text => {
-      if (!controller.signal.aborted) setRemotePreview({ id: remoteId, text });
+    void onPreviewTurn(remoteId, controller.signal).then(preview => {
+      if (preview && !controller.signal.aborted) setRemotePreview({ id: remoteId, ...preview });
     }).catch(() => {});
     return () => controller.abort();
   }, [remoteId, onPreviewTurn, scopeKey]);
   const localPreview = useMemo(() => activePreview?.getAssistantPreview?.() || "", [activePreview]);
-  const assistantPreview = remotePreview && remotePreview.id === remoteId ? remotePreview.text : localPreview;
+  const remote = remotePreview?.id === remoteId ? remotePreview : undefined;
+  const assistantPreview = remote?.answer ?? localPreview;
 
   useEffect(() => {
     clearPreviewCloseTimer();
@@ -201,7 +203,7 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", o
       window.removeEventListener("resize", schedulePositionUpdate);
       window.removeEventListener("scroll", schedulePositionUpdate, true);
     };
-  }, [activePreview, scrollContainerRef]);
+  }, [activePreview, remote, scrollContainerRef]);
 
   useEffect(() => {
     const list = markerListRef.current;
@@ -240,7 +242,7 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", o
         const offset = anchor.getBoundingClientRect().top - container.getBoundingClientRect().top;
         const target = clamp(container.scrollTop + offset, 0, container.scrollHeight - container.clientHeight);
         stable = Math.abs(target - container.scrollTop) < 1 ? stable + 1 : 0;
-        container.scrollTop = target;
+        if (stable <= 1) onAlignTurn(current.id, anchor);
         setCurrentKey(current.key);
       } else if (current && !current.offscreen && !revealed) {
         onRevealTurn?.(current.id);
@@ -256,13 +258,13 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", o
 
   return (
     <>
-      <nav className="pointer-events-none absolute inset-y-0 left-0 z-10 flex w-7 items-center justify-center" aria-label={t("chat.positionNavigation")} data-chat-position-rail>
-        <div ref={markerListRef} data-chat-position-marker-list className="pointer-events-auto flex max-h-full flex-col items-center overflow-y-auto overscroll-contain py-2">
+      <nav className="pointer-events-none absolute inset-y-0 left-0 z-10 flex w-8 items-center justify-center" aria-label={t("chat.positionNavigation")} data-chat-position-rail>
+        <div ref={markerListRef} data-chat-position-marker-list className="pointer-events-auto flex max-h-full flex-col items-center overflow-y-auto overscroll-contain py-2 [scrollbar-width:none]">
           {markerLabels.map((marker) => (
             <button
-              key={marker.key}
+              key={marker.id}
               type="button"
-              className="group flex h-1.5 w-7 shrink-0 items-center justify-center focus-visible:outline focus-visible:outline-1 focus-visible:outline-foreground"
+              className="flex h-3 min-h-1.5 w-8 items-center pl-1 focus-visible:outline focus-visible:outline-1 focus-visible:outline-foreground"
               aria-label={marker.label}
               aria-describedby={activePreviewKey === marker.key ? previewId : undefined}
               aria-current={marker.key === currentKey ? "location" : undefined}
@@ -278,11 +280,21 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", o
                 setFocusedKey(marker.key);
               }}
               onBlur={() => setFocusedKey(null)}
+              onKeyDown={event => {
+                if (event.key === "Escape") {
+                  setFocusedKey(null);
+                  setHoveredKey(null);
+                }
+              }}
               onClick={() => void navigate(marker)}
             >
               <span
                 aria-hidden="true"
-                className={`block h-0.5 rounded-full transition-all ${marker.key === currentKey ? "w-4 bg-foreground" : "w-2 bg-muted-foreground/50 group-hover:w-3 group-hover:bg-foreground/70"}`}
+                className={`pointer-events-none block h-0.5 transition-[width,opacity] duration-150 motion-reduce:transition-none ${marker.key === currentKey || marker.key === activePreviewKey ? "bg-foreground" : "bg-muted-foreground"}`}
+                style={{
+                  width: Math.max(marker.key === currentKey ? 16 : 6, activePreview ? 26 - 5 * Math.abs(activePreview.index - marker.index) : 0),
+                  opacity: marker.key === currentKey || marker.key === activePreviewKey ? 1 : 0.36,
+                }}
               />
             </button>
           ))}
@@ -290,11 +302,12 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", o
       </nav>
       {activePreview && typeof document !== "undefined" && createPortal(
         <div
+          key={activePreview.id}
           ref={previewRef}
           id={previewId}
           role="tooltip"
           data-chat-position-preview
-          className="fixed z-50 max-h-[min(15rem,calc(100vh-16px))] w-[30rem] max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain rounded-md border border-border bg-background p-3 text-sm text-foreground shadow-lg"
+          className="fixed z-50 max-h-[min(15rem,calc(100vh-16px))] w-[30rem] max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain rounded-xl border border-border bg-background p-3 text-sm text-foreground shadow-lg"
           style={{
             left: previewPosition?.left ?? 0,
             top: previewPosition?.top ?? 0,
@@ -304,7 +317,7 @@ export function ChatPositionRail({ markers, scrollContainerRef, scopeKey = "", o
           onPointerEnter={clearPreviewCloseTimer}
           onPointerLeave={scheduleHoveredPreviewClose}
         >
-          <p className="whitespace-pre-wrap break-words">{activePreview.preview}</p>
+          <p className="whitespace-pre-wrap break-words font-semibold">{remote?.prompt ?? activePreview.preview}</p>
           {assistantPreview ? (
             <div className="mt-3 border-t border-border pt-3 text-muted-foreground" data-chat-position-assistant-preview>
               <ChatMarkdown text={assistantPreview} allowImages={false} />

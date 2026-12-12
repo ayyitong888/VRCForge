@@ -38,8 +38,9 @@ assert.match(workspaceHeader, /data-vrcforge-left-sidebar-toggle/);
 assert.match(workspaceHeader, /data-vrcforge-right-sidebar-toggle/);
 
 // Long conversations expose an explicit jump-to-bottom affordance.
-assert.match(workspace, /data-chat-scroll-to-bottom/);
-assert.match(workspace, /onClick=\{onScrollToBottom\}/);
+const viewport = await read("src/components/chat/chat-history-viewport.tsx");
+assert.match(viewport, /data-chat-scroll-to-bottom/);
+assert.match(viewport, /onClick=\{onScrollToBottom\}/);
 assert.match(app, /const conversationScroll = useConversationScroll\(/);
 assert.match(app, /conversationScroll\.onScroll\(/);
 assert.match(app, /showScrollToBottom=\{!conversationScroll\.pinned\}/);

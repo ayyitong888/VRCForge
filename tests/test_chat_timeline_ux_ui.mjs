@@ -76,16 +76,15 @@ assert.match(noticeHook, /TRANSIENT_FAILURE_NOTICE_MS = 3_000/);
 assert.match(app, /showTransientNotice\("success", "copy"/);
 assert.match(app, /showTransientNotice\("error", "copy"/);
 
-assert.match(workspace, /data-chat-history-scroll/);
-assert.match(workspace, /className="app-scrollbar h-full overflow-auto[^"]*"[\s\S]*data-chat-history-scroll/);
+const viewport = await readFile(resolve(root, "src/components/chat/chat-history-viewport.tsx"), "utf8");
+assert.match(viewport, /data-chat-history-scroll/);
+assert.match(viewport, /className="app-scrollbar h-full overflow-auto[^"]*"[\s\S]*data-chat-history-scroll/);
 assert.match(workspace, /data-chat-composer-dock/);
 assert.ok(
-  workspace.indexOf("data-chat-history-scroll") < workspace.lastIndexOf("data-chat-composer-dock"),
+  workspace.includes("<ChatHistoryViewport") && workspace.indexOf("<ChatHistoryViewport") < workspace.lastIndexOf("data-chat-composer-dock"),
   "the independently scrollable history must remain above the fixed decision/composer dock",
 );
-assert.match(app, /updateConversationPinned\(nearBottom\)/);
-assert.match(app, /if \(!conversationPinnedRef\.current\)/);
-assert.match(app, /scrollIntoView\(\{ behavior: "auto", block: "end" \}\)/);
-assert.doesNotMatch(app, /\[pinnedToConversationBottom, conversation\.length\]/);
+// test_conversation_scroll_browser.mjs exercises manual reading, same-item
+// streaming growth and late images with the actual scroll owner wired in App.
 
 console.log("chat timeline UX contract: ok");

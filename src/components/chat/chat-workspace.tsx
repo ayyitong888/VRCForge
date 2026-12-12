@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowDown, ArrowUp, HelpCircle, ListEnd, Loader2, MoreHorizontal, Paperclip, Pause, Pencil, Play, X } from "lucide-react";
+import { AlertTriangle, ArrowUp, HelpCircle, ListEnd, Loader2, MoreHorizontal, Paperclip, Pause, Pencil, Play, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type FormEvent, type Ref, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import type { ChangeGoalStatus, GoalStatus } from "../../features/goals/goal-actions";
@@ -36,15 +36,16 @@ import type { SubAgentTask } from "../../lib/api/sub-agents";
 import { projectConversationSteeringMessages } from "../../lib/chat-steering-projection";
 import { useChatQuestionSources } from "../../hooks/use-chat-question-sources";
 import type { HistoryTimelinePage } from "../../hooks/use-chat-history-timeline";
-import { agentReplyPreviewText, conversationItemRenderKey, copyableAgentDialogueText } from "../../lib/conversation-utils";
+import { conversationItemRenderKey, copyableAgentDialogueText } from "../../lib/conversation-utils";
 import type { AttachmentPayloadVault } from "../../lib/attachment-payloads";
 import { conversationRoundDateSeparators } from "../../lib/message-time";
 import { projectConversationTasks } from "../../lib/chat-task-projection";
-import { conversationItemStart, projectConversationLayoutBlocks, projectProcessRounds, type ChatProcessRound } from "../../lib/chat-process-rounds";
+import { projectConversationLayoutBlocks, projectProcessRounds, type ChatProcessRound } from "../../lib/chat-process-rounds";
 import { projectQuestionVisualOwners } from "../../lib/chat-question-ownership";
-import { responseWithItemTimeline, capturePreviewsForQuestion, runtimePendingQuestionId } from "../../lib/chat-timeline-presentation";
-import { ChatTranscriptViewport, type TranscriptViewportHandle } from "./chat-transcript-viewport";
-import { ChatPositionRail, type ChatPositionMarker } from "./chat-position-rail";
+import { capturePreviewsForQuestion, runtimePendingQuestionId } from "../../lib/chat-timeline-presentation";
+import type { TranscriptViewportHandle } from "./chat-transcript-viewport";
+import { ChatHistoryViewport } from "./chat-history-viewport";
+import { useChatTurnMarkers } from "./use-chat-turn-markers";
 import { isExternalRuntimeStream } from "../../lib/runtime-stream-owner";
 import { automaticTurnWaitStage, isActiveRuntimeRunStatus, runtimeTurnActivityStatus } from "../../lib/runtime-run-status";
 import { chatCompactionStatusForDisplay, contextPressureRatio } from "../../lib/chat-compaction-state";
@@ -283,7 +284,7 @@ export function ChatWorkspace({
   forkCheckpointId,
   deepLinkAnchor,
   onDeepLinkAnchorMissing,
-  onRevealDeepLinkItem,
+  onRevealConversationItem,
   onForkItem,
   focusInput = false,
   onCancelReply,
@@ -339,7 +340,7 @@ export function ChatWorkspace({
   readOnlyHistory?: boolean;
   chatNavigationTurns?: () => {id: string; preview: string}[] | undefined;
   onLoadNavigationTurn?: (id: string) => Promise<boolean>;
-  onPreviewNavigationTurn?: (id: string, signal: AbortSignal) => Promise<string>;
+  onPreviewNavigationTurn?: ComponentProps<typeof ChatHistoryViewport>["onPreviewTurn"];
   historyTimelinePageFor?: (item: ConversationItem) => HistoryTimelinePage | undefined;
   prediction?: ComposerPrediction;
   composerDraftStore?: ComposerDraftStore;
@@ -430,7 +431,7 @@ export function ChatWorkspace({
   forkCheckpointId?: string;
   deepLinkAnchor?: { chatId: string; messageId: string; sequence: number };
   onDeepLinkAnchorMissing?: () => void;
-  onRevealDeepLinkItem?: (id: string) => boolean;
+  onRevealConversationItem: ComponentProps<typeof ChatHistoryViewport>["onRevealConversationItem"];
   onForkItem?: (itemId: string) => void;
   focusInput?: boolean;
   onCancelReply?: () => void;
@@ -608,156 +609,11 @@ export function ChatWorkspace({
   }>(), [conversationRenderScope]);
   const [expandedProcesses, setExpandedProcesses] = useState<Record<string, boolean>>({});
   const historyInteraction = readOnlyHistory ? { inert: "" } : undefined;
-  const conversationItemKeyOccurrences = new Map<string, number>();
-  const [steeringReveal, setSteeringReveal] = useState<{ ownerKey: string; sequence: number }>();
+  const expandProcess = useCallback((key: string) => setExpandedProcesses(current => ({ ...current, [key]: true })), []);
   const indexedNavigation = useMemo(() => chatNavigationTurns?.(), [chatNavigationTurns]);
-  const { navigationMarkers, steeringAnchorsByOwner } = useMemo(() => {
-    const occurrences = new Map<string, number>();
-    const seenTurns = new Set<string>();
-    const markers: ChatPositionMarker[] = [];
-    const steeringAnchorsByOwner = new Map<string, Map<string, string>>();
-    const responsesByTurn = new Map<string, Extract<ConversationItem, { type: "agent" }>>();
-    for (const item of conversationItems) {
-      if (item.type === "agent" && item.response.clientTurnId) {
-        const last = processRounds.get(item)?.last;
-        responsesByTurn.set(item.response.clientTurnId, last?.type === "agent" ? last : item);
-      }
-    }
-    const addUser = (user: Extract<ConversationItem, { type: "user" | "question_answer" }>, key: string, reveal?: ChatPositionMarker["reveal"]) => {
-      if (user.text.trim() === "<task-notification-trigger/>") return;
-      const turn = user.type === "user" ? user.clientTurnId || user.id : user.id;
-      if (seenTurns.has(turn)) return;
-      seenTurns.add(turn);
-      const preview = user.text.replace(/\s+/g, " ").trim();
-      const response = user.type === "user" ? responsesByTurn.get(turn) : undefined;
-      markers.push({ id: user.id, key, reveal, preview: preview.length > 96 ? `${preview.slice(0, 95)}…` : preview,
-        getAssistantPreview: response ? () => {
-          const text = agentReplyPreviewText(responseWithItemTimeline(response)).trim();
-          return text.length > 600 ? `${text.slice(0, 599)}…` : text;
-        } : undefined,
-      });
-    };
-    for (const item of conversationItems) {
-      const renderKey = conversationItemRenderKey(item, conversationRenderScope, occurrences);
-      if (item.type === "user" || item.type === "question_answer") {
-        addUser(item, renderKey);
-        continue;
-      }
-      const turnId = item.type === "agent" ? item.response.clientTurnId : item.type === "streaming" ? item.clientTurnId : "";
-      const initialUser = turnId ? steeringProjection.initialUsersByTurnId.get(turnId) : undefined;
-      if (initialUser) {
-        addUser(initialUser, conversationItemRenderKey(initialUser, conversationRenderScope, occurrences));
-      }
-      const turnMessages = [
-        ...(item.type === "agent" || item.type === "streaming" ? steeringProjection.messagesByTurn.get(item) || [] : []),
-        ...(turnId ? steeringProjection.questionMessages.get(turnId) || [] : []).filter(message => message.kind === "answer").map(message => message.answer),
-      ].sort((a, b) => conversationItemStart(a) - conversationItemStart(b));
-      if (turnMessages.length) {
-        const anchors = new Map<string, string>();
-        const reveal = () => {
-          historyScrollRef.current?.querySelector<HTMLElement>(`[data-chat-nav-anchor="${CSS.escape(renderKey)}"]`)?.scrollIntoView({ block: "center" });
-          const round = processRounds.get(item);
-          if (round) setExpandedProcesses((current) => ({ ...current, [round.key]: true }));
-          setSteeringReveal((current) => ({ ownerKey: renderKey, sequence: (current?.sequence ?? 0) + 1 }));
-          return () => setSteeringReveal(undefined);
-        };
-        for (const message of turnMessages) {
-          if (message.type === "question_answer") {
-            addUser(message, message.id);
-            continue;
-          }
-          const key = `${renderKey}:steer:${message.id}`;
-          anchors.set(message.id, key);
-          addUser(message, key, reveal);
-        }
-        steeringAnchorsByOwner.set(renderKey, anchors);
-      }
-    }
-    if (indexedNavigation) {
-      const visible = new Map(markers.map(marker => [marker.id, marker]));
-      const all = indexedNavigation.map(turn => {
-        const current = visible.get(turn.id);
-        visible.delete(turn.id);
-        return current || { ...turn, key: turn.id, offscreen: true };
-      });
-      return {navigationMarkers: [...all, ...visible.values()], steeringAnchorsByOwner};
-    }
-    return { navigationMarkers: markers, steeringAnchorsByOwner };
-  }, [conversationItems, conversationRenderScope, indexedNavigation, steeringProjection.initialUsersByTurnId, steeringProjection.messagesByTurn, steeringProjection.questionMessages, processRounds]);
-  const historyScrollRef = useRef<HTMLDivElement | null>(null);
-  const [historyScroller, setHistoryScroller] = useState<HTMLDivElement | null>(null);
-  const setHistoryScrollNode = useCallback((node: HTMLDivElement | null) => {
-    historyScrollRef.current = node;
-    setHistoryScroller(node);
-  }, []);
-  const localViewportRef = useRef<TranscriptViewportHandle>(null);
-  const viewportRef = conversationViewportRef ?? localViewportRef;
-  const [deepLinkHighlight, setDeepLinkHighlight] = useState<{ chatId: string; messageId: string; sequence: number } | null>(null);
-  const deepLinkHighlightTimer = useRef<number | null>(null);
-  const deepLinkHighlightTarget = useRef<HTMLElement | null>(null);
-  const deepLinkHighlightOriginalClass = useRef<string | null>(null);
-  const deepLinkHighlightOriginalData = useRef<string | null>(null);
-  const deepLinkAnchorMissingCallback = useRef(onDeepLinkAnchorMissing);
-  deepLinkAnchorMissingCallback.current = onDeepLinkAnchorMissing;
-  const clearDeepLinkHighlightTarget = () => {
-    if (!deepLinkHighlightTarget.current) return;
-    deepLinkHighlightTarget.current.className = deepLinkHighlightOriginalClass.current || "";
-    if (deepLinkHighlightOriginalData.current === null) delete deepLinkHighlightTarget.current.dataset.deepLinkHighlight;
-    else deepLinkHighlightTarget.current.dataset.deepLinkHighlight = deepLinkHighlightOriginalData.current;
-    deepLinkHighlightTarget.current = null;
-    deepLinkHighlightOriginalClass.current = null;
-    deepLinkHighlightOriginalData.current = null;
-  };
-  useEffect(() => {
-    const anchor = deepLinkAnchor;
-    if (!anchor || anchor.chatId !== sessionHandoffSourceChatId || conversationPending || !historyScroller) {
-      setDeepLinkHighlight(null);
-      return;
-    }
-    let frame = 0;
-    let attempts = 0;
-    let highlighted: HTMLElement | null = null;
-    const reveal = () => {
-      const target = historyScroller.querySelector<HTMLElement>(`[data-conversation-item-id="${CSS.escape(anchor.messageId)}"]`);
-      if (!target) {
-        const scrolling = attempts > 0 || viewportRef.current?.scrollToMessage(anchor.messageId);
-        if (scrolling && ++attempts <= 30) {
-          frame = requestAnimationFrame(reveal);
-          return;
-        }
-        setDeepLinkHighlight(null);
-        deepLinkAnchorMissingCallback.current?.();
-        return;
-      }
-      if (!onRevealDeepLinkItem?.(anchor.messageId)) target.scrollIntoView({ block: "center", behavior: "smooth" });
-      clearDeepLinkHighlightTarget();
-      highlighted = target;
-      deepLinkHighlightTarget.current = target;
-      deepLinkHighlightOriginalClass.current = target.className;
-      deepLinkHighlightOriginalData.current = target.dataset.deepLinkHighlight ?? null;
-      target.dataset.deepLinkHighlight = "true";
-      target.classList.add("rounded-md", "ring-2", "ring-accent", "ring-offset-2", "ring-offset-background");
-      setDeepLinkHighlight(anchor);
-      if (deepLinkHighlightTimer.current !== null) window.clearTimeout(deepLinkHighlightTimer.current);
-      deepLinkHighlightTimer.current = window.setTimeout(() => {
-        deepLinkHighlightTimer.current = null;
-        if (deepLinkHighlightTarget.current === target) clearDeepLinkHighlightTarget();
-        setDeepLinkHighlight(current => current?.sequence === anchor.sequence && current.chatId === anchor.chatId ? null : current);
-      }, 1800);
-    };
-    reveal();
-    return () => {
-      cancelAnimationFrame(frame);
-      if (deepLinkHighlightTimer.current !== null) window.clearTimeout(deepLinkHighlightTimer.current);
-      deepLinkHighlightTimer.current = null;
-      if (deepLinkHighlightTarget.current === highlighted) clearDeepLinkHighlightTarget();
-    };
-  }, [conversationPending, deepLinkAnchor?.chatId, deepLinkAnchor?.messageId, deepLinkAnchor?.sequence,
-    sessionHandoffSourceChatId, onRevealDeepLinkItem, historyScroller, viewportRef]);
-  useEffect(() => () => {
-    if (deepLinkHighlightTimer.current !== null) window.clearTimeout(deepLinkHighlightTimer.current);
-    clearDeepLinkHighlightTarget();
-  }, []);
+  const { navigationMarkers, steeringAnchorsByOwner, steeringReveal } = useChatTurnMarkers(
+    conversationItems, conversationRenderScope, indexedNavigation, steeringProjection, processRounds, expandProcess,
+  );
   const questionCapturePreviews = (question: AgentQuestion) => readOnlyHistory ? [] : capturePreviewsForQuestion(question, conversationItems);
   const questionResourceImageContext = (question: AgentQuestion) => {
     const capturePreviews = questionCapturePreviews(question);
@@ -971,6 +827,265 @@ export function ChatWorkspace({
   ) : null;
 
   const visibleCompaction = chatCompactionStatusForDisplay(compaction, conversation);
+  function renderHistoryRows() {
+    const conversationItemKeyOccurrences = new Map<string, number>();
+    const shownStandaloneQuestionIds = new Set<string>();
+    const renderInitialUserNode = (initialUser: Extract<ConversationItem, { type: "user" }>) => (
+      <div data-chat-nav-anchor={conversationItemRenderKey(initialUser, conversationRenderScope, conversationItemKeyOccurrences)} data-conversation-item-id={initialUser.id} data-turn-initial-user>
+        <ConversationCard
+          item={initialUser}
+          onOpenChatById={onOpenChatById}
+          lookupChatTitle={lookupChatTitle}
+          attachmentPayloads={attachmentPayloads}
+          canRetry={!initialUser.forkInherited && !sending && queued.length === 0 && initialUser.id === latestRetryableItemId}
+          canEdit={!initialUser.forkInherited && initialUser.id === latestEditableUserItemId}
+          editing={!initialUser.forkInherited && editingItemId === initialUser.id}
+          editingText={editingText}
+          editSaveDisabledReason={editSaveDisabledReason || (sending || queued.length > 0 ? t("chat.cannotActionWhileRunning") : "")}
+          editingAttachments={editingAttachments}
+          onEditTextChange={onEditItemChangeText}
+          onEditAttachmentRemove={onEditItemRemoveAttachment}
+          onCopyItem={onCopyItem}
+          onRetryItem={onRetryItem}
+          onEditItem={onEditItem}
+          onEditItemSave={onEditItemSave}
+          onEditItemCancel={onEditItemCancel}
+        />
+      </div>
+    );
+    const buildRoundSharedProcess = (round: ChatProcessRound, managedByContainer: boolean) => {
+      const live = round.last.type === "streaming" && runtimeTurnActivityStatus(runtimeRuns,
+        round.last.sessionId || runtimeSessionId, round.last.clientTurnId) !== false;
+      const open = live || Boolean(expandedProcesses[round.key]);
+      const waiting = round.last.type === "agent" && Boolean(automaticTurnWaitStage(round.last.response, subAgentTasks || [], runtimeRuns));
+      let shared = sharedRounds.get(round);
+      if (!shared || shared.header.open !== open || shared.header.live !== live
+        || shared.header.waiting !== waiting || shared.header.managedByContainer !== managedByContainer) {
+        const key = round.key;
+        const header: SharedTurnProcess = {
+          first: true, last: false, live, open, waiting, failures: round.failures, elapsedSeconds: round.elapsedSeconds,
+          liveStartedAt: live ? round.liveStartedAt : undefined, managedByContainer,
+          onOpenChange: nextOpen => setExpandedProcesses(current => ({ ...current, [key]: nextOpen })),
+        };
+        shared = {header, segments: round.members.map((item, segmentIndex) => ({
+          ...header, first: item === round.first, last: item === round.last, segmentIndex, segmentCount: round.members.length,
+        }))};
+        sharedRounds.set(round, shared);
+      }
+      return shared;
+    };
+    const renderConversationEntry = (
+      item: ConversationItem,
+      itemIndex: number,
+      options?: {
+        roundSharedProcess?: SharedTurnProcess;
+        suppressInitialUser?: boolean;
+        suppressTopBoundaries?: boolean;
+      },
+    ) => {
+      const questionAlreadyShown = item.type === "question_answer" && Boolean(item.question)
+        && !questionOwnership.shouldRenderStandalonePrompt(item.questionId, shownStandaloneQuestionIds);
+      if (item.type === "question_answer" && item.question && item.selectedOptionId !== "skip" && !questionAlreadyShown) {
+        shownStandaloneQuestionIds.add(item.questionId);
+      }
+      const roundStartedAt = options?.suppressTopBoundaries ? undefined : roundDateSeparators.get(item);
+      const round = processRounds.get(item);
+      const taskId = taskProjection.taskIdByItem.get(item);
+      const previous = conversationItems[itemIndex - 1];
+      const taskContinuation = !options?.roundSharedProcess && previous && taskProjection.taskIdByItem.get(previous) === taskId;
+      const renderKey = conversationItemRenderKey(item, conversationRenderScope, conversationItemKeyOccurrences);
+      if (item.type === "handoff_card") {
+        return (
+          <div key={renderKey} data-chat-nav-anchor={renderKey} data-conversation-item-id={item.id} data-chat-viewport-mounted
+            data-fork-inherited={item.forkInherited || undefined}
+            data-initial-handoff={item.initialHandoff || undefined}
+            {...historyInteraction}>
+            {!options?.suppressTopBoundaries && itemIndex === firstOwnItem ? forkBoundary : null}
+            {roundStartedAt !== undefined ? <MessageDateSeparator timestamp={roundStartedAt} /> : null}
+            <SessionHandoffCard
+              readOnly={readOnlyHistory || item.forkInherited || item.initialHandoff}
+              initialSource={item.initialHandoff ? item.handoffSource ?? "harness" : undefined}
+              onOpenSource={onOpenChatById}
+              handoff={{
+                id: item.handoffId,
+                status: item.status || "pending_review",
+                kind: item.kind,
+                source_chat_id: item.sourceChatId || "",
+                target_chat_id: item.targetChatId || "",
+                source_revision: item.sourceRevision || 0,
+                target_revision: item.targetRevision || 0,
+                revision: 0,
+                payloadDigest: item.payloadDigest,
+                summary: typeof item.summary?.goal === "string" ? item.summary.goal : undefined,
+              }}
+              onAccept={() => onAcceptHandoff?.(item.handoffId)}
+              onDismiss={() => onDismissHandoff?.(item.handoffId)}
+              onPause={() => onPauseHandoff?.(item.handoffId)}
+              onResume={() => onResumeHandoff?.(item.handoffId)}
+              onReply={(text) => onReplyHandoff?.(item.handoffId, text)}
+              busy={handoffBusyId === item.handoffId}
+            />
+          </div>
+        );
+      }
+      const liveAgent = !item.forkInherited && item.type === "agent" && isLiveTurn(item);
+      const approval = !readOnlyHistory && liveAgent ? pendingApprovalForResponse(item.response) : null;
+      const turnId = item.type === "agent" ? item.response.clientTurnId : item.type === "streaming" ? item.clientTurnId : "";
+      const turnSessionId = runtimeSessionId || (item.type === "agent" ? item.response.sessionId || item.response.session_id : "");
+      const runtimeActive = turnId && turnSessionId ? runtimeTurnActivityStatus(runtimeRuns, turnSessionId, turnId) : undefined;
+      const questionRuntime = isExternalRuntimeStream(item)
+        ? projectedAgentQuestions.find((question) => question.blocking !== false
+          && question.runtimeContinuation?.clientTurnId === turnId
+          && (question.runtimeContinuation?.sessionId || question.sessionId) === turnSessionId)
+        : undefined;
+      // While another request is working, a queued answer has no activity of its own to render.
+      if (item.type === "streaming" && !item.turnId && questionRuntime?.runtimeContinuation?.status === "queued"
+        && !item.phase && !item.text && !item.timeline?.length
+        && (sending || runtimeRuns.some((run) => run.sessionId === turnSessionId
+          && run.clientTurnId !== turnId && run.startedAt && isActiveRuntimeRunStatus(run.status)))) return null;
+      const itemRuntimeActive = item.type === "streaming" && !isExternalRuntimeStream(item) ? undefined
+        : runtimeActive ?? (questionRuntime && questionContinuationDisplay(questionRuntime) === "active");
+      const automaticWait = item.type === "agent" ? automaticTurnWaitStage(item.response, subAgentTasks || [], runtimeRuns) : null;
+      const sharedProcess = options?.roundSharedProcess ?? (round ? buildRoundSharedProcess(round, false)
+        .segments[round.members.indexOf(item as ChatProcessRound["members"][number])] : undefined);
+      const questionPreparing = questionRuntime
+        && (runtimeActive === undefined || questionRuntime.runtimeContinuation?.status === "queued");
+      const initialUser = !options?.suppressInitialUser && turnId ? steeringProjection.initialUsersByTurnId.get(turnId) : undefined;
+      const initialNode = initialUser ? renderInitialUserNode(initialUser) : undefined;
+      const capturedOperation = !item.forkInherited && item.type === "agent"
+        ? matchPathToSkillRuntimeOperation(item.response, runtimeRuns)
+        : null;
+      const forkOwnerTurnId = item.type === "agent" ? turnId || item.response.turnId || item.response.turn_id : undefined;
+      const turnPendingQuestionId = item.type === "streaming"
+        ? pendingQuestionPrompts.find((question) => (
+          (question.originClientTurnId && question.originClientTurnId === item.clientTurnId)
+          || (question.originTurnId && item.turnId && question.originTurnId === item.turnId)
+        ))?.questionId
+        : undefined;
+      return (
+        <div key={renderKey} data-chat-viewport-mounted
+          data-chat-nav-anchor={renderKey} data-conversation-item-id={item.id}
+
+          data-fork-inherited={item.forkInherited || undefined}
+          {...historyInteraction}
+          tabIndex={item.type === "agent" ? -1 : undefined}
+          className={item.type === "agent" ? "rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring" : undefined}
+          data-chat-task={taskId} data-chat-task-continuation={taskContinuation || undefined}
+          style={taskContinuation ? { marginTop: "0.75rem" } : undefined}>
+          {!options?.suppressTopBoundaries && itemIndex === firstOwnItem ? forkBoundary : null}
+          {roundStartedAt !== undefined ? <MessageDateSeparator timestamp={roundStartedAt} /> : null}
+          <ConversationCard
+            item={item}
+            developerOptionsEnabled={developerOptionsEnabled}
+            sharedProcess={sharedProcess}
+            historyTimelinePage={readOnlyHistory ? undefined : historyTimelinePageFor?.(item)}
+            timelineQuestions={turnId ? steeringProjection.questionMessages.get(turnId) : undefined}
+            activeSubAgentEvents={activeSubAgentEvents}
+            automaticWait={automaticWait}
+            retiredLoopPause={item.type === "agent" && Boolean(turnId) && retiredLoopPauses.has(turnId)}
+            onOpenSubAgent={onOpenSubAgent}
+            runtimeActive={itemRuntimeActive}
+            questionAlreadyShown={questionAlreadyShown}
+            suppressedQuestionNoticeIds={questionOwnership.suppressedNoticeQuestionIds}
+            streamingStatus={item.type === "streaming" ? {
+              preparing: Boolean(questionPreparing),
+              suppressed: questionOwnership.shouldSuppressStreamingHeartbeat(turnPendingQuestionId),
+            } : undefined}
+            pendingQuestions={item.forkInherited ? undefined : pendingQuestionsByOrigin.get(item)}
+            inlineActionQuestionIds={inlineActionQuestionIds}
+            renderQuestionEntry={renderQuestionEntry}
+            onOpenChatById={onOpenChatById}
+            lookupChatTitle={lookupChatTitle}
+            interleavedUserMessages={item.type === "agent" || item.type === "streaming" ? steeringProjection.messagesByTurn.get(item) : undefined}
+            steeringNavAnchorKeys={steeringAnchorsByOwner.get(renderKey)}
+            steeringRevealSequence={steeringReveal?.ownerKey === renderKey ? steeringReveal.sequence : undefined}
+            initialUserContent={initialNode}
+            chatResourceImageContext={!readOnlyHistory && resourceImageEndpoint && resourceChatId && resourceProjectPath ? {
+              endpoint: resourceImageEndpoint,
+              chatId: resourceChatId,
+              projectPath: resourceProjectPath,
+            } : undefined}
+            attachmentPayloads={attachmentPayloads}
+            approval={approval}
+            hidePendingApproval={!liveAgent}
+            approvalAction={approval ? approvalActions[approval.id] : undefined}
+            approvalRuns={runtimeRuns}
+            canRetry={!item.forkInherited && !sending && queued.length === 0 && item.id === latestRetryableItemId}
+            canEdit={!item.forkInherited && item.id === latestEditableUserItemId}
+            editing={!item.forkInherited && editingItemId === item.id}
+            editingText={editingText}
+            editSaveDisabledReason={editSaveDisabledReason || (sending || queued.length > 0 ? t("chat.cannotActionWhileRunning") : "")}
+            editingAttachments={editingAttachments}
+            onEditTextChange={onEditItemChangeText}
+            onEditAttachmentRemove={onEditItemRemoveAttachment}
+            onCopyItem={onCopyItem}
+            onForkItem={item.type === "agent" && (!forkOwnerTurnId || turnOrigins.get(forkOwnerTurnId) === item) ? onForkItem : undefined}
+            onRetryItem={onRetryItem}
+            onEditItem={onEditItem}
+            onEditItemSave={onEditItemSave}
+            onEditItemCancel={onEditItemCancel}
+            onApprove={onApprove}
+            onReject={onReject}
+            onModifyApproval={onModifyApproval}
+            onOpenDoctor={onOpenDoctor}
+            saveOperationSummary={capturedOperation?.summary}
+            saveOperationTool={capturedOperation?.tool}
+            onSaveOperationAsSkill={onSaveOperationAsSkill}
+          />
+        </div>
+      );
+    };
+    const blockElements = layoutBlocks.map((block) => {
+      if (block.type === "item") {
+        return renderConversationEntry(block.item, block.index);
+      }
+      const firstEntry = block.entries[0];
+      const firstRoundStartedAt = roundDateSeparators.get(firstEntry.item);
+      const shared = buildRoundSharedProcess(block.round, true);
+      const roundHeaderProcess = shared.header;
+      const firstTurnId = block.round.first.type === "agent"
+        ? block.round.first.response.clientTurnId
+        : block.round.first.clientTurnId;
+      const firstInitialUser = firstTurnId ? steeringProjection.initialUsersByTurnId.get(firstTurnId) : undefined;
+      return (
+        <section
+          key={`round:${conversationRenderScope}:${block.round.key}`}
+          data-chat-process-round={block.round.key}
+          data-chat-process-round-open={roundHeaderProcess.open || undefined}
+          className="space-y-3"
+        >
+          {firstEntry.index === firstOwnItem ? forkBoundary : null}
+          {firstRoundStartedAt !== undefined ? <MessageDateSeparator timestamp={firstRoundStartedAt} /> : null}
+          {firstInitialUser ? renderInitialUserNode(firstInitialUser) : null}
+          <SharedTurnProcessHeader process={roundHeaderProcess} />
+          <div className="space-y-3" data-chat-process-round-rail>
+            {block.entries.map((entry, entryPos) => renderConversationEntry(entry.item, entry.index, {
+              roundSharedProcess: entry.segmentIndex !== undefined
+                ? shared.segments[entry.segmentIndex] : undefined,
+              suppressInitialUser: entryPos === 0,
+              suppressTopBoundaries: entryPos === 0,
+            }))}
+          </div>
+        </section>
+      );
+    });
+    return blockElements.flatMap((element, index) => {
+      if (!element) return [];
+      const block = layoutBlocks[index];
+      const items = block.type === "item" ? [block.item] : block.entries.map(({ item }) => item);
+      const messageIds = items.flatMap(item => {
+        if (item.type !== "agent" && item.type !== "streaming") return [item.id];
+        const turnId = item.type === "agent" ? item.response.clientTurnId : item.clientTurnId;
+        const initial = turnId && steeringProjection.initialUsersByTurnId.get(turnId);
+        const steering = steeringProjection.messagesByTurn.get(item) ?? [];
+        const questions = turnId ? steeringProjection.questionMessages.get(turnId) ?? [] : [];
+        return [item.id, ...(initial ? [initial.id] : []), ...steering.map(message => message.id),
+          ...questions.filter(message => message.kind === "answer").map(message => message.answer.id)];
+      });
+      return [{ key: String(element.key), element, messageIds }];
+    });
+  }
+
   const hasHistory = conversation.length > 0;
   const forkBoundary = forkedFromChatId ? (
     <ChatForkBoundary parentId={forkedFromChatId} forkPointMessageId={forkPointMessageId} onOpenParent={onOpenChatById}
@@ -1027,321 +1142,27 @@ export function ChatWorkspace({
           </div>
         </div>
       ) : (
-      <div className="relative min-h-0 flex-1">
-        <ChatPositionRail
-          markers={navigationMarkers} onLoadTurn={onLoadNavigationTurn} onPreviewTurn={onPreviewNavigationTurn}
-          scrollContainerRef={historyScrollRef}
-          onRevealTurn={id => Boolean(viewportRef.current?.scrollToMessage(id, "start"))}
-          scopeKey={conversationRenderScope}
+        <ChatHistoryViewport
+          scopeKey={conversationRenderScope} markers={navigationMarkers}
+          onLoadTurn={onLoadNavigationTurn} onPreviewTurn={onPreviewNavigationTurn}
+          deepLinkAnchor={conversationPending ? undefined : deepLinkAnchor}
+          onDeepLinkAnchorMissing={onDeepLinkAnchorMissing} onRevealConversationItem={onRevealConversationItem}
+          conversationEndRef={conversationEndRef} conversationViewportRef={conversationViewportRef}
+          onConversationMouseUp={readOnlyHistory ? undefined : onConversationMouseUp}
+          onConversationScroll={onConversationScroll} showScrollToBottom={showScrollToBottom}
+          onScrollToBottom={onScrollToBottom} footer={firstOwnItem < 0 ? forkBoundary : null}
+          header={
+            <BackgroundGoalCatchUpCard
+              deliveries={backgroundGoalDeliveries}
+              providerWarnings={backgroundGoalProviderWarnings}
+              onRendered={readOnlyHistory ? undefined : onBackgroundGoalCatchUpRendered}
+              onProviderWarningsRendered={readOnlyHistory ? undefined : onBackgroundGoalProviderWarningsRendered}
+              onDismiss={onBackgroundGoalCatchUpDismiss}
+            />
+          }
+          rows={renderHistoryRows()}
         />
-        <div
-          ref={setHistoryScrollNode}
-          className="app-scrollbar h-full overflow-auto pl-7 pr-4 py-5 md:pl-8 md:pr-6 md:py-6"
-          data-chat-history-scroll
-          style={{ overflowAnchor: "none" }}
-          tabIndex={0}
-          onMouseUp={readOnlyHistory ? undefined : event => {
-            if (event.button === 0) onConversationMouseUp();
-          }}
-          onScroll={(event) => onConversationScroll(event.currentTarget)}
-          onWheel={(event) => {
-            if (event.defaultPrevented || event.ctrlKey || event.shiftKey) return;
-            const node = event.currentTarget;
-            if (event.deltaY < 0 && node.scrollTop <= 0) onConversationScroll(node, "older");
-            if (event.deltaY > 0 && node.scrollHeight - node.clientHeight - node.scrollTop < 1) onConversationScroll(node, "newer");
-          }}
-        >
-          <div className="mx-auto max-w-3xl space-y-6">
-          <BackgroundGoalCatchUpCard
-            deliveries={backgroundGoalDeliveries}
-            providerWarnings={backgroundGoalProviderWarnings}
-            onRendered={readOnlyHistory ? undefined : onBackgroundGoalCatchUpRendered}
-            onProviderWarningsRendered={readOnlyHistory ? undefined : onBackgroundGoalProviderWarningsRendered}
-            onDismiss={onBackgroundGoalCatchUpDismiss}
-          />
-          {(() => {
-            const shownStandaloneQuestionIds = new Set<string>();
-            const renderInitialUserNode = (initialUser: Extract<ConversationItem, { type: "user" }>) => (
-              <div data-chat-nav-anchor={conversationItemRenderKey(initialUser, conversationRenderScope, conversationItemKeyOccurrences)} data-conversation-item-id={initialUser.id} data-turn-initial-user>
-                <ConversationCard
-                  item={initialUser}
-                  onOpenChatById={onOpenChatById}
-                  lookupChatTitle={lookupChatTitle}
-                  attachmentPayloads={attachmentPayloads}
-                  canRetry={!initialUser.forkInherited && !sending && queued.length === 0 && initialUser.id === latestRetryableItemId}
-                  canEdit={!initialUser.forkInherited && initialUser.id === latestEditableUserItemId}
-                  editing={!initialUser.forkInherited && editingItemId === initialUser.id}
-                  editingText={editingText}
-                  editSaveDisabledReason={editSaveDisabledReason || (sending || queued.length > 0 ? t("chat.cannotActionWhileRunning") : "")}
-                  editingAttachments={editingAttachments}
-                  onEditTextChange={onEditItemChangeText}
-                  onEditAttachmentRemove={onEditItemRemoveAttachment}
-                  onCopyItem={onCopyItem}
-                  onRetryItem={onRetryItem}
-                  onEditItem={onEditItem}
-                  onEditItemSave={onEditItemSave}
-                  onEditItemCancel={onEditItemCancel}
-                />
-              </div>
-            );
-            const buildRoundSharedProcess = (round: ChatProcessRound, managedByContainer: boolean) => {
-              const live = round.last.type === "streaming" && runtimeTurnActivityStatus(runtimeRuns,
-                round.last.sessionId || runtimeSessionId, round.last.clientTurnId) !== false;
-              const open = live || Boolean(expandedProcesses[round.key]);
-              const waiting = round.last.type === "agent" && Boolean(automaticTurnWaitStage(round.last.response, subAgentTasks || [], runtimeRuns));
-              let shared = sharedRounds.get(round);
-              if (!shared || shared.header.open !== open || shared.header.live !== live
-                || shared.header.waiting !== waiting || shared.header.managedByContainer !== managedByContainer) {
-                const key = round.key;
-                const header: SharedTurnProcess = {
-                  first: true, last: false, live, open, waiting, failures: round.failures, elapsedSeconds: round.elapsedSeconds,
-                  liveStartedAt: live ? round.liveStartedAt : undefined, managedByContainer,
-                  onOpenChange: nextOpen => setExpandedProcesses(current => ({ ...current, [key]: nextOpen })),
-                };
-                shared = {header, segments: round.members.map((item, segmentIndex) => ({
-                  ...header, first: item === round.first, last: item === round.last, segmentIndex, segmentCount: round.members.length,
-                }))};
-                sharedRounds.set(round, shared);
-              }
-              return shared;
-            };
-            const renderConversationEntry = (
-              item: ConversationItem,
-              itemIndex: number,
-              options?: {
-                roundSharedProcess?: SharedTurnProcess;
-                suppressInitialUser?: boolean;
-                suppressTopBoundaries?: boolean;
-              },
-            ) => {
-              const questionAlreadyShown = item.type === "question_answer" && Boolean(item.question)
-                && !questionOwnership.shouldRenderStandalonePrompt(item.questionId, shownStandaloneQuestionIds);
-              if (item.type === "question_answer" && item.question && item.selectedOptionId !== "skip" && !questionAlreadyShown) {
-                shownStandaloneQuestionIds.add(item.questionId);
-              }
-              const roundStartedAt = options?.suppressTopBoundaries ? undefined : roundDateSeparators.get(item);
-              const round = processRounds.get(item);
-              const taskId = taskProjection.taskIdByItem.get(item);
-              const previous = conversationItems[itemIndex - 1];
-              const taskContinuation = !options?.roundSharedProcess && previous && taskProjection.taskIdByItem.get(previous) === taskId;
-              const renderKey = conversationItemRenderKey(item, conversationRenderScope, conversationItemKeyOccurrences);
-              if (item.type === "handoff_card") {
-                return (
-                  <div key={renderKey} data-chat-nav-anchor={renderKey} data-conversation-item-id={item.id} data-chat-viewport-mounted
-                    data-deep-link-highlight={deepLinkHighlight?.chatId === sessionHandoffSourceChatId && deepLinkHighlight.messageId === item.id || undefined} data-fork-inherited={item.forkInherited || undefined}
-                    data-initial-handoff={item.initialHandoff || undefined}
-                    className={deepLinkHighlight?.chatId === sessionHandoffSourceChatId && deepLinkHighlight.messageId === item.id ? "rounded-md ring-2 ring-accent ring-offset-2 ring-offset-background" : undefined}
-                    {...historyInteraction}>
-                    {!options?.suppressTopBoundaries && itemIndex === firstOwnItem ? forkBoundary : null}
-                    {roundStartedAt !== undefined ? <MessageDateSeparator timestamp={roundStartedAt} /> : null}
-                    <SessionHandoffCard
-                      readOnly={readOnlyHistory || item.forkInherited || item.initialHandoff}
-                      initialSource={item.initialHandoff ? item.handoffSource ?? "harness" : undefined}
-                      onOpenSource={onOpenChatById}
-                      handoff={{
-                        id: item.handoffId,
-                        status: item.status || "pending_review",
-                        kind: item.kind,
-                        source_chat_id: item.sourceChatId || "",
-                        target_chat_id: item.targetChatId || "",
-                        source_revision: item.sourceRevision || 0,
-                        target_revision: item.targetRevision || 0,
-                        revision: 0,
-                        payloadDigest: item.payloadDigest,
-                        summary: typeof item.summary?.goal === "string" ? item.summary.goal : undefined,
-                      }}
-                      onAccept={() => onAcceptHandoff?.(item.handoffId)}
-                      onDismiss={() => onDismissHandoff?.(item.handoffId)}
-                      onPause={() => onPauseHandoff?.(item.handoffId)}
-                      onResume={() => onResumeHandoff?.(item.handoffId)}
-                      onReply={(text) => onReplyHandoff?.(item.handoffId, text)}
-                      busy={handoffBusyId === item.handoffId}
-                    />
-                  </div>
-                );
-              }
-              const liveAgent = !item.forkInherited && item.type === "agent" && isLiveTurn(item);
-              const approval = !readOnlyHistory && liveAgent ? pendingApprovalForResponse(item.response) : null;
-              const turnId = item.type === "agent" ? item.response.clientTurnId : item.type === "streaming" ? item.clientTurnId : "";
-              const turnSessionId = runtimeSessionId || (item.type === "agent" ? item.response.sessionId || item.response.session_id : "");
-              const runtimeActive = turnId && turnSessionId ? runtimeTurnActivityStatus(runtimeRuns, turnSessionId, turnId) : undefined;
-              const questionRuntime = isExternalRuntimeStream(item)
-                ? projectedAgentQuestions.find((question) => question.blocking !== false
-                  && question.runtimeContinuation?.clientTurnId === turnId
-                  && (question.runtimeContinuation?.sessionId || question.sessionId) === turnSessionId)
-                : undefined;
-              // While another request is working, a queued answer has no activity of its own to render.
-              if (item.type === "streaming" && !item.turnId && questionRuntime?.runtimeContinuation?.status === "queued"
-                && !item.phase && !item.text && !item.timeline?.length
-                && (sending || runtimeRuns.some((run) => run.sessionId === turnSessionId
-                  && run.clientTurnId !== turnId && run.startedAt && isActiveRuntimeRunStatus(run.status)))) return null;
-              const itemRuntimeActive = item.type === "streaming" && !isExternalRuntimeStream(item) ? undefined
-                : runtimeActive ?? (questionRuntime && questionContinuationDisplay(questionRuntime) === "active");
-              const automaticWait = item.type === "agent" ? automaticTurnWaitStage(item.response, subAgentTasks || [], runtimeRuns) : null;
-              const sharedProcess = options?.roundSharedProcess ?? (round ? buildRoundSharedProcess(round, false)
-                .segments[round.members.indexOf(item as ChatProcessRound["members"][number])] : undefined);
-              const questionPreparing = questionRuntime
-                && (runtimeActive === undefined || questionRuntime.runtimeContinuation?.status === "queued");
-              const initialUser = !options?.suppressInitialUser && turnId ? steeringProjection.initialUsersByTurnId.get(turnId) : undefined;
-              const initialNode = initialUser ? renderInitialUserNode(initialUser) : undefined;
-              const capturedOperation = !item.forkInherited && item.type === "agent"
-                ? matchPathToSkillRuntimeOperation(item.response, runtimeRuns)
-                : null;
-              const forkOwnerTurnId = item.type === "agent" ? turnId || item.response.turnId || item.response.turn_id : undefined;
-              const turnPendingQuestionId = item.type === "streaming"
-                ? pendingQuestionPrompts.find((question) => (
-                  (question.originClientTurnId && question.originClientTurnId === item.clientTurnId)
-                  || (question.originTurnId && item.turnId && question.originTurnId === item.turnId)
-                ))?.questionId
-                : undefined;
-              return (
-                <div key={renderKey} data-chat-viewport-mounted
-                  data-chat-nav-anchor={renderKey} data-conversation-item-id={item.id}
-                  data-deep-link-highlight={deepLinkHighlight?.chatId === sessionHandoffSourceChatId && deepLinkHighlight.messageId === item.id || undefined}
-                  data-fork-inherited={item.forkInherited || undefined}
-                  {...historyInteraction}
-                  tabIndex={item.type === "agent" ? -1 : undefined}
-                  className={`${item.type === "agent" ? "rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring" : ""} ${deepLinkHighlight?.chatId === sessionHandoffSourceChatId && deepLinkHighlight.messageId === item.id ? "rounded-md ring-2 ring-accent ring-offset-2 ring-offset-background" : ""}` || undefined}
-                  data-chat-task={taskId} data-chat-task-continuation={taskContinuation || undefined}
-                  style={taskContinuation ? { marginTop: "0.75rem" } : undefined}>
-                  {!options?.suppressTopBoundaries && itemIndex === firstOwnItem ? forkBoundary : null}
-                  {roundStartedAt !== undefined ? <MessageDateSeparator timestamp={roundStartedAt} /> : null}
-                  <ConversationCard
-                    item={item}
-                    developerOptionsEnabled={developerOptionsEnabled}
-                    sharedProcess={sharedProcess}
-                    historyTimelinePage={readOnlyHistory ? undefined : historyTimelinePageFor?.(item)}
-                    timelineQuestions={turnId ? steeringProjection.questionMessages.get(turnId) : undefined}
-                    activeSubAgentEvents={activeSubAgentEvents}
-                    automaticWait={automaticWait}
-                    retiredLoopPause={item.type === "agent" && Boolean(turnId) && retiredLoopPauses.has(turnId)}
-                    onOpenSubAgent={onOpenSubAgent}
-                    runtimeActive={itemRuntimeActive}
-                    questionAlreadyShown={questionAlreadyShown}
-                    suppressedQuestionNoticeIds={questionOwnership.suppressedNoticeQuestionIds}
-                    streamingStatus={item.type === "streaming" ? {
-                      preparing: Boolean(questionPreparing),
-                      suppressed: questionOwnership.shouldSuppressStreamingHeartbeat(turnPendingQuestionId),
-                    } : undefined}
-                    pendingQuestions={item.forkInherited ? undefined : pendingQuestionsByOrigin.get(item)}
-                    inlineActionQuestionIds={inlineActionQuestionIds}
-                    renderQuestionEntry={renderQuestionEntry}
-                    onOpenChatById={onOpenChatById}
-                    lookupChatTitle={lookupChatTitle}
-                    interleavedUserMessages={item.type === "agent" || item.type === "streaming" ? steeringProjection.messagesByTurn.get(item) : undefined}
-                    steeringNavAnchorKeys={steeringAnchorsByOwner.get(renderKey)}
-                    steeringRevealSequence={steeringReveal?.ownerKey === renderKey ? steeringReveal.sequence : undefined}
-                    initialUserContent={initialNode}
-                    chatResourceImageContext={!readOnlyHistory && resourceImageEndpoint && resourceChatId && resourceProjectPath ? {
-                      endpoint: resourceImageEndpoint,
-                      chatId: resourceChatId,
-                      projectPath: resourceProjectPath,
-                    } : undefined}
-                    attachmentPayloads={attachmentPayloads}
-                    approval={approval}
-                    hidePendingApproval={!liveAgent}
-                    approvalAction={approval ? approvalActions[approval.id] : undefined}
-                    approvalRuns={runtimeRuns}
-                    canRetry={!item.forkInherited && !sending && queued.length === 0 && item.id === latestRetryableItemId}
-                    canEdit={!item.forkInherited && item.id === latestEditableUserItemId}
-                    editing={!item.forkInherited && editingItemId === item.id}
-                    editingText={editingText}
-                    editSaveDisabledReason={editSaveDisabledReason || (sending || queued.length > 0 ? t("chat.cannotActionWhileRunning") : "")}
-                    editingAttachments={editingAttachments}
-                    onEditTextChange={onEditItemChangeText}
-                    onEditAttachmentRemove={onEditItemRemoveAttachment}
-                    onCopyItem={onCopyItem}
-                    onForkItem={item.type === "agent" && (!forkOwnerTurnId || turnOrigins.get(forkOwnerTurnId) === item) ? onForkItem : undefined}
-                    onRetryItem={onRetryItem}
-                    onEditItem={onEditItem}
-                    onEditItemSave={onEditItemSave}
-                    onEditItemCancel={onEditItemCancel}
-                    onApprove={onApprove}
-                    onReject={onReject}
-                    onModifyApproval={onModifyApproval}
-                    onOpenDoctor={onOpenDoctor}
-                    saveOperationSummary={capturedOperation?.summary}
-                    saveOperationTool={capturedOperation?.tool}
-                    onSaveOperationAsSkill={onSaveOperationAsSkill}
-                  />
-                </div>
-              );
-            };
-            const blockElements = layoutBlocks.map((block) => {
-              if (block.type === "item") {
-                return renderConversationEntry(block.item, block.index);
-              }
-              const firstEntry = block.entries[0];
-              const firstRoundStartedAt = roundDateSeparators.get(firstEntry.item);
-              const shared = buildRoundSharedProcess(block.round, true);
-              const roundHeaderProcess = shared.header;
-              const firstTurnId = block.round.first.type === "agent"
-                ? block.round.first.response.clientTurnId
-                : block.round.first.clientTurnId;
-              const firstInitialUser = firstTurnId ? steeringProjection.initialUsersByTurnId.get(firstTurnId) : undefined;
-              return (
-                <section
-                  key={`round:${conversationRenderScope}:${block.round.key}`}
-                  data-chat-process-round={block.round.key}
-                  data-chat-process-round-open={roundHeaderProcess.open || undefined}
-                  className="space-y-3"
-                >
-                  {firstEntry.index === firstOwnItem ? forkBoundary : null}
-                  {firstRoundStartedAt !== undefined ? <MessageDateSeparator timestamp={firstRoundStartedAt} /> : null}
-                  {firstInitialUser ? renderInitialUserNode(firstInitialUser) : null}
-                  <SharedTurnProcessHeader process={roundHeaderProcess} />
-                  <div className="space-y-3" data-chat-process-round-rail>
-                    {block.entries.map((entry, entryPos) => renderConversationEntry(entry.item, entry.index, {
-                      roundSharedProcess: entry.segmentIndex !== undefined
-                        ? shared.segments[entry.segmentIndex] : undefined,
-                      suppressInitialUser: entryPos === 0,
-                      suppressTopBoundaries: entryPos === 0,
-                    }))}
-                  </div>
-                </section>
-              );
-            });
-            const rows = blockElements.flatMap((element, index) => {
-              if (!element) return [];
-              const block = layoutBlocks[index];
-              const items = block.type === "item" ? [block.item] : block.entries.map(({ item }) => item);
-              const messageIds = items.flatMap(item => {
-                if (item.type !== "agent" && item.type !== "streaming") return [item.id];
-                const turnId = item.type === "agent" ? item.response.clientTurnId : item.clientTurnId;
-                const initial = turnId && steeringProjection.initialUsersByTurnId.get(turnId);
-                const steering = steeringProjection.messagesByTurn.get(item) ?? [];
-                const questions = turnId ? steeringProjection.questionMessages.get(turnId) ?? [] : [];
-                return [item.id, ...(initial ? [initial.id] : []), ...steering.map(message => message.id),
-                  ...questions.filter(message => message.kind === "answer").map(message => message.answer.id)];
-              });
-              return [{ key: String(element.key), element, messageIds }];
-            });
-            return historyScroller ? <ChatTranscriptViewport key={conversationRenderScope} ref={viewportRef}
-              rows={rows} scroller={historyScroller} /> : null;
-          })()}
-            {firstOwnItem < 0 ? forkBoundary : null}
-            <div ref={conversationEndRef} />
-          </div>
-        </div>
-      </div>
       )}
-      {hasHistory ? (
-        <div className="flex h-9 shrink-0 items-end justify-end px-5 md:px-7">
-          {showScrollToBottom ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="icon-sm" className="rounded-full bg-workspace text-muted-foreground"
-              aria-label={t("chat.scrollToBottom")}
-              data-app-tooltip={t("chat.scrollToBottom")}
-              onClick={onScrollToBottom}
-              data-chat-scroll-to-bottom
-            >
-              <ArrowDown className="h-4 w-4" />
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
       <div className="shrink-0 bg-workspace/95 px-4 pb-4 pt-2 md:px-6 md:pb-5 md:pt-2" data-chat-composer-dock data-chat-composer-has-queue={queued.length ? "" : undefined}>
         <div className="mx-auto max-w-3xl">
           {handoffSourceChatId && (

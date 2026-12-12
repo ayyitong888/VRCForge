@@ -192,7 +192,7 @@ const backend = createHttpServer(async (req, res) => {
         await new Promise(done => setTimeout(done, 150));
       }
       return respond({ ok: true, chats: selected ? fixtureChats.filter((chat) => chat.id === selected) : fixtureChats,
-        ...(["deferred-continuations", "goal-status"].includes(issue) && selected ? { itemOrder: fixtureChats.find(chat => chat.id === selected).items.map(item => item.id) } : {}),
+        ...(["deferred-continuations", "goal-status", "runtime-review"].includes(issue) && selected ? { itemOrder: fixtureChats.find(chat => chat.id === selected).items.map(item => item.id) } : {}),
         sources: [], recoveries: [], pendingChatIds: [], chatDigests, chatMetadataShapes });
     }
     return respond({ ok: true, count: 2, path: "fixture.json", chatDigests, chatMetadataShapes });
@@ -330,7 +330,7 @@ try {
     page.on("console", (message) => {
       if (message.type() === "error" && !message.text().startsWith("Failed to load resource")) console.error(message.text());
     });
-    await page.addInitScript(({ desktop, base, startupUrl, linkProjectPath, composerLinkFixture, noticeFixture, theme, palette }) => {
+    await page.addInitScript(({ desktop, base, startupUrl, linkProjectPath, composerLinkFixture, reviewFixture, noticeFixture, theme, palette }) => {
       localStorage.setItem("vrcforge_onboarded", "true");
       localStorage.setItem("vrcforge-locale", "en-US");
       localStorage.setItem("vrcforge_startup_animation", "false");
@@ -371,7 +371,7 @@ try {
             ok: true, customPaths: [linkProjectPath], customProjects: [{ path: linkProjectPath, projectType: "unity" }],
           };
           const request = args?.request || {};
-          if (composerLinkFixture && command === "save_chat_record") {
+          if ((composerLinkFixture || reviewFixture) && command === "save_chat_record") {
             const { chatId } = request.body;
             return { ok: true, chatDigests: { [chatId]: "0".repeat(64) }, chatMetadataShapes: { [chatId]: { id: true } } };
           }
@@ -406,7 +406,7 @@ try {
           return (await fetch(base + path)).json();
         },
       };
-    }, { desktop, base, startupUrl, composerLinkFixture: issue === "chat-composer-link", noticeFixture: ["composer-notification", "model-settings-entry"].includes(issue),
+    }, { desktop, base, startupUrl, composerLinkFixture: issue === "chat-composer-link", reviewFixture: issue === "runtime-review", noticeFixture: ["composer-notification", "model-settings-entry"].includes(issue),
       linkProjectPath: ["chat-links", "chat-composer-link", "app-tooltips"].includes(issue) ? chatC.projectPath : ["handoff-catalog", "sidebar"].includes(issue) ? chatA.projectPath : "",
       theme: options.theme, palette: options.palette });
     await page.route("**/*", async (route) => {
