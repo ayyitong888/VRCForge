@@ -88,13 +88,13 @@ const bundle = await build({
           <output id="scoped-error">{error}</output>
         </section>;
       }
-      function PreviewRace() {
+      function PreviewRace({ changeEndpoint }) {
         const [path, setPath] = useState("E:/A");
         const [view, setView] = useState("checkpoints");
         const { recoveryNotice, renderCheckpointWorkspace } = useCheckpointViews({
           developerOptionsEnabled: true,
-          endpoint: "http://preview.test", runtimeConnected: true, activeView: view,
-          activeProjectPath: path, setActiveView: setView, startRuntime: async () => null,
+          endpoint: changeEndpoint && path === "E:/B" ? "http://second.test" : "http://preview.test", runtimeConnected: true, activeView: view,
+          activeProjectPath: changeEndpoint ? "E:/A" : path, setActiveView: setView, startRuntime: async () => null,
           refresh: async () => {}, setError: noop,
         });
         return <section id="preview-race">
@@ -104,7 +104,7 @@ const bundle = await build({
           {view === "checkpoints" && renderCheckpointWorkspace({ canCreateAdjustment: false, onManageStorage: noop })}
         </section>;
       }
-      window.mountPreviewRace = () => createRoot(document.getElementById("root")).render(<PreviewRace />);
+      window.mountPreviewRace = changeEndpoint => createRoot(document.getElementById("root")).render(<PreviewRace changeEndpoint={changeEndpoint} />);
       function Fixture() {
         const [preview, setPreview] = useState(null);
         const controller = useCheckpointWorkspaceController({endpoint: "http://checkpoint.test", runtimeConnected: false,
@@ -419,40 +419,49 @@ try {
   await recoveryBanner.waitFor({ state: "detached" });
   assert.equal(await recoveryArea.getByTestId("recovery-state").innerText(), "partial:partial:false:true");
   assert.deepEqual(recoveryRequests, ["preview", "preview", "preview", "preview", "restore", "resolve"]);
-  const previewCalls = [];
-  let releaseA;
-  const firstPreview = new Promise(resolve => { releaseA = resolve; });
-  const checkpoint = part => ({ id: "shared", ok: true, archiveFiles: ["Assets/" + part + ".mat"] });
-  await page.route("http://preview.test/**", route => {
-    const url = new URL(route.request().url());
-    if (route.request().method() === "POST") previewCalls.push(url.pathname);
-    if (url.pathname === "/api/app/checkpoints/shared/preview") {
-      if (previewCalls.length === 1) return releaseA(route);
-      return route.fulfill({ json: { ok: true, checkpoint: checkpoint("B") } });
-    }
-    const part = url.searchParams.get("projectRoot")?.split("/").pop();
-    return route.fulfill({ json: { ok: true, checkpoints: url.pathname === "/api/app/checkpoints" ? [checkpoint(part)] : [],
-      recoveries: [{ id: "notice", operationLabel: "Pending " + part, needsUserAttention: true }] } });
-  });
-  await page.setContent('<div id="root"></div>');
-  await page.evaluate(() => window.mountPreviewRace());
-  const race = page.locator("#preview-race");
-  const rows = race.locator("[data-vrcforge-checkpoint-list]");
-  await Promise.all([
-    page.waitForRequest("http://preview.test/api/app/checkpoints/shared/preview", { timeout: 3000 }),
-    rows.getByText(/A[.]mat/).click({ timeout: 3000 }),
-  ]);
-  const pendingA = await firstPreview;
-  await race.getByText("Switch to B").click();
-  await rows.getByText(/B[.]mat/).click({ timeout: 3000 });
-  await pendingA.fulfill({ json: { ok: true, checkpoint: checkpoint("A") } });
-  const heading = race.locator("[data-vrcforge-checkpoint-detail] h2").filter({ hasText: /[.]mat/ });
-  await heading.waitFor({ timeout: 3000 });
-  assert.match(await heading.innerText(), /B[.]mat/);
-  assert.deepEqual(previewCalls, Array(2).fill("/api/app/checkpoints/shared/preview"));
-  await race.getByText("Back to chat").click();
-  await race.locator("[data-vrcforge-recovery-attention-banner]").getByText("Pending B").waitFor({ timeout: 3000 });
-  console.log("PASS delayed A preview stays out of B, preview only, B reminder survives in chat");
+  async function checkPreviewRace(changeEndpoint) {
+    const previewCalls = [];
+    let releaseA;
+    const firstPreview = new Promise(resolve => { releaseA = resolve; });
+    const checkpoint = part => ({ id: "shared", ok: true, archiveFiles: ["Assets/" + part + ".mat"] });
+    const handlePreview = route => {
+      const url = new URL(route.request().url());
+      if (route.request().method() === "POST") previewCalls.push(url.href);
+      if (url.pathname === "/api/app/checkpoints/shared/preview") {
+        if (previewCalls.length === 1) return releaseA(route);
+        return route.fulfill({ json: { ok: true, checkpoint: checkpoint("B") } });
+      }
+      const part = url.hostname === "second.test" ? "B" : url.searchParams.get("projectRoot")?.split("/").pop();
+      return route.fulfill({ json: { ok: true, checkpoints: url.pathname === "/api/app/checkpoints" ? [checkpoint(part)] : [],
+        recoveries: [{ id: "notice", operationLabel: "Pending " + part, needsUserAttention: true }] } });
+    };
+    const pattern = /^http:\/\/(preview|second)\.test\//;
+    await page.route(pattern, handlePreview);
+    await page.setContent('<div id="root"></div>');
+    await page.evaluate(change => window.mountPreviewRace(change), changeEndpoint);
+    const race = page.locator("#preview-race");
+    const rows = race.locator("[data-vrcforge-checkpoint-list]");
+    await Promise.all([
+      page.waitForRequest("http://preview.test/api/app/checkpoints/shared/preview", { timeout: 3000 }),
+      rows.getByText(/A[.]mat/).click({ timeout: 3000 }),
+    ]);
+    const pendingA = await firstPreview;
+    await race.getByText("Switch to B").click();
+    await rows.getByText(/B[.]mat/).click({ timeout: 3000 });
+    await pendingA.fulfill({ json: { ok: true, checkpoint: checkpoint("A") } });
+    const heading = race.locator("[data-vrcforge-checkpoint-detail] h2").filter({ hasText: /[.]mat/ });
+    await heading.waitFor({ timeout: 3000 });
+    assert.match(await heading.innerText(), /B[.]mat/);
+    const previewPath = "/api/app/checkpoints/shared/preview";
+    assert.deepEqual(previewCalls, ["http://preview.test" + previewPath,
+      (changeEndpoint ? "http://second.test" : "http://preview.test") + previewPath]);
+    await race.getByText("Back to chat").click();
+    await race.locator("[data-vrcforge-recovery-attention-banner]").getByText("Pending B").waitFor({ timeout: 3000 });
+    await page.unroute(pattern, handlePreview);
+  }
+  await checkPreviewRace(false);
+  await checkPreviewRace(true);
+  console.log("PASS project and endpoint: delayed A preview stays out of B, preview only, B reminder survives in chat");
 } finally {
   await browser.close();
 }

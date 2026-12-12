@@ -45,6 +45,7 @@ const bundle = await build({
 
 const modelRequests = [];
 const activations = [];
+const logouts = [];
 let rejectNextActivation = false;
 let activeModel = "o3";
 let activeThinkingLevel = "medium";
@@ -56,7 +57,7 @@ const server = createServer((req, res) => {
       accounts: [
         { id: "account-a", label: "Account A", email: "", connected: true },
         { id: "account-b", label: "Account B", email: "", connected: true },
-      ],
+      ].filter(account => !logouts.some(request => request.account_id === account.id)),
       pending: false,
       error: "",
       activeAccountId: "account-a",
@@ -64,6 +65,16 @@ const server = createServer((req, res) => {
       activeThinkingLevel,
       activeFastMode,
     }));
+    return;
+  }
+  if (req.url === "/api/chatgpt/logout" && req.method === "POST") {
+    let body = "";
+    req.on("data", chunk => { body += chunk; });
+    req.on("end", () => {
+      logouts.push(JSON.parse(body));
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ revoked: true, localCleared: true }));
+    });
     return;
   }
   if (req.url === "/api/chatgpt/activate" && req.method === "POST") {
@@ -108,8 +119,9 @@ const server = createServer((req, res) => {
 });
 await new Promise((resolveServer) => server.listen(0, "127.0.0.1", resolveServer));
 
-function replyNext(accountId, payload, status = 200) {
-  const index = modelRequests.findIndex((request) => request.accountId === accountId);
+function replyNext(accountId, payload, status = 200, newest = false) {
+  const matches = request => request.accountId === accountId;
+  const index = newest ? modelRequests.findLastIndex(matches) : modelRequests.findIndex(matches);
   assert.notEqual(index, -1, `no pending model request for ${accountId}`);
   const [{ res }] = modelRequests.splice(index, 1);
   res.statusCode = status;
@@ -235,6 +247,33 @@ try {
   await page.getByRole("button", { name: "Use this model" }).click();
   await wait(() => activations.length === 4, "succeeding activation clears prior save error");
   assert.equal(await page.getByRole("alert").getByText("Synthetic activation rejection.", { exact: true }).count(), 0);
+  const account = page.getByRole("combobox").first();
+  await selectAppOption(account, "account-b");
+  await wait(() => modelRequests.some(request => request.accountId === "account-b"), "pending B catalog");
+  const signOut = page.getByRole("button", { name: "Sign out", exact: true });
+  assert.equal(await signOut.isDisabled(), true, "logout waits for the selected catalog");
+  // Switch away to cancel B's first read. Its server response arrives after logout.
+  await selectAppOption(account, "account-a");
+  await wait(() => modelRequests.some(request => request.accountId === "account-a"), "read A before removing B");
+  replyNext("account-a", firstCatalog);
+  await wait(async () => await model.isEnabled(), "A catalog loaded");
+  await selectAppOption(account, "account-b");
+  await wait(() => modelRequests.filter(request => request.accountId === "account-b").length === 2, "fresh B catalog");
+  replyNext("account-b", {models:[{id:"b-model", name:"B Model"}]}, 200, true);
+  await signOut.click({timeout:3000});
+  await wait(() => modelRequests.some(request => request.accountId === "account-a"), "return to active A after logout");
+  assert.deepEqual(logouts, [{account_id: "account-b"}]);
+  replyNext("account-a", firstCatalog);
+  await wait(async () => await model.getAttribute("value") === activeModel, "active model restored");
+  replyNext("account-b", {models:[{id:"removed-model", name:"Removed model"}]});
+  assert.equal(await optionCount(account, "account-b"), 0);
+  assert.equal(await optionCount(model, "removed-model"), 0);
+  assert.equal(await account.getAttribute("value"), "account-a");
+  await page.getByRole("button", { name: "Use this model" }).click();
+  await wait(() => activations.length === 5, "remaining account can still activate its model");
+  assert.equal(activations.at(-1).account_id, "account-a");
+  assert.equal(activations.at(-1).model, activations[3].model);
+  console.log("PASS: inactive account logout during catalog read preserves active account and model");
   console.log("ChatGPT OAuth model catalog: fast mode, auto-load, account isolation, late response rejection, and refresh retention passed");
 } finally {
   if (browser) await browser.close();

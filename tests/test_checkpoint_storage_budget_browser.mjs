@@ -22,7 +22,7 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),loader:"tsx",contents:
 `},bundle:true,write:false,format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"test"'}});
 let budget=6000;const writes=[];
 const status=()=>({ok:true,clients:[],gateway:{checkpointArchiveMaxSizeMb:budget,
- checkpointArchiveUsage:{directory:'/fixture',archiveCount:7,sizeBytes:256,maxSizeMb:budget,archives:[]}}});
+ checkpointArchiveUsage:{directory:'/fixture',archiveCount:7,ok:true,sizeBytes:4096 * 1024 ** 2 + 1,protectedSizeBytes:4096 * 1024 ** 2 + 1,maxSizeMb:budget,archives:[]}}});
 const server=createServer(async(req,res)=>{
  res.setHeader('Content-Type','application/json');
  if(req.url.startsWith('/api/app/external-agent/connectors'))return res.end(JSON.stringify(status()));
@@ -48,10 +48,15 @@ try{
  await input.fill('4096');await page.getByRole('button',{name:'Save',exact:true}).click();
  await page.waitForFunction(()=>!document.querySelector('input[type="number"]').disabled);
  assert.deepEqual(writes,[{checkpointArchiveMaxSizeMb:4096}]);
+ assert.equal(await capacity.getAttribute('data-limit-state'),'over');
+ const warning = page.getByRole('status').filter({hasText:'Archives protected'});
+ await warning.waitFor({timeout:1500});
+ assert.match(await warning.innerText(),/exceeding the budget by <0\.1 MB/);
  await input.fill('0');await page.getByRole('button',{name:'Save',exact:true}).click();
  await page.waitForFunction(()=>!document.querySelector('input[type="number"]').disabled);
  assert.deepEqual(writes.at(-1),{checkpointArchiveMaxSizeMb:0});
  assert.equal(await capacity.getAttribute('data-limit-state',{timeout:1500}),'unlimited');
+ assert.equal(await warning.count(),0);
  await input.fill('-1');await page.getByRole('button',{name:'Save',exact:true}).click();
  assert.equal(writes.length,2);assert.match((await page.evaluate(()=>window.errors)).at(-1),/0 or a positive number/i);
  await page.reload();await input.waitFor();
