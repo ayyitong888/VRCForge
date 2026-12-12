@@ -1,3 +1,4 @@
+import { chatModelName } from "../../lib/chat-model-name";
 import { Archive, ArrowUp, Camera, Check, ChevronDown, ClipboardList, Globe, MessageSquare, MousePointer2, Network, Paperclip, Pencil, Play, Plus, Shield, ShieldAlert, Square, Target, X } from "lucide-react";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -94,7 +95,6 @@ export function Composer({
   onRemoveAttachment,
   contextUsage,
   developerOptionsEnabled = false,
-  providerLabel,
   model,
   providerReasoningEndpoint,
   providerReasoningCredentialFingerprint = "",
@@ -147,7 +147,6 @@ export function Composer({
   onRemoveAttachment?: (id: string) => void;
   contextUsage?: ContextUsage;
   developerOptionsEnabled?: boolean;
-  providerLabel?: string;
   model?: string;
   providerReasoningEndpoint?: string;
   providerReasoningCredentialFingerprint?: string;
@@ -263,7 +262,7 @@ export function Composer({
   const suggestion = !desktopDraft && !attachments.length && !disabledReason
     && !sending && !editing && !questionPromptVisible && !paletteOpen ? inputSuggestion : undefined;
   const paletteCommands: ComposerSlashCommand[] = actionMenuOpen ? commandActions : slashMatches;
-  const providerModelLabel = [providerLabel?.trim(), model?.trim()].filter(Boolean).join(" · ");
+  const modelName = chatModelName(model, mainProvider);
   useEffect(() => {
     setPaletteIndex((current) => Math.min(current, Math.max(0, paletteCommands.length - 1)));
   }, [actionMenuOpen, paletteCommands.length, slashQuery]);
@@ -747,7 +746,7 @@ export function Composer({
               </Button>
             )}
           </div>
-          {providerModelLabel ? (
+          {modelName ? (
             <div className={cn(
               "flex min-w-0 items-center gap-x-3 gap-y-1 px-1",
               questionPromptVisible
@@ -757,11 +756,11 @@ export function Composer({
                   : "col-span-2 col-start-1 row-start-2 flex-wrap",
             )}>
               {onOpenModelSettings ? (
-                <button type="button" onClick={onOpenModelSettings} aria-label={t("provider.changeModel", { model: providerModelLabel })}
+                <button type="button" onClick={onOpenModelSettings} data-app-tooltip={modelName} aria-label={t("provider.changeModel", { model: modelName })}
                   className="min-w-0 truncate rounded-md px-1 text-sm text-muted-foreground hover:bg-muted/60 focus-visible:ring-1 focus-visible:ring-ring">
-                  {providerModelLabel}
+                  {modelName}
                 </button>
-              ) : <span className="min-w-0 truncate text-sm text-muted-foreground">{providerModelLabel}</span>}
+              ) : <span data-app-tooltip={modelName} className="min-w-0 truncate text-sm text-muted-foreground">{modelName}</span>}
               {providerReasoningEndpoint && onProviderReasoningActivated ? (
                 <ChatGptOAuthComposerReasoningControl
                   key={JSON.stringify([providerReasoningEndpoint, providerReasoningCredentialFingerprint, model])}

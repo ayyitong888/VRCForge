@@ -32,7 +32,7 @@ const fixtureSource = `
     return <main className="relative flex h-screen flex-col overflow-hidden">
       <div className="flex-1" data-fixture-outside><button data-set-ultra onClick={() => setLevel("ultra")}>ultra fixture</button></div>
       {settingsOpen ? <button type="button" onClick={() => setSettingsOpen(false)}>Back to chat</button> : <Composer input={draft} setInput={setDraft} onOpenModelSettings={() => setSettingsOpen(true)} sending={true} queueAllowed={true}
-        onSubmit={() => {}} onSwitchMode={() => {}} providerLabel="ChatGPT" model="gpt-6.1-sol"
+        onSubmit={() => {}} onSwitchMode={() => {}} mainProvider="chatgpt" model="gpt-6.1-sol"
         providerReasoningEndpoint={location.origin} providerReasoningCredentialFingerprint={credentialFingerprint} providerReasoningLevel={level} onProviderReasoningActivated={async () => {
           const status = await fetch('/api/chatgpt/status').then(r => r.json());
           setLevel(status.activeThinkingLevel);
@@ -106,7 +106,7 @@ try {
   assert.match(await trigger.getAttribute("data-app-tooltip"), /next model request/);
   const draft=page.getByRole("textbox").first();
   await draft.fill("unsent draft");
-  const openModelSettings = page.getByRole("button",{name:"Change model, currently ChatGPT · gpt-6.1-sol"});
+  const openModelSettings = page.getByRole("button",{name:"Change model, currently gpt-6.1-sol"});
   await openModelSettings.click();
   assert.equal(await trigger.count(), 0, "settings unmounts the chat input");
   await page.getByRole("button", { name: "Back to chat" }).click();

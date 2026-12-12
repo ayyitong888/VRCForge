@@ -1,3 +1,4 @@
+import { chatModelName } from "../../lib/chat-model-name";
 import {
   AlertTriangle,
   Brain,
@@ -44,7 +45,7 @@ import { ComposerToolLabel } from "./composer-tool-label";
 import type { TimelineQuestionMessage } from "../../lib/chat-steering-projection";
 import type { ChatResourceImageContext as ChatResourceImageContextValue } from "../../lib/api/chat-resource-image";
 import { AttachmentStrip } from "./composer";
-import { RunRow, SharedTurnContinuationAnchor, SharedTurnProcessHeader, TimelineApprovalRuns, ToolDiagnosticsContext, buildAgentTimelineRows, buildDurableTimelineRows, formatPayload, formatRuntimeModelLine, type SharedTurnProcess } from "./conversation-timeline";
+import { RunRow, SharedTurnContinuationAnchor, SharedTurnProcessHeader, TimelineApprovalRuns, ToolDiagnosticsContext, buildAgentTimelineRows, buildDurableTimelineRows, formatPayload, type SharedTurnProcess } from "./conversation-timeline";
 import { useRuntimeTurnValue } from "../../lib/live-chat-turn";
 
 const UNFINISHED_TURN_STATES = new Set([
@@ -698,7 +699,7 @@ function ConversationCardView({
     ? response.plan.completionGate?.reason === "approval_pending"
       && !materializeRuntimeTimeline(response).some(isFinalAssistantTimelineEvent)
     : false;
-  const providerLine = !response || compactAgentReply || approvalWaitWithoutReply ? "" : formatRuntimeModelLine("", response.model);
+  const providerLine = !response || compactAgentReply || approvalWaitWithoutReply ? "" : chatModelName(response.model);
   const replySource = providerLine;
   const showReplyActions = !sharedProcess || sharedProcess.last;
   const awaitingApproval = Boolean(response && !hidePendingApproval && response.shell?.status === "pending_approval");

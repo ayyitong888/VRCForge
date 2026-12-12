@@ -242,7 +242,6 @@ export function ChatWorkspace({
   onNewConversationWithHandoff,
   selectedContextLimit,
   handoffSourceChatId,
-  providerLabel,
   model,
   providerReasoningEndpoint,
   providerReasoningCredentialFingerprint,
@@ -389,7 +388,6 @@ export function ChatWorkspace({
   onNewConversationWithHandoff?: () => void;
   selectedContextLimit?: number;
   handoffSourceChatId?: string;
-  providerLabel: string;
   model: string;
   providerReasoningEndpoint?: string;
   providerReasoningCredentialFingerprint?: string;
@@ -855,7 +853,6 @@ export function ChatWorkspace({
       onRemoveAttachment={onRemoveAttachment}
       contextUsage={contextUsage}
       developerOptionsEnabled={developerOptionsEnabled}
-      providerLabel={providerLabel}
       model={model}
       providerReasoningEndpoint={providerReasoningEndpoint}
       providerReasoningCredentialFingerprint={providerReasoningCredentialFingerprint}

@@ -1,3 +1,4 @@
+import { chatModelName } from "../../lib/chat-model-name";
 import { Ban, Check, Loader2, ArrowLeft, ArrowUp, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
@@ -74,7 +75,7 @@ export function SubAgentWorkspaceSurface({ tasks, selected, endpoint = "", devel
   const modelDisplay = activeTask ? subAgentModelDisplay(activeTask, currentRead?.model) : undefined;
   const roleLabel = activeTask?.role ? subAgentRoleLabel(activeTask.role) : "";
   const localExecution = activeTask?.handler && activeTask.handler !== "llm_readonly" && activeTask.handler !== "llm_worker" && !activeTask.childSessionId;
-  const executionLabel = activeModel || t(localExecution ? "subagent.modelNotUsed"
+  const executionLabel = chatModelName(activeModel, modelDisplay?.assignedProvider) || t(localExecution ? "subagent.modelNotUsed"
     : activeTask && isActiveSubAgentStatus(activeTask.status) ? "subagent.modelPending" : "subagent.modelNotRecorded");
   const end = Date.parse(activeTask?.stoppedAt || "");
   const elapsed = activeTask && !activeTask.childSessionId && !subAgentInspectionConclusion(activeTask, t) && Number.isFinite(end)
@@ -134,7 +135,7 @@ export function SubAgentWorkspaceSurface({ tasks, selected, endpoint = "", devel
           </span>
           {modelDisplay?.modelDiffers && modelDisplay.reportedModel ? (
             <span className="min-w-0 [overflow-wrap:anywhere]" data-subagent-reported-model>
-              {t("subagent.reportedModelValue", { model: modelDisplay.reportedModel })}
+              {t("subagent.reportedModelValue", { model: chatModelName(modelDisplay.reportedModel, modelDisplay.assignedProvider) })}
             </span>
           ) : null}
           {localExecution && activeTask.parentModel ? <span className="min-w-0 [overflow-wrap:anywhere]" data-subagent-parent-model>

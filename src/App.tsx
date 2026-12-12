@@ -4777,7 +4777,6 @@ export default function App() {
                 && (!activeChat || isUnstartedChat(activeChat)) && draftHandoffSource?.projectPath === activeProjectPath
                 ? draftHandoffSource.chatId : undefined}
               selectedContextLimit={selectedContextWindow.known ? selectedContextWindow.limit : undefined}
-              providerLabel={providerSnapshot.providerLabel}
               model={providerSnapshot.model}
               providerReasoningEndpoint={providerSnapshot.provider === "chatgpt" ? endpoint : undefined}
               providerReasoningCredentialFingerprint={apiConfig?.credentialFingerprint}

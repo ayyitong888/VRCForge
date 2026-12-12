@@ -8,7 +8,7 @@ import {
 } from "../../features/chatgpt-oauth/api";
 import { fetchProviderModels, fetchReasoningVariants, type SubAgentRoute } from "../../lib/api";
 import { normalizeSubAgentRoute, SUB_AGENT_PROVIDERS } from "../../lib/agent-mode";
-import { providerDisplayName } from "../../lib/provider-ui";
+import { formatSubAgentRouteLabel } from "../../lib/subagent-ui";
 import { cn } from "../../lib/utils";
 import { AppSelect } from "../ui/app-select";
 import { Button } from "../ui/button";
@@ -25,15 +25,6 @@ const reasoningCache = new Map<string, string[]>();
 
 function catalogCacheKey(endpoint: string, provider: string, baseUrl: string, credentialFingerprint: string) {
   return JSON.stringify([endpoint, provider, baseUrl, credentialFingerprint]);
-}
-
-function formatRouteSummary(route: SubAgentRoute | undefined, t: (key: string, defaultValue?: string) => string): string {
-  if (!route) return t("subagent.routeFollowMain");
-  const parts: string[] = [];
-  if (route.provider) parts.push(providerDisplayName(route.provider));
-  if (route.model) parts.push(route.model);
-  if (route.thinkingLevel) parts.push(t(`provider.reasoning_${route.thinkingLevel}`, route.thinkingLevel));
-  return parts.length ? parts.join(" · ") : t("subagent.routeFollowMain");
 }
 
 export function SubAgentRoutePicker({
@@ -204,7 +195,8 @@ export function SubAgentRoutePicker({
     return [...new Set(merged.filter(Boolean))];
   }, [catalogEfforts, variantLevels]);
 
-  const summary = formatRouteSummary(normalizedRoute, (key, defaultValue) => t(key, defaultValue || key));
+  const summary = formatSubAgentRouteLabel(effectiveProvider, normalizedRoute?.model, normalizedRoute?.thinkingLevel)
+    || t(normalizedRoute ? "subagent.routeTitle" : "subagent.routeFollowMain");
   const providerOptions = useMemo(() => [
     { value: "", label: t("subagent.routeFollowMain") },
     ...SUB_AGENT_PROVIDERS.map((provider) => ({

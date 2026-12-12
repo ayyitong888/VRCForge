@@ -1,3 +1,4 @@
+import { chatModelName } from "../../lib/chat-model-name";
 import { AlertTriangle, Bot, Check, ChevronDown, ChevronRight, CircleStop, Clock, ExternalLink, Eye, Hand, ListChecks, Pencil, TerminalSquare, Wrench } from "lucide-react";
 import { createContext, Fragment, ReactNode, useContext, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -435,7 +436,7 @@ function buildCaptureImageRows(steps: AgentRuntimeResponse["steps"] = [], alread
         || !/^vrcforge:\/\/scene-capture-preview\/[0-9a-f-]+\?/i.test(uri)
         || seen.has(uri) || alreadyRendered.includes(uri)) continue;
       seen.add(uri);
-      images.push({ uri, angle: typeof angle === "string" ? angle.replace(/[\[\]\r\n]/g, " ").trim() : "" });
+      images.push({ uri, angle: typeof angle === "string" ? angle.replace(/[\[\]\n]/g, " ").trim() : "" });
     }
     if (images.length) receipts.push({ images, timestamp });
   }
@@ -1251,7 +1252,7 @@ function buildAgentTimelineRowsFromSteps({
     if (normalizedKind === "vision") {
       const detailedVision = visionStepCount === 1 ? vision : undefined;
       const stepVisionStatus = step.status || detailedVision?.status || "vision";
-      const stepVisionProvider = step.providerLabel || step.provider || detailedVision?.providerLabel || detailedVision?.provider;
+      const stepVisionProvider = step.provider || detailedVision?.provider;
       const stepVisionModel = step.model || detailedVision?.model;
       rows.push(
         <RunRow
@@ -1259,7 +1260,7 @@ function buildAgentTimelineRowsFromSteps({
           icon="vision"
           title={stepVisionStatus === "analyzed"
               ? t("vision.stepTitle", {
-                  model: [stepVisionProvider, stepVisionModel].filter(Boolean).join(" · ") || step.tool || "vision",
+                  model: chatModelName(stepVisionModel, stepVisionProvider) || "vision",
                 })
               : step.tool || t("vision.stepTitleSkipped")}
           statusTone={stepVisionStatus === "analyzed" ? "ok" : stepVisionStatus === "error" || stepVisionStatus === "failed" ? "danger" : "warn"}
@@ -1474,7 +1475,7 @@ function buildLegacyAgentTimelineRows({
         title={
           vision.status === "analyzed"
             ? t("vision.stepTitle", {
-                model: [vision.providerLabel || vision.provider, vision.model].filter(Boolean).join(" · ") || "vision",
+                model: chatModelName(vision.model, vision.provider) || "vision",
               })
             : t("vision.stepTitleSkipped")
         }
@@ -1692,12 +1693,6 @@ function renderPlanIdentityRow(
       <span>{planLabel}</span>
     </div>
   );
-}
-
-export function formatRuntimeModelLine(providerLabel: string | undefined, model: string | undefined): string {
-  const provider = providerLabel?.trim();
-  const modelName = model?.trim();
-  return [provider, modelName].filter(Boolean).join(" · ");
 }
 
 export function RunRow({

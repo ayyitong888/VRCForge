@@ -243,7 +243,6 @@ function BenchmarkHarness({ initialItems }) {
         attachments={[]}
         onAttachFiles={noop}
         onRemoveAttachment={noop}
-        providerLabel="OpenAI"
         model="gpt-4.1"
         activeGoal={null}
         onChangeGoalStatus={noop}
@@ -914,6 +913,8 @@ try {
   await page.locator('[role="listbox"] [role="option"][data-value="medium"]').click();
   assert.equal(await routeTrigger.getAttribute("data-subagent-route-configured"), "true");
 
+  assert.match(await routeTrigger.innerText(), /gpt-4\.1-mini/);
+  assert.doesNotMatch(await routeTrigger.innerText(), /openai/i);
   // Close popover & submit -> verify payload + HTTP body
   await routeTrigger.click();
   await page.locator("[data-composer-send]").click();
@@ -964,6 +965,9 @@ try {
   const workspaceSurface = page.locator("[data-test-worker-surface]");
   assert.match(await workspaceSurface.locator("[data-subagent-role]").innerText(), /执行 Worker|Execution worker/);
   assert.ok((await workspaceSurface.locator("[data-subagent-assigned-model]").innerText()).includes("gpt-4.1-mini"));
+  for (const surface of [workerRow, sidebarSection, workspaceSurface]) {
+    assert.doesNotMatch(await surface.locator("[data-subagent-assigned-model]").innerText(), /openai/i);
+  }
   assert.ok((await workspaceSurface.locator("[data-subagent-model]").innerText()).includes("gpt-4.1-mini-2025-04-14"));
   assert.ok((await workspaceSurface.locator("[data-subagent-reported-model]").innerText()).includes("gpt-4.1-mini-2025-04-14"));
 

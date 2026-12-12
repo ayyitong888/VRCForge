@@ -1,7 +1,7 @@
 import i18n from "../i18n";
 import type { SubAgentRole, SubAgentTask } from "./api/sub-agents";
 import { subAgentLifecycleItems } from "./chat-timeline-presentation";
-import { providerDisplayName } from "./provider-ui";
+import { chatModelName } from "./chat-model-name";
 
 const BUILT_IN_ROLES = new Set([
   "project_index_review",
@@ -111,9 +111,7 @@ export function displaySubAgentStatus(status: string): string {
 }
 
 export function formatSubAgentRouteLabel(provider?: string, model?: string, thinkingLevel?: string): string {
-  const providerName = provider?.trim() ? providerDisplayName(provider.trim()) : "";
-  const modelName = model?.trim() || "";
-  const base = [providerName, modelName].filter(Boolean).join(" · ");
+  const base = chatModelName(model, provider);
   const thinking = thinkingLevel?.trim() || "";
   if (!thinking) return base;
   const thinkingLabel = i18n.t(`provider.reasoning_${thinking}`, thinking);

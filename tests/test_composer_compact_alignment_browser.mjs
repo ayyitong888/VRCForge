@@ -14,18 +14,19 @@ const bundle = await build({
   stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
     import React, { useState } from "react";
     import { createRoot } from "react-dom/client";
+    import { AppTooltipLayer } from "./src/components/ui/app-tooltip";
     import { Composer } from "./src/components/chat/composer";
     import { initializeI18n, setLocale } from "./src/i18n";
     window.setPermissionFixtureLocale = setLocale;
     window.submissions = 0;
     function Fixture() {
       const [input, setInput] = useState("");
-      const [layout, setLayout] = useState({ questionPromptVisible: true, providerLabel: "ChatGPT", model: "gpt-6.1-sol" });
+      const [layout, setLayout] = useState({ questionPromptVisible: true, mainProvider: "chatgpt", model: "gpt-6.1-sol" });
       window.setComposerLayout = (patch) => setLayout(current => ({ ...current, ...patch }));
       return <Composer input={input} setInput={setInput} sending={false} {...layout}
-        onSubmit={event => { event?.preventDefault(); window.submissions += 1; }} onSwitchMode={() => {}} onOpenModelSettings={() => {}} />;
+        onSubmit={event => { event?.preventDefault(); window.submissions += 1; }} onSwitchMode={() => {}} onOpenModelSettings={() => {window.modelOpened = true}} />;
     }
-    void initializeI18n().then(() => createRoot(document.getElementById("root")).render(<Fixture />));
+    void initializeI18n().then(() => createRoot(document.getElementById("root")).render(<><AppTooltipLayer /><Fixture /></>));
   ` },
   bundle: true, write: false, platform: "browser", format: "iife", jsx: "automatic",
 });
@@ -83,13 +84,19 @@ try {
 
   await page.setViewportSize({ width: 1360, height: 900 });
   await test("long model label cannot cover Send in a narrow desktop content pane", async () => {
-    const providerLabel = "A deliberately long provider display name";
-    const model = "example-model-with-long-provider-qualified-identifier-20261116";
-    await page.evaluate(({ providerLabel, model }) => {
+    const model = "team/example-model-with-long-provider-qualified-identifier-20261116";
+    await page.evaluate(model => {
       document.getElementById("root").style.cssText = "width:370px;margin:440px 0 0 440px";
-      window.setComposerLayout({ questionPromptVisible: false, providerLabel, model });
-    }, { providerLabel, model });
-    await page.getByRole("button", { name: `Change model, currently ${providerLabel} · ${model}`, exact: true }).waitFor();
+      window.setComposerLayout({ questionPromptVisible: false, mainProvider: "custom", model });
+    }, model);
+    const modelButton = page.getByRole("button", { name: `Change model, currently ${model}`, exact: true });
+    assert.equal(await modelButton.innerText({ timeout: 3000 }), model);
+    await modelButton.hover();
+    const tooltip = page.locator("[data-app-tooltip-layer]");
+    await tooltip.waitFor({ state: "visible", timeout: 3000 });
+    assert.equal(await tooltip.innerText(), model);
+    await modelButton.click();
+    assert.equal(await page.evaluate(() => window.modelOpened), true);
     await input.fill("send from narrow pane");
     const send = page.locator("[data-composer-send]");
     const geometry = await send.evaluate(button => {
@@ -107,9 +114,9 @@ try {
   await test("pending-question permission menu opens toward the available content", async () => {
     await page.evaluate(() => {
       document.getElementById("root").style.cssText = "width:360px;margin:440px 0 0 440px";
-      window.setComposerLayout({ questionPromptVisible: true, providerLabel: "ChatGPT", model: "gpt-6.1-sol" });
+      window.setComposerLayout({ questionPromptVisible: true, mainProvider: "chatgpt", model: "gpt-6.1-sol" });
     });
-    await page.getByRole("button", { name: "Change model, currently ChatGPT · gpt-6.1-sol", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Change model, currently gpt-6.1-sol", exact: true }).waitFor();
     const permission = page.locator("button:has(svg.lucide-shield)");
     await permission.click();
     const menu = permission.locator("..").locator("div.absolute");

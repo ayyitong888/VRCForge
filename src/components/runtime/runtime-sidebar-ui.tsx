@@ -1,3 +1,4 @@
+import { chatModelName } from "../../lib/chat-model-name";
 import { Archive, ChevronDown, FilePlus2, FileText, History, ListChecks } from "lucide-react";
 import { useId, type HTMLAttributes, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -86,12 +87,10 @@ export function RuntimeRunRow({
   const status = String(run.status || run.lastEvent || "unknown");
   const title = run.messageSummary || run.targetTool || run.writeTool || run.skillTool || run.event || i18n.t("workspace.runLedgerItem");
   const capturedSummary = onSaveAsSkill ? buildPathToSkillOperationSummary(run) : null;
-  const provider = run.providerLabel || run.provider || "";
-  const model = run.model || "";
   const metaParts = [
     runtimeRunStatusLabel(status),
     run.stepCount ? i18n.t("workspace.runSteps", { count: formatCount(run.stepCount) }) : "",
-    provider || model ? `${provider}${provider && model ? " / " : ""}${model}` : "",
+    chatModelName(run.model, run.provider),
   ].filter(Boolean);
   return (
     <div

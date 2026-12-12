@@ -10,6 +10,8 @@ const saved = {
   model: "deepseek-v4-pro", api_type: "responses", resolvedApiType: "responses",
 };
 let savedVision;
+let catalog = [{ id: "deepseek-v4-pro" }, { id: "deepseek-chat" }];
+let pendingCatalog;
 const bundle = await build({
   stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
     import React, { useEffect, useState } from "react";
@@ -62,10 +64,13 @@ const server = createServer(async (req, res) => {
     res.end(bundle.outputFiles[0].text);
   } else if (req.url === "/fixture-config") {
     sendJson(res, { apiConfig: saved, visionConfig: savedVision });
+  } else if (req.url === "/api/app/provider/test") {
+    sendJson(res, { ok: true, capability: "text", status: "passed", message: "fixture" });
   } else if (req.url === "/api/models") {
+    if (pendingCatalog) await pendingCatalog.promise;
     sendJson(res, {
       provider: saved.provider, baseUrl: saved.base_url,
-      models: [{ id: "deepseek-v4-pro" }, { id: "deepseek-chat" }],
+      models: catalog,
     });
   } else if (req.url === "/api/app/provider/reasoning-variants") {
     sendJson(res, { variants: [] });
@@ -215,9 +220,44 @@ try {
   assert.deepEqual(writes[3], ["/api/config/vision", {
     provider: "deepseek", api_key: "", base_url: "http://127.0.0.1:9/new-vision", enabled: false,
   }]);
+  const mainId = "team/custom-main";
+  const visionId = "team/custom-vision";
+  Object.assign(saved, { model: mainId, api_type: "auto", resolvedApiType: "auto" });
+  Object.assign(savedVision, { model: visionId, enabled: true });
+  catalog = [];
+  const loaded = page.waitForResponse(response => response.url().endsWith("/api/models"));
+  await page.reload();
+  await loaded;
+  const manual = api.locator('[data-onboarding-provider="model"] input');
+  await page.waitForFunction(id => document.querySelector('#api [data-onboarding-provider="model"] input')?.value === id, mainId);
+  pendingCatalog = Promise.withResolvers();
+  catalog = [{ id: "deepseek-chat" }];
+  const requested = page.waitForRequest(request => request.url().endsWith("/api/models"));
+  await api.locator('[data-onboarding-provider="models-refresh"]').click();
+  await requested;
+  assert.equal(await manual.inputValue(), mainId);
+  assert.equal(await visionModel.inputValue(), visionId);
+  pendingCatalog.resolve();
+  await model.waitFor();
+  assert.equal(await model.getAttribute("value"), mainId);
+  const probe = page.waitForRequest(request => request.url().endsWith("/api/app/provider/test"));
+  await api.getByRole("button", { name: "Test connection", exact: true }).click();
+  assert.equal((await probe).postDataJSON().model, mainId);
+  const savedMain = page.waitForResponse(response => response.url().endsWith("/api/config"));
+  await api.locator('button[type="submit"]').click();
+  await savedMain;
+  assert.equal(writes.at(-1)[1].model, mainId);
+  await saveVision();
+  assert.equal(writes.at(-1)[1].model, visionId);
+  await page.reload();
+  await model.waitFor();
+  assert.equal(await model.getAttribute("value"), mainId);
+  assert.equal(await visionModel.inputValue(), visionId);
+  console.log("PASS off-catalog main and vision IDs survive empty and delayed lists, probe, save and reopen");
   console.log("PASS provider protocol and vision blank save, reload, explicit activation, and model clearing");
   console.log("PASS exact API and OAuth context windows, per-model isolation, and restore to provider/default capacity");
 } finally {
+  pendingCatalog?.resolve();
   await browser?.close();
   await new Promise((resolve) => server.close(resolve));
 }

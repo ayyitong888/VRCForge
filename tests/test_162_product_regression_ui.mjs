@@ -5,10 +5,9 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dirname, "..");
 const read = (path) => readFile(resolve(root, path), "utf8");
 
-const [app, workspace, composer, workbench, runtimeSidebar, appSidebar, workspaceHeader, subAgentSidebar] = await Promise.all([
+const [app, workspace, workbench, runtimeSidebar, appSidebar, workspaceHeader, subAgentSidebar] = await Promise.all([
   read("src/App.tsx"),
   read("src/components/chat/chat-workspace.tsx"),
-  read("src/components/chat/composer.tsx"),
   read("src/components/runtime/project-workbench-sections.tsx"),
   read("src/components/runtime/runtime-sidebar.tsx"),
   read("src/components/sidebar/app-sidebar.tsx"),
@@ -46,12 +45,7 @@ assert.match(app, /conversationScroll\.onScroll\(/);
 assert.match(app, /showScrollToBottom=\{!conversationScroll\.pinned\}/);
 assert.match(app, /onScrollToBottom=\{conversationScroll\.scrollToBottom\}/);
 
-// The toolbar may truncate visually. Its model settings control and DOM text
-// still expose the complete Unicode provider/model identity.
-assert.match(composer, /\.join\(" · "\)/);
-assert.match(composer, /break-words/);
-assert.match(composer, /aria-label=\{t\("provider\.changeModel", \{ model: providerModelLabel \}\)\}/);
-assert.match(composer, /\{providerModelLabel\}\s*<\/button>/);
+// Model button accessibility and layout are exercised in test_composer_compact_alignment_browser.mjs.
 
 // General projects follow the compact Cowork hierarchy; Unity keeps its
 // environment-specific surface.
