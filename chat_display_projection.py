@@ -127,17 +127,30 @@ def display_steps(steps, owner):
     return output
 
 
-def display_events(events, steps, owner):
+EVENT_DETAIL_FIELDS = "arguments params paramsSummary input result error stdout stderr command cwd exitCode timedOut durationSeconds"
+
+
+def project_timeline(response, events, source):
+    run = run_owner(response)
+    return display_events(events, [] if response.get("timelineTruncated") else stored_steps(response),
+                          source or run, ledger_owner=run if source and len(run) == 3 else None)
+
+
+def display_events(events, steps, owner, *, ledger_owner=None):
     # Pair the two stable event IDs using their occurrence in the original
     # durable turn. A page cursor never participates in invocation identity.
-    occurrences = defaultdict(deque)
+    calls = defaultdict(deque)
+    results = defaultdict(deque)
     pending = defaultdict(deque)
+    positions = {}
     for index, step in enumerate(steps):
-        if isinstance(step, dict) and step.get("actionId") and not step.get("historical"):
-            occurrences[step["actionId"]].append(index)
-    calls = {action: deque(indexes) for action, indexes in occurrences.items()}
-    positions = {step[key]: i for i, step in enumerate(steps) if isinstance(step, dict)
-                 for key in ("callEventId", "resultEventId") if step.get(key)}
+        if not isinstance(step, dict):
+            continue
+        for key, queue in (("callEventId", calls), ("resultEventId", results)):
+            if step.get(key):
+                positions[step[key]] = index
+            elif step.get("actionId") and not step.get("historical"):
+                queue[step["actionId"]].append(index)
     result = []
     for event in events:
         original = event.get("payload") or {}
@@ -150,25 +163,29 @@ def display_events(events, steps, owner):
         action = payload.get("actionId")
         kind = row.get("kind")
         if owner and kind in ("tool_call", "tool_result", "file_edit", "command") and row.get("id"):
-            ref = {**owner, "eventId": row["id"]}
-            before = pending[action].popleft() if kind == "tool_result" and pending[action] else None
-            if kind == "tool_result" and occurrences[action]:
-                index = occurrences[action].popleft()
-                ref["stepIndex"] = index
-                if not payload.get("captures") and (captures := public_capture_previews(steps[index].get("result"))):
-                    payload["captures"] = captures
-                if before is not None:
-                    before["detailRef"] = ref
-            elif kind != "tool_result":
-                pending[action].append(payload)
-                if calls.get(action):
-                    ref["stepIndex"] = calls[action].popleft()
-            if row["id"] in positions:
-                ref["stepIndex"] = positions[row["id"]]
+            is_result = kind == "tool_result"
+            queue = results if is_result else calls
+            index = positions.get(row["id"])
             if row["id"] == f"chat-step-{original.get('stepIndex')}" and type(original.get("stepIndex")) is int:
-                ref["stepIndex"] = original["stepIndex"]
-            # A JSON Patch edit to the result must leave its paired call's locator independent.
-            payload["detailRef"] = dict(ref) if before is not None else ref
+                index = original["stepIndex"]
+            elif index is None and queue.get(action):
+                index = queue[action].popleft()
+            embedded = any(key in original for key in EVENT_DETAIL_FIELDS.split())
+            target = ledger_owner if ledger_owner and index is None and not embedded else owner
+            ref = {**target, "eventId": row["id"]}
+            if index is not None:
+                ref["stepIndex"] = index
+                if is_result and not payload.get("captures") and 0 <= index < len(steps):
+                    if captures := public_capture_previews(steps[index].get("result")):
+                        payload["captures"] = captures
+            payload["detailRef"] = ref
+            if kind == "tool_call" and action:
+                pending[action].append((payload, embedded))
+            elif is_result and pending.get(action):
+                before, has_input = pending[action].popleft()
+                # Keep an explicit call binding or embedded input when it has its own evidence.
+                if not has_input and (embedded or index is not None) and before["detailRef"].get("stepIndex") in (None, index):
+                    before["detailRef"] = dict(ref)
         result.append(row)
     return result
 
@@ -265,10 +282,7 @@ def project_response(response, *, source=None, outer=None, context=False):
                                for row in info["attachments"] if isinstance(row, dict)]
     projected_steps = display_steps(steps, owner)
     if events:
-        has_event_detail = any(any(key in event["payload"] for key in ("arguments", "params", "input", "result", "stdout", "stderr", "error")) for event in events)
-        event_owner = run_owner(response) if (source and len(run_owner(response)) == 3 and not has_event_detail and (
-            not steps or response.get("timelineTruncated"))) else owner
-        rows = display_events(events, [] if response.get("timelineTruncated") else steps, event_owner)
+        rows = project_timeline(response, events, source)
         if not context and len(rows) > PREVIEW_EVENTS:
             # Keep the visible final answer even when later lifecycle events follow it.
             tail = rows[-PREVIEW_EVENTS:]

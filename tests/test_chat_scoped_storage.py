@@ -1058,6 +1058,33 @@ def test_overview_and_background_projection_from_same_large_tools(chat_store, tm
     assert b"detail-only" in wire(before_overview) and b"detail-only" not in overview.content
     assert "detail-only" not in json.dumps(after_event) and len(after_event["timeline"]) == 24
 
+def test_expanded_history_uses_each_invocations_original_detail_source(chat_store):
+    client, path, *_ = chat_store
+    owner = {"sessionId": "s", "clientTurnId": "reused", "turnId": "server"}
+    events = [{"id": f"phase-{i}", "kind": "phase", "sequence": i, "payload": {}} for i in range(24)]
+    for name in ("ledger", "embedded", "stored"):
+        for kind in ("tool_call", "tool_result"):
+            events.append({"id": f"{name}-{kind}", "kind": kind, "sequence": len(events),
+                           "payload": {"actionId": "same", "tool": "reader"}})
+    events[-3]["payload"]["result"] = {"value": "embedded"}
+    step = {"kind": "tool", "actionId": "same", "tool": "reader", "callEventId": "stored-tool_call",
+            "resultEventId": "stored-tool_result", "result": {"value": "stored"}}
+    item = {"type": "agent", "id": "row", "timeline": events, "response": {
+        **owner, "steps": [step], "plan": {"summary": "Done", "planner": "test", "shellNeeded": False}}}
+    write_store(path, [{"id": "chat", "title": "Chat", "items": [item]}])
+    page = client.get("/api/app/chats", params={"chatId": "chat"}).json()
+    row = page["chats"][0]["items"][0]
+    source = row["response"]["timelineSource"]
+    expanded = client.get("/api/app/agent/runs/timeline", params={**source, "afterSequence": 24}).json()["events"]
+    assert expanded == row["timeline"][-6:]
+    refs = [event["payload"]["detailRef"] for event in expanded]
+    assert refs[:2] == [{**owner, "eventId": event["id"]} for event in events[24:26]]
+    for ref, value in zip(refs[2:], ("embedded", "embedded", "stored", "stored"), strict=True):
+        assert ref["chatId"] == "chat"
+        detail = client.post("/api/app/agent/tool-detail", json=ref)
+        assert detail.json()["step"]["result"] == {"value": value}
+
+
 def test_old_timeline_only_tool_detail_and_trimmed_public_message_patch(chat_store):
     client, path, *_ = chat_store
     owner = {"sessionId": "s", "clientTurnId": "reused", "turnId": "server"}

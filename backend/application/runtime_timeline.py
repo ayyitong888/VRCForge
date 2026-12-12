@@ -7,7 +7,9 @@ from typing import Any
 
 from backend.sessions import transcripts
 from backend.sessions.runs import AgentRuntimeRunLedger
-from chat_display_projection import detail_step, display_events, pick, response_events, run_owner, stored_steps
+from chat_display_projection import (
+    EVENT_DETAIL_FIELDS, detail_step, display_events, pick, project_timeline, response_events, run_owner, stored_steps,
+)
 
 
 class ChatTimelineNotFound(LookupError):
@@ -46,7 +48,7 @@ def read_tool_detail(
         event = next((row for row in events if row.get("id") == event_id), None)
         if event is not None:
             payload = event.get("payload") or {}
-            embedded = pick(payload, "arguments params paramsSummary input result error stdout stderr command cwd exitCode timedOut durationSeconds")
+            embedded = pick(payload, EVENT_DETAIL_FIELDS)
         if index is None:
             projected = display_events(events, stored_steps(response), {"turnId": request.get("turnId", "")})
             display = next((row for row in projected if row.get("id") == event_id), {})
@@ -76,7 +78,7 @@ def read_timeline(
             raise ChatTimelineNotFound("Chat timeline was not found.")
         response = item["response"]
         source = {"chatId": chat_id, "itemId": item_id, "projectPath": project_path}
-        events = display_events(response_events(response, item.get("timeline")), stored_steps(response), source)
+        events = project_timeline(response, response_events(response, item.get("timeline")), source)
         start = max(0, after_sequence)
         end = min(len(events), start + max(1, min(200, limit)))
         return {"ok": True, "events": events[start:end], "nextSequence": end, "hasMore": end < len(events),
