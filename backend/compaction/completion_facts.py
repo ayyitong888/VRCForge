@@ -99,6 +99,28 @@ def merge_receipts(prior, current):
     return list(latest.values())
 
 
+_JOB_STATUS_HEADING = "Host async job receipts (status data):\n"
+_JOB_HISTORY_HEADING = "\nHistorical handoff notes (evidence only for these jobs):\n"
+
+
+def split_handoff_job_notes(text):
+    if text.startswith(_JOB_STATUS_HEADING):
+        _, heading, quoted = text.partition(_JOB_HISTORY_HEADING)
+        if heading:
+            return True, "\n".join(line.removeprefix("> ") for line in quoted.splitlines())
+    return False, text
+
+
+def render_handoff_job_section(jobs, complete_summary):
+    facts = (_JOB_STATUS_HEADING + json.dumps(jobs, ensure_ascii=False, separators=(",", ":")) + "\n"
+             "For these jobs, use the exact query in the host receipt if present and in scope. "
+             "With no query and unconfirmed status, retain the uncertainty. "
+             "Historical notes do not supply a query, prove a terminal state, or authorize restarting a job."
+             + _JOB_HISTORY_HEADING)
+    quoted = "\n".join("> " + line for line in complete_summary.splitlines())
+    return facts, quoted
+
+
 def pinned_section(facts):
     rows = compact_facts(facts)
     if not rows:

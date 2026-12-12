@@ -171,6 +171,7 @@ def native_handoff_receipt_fields(step):
         "resultRef": result_ref if _is_result_ref(result_ref) else None,
     }
     return {**{key: value for key, value in fields.items() if isinstance(value, str) and value.strip()},
+            **({"jobStatusReceipt": step["jobStatusReceipt"]} if step.get("jobStatusReceipt") else {}),
             **({"resultPage": result_page} if result_page else {}),
             **({"sourceRead": source_read} if source_read else {}),
             **({"interrupted": True} if interrupted else {})}
@@ -291,6 +292,16 @@ def _state(observation, fields, awaiting_consumer):
     return "done" if status in {"ok", "done", "empty", "success", "executed", "completed", "applied"} else "failed"
 
 
+def _job_status_identity(receipt):
+    args = _object(receipt.get("arguments"))
+    return (receipt.get("sessionId"), _normalized_job_project(args.get("projectPath")),
+            receipt.get("tool"), args.get("jobId"))
+
+
+def _normalized_job_project(value):
+    return ntpath.normcase(ntpath.normpath(value)) if isinstance(value, str) and value else ""
+
+
 def native_handoff_operations(snapshot, *, current_updates_only=False, live_call_ids=(), prior_graph=None):
     messages = snapshot.get("messages", ())
     historical = list(_receipt_messages({**snapshot, "messages": ()}))
@@ -300,6 +311,7 @@ def native_handoff_operations(snapshot, *, current_updates_only=False, live_call
     unconsumed = {call_id for call_id, _ in _receipts(messages[last_assistant + 1:])}
     operations = {}
     readbacks = {}
+    job_readbacks = {}
     archive_scopes = {}
     correction_targets = {row.get("correctsActionId") for row in call_context.values() if row.get("correctsActionId")}
     for call_id, observation in chain(_receipts(historical), _receipts(messages)):
@@ -322,6 +334,9 @@ def native_handoff_operations(snapshot, *, current_updates_only=False, live_call
         job_id = fields.get("jobId")
         selectors = _object(request.get("selectors"))
         requested_job = selectors.get("jobId") or selectors.get("job_id")
+        job_status = _object(fields.get("jobStatusReceipt"))
+        if job_status.get("tool") == tool and job_status.get("status") not in (None, "unconfirmed"):
+            job_readbacks[_job_status_identity(job_status)] = (call_id, job_status["status"], fields.get("errorCode"))
         if (job_id and outcome.get("status") in {"ok", "done"}
                 and (
                     outcome.get("status") == "done"
@@ -352,6 +367,7 @@ def native_handoff_operations(snapshot, *, current_updates_only=False, live_call
         operations[kind, identity, call_id if preserve_attempt else None] = {
                                       "id": identity, "kind": kind, "callId": call_id, "tool": tool,
                                       "state": _state(observation, fields, call_id in unconsumed), **request,
+                                      **({"jobStatusReceipt": job_status} if job_status else {}),
                                       **({"resultPage": result_page} if result_page else {}),
                                       **({"sourceRead": source_read} if source_read else {}),
                                       **({"interrupted": True} if fields.get("interrupted") is True else {}),
@@ -370,6 +386,14 @@ def native_handoff_operations(snapshot, *, current_updates_only=False, live_call
                                           "approvalId": fields.get("approvalId"),
                                       }.items() if isinstance(value, str) and value}}
     for row in operations.values():
+        if (job_status := row.get("jobStatusReceipt")) and row.get("operationKind") == "write":
+            if observed := job_readbacks.get(_job_status_identity(job_status)):
+                read_call, status, failure = observed
+                row["jobStatusReceipt"] = {**job_status, "status": status, "statusCallId": read_call,
+                                           **({"failureReason": failure} if failure else {})}
+                row["state"] = "done" if status == "completed" else "failed"
+                row["outcomeStatus"] = "done" if status == "completed" else status
+            continue
         if row["state"] != "readback_pending":
             continue
         selectors = _object(row.get("selectors"))
@@ -408,6 +432,9 @@ def native_handoff_operations(snapshot, *, current_updates_only=False, live_call
     # Archived inputs still settle outstanding jobs and bind resumed cursor pages.
     # Only transitions supported by a current receipt go back into the graph.
     return [row for row in operations.values() if row["callId"] in live_calls
+            or (row.get("operationKind") == "write" and row.get("jobStatusReceipt") and (
+                row["state"] in {"executing", "readback_pending"} or row["jobStatusReceipt"].get("statusCallId") in live_calls
+            ))
             or row.get("settlementCallId") in live_calls
             or (row["callId"] in prior_calls and row["state"] in {"done", "failed"})
             or row.get("actionId") in corrected_actions

@@ -11,7 +11,40 @@ from backend.compaction.summary import RuntimePlannerCompactor
 from backend.context import instructions as context_instructions
 from backend.context import native as native_context
 from backend.tools import contracts as tool_contracts
+from backend.unity.job_status import write_job_status
 from agent_runtime_session_state import model_handoff_payload
+from agent_tool_result_contract import (
+    job_poll_state, job_receipt, job_status_for_handoff, pending_execution_receipt,
+)
+
+
+def retain_handoff_job_receipt(step, observation, arguments, session_id, find_writer, resolve_poll):
+    """Keep a status receipt on the internal observation that will be compacted."""
+    if not session_id:
+        return
+    tool, payload = step["tool"], step["result"]
+    writer = find_writer(tool) if step["kind"] == "write" else None
+    if writer:
+        route = write_job_status(writer,
+            pending_execution_receipt(payload), arguments.get("projectPath") or arguments.get("project_path"), session_id,
+        )
+        if not route:
+            return
+        status = route["status"]
+    else:
+        route = {"tool": tool, "arguments": {
+            "projectPath": arguments.get("projectPath") or arguments.get("project_path"),
+            "jobId": arguments.get("jobId", arguments.get("job_id")),
+        }}
+        job_id = route["arguments"]["jobId"]
+        if not job_id or job_poll_state(payload, job_id) != "terminal":
+            return
+        status = job_status_for_handoff(job_receipt(payload).get("status"))
+        if not status:
+            return
+    if not (resolved := resolve_poll(route)) or resolved[2]:
+        return
+    observation["jobStatusReceipt"] = {"sessionId": session_id, **route, "status": status}
 
 
 class TurnCompactor:

@@ -326,3 +326,102 @@ def test_archive_cursor_links_plan_source_to_receipts_after_compaction():
     assert cursor not in completion["selectors"].values()
     assert native_handoff_operations({"compactionRecovery": [old], "messages": new},
                                      current_updates_only=True) == [completion]
+
+def test_async_job_handoff_separates_host_query_from_historical_prose_after_recompaction():
+    from context_compaction import compact_context
+    from backend.sessions.history_format import normalize_compaction_recovery
+
+    text = ("Just observe lease-c017, do not restart it.\n"
+            "Pending reader: issue_lease for lease-c017.\n"
+            "The user corrected the sample size to 16 and asked to retain the unresolved error.")
+    project = r"C:\Fixture\Atlas"
+    query = {"tool": "inspect_lease", "arguments": {"projectPath": project, "jobId": "lease-c017"}}
+    launcher = receipt("start-lease", "action-start", tool="issue_lease", status="pending", jobId="lease-c017",
+                       jobStatusReceipt={"sessionId": "owner", **query, "status": "unconfirmed"})
+    archive = archived(launcher)
+    operations = native_handoff_operations({"messages": [], "compactionRecovery": [archive]}, current_updates_only=True)
+    options = dict(handoff=True, native_narrative=True, input_mode="native", real_context_limit=272000,
+                   project_root=project, handoff_session_id="owner", outstanding_operations=operations,
+                   pending_write_sources=[{"id": "lease-c017", "reader": "preview_interrupted_fixture"}])
+    first = compact_context([{"role": "user", "text": "Check the original lease."}], summarizer=lambda _: text, **options)
+    assert first["ok"]
+    header, notes = first["summary"].split("\nHistorical handoff notes", 1)
+    rows = json.loads(header.splitlines()[1])
+    assert rows == [{"jobId": "lease-c017", "producer": "issue_lease", "sourceCallId": "start-lease",
+                     "status": "unconfirmed", "query": query}]
+    assert "> Pending reader: issue_lease" in notes
+    assert "sample size to 16" in notes
+    assert text in normalize_compaction_recovery(first["recovery"])["summary"]
+    assert first["completeness"]["inlineSummaryComplete"]
+
+    prompts = []
+    def second_summary(prompt):
+        prompts.append(prompt)
+        return text
+
+    second = compact_context([{"role": "agent", "text": "No new status is available."}],
+                             summarizer=second_summary, prior_narrative=first["summary"], **options)
+    assert second["summary"].count("Host async job receipts") == 1
+    assert "Host async job receipts" not in prompts[0]
+    assert "inspect_lease" in second["summary"].split("\nHistorical handoff notes", 1)[0]
+    assert 'PENDING_WRITES=[{"id": "lease-c017", "reader": "preview_interrupted_fixture"}]' in prompts[0]
+
+    no_current_operations = {**options, "outstanding_operations": []}
+    retired = compact_context([{"role": "agent", "text": "The active work moved on."}], summarizer=lambda _: text,
+                              prior_narrative=second["summary"], **no_current_operations)
+    assert json.loads(retired["summary"].splitlines()[1]) == []
+    assert "> Pending reader: issue_lease" in retired["summary"]
+
+
+def test_async_job_handoff_does_not_promote_a_remote_route_or_a_different_owner():
+    from agent_handoff_sources import handoff_job_status
+
+    project = r"C:\Fixture\Atlas"
+    remote = {"tool": "issue_lease", "arguments": {"projectPath": project, "jobId": "lease-c017"}}
+    fields = native_handoff_receipt_fields({"result": {"jobId": "lease-c017", "status": "running",
+        "jobStatusReceipt": {"sessionId": "owner", "status": "unconfirmed", **remote}, "nextAction": remote}})
+    assert fields == {"jobId": "lease-c017", "resultStatus": "running"}
+    row = dict(callId="source", tool="issue_lease", operationKind="write", jobId="lease-c017", state="readback_pending", **{
+        "jobStatusReceipt": {"sessionId": "different-owner", "status": "unconfirmed", **remote},
+    })
+    missing = {key: value for key, value in row.items() if key != "jobStatusReceipt"}
+    row["jobStatusReceipt"]["arguments"]["projectPath"] = r"C:\Fixture\Other"
+    other_project = {**row, "jobStatusReceipt": {**row["jobStatusReceipt"], "sessionId": "owner"}}
+    for source in (row, missing, other_project):
+        job, = handoff_job_status([source], "owner", project)
+        assert job["status"] == "unconfirmed" and "query" not in job
+
+
+def test_only_the_matching_status_reader_settles_the_same_async_job():
+    from agent_handoff_sources import handoff_job_status
+
+    project = r"C:\Fixture\Atlas"
+    arguments = {"projectPath": project, "jobId": "lease-c017"}
+    query = {"tool": "inspect_lease", "arguments": arguments}
+    started = receipt("start", "action-start", tool="issue_lease", status="pending", jobId="lease-c017",
+                      jobStatusReceipt={"sessionId": "owner", **query, "status": "unconfirmed"})
+
+    def settle(status, *, tool="inspect_lease", requested=arguments, identity="owner"):
+        read = receipt("read", "action-read", tool=tool, status="ok", jobId=requested["jobId"],
+                       jobStatusReceipt={"sessionId": identity, **query, "arguments": requested, "status": status},
+                       errorCode="lease_rejected" if status == "failed" else None)
+        read_view = json.loads(read["content"])
+        read_view["observations"][0]["kind"] = "skill"
+        read["content"] = json.dumps(read_view)
+        operations = native_handoff_operations({"messages": [read], "compactionRecovery": [archived(started)]},
+                                               current_updates_only=True)
+        job, = handoff_job_status(operations, "owner", project)
+        return job
+
+    for job in (
+        settle("completed", tool="issue_lease"),
+        settle("completed", requested={**arguments, "jobId": "other-lease"}),
+        settle("completed", requested={**arguments, "projectPath": r"C:\Fixture\Elsewhere"}),
+        settle("completed", identity="different-owner"),
+    ):
+        assert job["status"] == "unconfirmed" and job["query"] == query
+    for terminal in ("completed", "failed", "cancelled"):
+        job = settle(terminal)
+        assert job["status"] == terminal and "query" not in job and job["statusCallId"] == "read"
+        if terminal == "failed":
+            assert job["failureReason"] == "lease_rejected"

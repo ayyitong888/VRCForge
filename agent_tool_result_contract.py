@@ -144,6 +144,27 @@ def job_receipt(value: Any) -> Mapping[str, Any] | None:
         and view.get("jobId", view.get("job_id")).strip()), None)
 
 
+def job_poll_state(payload: Mapping[str, Any], job_id: str) -> str:
+    receipt = job_receipt(payload)
+    if not receipt or receipt.get("jobId", receipt.get("job_id")) != job_id:
+        return ""
+    if str(receipt.get("status") or "").casefold() in TERMINAL_JOB_STATUSES:
+        return "terminal"
+    return "pending" if pending_execution_receipt(payload) is not None else ""
+
+
+def job_status_for_handoff(status: Any) -> str:
+    """Only an observed outcome settles the existing job."""
+    status = _status(status)
+    if status in _SUCCESSFUL_EXECUTION_STATUSES:
+        return "completed"
+    if status in {"cancelled", "canceled", "interrupted"}:
+        return "cancelled" if status != "interrupted" else status
+    if status in TERMINAL_JOB_STATUSES - _UNSUCCESSFUL_JOB_STATUSES:
+        return status
+    return ""
+
+
 def interrupted_import_poll(value: Any, project_path: str) -> dict[str, Any] | None:
     """Recover the existing job observation after an approved import's poll failed."""
     job = job_receipt(value)

@@ -201,3 +201,43 @@ def test_job_id_does_not_bypass_an_assets_required_exact_fresh_readback(pending_
     assert result["status"] == "partial", result
     assert result["writeFailure"]["failureLayer"] == "fresh_readback"
     assert service._ports.checkpoint.active_apply_recoveries()
+
+def test_manually_approved_build_recovers_its_registered_status_query(pending_case):
+    import json
+
+    from agent_handoff_operations import native_handoff_operations
+    from agent_handoff_sources import handoff_job_status
+
+    gateway, service, base, receipts, calls, _ = pending_case
+    receipts[BUILD_TEST] = _startup("build_test")[2]
+    config = gateway.external_config.ensure_config()
+    config.execution_mode = "approval"
+    gateway.external_config.save_config(config)
+    project = base["projectPath"]
+    session, binding, turn, call = "manual-build", "fixture-binding", "fixture-turn", "original-build"
+    args = {"projectPath": project, "avatarPath": "Avatar"}
+    state = gateway._runtime_session_state
+    state.begin_native_turn(session, binding=binding, turn_id=turn, message="Start one local Build & Test.")
+    state.append_native_assistant(session, binding=binding, message={"role": "assistant", "tool_calls": [{
+        "id": call, "type": "function", "function": {
+            "name": "call_tool", "arguments": json.dumps({"tool": BUILD_TEST, "arguments": args}),
+        },
+    }]})
+    task = AgentTaskLoop("Start one local Build & Test.", session_id=session, project_root=project)
+    seed = task.approval_seed(requested_kind="write", requested_tool=BUILD_TEST, requested_arguments=args)
+    seed.update(turnId=turn, _nativeCallId=call, _nativeConversation=state.native_conversation(session, binding=binding))
+    requested = service.create_apply_request({"target_tool": BUILD_TEST, "arguments": args}, task_context=seed)
+    approval_id = requested["approval"]["id"]
+    service.approve(approval_id)
+    result = service.apply_approved({"approval_id": approval_id})
+    assert result["status"] == "pending" and calls == [BUILD_TEST], (result.get("error"), result.get("outcome"))
+
+    # No new turn is dispatched. The normal orphaned-result data path restores
+    # the original native call from the applied audit receipt.
+    assert state.normalize_native_pending(session, binding=binding) == 1
+    snapshot = state.native_conversation(session, binding=binding)
+    jobs = handoff_job_status(native_handoff_operations(snapshot), session, project)
+    assert jobs == [{"jobId": JOB_ID, "producer": BUILD_TEST, "sourceCallId": call,
+                     "status": "unconfirmed", "query": {"tool": build.BUILD_TEST_STATUS_TOOL,
+                         "arguments": {"projectPath": project, "jobId": JOB_ID}}}]
+    assert calls == [BUILD_TEST]

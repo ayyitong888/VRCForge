@@ -20,6 +20,7 @@ from backend.unity import (
     core_install,
     editor as unity_editor,
     import_jobs as unity_import_jobs,
+    job_status as unity_job_status,
     observation as unity_observation,
     optimization as unity_optimization,
     parameters as unity_parameters,
@@ -465,7 +466,8 @@ def register_writes(
         "vrcforge_build_test_avatar",
         "When to use: start one local-only VRChat SDK Build & Test for an exact loaded avatar after readiness passes, including rechecking a repair within the authorized task. Poll vrcforge_get_build_test_status with the returned jobId. The SDK may assign a local blueprint ID and dirty the scene. Review observed writes and any recovery receipt before continuing. When NOT to use: do not upload, publish, start a second concurrent build, use an ambiguous avatar, or infer success from readiness alone. Negative example: do not call it to publish an avatar to VRChat.",
         "medium",
-        unity_build.build_test_avatar_sync,
+        unity_job_status.AsyncJobWriter(unity_build.build_test_avatar_sync,
+                       registry.external_catalog.tool_by_name(unity_build.BUILD_TEST_STATUS_TOOL)),
         requires_approved_execution_context=True,
         approved_execution_plan_builder=unity_build.build_test_avatar_execution_plan,
     )

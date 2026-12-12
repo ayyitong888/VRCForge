@@ -13,6 +13,7 @@ from unity_mcp_core_auth import UnityMcpCoreConnectionError, UnityMcpCoreError
 from vrchat_blendshape_agent import Settings, invoke_unity_mcp
 
 load_dashboard_settings: Callable[[Any], Settings]
+BUILD_TEST_STATUS_TOOL = "vrcforge_get_build_test_status"
 
 
 def build_test_avatar_execution_plan(

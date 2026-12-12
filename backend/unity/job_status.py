@@ -2,16 +2,44 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Callable
 
 from backend.common import values as backend_values
 from backend.common.values import ensure_dict_payload
+from backend.tools.contracts import AgentTool, AgentWriteHandler
 from backend.workspace.connection import build_agent_connection_request
+from tool_effect import ToolEffect
 from unity_mcp_core_client import APP_UNITYPACKAGE_IMPORT_POLL_LANE
 from vrchat_blendshape_agent import Settings, UnityMcpError, invoke_unity_mcp
 
 load_dashboard_settings: Callable[[Any], Settings]
 wait_out_unity_core_reload: Callable[..., Any]
+
+
+@dataclass(frozen=True)
+class AsyncJobWriter:
+    """A registered producer declares its own read-only job status tool."""
+
+    execute: Callable[[dict[str, Any]], Any]
+    status_reader: AgentTool | None
+
+    def status_receipt(self, job, project_path, session_id):
+        reader = self.status_reader
+        job_id = (job or {}).get("jobId", (job or {}).get("job_id"))
+        if not (reader and reader.polling and reader.effective_effect is ToolEffect.READ and project_path and session_id and job_id):
+            return {}
+        return {"sessionId": session_id, "tool": reader.name, "status": "unconfirmed",
+                "arguments": {"projectPath": str(project_path), "jobId": job_id}}
+
+    def __call__(self, arguments: dict[str, Any]) -> Any:
+        return self.execute(arguments)
+
+
+def write_job_status(writer: AgentWriteHandler | None, pending, project_path, session_id):
+    if pending and writer and isinstance(writer.handler, AsyncJobWriter):
+        return writer.handler.status_receipt(pending, project_path, session_id)
+    return {}
 
 
 def read_agent_compile_errors(params: dict[str, Any]) -> dict[str, Any]:

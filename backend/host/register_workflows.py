@@ -416,7 +416,7 @@ def register_unity_workflows(
         write=False,
     )
     registry.register_tool(
-        "vrcforge_get_build_test_status",
+        unity_build.BUILD_TEST_STATUS_TOOL,
         "When to use: wait for one existing local VRChat SDK Build & Test job by its exact jobId and read the result. When NOT to use: do not start another build, guess a jobId, upload, publish, retry automatically, or restore the project. Negative example: do not call it with an avatar path before a build has returned a jobId.",
         "read/debug",
         unity_build.wait_build_test_status_sync,

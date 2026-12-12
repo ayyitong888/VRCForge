@@ -5,6 +5,7 @@ from backend.agent import settlement, tool_actions
 from backend.agent.action_policy import (
     TurnCheckpointPolicy, conflicting_write_receipts, deferred_review_plan, native_incomplete_reply_reason, waiting_for_deferred_review,
 )
+from backend.agent.compaction import retain_handoff_job_receipt
 from backend.agent.read_batch import prepare_read_batch
 from backend.agent.turn_input import workspace_roots
 from backend.agent.turn_progress import timed_preparation, timeline_publisher
@@ -88,11 +89,9 @@ from checkpoint_user_policy import (
 )
 from agent_tool_result_contract import (
     SHELL_PREFLIGHT_REJECTION_CODES,
-    TERMINAL_JOB_STATUSES,
     completion_gate_plan,
-    job_receipt,
+    job_poll_state,
     normalize_agent_tool_result,
-    pending_execution_receipt,
 )
 import agent_tool_wait
 from context_compaction import PROJECT_MEMORY_TOOLS
@@ -588,7 +587,7 @@ def run_turn_body(
         return bool(tool and not tool.write and not tool.advanced and not tool.requires_user_activation
                     and not self.has_write_handler(tool_name))
 
-    def owned_poll_route(target: Any) -> tuple[str, dict[str, Any], bool] | None:
+    def owned_poll_route(target: Any, *, status_only: bool = False) -> tuple[str, dict[str, Any], bool] | None:
         request = ensure_dict(target)
         tool = str(request.get("tool") or "")
         arguments = ensure_dict(request.get("arguments"))
@@ -598,7 +597,8 @@ def run_turn_body(
                 and arguments.get("action") == "poll" and arguments.get("sessionId")):
             return tool, arguments, True
         definition = self.tool_for_name(tool)
-        if not (definition and definition.polling and read_continuation_allowed(tool)):
+        if not (definition and definition.polling and read_continuation_allowed(tool)
+                and (not status_only or definition.effective_effect is ToolEffect.READ)):
             return None
         path = arguments.get("projectPath")
         if not (arguments.get("jobId", arguments.get("job_id")) and project_root and isinstance(path, str)
@@ -612,14 +612,6 @@ def run_turn_body(
             delay, cancel_requested=self._runtime_session_state.cancel_requested,
             session_id=session_id, turn_id=turn_id, client_turn_id=client_turn_id,
         )
-
-    def job_poll_state(payload: Mapping[str, Any], job_id: str) -> str:
-        receipt = job_receipt(payload)
-        if not receipt or receipt.get("jobId", receipt.get("job_id")) != job_id:
-            return ""
-        if str(receipt.get("status") or "").casefold() in TERMINAL_JOB_STATUSES:
-            return "terminal"
-        return "pending" if pending_execution_receipt(payload) is not None else ""
 
     def observation_unconfirmed(plan, reason, target=None):
         next_action = {"action": "follow_instruction", "instruction": "先读取原作业确认状态，不要重复发起。"}
@@ -2626,6 +2618,8 @@ def run_turn_body(
             steps[-1]["outcome"] = step_timeline_outcome
         if step_payload.get("result") is not None:
             steps[-1]["result"] = step_payload.get("result")
+            retain_handoff_job_receipt(steps[-1], loop_state[-1], action_arguments, session_id,
+                                       self.write_handler, partial(owned_poll_route, status_only=True))
             retained_result = result_continuation(
                 session_id, turn_id, project_root, steps[-1], planner_observations.sanitize_planner_observation_text,
             )

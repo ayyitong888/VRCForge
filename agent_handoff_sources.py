@@ -1,6 +1,7 @@
 """Bind continuity graph nodes to the records that own their meaning."""
 
 from collections.abc import Mapping
+import ntpath
 from hashlib import sha256
 
 
@@ -15,6 +16,34 @@ HOST_NODE_FIELDS = HOST_NODE_OWNERSHIP | {
     "settledIndexed", "settledPage", "settledIndexVersion", "keyOutputs",
 }
 _OPERATION_HANDLES = ("callId", "id", "jobId", "executionId", "checkpointId", "approvalId")
+
+
+def handoff_job_status(operations, session_id, project_root):
+    """Expose the task's read route only when the host receipt belongs to this handoff."""
+    jobs = {}
+    key = ntpath.normcase(ntpath.normpath(project_root)) if project_root else ""
+    for op in operations:
+        job_id = op.get("jobId")
+        if not job_id or op.get("operationKind") != "write":
+            continue
+        source = op.get("callId")
+        status = op.get("jobStatusReceipt") or {}
+        if not status and op.get("state") not in {"readback_pending", "executing"}:
+            continue
+        row = jobs.setdefault((source, job_id), {
+            "jobId": job_id, "producer": op.get("tool"), "sourceCallId": source, "status": "unconfirmed",
+        })
+        args = status.get("arguments") or {}
+        path = args.get("projectPath")
+        if (not session_id or status.get("sessionId") != session_id or not key or not path
+                or ntpath.normcase(ntpath.normpath(path)) != key or args.get("jobId") != job_id):
+            continue
+        if status.get("status") == "unconfirmed":
+            row["query"] = {"tool": status["tool"], "arguments": dict(args)}
+        else:
+            row.update({name: status[name] for name in ("status", "statusCallId", "failureReason") if status.get(name)})
+            row.pop("query", None)
+    return list(jobs.values())
 
 
 def index_todos(items):

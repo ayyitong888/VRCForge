@@ -68,6 +68,7 @@ class RuntimePlannerCompactor:
             capture_project_memory=capture_project_memory,
             prior_narrative=str(metadata.get("_priorNarrative") or ""),
             project_root=project_root,
+            handoff_session_id=str((metadata.get("_handoffOwnerScope") or {}).get("sessionId") or ""),
             pending_write_sources=pending_writes,
             handoff_warning=recovery_warning,
             has_todo=metadata.get("hasTodo") is True,

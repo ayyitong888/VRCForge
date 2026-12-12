@@ -46,6 +46,7 @@ from agent_command_safety import is_path_within, looks_like_absolute_path, norma
 from agent_task_loop import TASK_APPROVAL_CONTEXT_SCHEMA, approval_completion, approval_task_context
 from agent_action_targets import action_target
 from agent_tool_result_contract import normalize_agent_tool_result, pending_execution_receipt
+from backend.unity.job_status import write_job_status
 from execution_target import project_root_key
 from external_tool_result_contract import (
     WRITE_STATUS_SET,
@@ -3355,6 +3356,8 @@ class AgentApprovalTransactionService:
                 native_context = ensure_dict(approval.get("taskContext"))
                 native_snapshot = ensure_dict(native_context.get("_nativeConversation"))
                 if native_context.get("_nativeCallId") and self._ports.native_result_observation is not None:
+                    job_status = write_job_status(write_handler, pending_execution if job_pending and not automatic_mode else None,
+                                                  extract_project_root(arguments), native_context.get("sessionId"))
                     # Keep the recoverable model result in the existing applied
                     # record, before returning to the interruptible runtime loop.
                     observation = self._ports.native_result_observation({
@@ -3364,6 +3367,7 @@ class AgentApprovalTransactionService:
                         "checkpointId": receipt_checkpoint_id or "",
                         "result": result, "outcome": completion_outcome,
                         "taskCompletion": task_completion,
+                        **({"jobStatusReceipt": job_status} if job_status else {}),
                     })
                     applied_audit["nativeResult"] = {
                         "sessionId": native_context.get("sessionId"),
