@@ -1379,6 +1379,7 @@
     "editorSection": "スキルの作成 / 編集"
   },
   "skillStatus": {
+    "notExecuted": "未実行",
     "executed": "実行済み",
     "loaded": "ロード済み",
     "failed": "失敗",

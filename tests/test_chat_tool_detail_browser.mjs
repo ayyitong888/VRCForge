@@ -15,10 +15,17 @@ i18n.use(initReactI18next).init({lng:"en-US",resources:{"en-US":{translation:eng
 const events = ["first", "second"].map((id, index) => ({ id, kind: "tool_result", sequence: index,
   timestamp: new Date(index * 1000).toISOString(), payload: { actionId:"repeated", status:"completed", tool:id,
     detailRef:{sessionId:"s",clientTurnId:"reused",turnId:"server-turn",eventId:id,stepIndex:index} } }));
+const receipts = ["not_executed", "failed", "failed"].map((status, index) => ({
+  ...events[0], id:"receipt-"+index, sequence:index,
+  payload:{tool:"reader", status, actionId:"repeat", summary:"notice-"+index,
+    detailRef:{chatId:"chat",itemId:"row",eventId:"receipt-"+index}}
+}));
 function Fixture() {
+  const [history, open] = useState(false);
   const [shown, show] = useState(true);
   return <ChatToolEndpoint.Provider value="http://fixture.local"><button id="switch" onClick={()=>show(v=>!v)}>switch</button>
-    {shown && buildDurableTimelineRows(events, 1, [], {live: true})}</ChatToolEndpoint.Provider>;
+    <button id="history" onClick={()=>{open(true);show(true)}}>history</button>
+    {shown && buildDurableTimelineRows(history ? receipts : events, 1, [], {live: true})}</ChatToolEndpoint.Provider>;
 }
 createRoot(document.getElementById("root")).render(<Fixture/>);
 ` }, bundle: true, write: false, platform:"browser", format:"iife" });
@@ -81,6 +88,34 @@ try {
   await page.locator("#switch").click();
   await page.evaluate(() => window.reads[3].finish("late-after-switch"));
   assert.equal(await page.getByText("input-late-after-switch",{exact:true}).count(),0);
+  await page.evaluate(() => {
+    window.fetch = async (_, options) => {
+      const {eventId} = JSON.parse(options.body);
+      const index = Number(eventId.split("-")[1]);
+      window.reads.push(eventId);
+      if (index === 2 && window.reads.filter(id => id === eventId).length === 1) return new Response("", {status:404});
+      const step = {status:index ? "failed" : "not_executed", summary:"notice-"+index};
+      if (index === 2) Object.assign(step, {arguments:{path:"specific-input"},error:"specific-error"});
+      return new Response(JSON.stringify({ok:true,step}));
+    };
+  });
+  await page.locator("#history").click();
+  await page.locator("[data-agent-tool-call-group] button").first().click();
+  const rows = page.locator("button.group\\/run");
+  await rows.nth(0).click();
+  const output = page.locator("[data-agent-invocation-output-card]");
+  assert.match(await output.innerText(), /Not executed/);
+  assert.match(await output.innerText(), /notice-0/);
+  await rows.nth(0).click();
+  await rows.nth(1).click();
+  await output.getByText("notice-1", {exact:true}).waitFor();
+  assert.match(await output.innerText(), /Failed/);
+  await rows.nth(1).click();
+  await rows.nth(2).click();
+  await page.getByRole("button", {name:"Retry"}).click();
+  await output.getByText("specific-error", {exact:true}).waitFor();
+  assert.match(await page.locator("body").innerText(), /specific-input/);
+  assert.deepEqual(await page.evaluate(() => window.reads.slice(4)), ["receipt-0","receipt-1","receipt-2","receipt-2"]);
   console.log(`PASS two repeated action IDs, close/reopen, switch and late responses. 2 MiB detail display ${elapsed.toFixed(1)} ms after delivery, ${retained} retained parsed steps after GC.`);
 } finally {
   await browser.close();

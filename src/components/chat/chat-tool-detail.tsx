@@ -34,8 +34,8 @@ export function ToolInput({ value }: { value?: unknown }) {
   return <pre className="app-scrollbar max-h-[208px] overflow-auto whitespace-pre-wrap break-words select-text">{formatPayload(value)}</pre>;
 }
 
-export function ToolInvocationOutput({ invocation, detail, input, onOpenChatById }: {
-  invocation: TimelineInvocation; detail: unknown; input?: unknown;
+export function ToolInvocationOutput({ invocation, detail, input, failureBody, onOpenChatById }: {
+  invocation: TimelineInvocation; detail: unknown; input?: unknown; failureBody?: ReactNode;
   onOpenChatById?: (chatId: string) => void;
 }) {
   const jumpChatId = onOpenChatById && CONVERSATION_JUMP_TOOLS.some(name => invocation.label.includes(name))
@@ -43,7 +43,7 @@ export function ToolInvocationOutput({ invocation, detail, input, onOpenChatById
   return <>
     {input !== undefined && (isToolDirectoryInvocation(invocation.label) ? <ToolDiagnostics value={input} />
       : <ToolInput value={input} />)}
-    <InvocationDetailCard invocation={invocation} detail={detail} />
+    <InvocationDetailCard invocation={invocation} detail={detail} failureBody={failureBody} />
     {jumpChatId && <button type="button" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:underline"
       data-open-conversation={jumpChatId} onClick={() => onOpenChatById?.(jumpChatId)}>
       <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />{i18n.t("chat.openConversation")}
@@ -58,6 +58,7 @@ export function LoadedInvocationOutput({ invocation, locator, onOpenChatById }: 
 }) {
   return <ChatToolDetail key={JSON.stringify(locator)} locator={locator} status={invocation.status}>
     {step => <ToolInvocationOutput invocation={invocation} detail={step.result ?? step}
+      failureBody={<FailureReceipt step={step} summary={invocation.summary} />}
       input={step.arguments ?? step.input ?? step.params ?? step.paramsSummary} onOpenChatById={onOpenChatById} />}
   </ChatToolDetail>;
 }
@@ -87,7 +88,18 @@ export function ChatToolDetail({ locator, status, children }: {
   return <>{children(result)}</>;
 }
 
-function InvocationDetailCard({ invocation, detail }: { invocation: TimelineInvocation; detail?: unknown }) {
+function FailureReceipt({ step, summary }: { step: Record<string, unknown>; summary: string }) {
+  const result = asRecord(step.result);
+  const error = step.error ?? result?.error;
+  const lines = [step.summary || summary, error, asRecord(error)?.message, result?.message, step.result];
+  if (!asAgentShellResult(step.result ?? step)) lines.push(step.stdout, step.stderr, result?.stdout, result?.stderr);
+  return <>{[...new Set(lines.filter((line): line is string => typeof line === "string" && !!line.trim()))]
+    .map((line, index) => <p key={index} className="whitespace-pre-wrap break-words">{line}</p>)}</>;
+}
+
+function InvocationDetailCard({ invocation, detail, failureBody }: {
+  invocation: TimelineInvocation; detail?: unknown; failureBody?: ReactNode;
+}) {
   const normalizedStatus = invocation.status.toLowerCase();
   const danger = ["failed", "error", "denied", "not_executed", "partial", "unknown", "rollback_failed"].includes(normalizedStatus);
   const running = ["started", "running", "pending", "awaiting_approval"].includes(normalizedStatus);
@@ -114,7 +126,8 @@ function InvocationDetailCard({ invocation, detail }: { invocation: TimelineInvo
   const result = asRecord(detail);
   const truncated = normalizedStatus === "truncated" || result?.truncated === true
     || result?.stdoutTruncated === true || result?.stderrTruncated === true;
-  const status = normalizedStatus === "prepared" ? i18n.t("chat.runtimePhase.preparing") : stoppedLabel || (danger
+  const status = normalizedStatus === "not_executed" ? i18n.t("skillStatus.notExecuted")
+    : normalizedStatus === "prepared" ? i18n.t("chat.runtimePhase.preparing") : stoppedLabel || (danger
     ? i18n.t("skillStatus.failed")
     : running
       ? pendingResult ? i18n.t("chat.runtimeTerminal.operationAwaitingResult") : invocation.status
@@ -130,6 +143,7 @@ function InvocationDetailCard({ invocation, detail }: { invocation: TimelineInvo
           ? <div className="whitespace-pre-wrap break-words">{invocation.label}</div> : null}
         {danger ? (
           <>
+            {failureBody}
             <ToolFailure kind={shellOutput || invocation.kind === "command" ? "shell" : invocation.kind === "file_edit" ? "write" : "skill"}
               diagnostic={detailValue} tool={invocation.label} />
             {shellOutput?.stdout ? <OutputBlock label={i18n.t("shell.output")} value={shellOutput.stdout} /> : null}

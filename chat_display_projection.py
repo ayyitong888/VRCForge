@@ -136,12 +136,27 @@ def project_timeline(response, events, source):
                           source or run, ledger_owner=run if source and len(run) == 3 else None)
 
 
+def paired_tool_calls(events):
+    pending = defaultdict(deque)
+    pairs = {}
+    for event in events:
+        action = (event.get("payload") or {}).get("actionId")
+        if not action or not event.get("id"):
+            continue
+        if event.get("kind") in ("tool_call", "command", "file_edit"):
+            pending[action].append(event)
+        elif event.get("kind") == "tool_result" and pending.get(action):
+            pairs[event["id"]] = pending[action].popleft()
+    return pairs
+
+
 def display_events(events, steps, owner, *, ledger_owner=None):
     # Pair the two stable event IDs using their occurrence in the original
     # durable turn. A page cursor never participates in invocation identity.
     calls = defaultdict(deque)
     results = defaultdict(deque)
-    pending = defaultdict(deque)
+    pairs = paired_tool_calls(events)
+    projected_calls = {}
     positions = {}
     for index, step in enumerate(steps):
         if not isinstance(step, dict):
@@ -179,10 +194,10 @@ def display_events(events, steps, owner, *, ledger_owner=None):
                     if captures := public_capture_previews(steps[index].get("result")):
                         payload["captures"] = captures
             payload["detailRef"] = ref
-            if kind == "tool_call" and action:
-                pending[action].append((payload, embedded))
-            elif is_result and pending.get(action):
-                before, has_input = pending[action].popleft()
+            if not is_result and action:
+                projected_calls[row["id"]] = (payload, embedded)
+            elif is_result and row["id"] in pairs:
+                before, has_input = projected_calls[pairs[row["id"]]["id"]]
                 # Keep an explicit call binding or embedded input when it has its own evidence.
                 if not has_input and (embedded or index is not None) and before["detailRef"].get("stepIndex") in (None, index):
                     before["detailRef"] = dict(ref)

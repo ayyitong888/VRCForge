@@ -839,7 +839,8 @@ function renderDirectTimelineInvocation(
       icon={workBatchIcon(invocation.kind)}
       title={[invocationOperationTitle(invocation, i18n.t), invocationTarget(detail)].filter(Boolean).join(" · ")}
       statusTone={danger ? "danger" : halted ? "muted" : ["started", "running", "pending", "prepared", "awaiting_approval"].includes(invocation.status.toLowerCase()) ? "warn" : "ok"}
-      statusLabel={showToolFailure ? i18n.t("skillStatus.failed") : invocation.status === "pending"
+      statusLabel={invocation.status === "not_executed" ? i18n.t("skillStatus.notExecuted")
+        : showToolFailure ? i18n.t("skillStatus.failed") : invocation.status === "pending"
         ? i18n.t("chat.runtimeTerminal.operationAwaitingResult") : invocation.status}
       showCompactStatus={showToolFailure}
       pagination={invocation.pagination}
