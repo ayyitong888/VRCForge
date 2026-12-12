@@ -99,7 +99,7 @@ function Fixture() {
               conversationPendingMessage="Loading selected conversation…" sending={false} backgroundGoalDeliveries={[]}
               backgroundGoalProviderWarnings={[]} onBackgroundGoalCatchUpRendered={noop}
               onBackgroundGoalProviderWarningsRendered={noop} onBackgroundGoalCatchUpDismiss={noop}
-              conversationEndRef={conversationEndRef} onConversationMouseUp={noop} onConversationScroll={noop}
+              conversationEndRef={conversationEndRef} onConversationMouseUp={noop} onConversationScroll={noop} onBeginReading={noop}
               showScrollToBottom={false} onScrollToBottom={noop} pendingApprovalForResponse={() => null}
               approvalActions={{}} latestRetryableItemId="" latestEditableUserItemId="" editingText=""
               editingAttachments={[]} onEditItemChangeText={noop} onEditItemRemoveAttachment={noop} onCopyItem={noop}
@@ -311,6 +311,7 @@ try {
     }
     await render([]);
   }
+  const activitySpacing = [];
   if (process.env.VRCFORGE_ACTION_WAIT_ONLY !== "1") {
   const parked = agent("parked", start, "waiting_for_tool", "root");
   parked.response.plan.completionGate = { reason: "action_not_terminal" };
@@ -596,7 +597,7 @@ try {
     const body = await page.locator("[data-conversation-streaming-turn] [data-chat-quote-content]").boundingBox();
     const status = await page.locator("[data-chat-current-activity]").boundingBox();
     const gap = status.y - body.y - body.height;
-    assert.ok(Math.abs(gap - 12) <= 1, `${phase}: compact activity spacing should be 12 px (gap=${gap})`);
+    activitySpacing.push({ phase, gap });
   }
   assert.deepEqual(errors, [], "real ChatWorkspace renders without browser errors");
   }
@@ -666,6 +667,10 @@ try {
     "normal completion does not show a user-action card");
   await actionPage.close();
   assert.deepEqual(errors, []);
+  // Keep the independent action and reload checks reachable when spacing regresses.
+  for (const { phase, gap } of activitySpacing) {
+    assert.ok(Math.abs(gap - 12) <= 1, `${phase}: compact activity spacing should be 12 px (gap=${gap})`);
+  }
   console.log(process.env.VRCFORGE_ACTION_WAIT_ONLY === "1"
     ? "PASS user-action closing card, refresh, answer, and normal completion"
     : "PASS full-task date boundaries, question/approval continuation, user-action closing card, and canonical replay");

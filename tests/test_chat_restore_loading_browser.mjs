@@ -56,7 +56,7 @@ function Fixture() {
               conversationPendingMessage="Loading selected conversation…" sending={false} backgroundGoalDeliveries={[]}
               backgroundGoalProviderWarnings={[]} onBackgroundGoalCatchUpRendered={noop}
               onBackgroundGoalProviderWarningsRendered={noop} onBackgroundGoalCatchUpDismiss={noop}
-              conversationEndRef={conversationEndRef} onConversationMouseUp={noop} onConversationScroll={noop}
+              conversationEndRef={conversationEndRef} onConversationMouseUp={noop} onConversationScroll={noop} onBeginReading={noop}
               showScrollToBottom={false} onScrollToBottom={noop} pendingApprovalForResponse={() => null}
               approvalActions={{}} latestRetryableItemId="warm-user" latestEditableUserItemId="warm-user" editingText=""
               editingAttachments={[]} onEditItemChangeText={noop} onEditItemRemoveAttachment={noop} onCopyItem={noop}

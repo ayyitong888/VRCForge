@@ -167,7 +167,7 @@ function Fixture() {
           onEditItemSave={noop} onEditItemCancel={noop} onApprove={noop} onReject={noop} onModifyApproval={noop}
           onOpenDoctor={noop} onSaveOperationAsSkill={noop}/>}
         dock={<ChatInputDock view={dock} input={draft.input} setInput={draft.setInput} sending={false} queueAllowed={false}
-          onSubmit={(event) => { event?.preventDefault(); window.sent = (window.sent || 0) + 1; }}
+          onSubmit={(event) => { event?.preventDefault(); window.sent = (window.sent || 0) + 1; window.lastSubmission = [chat.id, draft.input]; }}
           onSwitchMode={noop} commands={[]} actions={[]} attachments={[]} projects={[]} disabledReason=""
           scopedPendingApprovals={[]} approvalActions={{}} onApprove={noop} onReject={noop} onModifyApproval={noop}
           attention={<ChatAttention view={attention} handoff={handoff} activeGoal={null} onChangeGoalStatus={async()=>{}}
@@ -379,6 +379,11 @@ try {
   assert.equal(await page.evaluate(() => window.sent || 0), 0);
   assert.equal(JSON.stringify(parent), parentBefore);
   assert.equal(await page.locator("#storage-error").innerText(), "");
+  await composer.fill("First manual reply");
+  await page.locator("[data-composer-send]").click();
+  assert.deepEqual(await page.evaluate(() => [window.sent, window.lastSubmission]),
+    [1, ["new-with-handoff", "First manual reply"]], "only manual input submits to the new conversation");
+  assert.equal(JSON.stringify(parent), parentBefore);
   await card.getByRole("link").click();
   await waitChat(parentId);
   assert.equal(await page.locator("#view-only").innerText(), parentId);

@@ -92,7 +92,7 @@ import { ChatInputDock } from "./src/components/chat/chat-input-dock";
               sending={false} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]}
               approvalActions={execution.approvalActions} pendingApprovalForResponse={execution.pendingApprovalForResponse}
               onApprove={execution.approveShell} onReject={execution.rejectShell}
-              onModifyApproval={execution.modifyApprovalInComposer} onConversationScroll={noop}
+              onModifyApproval={execution.modifyApprovalInComposer} onConversationScroll={noop} onBeginReading={noop}
               onConversationMouseUp={noop}
             />}
             dock={<ChatInputDock view={dock}
@@ -159,7 +159,7 @@ import { ChatInputDock } from "./src/components/chat/chat-input-dock";
           <ChatWorkspace
             history={<ChatHistory view={history} hasQueue={false}
               sending={false} backgroundGoalDeliveries={[]} backgroundGoalProviderWarnings={[]} approvalActions={{}}
-              pendingApprovalForResponse={() => null} onConversationScroll={noop} onConversationMouseUp={noop}
+              pendingApprovalForResponse={() => null} onConversationScroll={noop} onConversationMouseUp={noop} onBeginReading={noop}
             />}
             dock={<ChatInputDock view={dock}
               input="" setInput={noop} sending={false} queueAllowed={false} onSubmit={noop} onSwitchMode={noop}
